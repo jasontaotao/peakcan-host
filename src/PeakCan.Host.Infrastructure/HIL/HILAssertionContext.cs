@@ -12,7 +12,7 @@ namespace PeakCan.Host.Infrastructure.HIL;
 /// Bridges a virtual CAN channel to the HIL assertion context.
 /// Subscribes to channel.FrameReceived, decodes frames via DBC, caches signal values.
 /// </summary>
-internal sealed class HILAssertionContext : IAssertionContext, IDisposable
+internal sealed class HILAssertionContext : IAssertionContext, IHasRecentFrames, IDisposable
 {
     private readonly ICanChannel _channel;
     private readonly IDbcLookup _dbcLookup;
@@ -23,6 +23,7 @@ internal sealed class HILAssertionContext : IAssertionContext, IDisposable
     private double _currentTimestamp;
     private readonly IDisposable _frameSubscription;
     private ImmutableList<Action<DecodedFrame>> _subscribers = ImmutableList<Action<DecodedFrame>>.Empty;
+    private readonly CircularBuffer<CanFrame> _recentFrames = new(capacity: 50);
 
     public HILAssertionContext(ICanChannel channel, IDbcLookup dbcLookup)
     {
@@ -83,22 +84,28 @@ internal sealed class HILAssertionContext : IAssertionContext, IDisposable
         return _channel.WriteAsync(frame, ct);
     }
 
+    public IReadOnlyList<CanFrame> GetRecentFrames() => _recentFrames.Snapshot();
+
     public void Dispose()
     {
-        _frameSubscription.Dispose();
-
-        // Drain remaining frames
-        SpinWait.SpinUntil(() => _frameChannel.Reader.Count == 0, 100);
-
+        // 1. 先取消 consumer loop（阻止处理新帧）
         _consumerCts.Cancel();
 
+        // 2. 再取消 channel 订阅（阻止新帧进入 channel）
+        _frameSubscription.Dispose();
+
+        // 3. 等待 consumer 线程退出（确保所有 subscriber 回调已完成）
         try
         {
-            _consumerTask.WaitAsync(TimeSpan.FromSeconds(2)).GetAwaiter().GetResult();
+            _consumerTask.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
         }
         catch (OperationCanceledException)
         {
             // Expected on Cancel
+        }
+        catch (TimeoutException)
+        {
+            // Consumer didn't exit in time — continue with best-effort cleanup
         }
 
         _frameChannel.Writer.Complete();
@@ -117,6 +124,11 @@ internal sealed class HILAssertionContext : IAssertionContext, IDisposable
         {
             await foreach (var frame in _frameChannel.Reader.ReadAllAsync(ct).ConfigureAwait(false))
             {
+                // 逐帧检查取消信号，确保 Cancel 后立即停止调用 subscriber
+                ct.ThrowIfCancellationRequested();
+
+                _recentFrames.Add(frame);
+
                 var key = ToDbcLookupKey(frame.Id.Raw, frame.Id.IsExtended);
                 var message = _dbcLookup.FindMessage(key);
 
