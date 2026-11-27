@@ -103,4 +103,103 @@ public class BenchCyclicSchedulerBackfillTests
         h.Sender.Sent.Should().BeEmpty();
         h.Scheduler.Status.GroupErrors["BMS_Status"].Should().Contain("缺少基线帧");
     }
+
+    [Fact]
+    public void Le_Partial_Byte_Armed_Signal_Keeps_Baseline_High_Nibble()
+    {
+        using var h = new SchedulerHarness();
+        var msg = BenchTestDbc.ThreeSignals() with
+        {
+            Signals = new[] { BenchTestDbc.Sig("A", 0, 4), BenchTestDbc.Sig("B", 8, 8) },
+        };
+        PushBaseline(h, msg, new byte[] { 0xA5, 0x22, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 });
+        h.Scheduler.Start(() => h.Plan(h.Target(msg, null, ("A", 3))),
+            TimeSpan.FromMilliseconds(100));
+
+        h.Tick();
+
+        var data = h.Sender.Sent[0].Data.ToArray();
+        data[0].Should().Be(0xA3, "A 只占低 4 位，高 4 位必须沿用基线的 0x5");
+        data[1].Should().Be(0x22, "未武装的 B 必须原样沿用基线");
+    }
+
+    [Fact]
+    public void Be_Partial_Byte_Armed_Signal_Keeps_Baseline_High_Nibble()
+    {
+        using var h = new SchedulerHarness();
+        var msg = BenchTestDbc.ThreeSignals() with
+        {
+            Signals = new[]
+            {
+                BenchTestDbc.Sig("A", 4, 4) with { Order = ByteOrder.BigEndian },
+                BenchTestDbc.Sig("B", 16, 8),
+            },
+        };
+        PushBaseline(h, msg, new byte[] { 0x5F, 0x99, 0x22, 0x00, 0x00, 0x00, 0x00, 0x00 });
+        h.Scheduler.Start(() => h.Plan(h.Target(msg, null, ("A", 0xA))),
+            TimeSpan.FromMilliseconds(100));
+
+        h.Tick();
+
+        var data = h.Sender.Sent[0].Data.ToArray();
+        data[0].Should().Be(0x5A, "BE 的 A 占字节 0 低 4 位，高 4 位沿用基线 0x5");
+        data[1].Should().Be(0x99, "字节 1 无信号，必须逐位沿用基线");
+        data[2].Should().Be(0x22, "未武装的 B 必须原样沿用基线");
+    }
+
+    [Fact]
+    public void Be_Full_Byte_Span_Armed_Signal_Does_Not_Overmark_Neighbours()
+    {
+        using var h = new SchedulerHarness();
+        var msg = BenchTestDbc.ThreeSignals() with
+        {
+            Signals = new[]
+            {
+                BenchTestDbc.Sig("A", 0, 16, min: 0, max: 65535) with { Order = ByteOrder.BigEndian },
+                BenchTestDbc.Sig("B", 24, 8),
+            },
+        };
+        PushBaseline(h, msg, new byte[] { 0xAA, 0xBB, 0xCC, 0xDD, 0x00, 0x00, 0x00, 0x00 });
+        h.Scheduler.Start(() => h.Plan(h.Target(msg, null, ("A", 0x1234))),
+            TimeSpan.FromMilliseconds(100));
+
+        h.Tick();
+
+        var data = h.Sender.Sent[0].Data.ToArray();
+        data[0].Should().Be(0x12);
+        data[1].Should().Be(0x34);
+        data[2].Should().Be(0xCC, "字节 2 没有任何信号，必须沿用基线，不能被越界覆盖");
+        data[3].Should().Be(0xDD, "未武装的 B 必须原样沿用基线");
+    }
+
+    [Fact]
+    public void Backfilled_Signal_Is_Copied_From_Baseline_Not_Re_Encoded()
+    {
+        using var h = new SchedulerHarness();
+        // 64 位有符号信号走 Decode → Encode 不保证位级恒等：
+        // Encode 的掩码 (1UL << 64) - 1 在 C# 里是 0，会把回填值编码成全 0。
+        // 未武装信号必须逐位复制基线，不能信任 Encode 的结果。
+        var msg = BenchTestDbc.ThreeSignals() with
+        {
+            Dlc = 16,
+            Signals = new[]
+            {
+                BenchTestDbc.Sig("S64", 0, 64, min: long.MinValue, max: long.MaxValue)
+                    with { ValueType = PeakCan.HIL.Core.Dbc.ValueType.Signed },
+                BenchTestDbc.Sig("A", 64, 8),
+            },
+        };
+        var baseline = new byte[16];
+        baseline[7] = 0x01; // S64 = 1
+        baseline[8] = 0xEE; // 武装卡覆盖前的旧值
+        PushBaseline(h, msg, baseline);
+        h.Scheduler.Start(() => h.Plan(h.Target(msg, null, ("A", 0x55))),
+            TimeSpan.FromMilliseconds(100));
+
+        h.Tick();
+
+        var data = h.Sender.Sent[0].Data.ToArray();
+        data[7].Should().Be(0x01, "未武装的 S64 必须原样复制基线，而不是走有损的 Encode 往返");
+        data[8].Should().Be(0x55, "武装的 A 必须覆盖基线");
+    }
 }

@@ -11,6 +11,10 @@ namespace PeakCan.Host.App.Services.Bench;
 /// 多报文周期调度器。每拍在 timer 线程构建值字典（基线回填 + 武装覆盖）、
 /// 编码、发送；捕获一切异常，绝不让定时器回调崩溃进程。
 /// 不变量：Status 只用不可变快照发布；GroupErrors 粘性（停发/改值才清）。
+/// <para>
+/// 多个信号定义在同一组位上（重叠信号）不受支持：编码顺序决定最终位值，
+/// 本调度器不做重叠检测。
+/// </para>
 /// </summary>
 public sealed partial class BenchCyclicScheduler : IDisposable
 {
@@ -195,7 +199,7 @@ public sealed partial class BenchCyclicScheduler : IDisposable
 
             var payload = _encoder.Encode(target.Message, values);
             // Encode 从全 0 起算，未覆盖的位（保留位、CRC 以外的无名字节）必须沿用基线。
-            PreserveBaselineBits(target.Message, target.Branch, values, baseline.Span, payload);
+            PreserveBaselineBits(target.Message, target, baseline.Span, payload);
             var frame = DbcFrameFactory.Create(target.Message, payload, channelId);
             var result = _sendService.SendAsync(frame).AsTask().GetAwaiter().GetResult();
             lock (_gate)
@@ -270,10 +274,8 @@ public sealed partial class BenchCyclicScheduler : IDisposable
         if (hasBaseline)
         {
             baseline = snapshot.Data;
-            // 原始长度用于 CanDecode 判定；补零只用于构造定长 buffer（spec §7.2）
-            var baseBuffer = new byte[message.Dlc];
-            // 载荷比 DLC 长时按 DLC 截断（spec §7.2 的「截断/补零」）。
-            snapshot.Data.Span[..Math.Min(snapshot.Data.Length, message.Dlc)].CopyTo(baseBuffer);
+            // 判定与解码用同一份原始载荷（CanDecode 保证信号位落在其内），
+            // 不给 Decode 传补零后的 buffer，避免两条路径口径分裂。
 
             if (muxor is not null)
             {
@@ -297,7 +299,7 @@ public sealed partial class BenchCyclicScheduler : IDisposable
                     error = $"基线帧过短：信号 {signal.Name} 无法从基线帧解码";
                     return false;
                 }
-                var decoded = SignalDecoder.Decode(baseBuffer, signal);
+                var decoded = SignalDecoder.Decode(snapshot.Data.Span, signal);
                 if (decoded < signal.Min || decoded > signal.Max)
                 {
                     error = $"基线信号 {signal.Name} 的值 {decoded} 超出 DBC 范围 [{signal.Min}, {signal.Max}]";
@@ -307,28 +309,42 @@ public sealed partial class BenchCyclicScheduler : IDisposable
             }
         }
 
-        foreach (var (name, value) in target.ArmedValues) values[name] = value;
+        // 武装卡优先于基线；但 muxor 例外——组级分支选择永远赢，不让卡的旧值改分支。
+        foreach (var (name, value) in target.ArmedValues)
+        {
+            if (muxor is not null && name == muxor.Name) continue;
+            values[name] = value;
+        }
         return true;
     }
 
     /// <summary>
     /// 逐位回填：<see cref="DbcEncodeService.Encode"/> 总是从全 0 起算，只有
-    /// 本次实际写入的信号位是「有意覆盖」；其余位（保留位、报文里没有 DBC 信号的
-    /// 字节）必须沿用基线，否则每拍都会悄悄清掉 ECU 的当前值（spec §7.2）。
+    /// 本次实际写入的武装信号位（以及 muxor）是「有意覆盖」；其余位（回填信号、
+    /// 保留位、报文里没有 DBC 信号的字节）一律从基线逐位复制。
+    /// 回填信号不按 Encode 的结果走：Decode → Encode 不保证位级恒等
+    /// （64 位有符号信号的掩码、Float/Scale 往返都可能改位），基线原样复制才安全。
     /// </summary>
     private static void PreserveBaselineBits(
-        Message message, ushort? branch, IReadOnlyDictionary<string, double> values,
+        Message message, BenchSendTarget target,
         ReadOnlySpan<byte> baseline, byte[] payload)
     {
         if (baseline.IsEmpty) return;
 
-        // 标记 Encode 本轮真正写入的位。分支不同的 muxed 信号 Encode 会跳过。
+        var muxorName = message.IsMultiplexed && message.MultiplexorSignalIndex is { } muxIdx
+                        && muxIdx < message.Signals.Count
+            ? message.Signals[muxIdx].Name
+            : null;
+
+        // 只标「武装信号 + muxor」本轮真正写入的位。分支不同的 muxed 信号 Encode 会跳过。
         var covered = new bool[payload.Length * 8];
         foreach (var signal in message.Signals)
         {
-            if (!values.ContainsKey(signal.Name)) continue;
+            var written = target.ArmedValues.ContainsKey(signal.Name)
+                          || (muxorName is not null && signal.Name == muxorName);
+            if (!written) continue;
             if (signal.IsMultiplexed && signal.MultiplexValue is { } sigMux
-                && branch is { } curMux && sigMux != curMux) continue;
+                && target.Branch is { } curMux && sigMux != curMux) continue;
 
             for (var i = 0; i < signal.Length; i++)
             {
