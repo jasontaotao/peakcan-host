@@ -219,7 +219,9 @@ internal sealed class UdsSessionAdapter : IUdsSession
         var result = new List<DtcInfo>();
         // response[0] = 0x02 sub-function echo, response[1] = availability mask.
         // HIL's DtcInfo.Code is ushort, so only the low 16 bits of the 3-byte DTC are kept.
-        if (response.Length < 6) return result;
+        if (response.Length < 2) return result;
+        if (response[0] != 0x02)
+            throw new UdsProtocolException($"DTC response sub-function echo 0x{response[0]:X2} != 0x02.");
 
         for (int i = 2; i + 4 <= response.Length; i += 4)
         {
