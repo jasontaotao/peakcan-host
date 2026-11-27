@@ -325,6 +325,8 @@ public sealed class FlashPanelViewModelTests
         // contract backstop for any Auto snapshot that ever bypasses this VM gate.
         var ctx = Create();
         var sec = ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.SecurityAccess);
+        // 预检读分组参数（UI 绑定的真实来源）；flat 字段仍同步设置以模拟旧调用方。
+        sec.SecurityAccess!.Mode = SecurityAccessMode.Auto;
         sec.SecurityMode = SecurityAccessMode.Auto;
 
         await ctx.Vm.StartCommand.ExecuteAsync(null);
@@ -351,6 +353,8 @@ public sealed class FlashPanelViewModelTests
         // Force the profile's programming pair to coincide with the diagnostic 0x7E0/0x7E8.
         ctx.Vm.CurrentProfile.ProgrammingCanId = new CanIdConfig { RequestId = 0x7E0, ResponseId = 0x7E8 };
         var sec = ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.SecurityAccess);
+        sec.SecurityAccess!.Mode = SecurityAccessMode.Dll;
+        sec.SecurityAccess.DllPath = typeof(FlashPanelViewModelTests).Assembly.Location;
         sec.SecurityMode = SecurityAccessMode.Dll;
 
         await ctx.Vm.StartCommand.ExecuteAsync(null);
@@ -373,6 +377,8 @@ public sealed class FlashPanelViewModelTests
         var ctx = Create(diagnosticResponseIdProvider: () => 0x760);
         ctx.Vm.CurrentProfile.ProgrammingCanId = new CanIdConfig { RequestId = 0x714, ResponseId = 0x760 };
         var sec = ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.SecurityAccess);
+        sec.SecurityAccess!.Mode = SecurityAccessMode.Dll;
+        sec.SecurityAccess.DllPath = typeof(FlashPanelViewModelTests).Assembly.Location;
         sec.SecurityMode = SecurityAccessMode.Dll;
 
         await ctx.Vm.StartCommand.ExecuteAsync(null);
@@ -391,6 +397,8 @@ public sealed class FlashPanelViewModelTests
         var ctx = Create(diagnosticResponseIdProvider: () => 0x760);
         ctx.Vm.CurrentProfile.ProgrammingCanId = new CanIdConfig { RequestId = 0x7E0, ResponseId = 0x7E8 };
         var sec = ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.SecurityAccess);
+        sec.SecurityAccess!.Mode = SecurityAccessMode.Dll;
+        sec.SecurityAccess.DllPath = typeof(FlashPanelViewModelTests).Assembly.Location;
         sec.SecurityMode = SecurityAccessMode.Dll;
 
         await ctx.Vm.StartCommand.ExecuteAsync(null);
@@ -407,6 +415,9 @@ public sealed class FlashPanelViewModelTests
         // InvalidOperationException; VM must catch → status Failed, and stack torn down.
         var dl = ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.DownloadTransfer);
         dl.MemoryAddress = 0x0800_0000u;   // FirmwarePath empty by default
+        // 预检要求 SecurityAccess 可用（spec 2.1 有意变更），补一个合法 Manual 密钥，
+        // 让本用例仍然走到“缺固件由执行器报错”的既有失败路径。
+        ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.SecurityAccess).SecurityAccess!.ManualKeyHex = "AABBCCDD";
 
         await ctx.Vm.StartCommand.ExecuteAsync(null);
 

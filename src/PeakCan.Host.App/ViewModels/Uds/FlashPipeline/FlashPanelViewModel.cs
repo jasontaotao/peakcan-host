@@ -347,51 +347,25 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
         if (IsFlashing) return Task.CompletedTask; // defensive: never build a second stack (H1).
 
         var enabled = CurrentProfile.Steps.Where(s => s.IsEnabled).ToList();
-        if (enabled.Count == 0)
+
+        // 副栈建立前的完整预检：无步骤、SecurityAccess 缺失/Auto/DLL 路径、手动密钥、
+        // 同寻址退化、段索引越界、固件文件/解析、编程 CAN ID 为 0 都必须在接触总线前
+        // 拦下。预检还会一次性解析固件，结果留给后续的冻结上下文（Task 4）。
+        var preflight = FlashPreflightChecker.Check(CurrentProfile, enabled,
+            _diagnosticResponseIdProvider(), File.Exists);
+        var blockers = preflight.Issues
+            .Where(i => i.Severity == PreflightSeverity.Blocker).ToList();
+        if (blockers.Count > 0)
         {
-            _logger.LogWarning("Start requested with no enabled steps.");
+            _logger.LogWarning("Flash preflight refused the run: {Blockers}",
+                string.Join("；", blockers.Select(b => b.Message)));
             Status = FlashStatus.Failed;
-            StatusMessage = "没有已启用的步骤。";
+            StatusMessage = string.Join("；", blockers.Select(b =>
+                b.StepIndex >= 0 ? $"第 {b.StepIndex + 1} 步 {b.StepName}：{b.Message}" : b.Message));
             return Task.CompletedTask;
         }
 
         var secStep = enabled.FirstOrDefault(s => s.Kind == FlashStepKind.SecurityAccess);
-        // Auto mode is unimplemented in Phase 1 → refuse BEFORE touching the stack,
-        // so no wire/native work escapes and IsFlashing never lies.
-        if (secStep?.SecurityMode == SecurityAccessMode.Auto)
-        {
-            // C4 review #2: Auto is a configuration choice, so refusing it at run time reports
-            // to the operator via Status/StatusMessage (mirroring the same-addressing Dll
-            // refusal below), NOT a throw into the [RelayCommand] unobserved-exception path
-            // that masks the status text behind a WPF crash dialog. The second-line defence
-            // throw remains in SecondaryFlashStackFactory.Build for any Auto snapshot that
-            // ever bypasses this VM gate.
-            Status = FlashStatus.Failed;
-            StatusMessage = "第 1 阶段不支持自动 SecurityAccess 模式。";
-            return Task.CompletedTask;
-        }
-
-        // Task 3.2 同寻址退化: if the programming CAN-ID pair degrades to the diagnostic
-        // pair (ResponseId == 0x7E8), the secondary IsoTpLayer collides with the diagnostic
-        // one on the shared router (ReceiveFlow filters by ResponseId — two layers with the
-        // SAME ResponseId both grab every ECU response, corrupting both). This is a real
-        // collision, not a stylistic one. Dll mode in the degraded case still works on the
-        // wire, but the operator intent was almost certainly a misconfigured profile (the
-        // de-facto programming pair 0x714/0x760 is distinct by default); refuse Start with a
-        // self-explaining message rather than silently corrupting the diagnostic session.
-        var diagnosticResponseId = _diagnosticResponseIdProvider();
-        if (secStep is { SecurityMode: SecurityAccessMode.Dll }
-            && CurrentProfile.ProgrammingCanId.ResponseId == diagnosticResponseId)
-        {
-            Status = FlashStatus.Failed;
-            StatusMessage =
-                $"编程寻址与诊断寻址相同（0x{diagnosticResponseId:X3}）— 同寻址刷写仅支持手动模式。" +
-                "请将 ProgrammingCanId 改为不同于诊断寻址的编程寻址。";
-            _logger.LogWarning(
-                "Refused Dll-mode flash: programming ResponseId 0x{ProgrammingId:X3} collides with diagnostic 0x{DiagnosticId:X3}.",
-                CurrentProfile.ProgrammingCanId.ResponseId, diagnosticResponseId);
-            return Task.CompletedTask;
-        }
 
         var snapshots = enabled.Select(ToSnapshot).ToList();
 

@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Linq;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -375,36 +374,14 @@ public static partial class PipelineExecutor
     /// </summary>
     private static byte[] DecodeManualKeyHex(string hex)
     {
-        if (string.IsNullOrWhiteSpace(hex))
+        // Shared with the App-side preflight (ManualKeyHex.TryDecode) so the two can never
+        // disagree about which keys are legal. Preserve the ArgumentException contract the
+        // executor callers/tests already rely on.
+        if (!ManualKeyHex.TryDecode(hex, out var bytes, out var error))
         {
-            throw new ArgumentException("Manual SecurityAccess key is empty — supply hex bytes.", nameof(hex));
-        }
-        // Strip optional whitespace; reject embedded non-hex.
-        var trimmed = hex.Replace(" ", string.Empty).Replace("\t", string.Empty);
-        if (trimmed.Length == 0 || trimmed.Length % 2 != 0 || !IsAllHex(trimmed))
-        {
-            // Never echo the key itself: this message reaches logs and exported reports.
-            throw new ArgumentException(
-                "Manual SecurityAccess key is not valid hex (must be even-length hex digits).",
-                nameof(hex));
-        }
-
-        var bytes = new byte[trimmed.Length / 2];
-        for (int i = 0; i < bytes.Length; i++)
-        {
-            bytes[i] = byte.Parse(trimmed.AsSpan(i * 2, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+            throw new ArgumentException(error, nameof(hex));
         }
         return bytes;
-    }
-
-    private static bool IsAllHex(string s)
-    {
-        foreach (var c in s)
-        {
-            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')))
-                return false;
-        }
-        return true;
     }
 
     private static async Task ExecuteDownloadTransferAsync(
