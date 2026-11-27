@@ -38,6 +38,43 @@ public class CyclicDbcSendServiceTests
         }
     }
 
+    /// <summary>
+    /// 固定载荷编码器桩：不管报文的 DLC 是多少都返回同一份 payload，
+    /// 用来把「报文声明 DLC 65」喂给真正的 <see cref="DbcFrameFactory"/>。
+    /// </summary>
+    private sealed class FixedPayloadEncoder : DbcEncodeService
+    {
+        private readonly byte[] _payload;
+
+        public FixedPayloadEncoder(byte[] payload) => _payload = payload;
+
+        public override byte[] Encode(Message message, IReadOnlyDictionary<string, double> signalValues)
+            => _payload;
+    }
+
+    /// <summary>
+    /// 捕获 <c>async void</c> 逃逸异常：<c>AsyncVoidMethodBuilder</c> 会把
+    /// 未处理异常 Post 回进入方法时捕获的 <see cref="SynchronizationContext"/>，
+    /// 而不是同步抛出。这里把 Post 进来的回调直接执行并记录异常，测试线程
+    /// 上就能确定性地断言「回调没有把异常甩出去」。
+    /// </summary>
+    private sealed class RecordingSynchronizationContext : SynchronizationContext
+    {
+        public List<Exception> PostedExceptions { get; } = new();
+
+        public override void Post(SendOrPostCallback d, object? state)
+        {
+            try
+            {
+                d(state);
+            }
+            catch (Exception ex)
+            {
+                PostedExceptions.Add(ex);
+            }
+        }
+    }
+
     private static Signal SignalUnsigned(string name) =>
         new(name, 0, 8, ByteOrder.LittleEndian, ValueType.Unsigned, 1, 0, 0, 100, "", Array.Empty<string>());
 
@@ -232,5 +269,53 @@ public class CyclicDbcSendServiceTests
         // (It may also have encode failures if the new message has different signals,
         //  but the key invariant is auto-stop + non-zero FailureCount increment.)
         svc.FailureCount.Should().BeGreaterThan(0);
+    }
+
+    /// <summary>
+    /// 帧构造失败（报文声明 DLC 65，超过 CAN FD 上限 64）必须只算一次
+    /// tick 失败，且不能从计时器回调逃逸：生产环境里 <c>OnTimerTick</c>
+    /// 是 <c>async void</c>，未捕获异常会直接终止进程。
+    /// <para>
+    /// 回归保护：把 <c>DbcFrameFactory.Create</c> 挪出 try/catch 会让本
+    /// 测试变红（异常从 <c>FakeCyclicTimer.Fire()</c> 同步抛出）。
+    /// </para>
+    /// </summary>
+    [Fact]
+    public void Frame_Build_Failure_Counts_One_And_Does_Not_Escape_Timer_Thread()
+    {
+        var send = new CountingDbcSendService();
+        var factory = new FakeTimerFactory();
+        var svc = new CyclicDbcSendService(
+            new FixedPayloadEncoder(new byte[65]), send,
+            NullLogger<CyclicDbcSendService>.Instance, factory);
+        var msg = MakeMessage(dlc: 65);
+
+        svc.Start(() => (msg, new Dictionary<string, double>()), TimeSpan.FromMilliseconds(20));
+        var timer = factory.CreatedCyclicTimers.Single();
+
+        // OnTimerTick 是 async void：未捕获异常不会从 Fire() 同步抛出，
+        // 而是 Post 回进入方法时的 SynchronizationContext。换成记录型
+        // 上下文，才能确定性地观察「异常是否逃出了计时器回调」。
+        var originalContext = SynchronizationContext.Current;
+        var recorder = new RecordingSynchronizationContext();
+        SynchronizationContext.SetSynchronizationContext(recorder);
+        try
+        {
+            Action fire = () => timer.Fire();
+            fire.Should().NotThrow("帧构造失败不能同步抛出到计时器线程");
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(originalContext);
+        }
+
+        recorder.PostedExceptions.Should().BeEmpty(
+            "帧构造失败必须被 OnTimerTick 捕获并计数，而不是从 async void 回调逃逸");
+
+        svc.Stop();
+
+        svc.FailureCount.Should().Be(1, "一次帧构造失败恰好增加一次 FailureCount");
+        svc.SuccessCount.Should().Be(0);
+        send.CallCount.Should().Be(0, "帧没构造出来，绝不能到达 SendService.SendAsync");
     }
 }
