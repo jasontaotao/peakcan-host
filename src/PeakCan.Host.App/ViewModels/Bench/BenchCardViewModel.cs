@@ -9,6 +9,7 @@ namespace PeakCan.Host.App.ViewModels.Bench;
 /// </summary>
 public sealed partial class BenchCardViewModel : ObservableObject
 {
+    private readonly string _signalName;
     private IReadOnlyDictionary<string, ValueTable>? _tables;
     private double? _feedback;
     private long? _feedbackAgeMs;
@@ -16,14 +17,16 @@ public sealed partial class BenchCardViewModel : ObservableObject
     private bool _suppressChange;
 
     public BenchCardViewModel(
-        BenchCardRole role, string messageName, Signal? signal,
+        BenchCardRole role, string messageName, string signalName, Signal? signal,
         IReadOnlyDictionary<string, ValueTable>? tables, double? feedback)
     {
         Role = role;
         MessageName = messageName;
+        // 身份来自持久化名：signal 缺失时仍能按名字重绑（DBC 重载恢复）。
+        _signalName = signalName;
         _tables = tables;
         Signal = signal;
-        // 先定形态再取初值：反向范围会被强制为 Numeric，初值必须按最终形态算。
+        // 先定形态再取初值：反向范围时 Slider 会退化为 Numeric，初值必须按最终形态算。
         ControlKind = ResolveControlKind(signal, tables);
         _value = signal is null
             ? 0
@@ -32,12 +35,15 @@ public sealed partial class BenchCardViewModel : ObservableObject
         BranchTag = BranchTagOf(signal);
         _feedback = feedback;
         _feedbackAgeMs = feedback is null ? null : 0;
+        // 没有信号定义即失配（灰显），但卡片不被删除，重载匹配后由 Rebind 恢复。
+        _isMismatched = signal is null;
+        _mismatchNote = signal is null ? "DBC 中已不存在" : null;
         RebuildFeedbackText();
     }
 
     public BenchCardRole Role { get; }
     public string MessageName { get; }
-    public string SignalName => Signal?.Name ?? "(missing)";
+    public string SignalName => _signalName;
     public BenchControlKind ControlKind { get; private set; }
     public bool IsSendable { get; private set; }
     public string? SendableReason { get; private set; }
@@ -62,9 +68,6 @@ public sealed partial class BenchCardViewModel : ObservableObject
 
     partial void OnValueChanged(double value) => RaiseChange();
     partial void OnIsArmedChanged(bool value) => RaiseChange();
-
-    // SignalName 由 Signal 派生，需要手动通知（源生成器只通知 Signal 本身）。
-    partial void OnSignalChanged(Signal? value) => OnPropertyChanged(nameof(SignalName));
 
     /// <summary>分支激活状态变化时反馈文案要跟着切换（未激活 → 「—」）。</summary>
     partial void OnIsBranchActiveChanged(bool value) => RebuildFeedbackText();
@@ -112,7 +115,7 @@ public sealed partial class BenchCardViewModel : ObservableObject
                 OnPropertyChanged(nameof(BranchTag));
             }
 
-            // 失配时卡片没有任何可用定义；清除失配则按现有信号重新判定可发送性，
+            // signal 缺失即失配；清除失配时按现有信号重新判定可发送性，
             // 让重载后恢复匹配的卡片能重新武装。
             var effective = signal ?? Signal;
             if (effective is not null && mismatchNote is null)
@@ -142,17 +145,17 @@ public sealed partial class BenchCardViewModel : ObservableObject
         Signal? signal, IReadOnlyDictionary<string, ValueTable>? tables)
     {
         if (signal is null) return BenchControlKind.Numeric;
-        // 反向范围（Min > Max）一律 Numeric：WPF Slider 不允许 Minimum > Maximum，
-        // 且这类信号本来就不允许发送（见 ResolveSendability）。
-        if (signal.Min > signal.Max) return BenchControlKind.Numeric;
-        return BenchControlKindResolver.Resolve(signal, tables);
+        var kind = BenchControlKindResolver.Resolve(signal, tables);
+        // 反向范围（Min > Max）只影响 Slider：WPF Slider 不允许 Minimum > Maximum。
+        // Toggle/Enum 不依赖上下限顺序，保留原形态；可发送性由 IsSendable 统一拒绝。
+        return signal.Min > signal.Max && kind == BenchControlKind.Slider
+            ? BenchControlKind.Numeric
+            : kind;
     }
 
     private static (bool Sendable, string? Reason) ResolveSendability(Signal? signal)
     {
         if (signal is null) return (false, "信号不在 DBC 中");
-        // 编码器对 Min > Max 的信号会拒绝所有取值，武装它只会每拍红条。
-        if (signal.Min > signal.Max) return (false, "DBC 范围上下限写反（Min > Max）");
         return BenchControlKindResolver.IsSendable(signal, out var reason)
             ? (true, null)
             : (false, reason);

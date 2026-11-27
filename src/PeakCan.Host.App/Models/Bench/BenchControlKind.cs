@@ -34,11 +34,18 @@ public static class BenchControlKindResolver
     }
 
     /// <summary>
-    /// 编码器会拒绝这类信号：DBC <c>[0|0]</c> 未归一化，只能编码 0；
-    /// <c>Factor=0</c> 直接抛 <c>DbcSignalConfigurationException</c>。
+    /// 编码器会拒绝这类信号：DBC <c>Min &gt; Max</c>（<c>ParseSignalFlow</c> 不校验顺序）、
+    /// <c>[0|0]</c> 未归一化（只能编码 0）、<c>Factor=0</c>（直接抛
+    /// <c>DbcSignalConfigurationException</c>）。
     /// </summary>
     public static bool IsSendable(Signal signal, out string? reason)
     {
+        // 反向范围：编码器对任何取值都会拒绝，先于 [0|0] 判定。
+        if (signal.Min > signal.Max)
+        {
+            reason = "DBC 范围上下限写反（Min > Max）";
+            return false;
+        }
         if (signal.Min == 0 && signal.Max == 0)
         {
             reason = "未声明范围（DBC 写的是 [0|0]），只能发 0";

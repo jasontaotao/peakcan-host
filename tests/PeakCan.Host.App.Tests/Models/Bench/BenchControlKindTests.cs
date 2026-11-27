@@ -82,6 +82,13 @@ public class BenchControlKindTests
         => BenchControlKindResolver.IsSendable(Sig(), out _).Should().BeTrue();
 
     [Fact]
+    public void Inverted_Range_Is_Not_Sendable_With_Reason()
+    {
+        BenchControlKindResolver.IsSendable(Sig(min: 100, max: 0), out var reason).Should().BeFalse();
+        reason.Should().Contain("上下限写反");
+    }
+
+    [Fact]
     public void InitialValue_Prefers_Feedback_Clamped_Into_Range()
     {
         BenchControlKindResolver.InitialValue(Sig(min: 0, max: 100), BenchControlKind.Numeric, 42.5, null)

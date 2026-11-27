@@ -18,7 +18,7 @@ public class BenchCardViewModelTests
     [Fact]
     public void New_Card_Is_Unarmed_And_Takes_Feedback_As_Initial_Value()
     {
-        var card = new BenchCardViewModel(BenchCardRole.Ctrl, "BMS_Status", Sig(), null, feedback: 40.1);
+        var card = new BenchCardViewModel(BenchCardRole.Ctrl, "BMS_Status", "SOC", Sig(), null, feedback: 40.1);
 
         card.IsArmed.Should().BeFalse("D5：新卡默认未武装");
         card.Value.Should().Be(40.1);
@@ -27,7 +27,7 @@ public class BenchCardViewModelTests
     [Fact]
     public void Armed_Toggle_Raises_Change_Event()
     {
-        var card = new BenchCardViewModel(BenchCardRole.Ctrl, "M", Sig(length: 1, max: 1), null, null);
+        var card = new BenchCardViewModel(BenchCardRole.Ctrl, "M", "SOC", Sig(length: 1, max: 1), null, null);
         var raised = 0;
         card.ValueOrArmChanged += (_, _) => raised++;
 
@@ -44,7 +44,7 @@ public class BenchCardViewModelTests
             ["T"] = new ValueTable("T", new Dictionary<long, string> { [0] = "Idle", [1] = "Run" }),
         };
         var sig = Sig("State", length: 8) with { ValueTableName = "T" };
-        var card = new BenchCardViewModel(BenchCardRole.Ctrl, "M", sig, tables, null);
+        var card = new BenchCardViewModel(BenchCardRole.Ctrl, "M", "State", sig, tables, null);
 
         card.ApplyFeedback(7, ageMs: 120);
 
@@ -55,7 +55,7 @@ public class BenchCardViewModelTests
     [Fact]
     public void Feedback_Not_Received_Shows_Placeholder_And_Keeps_Last_Value()
     {
-        var card = new BenchCardViewModel(BenchCardRole.Mon, "M", Sig(), null, null);
+        var card = new BenchCardViewModel(BenchCardRole.Mon, "M", "SOC", Sig(), null, null);
         card.ApplyFeedback(12, ageMs: 100);
 
         card.MarkStale();
@@ -67,7 +67,7 @@ public class BenchCardViewModelTests
     [Fact]
     public void Rebind_To_Null_Marks_Mismatch_And_Keeps_Value()
     {
-        var card = new BenchCardViewModel(BenchCardRole.Ctrl, "M", Sig(), null, 42);
+        var card = new BenchCardViewModel(BenchCardRole.Ctrl, "M", "SOC", Sig(), null, 42);
         card.IsArmed = true;
 
         card.Rebind(null, null, mismatchNote: "DBC 中已不存在");
@@ -81,7 +81,7 @@ public class BenchCardViewModelTests
     [Fact]
     public void Unsendable_Signal_Is_Marked_With_Reason()
     {
-        var card = new BenchCardViewModel(BenchCardRole.Ctrl, "M", Sig(min: 0, max: 0), null, null);
+        var card = new BenchCardViewModel(BenchCardRole.Ctrl, "M", "SOC", Sig(min: 0, max: 0), null, null);
 
         card.IsSendable.Should().BeFalse();
         card.SendableReason.Should().Contain("未声明范围");
@@ -91,9 +91,33 @@ public class BenchCardViewModelTests
     public void Muxed_Card_Carries_Readonly_Branch_Tag()
     {
         var sig = Sig() with { IsMultiplexed = true, MultiplexValue = 1 };
-        var card = new BenchCardViewModel(BenchCardRole.Ctrl, "M", sig, null, null);
+        var card = new BenchCardViewModel(BenchCardRole.Ctrl, "M", "SOC", sig, null, null);
 
         card.BranchTag.Should().Be("m1");
+    }
+
+    // ---- Fix 1：信号身份必须独立于 Signal 存活 ----
+
+    [Fact]
+    public void Missing_Signal_Card_Keeps_Persisted_Name_And_Starts_Mismatched()
+    {
+        var card = new BenchCardViewModel(BenchCardRole.Ctrl, "M", "CellVolt", null, null, null);
+
+        card.SignalName.Should().Be("CellVolt", "身份来自持久化名，不能退化成 (missing)");
+        card.IsMismatched.Should().BeTrue("signal 为 null 即失配");
+        card.MismatchNote.Should().Contain("DBC 中已不存在");
+        card.IsSendable.Should().BeFalse();
+    }
+
+    [Fact]
+    public void Signal_Name_Follows_Persisted_Identity_After_Rebind()
+    {
+        var card = new BenchCardViewModel(BenchCardRole.Ctrl, "M", "CellVolt", null, null, null);
+
+        card.Rebind(Sig("CellVolt", min: 10, max: 20), null, mismatchNote: null);
+
+        card.SignalName.Should().Be("CellVolt");
+        card.IsMismatched.Should().BeFalse();
     }
 
     // ---- 控制器追加 1：反向范围（Min > Max）⇒ 不可发送 ----
@@ -101,7 +125,7 @@ public class BenchCardViewModelTests
     [Fact]
     public void Inverted_Range_Is_Not_Sendable_With_Reason()
     {
-        var card = new BenchCardViewModel(BenchCardRole.Ctrl, "M", Sig(min: 100, max: 0), null, null);
+        var card = new BenchCardViewModel(BenchCardRole.Ctrl, "M", "SOC", Sig(min: 100, max: 0), null, null);
 
         card.IsSendable.Should().BeFalse("编码器会拒绝该信号的所有取值");
         card.SendableReason.Should().Contain("上下限写反");
@@ -110,12 +134,12 @@ public class BenchCardViewModelTests
     [Fact]
     public void Inverted_Range_With_Zero_Range_Is_Not_Sendable()
     {
-        var card = new BenchCardViewModel(BenchCardRole.Ctrl, "M", Sig(min: 0, max: 0), null, null);
+        var card = new BenchCardViewModel(BenchCardRole.Ctrl, "M", "SOC", Sig(min: 0, max: 0), null, null);
 
         card.IsSendable.Should().BeFalse();
     }
 
-    // ---- 控制器追加 2：反向范围 ⇒ ControlKind 强制 Numeric，绝不 Slider ----
+    // ---- 控制器追加 2（已收窄）：反向范围只在 Slider 时退化为 Numeric ----
 
     [Fact]
     public void Inverted_Range_Forces_Numeric_For_Fractional_Factor()
@@ -123,26 +147,44 @@ public class BenchCardViewModelTests
         var sig = Sig(factor: 0.1, min: 100, max: 0);
         BenchControlKindResolver.Resolve(sig, null).Should().Be(BenchControlKind.Slider, "前提：正常范围下是 Slider");
 
-        var card = new BenchCardViewModel(BenchCardRole.Ctrl, "M", sig, null, null);
+        var card = new BenchCardViewModel(BenchCardRole.Ctrl, "M", "SOC", sig, null, null);
 
         card.ControlKind.Should().Be(BenchControlKind.Numeric, "WPF Slider 不允许 Minimum > Maximum");
+        card.IsSendable.Should().BeFalse();
     }
 
     [Fact]
-    public void Inverted_Range_Forces_Numeric_For_One_Bit_Signal()
+    public void Inverted_Range_Keeps_One_Bit_Toggle()
     {
         var sig = Sig(length: 1, min: 100, max: 0);
         BenchControlKindResolver.Resolve(sig, null).Should().Be(BenchControlKind.Toggle, "前提：正常范围下是 Toggle");
 
-        var card = new BenchCardViewModel(BenchCardRole.Ctrl, "M", sig, null, null);
+        var card = new BenchCardViewModel(BenchCardRole.Ctrl, "M", "SOC", sig, null, null);
 
-        card.ControlKind.Should().Be(BenchControlKind.Numeric, "控制器裁定：反向范围一律 Numeric");
+        card.ControlKind.Should().Be(BenchControlKind.Toggle, "复选框不依赖 Min/Max 顺序");
+        card.IsSendable.Should().BeFalse("反向范围一律不可发送");
+    }
+
+    [Fact]
+    public void Inverted_Range_Keeps_Enum_Dropdown()
+    {
+        var tables = new Dictionary<string, ValueTable>
+        {
+            ["T"] = new ValueTable("T", new Dictionary<long, string> { [0] = "Idle", [1] = "Run" }),
+        };
+        var sig = Sig("State", min: 100, max: 0) with { ValueTableName = "T" };
+
+        var card = new BenchCardViewModel(BenchCardRole.Ctrl, "M", "State", sig, tables, null);
+
+        card.ControlKind.Should().Be(BenchControlKind.Enum, "下拉框不依赖 Min/Max 顺序");
+        card.IsSendable.Should().BeFalse("反向范围一律不可发送");
     }
 
     [Fact]
     public void Inverted_Range_Initial_Value_Does_Not_Throw()
     {
-        var card = new BenchCardViewModel(BenchCardRole.Ctrl, "M", Sig(min: 100, max: 0), null, feedback: 50);
+        var card = new BenchCardViewModel(BenchCardRole.Ctrl, "M", "SOC",
+            Sig(min: 100, max: 0), null, feedback: 50);
 
         card.Value.Should().Be(50, "反馈值夹到归一化后的 [0, 100]");
     }
@@ -152,7 +194,7 @@ public class BenchCardViewModelTests
     [Fact]
     public void Stale_Text_Uses_Real_Age()
     {
-        var card = new BenchCardViewModel(BenchCardRole.Mon, "M", Sig(), null, null);
+        var card = new BenchCardViewModel(BenchCardRole.Mon, "M", "SOC", Sig(), null, null);
         card.ApplyFeedback(12, ageMs: 3200);
 
         card.MarkStale();
@@ -164,7 +206,7 @@ public class BenchCardViewModelTests
     [Fact]
     public void MarkStale_Before_Any_Feedback_Keeps_Placeholder()
     {
-        var card = new BenchCardViewModel(BenchCardRole.Mon, "M", Sig(), null, null);
+        var card = new BenchCardViewModel(BenchCardRole.Mon, "M", "SOC", Sig(), null, null);
 
         card.MarkStale();
 
@@ -174,7 +216,7 @@ public class BenchCardViewModelTests
     [Fact]
     public void Branch_Inactive_Shows_Dedicated_Placeholder_And_Restores()
     {
-        var card = new BenchCardViewModel(BenchCardRole.Ctrl, "M", Sig(), null, null);
+        var card = new BenchCardViewModel(BenchCardRole.Ctrl, "M", "SOC", Sig(), null, null);
         card.ApplyFeedback(3, ageMs: 100);
 
         card.SetBranchActive(false);
@@ -189,7 +231,7 @@ public class BenchCardViewModelTests
     [Fact]
     public void New_Card_Branch_Is_Active()
     {
-        var card = new BenchCardViewModel(BenchCardRole.Ctrl, "M", Sig(), null, null);
+        var card = new BenchCardViewModel(BenchCardRole.Ctrl, "M", "SOC", Sig(), null, null);
 
         card.IsBranchActive.Should().BeTrue();
     }
@@ -197,7 +239,7 @@ public class BenchCardViewModelTests
     [Fact]
     public void Constructor_Feedback_Is_Rendered_Immediately()
     {
-        var card = new BenchCardViewModel(BenchCardRole.Ctrl, "M", Sig(), null, feedback: 40.1);
+        var card = new BenchCardViewModel(BenchCardRole.Ctrl, "M", "SOC", Sig(), null, feedback: 40.1);
 
         card.FeedbackText.Should().Be("40.1 %");
     }
@@ -207,7 +249,7 @@ public class BenchCardViewModelTests
     [Fact]
     public void Setting_Arm_Twice_With_Same_Value_Raises_Once()
     {
-        var card = new BenchCardViewModel(BenchCardRole.Ctrl, "M", Sig(length: 1, max: 1), null, null);
+        var card = new BenchCardViewModel(BenchCardRole.Ctrl, "M", "SOC", Sig(length: 1, max: 1), null, null);
         var raised = 0;
         card.ValueOrArmChanged += (_, _) => raised++;
 
@@ -220,7 +262,7 @@ public class BenchCardViewModelTests
     [Fact]
     public void Value_Change_Raises_Once()
     {
-        var card = new BenchCardViewModel(BenchCardRole.Ctrl, "M", Sig(), null, null);
+        var card = new BenchCardViewModel(BenchCardRole.Ctrl, "M", "SOC", Sig(), null, null);
         var raised = 0;
         card.ValueOrArmChanged += (_, _) => raised++;
 
@@ -232,7 +274,7 @@ public class BenchCardViewModelTests
     [Fact]
     public void Rebind_And_Mismatch_Do_Not_Raise_Change()
     {
-        var card = new BenchCardViewModel(BenchCardRole.Ctrl, "M", Sig(), null, null);
+        var card = new BenchCardViewModel(BenchCardRole.Ctrl, "M", "SOC", Sig(), null, null);
         var raised = 0;
         card.ValueOrArmChanged += (_, _) => raised++;
 
@@ -245,11 +287,11 @@ public class BenchCardViewModelTests
     [Fact]
     public void Rebind_To_Signal_Restores_Sendability_And_Kind()
     {
-        var card = new BenchCardViewModel(BenchCardRole.Ctrl, "M", null, null, null);
+        var card = new BenchCardViewModel(BenchCardRole.Ctrl, "M", "SOC", null, null, null);
+        card.IsMismatched.Should().BeTrue("缺信号即失配");
         card.IsSendable.Should().BeFalse("不在 DBC 中的卡不可发送");
         card.Value = 7;
         card.IsArmed = true;
-        card.SetMismatch("DBC 中已不存在");
 
         card.Rebind(Sig(min: 10, max: 20), null, mismatchNote: null);
 
@@ -264,7 +306,7 @@ public class BenchCardViewModelTests
     [Fact]
     public void Rebind_To_Inverted_Signal_Becomes_Unsendable_And_Numeric()
     {
-        var card = new BenchCardViewModel(BenchCardRole.Ctrl, "M", Sig(), null, null);
+        var card = new BenchCardViewModel(BenchCardRole.Ctrl, "M", "SOC", Sig(), null, null);
 
         card.Rebind(Sig(factor: 0.1, min: 100, max: 0), null, mismatchNote: null);
 
@@ -276,7 +318,7 @@ public class BenchCardViewModelTests
     [Fact]
     public void Rebind_Uses_New_Value_Tables_For_Feedback_Text()
     {
-        var card = new BenchCardViewModel(BenchCardRole.Ctrl, "M", Sig(), null, null);
+        var card = new BenchCardViewModel(BenchCardRole.Ctrl, "M", "SOC", Sig(), null, null);
         card.ApplyFeedback(1, ageMs: 100);
 
         var tables = new Dictionary<string, ValueTable>
