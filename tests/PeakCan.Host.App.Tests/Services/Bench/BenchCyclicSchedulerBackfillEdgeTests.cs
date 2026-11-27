@@ -13,22 +13,12 @@ namespace PeakCan.Host.App.Tests.Services.Bench;
 /// </summary>
 public class BenchCyclicSchedulerBackfillEdgeTests
 {
-    private static void PushBaseline(SchedulerHarness h, Message msg, byte[] data)
-    {
-        var isExtended = (msg.Id & 0x80000000u) != 0u;
-        var raw = isExtended ? (msg.Id & 0x1FFFFFFFu) : (msg.Id & 0x7FFu);
-        h.Hub.SetSubscriptions(new[] { new BenchFrameKey(h.Channel, raw, isExtended) });
-        h.Hub.OnFrame(new CanFrame(
-            new CanId(raw, isExtended ? FrameFormat.Extended : FrameFormat.Standard),
-            data, FrameFlags.None, h.Channel, default));
-    }
-
     [Fact]
     public void Short_Baseline_Frame_Is_Rejected_Not_Zero_Filled()
     {
         using var h = new SchedulerHarness();
         var msg = BenchTestDbc.ThreeSignals();          // C 在 bit16..23 → 需要 3 字节
-        PushBaseline(h, msg, new byte[] { 0x11, 0x22 }); // 只有 2 字节
+        h.PushBaseline(msg, new byte[] { 0x11, 0x22 }); // 只有 2 字节
         h.Scheduler.Start(() => h.Plan(h.Target(msg, null, ("A", 1))),
             TimeSpan.FromMilliseconds(100));
 
@@ -52,7 +42,7 @@ public class BenchCyclicSchedulerBackfillEdgeTests
                 BenchTestDbc.Sig("C", 16, 8),
             },
         };
-        PushBaseline(h, msg, new byte[] { 0x11, 0x22, 0x33, 0, 0, 0, 0, 0 });
+        h.PushBaseline(msg, new byte[] { 0x11, 0x22, 0x33, 0, 0, 0, 0, 0 });
         h.Scheduler.Start(() => h.Plan(h.Target(msg, null, ("A", 1), ("C", 3))),
             TimeSpan.FromMilliseconds(100));
 
@@ -80,7 +70,7 @@ public class BenchCyclicSchedulerBackfillEdgeTests
             },
             MultiplexorSignalIndex = 1,
         };
-        PushBaseline(h, msg, new byte[] { 0x11 });
+        h.PushBaseline(msg, new byte[] { 0x11 });
         h.Scheduler.Start(() => h.Plan(h.Target(msg, branch: 0, ("A0", 5))),
             TimeSpan.FromMilliseconds(100));
 

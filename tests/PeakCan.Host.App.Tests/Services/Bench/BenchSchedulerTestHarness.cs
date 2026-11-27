@@ -98,6 +98,21 @@ internal static class BenchTestDbc
             Sig("A1", 8, 16, min: 0, max: 65535, isMuxed: true, muxValue: 1),
         },
         IsMultiplexed: true, MultiplexorSignalIndex: 0);
+
+    /// <summary>
+    /// muxed 报文：Mux(0|4) 选择器；Status(8|8) 非 muxed 常驻信号；
+    /// A0(16|16) 仅属于 m0。m1 分支没有专属 muxed 信号。
+    /// 用来区分「新分支的信号」与「所有分支都有效的非 muxed 信号」。
+    /// </summary>
+    public static Message MuxedWithAlwaysPresent() => new(
+        Id: 0x3A3u, Name: "BMS_Mixed", Dlc: 8, Sender: "ECU",
+        Signals: new[]
+        {
+            Sig("Mux", 0, 4, min: 0, max: 15, isMuxor: true),
+            Sig("Status", 8, 8),
+            Sig("A0", 16, 16, min: 0, max: 65535, isMuxed: true, muxValue: 0),
+        },
+        IsMultiplexed: true, MultiplexorSignalIndex: 0);
 }
 
 internal sealed class SchedulerHarness : IDisposable
@@ -120,6 +135,18 @@ internal sealed class SchedulerHarness : IDisposable
 
     public BenchSendTarget Target(Message message, ushort? branch, params (string Name, double Value)[] armed)
         => new(message, branch, armed.ToDictionary(x => x.Name, x => x.Value, StringComparer.Ordinal));
+
+    /// <summary>把一帧 ECU 数据灌进 hub 作为基线；默认用调度器当前通道。</summary>
+    public void PushBaseline(Message msg, byte[] data, ChannelId? channel = null)
+    {
+        var ch = channel ?? Channel;
+        var isExtended = (msg.Id & 0x80000000u) != 0u;
+        var raw = isExtended ? (msg.Id & 0x1FFFFFFFu) : (msg.Id & 0x7FFu);
+        Hub.SetSubscriptions(new[] { new BenchFrameKey(ch, raw, isExtended) });
+        Hub.OnFrame(new CanFrame(
+            new CanId(raw, isExtended ? FrameFormat.Extended : FrameFormat.Standard),
+            data, FrameFlags.None, ch, default));
+    }
 
     public void Tick() => Timers.CreatedCyclicTimers.Last().Fire();
 

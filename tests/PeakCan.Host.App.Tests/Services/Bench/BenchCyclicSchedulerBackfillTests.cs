@@ -11,23 +11,12 @@ public class BenchCyclicSchedulerBackfillTests
 {
     private static readonly byte[] EcuBaseline = { 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88 };
 
-    private static void PushBaseline(SchedulerHarness h, Message msg, byte[] data, ChannelId? ch = null)
-    {
-        var channel = ch ?? h.Channel;
-        var isExtended = (msg.Id & 0x80000000u) != 0u;
-        var raw = isExtended ? (msg.Id & 0x1FFFFFFFu) : (msg.Id & 0x7FFu);
-        h.Hub.SetSubscriptions(new[] { new BenchFrameKey(channel, raw, isExtended) });
-        h.Hub.OnFrame(new CanFrame(
-            new CanId(raw, isExtended ? FrameFormat.Extended : FrameFormat.Standard),
-            data, FrameFlags.None, channel, default));
-    }
-
     [Fact]
     public void Only_Armed_Signal_Overridden_Others_Copied_From_Baseline()
     {
         using var h = new SchedulerHarness();
         var msg = BenchTestDbc.ThreeSignals();
-        PushBaseline(h, msg, EcuBaseline);
+        h.PushBaseline(msg, EcuBaseline);
         h.Scheduler.Start(() => h.Plan(h.Target(msg, null, ("A", 0xAA))),
             TimeSpan.FromMilliseconds(100));
 
@@ -80,7 +69,7 @@ public class BenchCyclicSchedulerBackfillTests
                 BenchTestDbc.Sig("C", 16, 8), BenchTestDbc.Sig("D", 24, 8),
             },
         };
-        PushBaseline(h, msg, EcuBaseline);
+        h.PushBaseline(msg, EcuBaseline);
         h.Scheduler.Start(() => h.Plan(h.Target(msg, null, ("A", 0xAA), ("B", 0xBB), ("C", 0xCC))),
             TimeSpan.FromMilliseconds(100));
 
@@ -94,7 +83,7 @@ public class BenchCyclicSchedulerBackfillTests
     {
         using var h = new SchedulerHarness();
         var msg = BenchTestDbc.ThreeSignals();
-        PushBaseline(h, msg, EcuBaseline, ch: new ChannelId(0x52));
+        h.PushBaseline(msg, EcuBaseline, channel: new ChannelId(0x52));
         h.Scheduler.Start(() => h.Plan(h.Target(msg, null, ("A", 1))),
             TimeSpan.FromMilliseconds(100));
 
@@ -112,7 +101,7 @@ public class BenchCyclicSchedulerBackfillTests
         {
             Signals = new[] { BenchTestDbc.Sig("A", 0, 4), BenchTestDbc.Sig("B", 8, 8) },
         };
-        PushBaseline(h, msg, new byte[] { 0xA5, 0x22, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 });
+        h.PushBaseline(msg, new byte[] { 0xA5, 0x22, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 });
         h.Scheduler.Start(() => h.Plan(h.Target(msg, null, ("A", 3))),
             TimeSpan.FromMilliseconds(100));
 
@@ -135,7 +124,7 @@ public class BenchCyclicSchedulerBackfillTests
                 BenchTestDbc.Sig("B", 16, 8),
             },
         };
-        PushBaseline(h, msg, new byte[] { 0x5F, 0x99, 0x22, 0x00, 0x00, 0x00, 0x00, 0x00 });
+        h.PushBaseline(msg, new byte[] { 0x5F, 0x99, 0x22, 0x00, 0x00, 0x00, 0x00, 0x00 });
         h.Scheduler.Start(() => h.Plan(h.Target(msg, null, ("A", 0xA))),
             TimeSpan.FromMilliseconds(100));
 
@@ -159,7 +148,7 @@ public class BenchCyclicSchedulerBackfillTests
                 BenchTestDbc.Sig("B", 24, 8),
             },
         };
-        PushBaseline(h, msg, new byte[] { 0xAA, 0xBB, 0xCC, 0xDD, 0x00, 0x00, 0x00, 0x00 });
+        h.PushBaseline(msg, new byte[] { 0xAA, 0xBB, 0xCC, 0xDD, 0x00, 0x00, 0x00, 0x00 });
         h.Scheduler.Start(() => h.Plan(h.Target(msg, null, ("A", 0x1234))),
             TimeSpan.FromMilliseconds(100));
 
@@ -192,7 +181,7 @@ public class BenchCyclicSchedulerBackfillTests
         var baseline = new byte[16];
         baseline[7] = 0x01; // S64 = 1
         baseline[8] = 0xEE; // 武装卡覆盖前的旧值
-        PushBaseline(h, msg, baseline);
+        h.PushBaseline(msg, baseline);
         h.Scheduler.Start(() => h.Plan(h.Target(msg, null, ("A", 0x55))),
             TimeSpan.FromMilliseconds(100));
 
