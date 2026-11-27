@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Collections.ObjectModel;
 using System.IO;
 using System.Text.Json;
@@ -128,6 +129,26 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
     /// disposed stack.
     /// </summary>
     private ISecondaryFlashStack? _activeStack;
+
+    /// <summary>
+    /// 0 = 空闲, 1 = 已占用. <see cref="StartAsync"/> 入口用
+    /// <see cref="Interlocked.Exchange(ref int, int)"/> 原子置位：第二个并发的 Start 立即返回,
+    /// 不会重复预检/建栈。正常路径由 <c>RunFlashOnceAsync</c> 的 finally 释放; 预检或建栈前
+    /// 失败则由 <c>StartAsync</c> 的 finally 释放。
+    /// </summary>
+    private int _startGate;
+
+    /// <summary>
+    /// 本轮刷写冻结的执行上下文, 运行结束后保留到下一次启动前 (报告导出用). 预检通过且建栈前
+    /// 创建; <c>RunFlashOnceAsync</c> 只读它, 不读可变 profile。
+    /// </summary>
+    internal FlashRunContext? RunContext { get; private set; }
+
+    /// <summary>
+    /// 上一次运行 teardown 的结果 (Task 8 组装 <see cref="FlashRunResult"/> 用). teardown 失败
+    /// 只记录在这里, 不改写主 <see cref="Status"/>。
+    /// </summary>
+    internal FlashTeardownResult? LastTeardown { get; private set; }
 
     /// <summary>Read-only view of the in-flight flash stack for the params panel; null while idle.</summary>
     internal ISecondaryFlashStack? PeekActiveStack() => Volatile.Read(ref _activeStack);
@@ -340,91 +361,147 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
         Log = log;
     }
 
-    /// <summary>Start a flash run: build + attach the secondary stack, drive the executor.</summary>
+    /// <summary>
+    /// Start a flash run: preflight → freeze the run context → build + attach the secondary
+    /// stack → drive the executor.
+    /// <para>
+    /// <b>Reentrancy gate:</b> the entry acquires <see cref="_startGate"/> with
+    /// <see cref="Interlocked.Exchange(ref int, int)"/> — a second Start is refused
+    /// synchronously (returns a completed task) before any preflight, context or stack work.
+    /// <see cref="IsFlashing"/> is set even earlier than the preflight so the UI locks the
+    /// configuration the moment Start is accepted, not after the stack exists.
+    /// </para>
+    /// <para>
+    /// <b>Failure before the run body:</b> a preflight blocker publishes a Failed status and
+    /// returns without building a stack; the <c>finally</c> then clears the gate and
+    /// <see cref="IsFlashing"/> because <see cref="CurrentRunTask"/> was never assigned.
+    /// On the normal path the gate is released by <see cref="RunFlashOnceAsync"/>'s finally.
+    /// </para>
+    /// </summary>
     [RelayCommand(CanExecute = nameof(CanStart))]
-    private Task StartAsync()
+    internal Task StartAsync()
     {
-        if (IsFlashing) return Task.CompletedTask; // defensive: never build a second stack (H1).
-
-        var enabled = CurrentProfile.Steps.Where(s => s.IsEnabled).ToList();
-
-        // 副栈建立前的完整预检：无步骤、SecurityAccess 缺失/Auto/DLL 路径、手动密钥、
-        // 同寻址退化、段索引越界、固件文件/解析、编程 CAN ID 为 0 都必须在接触总线前
-        // 拦下。预检还会一次性解析固件，结果留给后续的冻结上下文（Task 4）。
-        var preflight = FlashPreflightChecker.Check(CurrentProfile, enabled,
-            _diagnosticResponseIdProvider(), File.Exists);
-        var blockers = preflight.Issues
-            .Where(i => i.Severity == PreflightSeverity.Blocker).ToList();
-        if (blockers.Count > 0)
+        // 同步占位：第二个 StartAsync 立即返回，不建第二个栈。
+        if (Interlocked.Exchange(ref _startGate, 1) == 1) return Task.CompletedTask;
+        try
         {
-            _logger.LogWarning("Flash preflight refused the run: {Blockers}",
-                string.Join("；", blockers.Select(b => b.Message)));
-            Status = FlashStatus.Failed;
-            StatusMessage = string.Join("；", blockers.Select(b =>
-                b.StepIndex >= 0 ? $"第 {b.StepIndex + 1} 步 {b.StepName}：{b.Message}" : b.Message));
-            return Task.CompletedTask;
-        }
+            if (IsFlashing)
+            {
+                Interlocked.Exchange(ref _startGate, 0);
+                return Task.CompletedTask;
+            }
+            IsFlashing = true;                 // 建栈前即进入不可编辑状态
 
-        // 警告不阻断，但必须有落点：写日志供事后定位（UI 仍正常启动刷写）。
-        var warnings = preflight.Issues
-            .Where(i => i.Severity == PreflightSeverity.Warning).ToList();
-        if (warnings.Count > 0)
+            var runId = Guid.NewGuid();
+            var enabled = CurrentProfile.Steps.Where(s => s.IsEnabled).ToList();
+
+            // 副栈建立前的完整预检：无步骤、SecurityAccess 缺失/Auto/DLL 路径、手动密钥、
+            // 同寻址退化、段索引越界、固件文件/解析、编程 CAN ID 为 0 都必须在接触总线前
+            // 拦下。预检还会一次性解析固件，结果直接进入冻结上下文。
+            var preflight = FlashPreflightChecker.Check(CurrentProfile, enabled,
+                _diagnosticResponseIdProvider(), File.Exists);
+            var blockers = preflight.Issues
+                .Where(i => i.Severity == PreflightSeverity.Blocker).ToList();
+            if (blockers.Count > 0)
+            {
+                _logger.LogWarning("Flash preflight refused the run: {Blockers}",
+                    string.Join("；", blockers.Select(b => b.Message)));
+                Status = FlashStatus.Failed;
+                StatusMessage = string.Join("；", blockers.Select(b =>
+                    b.StepIndex >= 0 ? $"第 {b.StepIndex + 1} 步 {b.StepName}：{b.Message}" : b.Message));
+                return Task.CompletedTask;
+            }
+
+            // 警告不阻断，但必须有落点：写日志供事后定位（UI 仍正常启动刷写）。
+            var warnings = preflight.Issues
+                .Where(i => i.Severity == PreflightSeverity.Warning).ToList();
+            if (warnings.Count > 0)
+            {
+                _logger.LogWarning("Flash preflight warnings: {Warnings}",
+                    string.Join("；", warnings.Select(w => w.Message)));
+            }
+
+            // 冻结执行上下文：此后 RunFlashOnceAsync 只读 context，不再触碰可变 profile。
+            var context = FlashRunContext.Create(
+                runId,
+                enabled.Select(ToSnapshot).ToList(),
+                CurrentProfile.FirmwareFiles.Select(f => new FirmwareImageFile(f.Path,
+                    f.Segments.Select(s => new FirmwareImageSegment(s.StartAddress,
+                        ImmutableArray.Create(s.Data))).ToList())).ToList(),
+                CurrentProfile.FlashDriver is { } drv
+                    ? new FlashDriverImage(drv.Path, ImmutableArray.Create(drv.Data),
+                        drv.Segments.Select(s => new FirmwareImageSegment(s.StartAddress,
+                            ImmutableArray.Create(s.Data))).ToList())
+                    : null,
+                preflight.FirmwareByStep,
+                CurrentProfile.ProgrammingCanId,
+                CurrentProfile.AutoResetOnFailure);
+            RunContext = context;
+
+            var secStep = context.Steps.FirstOrDefault(s => s.Kind == FlashStepKind.SecurityAccess);
+            ISecondaryFlashStack? stack = secStep is not null
+                ? _stackFactory.Build(secStep, context.ProgrammingCanId) : null;
+
+            stack?.AttachToRouter();
+            // Expose the run's stack to the transport-params panel (Volatile write — the panel
+            // polls from the UI thread while the run continues on thread-pool threads). Cleared
+            // in RunFlashOnceAsync's finally BEFORE teardown so a disposed stack is never visible.
+            Volatile.Write(ref _activeStack, stack);
+
+            _runCts?.Dispose();
+            _runCts = new CancellationTokenSource();
+            // MEDIUM-1: link the run's CT to ApplicationStopping so App.OnExit's host.StopAsync
+            // cascade cancels an in-flight flash (not just StopForWindowClose). The linked CTS
+            // ties the two without the run seeing StopForWindowClose's CT as the trigger.
+            _linkedLifetimeCts?.Dispose();
+            _linkedLifetimeCts = CancellationTokenSource.CreateLinkedTokenSource(
+                _runCts.Token, _lifetime.ApplicationStopping);
+            var ct = _linkedLifetimeCts.Token;
+
+            Status = FlashStatus.Running;
+            StatusMessage = "刷写中…";
+            TotalSteps = context.Steps.Count;
+            CurrentStepIndex = 0;
+            NotifyCommandCanExecute();
+
+            // MEDIUM-1: capture the in-flight run so App.OnExit can await the finally (which
+            // releases the native OEM-DLL handle) BEFORE _host.Dispose(). We can't reference
+            // StartAsync's own Task from inside its own body, so we wrap the real work in a
+            // TaskCompletionSource, assign its task to CurrentRunTask SYNCHRONOUSLY (before
+            // StartAsync yields), and return the inner async method's Task directly so the
+            // caller's await observes the TRUE terminal state (including the finally). The TCS
+            // task and the inner task settle in lockstep — when the inner finally runs, it clears
+            // CurrentRunTask AND we settle the TCS, so both the captured reference and the caller
+            // see the same completion.
+            var tcs = new TaskCompletionSource<object?>();
+            CurrentRunTask = tcs.Task;
+            return RunFlashOnceAsync(tcs, context, stack, ct);
+        }
+        finally
         {
-            _logger.LogWarning("Flash preflight warnings: {Warnings}",
-                string.Join("；", warnings.Select(w => w.Message)));
+            // 预检失败/建栈前异常也必须复位；正常路径由 RunFlashOnceAsync 的 finally 复位。
+            if (CurrentRunTask is null)
+            {
+                IsFlashing = false;
+                NotifyCommandCanExecute();
+                Interlocked.Exchange(ref _startGate, 0);
+            }
         }
-
-        var secStep = enabled.FirstOrDefault(s => s.Kind == FlashStepKind.SecurityAccess);
-
-        var snapshots = enabled.Select(ToSnapshot).ToList();
-
-        // Build the stack FIRST and attach — the run owns it for its whole lifetime,
-        // so any later pre-flight failure (e.g. missing firmware) still routes through
-        // the same finally.teardown. This keeps the teardown order invariant uniform.
-        ISecondaryFlashStack? stack = secStep is not null ? _stackFactory.Build(ToSnapshot(secStep), CurrentProfile) : null;
-        stack?.AttachToRouter();
-        // Expose the run's stack to the transport-params panel (Volatile write — the panel
-        // polls from the UI thread while the run continues on thread-pool threads). Cleared
-        // in RunFlashOnceAsync's finally BEFORE teardown so a disposed stack is never visible.
-        Volatile.Write(ref _activeStack, stack);
-
-        _runCts?.Dispose();
-        _runCts = new CancellationTokenSource();
-        // MEDIUM-1: link the run's CT to ApplicationStopping so App.OnExit's host.StopAsync
-        // cascade cancels an in-flight flash (not just StopForWindowClose). The linked CTS
-        // ties the two without the run seeing StopForWindowClose's CT as the trigger.
-        _linkedLifetimeCts?.Dispose();
-        _linkedLifetimeCts = CancellationTokenSource.CreateLinkedTokenSource(
-            _runCts.Token, _lifetime.ApplicationStopping);
-        var ct = _linkedLifetimeCts.Token;
-
-        IsFlashing = true;
-        Status = FlashStatus.Running;
-        StatusMessage = "刷写中…";
-        TotalSteps = snapshots.Count;
-        CurrentStepIndex = 0;
-        NotifyCommandCanExecute();
-
-        // MEDIUM-1: capture the in-flight run so App.OnExit can await the finally (which
-        // releases the native OEM-DLL handle) BEFORE _host.Dispose(). We can't reference
-        // StartAsync's own Task from inside its own body, so we wrap the real work in a
-        // TaskCompletionSource, assign its task to CurrentRunTask SYNCHRONOUSLY (before
-        // StartAsync yields), and return the inner async method's Task directly so the
-        // caller's await observes the TRUE terminal state (including the finally). The TCS
-        // task and the inner task settle in lockstep — when the inner finally runs, it clears
-        // CurrentRunTask AND we settle the TCS, so both the captured reference and the caller
-        // see the same completion.
-        var tcs = new TaskCompletionSource<object?>();
-        CurrentRunTask = tcs.Task;
-        return RunFlashOnceAsync(tcs, enabled, snapshots, stack, ct);
     }
 
     /// <summary>
     /// The actual flash run body, extracted so <see cref="StartAsync"/> can capture the
-    /// in-flight task for <see cref="CurrentRunTask"/> (MEDIUM-1). Runs the executor +
-    /// finally teardown and settles <paramref name="tcs"/> so the captured task reflects the
-    /// true terminal state (including the finally). Exceptions are caught here and translated
-    /// to the UI-facing Status/StatusMessage.
+    /// in-flight task for <see cref="CurrentRunTask"/> (MEDIUM-1). Drives the executor from the
+    /// frozen <paramref name="context"/> only — never from <see cref="CurrentProfile"/> — then
+    /// tears the stack down and settles <paramref name="tcs"/> so the captured task reflects the
+    /// true terminal state (including the finally).
+    /// <para>
+    /// <b>Outcome mapping:</b> <see cref="PipelineExecutor.ExecuteDetailedAsync"/> never throws a
+    /// step exception; success/cancel/failure/timeout all come back as a
+    /// <see cref="FlashExecutionSummary"/>. The VM maps <see cref="FlashExecutionSummary.Outcome"/>
+    /// to the UI status and surfaces <see cref="FlashExecutionSummary.Exception"/>'s message on
+    /// failure (Timeout has no dedicated <see cref="FlashStatus"/>, so it maps to Failed).
+    /// </para>
     /// <para>
     /// <b>Thread safety:</b> The PipelineExecutor uses <c>ConfigureAwait(false)</c> internally,
     /// so the outer catch/finally blocks run on a thread-pool thread as well.
@@ -437,8 +514,7 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
     /// </summary>
     private async Task RunFlashOnceAsync(
         TaskCompletionSource<object?> tcs,
-        List<FlashStep> enabled,
-        List<FlashStepSnapshot> snapshots,
+        FlashRunContext context,
         ISecondaryFlashStack? stack,
         CancellationToken ct)
     {
@@ -451,39 +527,61 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
         var uiContext = SynchronizationContext.Current;
         try
         {
-            // Phase 1.1: resolve firmware per-step BEFORE the executor runs — a missing/garbage
-            // file fails the run fast with a clean Failed status (no half-flash). The stack is
-            // already attached and will be torn down by the finally below. Multiple
-            // DownloadTransfer steps (flash_driver→RAM then main app, dual-file) each get their
-            // own firmware image, indexed by position in the enabled-steps list.
-            var firmwareByIndex = await LoadAllFirmwareAsync(enabled).ConfigureAwait(false);
-
-            // Phase 2: Build a flattened segment list for address resolution.
-            var allSegments = CurrentProfile.FirmwareFiles
-                .SelectMany(f => f.Segments).ToList();
+            // 段地址解析走冻结的扁平段列表（与 ToSnapshot 的 SegmentIndex 同一顺序）。
             PipelineExecutor.SegmentAddressResolver? segResolver = idx =>
-                (idx >= 0 && idx < allSegments.Count) ? allSegments[idx].StartAddress : null;
+                (idx >= 0 && idx < context.Segments.Count) ? context.Segments[idx].StartAddress : null;
 
             var driveClient = stack?.Client ??
                 throw new InvalidOperationException("Secondary stack was not built (no SecurityAccess step).");
             var progress = new Progress<FlashProgress>(OnProgress);
-            await PipelineExecutor.ExecuteAsync(
-                driveClient, snapshots,
-                (step, index) => firmwareByIndex.TryGetValue(index, out var fw) ? fw : null,
+
+            // 执行期只读 context：固件、driver、AutoReset 都是启动时冻结的值。
+            var summary = await PipelineExecutor.ExecuteDetailedAsync(
+                driveClient, context.Steps,
+                (step, index) => context.FirmwareByStep.TryGetValue(index, out var fw) ? fw : null,
                 segResolver,
-                CurrentProfile.FlashDriver,
-                CurrentProfile.AutoResetOnFailure,
+                context.FlashDriver,
+                context.AutoResetOnFailure,
                 progress, ct).ConfigureAwait(false);
-            // PipelineExecutor reports per-step; the terminal Success is signalled by absence of throw.
-            PostOrExecute(uiContext, () =>
+
+            switch (summary.Outcome)
             {
-                Status = FlashStatus.Success;
-                StatusMessage = MapProgressMessage(FlashStatus.Success, null, StatusMessage);
-            });
+                case FlashRunOutcome.Success:
+                    PostOrExecute(uiContext, () =>
+                    {
+                        Status = FlashStatus.Success;
+                        StatusMessage = MapProgressMessage(FlashStatus.Success, null, StatusMessage);
+                    });
+                    break;
+
+                case FlashRunOutcome.Cancelled:
+                    PostOrExecute(uiContext, () =>
+                    {
+                        Status = FlashStatus.Cancelled;
+                        StatusMessage = MapProgressMessage(FlashStatus.Cancelled, null, StatusMessage);
+                    });
+                    break;
+
+                // Timeout has no dedicated FlashStatus — it is a failure for the operator.
+                case FlashRunOutcome.Timeout:
+                case FlashRunOutcome.Failed:
+                default:
+                    var failureMessage = summary.Exception?.Message ?? "刷写失败。";
+                    if (summary.Exception is { } failure)
+                        _logger.LogError(failure, "Flash run failed.");
+                    PostOrExecute(uiContext, () =>
+                    {
+                        Status = FlashStatus.Failed;
+                        StatusMessage = failureMessage;
+                    });
+                    break;
+            }
+
             tcs.SetResult(null);
         }
         catch (OperationCanceledException)
         {
+            // 防御：ExecuteDetailedAsync 已把取消收进 summary；这里兜住执行器之外的取消。
             PostOrExecute(uiContext, () =>
             {
                 Status = FlashStatus.Cancelled;
@@ -510,8 +608,9 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
             // calls — thread-safe and not UI-bound. The params panel is detached FIRST so
             // it never observes a disposed stack.
             Volatile.Write(ref _activeStack, null);
-            stack?.DetachFromRouter();
-            stack?.Dispose();
+            // teardown 包 try/catch：失败只记录到 LastTeardown（Task 8 报告用），
+            // 不改写主 Status —— teardown 与主结果/自动复位是平级的。
+            LastTeardown = TeardownStack(stack);
             // UI-bound state writes must go through the captured SynchronizationContext.
             PostOrExecute(uiContext, () =>
             {
@@ -521,6 +620,34 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
                 // completed — App.OnExit's await has observed the terminal state.
                 CurrentRunTask = null;
             });
+            // 正常路径释放启动占位（预检/建栈前失败的位置在 StartAsync 的 finally）。
+            Interlocked.Exchange(ref _startGate, 0);
+        }
+    }
+
+    /// <summary>
+    /// 拆除副栈并记录结果。Detach→Dispose 的严格顺序不变；任一步抛异常都不向 finally 传播，
+    /// 只返回失败结果（同时尽力 Dispose，避免 native 句柄泄漏）。
+    /// </summary>
+    private FlashTeardownResult TeardownStack(ISecondaryFlashStack? stack)
+    {
+        if (stack is null) return new FlashTeardownResult(true, null);
+        try
+        {
+            stack.DetachFromRouter();
+            stack.Dispose();
+            return new FlashTeardownResult(true, null);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Flash stack teardown failed.");
+            // Detach 失败时仍尝试 Dispose（SecondaryFlashStack.Dispose 自身也会防御性 detach）。
+            try { stack.Dispose(); }
+            catch (Exception disposeEx)
+            {
+                _logger.LogWarning(disposeEx, "Flash stack Dispose failed after a teardown error.");
+            }
+            return new FlashTeardownResult(false, ex.Message);
         }
     }
 
@@ -532,56 +659,6 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
         }
         var bytes = await File.ReadAllBytesAsync(dlStep.FirmwarePath).ConfigureAwait(false);
         return FirmwareFileParser.Parse(bytes);
-    }
-
-    /// <summary>
-    /// Pre-load firmware for every enabled DownloadTransfer step, keyed by its index in the
-    /// enabled-steps list. Same file path is read once (dedup via <paramref name="seenPaths"/>).
-    /// The executor's per-step resolver uses the index to return the correct image — this is
-    /// robust to two DownloadTransfer steps with identical parameters (which would collide as
-    /// snapshot-value dictionary keys, since <see cref="FlashStepSnapshot"/> carries no
-    /// FirmwarePath). Steps with empty FirmwarePath are skipped; the executor throws
-    /// InvalidOperationException when it hits them.
-    /// </summary>
-    private async Task<Dictionary<int, FirmwareImage>> LoadAllFirmwareAsync(List<FlashStep> enabledSteps)
-    {
-        var dict = new Dictionary<int, FirmwareImage>();
-        // C-3/C-4 fix: Phase 2 path uses FirmwareFiles + SegmentIndex (primary).
-        // Phase 1.1 path uses FirmwarePath (backward compat, now uses ParseFile for HEX/S19).
-        var firmwareByPath = new Dictionary<string, FirmwareImage>();
-
-        for (int i = 0; i < enabledSteps.Count; i++)
-        {
-            var step = enabledSteps[i];
-            if (step.Kind != FlashStepKind.DownloadTransfer) continue;
-
-            // Phase 2: resolve from FirmwareFiles + SegmentIndex (the primary UI path).
-            if (step.Download is { } dl && dl.SegmentIndex >= 0)
-            {
-                var seg = SegmentAtIndex(dl.SegmentIndex);
-                if (seg is null)
-                    throw new InvalidOperationException(
-                        $"DownloadTransfer step {i} references SegmentIndex {dl.SegmentIndex} which is out of range.");
-                // Segment.Data is the parsed payload (from ParseFile at AddFirmwareFile time).
-                dict[i] = FirmwareFileParser.Parse(seg.Data);
-                continue;
-            }
-
-            // Phase 1.1 backward compat: read from FirmwarePath.
-            if (string.IsNullOrWhiteSpace(step.FirmwarePath)) continue;
-            if (!firmwareByPath.TryGetValue(step.FirmwarePath, out var parsed))
-            {
-                // C-3 fix: use ParseFile (format-detecting) instead of Parse (raw binary only).
-                // This correctly handles .hex/.s19 files referenced via FirmwarePath.
-                var file = FirmwareFileParser.ParseFile(step.FirmwarePath);
-                // Flatten all segments into a single image for the legacy single-address path.
-                var allBytes = file.Segments.SelectMany(s => s.Data).ToArray();
-                parsed = FirmwareFileParser.Parse(allBytes);
-                firmwareByPath[step.FirmwarePath] = parsed;
-            }
-            dict[i] = parsed;
-        }
-        return dict;
     }
 
     private bool CanStart() => !IsFlashing;
@@ -602,6 +679,12 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
     }
 
     private bool CanStop() => IsFlashing;
+
+    /// <summary>
+    /// 配置区是否可编辑：仅空闲时为 true。运行中（含预检后、建栈前）为 false，UI 据此锁住
+    /// CAN ID / 固件 / driver / 步骤等配置控件（绑定见 Task 5）。
+    /// </summary>
+    public bool IsConfigEditable => !IsFlashing;
 
     // ---- firmware file + flash driver loading (Phase 2) ----
 

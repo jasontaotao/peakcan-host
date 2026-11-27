@@ -184,7 +184,8 @@ public sealed partial class UdsViewModel : ObservableObject
     /// </summary>
     private sealed class NoOpSecondaryFlashStackFactory : ISecondaryFlashStackFactory
     {
-        public ISecondaryFlashStack Build(CoreFlashPipeline.FlashStepSnapshot securityStep, FlashProfile profile)
+        public ISecondaryFlashStack Build(CoreFlashPipeline.FlashStepSnapshot securityStep,
+            PeakCan.HIL.Core.Uds.IsoTp.CanIdConfig programmingCanId)
             => throw new NotImplementedException(
                 "Flash is not available — this UdsViewModel was constructed via the " +
                 "back-compat ctor without a real flash-stack factory. Use the DI ctor " +

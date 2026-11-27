@@ -34,7 +34,7 @@ public sealed class TransportParamsEditingTests : IDisposable
 
     private sealed class RefusingFactory : ISecondaryFlashStackFactory
     {
-        public ISecondaryFlashStack Build(FlashStepSnapshot securityStep, FlashProfile profile)
+        public ISecondaryFlashStack Build(FlashStepSnapshot securityStep, CanIdConfig programmingCanId)
             => throw new NotImplementedException();
     }
 

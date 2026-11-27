@@ -128,7 +128,7 @@ public sealed class FlashPanelViewModelTests
     private sealed class StallingFactory : ISecondaryFlashStackFactory
     {
         public StallingFlashStack LastStack { get; private set; } = new();
-        public ISecondaryFlashStack Build(FlashStepSnapshot securityStep, FlashProfile profile)
+        public ISecondaryFlashStack Build(FlashStepSnapshot securityStep, CanIdConfig programmingCanId)
         {
             LastStack = new StallingFlashStack();
             return LastStack;
@@ -141,8 +141,11 @@ public sealed class FlashPanelViewModelTests
         // Real fast-positive client (not a NSubstitute proxy): UdsClient has no
         // parameterless ctor so Substitute.For<UdsClient>() throws, and a subclass
         // is the test-double pattern already established by PipelineExecutorTests.
-        public UdsClient Client { get; } = new FastPositiveUdsClient();
+        // Tests that need a failing/stalling transfer inject their own client.
+        public UdsClient Client { get; }
         public IsoTpLayer Transport { get; } = new(new CanIdConfig { RequestId = 0x7E2, ResponseId = 0x7EA }, _ => { });
+
+        public RecordingFlashStack(UdsClient? client = null) => Client = client ?? new FastPositiveUdsClient();
 
         public void AttachToRouter() => CallOrder.Add("attach");
         public void DetachFromRouter() => CallOrder.Add("detach");
@@ -151,13 +154,20 @@ public sealed class FlashPanelViewModelTests
 
     private sealed class RecordingFactory : ISecondaryFlashStackFactory
     {
-        public readonly List<(FlashStepSnapshot, FlashProfile)> Calls = new();
+        public readonly List<(FlashStepSnapshot Step, CanIdConfig ProgrammingCanId)> Calls = new();
         public RecordingFlashStack LastStack { get; private set; } = new();
 
-        public ISecondaryFlashStack Build(FlashStepSnapshot securityStep, FlashProfile profile)
+        /// <summary>Build 开头回调——让测试观察"建栈瞬间"的 UI 状态（Task 5 配置门禁用）。</summary>
+        public Action? OnBuild { get; set; }
+
+        /// <summary>替换 RecordingFlashStack.Client，供失败/取消场景注入专用客户端（Task 7 复用）。</summary>
+        public UdsClient? ClientOverride { get; set; }
+
+        public ISecondaryFlashStack Build(FlashStepSnapshot securityStep, CanIdConfig programmingCanId)
         {
-            Calls.Add((securityStep, profile));
-            LastStack = new RecordingFlashStack();
+            OnBuild?.Invoke();
+            Calls.Add((securityStep, programmingCanId));
+            LastStack = new RecordingFlashStack(ClientOverride);
             return LastStack;
         }
     }
@@ -184,6 +194,10 @@ public sealed class FlashPanelViewModelTests
         {
             CurrentProfile = FlashProfile.CreateDefault(),
         };
+        // 预检要求 SecurityAccess 可用：默认模板的 Manual 密钥为空会被拦下。
+        // 分组参数是 UI 绑定/预检的真实来源，flat 字段由 ToSnapshot 兼容读取。
+        vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.SecurityAccess)
+            .SecurityAccess!.ManualKeyHex = "AABBCCDD";
         return new FlashViewModelTestContext(factory, vm);
     }
 
@@ -251,10 +265,10 @@ public sealed class FlashPanelViewModelTests
 
             await ctx.Vm.StartCommand.ExecuteAsync(null);
 
-            // Stack was built exactly once with the SecurityAccess step + the profile.
+            // Stack was built exactly once with the SecurityAccess step + the frozen programming ids.
             ctx.Factory.Calls.Should().HaveCount(1);
-            ctx.Factory.Calls[0].Item1.Kind.Should().Be(FlashStepKind.SecurityAccess);
-            ctx.Factory.Calls[0].Item2.Should().BeSameAs(ctx.Vm.CurrentProfile);
+            ctx.Factory.Calls[0].Step.Kind.Should().Be(FlashStepKind.SecurityAccess);
+            ctx.Factory.Calls[0].ProgrammingCanId.Should().Be(ctx.Vm.CurrentProfile.ProgrammingCanId);
 
             // Teardown after success: attach → detach → dispose (the dispose order).
             var order = ctx.Factory.LastStack.CallOrder;
@@ -1065,6 +1079,67 @@ public sealed class FlashPanelViewModelTests
         {
             if (File.Exists(tmp)) File.Delete(tmp);
         }
+    }
+
+    // ---- Task 4: frozen run context + start gate + preflight gate ----
+
+    [Fact]
+    public async Task Run_Uses_Frozen_Context_Not_Live_Profile()
+    {
+        var ctx = Create();
+        var tmp = Path.Combine(Path.GetTempPath(), $"frozen_{Guid.NewGuid():N}.bin");
+        await File.WriteAllBytesAsync(tmp, new byte[] { 1, 2, 3, 4 });
+        try
+        {
+            var dl = ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.DownloadTransfer);
+            dl.FirmwarePath = tmp;
+
+            // StartAsync 的预检/上下文/建栈是同步阶段：返回时上下文已冻结。
+            var run = ctx.Vm.StartAsync();
+            dl.FirmwarePath = null!;                // 运行中改配置
+
+            await run;
+            ctx.Vm.Status.Should().Be(FlashStatus.Success);
+            ctx.Vm.RunContext.Should().NotBeNull("预检通过后必须冻结执行上下文");
+        }
+        finally { File.Delete(tmp); }
+    }
+
+    [Fact]
+    public async Task Preflight_Failure_Resets_IsFlashing_And_Skips_Factory()
+    {
+        var ctx = Create();
+        ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.DownloadTransfer)
+            .FirmwarePath = @"C:\does-not-exist\fw.bin";
+
+        await ctx.Vm.StartAsync();
+
+        ctx.Vm.IsFlashing.Should().BeFalse();
+        ctx.Vm.IsConfigEditable.Should().BeTrue();
+        ctx.Vm.Status.Should().Be(FlashStatus.Failed);
+        ctx.Vm.StatusMessage.Should().Contain("不存在", "阻断项文案要能定位缺失的固件文件");
+        ctx.Factory.Calls.Should().BeEmpty("预检失败必须不建栈");
+    }
+
+    [Fact]
+    public async Task Double_Start_Builds_Stack_Once()
+    {
+        var ctx = Create();
+        var tmp = Path.Combine(Path.GetTempPath(), $"double_{Guid.NewGuid():N}.bin");
+        await File.WriteAllBytesAsync(tmp, new byte[] { 1, 2, 3, 4 });
+        try
+        {
+            ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.DownloadTransfer)
+                .FirmwarePath = tmp;
+
+            var first = ctx.Vm.StartAsync();
+            var second = ctx.Vm.StartAsync();       // 同步占位：第二次直接返回
+
+            ctx.Factory.Calls.Should().ContainSingle();
+            await Task.WhenAll(first, second);
+            ctx.Vm.IsFlashing.Should().BeFalse("运行结束后必须释放启动占位");
+        }
+        finally { File.Delete(tmp); }
     }
 
     // ---- window/singleton lifecycle (v3.49.x PATCH: decouple VM lifetime from window instances) ----

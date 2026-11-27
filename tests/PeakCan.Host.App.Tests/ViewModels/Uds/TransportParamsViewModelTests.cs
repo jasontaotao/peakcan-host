@@ -55,7 +55,7 @@ public sealed class TransportParamsViewModelTests
     /// <summary>Refusing factory — the params VM never builds stacks; Start is not exercised here.</summary>
     private sealed class RefusingFactory : ISecondaryFlashStackFactory
     {
-        public ISecondaryFlashStack Build(FlashStepSnapshot securityStep, FlashProfile profile)
+        public ISecondaryFlashStack Build(FlashStepSnapshot securityStep, CanIdConfig programmingCanId)
             => throw new NotImplementedException("params-panel tests never start a flash run.");
     }
 
