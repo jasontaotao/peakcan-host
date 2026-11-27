@@ -9,6 +9,12 @@ public class UdsException : Exception
     public UdsException(string message, Exception inner) : base(message, inner) { }
 }
 
+/// <summary>Thrown when the ECU does not answer within the P2/P2* budget.</summary>
+public sealed class UdsTimeoutException : UdsException
+{
+    public UdsTimeoutException(string message) : base(message) { }
+}
+
 /// <summary>
 /// UDS negative response exception. Thrown when ECU responds with NRC.
 /// </summary>

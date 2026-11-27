@@ -122,6 +122,11 @@ public sealed class FlashProfile
         // Pre-scan the raw text: the removed SubFunction is unknown to the typed model,
         // so only JsonDocument can still see it.
         var warnings = new List<string>();
+        // Phase 2 grouped SecurityAccess params postdate legacy profiles. The JsonConstructor
+        // creates a default group, so without a migration the grouped-first consumers would
+        // ignore a legacy profile's flat Mode/DllPath/ManualKeyHex. Remember which steps need
+        // the flat → group copy after deserialization (one entry per raw step, same order).
+        var legacySecurityAccessSteps = new List<bool>();
         using (var doc = JsonDocument.Parse(json))
         {
             if (doc.RootElement.TryGetProperty(nameof(Steps), out var steps) &&
@@ -129,7 +134,18 @@ public sealed class FlashProfile
             {
                 foreach (var step in steps.EnumerateArray())
                 {
-                    if (step.ValueKind != JsonValueKind.Object) continue;
+                    if (step.ValueKind != JsonValueKind.Object)
+                    {
+                        legacySecurityAccessSteps.Add(false);
+                        continue;
+                    }
+
+                    legacySecurityAccessSteps.Add(
+                        step.TryGetProperty("Kind", out var securityKind) &&
+                        securityKind.ValueKind == JsonValueKind.Number &&
+                        securityKind.GetInt32() == (int)FlashStepKind.SecurityAccess &&
+                        !step.TryGetProperty("SecurityAccess", out _));
+
                     // Only DTC steps carried SubFunction; Kind is serialized numerically.
                     if (!step.TryGetProperty("Kind", out var kind) ||
                         kind.ValueKind != JsonValueKind.Number ||
@@ -151,6 +167,27 @@ public sealed class FlashProfile
 
         var profile = JsonSerializer.Deserialize<FlashProfile>(json, JsonOptions)
                       ?? throw new JsonException("FlashProfile deserialized to null.");
+
+        // Legacy profile without a SecurityAccess group: copy the flat fields into the group
+        // created by the JsonConstructor, so preflight/factory/executor (grouped-first) see
+        // the operator's actual mode/path instead of the Manual/empty default.
+        if (profile.Steps is { } profileSteps)
+        {
+            for (int i = 0; i < profileSteps.Count && i < legacySecurityAccessSteps.Count; i++)
+            {
+                if (!legacySecurityAccessSteps[i]) continue;
+                var step = profileSteps[i];
+                if (step.Kind != FlashStepKind.SecurityAccess || step.SecurityAccess is not { } group)
+                    continue;
+
+                group.Level = step.SecurityLevel;
+                group.Mode = step.SecurityMode;
+                group.ManualKeyHex = step.ManualKeyHex;
+                group.DllPath = step.DllPath;
+                group.SeedLength = step.SeedLength;
+            }
+        }
+
         migrationWarnings = warnings;
         return profile;
     }

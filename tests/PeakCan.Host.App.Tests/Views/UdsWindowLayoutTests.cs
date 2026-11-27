@@ -241,4 +241,143 @@ public sealed class UdsWindowLayoutTests
                                     && t.Contains("独立于诊断", StringComparison.Ordinal),
             "刷写页 CAN-ID 行必须标明是编程寻址、与诊断寻址独立");
     }
+
+    /// <summary>
+    /// <b>刷写进度/失败位置的可见性契约（Task 7）。</b>
+    /// <para>
+    /// 状态行下方必须有"当前步骤 x/y：名称"，失败时显示结构化明细。绑定名写错时
+    /// WPF 静默失败，用户只会看到空白——所以这里按声明逐项钉住。
+    /// </para>
+    /// </summary>
+    [Fact]
+    public void Flash_Shows_Current_Step_And_Failure_Detail()
+    {
+        var tab = UdsWindow().Descendants(P + "TabItem")
+            .Single(t => (string?)t.Attribute("Header") == "刷写");
+
+        var runs = tab.Descendants(P + "Run")
+            .Select(r => (string?)r.Attribute("Text"))
+            .Where(t => t is not null)
+            .ToList();
+
+        runs.Should().Contain(t => t!.Contains("Flash.CurrentStepIndex", StringComparison.Ordinal),
+            "状态行下要有「当前步骤 x/y」的 x");
+        runs.Should().Contain(t => t!.Contains("Flash.TotalSteps", StringComparison.Ordinal),
+            "状态行下要有「当前步骤 x/y」的 y");
+        runs.Should().Contain(t => t!.Contains("Flash.CurrentStepName", StringComparison.Ordinal),
+            "状态行下要显示当前步骤名称");
+
+        var detailRun = tab.Descendants(P + "Run")
+            .SingleOrDefault(r => ((string?)r.Attribute("Text"))?
+                .Contains("Flash.FailureDetailText", StringComparison.Ordinal) == true);
+        detailRun.Should().NotBeNull("失败时必须显示结构化明细文本");
+
+        var detailBlock = detailRun!.Ancestors(P + "TextBlock").FirstOrDefault();
+        detailBlock.Should().NotBeNull("明细文本必须在 TextBlock 里");
+        ((string?)detailBlock!.Attribute("Visibility")).Should()
+            .Contain("NonEmptyStringToVisibilityConverter",
+                "空字符串/null 明细时序里都必须收起，否则界面留一行「失败步骤：（）」；" +
+                "NullToVisibilityConverter 只收 null，空字符串仍会显示空行");
+
+        runs.Should().Contain(t => t!.Contains("Flash.FailedStepName", StringComparison.Ordinal),
+            "失败行要说明是哪个步骤失败");
+    }
+
+    /// <summary>
+    /// <b>刷写配置锁定边界（Task 5）。</b>
+    /// <para>
+    /// 配置锁定只靠一个容器的 <c>IsEnabled="{Binding Flash.IsConfigEditable}"</c>：
+    /// 它必须包住所有配置控件（CAN ID、保存/加载、步骤列表……），同时
+    /// <b>不能</b>包住启动/停止、状态文本、进度条——否则刷写期间没法停止、也看不到进度。
+    /// 若有人图省事把整个刷写页塞进这个容器，下面「不得是后代」的断言会立刻变红。
+    /// </para>
+    /// </summary>
+    [Fact]
+    public void Flash_config_lock_container_scopes_only_the_editable_controls()
+    {
+        var tab = UdsWindow().Descendants(P + "TabItem")
+            .Single(t => (string?)t.Attribute("Header") == "刷写");
+
+        var lockContainer = tab.Descendants()
+            .SingleOrDefault(e => (string?)e.Attribute("IsEnabled") == "{Binding Flash.IsConfigEditable}");
+        lockContainer.Should().NotBeNull(
+            "刷写页必须有且只有一个 IsEnabled 绑定到 Flash.IsConfigEditable 的配置容器");
+
+        // 非配置控件：运行中必须继续可用/可见 → 不得是锁定容器的后代。
+        lockContainer!.Descendants(P + "Button")
+            .Should().NotContain(b => (string?)b.Attribute("Content") == "启动",
+                "启动按钮必须留在锁定容器外");
+        lockContainer.Descendants(P + "Button")
+            .Should().NotContain(b => (string?)b.Attribute("Content") == "停止",
+                "停止按钮必须留在锁定容器外，否则刷写中无法停止");
+        lockContainer.Descendants(P + "Run")
+            .Should().NotContain(r => (string?)r.Attribute("Text") == "状态：",
+                "状态文本必须留在锁定容器外，运行中要能看到进展");
+        lockContainer.Descendants(P + "ProgressBar")
+            .Should().BeEmpty("进度条不能随配置一起被禁用");
+
+        // 配置控件：必须在锁定容器内。
+        lockContainer.Descendants(P + "Button")
+            .Should().Contain(b => (string?)b.Attribute("Content") == "保存配置",
+                "保存配置属于配置操作，必须在锁定范围内");
+        lockContainer.Descendants(P + "Button")
+            .Should().Contain(b => (string?)b.Attribute("Content") == "加载配置",
+                "加载配置属于配置操作，必须在锁定范围内");
+        lockContainer.Descendants(P + "TextBox")
+            .Should().Contain(t => (((string?)t.Attribute("Text")) ?? string.Empty)
+                    .Contains("ProgrammingCanId.RequestId", StringComparison.Ordinal),
+                "CAN ID 区必须在锁定范围内");
+        lockContainer.Descendants(P + "ListBox")
+            .Should().Contain(l => (((string?)l.Attribute("ItemsSource")) ?? string.Empty)
+                    .Contains("CurrentProfile.Steps", StringComparison.Ordinal),
+                "步骤列表必须在锁定范围内");
+    }
+
+    /// <summary>
+    /// <b>报告导出按钮（Task 8）。</b>它属于运行后的动作，不是配置：必须在启动/停止旁、
+    /// 配置锁容器之外，否则刷写中被禁用就无法导出刚跑完那轮的报告。
+    /// </summary>
+    [Fact]
+    public void Flash_Exposes_Report_Export_Outside_The_Config_Lock()
+    {
+        var tab = UdsWindow().Descendants(P + "TabItem")
+            .Single(t => (string?)t.Attribute("Header") == "刷写");
+
+        var export = tab.Descendants(P + "Button")
+            .SingleOrDefault(b => (string?)b.Attribute("Content") == "导出报告");
+        export.Should().NotBeNull("结束后必须能导出报告");
+        ((string?)export!.Attribute("Command")).Should().Be("{Binding Flash.ExportReportCommand}",
+            "绑定名写错时 WPF 静默失败，按钮点了没反应");
+
+        export.Ancestors()
+            .Should().NotContain(e => (string?)e.Attribute("IsEnabled") == "{Binding Flash.IsConfigEditable}",
+                "导出报告不是配置操作，不能随配置一起锁住");
+    }
+
+    /// <summary>
+    /// <b>「当前步骤」行（Task 8 修复 Task 7 遗留）。</b>成功后 <c>CurrentStepName</c> 被清空，
+    /// 但 x/y 仍在，原实现会留一行「当前步骤 5/5：」。可见性必须由名称非空驱动，
+    /// 且转换器要在本页本地注册（测试不加载 App.xaml）。
+    /// </summary>
+    [Fact]
+    public void Flash_Current_Step_Row_Hides_When_Name_Is_Empty()
+    {
+        var tab = UdsWindow().Descendants(P + "TabItem")
+            .Single(t => (string?)t.Attribute("Header") == "刷写");
+
+        var nameRun = tab.Descendants(P + "Run")
+            .SingleOrDefault(r => ((string?)r.Attribute("Text"))?
+                .Contains("Flash.CurrentStepName", StringComparison.Ordinal) == true);
+        nameRun.Should().NotBeNull("当前步骤行必须显示名称");
+
+        var row = nameRun!.Ancestors(P + "TextBlock").FirstOrDefault();
+        row.Should().NotBeNull();
+        ((string?)row!.Attribute("Visibility")).Should()
+            .Contain("NonEmptyStringToVisibilityConverter",
+                "名称为空（成功终态）时整行必须收起");
+
+        tab.Descendants()
+            .Should().Contain(e => (string?)e.Attribute(X + "Key") == "NonEmptyStringToVisibilityConverter",
+                "转换器必须在刷写页本地注册，否则 XAML 解析即失败");
+    }
 }

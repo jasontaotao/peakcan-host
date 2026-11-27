@@ -90,7 +90,7 @@ public sealed class SecondaryFlashStackTests
     [Fact]
     public void Factory_Build_Null_Step_Throws()
     {
-        var act = () => CreateFactory().Build(null!, Profile);
+        var act = () => CreateFactory().Build(null!, Profile.ProgrammingCanId);
         act.Should().Throw<ArgumentNullException>();
     }
 
@@ -108,8 +108,8 @@ public sealed class SecondaryFlashStackTests
     {
         var factory = CreateFactory();
 
-        var first = factory.Build(SecurityStep(SecurityAccessMode.Manual), Profile);
-        var second = factory.Build(SecurityStep(SecurityAccessMode.Manual), Profile);
+        var first = factory.Build(SecurityStep(SecurityAccessMode.Manual), Profile.ProgrammingCanId);
+        var second = factory.Build(SecurityStep(SecurityAccessMode.Manual), Profile.ProgrammingCanId);
         try
         {
             // 模拟第一次刷写协商出一组非默认值。
@@ -130,7 +130,7 @@ public sealed class SecondaryFlashStackTests
     }
 
     [Fact]
-    public void Factory_Build_Null_Profile_Throws()
+    public void Factory_Build_Null_CanId_Throws()
     {
         var act = () => CreateFactory().Build(SecurityStep(SecurityAccessMode.Manual), null!);
         act.Should().Throw<ArgumentNullException>();
@@ -143,7 +143,7 @@ public sealed class SecondaryFlashStackTests
     {
         var factory = CreateFactory();
 
-        var stack = factory.Build(SecurityStep(SecurityAccessMode.Manual), Profile);
+        var stack = factory.Build(SecurityStep(SecurityAccessMode.Manual), Profile.ProgrammingCanId);
 
         stack.Should().NotBeNull();
         stack.Client.Should().NotBeNull(
@@ -164,7 +164,7 @@ public sealed class SecondaryFlashStackTests
         var profile = FlashProfile.CreateDefault();
         profile.ProgrammingCanId = new CanIdConfig { RequestId = 0x714, ResponseId = 0x760 };
 
-        var stack = CreateFactory().Build(SecurityStep(SecurityAccessMode.Manual), profile);
+        var stack = CreateFactory().Build(SecurityStep(SecurityAccessMode.Manual), profile.ProgrammingCanId);
         stack.Dispose();
 
         // Indirect assertion: a successful Manual build on the programming pair proves the
@@ -172,6 +172,39 @@ public sealed class SecondaryFlashStackTests
         // check is that Build does not throw on a programming pair (it WOULD collide only on the
         // wire at flash time; the construction is correct). The FlashProfileTests cover the
         // pair's default values directly.
+    }
+
+    // ---- Phase 2: grouped snapshot is the source of truth (UI binds SecurityAccess.*) ----
+
+    [Fact]
+    public void Build_Reads_Grouped_Download_Mode_Over_Stale_Flat_Fields()
+    {
+        // UI 编辑分组字段；扁平字段只在构造时同步。分组=Dll + 空路径必须走 Dll 分支
+        // 并在 native load 前拒绝——若读旧扁平 Manual 会静默建出占位算法。
+        var step = SecurityStep(SecurityAccessMode.Manual) with
+        {
+            SecurityAccess = new SecurityAccessSnapshot(
+                0x01, SecurityAccessMode.Dll, ManualKeyHex: "", DllPath: "", SeedLength: null),
+        };
+
+        var act = () => CreateFactory().Build(step, Profile.ProgrammingCanId);
+
+        act.Should().Throw<InvalidOperationException>().WithMessage("*DLL path*");
+    }
+
+    [Fact]
+    public void Build_Reads_Grouped_Manual_Mode_Over_Stale_Flat_Dll()
+    {
+        // 反向：分组=Manual 时不得因为旧扁平字段是 Dll + 空路径而拒绝启动。
+        var step = SecurityStep(SecurityAccessMode.Dll, dllPath: "") with
+        {
+            SecurityAccess = new SecurityAccessSnapshot(
+                0x01, SecurityAccessMode.Manual, ManualKeyHex: "AABB", DllPath: "", SeedLength: null),
+        };
+
+        var act = () => CreateFactory().Build(step, Profile.ProgrammingCanId);
+
+        act.Should().NotThrow();
     }
 
     // ---- Dll mode: missing path refuses BEFORE native load ----
@@ -184,7 +217,7 @@ public sealed class SecondaryFlashStackTests
         // leaks before the throw — the guard in the factory is responsible for cleanup.
         var factory = CreateFactory();
 
-        var act = () => factory.Build(SecurityStep(SecurityAccessMode.Dll, dllPath: ""), Profile);
+        var act = () => factory.Build(SecurityStep(SecurityAccessMode.Dll, dllPath: ""), Profile.ProgrammingCanId);
 
         act.Should().Throw<InvalidOperationException>(
             "Dll mode needs a path; an empty path is an operator config error, surfaced clearly.");
@@ -200,7 +233,7 @@ public sealed class SecondaryFlashStackTests
         // construct a Placeholder-bound stack pretending to support Auto.
         var factory = CreateFactory();
 
-        var act = () => factory.Build(SecurityStep(SecurityAccessMode.Auto), Profile);
+        var act = () => factory.Build(SecurityStep(SecurityAccessMode.Auto), Profile.ProgrammingCanId);
 
         act.Should().Throw<NotImplementedException>();
     }
@@ -212,7 +245,7 @@ public sealed class SecondaryFlashStackTests
     {
         var router = new ChannelRouter();
         var factory = CreateFactory(router: router);
-        var stack = factory.Build(SecurityStep(SecurityAccessMode.Manual), Profile);
+        var stack = factory.Build(SecurityStep(SecurityAccessMode.Manual), Profile.ProgrammingCanId);
         try
         {
             stack.AttachToRouter();
@@ -231,7 +264,7 @@ public sealed class SecondaryFlashStackTests
     {
         var router = new ChannelRouter();
         var factory = CreateFactory(router: router);
-        var stack = factory.Build(SecurityStep(SecurityAccessMode.Manual), Profile);
+        var stack = factory.Build(SecurityStep(SecurityAccessMode.Manual), Profile.ProgrammingCanId);
 
         stack.AttachToRouter();
         // The contract invariant: Dispose must DetachFromRouter FIRST (before client/isoTp
@@ -247,7 +280,7 @@ public sealed class SecondaryFlashStackTests
     [Fact]
     public void DetachFromRouter_Before_Attach_Is_NoOp()
     {
-        var stack = CreateFactory().Build(SecurityStep(SecurityAccessMode.Manual), Profile);
+        var stack = CreateFactory().Build(SecurityStep(SecurityAccessMode.Manual), Profile.ProgrammingCanId);
         try
         {
             // Detaching a never-attached stack must not throw — the VM may call this in a

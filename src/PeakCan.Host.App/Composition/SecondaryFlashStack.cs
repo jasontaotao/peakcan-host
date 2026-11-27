@@ -164,7 +164,7 @@ internal sealed class SecondaryFlashStack : ISecondaryFlashStack
 /// Production <see cref="ISecondaryFlashStackFactory"/>: resolves the shared send/router
 /// singletons from DI once at construction, then builds a fresh <see cref="SecondaryFlashStack"/>
 /// per <see cref="Build"/> call with a freshly-constructed IsoTpLayer + UdsClient + key algorithm
-/// for the given profile's programming CAN-ID pair and SecurityAccess step.
+/// for the given frozen programming CAN-ID pair and SecurityAccess step snapshot.
 /// <para>
 /// Registered as a DI singleton in <c>AppHostBuilder</c> so the
 /// <see cref="FlashPanelViewModel"/> receives the same factory across the app lifetime but a
@@ -222,19 +222,19 @@ internal sealed class SecondaryFlashStackFactory : ISecondaryFlashStackFactory
     }
 
     /// <inheritdoc/>
-    public ISecondaryFlashStack Build(FlashStepSnapshot securityStep, FlashProfile profile)
+    public ISecondaryFlashStack Build(FlashStepSnapshot securityStep, CanIdConfig programmingCanId)
     {
         ArgumentNullException.ThrowIfNull(securityStep);
-        ArgumentNullException.ThrowIfNull(profile);
+        ArgumentNullException.ThrowIfNull(programmingCanId);
 
-        // Secondary IsoTpLayer: programming CAN-ID pair from the profile. The sendFrame
-        // delegate mirrors AppHostBuilder's diagnostic-IsoTp factory (line 200) verbatim:
-        // forward to the SAME CoreSendService singleton (rate-limit exempt — ISO-TP owns
-        // its STmin pacing; gating here breaks the transport state machine), ConfigureAwait(false)
-        // to avoid STA capture on the WPF UI thread, and narrow-catch so a send failure is
-        // logged exactly once via the layer's own LogIsoTpSendFailed.
+        // Secondary IsoTpLayer: frozen programming CAN-ID pair from the run context. The
+        // sendFrame delegate mirrors AppHostBuilder's diagnostic-IsoTp factory (line 200)
+        // verbatim: forward to the SAME CoreSendService singleton (rate-limit exempt —
+        // ISO-TP owns its STmin pacing; gating here breaks the transport state machine),
+        // ConfigureAwait(false) to avoid STA capture on the WPF UI thread, and narrow-catch
+        // so a send failure is logged exactly once via the layer's own LogIsoTpSendFailed.
         var isoTp = new IsoTpLayer(
-            profile.ProgrammingCanId,
+            programmingCanId,
             async frame =>
             {
                 try
@@ -254,21 +254,29 @@ internal sealed class SecondaryFlashStackFactory : ISecondaryFlashStackFactory
         // never consults the injected algorithm, so Placeholder is a safe inert stand-in.
         // Auto mode is refused by the VM BEFORE Build is called (Phase 1 placeholder); if a
         // snapshot with Auto ever reaches here it is a programming error — refuse defensively.
+        // Phase 2: the grouped snapshot is the operator-edited source of truth (the UI
+        // binds SecurityAccess.Mode/DllPath). The flat fields are legacy fallbacks and
+        // are only synced at FlashStep construction, so reading them here made a step
+        // switched to Dll in the UI build the Manual placeholder algorithm. Preflight
+        // and the executor already read grouped-first; do the same here.
+        var securityMode = securityStep.SecurityAccess?.Mode ?? securityStep.SecurityMode;
+        var dllPath = securityStep.SecurityAccess?.DllPath ?? securityStep.DllPath;
+
         DllKeyDerivationAlgorithm? dllKey = null;
         IKeyDerivationAlgorithm keyAlgo;
-        if (securityStep.SecurityMode == SecurityAccessMode.Dll)
+        if (securityMode == SecurityAccessMode.Dll)
         {
-            if (string.IsNullOrWhiteSpace(securityStep.DllPath))
+            if (string.IsNullOrWhiteSpace(dllPath))
             {
                 // Dispose the IsoTpLayer we just built so no handle leaks before the throw.
                 isoTp.Dispose();
                 throw new InvalidOperationException(
                     "SecurityAccess Dll mode selected but no OEM DLL path was provided.");
             }
-            dllKey = new DllKeyDerivationAlgorithm(securityStep.DllPath);
+            dllKey = new DllKeyDerivationAlgorithm(dllPath);
             keyAlgo = dllKey;
         }
-        else if (securityStep.SecurityMode == SecurityAccessMode.Auto)
+        else if (securityMode == SecurityAccessMode.Auto)
         {
             isoTp.Dispose();
             throw new NotImplementedException(

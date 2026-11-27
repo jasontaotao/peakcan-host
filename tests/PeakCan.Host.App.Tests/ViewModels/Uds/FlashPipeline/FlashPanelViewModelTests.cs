@@ -4,6 +4,7 @@ using System.Linq;
 using FluentAssertions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
+using PeakCan.Host.App.Services;
 using PeakCan.Host.App.ViewModels.Uds;
 using PeakCan.Host.App.ViewModels.Uds.FlashPipeline;
 using PeakCan.HIL.Core;
@@ -37,7 +38,7 @@ public sealed class FlashPanelViewModelTests
     /// this client so a full success-path run completes synchronously and the teardown
     /// order (attach → detach → dispose) can be asserted.
     /// </summary>
-    private sealed class FastPositiveUdsClient : UdsClient
+    private class FastPositiveUdsClient : UdsClient
     {
         public FastPositiveUdsClient() : base(
             new IsoTpLayer(new CanIdConfig { RequestId = 0x7E0, ResponseId = 0x7E8 }, _ => { }),
@@ -70,17 +71,84 @@ public sealed class FlashPanelViewModelTests
             => Task.FromResult((byte)0);
     }
 
+    /// <summary>TransferData 抛指定异常的客户端——验证失败文案直接取自 summary.Exception.Message。</summary>
+    private sealed class FailingTransferUdsClient(Exception failure) : FastPositiveUdsClient
+    {
+        public override Task TransferDataAsync(byte blockSequenceCounter, byte[] data, CancellationToken ct = default)
+            => Task.FromException(failure);
+    }
+
+    /// <summary>
+    /// 在 DownloadTransfer 的 TransferData 上挂起、放行后抛指定异常的客户端。
+    /// <see cref="Entered"/> 在进入 TransferData 时置位：测试 await 这个信号而不是轮询
+    /// "运行中"状态（固定超时轮询在机器负载高时会假红）。
+    /// </summary>
+    private sealed class GatedFailingTransferUdsClient(Exception failure) : FastPositiveUdsClient
+    {
+        public readonly TaskCompletionSource<bool> Entered =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly TaskCompletionSource<bool> Gate =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override async Task TransferDataAsync(byte blockSequenceCounter, byte[] data, CancellationToken ct = default)
+        {
+            Entered.TrySetResult(true);
+            await Gate.Task.ConfigureAwait(false);
+            throw failure;
+        }
+    }
+
+    /// <summary>EcuReset 抛 <see cref="UdsTimeoutException"/> 的客户端——验证 Timeout 归入 Failed。</summary>
+    private sealed class TimeoutOnEcuResetUdsClient(string message) : FastPositiveUdsClient
+    {
+        public override Task<byte> EcuResetAsync(byte resetType, CancellationToken ct = default)
+            => Task.FromException<byte>(new UdsTimeoutException(message));
+    }
+
+    /// <summary>
+    /// 在第一步 SessionControl 挂起、直到测试放行的客户端。用来让 StartAsync 返回时运行
+    /// 仍停在第一步，从而能在中途清空 profile，证明后续步骤读的是冻结上下文。
+    /// 同时记录 RequestDownload 地址，供"driver 已下载"断言。
+    /// </summary>
+    private sealed class GatedFirstStepUdsClient : FastPositiveUdsClient
+    {
+        public readonly TaskCompletionSource<bool> Gate =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly List<uint> RequestDownloadAddresses = new();
+        public volatile bool Started;
+
+        public override async Task<DiagnosticSessionResponse> DiagnosticSessionControlAsync(
+            byte sessionType, CancellationToken ct = default)
+        {
+            Started = true;
+            await Gate.Task.ConfigureAwait(false);
+            return await base.DiagnosticSessionControlAsync(sessionType, ct).ConfigureAwait(false);
+        }
+
+        public override Task<int> RequestDownloadAsync(uint address, uint length, CancellationToken ct = default)
+        {
+            RequestDownloadAddresses.Add(address);
+            return base.RequestDownloadAsync(address, length, ct);
+        }
+    }
+
     /// <summary>
     /// v3.49.x PATCH (plan-uds-window-lifecycle T3/MEDIUM-2): a UdsClient whose
     /// <see cref="TransferDataAsync"/> BLOCKS until cancellation. Lets a test hold a
     /// flash run genuinely in-flight inside <see cref="PipelineExecutor"/>, then drive
     /// <see cref="FlashPanelViewModel.StopForWindowClose"/> and observe the real stack
     /// teardown order (detach→dispose) that the run's finally performs. Mirrors
-    /// <see cref="FastPositiveUdsClient"/>; only the download-transfer path differs
-    /// (cannot subclass — FastPositiveUdsClient is sealed).
+    /// <see cref="FastPositiveUdsClient"/>; only the download-transfer path differs.
     /// </summary>
     private sealed class StallingTransferUdsClient : UdsClient
     {
+        /// <summary>
+        /// 进入 TransferDataAsync 时置位。测试 await 这个信号来确认"运行已停在下载传输中"，
+        /// 取代对 IsFlashing 的固定超时轮询（高负载下轮询会假红）。
+        /// </summary>
+        public readonly TaskCompletionSource<bool> Entered =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
         public StallingTransferUdsClient() : base(
             new IsoTpLayer(new CanIdConfig { RequestId = 0x7E0, ResponseId = 0x7E8 }, _ => { }),
             new UdsTimer())
@@ -99,6 +167,7 @@ public sealed class FlashPanelViewModelTests
             => Task.FromResult(16);
         public override async Task TransferDataAsync(byte blockSequenceCounter, byte[] data, CancellationToken ct = default)
         {
+            Entered.TrySetResult(true);
             // Hold the executor on the first TransferData block until the token cancels.
             // StopForWindowClose cancels FlashPanelViewModel._runCts; that token is the
             // one PipelineExecutor passes here, so this await resumes with cancellation
@@ -118,7 +187,9 @@ public sealed class FlashPanelViewModelTests
     private sealed class StallingFlashStack : ISecondaryFlashStack
     {
         public readonly List<string> CallOrder = new();
-        public UdsClient Client { get; } = new StallingTransferUdsClient();
+        // 暴露具体类型，测试才能 await TransferClient.Entered（进入 TransferData 的信号）。
+        public StallingTransferUdsClient TransferClient { get; } = new();
+        public UdsClient Client => TransferClient;
         public IsoTpLayer Transport { get; } = new(new CanIdConfig { RequestId = 0x7E2, ResponseId = 0x7EA }, _ => { });
         public void AttachToRouter() => CallOrder.Add("attach");
         public void DetachFromRouter() => CallOrder.Add("detach");
@@ -128,7 +199,7 @@ public sealed class FlashPanelViewModelTests
     private sealed class StallingFactory : ISecondaryFlashStackFactory
     {
         public StallingFlashStack LastStack { get; private set; } = new();
-        public ISecondaryFlashStack Build(FlashStepSnapshot securityStep, FlashProfile profile)
+        public ISecondaryFlashStack Build(FlashStepSnapshot securityStep, CanIdConfig programmingCanId)
         {
             LastStack = new StallingFlashStack();
             return LastStack;
@@ -141,23 +212,59 @@ public sealed class FlashPanelViewModelTests
         // Real fast-positive client (not a NSubstitute proxy): UdsClient has no
         // parameterless ctor so Substitute.For<UdsClient>() throws, and a subclass
         // is the test-double pattern already established by PipelineExecutorTests.
-        public UdsClient Client { get; } = new FastPositiveUdsClient();
+        // Tests that need a failing/stalling transfer inject their own client.
+        public UdsClient Client { get; }
         public IsoTpLayer Transport { get; } = new(new CanIdConfig { RequestId = 0x7E2, ResponseId = 0x7EA }, _ => { });
 
-        public void AttachToRouter() => CallOrder.Add("attach");
-        public void DetachFromRouter() => CallOrder.Add("detach");
+        /// <summary>建栈后早期失败用例用：Attach 抛异常以验证统一清理。</summary>
+        public bool ThrowOnAttach { get; set; }
+
+        /// <summary>teardown 失败用例用：Detach 抛异常以验证不改写主 Status。</summary>
+        public bool ThrowOnDetach { get; set; }
+
+        public RecordingFlashStack(UdsClient? client = null) => Client = client ?? new FastPositiveUdsClient();
+
+        public void AttachToRouter()
+        {
+            CallOrder.Add("attach");
+            if (ThrowOnAttach) throw new InvalidOperationException("attach failed");
+        }
+
+        public void DetachFromRouter()
+        {
+            CallOrder.Add("detach");
+            if (ThrowOnDetach) throw new InvalidOperationException("detach failed");
+        }
+
         public void Dispose() => CallOrder.Add("dispose");
     }
 
     private sealed class RecordingFactory : ISecondaryFlashStackFactory
     {
-        public readonly List<(FlashStepSnapshot, FlashProfile)> Calls = new();
+        public readonly List<(FlashStepSnapshot Step, CanIdConfig ProgrammingCanId)> Calls = new();
         public RecordingFlashStack LastStack { get; private set; } = new();
 
-        public ISecondaryFlashStack Build(FlashStepSnapshot securityStep, FlashProfile profile)
+        /// <summary>Build 开头回调——让测试观察"建栈瞬间"的 UI 状态（Task 5 配置门禁用）。</summary>
+        public Action? OnBuild { get; set; }
+
+        /// <summary>替换 RecordingFlashStack.Client，供失败/取消场景注入专用客户端（Task 7 复用）。</summary>
+        public UdsClient? ClientOverride { get; set; }
+
+        /// <summary>下一次（及以后）Build 出的栈在 Attach 时抛异常。</summary>
+        public bool NextStackThrowsOnAttach { get; set; }
+
+        /// <summary>下一次（及以后）Build 出的栈在 Detach 时抛异常。</summary>
+        public bool NextStackThrowsOnDetach { get; set; }
+
+        public ISecondaryFlashStack Build(FlashStepSnapshot securityStep, CanIdConfig programmingCanId)
         {
-            Calls.Add((securityStep, profile));
-            LastStack = new RecordingFlashStack();
+            OnBuild?.Invoke();
+            Calls.Add((securityStep, programmingCanId));
+            LastStack = new RecordingFlashStack(ClientOverride)
+            {
+                ThrowOnAttach = NextStackThrowsOnAttach,
+                ThrowOnDetach = NextStackThrowsOnDetach,
+            };
             return LastStack;
         }
     }
@@ -166,12 +273,20 @@ public sealed class FlashPanelViewModelTests
     /// Test double for <see cref="IFileDialogService"/> — returns a configurable path
     /// (or null to simulate cancellation).
     /// </summary>
-    private sealed class FakeFileDialogService : IFileDialogService
+    private sealed class FakeFileDialogService : IFileDialogService, ISaveDialogWithDefaultName
     {
         public string? NextOpenResult { get; set; }
         public string? NextSaveResult { get; set; }
+        public string? LastSuggestedSaveName { get; private set; }
         public string? ShowOpenDialog(string filter) => NextOpenResult;
         public string? ShowSaveDialog(string filter, string? defaultExt, string? initialDirectory) => NextSaveResult;
+
+        public string? ShowSaveDialog(
+            string filter, string? defaultExt, string? initialDirectory, string? defaultFileName)
+        {
+            LastSuggestedSaveName = defaultFileName;
+            return NextSaveResult;
+        }
     }
 
     private static FlashViewModelTestContext Create(
@@ -184,6 +299,10 @@ public sealed class FlashPanelViewModelTests
         {
             CurrentProfile = FlashProfile.CreateDefault(),
         };
+        // 预检要求 SecurityAccess 可用：默认模板的 Manual 密钥为空会被拦下。
+        // 分组参数是 UI 绑定/预检的真实来源，flat 字段由 ToSnapshot 兼容读取。
+        vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.SecurityAccess)
+            .SecurityAccess!.ManualKeyHex = "AABBCCDD";
         return new FlashViewModelTestContext(factory, vm);
     }
 
@@ -251,10 +370,10 @@ public sealed class FlashPanelViewModelTests
 
             await ctx.Vm.StartCommand.ExecuteAsync(null);
 
-            // Stack was built exactly once with the SecurityAccess step + the profile.
+            // Stack was built exactly once with the SecurityAccess step + the frozen programming ids.
             ctx.Factory.Calls.Should().HaveCount(1);
-            ctx.Factory.Calls[0].Item1.Kind.Should().Be(FlashStepKind.SecurityAccess);
-            ctx.Factory.Calls[0].Item2.Should().BeSameAs(ctx.Vm.CurrentProfile);
+            ctx.Factory.Calls[0].Step.Kind.Should().Be(FlashStepKind.SecurityAccess);
+            ctx.Factory.Calls[0].ProgrammingCanId.Should().Be(ctx.Vm.CurrentProfile.ProgrammingCanId);
 
             // Teardown after success: attach → detach → dispose (the dispose order).
             var order = ctx.Factory.LastStack.CallOrder;
@@ -325,6 +444,8 @@ public sealed class FlashPanelViewModelTests
         // contract backstop for any Auto snapshot that ever bypasses this VM gate.
         var ctx = Create();
         var sec = ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.SecurityAccess);
+        // 预检读分组参数（UI 绑定的真实来源）；flat 字段仍同步设置以模拟旧调用方。
+        sec.SecurityAccess!.Mode = SecurityAccessMode.Auto;
         sec.SecurityMode = SecurityAccessMode.Auto;
 
         await ctx.Vm.StartCommand.ExecuteAsync(null);
@@ -351,6 +472,8 @@ public sealed class FlashPanelViewModelTests
         // Force the profile's programming pair to coincide with the diagnostic 0x7E0/0x7E8.
         ctx.Vm.CurrentProfile.ProgrammingCanId = new CanIdConfig { RequestId = 0x7E0, ResponseId = 0x7E8 };
         var sec = ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.SecurityAccess);
+        sec.SecurityAccess!.Mode = SecurityAccessMode.Dll;
+        sec.SecurityAccess.DllPath = typeof(FlashPanelViewModelTests).Assembly.Location;
         sec.SecurityMode = SecurityAccessMode.Dll;
 
         await ctx.Vm.StartCommand.ExecuteAsync(null);
@@ -373,6 +496,8 @@ public sealed class FlashPanelViewModelTests
         var ctx = Create(diagnosticResponseIdProvider: () => 0x760);
         ctx.Vm.CurrentProfile.ProgrammingCanId = new CanIdConfig { RequestId = 0x714, ResponseId = 0x760 };
         var sec = ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.SecurityAccess);
+        sec.SecurityAccess!.Mode = SecurityAccessMode.Dll;
+        sec.SecurityAccess.DllPath = typeof(FlashPanelViewModelTests).Assembly.Location;
         sec.SecurityMode = SecurityAccessMode.Dll;
 
         await ctx.Vm.StartCommand.ExecuteAsync(null);
@@ -391,29 +516,42 @@ public sealed class FlashPanelViewModelTests
         var ctx = Create(diagnosticResponseIdProvider: () => 0x760);
         ctx.Vm.CurrentProfile.ProgrammingCanId = new CanIdConfig { RequestId = 0x7E0, ResponseId = 0x7E8 };
         var sec = ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.SecurityAccess);
+        sec.SecurityAccess!.Mode = SecurityAccessMode.Dll;
+        sec.SecurityAccess.DllPath = typeof(FlashPanelViewModelTests).Assembly.Location;
         sec.SecurityMode = SecurityAccessMode.Dll;
 
-        await ctx.Vm.StartCommand.ExecuteAsync(null);
+        // 预检现在要求每个 DownloadTransfer 都能解析到固件（spec 2.1），补一个合法来源。
+        var tmp = Path.Combine(Path.GetTempPath(), $"sameaddr_{Guid.NewGuid():N}.bin");
+        await File.WriteAllBytesAsync(tmp, new byte[] { 1, 2, 3, 4 });
+        ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.DownloadTransfer)
+            .FirmwarePath = tmp;
+        try
+        {
+            await ctx.Vm.StartCommand.ExecuteAsync(null);
 
-        ctx.Factory.Calls.Should().ContainSingle(
-            "0x7E8 与诊断 0x760 不撞车，守卫不该再按写死的 0x7E8 拦下它");
+            ctx.Factory.Calls.Should().ContainSingle(
+                "0x7E8 与诊断 0x760 不撞车，守卫不该再按写死的 0x7E8 拦下它");
+        }
+        finally { File.Delete(tmp); }
     }
 
     [Fact]
-    public async Task Start_Without_DownloadTransfer_Firmware_Reports_Failed_And_Tears_Down()
+    public async Task Start_Without_DownloadTransfer_Firmware_Is_Blocked_Before_Stack()
     {
         var ctx = Create();
-        // DownloadTransfer enabled but no FirmwarePath → PipelineExecutor throws
-        // InvalidOperationException; VM must catch → status Failed, and stack torn down.
+        // DownloadTransfer enabled but no firmware source → spec 2.1 requires the preflight
+        // to refuse BEFORE the secondary stack exists (not the executor's runtime error).
         var dl = ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.DownloadTransfer);
         dl.MemoryAddress = 0x0800_0000u;   // FirmwarePath empty by default
 
         await ctx.Vm.StartCommand.ExecuteAsync(null);
 
         ctx.Vm.Status.Should().Be(FlashStatus.Failed);
+        ctx.Vm.StatusMessage.Should().Contain("未选择固件",
+            "缺固件必须在建栈前暴露，并指名具体步骤");
         ctx.Vm.IsFlashing.Should().BeFalse();
-        ctx.Factory.LastStack.CallOrder.Should().Contain("detach").And.Contain("dispose",
-            "even on failure the stack must be torn down (no native/CAN leaks)");
+        ctx.Factory.Calls.Should().BeEmpty(
+            "预检阻断不得建栈；没有副栈也就不需要 teardown");
     }
 
     // ---- step add/remove (Phase 1.1) ----
@@ -558,10 +696,16 @@ public sealed class FlashPanelViewModelTests
         var ctx = Create(dialog);
         var sec = ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.SecurityAccess);
         ctx.Vm.SelectedStep = sec;
+        var raised = new List<string?>();
+        sec.PropertyChanged += (_, e) => raised.Add(e.PropertyName);
 
         ctx.Vm.SelectDllCommand.Execute(null);
 
         sec.DllPath.Should().Be(@"C:\oem\seedkey.dll");
+        sec.SecurityAccess!.DllPath.Should().Be(@"C:\oem\seedkey.dll",
+            "UI 绑定的是分组字段；只写扁平字段会让预检/执行器看不到所选 DLL");
+        raised.Should().Contain(nameof(FlashStep.SecurityAccess),
+            "分组字段被替换后必须通知，否则绑定 TextBox 不会刷新");
     }
 
     [Fact]
@@ -1056,6 +1200,751 @@ public sealed class FlashPanelViewModelTests
         }
     }
 
+    // ---- Task 4: frozen run context + start gate + preflight gate ----
+
+    [Fact]
+    public async Task Run_Uses_Frozen_Context_Not_Live_Profile()
+    {
+        var ctx = Create();
+        var tmp = Path.Combine(Path.GetTempPath(), $"frozen_{Guid.NewGuid():N}.bin");
+        await File.WriteAllBytesAsync(tmp, new byte[] { 1, 2, 3, 4 });
+        try
+        {
+            var dl = ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.DownloadTransfer);
+            dl.FirmwarePath = tmp;
+            ctx.Vm.CurrentProfile.AutoResetOnFailure = false;
+
+            // StartAsync 的预检/上下文/建栈是同步阶段：返回时上下文已冻结。
+            var run = ctx.Vm.StartAsync();
+            dl.FirmwarePath = null!;                // 运行中改配置
+            ctx.Vm.CurrentProfile.AutoResetOnFailure = true;
+
+            await run;
+            ctx.Vm.Status.Should().Be(FlashStatus.Success);
+            ctx.Vm.RunContext.Should().NotBeNull("预检通过后必须冻结执行上下文");
+            ctx.Vm.RunContext!.AutoResetOnFailure.Should().BeFalse(
+                "运行中改 profile 的 AutoReset 不得影响已冻结的执行上下文");
+        }
+        finally { File.Delete(tmp); }
+    }
+
+    [Fact]
+    public async Task Preflight_Failure_Resets_IsFlashing_And_Skips_Factory()
+    {
+        var ctx = Create();
+        ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.DownloadTransfer)
+            .FirmwarePath = @"C:\does-not-exist\fw.bin";
+
+        await ctx.Vm.StartAsync();
+
+        ctx.Vm.IsFlashing.Should().BeFalse();
+        ctx.Vm.IsConfigEditable.Should().BeTrue();
+        ctx.Vm.Status.Should().Be(FlashStatus.Failed);
+        ctx.Vm.StatusMessage.Should().Contain("不存在", "阻断项文案要能定位缺失的固件文件");
+        ctx.Factory.Calls.Should().BeEmpty("预检失败必须不建栈");
+    }
+
+    [Fact]
+    public async Task Preflight_Failure_After_A_Run_Clears_Stale_Teardown()
+    {
+        // 起点清空块也必须清 teardown：否则上一轮的结果会残留到一次预检失败的新一轮，
+        // 报告/诊断会张冠李戴。
+        var ctx = Create();
+        var tmp = Path.Combine(Path.GetTempPath(), $"stale_{Guid.NewGuid():N}.bin");
+        await File.WriteAllBytesAsync(tmp, new byte[] { 1, 2, 3, 4 });
+        try
+        {
+            var dl = ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.DownloadTransfer);
+            dl.FirmwarePath = tmp;
+
+            // 第一轮正常跑完，留下 teardown 结果。
+            await ctx.Vm.StartAsync();
+            ctx.Vm.LastTeardown.Should().NotBeNull("第一轮结束后应有 teardown 结果");
+
+            // 第二轮在预检阶段就被拦下（固件文件不存在）。
+            dl.FirmwarePath = @"C:\does-not-exist\fw.bin";
+            await ctx.Vm.StartAsync();
+
+            ctx.Vm.Status.Should().Be(FlashStatus.Failed);
+            ctx.Factory.Calls.Should().HaveCount(1, "第二轮预检失败不建栈");
+            ctx.Vm.LastTeardown.Should().BeNull("新的预检失败轮不能残留上一轮的 teardown 结果");
+        }
+        finally { File.Delete(tmp); }
+    }
+
+    // ---- Task 5: config edit gate ----
+
+    [Fact]
+    public async Task Config_Is_Not_Editable_At_Build_Time_And_Restored_After()
+    {
+        var ctx = Create();
+        var tmp = Path.Combine(Path.GetTempPath(), $"editable_{Guid.NewGuid():N}.bin");
+        await File.WriteAllBytesAsync(tmp, new byte[] { 1, 2, 3, 4 });
+        try
+        {
+            ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.DownloadTransfer)
+                .FirmwarePath = tmp;
+            bool editableDuringBuild = true;
+            ctx.Factory.OnBuild = () => editableDuringBuild = ctx.Vm.IsConfigEditable;
+
+            await ctx.Vm.StartAsync();
+
+            editableDuringBuild.Should().BeFalse("建栈瞬间仍在刷写中，配置必须锁定");
+            ctx.Vm.IsConfigEditable.Should().BeTrue("运行结束后配置必须恢复可编辑");
+        }
+        finally { File.Delete(tmp); }
+    }
+
+    [Fact]
+    public void IsFlashing_Change_Refreshes_Firmware_Driver_And_Move_Commands()
+    {
+        // spec 2.2：IsConfigEditable 及依赖它的命令必须同步刷新。这些命令的 CanExecute
+        // 都读 !IsFlashing，缺少 NotifyCanExecuteChangedFor 时 UI 容器虽灰但命令仍可执行。
+        var ctx = Create();
+        var commands = new System.Windows.Input.ICommand[]
+        {
+            ctx.Vm.AddFirmwareFileCommand,
+            ctx.Vm.RemoveFirmwareFileCommand,
+            ctx.Vm.AddFlashDriverCommand,
+            ctx.Vm.RemoveFlashDriverCommand,
+            ctx.Vm.MoveUpCommand,
+            ctx.Vm.MoveDownCommand,
+        };
+        var raised = new HashSet<System.Windows.Input.ICommand>();
+        foreach (var command in commands)
+            command.CanExecuteChanged += (_, _) => raised.Add(command);
+
+        ctx.Vm.IsFlashing = true;
+
+        raised.Should().BeEquivalentTo(commands,
+            "IsFlashing 变化必须刷新所有依赖它的命令");
+    }
+
+    [Fact]
+    public void IsFlashing_Change_Raises_IsConfigEditable_PropertyChanged()
+    {
+        // IsConfigEditable 是派生属性：没有自己独立的通知源，必须由 IsFlashing 的 partial
+        // method 主动发 PropertyChanged，否则 XAML 的 IsEnabled 绑定不会刷新。
+        var ctx = Create();
+        var raised = new List<string?>();
+        ((System.ComponentModel.INotifyPropertyChanged)ctx.Vm).PropertyChanged +=
+            (_, e) => raised.Add(e.PropertyName);
+
+        ctx.Vm.IsFlashing = true;
+
+        raised.Should().Contain(nameof(FlashPanelViewModel.IsConfigEditable),
+            "IsFlashing 置 true 必须通知 IsConfigEditable");
+        ctx.Vm.IsConfigEditable.Should().BeFalse();
+
+        raised.Clear();
+        ctx.Vm.IsFlashing = false;
+
+        raised.Should().Contain(nameof(FlashPanelViewModel.IsConfigEditable),
+            "IsFlashing 复位也必须通知 IsConfigEditable");
+        ctx.Vm.IsConfigEditable.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task Double_Start_Builds_Stack_Once()
+    {
+        var ctx = Create();
+        var tmp = Path.Combine(Path.GetTempPath(), $"double_{Guid.NewGuid():N}.bin");
+        await File.WriteAllBytesAsync(tmp, new byte[] { 1, 2, 3, 4 });
+        try
+        {
+            ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.DownloadTransfer)
+                .FirmwarePath = tmp;
+
+            var first = ctx.Vm.StartAsync();
+            var second = ctx.Vm.StartAsync();       // 同步占位：第二次直接返回
+
+            ctx.Factory.Calls.Should().ContainSingle();
+            await Task.WhenAll(first, second);
+            ctx.Vm.IsFlashing.Should().BeFalse("运行结束后必须释放启动占位");
+        }
+        finally { File.Delete(tmp); }
+    }
+
+    [Fact]
+    public async Task Attach_Failure_Tears_Down_Releases_Gate_And_Reports_Failed()
+    {
+        // I1: Build 成功后 AttachToRouter 抛异常 —— 已建好的副栈必须拆掉（detach+dispose）、
+        // 从 _activeStack 摘除、记录失败的 teardown，并且启动门禁复位，第二次 Start 能再建栈。
+        var ctx = Create();
+        var tmp = Path.Combine(Path.GetTempPath(), $"attach_{Guid.NewGuid():N}.bin");
+        await File.WriteAllBytesAsync(tmp, new byte[] { 1, 2, 3, 4 });
+        try
+        {
+            ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.DownloadTransfer)
+                .FirmwarePath = tmp;
+            ctx.Factory.NextStackThrowsOnAttach = true;
+
+            await ctx.Vm.StartAsync();
+
+            ctx.Vm.Status.Should().Be(FlashStatus.Failed);
+            ctx.Vm.StatusMessage.Should().Contain("attach failed");
+            ctx.Vm.IsFlashing.Should().BeFalse();
+            ctx.Vm.PeekActiveStack().Should().BeNull("早期失败必须把已发布的副栈从面板摘除");
+            ctx.Factory.LastStack.CallOrder.Should().Contain("dispose",
+                "Attach 失败也必须 Dispose 副栈，避免 native/CAN 泄漏");
+            ctx.Vm.LastTeardown.Should().NotBeNull();
+            ctx.Vm.LastTeardown!.Succeeded.Should().BeFalse("启动期失败的清理要如实记为失败");
+
+            // 门禁已释放：第二次 Start 必须再次走到 Build（不是被静默吞掉）。
+            await ctx.Vm.StartAsync();
+            ctx.Factory.Calls.Should().HaveCount(2);
+        }
+        finally { File.Delete(tmp); }
+    }
+
+    [Fact]
+    public async Task Await_Then_Second_Start_Builds_Again()
+    {
+        // I2: await StartAsync() 返回时，teardown、IsFlashing=false、_startGate=0 都必须已生效，
+        // 否则紧接着的第二次 Start 会被门禁静默吞掉（Calls 不增加）。
+        var ctx = Create();
+        var tmp = Path.Combine(Path.GetTempPath(), $"resettle_{Guid.NewGuid():N}.bin");
+        await File.WriteAllBytesAsync(tmp, new byte[] { 1, 2, 3, 4 });
+        try
+        {
+            ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.DownloadTransfer)
+                .FirmwarePath = tmp;
+
+            await ctx.Vm.StartAsync();
+            // await 返回的瞬间终态必须已复位（生产环境用 Send 同步投递，不靠后续 Post）。
+            ctx.Vm.IsFlashing.Should().BeFalse("await 返回时 IsFlashing 必须已复位");
+            ctx.Vm.StartCommand.CanExecute(null).Should().BeTrue("await 返回时 Start 必须已可再次执行");
+            await ctx.Vm.StartAsync();
+
+            ctx.Factory.Calls.Should().HaveCount(2, "第一次的完成顺序必须让第二次 Start 真正执行");
+            ctx.Vm.Status.Should().Be(FlashStatus.Success);
+        }
+        finally { File.Delete(tmp); }
+    }
+
+    [Fact]
+    public async Task Terminal_State_Reaches_The_Ui_Context_Before_The_Run_Task_Completes()
+    {
+        // 终态块经 UI SynchronizationContext 的 Post 投递并异步等待落地；方法返回时
+        // IsFlashing 必须已复位，否则紧接着的第二次 Start 会撞上旧状态被静默吞掉。
+        var sync = new RecordingSyncContext();
+        var original = SynchronizationContext.Current;
+        var ctx = Create();
+        var tmp = Path.Combine(Path.GetTempPath(), $"post_{Guid.NewGuid():N}.bin");
+        File.WriteAllBytes(tmp, new byte[] { 1, 2, 3, 4 });  // 同步写，避免 await 重置上下文
+        try
+        {
+            ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.DownloadTransfer)
+                .FirmwarePath = tmp;
+
+            // 紧贴 StartAsync 设置：RunFlashOnceAsync 在方法入口同步捕获 Current，
+            // 中间不能有 await（xUnit 会在 await 恢复时注入自己的上下文）。
+            SynchronizationContext.SetSynchronizationContext(sync);
+            Task run;
+            try { run = ctx.Vm.StartAsync(); }
+            finally { SynchronizationContext.SetSynchronizationContext(original); }
+            await run;
+
+            sync.Posts.Should().BeGreaterThan(0, "终态块必须经 UI 上下文 Post 投递");
+            ctx.Vm.IsFlashing.Should().BeFalse("终态块落地后 IsFlashing 必须已复位");
+            ctx.Vm.StartCommand.CanExecute(null).Should().BeTrue();
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(original);
+            File.Delete(tmp);
+        }
+    }
+
+    [Fact]
+    public async Task Terminal_Falls_Back_Inline_When_Ui_Context_Never_Runs_The_Post()
+    {
+        // 只排队不执行（且会丢 Post）的 context + 50ms 超时：StartAsync 仍必须完成，
+        // 并通过 once 守卫内联执行终态块，保证 tcs 结算、IsFlashing/CurrentRunTask 复位。
+        var sync = new NeverRunningSyncContext();
+        var original = SynchronizationContext.Current;
+        var ctx = Create();
+        var tmp = Path.Combine(Path.GetTempPath(), $"timeout_{Guid.NewGuid():N}.bin");
+        File.WriteAllBytes(tmp, new byte[] { 1, 2, 3, 4 });
+        try
+        {
+            ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.DownloadTransfer)
+                .FirmwarePath = tmp;
+            ctx.Vm._terminalUiTimeout = TimeSpan.FromMilliseconds(50);
+
+            SynchronizationContext.SetSynchronizationContext(sync);
+            Task run;
+            try { run = ctx.Vm.StartAsync(); }
+            finally { SynchronizationContext.SetSynchronizationContext(original); }
+
+            // 超时兜底后运行必须完成，不能无限等待 UI 回调。
+            await run.WaitAsync(TimeSpan.FromSeconds(10));
+
+            ctx.Vm.IsFlashing.Should().BeFalse("超时内联执行也必须复位 IsFlashing");
+            ctx.Vm.CurrentRunTask.Should().BeNull("超时内联执行也必须清空 CurrentRunTask");
+            ctx.Vm.StartCommand.CanExecute(null).Should().BeTrue();
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(original);
+            File.Delete(tmp);
+        }
+    }
+
+    /// <summary>记录 Post 的 SynchronizationContext；Post 在当前线程内联执行。</summary>
+    private sealed class RecordingSyncContext : SynchronizationContext
+    {
+        public int Sends { get; private set; }
+        public int Posts { get; private set; }
+
+        public override void Post(SendOrPostCallback d, object? state)
+        {
+            Posts++;
+            d(state);
+        }
+
+        public override void Send(SendOrPostCallback d, object? state)
+        {
+            Sends++;
+            base.Send(d, state);
+        }
+    }
+
+    /// <summary>只排队不执行的上下文：Post 被丢弃，模拟 UI 线程不泵消息。</summary>
+    private sealed class NeverRunningSyncContext : SynchronizationContext
+    {
+        public override void Post(SendOrPostCallback d, object? state) { /* 故意丢弃 */ }
+        public override void Send(SendOrPostCallback d, object? state) { /* 不应被调用 */ }
+    }
+
+    [Fact]
+    public async Task Terminal_Resets_IsFlashing_When_Status_Notification_Throws()
+    {
+        // Status/StatusMessage 的绑定异常不得阻止 IsFlashing 复位（否则 Start 永久禁用）。
+        // 构造一个"启动前已触发 ApplicationStopping"的取消运行：执行器在第一步之前就取消，
+        // 不产生任何进度报告，因此 Running → Cancelled 的 Status 变化只发生在终态块里，
+        // handler 命中的时机是确定的。
+        var lifetime = new FakeHostApplicationLifetime();
+        lifetime.StoppingCts.Cancel();
+        var factory = new RecordingFactory();
+        var vm = new FlashPanelViewModel(factory, NullLogger<FlashPanelViewModel>.Instance, null, lifetime)
+        {
+            CurrentProfile = FlashProfile.CreateDefault(),
+        };
+        vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.SecurityAccess)
+            .SecurityAccess!.ManualKeyHex = "AABBCCDD";
+        var tmp = Path.Combine(Path.GetTempPath(), $"statusnotify_{Guid.NewGuid():N}.bin");
+        await File.WriteAllBytesAsync(tmp, new byte[] { 1, 2, 3, 4 });
+        try
+        {
+            vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.DownloadTransfer).FirmwarePath = tmp;
+
+            var handlerThrew = false;
+            ((System.ComponentModel.INotifyPropertyChanged)vm).PropertyChanged += (_, e) =>
+            {
+                if (e.PropertyName == nameof(FlashPanelViewModel.Status)
+                    && !vm.IsFlashing
+                    && vm.Status == FlashStatus.Cancelled)
+                {
+                    handlerThrew = true;
+                    throw new InvalidOperationException("status handler boom");
+                }
+            };
+
+            var act = async () => await vm.StartAsync();
+            await act.Should().NotThrowAsync("Status 通知异常必须被终态块吞掉，不能卡住完成");
+
+            handlerThrew.Should().BeTrue("用例必须真正触发 Status 的终态通知异常");
+            vm.Status.Should().Be(FlashStatus.Cancelled);
+            vm.IsFlashing.Should().BeFalse("Status 通知异常不得阻止 IsFlashing 复位");
+            vm.CurrentRunTask.Should().BeNull("终态结算必须在通知异常后照常执行");
+            vm.StartCommand.CanExecute(null).Should().BeTrue("Start 不得被永久禁用");
+        }
+        finally { File.Delete(tmp); }
+    }
+
+    [Fact]
+    public async Task Terminal_Settles_When_PropertyChanged_Handler_Throws()
+    {
+        // 终态块里的 IsFlashing/通知若抛异常，finally 仍必须清 CurrentRunTask 并结算 tcs，
+        // 否则 App 退出时 await CurrentRunTask 会挂起。这里用抛异常的 PropertyChanged handler
+        // 模拟绑定异常（handler 只在 IsFlashing 变 false 时抛，避免启动阶段就炸）。
+        var ctx = Create();
+        var tmp = Path.Combine(Path.GetTempPath(), $"notify_{Guid.NewGuid():N}.bin");
+        await File.WriteAllBytesAsync(tmp, new byte[] { 1, 2, 3, 4 });
+        try
+        {
+            ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.DownloadTransfer)
+                .FirmwarePath = tmp;
+
+            var handlerThrew = false;
+            ((System.ComponentModel.INotifyPropertyChanged)ctx.Vm).PropertyChanged += (_, e) =>
+            {
+                if (e.PropertyName == nameof(FlashPanelViewModel.IsFlashing) && !ctx.Vm.IsFlashing)
+                {
+                    handlerThrew = true;
+                    throw new InvalidOperationException("property handler boom");
+                }
+            };
+
+            var act = async () => await ctx.Vm.StartAsync();
+            await act.Should().NotThrowAsync(
+                "终态结算必须先于通知异常落地，通知错误不得让运行任务挂起或炸出");
+
+            handlerThrew.Should().BeTrue("用例必须真正触发终态通知异常");
+            ctx.Vm.CurrentRunTask.Should().BeNull("通知抛异常时 CurrentRunTask 仍必须清空");
+            ctx.Vm.IsFlashing.Should().BeFalse("IsFlashing 落字段先于通知，终态仍须为 false");
+        }
+        finally { File.Delete(tmp); }
+    }
+
+    [Fact]
+    public async Task Failure_StatusMessage_Comes_From_Summary_Exception_Message()
+    {
+        var ctx = Create();
+        var tmp = Path.Combine(Path.GetTempPath(), $"failmsg_{Guid.NewGuid():N}.bin");
+        await File.WriteAllBytesAsync(tmp, new byte[] { 1, 2, 3, 4 });
+        try
+        {
+            ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.DownloadTransfer)
+                .FirmwarePath = tmp;
+            ctx.Factory.ClientOverride = new FailingTransferUdsClient(new InvalidOperationException("boom"));
+
+            await ctx.Vm.StartAsync();
+
+            ctx.Vm.Status.Should().Be(FlashStatus.Failed);
+            ctx.Vm.StatusMessage.Should().Be("boom", "失败文案必须来自 summary.Exception.Message，不另行拼字");
+        }
+        finally { File.Delete(tmp); }
+    }
+
+    // ---- Task 7: current step + structured failure location ----
+
+    [Fact]
+    public async Task Failure_Populates_Step_Address_Block_And_Nrc()
+    {
+        var ctx = Create();
+        var tmp = Path.Combine(Path.GetTempPath(), $"fail_{Guid.NewGuid():N}.bin");
+        await File.WriteAllBytesAsync(tmp, new byte[] { 1, 2, 3, 4 });
+        try
+        {
+            var dl = ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.DownloadTransfer);
+            dl.FirmwarePath = tmp;
+            dl.MemoryAddress = 0x0800_0000;
+            // 真实路径：执行器把 TransferData 序列失配包成 FlashStepException，带 0x36 /
+            // 精确地址 / 线缆块计数器 / 原始响应。VM 只读这些结构化字段，不解析消息文本。
+            // Raw 是 SendRequestAsync 剥离 SID 之后的响应体，所以只有块计数器字节本身。
+            ctx.Factory.ClientOverride = new FailingTransferUdsClient(
+                new UdsTransferDataSequenceException(1, 0x99, new byte[] { 0x99 }));
+
+            await ctx.Vm.StartAsync();
+
+            ctx.Vm.Status.Should().Be(FlashStatus.Failed);
+
+            // 失败步骤位置：Enabled 序列里的 0 基下标。
+            var enabledIndex = ctx.Vm.CurrentProfile.Steps.Where(s => s.IsEnabled).ToList().IndexOf(dl);
+            ctx.Vm.FailedStepIndex.Should().Be(enabledIndex);
+            ctx.Vm.FailedStepName.Should().Be(UdsDisplayText.StepKind(FlashStepKind.DownloadTransfer));
+
+            ctx.Vm.LastFailure.Should().NotBeNull();
+            ctx.Vm.LastFailure!.StepIndex.Should().Be(enabledIndex + 1, "FlashStepResult.StepIndex 是 1 基");
+            ctx.Vm.LastFailure.Service.Should().Be((byte)0x36);
+            ctx.Vm.LastFailure.Address.Should().Be(0x0800_0000u);
+            ctx.Vm.LastFailure.BlockIndex.Should().Be(1);
+            ctx.Vm.LastFailure.Nrc.Should().BeNull("块序号失配不是否定响应，没有 NRC");
+            ctx.Vm.LastFailure.RawResponse.Should().BeEquivalentTo(new byte[] { 0x99 },
+                "线缆响应已剥离 SID，只剩块计数器");
+
+            // 结构化明细：地址/块号来自字段；序列失配没有 NRC，改用原始响应兜底（0x99 是 ECU
+            // 回显的实际块计数器）。
+            ctx.Vm.FailureDetailText.Should()
+                .Contain("0x36").And.Contain("0x08000000").And.Contain("块 1").And.Contain("响应 0x99");
+
+            // Task 8 的报告要复用本轮 summary。
+            ctx.Vm.LastSummary.Should().NotBeNull();
+            ctx.Vm.LastSummary!.Steps.Should().ContainSingle(s => s.Outcome != FlashRunOutcome.Success,
+                "LastSummary 必须是本轮执行器的结果，失败步骤在其中");
+        }
+        finally { File.Delete(tmp); }
+    }
+
+    [Fact]
+    public async Task Success_Clears_Failure_Fields()
+    {
+        var ctx = Create();
+        var tmp = Path.Combine(Path.GetTempPath(), $"ok_{Guid.NewGuid():N}.bin");
+        await File.WriteAllBytesAsync(tmp, new byte[] { 1, 2, 3, 4 });
+        try
+        {
+            ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.DownloadTransfer)
+                .FirmwarePath = tmp;
+
+            // 先制造一次失败，让字段确实有值——否则"清空"断言在从未写入时也成立，测不出东西。
+            ctx.Factory.ClientOverride = new FailingTransferUdsClient(new InvalidOperationException("boom"));
+            await ctx.Vm.StartAsync();
+            ctx.Vm.LastFailure.Should().NotBeNull("前置条件：第一轮必须真的失败");
+            ctx.Vm.FailedStepIndex.Should().BeGreaterThanOrEqualTo(0);
+
+            // 第二轮成功：本轮启动时必须清空上一轮的失败位置与明细。
+            ctx.Factory.ClientOverride = null;
+            await ctx.Vm.StartAsync();
+
+            ctx.Vm.Status.Should().Be(FlashStatus.Success);
+            ctx.Vm.FailedStepIndex.Should().Be(-1);
+            ctx.Vm.LastFailure.Should().BeNull();
+            ctx.Vm.FailedStepName.Should().BeEmpty();
+            ctx.Vm.FailureDetailText.Should().BeEmpty();
+            ctx.Vm.CurrentStepName.Should().BeEmpty("成功终态不再有「当前步骤」");
+        }
+        finally { File.Delete(tmp); }
+    }
+
+    [Fact]
+    public async Task Next_Run_Preflight_Failure_Clears_Previous_Failure_Fields()
+    {
+        // 起点清空块的回归：上一轮失败后，下一轮在预检就被拦下（根本没进执行器、没有 summary），
+        // 界面不能还挂着上一轮的失败位置与明细。
+        var ctx = Create();
+        var tmp = Path.Combine(Path.GetTempPath(), $"clear_{Guid.NewGuid():N}.bin");
+        await File.WriteAllBytesAsync(tmp, new byte[] { 1, 2, 3, 4 });
+        try
+        {
+            ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.DownloadTransfer)
+                .FirmwarePath = tmp;
+
+            // 第一轮：执行期失败，字段全部落值。
+            ctx.Factory.ClientOverride = new FailingTransferUdsClient(new InvalidOperationException("boom"));
+            await ctx.Vm.StartAsync();
+            ctx.Vm.LastFailure.Should().NotBeNull("前置条件：第一轮必须真的失败");
+            ctx.Vm.FailedStepIndex.Should().BeGreaterThanOrEqualTo(0);
+            ctx.Vm.FailureDetailText.Should().NotBeEmpty();
+
+            // 第二轮：清空 SecurityAccess 的手动密钥 → 预检阻断，不建栈、不产生 summary。
+            ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.SecurityAccess)
+                .SecurityAccess!.ManualKeyHex = string.Empty;
+            var stacksBefore = ctx.Factory.Calls.Count;
+            await ctx.Vm.StartAsync();
+
+            ctx.Vm.Status.Should().Be(FlashStatus.Failed);
+            ctx.Factory.Calls.Should().HaveCount(stacksBefore, "预检失败不得建栈");
+            ctx.Vm.LastFailure.Should().BeNull("新一轮启动即清空上一轮的失败上下文");
+            ctx.Vm.FailedStepIndex.Should().Be(-1);
+            ctx.Vm.FailedStepName.Should().BeEmpty();
+            ctx.Vm.FailureDetailText.Should().BeEmpty();
+            ctx.Vm.LastSummary.Should().BeNull("预检阻断没有执行器摘要，不能留着上一轮的");
+        }
+        finally { File.Delete(tmp); }
+    }
+
+    /// <summary>
+    /// 明细文案完全由结构化字段拼装：null 字段省略，不解析 ExceptionMessage。
+    /// </summary>
+    [Fact]
+    public void FailureDetailText_Uses_Documented_Form_And_Omits_Null_Fragments()
+    {
+        var full = new FlashFailureInfo(2, FlashStepKind.DownloadTransfer,
+            0x36, 0x0800_1000u, 7, 0x73, null, "wrapped");
+        FlashPanelViewModel.FormatFailureDetail(full)
+            .Should().Be("服务 0x36，地址 0x08001000，块 7，NRC 0x73");
+
+        var serviceOnly = new FlashFailureInfo(2, FlashStepKind.EcuReset,
+            0x11, null, null, null, null, "boom");
+        FlashPanelViewModel.FormatFailureDetail(serviceOnly).Should().Be("服务 0x11");
+
+        FlashPanelViewModel.FormatFailureDetail(null).Should().BeEmpty();
+    }
+
+    [Fact]
+    public void FailureDetailText_Falls_Back_To_Raw_Response_When_There_Is_No_Nrc()
+    {
+        // 0x36 块序号失配没有 NRC；此时把 ECU 的原始响应按字节列出，运维才能看到实际回显。
+        // Raw 是剥离 SID 之后的响应体：单字节时就是那一个块计数器字节。
+        var mismatch = new FlashFailureInfo(2, FlashStepKind.DownloadTransfer,
+            0x36, 0x0800_0000u, 1, null, new byte[] { 0x99 }, "mismatch");
+        FlashPanelViewModel.FormatFailureDetail(mismatch)
+            .Should().Be("服务 0x36，地址 0x08000000，块 1，响应 0x99");
+    }
+
+    [Fact]
+    public async Task Timeout_Failure_Also_Populates_Failure_Fields()
+    {
+        // 超时在 UI 上归入 Failed，失败明细必须同步落格（执行器的步骤 Outcome 是 Timeout）。
+        var ctx = Create();
+        var tmp = Path.Combine(Path.GetTempPath(), $"timeoutloc_{Guid.NewGuid():N}.bin");
+        await File.WriteAllBytesAsync(tmp, new byte[] { 1, 2, 3, 4 });
+        try
+        {
+            ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.DownloadTransfer)
+                .FirmwarePath = tmp;
+            ctx.Factory.ClientOverride = new TimeoutOnEcuResetUdsClient("ecu timeout");
+
+            await ctx.Vm.StartAsync();
+
+            ctx.Vm.Status.Should().Be(FlashStatus.Failed);
+            ctx.Vm.LastFailure.Should().NotBeNull("超时也是失败，明细不能空");
+            ctx.Vm.FailedStepIndex.Should().BeGreaterThanOrEqualTo(0);
+            ctx.Vm.FailedStepName.Should().Be(UdsDisplayText.StepKind(FlashStepKind.EcuReset));
+            ctx.Vm.FailureDetailText.Should().Contain("0x11", "ECUReset 的服务号是 0x11");
+        }
+        finally { File.Delete(tmp); }
+    }
+
+    [Fact]
+    public async Task Progress_Updates_CurrentStepName()
+    {
+        var ctx = Create();
+        var tmp = Path.Combine(Path.GetTempPath(), $"stepname_{Guid.NewGuid():N}.bin");
+        await File.WriteAllBytesAsync(tmp, new byte[] { 1, 2, 3, 4 });
+        var client = new GatedFirstStepUdsClient();
+        try
+        {
+            ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.DownloadTransfer)
+                .FirmwarePath = tmp;
+            ctx.Factory.ClientOverride = client;
+
+            var run = ctx.Vm.StartAsync();
+            // 运行被挂在 SessionControl 上：此时"当前步骤"必须已经指向它。
+            await WaitFor(() => client.Started, millisecondsTimeout: 2000);
+            await WaitFor(
+                () => ctx.Vm.CurrentStepName == UdsDisplayText.StepKind(FlashStepKind.SessionControl),
+                millisecondsTimeout: 2000);
+
+            client.Gate.TrySetResult(true);
+            await run;
+        }
+        finally
+        {
+            client.Gate.TrySetResult(true);
+            File.Delete(tmp);
+        }
+    }
+
+    [Fact]
+    public async Task Failure_Keeps_CurrentStepName_At_The_Failed_Step()
+    {
+        var ctx = Create();
+        var tmp = Path.Combine(Path.GetTempPath(), $"keepstep_{Guid.NewGuid():N}.bin");
+        await File.WriteAllBytesAsync(tmp, new byte[] { 1, 2, 3, 4 });
+        var client = new GatedFailingTransferUdsClient(
+            new UdsTransferDataSequenceException(1, 0x99, new byte[] { 0x99 }));
+        var originalContext = SynchronizationContext.Current;
+        try
+        {
+            var dl = ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.DownloadTransfer);
+            dl.FirmwarePath = tmp;
+            dl.MemoryAddress = 0x0800_0000;
+            ctx.Factory.ClientOverride = client;
+
+            // 进度回调走 Progress<T> 的 Post。用内联 Post 的上下文：Report 返回时 OnProgress
+            // 已执行完，因此 fake 的 Entered 信号到达时步骤名必然已落值——事件驱动，不轮询。
+            SynchronizationContext.SetSynchronizationContext(new RecordingSyncContext());
+            var run = ctx.Vm.StartAsync();
+            await client.Entered.Task;  // 运行确实停在 DownloadTransfer
+
+            ctx.Vm.CurrentStepName.Should().Be(UdsDisplayText.StepKindText(FlashStepKind.DownloadTransfer),
+                "fake 已进入该步骤的 TransferData，当前步骤名必须已指向它");
+
+            client.Gate.TrySetResult(true);
+            await run;
+
+            ctx.Vm.Status.Should().Be(FlashStatus.Failed);
+            ctx.Vm.CurrentStepName.Should().Be(UdsDisplayText.StepKindText(FlashStepKind.DownloadTransfer),
+                "失败不覆盖当前步骤名——界面要停在出事的那一步");
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(originalContext);
+            client.Gate.TrySetResult(true);
+            File.Delete(tmp);
+        }
+    }
+
+    [Fact]
+    public async Task Timeout_Outcome_Maps_To_Failed_With_Exception_Message()
+    {
+        var ctx = Create();
+        var tmp = Path.Combine(Path.GetTempPath(), $"timeout_{Guid.NewGuid():N}.bin");
+        await File.WriteAllBytesAsync(tmp, new byte[] { 1, 2, 3, 4 });
+        try
+        {
+            ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.DownloadTransfer)
+                .FirmwarePath = tmp;
+            ctx.Factory.ClientOverride = new TimeoutOnEcuResetUdsClient("ecu timeout");
+
+            await ctx.Vm.StartAsync();
+
+            // FlashStatus 没有 Timeout 值：超时对运营者就是失败，文案必须写明"超时/无响应"，
+            // 同时保留原始异常消息便于定位。
+            ctx.Vm.Status.Should().Be(FlashStatus.Failed);
+            ctx.Vm.StatusMessage.Should().StartWith("超时/无响应").And.Contain("ecu timeout");
+        }
+        finally { File.Delete(tmp); }
+    }
+
+    [Fact]
+    public async Task Teardown_Failure_Does_Not_Override_Main_Status()
+    {
+        var ctx = Create();
+        var tmp = Path.Combine(Path.GetTempPath(), $"teardown_{Guid.NewGuid():N}.bin");
+        await File.WriteAllBytesAsync(tmp, new byte[] { 1, 2, 3, 4 });
+        try
+        {
+            ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.DownloadTransfer)
+                .FirmwarePath = tmp;
+            ctx.Factory.NextStackThrowsOnDetach = true;
+
+            await ctx.Vm.StartAsync();
+
+            ctx.Vm.Status.Should().Be(FlashStatus.Success, "teardown 失败不得改写主结果");
+            ctx.Vm.LastTeardown.Should().NotBeNull();
+            ctx.Vm.LastTeardown!.Succeeded.Should().BeFalse();
+            ctx.Vm.LastTeardown.Error.Should().Contain("detach failed");
+            ctx.Factory.LastStack.CallOrder.Should().Contain("dispose",
+                "Detach 抛异常后仍要尽力 Dispose");
+        }
+        finally { File.Delete(tmp); }
+    }
+
+    [Fact]
+    public async Task Run_Uses_Frozen_Driver_Not_Live_Profile()
+    {
+        // 运行开始后清空 profile 的 FlashDriver：若执行期读的是冻结上下文，FlashDriverDownload
+        // 仍会用冻结的 driver 跑到 RAM（RequestDownload 地址 = driver 段地址）并成功。
+        var ctx = Create();
+        var tmp = Path.Combine(Path.GetTempPath(), $"frozendrv_{Guid.NewGuid():N}.bin");
+        await File.WriteAllBytesAsync(tmp, new byte[] { 1, 2, 3, 4 });
+        var client = new GatedFirstStepUdsClient();
+        try
+        {
+            ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.DownloadTransfer)
+                .FirmwarePath = tmp;
+            var driverBytes = new byte[] { 0x90, 0x91 };
+            ctx.Vm.CurrentProfile.FlashDriver = new FlashDriver("driver.bin", driverBytes)
+            {
+                Segments = new[] { new Segment(0x2000_0000u, driverBytes) },
+            };
+            ctx.Factory.ClientOverride = client;
+
+            var run = ctx.Vm.StartAsync();
+            await WaitFor(() => client.Started, millisecondsTimeout: 2000);
+
+            // 运行已停在第一步：清空可变 profile 里的 driver，然后放行。
+            ctx.Vm.CurrentProfile.FlashDriver = null;
+            client.Gate.TrySetResult(true);
+            await run;
+
+            ctx.Vm.Status.Should().Be(FlashStatus.Success);
+            ctx.Vm.RunContext!.FlashDriver.Should().NotBeNull("上下文冻结时 driver 已存在");
+            client.RequestDownloadAddresses.Should().Contain(0x2000_0000u,
+                "冻结的 driver 段必须真的下载到 RAM —— 清空 live profile 不应影响本轮");
+        }
+        finally
+        {
+            client.Gate.TrySetResult(true);  // 断言提前失败时也让后台运行收尾
+            File.Delete(tmp);
+        }
+    }
+
     // ---- window/singleton lifecycle (v3.49.x PATCH: decouple VM lifetime from window instances) ----
     //
     // UdsWindow.Unloaded used to call Flash.Dispose(), and Dispose set a one-shot
@@ -1138,15 +2027,25 @@ public sealed class FlashPanelViewModelTests
         await File.WriteAllBytesAsync(dl.FirmwarePath, new byte[] { 1, 2, 3, 4 });
         dl.MemoryAddress = 0x0800_0000u;
         vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.SecurityAccess).SecurityAccess!.ManualKeyHex = "AABBCCDD";
+        var originalContext = SynchronizationContext.Current;
         try
         {
+            // 进度回调走 Progress<T> 的 Post；内联 Post 让 Report 返回时步骤名已落值，
+            // 于是下方 Entered 信号到达即可直接断言，取代对 IsFlashing/CurrentStepName 的轮询。
+            SynchronizationContext.SetSynchronizationContext(new RecordingSyncContext());
+
             // Kick the run off; it parks inside PipelineExecutor on the first TransferData
             // (StallingTransferUdsClient blocks until the run's ct cancels).
             var run = vm.StartCommand.ExecuteAsync(null);
-            await WaitFor(() => vm.IsFlashing, millisecondsTimeout: 2000);
+            // Build 是 StartAsync 同步前缀的一部分，返回时副栈已经建好。
+            var stalling = factory.LastStack.TransferClient;
+            await stalling.Entered.Task;
+
             vm.IsFlashing.Should().BeTrue("the run must be genuinely in-flight before the window closes");
             factory.LastStack.CallOrder.Should().Contain("attach",
                 "the secondary stack was built + attached before the executor parked");
+            vm.CurrentStepName.Should().Be(UdsDisplayText.StepKindText(FlashStepKind.DownloadTransfer),
+                "运行停在 DownloadTransfer");
 
             // Window-level halt (UdsWindow.Unloaded path): cancel in-flight.
             vm.StopForWindowClose();
@@ -1164,11 +2063,14 @@ public sealed class FlashPanelViewModelTests
             vm.IsFlashing.Should().BeFalse();
             vm.Status.Should().Be(FlashStatus.Cancelled, "the run observed OperationCanceledException");
             vm.StatusMessage.Should().Be("已取消。", "取消终态必须给运营者中文反馈");
+            vm.CurrentStepName.Should().Be(UdsDisplayText.StepKindText(FlashStepKind.DownloadTransfer),
+                "取消保留最后执行到的步骤名，方便定位停在哪里");
             // Reuse invariant: the (singleton) VM stays startable for the next window.
             vm.StartCommand.CanExecute(null).Should().BeTrue();
         }
         finally
         {
+            SynchronizationContext.SetSynchronizationContext(originalContext);
             if (File.Exists(dl.FirmwarePath)) File.Delete(dl.FirmwarePath);
         }
     }
@@ -1309,6 +2211,209 @@ public sealed class FlashPanelViewModelTests
         finally
         {
             if (File.Exists(dl.FirmwarePath)) File.Delete(dl.FirmwarePath);
+        }
+    }
+
+    // ---- Task 8: 报告组装与导出 ----
+
+    /// <summary>同一套成功路径准备：禁用可选步骤、给 Download 一个真实临时固件。</summary>
+    private static async Task<string> PrepareSuccessfulRun(FlashPanelViewModel vm)
+    {
+        foreach (var step in vm.CurrentProfile.Steps.Where(s =>
+                     s.Kind is FlashStepKind.FlashDriverDownload or FlashStepKind.DependencyCheck))
+            step.IsEnabled = false;
+        var dl = vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.DownloadTransfer);
+        dl.FirmwarePath = Path.Combine(Path.GetTempPath(), $"report_{Guid.NewGuid():N}.bin");
+        await File.WriteAllBytesAsync(dl.FirmwarePath, new byte[] { 1, 2, 3, 4 });
+        // Phase 2 主路径：段引用让冻结上下文带上 FirmwareFiles（报告固件条目的来源）。
+        vm.CurrentProfile.FirmwareFiles.Add(FirmwareFileParser.ParseFile(dl.FirmwarePath));
+        dl.Download!.SegmentIndex = 0;
+        dl.MemoryAddress = 0x0800_0000u;
+        vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.SecurityAccess)
+            .SecurityAccess!.ManualKeyHex = "AABBCCDD";
+        return dl.FirmwarePath;
+    }
+
+    [Fact]
+    public void ExportReportCommand_Is_Disabled_Before_Any_Run()
+    {
+        var ctx = Create();
+        ctx.Vm.LastReport.Should().BeNull("没跑过就没有可导出的报告");
+        ctx.Vm.ExportReportCommand.CanExecute(null).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Successful_Run_Builds_Report_And_Exports_Json_And_Markdown()
+    {
+        var jsonPath = Path.Combine(Path.GetTempPath(), $"flashreport_{Guid.NewGuid():N}.json");
+        var mdPath = Path.ChangeExtension(jsonPath, ".md");
+        var dialog = new FakeFileDialogService();
+        var ctx = Create(fileDialog: dialog);
+        var firmwarePath = await PrepareSuccessfulRun(ctx.Vm);
+        try
+        {
+            await ctx.Vm.StartCommand.ExecuteAsync(null);
+
+            ctx.Vm.LastReport.Should().NotBeNull("成功跑完必须留下可导出的报告");
+            ctx.Vm.LastReport!.RunId.Should().Be(ctx.Vm.RunContext!.RunId);
+            ctx.Vm.LastReport.Outcome.Should().Be("成功");
+            ctx.Vm.LastReport.Firmware.Single().Path.Should().Be(firmwarePath);
+            ctx.Vm.ExportReportCommand.CanExecute(null).Should().BeTrue("空闲且已有报告时可导出");
+
+            dialog.NextSaveResult = jsonPath;
+            await ctx.Vm.ExportReportCommand.ExecuteAsync(null);
+            dialog.LastSuggestedSaveName.Should().MatchRegex(@"^flash-report-\d{8}-\d{6}$",
+                "spec 2.4：保存对话框的默认文件名必须含时间戳");
+            File.Exists(jsonPath).Should().BeTrue("选 .json 必须写 JSON");
+            var json = await File.ReadAllTextAsync(jsonPath);
+            json.Should().Contain(ctx.Vm.LastReport.RunId.ToString()).And.NotContain("AABBCCDD");
+
+            dialog.NextSaveResult = mdPath;
+            await ctx.Vm.ExportReportCommand.ExecuteAsync(null);
+            File.Exists(mdPath).Should().BeTrue("选 .md 必须写 Markdown");
+            var md = await File.ReadAllTextAsync(mdPath);
+            md.Should().Contain("刷写报告").And.Contain(ctx.Vm.LastReport.RunId.ToString())
+                .And.NotContain("AABBCCDD");
+        }
+        finally
+        {
+            if (File.Exists(firmwarePath)) File.Delete(firmwarePath);
+            if (File.Exists(jsonPath)) File.Delete(jsonPath);
+            if (File.Exists(mdPath)) File.Delete(mdPath);
+        }
+    }
+
+    [Fact]
+    public async Task Export_Report_Cancel_Is_NoOp()
+    {
+        var dialog = new FakeFileDialogService { NextSaveResult = null };
+        var ctx = Create(fileDialog: dialog);
+        var firmwarePath = await PrepareSuccessfulRun(ctx.Vm);
+        try
+        {
+            await ctx.Vm.StartCommand.ExecuteAsync(null);
+            var runId = ctx.Vm.LastReport!.RunId;
+
+            await ctx.Vm.ExportReportCommand.ExecuteAsync(null);
+
+            ctx.Vm.LastReport.RunId.Should().Be(runId, "取消保存不得改动报告");
+            ctx.Vm.StatusMessage.Should().NotContain("报告已保存", "取消不是失败，也不该谎报成功");
+        }
+        finally
+        {
+            if (File.Exists(firmwarePath)) File.Delete(firmwarePath);
+        }
+    }
+
+    [Fact]
+    public async Task Export_Failure_Keeps_Success_Status_And_Report_Retryable()
+    {
+        var dialog = new FakeFileDialogService();
+        var ctx = Create(fileDialog: dialog);
+        var firmwarePath = await PrepareSuccessfulRun(ctx.Vm);
+        // 用一个「父路径是文件」的目标制造真实的目录不存在异常（IOException 系）。
+        var blocker = Path.Combine(Path.GetTempPath(), $"exportblock_{Guid.NewGuid():N}");
+        var badPath = Path.Combine(blocker, "report.json");
+        var retryPath = Path.Combine(Path.GetTempPath(), $"flashreport_retry_{Guid.NewGuid():N}.json");
+        await File.WriteAllTextAsync(blocker, "blocker");
+        try
+        {
+            await ctx.Vm.StartCommand.ExecuteAsync(null);
+            ctx.Vm.Status.Should().Be(FlashStatus.Success);
+
+            dialog.NextSaveResult = badPath;
+            await ctx.Vm.ExportReportCommand.ExecuteAsync(null);
+
+            ctx.Vm.Status.Should().Be(FlashStatus.Success,
+                "导出失败是文件系统问题，不能把刷写结果改写成失败");
+            ctx.Vm.LastReport.Should().NotBeNull("报告仍然存在，失败只影响本次写盘");
+            ctx.Vm.ExportReportCommand.CanExecute(null).Should().BeTrue("报告必须可重试导出");
+            ctx.Vm.StatusMessage.Should().Contain("导出失败").And.Contain("可重试导出");
+
+            // 重试成功后恢复正常文案，证明报告没有被失败路径丢弃。
+            dialog.NextSaveResult = retryPath;
+            await ctx.Vm.ExportReportCommand.ExecuteAsync(null);
+            File.Exists(retryPath).Should().BeTrue("失败后仍能导出到有效路径");
+            ctx.Vm.Status.Should().Be(FlashStatus.Success);
+        }
+        finally
+        {
+            if (File.Exists(firmwarePath)) File.Delete(firmwarePath);
+            if (File.Exists(blocker)) File.Delete(blocker);
+            if (File.Exists(retryPath)) File.Delete(retryPath);
+        }
+    }
+
+    [Fact]
+    public async Task IsFlashing_Change_Refreshes_ExportReportCommand()
+    {
+        var ctx = Create();
+        var firmwarePath = await PrepareSuccessfulRun(ctx.Vm);
+        try
+        {
+            await ctx.Vm.StartCommand.ExecuteAsync(null);
+            ctx.Vm.ExportReportCommand.CanExecute(null).Should().BeTrue();
+
+            var raised = 0;
+            ctx.Vm.ExportReportCommand.CanExecuteChanged += (_, _) => raised++;
+            ctx.Vm.IsFlashing = true;
+            raised.Should().BeGreaterThan(0,
+                "IsFlashing 的 NotifyCanExecuteChangedFor 特性必须刷新导出命令");
+            ctx.Vm.ExportReportCommand.CanExecute(null).Should().BeFalse("刷写中不可导出");
+
+            ctx.Vm.IsFlashing = false;
+            ctx.Vm.ExportReportCommand.CanExecute(null).Should().BeTrue("结束后报告仍可导出");
+        }
+        finally
+        {
+            if (File.Exists(firmwarePath)) File.Delete(firmwarePath);
+        }
+    }
+
+    [Fact]
+    public async Task Report_Records_Teardown_Failure_Without_Changing_Main_Outcome()
+    {
+        var ctx = Create();
+        var firmwarePath = await PrepareSuccessfulRun(ctx.Vm);
+        ctx.Factory.NextStackThrowsOnDetach = true;
+        try
+        {
+            await ctx.Vm.StartCommand.ExecuteAsync(null);
+
+            ctx.Vm.Status.Should().Be(FlashStatus.Success, "teardown 与主结果是平级的");
+            ctx.Vm.LastReport.Should().NotBeNull();
+            ctx.Vm.LastReport!.Outcome.Should().Be("成功", "teardown 失败不得改写报告主结果");
+            ctx.Vm.LastReport.Teardown.Should().Be("失败",
+                "报告只写布尔结果，不写 teardown 的错误原文");
+            FlashReportWriter.ToJson(ctx.Vm.LastReport).Should().NotContain("detach failed");
+        }
+        finally
+        {
+            if (File.Exists(firmwarePath)) File.Delete(firmwarePath);
+        }
+    }
+
+    [Fact]
+    public async Task Preflight_Failure_Clears_Previous_Report()
+    {
+        var ctx = Create();
+        var firmwarePath = await PrepareSuccessfulRun(ctx.Vm);
+        try
+        {
+            await ctx.Vm.StartCommand.ExecuteAsync(null);
+            ctx.Vm.LastReport.Should().NotBeNull();
+
+            // 第二轮预检阻断（Manual 模式空密钥），不得让上一轮报告继续可导出。
+            ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.SecurityAccess)
+                .SecurityAccess!.ManualKeyHex = string.Empty;
+            await ctx.Vm.StartCommand.ExecuteAsync(null);
+
+            ctx.Vm.LastReport.Should().BeNull("新一轮开始即清空旧报告，预检失败也不能留着");
+            ctx.Vm.ExportReportCommand.CanExecute(null).Should().BeFalse();
+        }
+        finally
+        {
+            if (File.Exists(firmwarePath)) File.Delete(firmwarePath);
         }
     }
 }
