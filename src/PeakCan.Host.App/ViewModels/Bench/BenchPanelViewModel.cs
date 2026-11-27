@@ -8,15 +8,48 @@ using PeakCan.Host.App.Services.Bench;
 
 namespace PeakCan.Host.App.ViewModels.Bench;
 
+/// <summary>添加信号被跳过的原因。UI 可据此提示（重复项聚焦已有卡，muxor 由组头选择）。</summary>
+public enum AddSignalSkipReason
+{
+    Duplicate,
+    Multiplexor,
+    SignalNotFound,
+    MessageNotFound,
+}
+
+/// <summary>一条被跳过的选择项。</summary>
+public sealed record AddSignalSkip(uint CanId, string SignalName, AddSignalSkipReason Reason);
+
+/// <summary>
+/// <see cref="BenchPanelViewModel.AddSignals"/> 的结果。目前只有跳过清单；
+/// 视图层可用它提示「已在面板中」而无需猜测。
+/// </summary>
+public sealed record AddSignalsResult(IReadOnlyList<AddSignalSkip> Skipped)
+{
+    public static AddSignalsResult Empty { get; } = new(Array.Empty<AddSignalSkip>());
+}
+
 /// <summary>
 /// 台架面板主体。持有卡片/组，构建不可变发送计划快照、轮询调度器状态、
 /// 刷新反馈。武装是会话级（D5）：<see cref="BenchPanelStore"/> 永不写入 armed。
 /// </summary>
 public sealed partial class BenchPanelViewModel : ObservableObject
 {
+    /// <summary>
+    /// 布局的一个位置。有卡片时跟随卡片；卡片建不出来（消息不在当前 DBC）时
+    /// 保留原始存档项，保证下次保存不会把它抹掉（spec §10：失配卡片灰显不删除）。
+    /// </summary>
+    private sealed record Slot(BenchPanelCard Saved, BenchCardViewModel? Card);
+
     private readonly DbcService _dbc;
     private readonly BenchPanelStore _store;
     private readonly ILogger<BenchPanelViewModel> _logger;
+    private readonly List<Slot> _slots = new();
+
+    /// <summary>是否已按 DBC 重建过。未重建时布局原样透传，绝不能用空组覆盖存档。</summary>
+    private bool _rebuilt;
+    private bool _loadingLayout;
+    private BenchPanelLayout _layout = BenchPanelLayout.Empty;
 
     // 本任务先用 3 参构造；Task 16 会追加 scheduler / hub / sendService / prompt，
     // 并同步改造本任务测试里的 NewVm 辅助（届时必须重跑本任务测试确认仍全绿）。
@@ -30,12 +63,10 @@ public sealed partial class BenchPanelViewModel : ObservableObject
 
     public ObservableCollection<BenchGroupViewModel> Groups { get; } = new();
 
-    // 加载布局期间禁止回写：否则 ctor 里的还原会立刻再保存一次（且可能写回半成品）。
-    private bool _loadingLayout;
-
     [ObservableProperty] private int _periodMs = 100;
 
     // 周期是布局的一部分：改值即落盘，否则重启后回到默认（round-trip 测试钉住这点）。
+    // 加载布局期间禁止回写：否则 ctor 里的还原会立刻再保存一次（且可能写回半成品）。
     partial void OnPeriodMsChanged(int value)
     {
         if (!_loadingLayout) SaveLayout();
@@ -43,23 +74,32 @@ public sealed partial class BenchPanelViewModel : ObservableObject
 
     private IReadOnlyDictionary<string, ValueTable>? Tables => _dbc.Current?.ValueTables;
 
-    public void AddSignals(IReadOnlyList<(uint CanId, string SignalName)> picked, BenchCardRole role)
+    public AddSignalsResult AddSignals(
+        IReadOnlyList<(uint CanId, string SignalName)> picked, BenchCardRole role)
     {
         var doc = _dbc.Current;
-        if (doc is null || picked.Count == 0) return;
+        if (doc is null || picked.Count == 0) return AddSignalsResult.Empty;
 
+        var skipped = new List<AddSignalSkip>();
         foreach (var (canId, signalName) in picked)
         {
             if (!doc.MessagesById.TryGetValue(canId, out var message))
             {
                 LogMessageMissing(canId);
+                skipped.Add(new AddSignalSkip(canId, signalName, AddSignalSkipReason.MessageNotFound));
                 continue;
             }
             var signal = message.Signals.FirstOrDefault(s => s.Name == signalName);
-            if (signal is null) continue;
+            if (signal is null)
+            {
+                LogSignalMissing(canId, message.Name, signalName);
+                skipped.Add(new AddSignalSkip(canId, signalName, AddSignalSkipReason.SignalNotFound));
+                continue;
+            }
             if (signal.IsMultiplexor)
             {
                 // muxor 由组头分支选择器控制，不建卡（spec D7）
+                skipped.Add(new AddSignalSkip(canId, signalName, AddSignalSkipReason.Multiplexor));
                 continue;
             }
 
@@ -69,14 +109,21 @@ public sealed partial class BenchPanelViewModel : ObservableObject
                 group = CreateGroup(message);
                 Groups.Add(group);
             }
-            if (group.Cards.Any(c => c.SignalName == signalName)) continue;
+            if (group.Cards.Any(c => c.SignalName == signalName))
+            {
+                skipped.Add(new AddSignalSkip(canId, signalName, AddSignalSkipReason.Duplicate));
+                continue;
+            }
 
             var card = new BenchCardViewModel(
                 role, message.Name, signal.Name, signal, Tables, feedback: null);
             card.ValueOrArmChanged += (_, _) => OnCardChanged(group);
             group.Cards.Add(card);
+            _slots.Add(new Slot(
+                new BenchPanelCard(role, message.Name, signal.Name, message.Id), card));
         }
         SaveLayout();
+        return new AddSignalsResult(skipped);
     }
 
     public void MoveUp(BenchCardViewModel card)
@@ -85,6 +132,7 @@ public sealed partial class BenchPanelViewModel : ObservableObject
         if (group is null) return;
         var index = group.Cards.IndexOf(card);
         if (index <= 0) return;
+        SwapSlots(group.Cards[index], group.Cards[index - 1]);
         group.Cards.Move(index, index - 1);
         SaveLayout();
     }
@@ -95,6 +143,7 @@ public sealed partial class BenchPanelViewModel : ObservableObject
         if (group is null) return;
         var index = group.Cards.IndexOf(card);
         if (index < 0 || index >= group.Cards.Count - 1) return;
+        SwapSlots(group.Cards[index], group.Cards[index + 1]);
         group.Cards.Move(index, index + 1);
         SaveLayout();
     }
@@ -104,6 +153,7 @@ public sealed partial class BenchPanelViewModel : ObservableObject
         var group = GroupOf(card);
         if (group is null) return;
         group.Cards.Remove(card);
+        _slots.RemoveAll(s => ReferenceEquals(s.Card, card));
         if (group.Cards.Count == 0) Groups.Remove(group);
         SaveLayout();
     }
@@ -117,7 +167,14 @@ public sealed partial class BenchPanelViewModel : ObservableObject
     private ushort? BranchFor(string messageName)
         => _layout.MuxBranches.TryGetValue(messageName, out var b) ? b : null;
 
-    private BenchPanelLayout _layout = BenchPanelLayout.Empty;
+    /// <summary>卡片在布局槽位里的相对顺序与组内顺序保持一致（跨组交错也逐位交换）。</summary>
+    private void SwapSlots(BenchCardViewModel a, BenchCardViewModel b)
+    {
+        var ia = _slots.FindIndex(s => ReferenceEquals(s.Card, a));
+        var ib = _slots.FindIndex(s => ReferenceEquals(s.Card, b));
+        if (ia < 0 || ib < 0) return;
+        (_slots[ia], _slots[ib]) = (_slots[ib], _slots[ia]);
+    }
 
     private void OnCardChanged(BenchGroupViewModel group)
     {
@@ -127,15 +184,52 @@ public sealed partial class BenchPanelViewModel : ObservableObject
     /// <summary>武装或值变化：VM 用它重新发布计划快照并清该组错误。</summary>
     public event EventHandler<BenchGroupViewModel>? ArmChanged;
 
-    public void SaveLayout() => _store.Save(CaptureLayout());
+    public void SaveLayout()
+    {
+        var layout = CaptureLayout();
+        _store.Save(layout);
+        // 刷新内存布局：后加回同组时 BranchFor 读到最新分支，而不是启动时的旧值。
+        _layout = layout;
+    }
 
-    private BenchPanelLayout CaptureLayout() => new(
-        PeriodMs: PeriodMs,
-        Cards: Groups.SelectMany(g => g.Cards.Select(c =>
-            new BenchPanelCard(c.Role, g.MessageName, c.SignalName, g.Message.Id))).ToArray(),
-        MuxBranches: Groups.Where(g => g.HasMux).ToDictionary(g => g.MessageName, g => g.Branch ?? 0),
-        StoppedGroups: Groups.Where(g => g.IsStopped).Select(g => g.MessageName).ToArray(),
-        CollapsedGroups: Groups.Where(g => g.IsCollapsed).Select(g => g.MessageName).ToArray());
+    /// <summary>
+    /// 以槽位为唯一顺序来源。未按 DBC 重建时原样返回启动布局——绝不能用
+    /// 空 <see cref="Groups"/> 覆盖已存卡片（无 DBC 启动 + 改周期即触发）。
+    /// </summary>
+    private BenchPanelLayout CaptureLayout()
+    {
+        var cards = _rebuilt
+            ? _slots.Select(s => s.Card is { } c
+                ? new BenchPanelCard(c.Role, c.MessageName, c.SignalName, s.Saved.OriginalMessageId)
+                : s.Saved).ToArray()
+            : _layout.Cards.ToArray();
+
+        // 未物化的组（消息已不在 DBC）保留其组级状态，避免同一次保存丢两类数据。
+        var liveGroups = Groups.Select(g => g.MessageName).ToHashSet(StringComparer.Ordinal);
+
+        var branches = new Dictionary<string, ushort>();
+        foreach (var (name, branch) in _layout.MuxBranches)
+        {
+            if (!liveGroups.Contains(name)) branches[name] = branch;
+        }
+        foreach (var group in Groups.Where(g => g.HasMux))
+        {
+            branches[group.MessageName] = group.Branch ?? 0;
+        }
+
+        return new BenchPanelLayout(
+            PeriodMs: PeriodMs,
+            Cards: cards,
+            MuxBranches: branches,
+            StoppedGroups: MergeGroupState(
+                Groups.Where(g => g.IsStopped).Select(g => g.MessageName), liveGroups, _layout.StoppedGroups),
+            CollapsedGroups: MergeGroupState(
+                Groups.Where(g => g.IsCollapsed).Select(g => g.MessageName), liveGroups, _layout.CollapsedGroups));
+    }
+
+    private static IReadOnlyList<string> MergeGroupState(
+        IEnumerable<string> live, HashSet<string> liveGroups, IReadOnlyList<string> saved)
+        => live.Concat(saved.Where(n => !liveGroups.Contains(n))).Distinct().ToArray();
 
     private void LoadLayout()
     {
@@ -147,17 +241,25 @@ public sealed partial class BenchPanelViewModel : ObservableObject
         RebuildFromLayout();
     }
 
-    /// <summary>按持久化顺序重建；DBC 还没加载时留空（加载后由 Task 17 重绑）。</summary>
+    /// <summary>
+    /// 按持久化顺序重建；DBC 还没加载时留空（加载后由 Task 17 重绑）。
+    /// 每个存档项都必须占一个槽：消息不在 DBC 也保留原项，保存时原样写回。
+    /// </summary>
     private void RebuildFromLayout()
     {
         Groups.Clear();
+        _slots.Clear();
         var doc = _dbc.Current!;
         foreach (var saved in _layout.Cards)
         {
             var message = doc.Messages.FirstOrDefault(m => m.Name == saved.MessageName);
-            var signal = message?.Signals.FirstOrDefault(s => s.Name == saved.SignalName);
-            if (message is null) continue;
+            if (message is null)
+            {
+                _slots.Add(new Slot(saved, Card: null));
+                continue;
+            }
 
+            var signal = message.Signals.FirstOrDefault(s => s.Name == saved.SignalName);
             var group = Groups.FirstOrDefault(g => g.MessageName == message.Name);
             if (group is null)
             {
@@ -169,14 +271,20 @@ public sealed partial class BenchPanelViewModel : ObservableObject
                 saved.Role, message.Name, saved.SignalName, signal, Tables, feedback: null);
             card.ValueOrArmChanged += (_, _) => OnCardChanged(group);
             group.Cards.Add(card);
+            _slots.Add(new Slot(saved, card));
         }
+
         foreach (var group in Groups)
         {
             group.IsStopped = _layout.StoppedGroups.Contains(group.MessageName);
             group.IsCollapsed = _layout.CollapsedGroups.Contains(group.MessageName);
         }
+        _rebuilt = true;
     }
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Bench panel: DBC message 0x{CanId:X} not found")]
     private partial void LogMessageMissing(uint canId);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Bench panel: DBC message {MessageName} has no signal {SignalName} (0x{CanId:X})")]
+    private partial void LogSignalMissing(uint canId, string messageName, string signalName);
 }

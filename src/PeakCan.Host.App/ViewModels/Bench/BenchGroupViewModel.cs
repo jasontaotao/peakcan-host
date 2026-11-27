@@ -1,4 +1,6 @@
 using System.Collections.ObjectModel;
+using System.Collections.Specialized;
+using System.ComponentModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using PeakCan.HIL.Core.Dbc;
 using PeakCan.Host.App.Models.Bench;
@@ -18,8 +20,8 @@ public sealed partial class BenchGroupViewModel : ObservableObject
             .Select(s => s.MultiplexValue!.Value)
             .Distinct().OrderBy(v => v).ToArray();
 
-        // ArmedCount 是派生值，卡片增删后必须通知绑定方（否则组头计数停在旧值）。
-        Cards.CollectionChanged += (_, _) => OnPropertyChanged(nameof(ArmedCount));
+        // ArmedCount 是派生值：卡片增删与逐卡武装都要通知绑定方（否则组头计数停在旧值）。
+        Cards.CollectionChanged += OnCardsChanged;
     }
 
     public Message Message { get; }
@@ -38,6 +40,27 @@ public sealed partial class BenchGroupViewModel : ObservableObject
     [ObservableProperty] private string? _error;
 
     public int ArmedCount => Cards.Count(c => c.Role == BenchCardRole.Ctrl && c.IsArmed);
+
+    private void OnCardsChanged(object? sender, NotifyCollectionChangedEventArgs e)
+    {
+        if (e.OldItems is not null)
+        {
+            foreach (BenchCardViewModel card in e.OldItems) card.PropertyChanged -= OnCardPropertyChanged;
+        }
+        if (e.NewItems is not null)
+        {
+            foreach (BenchCardViewModel card in e.NewItems) card.PropertyChanged += OnCardPropertyChanged;
+        }
+        OnPropertyChanged(nameof(ArmedCount));
+    }
+
+    private void OnCardPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(BenchCardViewModel.IsArmed))
+        {
+            OnPropertyChanged(nameof(ArmedCount));
+        }
+    }
 
     private static ushort? FirstBranchOf(Message message)
         => message.Signals.Where(s => s.IsMultiplexed && s.MultiplexValue is not null)

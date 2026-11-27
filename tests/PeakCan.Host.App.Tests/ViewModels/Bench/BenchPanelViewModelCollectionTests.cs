@@ -12,30 +12,69 @@ using ValueType = PeakCan.HIL.Core.Dbc.ValueType;
 
 namespace PeakCan.Host.App.Tests.ViewModels.Bench;
 
-public class BenchPanelViewModelCollectionTests
+public sealed class BenchPanelViewModelCollectionTests : IDisposable
 {
-    private static (BenchPanelViewModel Vm, DbcDocument Doc) NewVm(string? tmpFile = null)
+    private readonly List<string> _tempFiles = new();
+
+    public void Dispose()
     {
-        // DbcDocument 的 primary ctor 是 (Version, Nodes, Messages, MessagesById, ValueTables, ...)，
-        // 且 AddSignals 走 MessagesById 查表，所以这里必须把索引也填上（brief 里的空字典会全部 miss）。
-        var messages = new[]
+        foreach (var file in _tempFiles)
         {
-            Msg(0x3A1, "BMS_Status", ("SOC", 0, 16, 0.1, 0, 100), ("Fault", 16, 8, 1, 0, 255)),
-            Msg(0x3A2, "BMS_CellVolt", ("CellVolt", 0, 16, 0.1, 0, 5)),
-        };
-        var doc = new DbcDocument(
+            try { if (File.Exists(file)) File.Delete(file); } catch { /* best effort */ }
+        }
+    }
+
+    private string TempFile()
+    {
+        var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".json");
+        _tempFiles.Add(path);
+        return path;
+    }
+
+    private BenchPanelViewModel NewVm(string? tmpFile = null)
+        => NewVm(Doc(StatusMsg(), CellVoltMsg(), MuxMsg()), tmpFile ?? TempFile());
+
+    private static BenchPanelViewModel NewVm(DbcDocument doc, string file)
+    {
+        var dbc = new DbcService(NullLogger<DbcService>.Instance);
+        dbc.SetCurrentForTests(doc);
+        var store = new BenchPanelStore(NullLogger<BenchPanelStore>.Instance, file);
+        return new BenchPanelViewModel(dbc, store, NullLogger<BenchPanelViewModel>.Instance);
+    }
+
+    private static BenchPanelViewModel NewVmWithoutDbc(string file)
+    {
+        // 不调用 SetCurrentForTests：模拟「面板先起来、DBC 后加载」。
+        var dbc = new DbcService(NullLogger<DbcService>.Instance);
+        var store = new BenchPanelStore(NullLogger<BenchPanelStore>.Instance, file);
+        return new BenchPanelViewModel(dbc, store, NullLogger<BenchPanelViewModel>.Instance);
+    }
+
+    private static DbcDocument Doc(params Message[] messages)
+        => new(
             Version: "",
             Nodes: Array.Empty<Node>(),
             Messages: messages,
             MessagesById: messages.ToDictionary(m => m.Id),
             ValueTables: new Dictionary<string, ValueTable>());
-        var dbc = new DbcService(NullLogger<DbcService>.Instance);
-        dbc.SetCurrentForTests(doc);
-        var store = new BenchPanelStore(NullLogger<BenchPanelStore>.Instance,
-            tmpFile ?? Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".json"));
-        var vm = new BenchPanelViewModel(dbc, store, NullLogger<BenchPanelViewModel>.Instance);
-        return (vm, doc);
-    }
+
+    private static Message StatusMsg()
+        => Msg(0x3A1, "BMS_Status", ("SOC", 0, 16, 0.1, 0, 100), ("Fault", 16, 8, 1, 0, 255));
+
+    private static Message CellVoltMsg()
+        => Msg(0x3A2, "BMS_CellVolt", ("CellVolt", 0, 16, 0.1, 0, 5));
+
+    private static Message MuxMsg()
+        => new(0x3A3, "BMS_Mux", 8, "ECU", new[]
+            {
+                new Signal("Mode", 0, 8, ByteOrder.LittleEndian, ValueType.Unsigned,
+                    1, 0, 0, 3, "", Array.Empty<string>(), IsMultiplexor: true),
+                new Signal("MuxA", 8, 8, ByteOrder.LittleEndian, ValueType.Unsigned,
+                    1, 0, 0, 255, "", Array.Empty<string>(), IsMultiplexed: true, MultiplexValue: 1),
+                new Signal("MuxB", 16, 8, ByteOrder.LittleEndian, ValueType.Unsigned,
+                    1, 0, 0, 255, "", Array.Empty<string>(), IsMultiplexed: true, MultiplexValue: 3),
+            },
+            true, 0);
 
     private static Message Msg(uint id, string name, params (string n, ushort start, byte len, double factor, double min, double max)[] sigs)
         => new(id, name, 8, "ECU",
@@ -46,7 +85,7 @@ public class BenchPanelViewModelCollectionTests
     [Fact]
     public void Adding_Two_Signals_From_Same_Message_Creates_One_Group()
     {
-        var (vm, _) = NewVm();
+        var vm = NewVm();
 
         vm.AddSignals(new[] { (0x3A1u, "SOC"), (0x3A1u, "Fault") }, BenchCardRole.Ctrl);
 
@@ -57,7 +96,7 @@ public class BenchPanelViewModelCollectionTests
     [Fact]
     public void Group_Order_Follows_First_Card_Addition()
     {
-        var (vm, _) = NewVm();
+        var vm = NewVm();
 
         vm.AddSignals(new[] { (0x3A2u, "CellVolt") }, BenchCardRole.Ctrl);
         vm.AddSignals(new[] { (0x3A1u, "SOC") }, BenchCardRole.Ctrl);
@@ -66,21 +105,35 @@ public class BenchPanelViewModelCollectionTests
     }
 
     [Fact]
-    public void Duplicate_Signal_Is_Not_Added_Twice()
+    public void Duplicate_Signal_Is_Not_Added_Twice_And_Is_Reported()
     {
-        var (vm, _) = NewVm();
+        var vm = NewVm();
         vm.AddSignals(new[] { (0x3A1u, "SOC") }, BenchCardRole.Ctrl);
 
-        vm.AddSignals(new[] { (0x3A1u, "SOC") }, BenchCardRole.Mon);
+        var result = vm.AddSignals(new[] { (0x3A1u, "SOC") }, BenchCardRole.Mon);
 
         vm.Groups[0].Cards.Should().HaveCount(1);
         vm.Groups[0].Cards[0].Role.Should().Be(BenchCardRole.Ctrl, "重复添加聚焦已有卡，不改角色");
+        result.Skipped.Should().ContainSingle()
+            .Which.Reason.Should().Be(AddSignalSkipReason.Duplicate);
+    }
+
+    [Fact]
+    public void Unknown_Signal_Is_Reported_In_Result()
+    {
+        var vm = NewVm();
+
+        var result = vm.AddSignals(new[] { (0x3A1u, "NoSuchSignal") }, BenchCardRole.Ctrl);
+
+        vm.Groups.Should().BeEmpty();
+        result.Skipped.Should().ContainSingle()
+            .Which.Should().BeEquivalentTo(new AddSignalSkip(0x3A1, "NoSuchSignal", AddSignalSkipReason.SignalNotFound));
     }
 
     [Fact]
     public void MoveUp_Stays_Within_Group()
     {
-        var (vm, _) = NewVm();
+        var vm = NewVm();
         vm.AddSignals(new[] { (0x3A1u, "SOC"), (0x3A1u, "Fault") }, BenchCardRole.Ctrl);
         var fault = vm.Groups[0].Cards[1];
 
@@ -92,7 +145,7 @@ public class BenchPanelViewModelCollectionTests
     [Fact]
     public void MoveUp_On_First_Card_Is_NoOp()
     {
-        var (vm, _) = NewVm();
+        var vm = NewVm();
         vm.AddSignals(new[] { (0x3A1u, "SOC") }, BenchCardRole.Ctrl);
 
         vm.MoveUp(vm.Groups[0].Cards[0]);
@@ -101,9 +154,26 @@ public class BenchPanelViewModelCollectionTests
     }
 
     [Fact]
+    public void MoveDown_Swaps_And_Last_Card_Is_NoOp()
+    {
+        var vm = NewVm();
+        vm.AddSignals(new[] { (0x3A1u, "SOC"), (0x3A1u, "Fault") }, BenchCardRole.Ctrl);
+        var cards = vm.Groups[0].Cards;
+
+        vm.MoveDown(cards[0]);
+
+        cards.Select(c => c.SignalName).Should().Equal("Fault", "SOC");
+
+        vm.MoveDown(cards[1]);
+
+        var afterSwap = new[] { "Fault", "SOC" };
+        cards.Select(c => c.SignalName).Should().Equal(afterSwap, "末位再下移是 no-op");
+    }
+
+    [Fact]
     public void Remove_Card_Drops_Empty_Group()
     {
-        var (vm, _) = NewVm();
+        var vm = NewVm();
         vm.AddSignals(new[] { (0x3A1u, "SOC") }, BenchCardRole.Ctrl);
 
         vm.Remove(vm.Groups[0].Cards[0]);
@@ -112,44 +182,111 @@ public class BenchPanelViewModelCollectionTests
     }
 
     [Fact]
-    public void Layout_RoundTrip_Preserves_Role_And_Group_Order()
+    public void Group_ArmedCount_Notifies_When_Card_Is_Armed()
     {
-        var file = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".json");
-        try
-        {
-            var (vm, _) = NewVm(file);
-            vm.AddSignals(new[] { (0x3A2u, "CellVolt") }, BenchCardRole.Mon);
-            vm.AddSignals(new[] { (0x3A1u, "SOC") }, BenchCardRole.Ctrl);
-            vm.AddSignals(new[] { (0x3A1u, "Fault") }, BenchCardRole.Mon);
-            vm.PeriodMs = 250;
+        var vm = NewVm();
+        vm.AddSignals(new[] { (0x3A1u, "SOC") }, BenchCardRole.Ctrl);
+        var group = vm.Groups[0];
+        var raised = new List<string?>();
+        group.PropertyChanged += (_, e) => raised.Add(e.PropertyName);
 
-            var (vm2, _) = NewVm(file);
+        group.Cards[0].IsArmed = true;
 
-            vm2.Groups.Select(g => g.MessageName).Should().Equal("BMS_CellVolt", "BMS_Status");
-            vm2.Groups[1].Cards.Select(c => c.SignalName).Should().Equal("SOC", "Fault");
-            vm2.Groups[1].Cards.Select(c => c.Role).Should().Equal(BenchCardRole.Ctrl, BenchCardRole.Mon);
-            vm2.Groups[0].Cards.Should().ContainSingle().Which.SignalName.Should().Be("CellVolt");
-        }
-        finally { try { File.Delete(file); } catch { } }
+        raised.Should().Contain(nameof(BenchGroupViewModel.ArmedCount));
+        group.ArmedCount.Should().Be(1);
     }
 
     [Fact]
     public void Layout_RoundTrip_Preserves_Cards_And_Period()
     {
-        var file = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".json");
-        try
-        {
-            var (vm, _) = NewVm(file);
-            vm.AddSignals(new[] { (0x3A1u, "SOC") }, BenchCardRole.Ctrl);
-            vm.PeriodMs = 250;
+        var file = TempFile();
+        var vm = NewVm(file);
+        vm.AddSignals(new[] { (0x3A1u, "SOC") }, BenchCardRole.Ctrl);
+        vm.PeriodMs = 250;
 
-            var (vm2, _) = NewVm(file);
+        var vm2 = NewVm(file);
 
-            vm2.Groups.Should().HaveCount(1);
-            vm2.Groups[0].Cards[0].SignalName.Should().Be("SOC");
-            vm2.PeriodMs.Should().Be(250);
-            vm2.Groups[0].Cards[0].IsArmed.Should().BeFalse("重启后全部未武装");
-        }
-        finally { try { File.Delete(file); } catch { } }
+        vm2.Groups.Should().HaveCount(1);
+        vm2.Groups[0].Cards[0].SignalName.Should().Be("SOC");
+        vm2.PeriodMs.Should().Be(250);
+        vm2.Groups[0].Cards[0].IsArmed.Should().BeFalse("重启后全部未武装");
+    }
+
+    [Fact]
+    public void Layout_RoundTrip_Preserves_Role_And_Group_Order()
+    {
+        var file = TempFile();
+        var vm = NewVm(file);
+        vm.AddSignals(new[] { (0x3A2u, "CellVolt") }, BenchCardRole.Mon);
+        vm.AddSignals(new[] { (0x3A1u, "SOC") }, BenchCardRole.Ctrl);
+        vm.AddSignals(new[] { (0x3A1u, "Fault") }, BenchCardRole.Mon);
+        vm.PeriodMs = 250;
+
+        var vm2 = NewVm(file);
+
+        vm2.Groups.Select(g => g.MessageName).Should().Equal("BMS_CellVolt", "BMS_Status");
+        vm2.Groups[1].Cards.Select(c => c.SignalName).Should().Equal("SOC", "Fault");
+        vm2.Groups[1].Cards.Select(c => c.Role).Should().Equal(BenchCardRole.Ctrl, BenchCardRole.Mon);
+        vm2.Groups[0].Cards.Should().ContainSingle().Which.SignalName.Should().Be("CellVolt");
+    }
+
+    [Fact]
+    public void Layout_RoundTrip_Preserves_Mux_Branch()
+    {
+        var file = TempFile();
+        var vm = NewVm(file);
+        vm.AddSignals(new[] { (0x3A3u, "MuxA") }, BenchCardRole.Ctrl);
+        vm.Groups[0].HasMux.Should().BeTrue();
+        vm.Groups[0].BranchOptions.Should().Equal((ushort)1, (ushort)3);
+        vm.Groups[0].Branch.Should().Be((ushort)1, "缺省取最小 mux 值");
+
+        vm.Groups[0].Branch = 3;
+        vm.SaveLayout();
+
+        var vm2 = NewVm(file);
+
+        vm2.Groups[0].HasMux.Should().BeTrue();
+        vm2.Groups[0].Branch.Should().Be((ushort)3, "分支值必须随布局往返");
+    }
+
+    [Fact]
+    public void Period_Change_Without_Dbc_Does_Not_Erase_Saved_Cards()
+    {
+        var file = TempFile();
+        var vm = NewVm(file);
+        vm.AddSignals(new[] { (0x3A1u, "SOC"), (0x3A1u, "Fault") }, BenchCardRole.Ctrl);
+
+        // 无 DBC 启动：组建不出来，但改周期触发的保存不得把存档卡片清空。
+        var noDbc = NewVmWithoutDbc(file);
+        noDbc.Groups.Should().BeEmpty("没有 DBC 就无法物化组");
+        noDbc.PeriodMs = 250;
+
+        var reloaded = NewVm(file);
+
+        reloaded.Groups.SelectMany(g => g.Cards).Select(c => c.SignalName)
+            .Should().Equal("SOC", "Fault");
+        reloaded.PeriodMs.Should().Be(250);
+    }
+
+    [Fact]
+    public void Rebuild_With_Missing_Message_Preserves_Unmatched_Card_On_Save()
+    {
+        var file = TempFile();
+        var vm = NewVm(file);
+        vm.AddSignals(new[] { (0x3A1u, "SOC") }, BenchCardRole.Ctrl);
+        vm.AddSignals(new[] { (0x3A2u, "CellVolt") }, BenchCardRole.Mon);
+
+        // 重新加载时 DBC 少了一个报文：失配项必须留在存档里，而不是被下一次保存截断。
+        var partial = NewVm(Doc(StatusMsg()), file);
+        partial.Groups.SelectMany(g => g.Cards).Select(c => c.SignalName)
+            .Should().Equal("SOC");
+        partial.PeriodMs = 300;
+
+        var reloaded = NewVm(file);
+
+        reloaded.PeriodMs.Should().Be(300);
+        reloaded.Groups.SelectMany(g => g.Cards)
+            .Select(c => (c.SignalName, c.Role))
+            .Should().Equal(("SOC", BenchCardRole.Ctrl), ("CellVolt", BenchCardRole.Mon));
     }
 }
