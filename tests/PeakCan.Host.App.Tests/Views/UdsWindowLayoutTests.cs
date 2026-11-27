@@ -275,8 +275,9 @@ public sealed class UdsWindowLayoutTests
         var detailBlock = detailRun!.Ancestors(P + "TextBlock").FirstOrDefault();
         detailBlock.Should().NotBeNull("明细文本必须在 TextBlock 里");
         ((string?)detailBlock!.Attribute("Visibility")).Should()
-            .Contain("NullToVisibilityConverter",
-                "没有失败明细时该行必须收起，否则界面上留一行「失败步骤：（）」");
+            .Contain("NonEmptyStringToVisibilityConverter",
+                "空字符串/null 明细时序里都必须收起，否则界面留一行「失败步骤：（）」；" +
+                "NullToVisibilityConverter 只收 null，空字符串仍会显示空行");
 
         runs.Should().Contain(t => t!.Contains("Flash.FailedStepName", StringComparison.Ordinal),
             "失败行要说明是哪个步骤失败");

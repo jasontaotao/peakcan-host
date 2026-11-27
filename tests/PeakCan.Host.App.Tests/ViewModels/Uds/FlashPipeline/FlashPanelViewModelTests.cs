@@ -1343,14 +1343,14 @@ public sealed class FlashPanelViewModelTests
     }
 
     [Fact]
-    public async Task Terminal_State_Uses_Synchronous_Send_Before_The_Run_Task_Completes()
+    public async Task Terminal_State_Reaches_The_Ui_Context_Before_The_Run_Task_Completes()
     {
-        // 生产环境（WPF）下 PostOrExecute 是异步 Post：终态必须走 Send，否则 await 返回时
-        // IsFlashing 可能仍为 true。这里用一个可观测的 SynchronizationContext 覆盖 Send 分支。
+        // 终态块经 UI SynchronizationContext 的 Post 投递并异步等待落地；方法返回时
+        // IsFlashing 必须已复位，否则紧接着的第二次 Start 会撞上旧状态被静默吞掉。
         var sync = new RecordingSyncContext();
         var original = SynchronizationContext.Current;
         var ctx = Create();
-        var tmp = Path.Combine(Path.GetTempPath(), $"send_{Guid.NewGuid():N}.bin");
+        var tmp = Path.Combine(Path.GetTempPath(), $"post_{Guid.NewGuid():N}.bin");
         File.WriteAllBytes(tmp, new byte[] { 1, 2, 3, 4 });  // 同步写，避免 await 重置上下文
         try
         {
@@ -1360,10 +1360,13 @@ public sealed class FlashPanelViewModelTests
             // 紧贴 StartAsync 设置：RunFlashOnceAsync 在方法入口同步捕获 Current，
             // 中间不能有 await（xUnit 会在 await 恢复时注入自己的上下文）。
             SynchronizationContext.SetSynchronizationContext(sync);
-            await ctx.Vm.StartAsync();
+            Task run;
+            try { run = ctx.Vm.StartAsync(); }
+            finally { SynchronizationContext.SetSynchronizationContext(original); }
+            await run;
 
-            sync.Sends.Should().BeGreaterThan(0, "终态块必须经同步 Send 投递");
-            ctx.Vm.IsFlashing.Should().BeFalse("Send 返回时终态必须已复位");
+            sync.Posts.Should().BeGreaterThan(0, "终态块必须经 UI 上下文 Post 投递");
+            ctx.Vm.IsFlashing.Should().BeFalse("终态块落地后 IsFlashing 必须已复位");
             ctx.Vm.StartCommand.CanExecute(null).Should().BeTrue();
         }
         finally
@@ -1373,7 +1376,42 @@ public sealed class FlashPanelViewModelTests
         }
     }
 
-    /// <summary>记录 Send/Post 调用的 SynchronizationContext；两者都在当前线程内联执行。</summary>
+    [Fact]
+    public async Task Terminal_Falls_Back_Inline_When_Ui_Context_Never_Runs_The_Post()
+    {
+        // 只排队不执行（且会丢 Post）的 context + 50ms 超时：StartAsync 仍必须完成，
+        // 并通过 once 守卫内联执行终态块，保证 tcs 结算、IsFlashing/CurrentRunTask 复位。
+        var sync = new NeverRunningSyncContext();
+        var original = SynchronizationContext.Current;
+        var ctx = Create();
+        var tmp = Path.Combine(Path.GetTempPath(), $"timeout_{Guid.NewGuid():N}.bin");
+        File.WriteAllBytes(tmp, new byte[] { 1, 2, 3, 4 });
+        try
+        {
+            ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.DownloadTransfer)
+                .FirmwarePath = tmp;
+            ctx.Vm._terminalUiTimeout = TimeSpan.FromMilliseconds(50);
+
+            SynchronizationContext.SetSynchronizationContext(sync);
+            Task run;
+            try { run = ctx.Vm.StartAsync(); }
+            finally { SynchronizationContext.SetSynchronizationContext(original); }
+
+            // 超时兜底后运行必须完成，不能无限等待 UI 回调。
+            await run.WaitAsync(TimeSpan.FromSeconds(10));
+
+            ctx.Vm.IsFlashing.Should().BeFalse("超时内联执行也必须复位 IsFlashing");
+            ctx.Vm.CurrentRunTask.Should().BeNull("超时内联执行也必须清空 CurrentRunTask");
+            ctx.Vm.StartCommand.CanExecute(null).Should().BeTrue();
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(original);
+            File.Delete(tmp);
+        }
+    }
+
+    /// <summary>记录 Post 的 SynchronizationContext；Post 在当前线程内联执行。</summary>
     private sealed class RecordingSyncContext : SynchronizationContext
     {
         public int Sends { get; private set; }
@@ -1390,6 +1428,13 @@ public sealed class FlashPanelViewModelTests
             Sends++;
             base.Send(d, state);
         }
+    }
+
+    /// <summary>只排队不执行的上下文：Post 被丢弃，模拟 UI 线程不泵消息。</summary>
+    private sealed class NeverRunningSyncContext : SynchronizationContext
+    {
+        public override void Post(SendOrPostCallback d, object? state) { /* 故意丢弃 */ }
+        public override void Send(SendOrPostCallback d, object? state) { /* 不应被调用 */ }
     }
 
     [Fact]

@@ -230,7 +230,7 @@
                             <Run Text="当前步骤 "/><Run Text="{Binding Flash.CurrentStepIndex, Mode=OneWay}"/><Run Text="/"/><Run Text="{Binding Flash.TotalSteps, Mode=OneWay}"/><Run Text="："/><Run Text="{Binding Flash.CurrentStepName, Mode=OneWay}"/>
                         </TextBlock>
                         <TextBlock Margin="0,0,0,8" TextWrapping="Wrap" Foreground="{StaticResource Error}"
-                                   Visibility="{Binding Flash.FailureDetailText, Converter={StaticResource NullToVisibilityConverter}}">
+                                   Visibility="{Binding Flash.FailureDetailText, Converter={StaticResource NonEmptyStringToVisibilityConverter}}">
                             <Run Text="失败步骤："/><Run Text="{Binding Flash.FailedStepName, Mode=OneWay}"/><Run Text="（"/><Run Text="{Binding Flash.FailureDetailText, Mode=OneWay}"/><Run Text="）"/>
                         </TextBlock>
                         <ProgressBar Value="{Binding Flash.ProgressPercent, Mode=OneWay}"

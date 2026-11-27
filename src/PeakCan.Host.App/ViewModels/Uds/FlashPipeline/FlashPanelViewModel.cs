@@ -121,12 +121,25 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
     [ObservableProperty] private string _failureDetailText = string.Empty;
 
     /// <summary>
-    /// 最近一次运行生成的可导出报告（Task 8）。每轮启动清空；运行结束在 UI 线程写入。
+    /// 最近一次运行生成的可导出报告（Task 8）。每轮启动清空；运行结束在 UI 终态块写入。
     /// 预检/建栈阶段直接失败时保持 null——没有执行器结果，不伪造报告。
+    /// <para>
+    /// <b>发布契约:</b> 报告在后台线程构造（<see cref="FlashReportFactory.Create"/>），只在
+    /// UI 终态块发布；读写走 <see cref="Volatile"/>，避免线程池构造与 UI 读取之间的可见性问题。
+    /// </para>
     /// </summary>
-    [ObservableProperty]
-    [NotifyCanExecuteChangedFor(nameof(ExportReportCommand))]
     private FlashReport? _lastReport;
+
+    internal FlashReport? LastReport
+    {
+        get => Volatile.Read(ref _lastReport);
+        private set
+        {
+            Volatile.Write(ref _lastReport, value);
+            OnPropertyChanged();
+            ExportReportCommand.NotifyCanExecuteChanged();
+        }
+    }
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(RemoveStepCommand))]
     [NotifyCanExecuteChangedFor(nameof(SelectDllCommand))]
@@ -168,22 +181,34 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
     private int _startGate;
 
     /// <summary>
+    /// 终态块投递到 UI 线程后最多等待多久。超时则在后台内联执行终态块并记 Warning。
+    /// 测试可缩短该值以覆盖超时兜底路径。
+    /// </summary>
+    internal TimeSpan _terminalUiTimeout = TimeSpan.FromSeconds(5);
+
+    /// <summary>
     /// 本轮刷写冻结的执行上下文, 运行结束后保留到下一次启动前 (报告导出用). 预检通过且建栈前
     /// 创建; <c>RunFlashOnceAsync</c> 只读它, 不读可变 profile。
     /// </summary>
     internal FlashRunContext? RunContext { get; private set; }
 
+    private FlashTeardownResult? _lastTeardown;
+
     /// <summary>
     /// 上一次运行 teardown 的结果 (Task 8 组装 <see cref="FlashRunResult"/> 用). teardown 失败
     /// 只记录在这里, 不改写主 <see cref="Status"/>。
+    /// <para><b>发布契约:</b> 后台构造，UI 终态块发布；读写走 <see cref="Volatile"/>。</para>
     /// </summary>
-    internal FlashTeardownResult? LastTeardown { get; private set; }
+    internal FlashTeardownResult? LastTeardown => Volatile.Read(ref _lastTeardown);
+
+    private FlashExecutionSummary? _lastSummary;
 
     /// <summary>
     /// 本轮 <see cref="PipelineExecutor.ExecuteDetailedAsync"/> 返回的完整摘要（Task 8 组装
     /// 报告用）。每轮启动先清空，执行器正常返回后写入；预检/建栈阶段失败时保持 null。
+    /// <para><b>发布契约:</b> 后台构造，UI 终态块发布；读写走 <see cref="Volatile"/>。</para>
     /// </summary>
-    internal FlashExecutionSummary? LastSummary { get; private set; }
+    internal FlashExecutionSummary? LastSummary => Volatile.Read(ref _lastSummary);
 
     /// <summary>Read-only view of the in-flight flash stack for the params panel; null while idle.</summary>
     internal ISecondaryFlashStack? PeekActiveStack() => Volatile.Read(ref _activeStack);
@@ -426,7 +451,7 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
 
             // Task 7: 每轮开始清掉上一轮的步骤/失败位置/明细与 summary。否则上一轮的失败
             // 会跟着新一轮展示，报告也会拿到过期摘要（预检失败路径不会写入新的 summary）。
-            LastSummary = null;
+            Volatile.Write(ref _lastSummary, null);
             LastReport = null;
             LastFailure = null;
             FailedStepIndex = -1;
@@ -446,8 +471,8 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
                 .Where(i => i.Severity == PreflightSeverity.Blocker).ToList();
             if (blockers.Count > 0)
             {
-                _logger.LogWarning("Flash preflight refused the run: {Blockers}",
-                    string.Join("；", blockers.Select(b => b.Message)));
+                _logger.LogWarning("Flash run {RunId} preflight refused: {Blockers}",
+                    runId, string.Join("；", blockers.Select(b => b.Message)));
                 Status = FlashStatus.Failed;
                 StatusMessage = string.Join("；", blockers.Select(b =>
                     b.StepIndex >= 0 ? $"第 {b.StepIndex + 1} 步 {b.StepName}：{b.Message}" : b.Message));
@@ -496,6 +521,12 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
                 // in RunFlashOnceAsync's finally BEFORE teardown so a disposed stack is never visible.
                 Volatile.Write(ref _activeStack, stack);
 
+                // 启动日志带 RunId：与报告里的 RunId 一致，便于把日志/报告/操作员反馈对起来。
+                _logger.LogInformation(
+                    "Flash run {RunId} starting: {StepCount} steps, programming 0x{RequestId:X3}/0x{ResponseId:X3}.",
+                    context.RunId, context.Steps.Count,
+                    context.ProgrammingCanId.RequestId, context.ProgrammingCanId.ResponseId);
+
                 _runCts?.Dispose();
                 _runCts = new CancellationTokenSource();
                 // MEDIUM-1: link the run's CT to ApplicationStopping so App.OnExit's host.StopAsync
@@ -524,11 +555,12 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Flash startup failed after preflight.");
+                _logger.LogError(ex, "Flash startup for run {RunId} failed after preflight.", runId);
                 Volatile.Write(ref _activeStack, null);
-                var cleanup = TeardownStack(stack);
+                var cleanup = TeardownStack(runId, stack);
                 // 启动失败即视为一次失败的清理：报告里必须看到错误原因，而不是"干净收尾"。
-                LastTeardown = new FlashTeardownResult(false, cleanup.Error ?? ex.Message);
+                Volatile.Write(ref _lastTeardown,
+                    new FlashTeardownResult(false, cleanup.Error ?? ex.Message));
                 Status = FlashStatus.Failed;
                 StatusMessage = ex.Message;
                 return Task.CompletedTask;
@@ -564,12 +596,14 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
     /// <c>[ObservableProperty]</c> setters fire PropertyChanged, which WPF binding handles
     /// on the same thread — that would crash with InvalidOperationException (cross-thread UI
     /// access). Progress writes are marshalled with an asynchronous <c>Post</c>; the
-    /// <b>terminal</b> block (IsFlashing / CurrentRunTask / tcs settle) is dispatched
-    /// <b>synchronously</b> with <c>Send</c> so this method's task cannot complete before the
-    /// UI state is reset — otherwise <c>await StartAsync()</c> could return while
-    /// <see cref="IsFlashing"/> is still true, and an immediate second Start would be
-    /// silently discarded. The teardown calls (DetachFromRouter/Dispose) are not UI-bound
-    /// and run inline on the thread-pool thread.
+    /// <b>terminal</b> block (Status / IsFlashing / CurrentRunTask / tcs settle / Last*
+    /// publish) is <c>Post</c>ed to the UI thread and awaited asynchronously with a timeout,
+    /// so this method's task cannot complete before the UI state is reset — otherwise
+    /// <c>await StartAsync()</c> could return while <see cref="IsFlashing"/> is still true,
+    /// and an immediate second Start would be silently discarded. It is never dispatched from
+    /// the thread pool with a blocking <c>Send</c> (an idle/blocked UI thread would deadlock).
+    /// The teardown calls (DetachFromRouter/Dispose) are not UI-bound and run inline on the
+    /// thread-pool thread.
     /// </para>
     /// </summary>
     private async Task RunFlashOnceAsync(
@@ -600,6 +634,8 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
         // Task 8: 主结果的真实 outcome。不能用 FlashStatus 反推——Timeout 在 UI 里被压成 Failed，
         // 报告必须保留超时语义。执行器摘要优先，异常/取消路径在这里兜底。
         FlashRunOutcome? finalOutcome = null;
+        // Task 8: 摘要由执行器返回后暂存在本地；在 UI 终态块里才发布到 LastSummary。
+        FlashExecutionSummary? summary = null;
         try
         {
             // 段地址解析走冻结的扁平段列表（与 ToSnapshot 的 SegmentIndex 同一顺序）。
@@ -611,7 +647,7 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
             var progress = new Progress<FlashProgress>(OnProgress);
 
             // 执行期只读 context：固件、driver、AutoReset 都是启动时冻结的值。
-            var summary = await PipelineExecutor.ExecuteDetailedAsync(
+            summary = await PipelineExecutor.ExecuteDetailedAsync(
                 driveClient, context.Steps,
                 (step, index) => context.FirmwareByStep.TryGetValue(index, out var fw) ? fw : null,
                 segResolver,
@@ -620,7 +656,6 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
                 progress, ct).ConfigureAwait(false);
 
             // Task 8 的报告要复用本轮摘要；同时从中取失败步骤的结构化位置。
-            LastSummary = summary;
             finalOutcome = summary.Outcome;
             var failedStep = summary.Steps.FirstOrDefault(s => s.Failure is not null);
             if (failedStep is not null)
@@ -648,7 +683,7 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
                 case FlashRunOutcome.Failed:
                 default:
                     if (summary.Exception is { } failure)
-                        _logger.LogError(failure, "Flash run failed.");
+                        _logger.LogError(failure, "Flash run {RunId} failed.", context.RunId);
                     finalStatus = FlashStatus.Failed;
                     finalStatusMessage = summary.Exception?.Message ?? "刷写失败。";
                     break;
@@ -663,7 +698,7 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Flash run failed.");
+            _logger.LogError(ex, "Flash run {RunId} failed.", context.RunId);
             terminalException = ex;
             finalOutcome = FlashRunOutcome.Failed;
             finalStatus = FlashStatus.Failed;
@@ -679,16 +714,15 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
             Volatile.Write(ref _activeStack, null);
             // teardown 包 try/catch：失败只记录到 LastTeardown（Task 8 报告用），
             // 不改写主 Status —— teardown 与主结果/自动复位是平级的。
-            LastTeardown = TeardownStack(stack);
+            var teardown = TeardownStack(context.RunId, stack);
             // Task 8: 组装主结果。主 outcome / auto-reset / teardown 是平级的三个结果，
             // teardown 失败只体现在 Teardown 字段，不改写主 outcome。
-            var summary = LastSummary;
             var runResult = new FlashRunResult(
                 context.RunId,
                 summary?.Outcome ?? finalOutcome ?? FlashRunOutcome.Failed,
                 summary?.Steps ?? Array.Empty<FlashStepResult>(),
                 summary?.AutoReset ?? new FlashAutoResetResult(false, false, null),
-                LastTeardown ?? new FlashTeardownResult(true, null));
+                teardown);
             // 报告构造可能扫整个固件算 SHA-256，放在线程池侧；赋值再回 UI 线程（会发 PropertyChanged）。
             // 构造失败不能让终态结算失败——报告缺席时导出命令保持禁用。
             FlashReport? report = null;
@@ -698,18 +732,22 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "Failed to build the flash report; export stays disabled.");
+                _logger.LogWarning(ex, "Failed to build the flash report for run {RunId}; export stays disabled.",
+                    context.RunId);
             }
-            // 先释放启动占位（同步执行体，不依赖 UI 回调），再同步复位终态并 settle tcs：
+            _logger.LogInformation(
+                "Flash run {RunId} finished: outcome={Outcome}, teardown={TeardownSucceeded}.",
+                context.RunId, runResult.Outcome, teardown.Succeeded);
+            // 先释放启动占位（同步执行体，不依赖 UI 回调），再异步等待终态块落到 UI。
             // CurrentRunTask 的完成必须晚于副栈清理、Status/IsFlashing、_startGate=0。
             Interlocked.Exchange(ref _startGate, 0);
             var fault = terminalException;
             var status = finalStatus;
             var statusMessage = finalStatusMessage;
-            // 终态块用同步调度（Send），保证本方法返回时状态已复位；进度更新仍用异步 Post。
-            // 状态更新若抛异常（绑定/通知），finally 仍会清 CurrentRunTask 并结算 tcs，
-            // 避免 App 退出时 await CurrentRunTask 长时间挂起。
-            RunTerminalOnUiThread(uiContext, () =>
+            // 终态块：Post 到 UI（不阻塞 UI 线程，避免从线程池同步 Send 造成死锁），
+            // 本方法异步等待其完成；超时则内联执行同一块（once 守卫防重复）并记 Warning。
+            // 状态更新若抛异常（绑定/通知），块内 finally 仍会清 CurrentRunTask 并结算 tcs。
+            await ApplyTerminalStateAsync(uiContext, () =>
             {
                 try
                 {
@@ -736,8 +774,14 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
                         // 让操作者能定位停在哪一步。
                         if (status == FlashStatus.Success) CurrentStepName = string.Empty;
                     });
-                    // Task 8: LastReport 同样只能从 UI 线程写（绑定属性）；构造已在后台完成。
-                    RunTerminalGuarded(() => LastReport = report);
+                    // Task 8: summary/teardown/report 都是后台构造的，只在这里发布（Volatile）；
+                    // LastReport 是绑定属性，也只能在 UI 线程写。
+                    RunTerminalGuarded(() =>
+                    {
+                        Volatile.Write(ref _lastSummary, summary);
+                        Volatile.Write(ref _lastTeardown, teardown);
+                        LastReport = report;
+                    });
                 }
                 finally
                 {
@@ -748,51 +792,77 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
                     if (fault is null) tcs.TrySetResult(null);
                     else tcs.TrySetException(fault);
                 }
-            });
+            }).ConfigureAwait(false);
         }
     }
 
     /// <summary>
-    /// 同步执行 UI 终态块。有 UI SynchronizationContext 时用 <c>Send</c>（等到 UI 线程执行完
-    /// 再返回），从而保证 <c>await StartAsync()</c> 返回时 <see cref="IsFlashing"/> /
-    /// <see cref="CurrentRunTask"/> 已复位，紧接着的第二次 Start 不会撞上旧状态被静默吞掉。
+    /// 把 UI 终态块投递到 UI 线程并<b>异步</b>等待其完成。
     /// <para>
-    /// <see cref="SynchronizationContext.Send(SendOrPostCallback, object?)"/> 抛异常（context
-    /// 已失效、action 未执行）时内联兜底执行一次（<c>executed</c> 防重复）；action 已经执行
-    /// 但状态通知抛异常时只记录日志——终态结算已在 action 的 finally 完成，通知错误不得
-    /// 反噬运行任务的完成或 App 的退出等待。
+    /// 有 UI SynchronizationContext 时用 <c>Post</c>（不阻塞 UI 线程）投递；终态块由
+    /// once 守卫（<see cref="Interlocked.Exchange(ref int, int)"/>）保证只执行一次，并在其
+    /// finally 里置位 <paramref name="settled"/>。本方法等待该信号，保证
+    /// <c>await StartAsync()</c> 返回时 <see cref="IsFlashing"/> / <see cref="CurrentRunTask"/>
+    /// 已复位；等待使用异步 <c>WaitAsync</c>，<b>绝不</b>从线程池同步 Send 到 UI 线程
+    /// （UI 线程一旦阻塞就会死锁）。
+    /// </para>
+    /// <para>
+    /// 超过 <see cref="_terminalUiTimeout"/>（或 Post 本身失败）时，用同一 once 守卫在后台
+    /// 内联执行终态块并记 Warning —— 终态结算绝不能被 UI 调度拖住。
     /// </para>
     /// </summary>
-    private void RunTerminalOnUiThread(SynchronizationContext? ctx, Action action)
+    private async Task ApplyTerminalStateAsync(SynchronizationContext? uiContext, Action apply)
     {
-        if (ctx is null)
+        // 每轮独立的一次性守卫：避免「UI 回调迟到 + 超时内联」重复结算，也不会影响下一轮。
+        var once = new int[1];
+        var settled = new TaskCompletionSource<object?>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+
+        void ApplyOnce()
         {
-            RunTerminalGuarded(action);
-            return;
+            if (Interlocked.Exchange(ref once[0], 1) == 1) return;
+            try
+            {
+                apply();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Flash terminal UI update threw after settlement.");
+            }
+            finally
+            {
+                settled.TrySetResult(null);
+            }
         }
 
-        bool executed = false;
-        void Wrapped()
+        if (uiContext is null)
         {
-            executed = true;
-            action();
+            ApplyOnce();
+            return;
         }
 
         try
         {
-            ctx.Send(static s => ((Action)s!).Invoke(), (Action)Wrapped);
+            uiContext.Post(static state => ((Action)state!).Invoke(), (Action)ApplyOnce);
         }
         catch (Exception ex)
         {
-            if (!executed)
-            {
-                // UI context 已失效（action 根本没跑）：内联兜底，终态必须生效。
-                RunTerminalGuarded(action);
-            }
-            else
-            {
-                _logger.LogWarning(ex, "Flash terminal UI update threw after settlement.");
-            }
+            _logger.LogWarning(ex,
+                "Failed to post the flash terminal state to the UI thread; applying it inline.");
+            ApplyOnce();
+            return;
+        }
+
+        try
+        {
+            await settled.Task.WaitAsync(_terminalUiTimeout).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            _logger.LogWarning(
+                "Flash terminal state did not reach the UI thread within {Timeout}; applying it inline.",
+                _terminalUiTimeout);
+            ApplyOnce();
         }
     }
 
@@ -816,7 +886,7 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
     /// 拆除副栈并记录结果。Detach→Dispose 的严格顺序不变；任一步抛异常都不向 finally 传播，
     /// 只返回失败结果（同时尽力 Dispose，避免 native 句柄泄漏）。
     /// </summary>
-    private FlashTeardownResult TeardownStack(ISecondaryFlashStack? stack)
+    private FlashTeardownResult TeardownStack(Guid runId, ISecondaryFlashStack? stack)
     {
         if (stack is null) return new FlashTeardownResult(true, null);
         try
@@ -827,12 +897,13 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Flash stack teardown failed.");
+            _logger.LogWarning(ex, "Flash stack teardown failed for run {RunId}.", runId);
             // Detach 失败时仍尝试 Dispose（SecondaryFlashStack.Dispose 自身也会防御性 detach）。
             try { stack.Dispose(); }
             catch (Exception disposeEx)
             {
-                _logger.LogWarning(disposeEx, "Flash stack Dispose failed after a teardown error.");
+                _logger.LogWarning(disposeEx, "Flash stack Dispose failed after a teardown error for run {RunId}.",
+                    runId);
             }
             return new FlashTeardownResult(false, ex.Message);
         }
