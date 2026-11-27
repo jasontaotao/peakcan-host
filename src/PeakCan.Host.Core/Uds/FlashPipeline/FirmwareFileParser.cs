@@ -333,25 +333,50 @@ public static class FirmwareFileParser
         uint? currentAddr = null;
         var currentData = new List<byte>();
 
-        foreach (var line in lines)
+        for (int lineIndex = 0; lineIndex < lines.Length; lineIndex++)
         {
+            var line = lines[lineIndex];
             if (string.IsNullOrWhiteSpace(line) || line[0] != 'S')
                 continue;
 
-            // Phase 2 S1: Validate checksum before parsing.
-            ValidateS19Checksum(line);
+            var lineNumber = lineIndex + 1;
+
+            // 行级防御：畸形行必须在索引前拒绝，并以 FormatException 报出行号 + 原始行，
+            // 否则 line[1] / ParseHexByte 的越界异常会逃逸预检（用户看到崩溃而不是阻断提示）。
+            if (line.Length < 2)
+                throw new FormatException(
+                    $"Invalid S-record at line {lineNumber}: '{line}' (missing record type).");
 
             var type = line[1];
+            if (type < '0' || type > '9')
+                throw new FormatException(
+                    $"Invalid S-record at line {lineNumber}: '{line}' (invalid record type '{type}').");
+
+            // Phase 2 S1: Validate checksum before parsing (messages carry line number + line).
+            ValidateS19Checksum(line, lineNumber);
+
+            // byteCount covers address + data + checksum; the record's character length is exact.
+            var byteCount = ParseHexByte(line, 2, lineNumber);
+            var expectedLength = 2 + 2 + byteCount * 2;
+            if (line.Length != expectedLength)
+                throw new FormatException(
+                    $"Invalid S-record at line {lineNumber}: '{line}' " +
+                    $"(length {line.Length} does not match byte count {byteCount}).");
+
             if (type == '9' || type == '8' || type == '7')  // EOF
                 break;
             if (type != '1' && type != '2' && type != '3')
                 continue;
 
-            var byteCount = ParseHexByte(line, 2);
             var addrLen = type - '0' + 1;  // S1=2, S2=3, S3=4
+            if (byteCount < addrLen + 1)
+                throw new FormatException(
+                    $"Invalid S-record at line {lineNumber}: '{line}' " +
+                    $"(byte count {byteCount} too small for record type {type}).");
+
             uint address = 0;
             for (int i = 0; i < addrLen; i++)
-                address = (address << 8) | ParseHexByte(line, 4 + i * 2);
+                address = (address << 8) | ParseHexByte(line, 4 + i * 2, lineNumber);
 
             var dataBytes = byteCount - addrLen - 1;  // subtract addr + checksum
             if (currentAddr.HasValue && address != currentAddr.Value + (uint)currentData.Count)
@@ -361,7 +386,7 @@ public static class FirmwareFileParser
                 currentAddr = address;
 
             for (int i = 0; i < dataBytes; i++)
-                currentData.Add(ParseHexByte(line, 4 + addrLen * 2 + i * 2));
+                currentData.Add(ParseHexByte(line, 4 + addrLen * 2 + i * 2, lineNumber));
         }
 
         FlushSegment(segments, currentAddr, currentData);
@@ -392,6 +417,24 @@ public static class FirmwareFileParser
         byte.Parse(line.AsSpan(start, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture);
 
     /// <summary>
+    /// S-record variant: any malformed hex slice (invalid digits, truncated span) is reported
+    /// as a <see cref="FormatException"/> carrying the line number and the raw line, so the
+    /// preflight can surface a blocker instead of letting an indexing exception escape.
+    /// </summary>
+    private static byte ParseHexByte(string line, int start, int lineNumber)
+    {
+        try
+        {
+            return ParseHexByte(line, start);
+        }
+        catch (Exception ex) when (ex is FormatException or OverflowException or ArgumentOutOfRangeException)
+        {
+            throw new FormatException(
+                $"Invalid hex in S-record at line {lineNumber}: '{line}'.", ex);
+        }
+    }
+
+    /// <summary>
     /// Phase 2 S1: Validate Intel HEX record checksum. The checksum is the two's
     /// complement of the sum of all bytes (byte count + address + type + data + checksum).
     /// A valid record sums to 0 (mod 256).
@@ -416,18 +459,20 @@ public static class FirmwareFileParser
     /// complement of the sum of all bytes (byte count + address + data + checksum),
     /// excluding the record type character. A valid record sums to 0xFF.
     /// </summary>
-    private static void ValidateS19Checksum(string line)
+    private static void ValidateS19Checksum(string line, int lineNumber)
     {
         // Format: S1 LL AAAA [DD...] CC — S + type + 2 hex chars per byte
         if (line.Length < 6 || (line.Length - 2) % 2 != 0)
-            throw new FormatException($"Invalid S-record line length: {line}");
+            throw new FormatException(
+                $"Invalid S-record at line {lineNumber}: '{line}' (line length does not form complete hex bytes).");
 
         byte sum = 0;
         // Start at index 2 (skip 'S' and type character)
         for (int i = 2; i < line.Length; i += 2)
-            sum += ParseHexByte(line, i);
+            sum += ParseHexByte(line, i, lineNumber);
 
         if (sum != 0xFF)
-            throw new FormatException($"S-record checksum mismatch in line: {line}");
+            throw new FormatException(
+                $"S-record checksum mismatch at line {lineNumber}: '{line}'.");
     }
 }

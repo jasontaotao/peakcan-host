@@ -1,3 +1,4 @@
+using System.IO;
 using FluentAssertions;
 using PeakCan.Host.App.ViewModels.Uds.FlashPipeline;
 using PeakCan.Host.Core.Uds.FlashPipeline;
@@ -147,5 +148,30 @@ public class FlashPreflightCheckerTests
             "key 是 DownloadTransfer 在已启用列表中的 0 基索引");
         result.FirmwareByStep[1].Data.Should().Equal(segmentData);
         result.FirmwareByStep[1].Length.Should().Be((uint)segmentData.Length);
+    }
+
+    [Fact]
+    public void MalformedS19FirmwarePath_IsBlocker_NotThrow()
+    {
+        // 单字符 "S" 行曾在 ParseMotorolaS19 里触发 IndexOutOfRangeException；预检的
+        // 窄捕获不应让它逃逸成崩溃——这里必须变成“固件解析失败”阻断。
+        var path = Path.Combine(Path.GetTempPath(), $"bads19_{Guid.NewGuid():N}.s19");
+        File.WriteAllText(path, "S\n");
+        try
+        {
+            var dl = Step(FlashStepKind.DownloadTransfer);
+            dl.FirmwarePath = path;  // SegmentIndex 保持 -1，走 FirmwarePath 兼容路径
+
+            var result = FlashPreflightChecker.Check(ProfileWith(),
+                new[] { dl, ValidManualSecurityAccess() }, 0x7E8, _ => true);
+
+            result.Issues.Should().Contain(i => i.Severity == PreflightSeverity.Blocker
+                && i.Message.Contains("固件解析失败"));
+            result.FirmwareByStep.Should().BeEmpty();
+        }
+        finally
+        {
+            File.Delete(path);
+        }
     }
 }
