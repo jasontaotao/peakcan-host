@@ -313,7 +313,7 @@ public partial class UdsClient
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            throw new UdsException("UDS response timeout");
+            throw new UdsTimeoutException("UDS response timeout");
         }
         finally
         {
