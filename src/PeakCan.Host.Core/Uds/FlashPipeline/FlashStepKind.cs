@@ -54,8 +54,8 @@ public enum FlashStepKind
     CommunicationControl,
 
     /// <summary>
-    /// Phase 2: UDS DTCControl (0x14). Clear or read DTCs. Typical post-flash step
-    /// to clear DTCs triggered during flashing.
+    /// Phase 2: 刷写后清除 DTC（service 0x14）。读取 DTC 走诊断面板的 0x19，
+    /// 不作为刷写步骤。
     /// </summary>
     DtcControl,
 }

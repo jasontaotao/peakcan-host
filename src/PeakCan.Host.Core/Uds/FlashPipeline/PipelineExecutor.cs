@@ -301,10 +301,10 @@ public static partial class PipelineExecutor
                 break;
 
             case FlashStepKind.DtcControl:
-                // Phase 2: 0x14 DTC control. Sub-function and DTC group from grouped params.
-                var dtcSubFunc = step.DtcControl is { } dc ? (DtcControlSubFunction)dc.SubFunction : DtcControlSubFunction.ClearDTCInformation;
+                // Phase 2: 刷写后清除 DTC 只走 service 0x14（ClearDiagnosticInformation）。
+                // 分组参数缺失时回退到 0x00FFFFFF（清除全部 DTC）。
                 var dtcGroup = step.DtcControl?.DtcGroup ?? 0x00FFFFFF;
-                await client.DtcControlAsync(dtcSubFunc, dtcGroup, ct).ConfigureAwait(false);
+                await client.ClearDiagnosticInformationAsync(dtcGroup, ct).ConfigureAwait(false);
                 break;
 
             case FlashStepKind.FlashDriverDownload:

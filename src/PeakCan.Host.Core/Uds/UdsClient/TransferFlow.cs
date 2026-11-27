@@ -50,23 +50,6 @@ public partial class UdsClient
     }
 
     /// <summary>
-    /// Phase 2: DTCControl (0x14) — clear or read DTCs. Uses physical addressing
-    /// (expects response). The response carries DTC status/data for read operations.
-    /// </summary>
-    /// <param name="subFunc">Sub-function (0x01=ReportDTCByStatusMask, etc.).</param>
-    /// <param name="dtcDroup">3-byte DTC group (0x00FFFFFF = all DTCs for clear).</param>
-    /// <param name="ct">Cancellation token.</param>
-    public virtual async Task<byte[]> DtcControlAsync(DtcControlSubFunction subFunc, uint dtcGroup, CancellationToken ct = default)
-    {
-        var requestData = new byte[4];
-        requestData[0] = (byte)subFunc;
-        requestData[1] = (byte)(dtcGroup >> 16);
-        requestData[2] = (byte)(dtcGroup >> 8);
-        requestData[3] = (byte)(dtcGroup);
-        return await SendRequestAsync(0x14, requestData, ct).ConfigureAwait(false);
-    }
-
-    /// <summary>
     /// RoutineControl (0x31).
     /// </summary>
     /// <param name="routineControlType">Type (1=Start, 2=Stop, 3=QueryResult).</param>

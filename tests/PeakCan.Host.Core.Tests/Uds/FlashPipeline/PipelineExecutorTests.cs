@@ -49,7 +49,7 @@ public sealed class PipelineExecutorTests
             EcuReset,
             TesterPresent,
             CommunicationControl,
-            DtcControl,
+            ClearDiagnosticInformation,
         }
 
         public int RoutineControlCallCount { get; private set; }
@@ -146,12 +146,12 @@ public sealed class PipelineExecutorTests
             return Task.CompletedTask;
         }
 
-        // Phase 2: DTCControl (0x14).
-        public override Task<byte[]> DtcControlAsync(DtcControlSubFunction subFunc, uint dtcGroup, CancellationToken ct = default)
+        // Phase 2: DTCControl step is clear-only via 0x14 (ClearDiagnosticInformation).
+        public override Task ClearDiagnosticInformationAsync(uint groupOfDtc = 0xFFFFFF, CancellationToken ct = default)
         {
-            Calls.Add(new Call(Op.DtcControl, (byte)subFunc, dtcGroup));
+            Calls.Add(new Call(Op.ClearDiagnosticInformation, groupOfDtc));
             MaybeThrow();
-            return Task.FromResult(Array.Empty<byte>());
+            return Task.CompletedTask;
         }
 
         private void MaybeThrow()
@@ -634,5 +634,26 @@ public sealed class PipelineExecutorTests
         var routineCall = client.Calls.Should().ContainSingle(c => c.Op == RecordingUdsClient.Op.RoutineControl).Subject;
         (routineCall.Arg1 as byte?).Should().Be(PipelineExecutor.StartRoutine, "PreCheck 必须以 StartRoutine(0x01) 子函数启动例程");
         (routineCall.Arg2 as ushort?).Should().Be(0xFF01, "routineId 来自 PreCheckSnapshot");
+    }
+
+    // ---- DtcControl (Phase 2 correctness: clear-only via 0x14) ----
+
+    [Fact]
+    public async Task DtcControlStep_Sends_ClearDiagnosticInformation_With_Group()
+    {
+        // 刷写后清除 DTC 只走 service 0x14，不得再发 0x19 子功能混合帧。
+        var client = new RecordingUdsClient();
+        var snapshot = new FlashStepSnapshot
+        {
+            Kind = FlashStepKind.DtcControl,
+            IsEnabled = true,
+            DtcControl = new DtcControlSnapshot(0x00FF00),
+        };
+
+        await PipelineExecutor.ExecuteAsync(client, new[] { snapshot },
+            firmware: null, progress: null, ct: default);
+
+        var call = client.Calls.Should().ContainSingle(c => c.Op == RecordingUdsClient.Op.ClearDiagnosticInformation).Subject;
+        (call.Arg1 as uint?).Should().Be(0x00FF00u);
     }
 }
