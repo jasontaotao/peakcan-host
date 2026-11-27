@@ -627,13 +627,18 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
             {
                 try
                 {
+                    // 逐项独立保护，且门禁先复位：Status/StatusMessage 的绑定异常绝不能把
+                    // IsFlashing 卡在 true（否则 Start 永久禁用）。
+                    RunTerminalGuarded(() => IsFlashing = false);
                     if (status is { } s)
                     {
-                        Status = s;
-                        StatusMessage = statusMessage ?? StatusMessage;
+                        RunTerminalGuarded(() =>
+                        {
+                            Status = s;
+                            StatusMessage = statusMessage ?? StatusMessage;
+                        });
                     }
-                    IsFlashing = false;
-                    NotifyCommandCanExecute();
+                    RunTerminalGuarded(NotifyCommandCanExecute);
                 }
                 finally
                 {

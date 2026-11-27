@@ -1316,6 +1316,52 @@ public sealed class FlashPanelViewModelTests
     }
 
     [Fact]
+    public async Task Terminal_Resets_IsFlashing_When_Status_Notification_Throws()
+    {
+        // Status/StatusMessage 的绑定异常不得阻止 IsFlashing 复位（否则 Start 永久禁用）。
+        // 构造一个"启动前已触发 ApplicationStopping"的取消运行：执行器在第一步之前就取消，
+        // 不产生任何进度报告，因此 Running → Cancelled 的 Status 变化只发生在终态块里，
+        // handler 命中的时机是确定的。
+        var lifetime = new FakeHostApplicationLifetime();
+        lifetime.StoppingCts.Cancel();
+        var factory = new RecordingFactory();
+        var vm = new FlashPanelViewModel(factory, NullLogger<FlashPanelViewModel>.Instance, null, lifetime)
+        {
+            CurrentProfile = FlashProfile.CreateDefault(),
+        };
+        vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.SecurityAccess)
+            .SecurityAccess!.ManualKeyHex = "AABBCCDD";
+        var tmp = Path.Combine(Path.GetTempPath(), $"statusnotify_{Guid.NewGuid():N}.bin");
+        await File.WriteAllBytesAsync(tmp, new byte[] { 1, 2, 3, 4 });
+        try
+        {
+            vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.DownloadTransfer).FirmwarePath = tmp;
+
+            var handlerThrew = false;
+            ((System.ComponentModel.INotifyPropertyChanged)vm).PropertyChanged += (_, e) =>
+            {
+                if (e.PropertyName == nameof(FlashPanelViewModel.Status)
+                    && !vm.IsFlashing
+                    && vm.Status == FlashStatus.Cancelled)
+                {
+                    handlerThrew = true;
+                    throw new InvalidOperationException("status handler boom");
+                }
+            };
+
+            var act = async () => await vm.StartAsync();
+            await act.Should().NotThrowAsync("Status 通知异常必须被终态块吞掉，不能卡住完成");
+
+            handlerThrew.Should().BeTrue("用例必须真正触发 Status 的终态通知异常");
+            vm.Status.Should().Be(FlashStatus.Cancelled);
+            vm.IsFlashing.Should().BeFalse("Status 通知异常不得阻止 IsFlashing 复位");
+            vm.CurrentRunTask.Should().BeNull("终态结算必须在通知异常后照常执行");
+            vm.StartCommand.CanExecute(null).Should().BeTrue("Start 不得被永久禁用");
+        }
+        finally { File.Delete(tmp); }
+    }
+
+    [Fact]
     public async Task Terminal_Settles_When_PropertyChanged_Handler_Throws()
     {
         // 终态块里的 IsFlashing/通知若抛异常，finally 仍必须清 CurrentRunTask 并结算 tcs，
