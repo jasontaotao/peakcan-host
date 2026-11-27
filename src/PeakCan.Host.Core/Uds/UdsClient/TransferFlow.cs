@@ -181,7 +181,12 @@ public partial class UdsClient
         requestData[0] = blockSequenceCounter;
         Array.Copy(data, 0, requestData, 1, data.Length);
 
-        await SendRequestAsync(0x36, requestData, ct).ConfigureAwait(false);
+        // 0x36 positive response is [BSC, ...optional payload]; SendRequestAsync strips
+        // the SID, so response[0] must echo our counter. Extra trailing bytes are allowed.
+        var response = await SendRequestAsync(0x36, requestData, ct).ConfigureAwait(false);
+        byte? actual = response.Length > 0 ? response[0] : null;
+        if (actual != blockSequenceCounter)
+            throw new UdsTransferDataSequenceException(blockSequenceCounter, actual, response);
     }
 
     /// <summary>

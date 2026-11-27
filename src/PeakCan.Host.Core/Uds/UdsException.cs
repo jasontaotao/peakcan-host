@@ -93,3 +93,24 @@ public enum UdsNegativeResponseCode : byte
     /// <summary>Service not supported in active session.</summary>
     ServiceNotSupportedInActiveSession = 0x7F
 }
+
+/// <summary>
+/// Thrown when the ECU's TransferData (0x36) positive response does not echo
+/// the block sequence counter we sent. Carries the raw response for diagnosis.
+/// </summary>
+public sealed class UdsTransferDataSequenceException : UdsException
+{
+    public byte Expected { get; }
+    public byte? Actual { get; }
+    public byte[] Raw { get; }
+
+    public UdsTransferDataSequenceException(byte expected, byte? actual, byte[] raw)
+        : base($"TransferData block sequence mismatch: expected 0x{expected:X2}, " +
+               $"actual {(actual is null ? "<empty>" : $"0x{actual.Value:X2}")}, " +
+               $"raw={Convert.ToHexString(raw)}")
+    {
+        Expected = expected;
+        Actual = actual;
+        Raw = raw;
+    }
+}
