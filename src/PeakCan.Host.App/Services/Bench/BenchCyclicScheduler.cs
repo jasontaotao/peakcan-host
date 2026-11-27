@@ -167,7 +167,7 @@ public sealed partial class BenchCyclicScheduler : IDisposable
         }
     }
 
-    /// <summary>本任务先只做「全武装」路径；基线回填在 Task 8 填入。</summary>
+    /// <summary>本拍执行一次：逐目标回填基线、覆盖武装值、编码并发送。</summary>
     private void ExecuteTick(BenchSendPlan plan, long gen)
     {
         foreach (var target in plan.Targets)
@@ -186,8 +186,16 @@ public sealed partial class BenchCyclicScheduler : IDisposable
     {
         try
         {
-            var values = BuildValues(target);
+            if (!TryBuildValues(channelId, target, out var values, out var baseline, out var error))
+            {
+                // 拒绝发送：不计入成功/失败计数，只标该组（spec §7.4）。
+                RecordGroupError(target.Message.Name, error!);
+                return;
+            }
+
             var payload = _encoder.Encode(target.Message, values);
+            // Encode 从全 0 起算，未覆盖的位（保留位、CRC 以外的无名字节）必须沿用基线。
+            PreserveBaselineBits(target.Message, target.Branch, values, baseline.Span, payload);
             var frame = DbcFrameFactory.Create(target.Message, payload, channelId);
             var result = _sendService.SendAsync(frame).AsTask().GetAwaiter().GetResult();
             lock (_gate)
@@ -210,9 +218,157 @@ public sealed partial class BenchCyclicScheduler : IDisposable
         }
     }
 
-    /// <summary>Task 8 会替换成基线回填；本任务先返回武装值。</summary>
-    private Dictionary<string, double> BuildValues(BenchSendTarget target)
-        => new(target.ArmedValues, StringComparer.Ordinal);
+    /// <summary>
+    /// spec §7.2：以该报文最近一帧 ECU 数据为底，只覆盖武装信号。
+    /// 返回 false 表示本报文本拍拒绝发送（error 已给出原因）。
+    /// <paramref name="baseline"/> 是本拍读到的原始基线载荷（未补零）；没有基线时为空。
+    /// 一次读取后交给 <see cref="PreserveBaselineBits"/> 复用，避免两次读 hub 之间基线被清掉。
+    /// </summary>
+    private bool TryBuildValues(
+        ChannelId channelId, BenchSendTarget target,
+        out Dictionary<string, double> values, out ReadOnlyMemory<byte> baseline, out string? error)
+    {
+        values = new Dictionary<string, double>(StringComparer.Ordinal);
+        baseline = ReadOnlyMemory<byte>.Empty;
+        error = null;
+        var message = target.Message;
+
+        if (target.ArmedValues.Count == 0) { error = "无武装卡"; return false; }
+
+        var armed = new HashSet<string>(target.ArmedValues.Keys, StringComparer.Ordinal);
+        var isMuxed = message.IsMultiplexed && message.MultiplexorSignalIndex is { } muxIdx
+                      && muxIdx < message.Signals.Count;
+        var muxor = isMuxed ? message.Signals[message.MultiplexorSignalIndex!.Value] : null;
+
+        if (muxor is not null)
+        {
+            if (target.Branch is not { } branch)
+            {
+                error = "缺少 mux 分支选择";
+                return false;
+            }
+            values[muxor.Name] = branch;
+            armed.Remove(muxor.Name);
+        }
+
+        // 需要回填 = 不是 muxor、不在 armed、且属于当前分支
+        var needsBackfill = message.Signals.Where(s =>
+            !s.IsMultiplexor
+            && !armed.Contains(s.Name)
+            && (!s.IsMultiplexed || s.MultiplexValue == target.Branch)).ToList();
+
+        var key = FrameKeyOf(message, channelId);
+        BenchFrameSnapshot snapshot = default;
+        var hasBaseline = needsBackfill.Count > 0 && _hub.TryRead(key, out snapshot);
+
+        if (needsBackfill.Count > 0 && !hasBaseline)
+        {
+            error = "缺少基线帧：报文含未武装信号，且尚未收到 ECU 帧";
+            return false;
+        }
+
+        if (hasBaseline)
+        {
+            baseline = snapshot.Data;
+            // 原始长度用于 CanDecode 判定；补零只用于构造定长 buffer（spec §7.2）
+            var baseBuffer = new byte[message.Dlc];
+            // 载荷比 DLC 长时按 DLC 截断（spec §7.2 的「截断/补零」）。
+            snapshot.Data.Span[..Math.Min(snapshot.Data.Length, message.Dlc)].CopyTo(baseBuffer);
+
+            if (muxor is not null)
+            {
+                if (!CanDecode(muxor, snapshot.Data.Span))
+                {
+                    error = "muxor 无法从基线帧解码";
+                    return false;
+                }
+                var baseBranch = (ushort)SignalDecoder.DecodeRaw(snapshot.Data.Span, muxor);
+                if (target.Branch != baseBranch && needsBackfill.Any(s => s.IsMultiplexed && s.MultiplexValue == target.Branch))
+                {
+                    error = $"分支 {target.Branch} 缺少基线值：请武装该分支全部信号";
+                    return false;
+                }
+            }
+
+            foreach (var signal in needsBackfill)
+            {
+                if (!CanDecode(signal, snapshot.Data.Span))
+                {
+                    error = $"基线帧过短：信号 {signal.Name} 无法从基线帧解码";
+                    return false;
+                }
+                var decoded = SignalDecoder.Decode(baseBuffer, signal);
+                if (decoded < signal.Min || decoded > signal.Max)
+                {
+                    error = $"基线信号 {signal.Name} 的值 {decoded} 超出 DBC 范围 [{signal.Min}, {signal.Max}]";
+                    return false;
+                }
+                values[signal.Name] = decoded;
+            }
+        }
+
+        foreach (var (name, value) in target.ArmedValues) values[name] = value;
+        return true;
+    }
+
+    /// <summary>
+    /// 逐位回填：<see cref="DbcEncodeService.Encode"/> 总是从全 0 起算，只有
+    /// 本次实际写入的信号位是「有意覆盖」；其余位（保留位、报文里没有 DBC 信号的
+    /// 字节）必须沿用基线，否则每拍都会悄悄清掉 ECU 的当前值（spec §7.2）。
+    /// </summary>
+    private static void PreserveBaselineBits(
+        Message message, ushort? branch, IReadOnlyDictionary<string, double> values,
+        ReadOnlySpan<byte> baseline, byte[] payload)
+    {
+        if (baseline.IsEmpty) return;
+
+        // 标记 Encode 本轮真正写入的位。分支不同的 muxed 信号 Encode 会跳过。
+        var covered = new bool[payload.Length * 8];
+        foreach (var signal in message.Signals)
+        {
+            if (!values.ContainsKey(signal.Name)) continue;
+            if (signal.IsMultiplexed && signal.MultiplexValue is { } sigMux
+                && branch is { } curMux && sigMux != curMux) continue;
+
+            for (var i = 0; i < signal.Length; i++)
+            {
+                var absBit = signal.StartBit + i;
+                var byteIdx = absBit / 8;
+                if (byteIdx >= payload.Length) break;
+                // 与 SignalDecoder 的位映射一致：BE 信号在字节内是 MSB 起算。
+                var bitInByte = signal.Order == ByteOrder.LittleEndian ? absBit % 8 : 7 - (absBit % 8);
+                covered[byteIdx * 8 + bitInByte] = true;
+            }
+        }
+
+        var limit = Math.Min(baseline.Length, payload.Length);
+        for (var byteIdx = 0; byteIdx < limit; byteIdx++)
+        {
+            for (var bitInByte = 0; bitInByte < 8; bitInByte++)
+            {
+                if (covered[byteIdx * 8 + bitInByte]) continue;
+                var mask = (byte)(1 << bitInByte);
+                if ((baseline[byteIdx] & mask) != 0) payload[byteIdx] |= mask;
+                else payload[byteIdx] &= (byte)~mask;
+            }
+        }
+    }
+
+    /// <summary>与 DbcViewModel.LiveFlow.CanDecode 同口径：全部位必须落在原始载荷内。</summary>
+    private static bool CanDecode(Signal signal, ReadOnlySpan<byte> payload)
+    {
+        if (signal.Length == 0 || signal.Length > 64) return false;
+        var lastBit = signal.StartBit + signal.Length - 1;
+        return lastBit >> 3 < payload.Length;
+    }
+
+    /// <summary>Message.Id 的 bit31 约定 → 帧级键。</summary>
+    internal static BenchFrameKey FrameKeyOf(Message message, ChannelId channelId)
+    {
+        var isExtended = (message.Id & 0x80000000u) != 0u;
+        var raw = isExtended ? (message.Id & 0x1FFFFFFFu) : (message.Id & 0x7FFu);
+        return new BenchFrameKey(channelId, raw, isExtended);
+    }
 
     private void RecordGroupError(string messageName, string error)
     {
