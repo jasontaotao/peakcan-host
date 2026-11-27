@@ -145,6 +145,24 @@ public sealed class BenchPanelFixTests
         h.Vm.StatusText = "已添加 1 个信号";
         h.Vm.StatusDisplay.Should().Contain("已停止（无通道）");
         h.Vm.StatusDisplay.Should().NotContain("已添加");
+
+        // DBC 重载停表也属于错误停表：同样锁存「已停止（DBC 已重载）」。
+        using var reload = new BenchPanelHarness();
+        reload.Vm.AddSignals(new[] { (0x3A1u, "SOC"), (0x3A1u, "Fault") }, BenchCardRole.Ctrl);
+        reload.Vm.Groups[0].Cards[0].IsArmed = true;
+        reload.Vm.Groups[0].Cards[1].IsArmed = true;
+        (await reload.Vm.StartAsync(null)).Should().BeTrue();
+
+        reload.Vm.HandleDbcLoaded(reload.Dbc.Current!);
+        reload.Vm.PollSchedulerStatus();
+        reload.Vm.StatusDisplay.Should().Contain("已停止（DBC 已重载）");
+
+        reload.Vm.Remove(reload.Vm.Groups[0].Cards[0]);
+        var add = reload.Vm.AddSignals(new[] { (0x3A1u, "SOC") }, BenchCardRole.Ctrl);
+        add.Skipped.Should().BeEmpty("前提：重绑后的添加确实成功");
+        reload.Vm.StatusText = "已添加 1 个信号";
+        reload.Vm.StatusDisplay.Should().Contain("已停止（DBC 已重载）");
+        reload.Vm.StatusDisplay.Should().NotContain("已添加");
     }
 
     [Fact]

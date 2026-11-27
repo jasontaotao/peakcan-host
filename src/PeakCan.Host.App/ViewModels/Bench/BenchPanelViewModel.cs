@@ -938,7 +938,8 @@ public sealed partial class BenchPanelViewModel : ObservableObject
 
         var errorStop = !status.IsRunning
             && status.StopReason is BenchStopReason.NoChannel
-                or BenchStopReason.ChannelChanged or BenchStopReason.SendFailures;
+                or BenchStopReason.ChannelChanged or BenchStopReason.SendFailures
+                or BenchStopReason.DbReload;
         SetErrorStop(errorStop);
 
         if (status.IsRunning)
