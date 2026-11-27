@@ -1217,6 +1217,34 @@ public sealed class FlashPanelViewModelTests
         ctx.Factory.Calls.Should().BeEmpty("预检失败必须不建栈");
     }
 
+    [Fact]
+    public async Task Preflight_Failure_After_A_Run_Clears_Stale_Teardown()
+    {
+        // 起点清空块也必须清 teardown：否则上一轮的结果会残留到一次预检失败的新一轮，
+        // 报告/诊断会张冠李戴。
+        var ctx = Create();
+        var tmp = Path.Combine(Path.GetTempPath(), $"stale_{Guid.NewGuid():N}.bin");
+        await File.WriteAllBytesAsync(tmp, new byte[] { 1, 2, 3, 4 });
+        try
+        {
+            var dl = ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.DownloadTransfer);
+            dl.FirmwarePath = tmp;
+
+            // 第一轮正常跑完，留下 teardown 结果。
+            await ctx.Vm.StartAsync();
+            ctx.Vm.LastTeardown.Should().NotBeNull("第一轮结束后应有 teardown 结果");
+
+            // 第二轮在预检阶段就被拦下（固件文件不存在）。
+            dl.FirmwarePath = @"C:\does-not-exist\fw.bin";
+            await ctx.Vm.StartAsync();
+
+            ctx.Vm.Status.Should().Be(FlashStatus.Failed);
+            ctx.Factory.Calls.Should().HaveCount(1, "第二轮预检失败不建栈");
+            ctx.Vm.LastTeardown.Should().BeNull("新的预检失败轮不能残留上一轮的 teardown 结果");
+        }
+        finally { File.Delete(tmp); }
+    }
+
     // ---- Task 5: config edit gate ----
 
     [Fact]

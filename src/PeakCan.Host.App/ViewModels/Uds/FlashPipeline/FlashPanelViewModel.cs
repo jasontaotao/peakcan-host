@@ -449,9 +449,10 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
         {
             IsFlashing = true;                 // 建栈前即进入不可编辑状态
 
-            // Task 7: 每轮开始清掉上一轮的步骤/失败位置/明细与 summary。否则上一轮的失败
-            // 会跟着新一轮展示，报告也会拿到过期摘要（预检失败路径不会写入新的 summary）。
+            // Task 7: 每轮开始清掉上一轮的步骤/失败位置/明细、summary 与 teardown。否则上一轮
+            // 的结果会跟着新一轮展示，报告也会拿到过期摘要/teardown（预检失败路径不会写入新的）。
             Volatile.Write(ref _lastSummary, null);
+            Volatile.Write(ref _lastTeardown, null);
             LastReport = null;
             LastFailure = null;
             FailedStepIndex = -1;
