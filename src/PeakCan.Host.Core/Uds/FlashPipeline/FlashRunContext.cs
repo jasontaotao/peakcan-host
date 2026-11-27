@@ -23,14 +23,18 @@ public sealed record FirmwareImageSegment(uint StartAddress, ImmutableArray<byte
 public sealed record FirmwareImageFile(string Path, IReadOnlyList<FirmwareImageSegment> Segments);
 
 /// <summary>
-/// One flash-driver file frozen for a single flash run: source path plus its ordered,
-/// deep-copied segments. Mirrors <see cref="FlashDriver"/> but drops the raw file
-/// bytes; <see cref="FlashRunContext.Create"/> rebuilds those by concatenating the
-/// frozen segment payloads (the only fallback the executor still has).
+/// One flash-driver file frozen for a single flash run: source path, the raw file
+/// bytes, and the ordered, deep-copied segments. Mirrors <see cref="FlashDriver"/>.
+/// The raw bytes matter for raw-binary drivers, whose segment list is empty and whose
+/// download falls back to <c>FlashDriver.Data</c> in the executor.
 /// </summary>
 /// <param name="Path">Source file path, kept only for display and reporting.</param>
+/// <param name="Data">Raw file bytes as read by the operator (defensive copy on freeze).</param>
 /// <param name="Segments">Frozen driver segments in parse order.</param>
-public sealed record FlashDriverImage(string Path, IReadOnlyList<FirmwareImageSegment> Segments);
+public sealed record FlashDriverImage(
+    string Path,
+    ImmutableArray<byte> Data,
+    IReadOnlyList<FirmwareImageSegment> Segments);
 
 /// <summary>
 /// Immutable, once-per-run snapshot of every input a flash run reads. Built by
@@ -191,34 +195,24 @@ public sealed class FlashRunContext
     }
 
     /// <summary>
-    /// Rebuilds the frozen driver. <see cref="FlashDriverImage"/> has no raw file bytes,
-    /// so <see cref="FlashDriver.Data"/> is the concatenation of the frozen segment
-    /// payloads in list order — the only shape the executor's empty-segment fallback
-    /// can still consume.
+    /// Rebuilds the frozen driver from the image. <see cref="FlashDriver.Data"/> is a
+    /// defensive copy of the raw file bytes (not an aggregate of the segments), so a
+    /// raw-binary driver with no parsed segments still downloads its original payload.
     /// </summary>
     private static FlashDriver FreezeDriver(FlashDriverImage driver)
     {
+        var rawData = CopyOrThrow(driver.Data, nameof(driver));
+
         var segments = new List<Segment>(driver.Segments.Count);
-        var totalLength = 0;
         foreach (var segment in driver.Segments)
         {
             if (segment is null)
                 throw new ArgumentException("Driver segment entries must not be null.", nameof(driver));
 
-            var data = CopyOrThrow(segment.Data, nameof(driver));
-            segments.Add(new Segment(segment.StartAddress, data));
-            totalLength += data.Length;
+            segments.Add(new Segment(segment.StartAddress, CopyOrThrow(segment.Data, nameof(driver))));
         }
 
-        var blob = new byte[totalLength];
-        var offset = 0;
-        foreach (var segment in segments)
-        {
-            segment.Data.CopyTo(blob, offset);
-            offset += segment.Data.Length;
-        }
-
-        return new FlashDriver(driver.Path, blob) { Segments = segments };
+        return new FlashDriver(driver.Path, rawData) { Segments = segments };
     }
 
     private static byte[] CopyOrThrow(ImmutableArray<byte> data, string paramName)

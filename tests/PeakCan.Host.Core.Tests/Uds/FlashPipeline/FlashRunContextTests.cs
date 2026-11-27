@@ -103,9 +103,9 @@ public class FlashRunContextTests
     }
 
     [Fact]
-    public void Create_FreezesDriverSegmentsAndConcatenatedData()
+    public void Create_FreezesDriverRawDataAndSegments()
     {
-        var driver = new FlashDriverImage("driver.hex", new[]
+        var driver = new FlashDriverImage("driver.hex", ImmutableArray.Create<byte>(1, 2, 3), new[]
         {
             new FirmwareImageSegment(0x1000, ImmutableArray.Create<byte>(1, 2)),
             new FirmwareImageSegment(0x2000, ImmutableArray.Create<byte>(3)),
@@ -118,7 +118,26 @@ public class FlashRunContextTests
         ctx.FlashDriver.Should().NotBeNull();
         ctx.FlashDriver!.Path.Should().Be("driver.hex");
         ctx.FlashDriver.Segments.Select(s => s.StartAddress).Should().Equal(0x1000u, 0x2000u);
-        // Data 是各冻结段按顺序拼接的 blob（执行器在 Segments 为空时的回退）。
+        // Data 保留原始文件字节，不是各段拼接的结果。
         ctx.FlashDriver.Data.Should().Equal(1, 2, 3);
+    }
+
+    [Fact]
+    public void Create_DeepCopiesRawDriverData()
+    {
+        var raw = new byte[] { 0xAA, 0xBB };
+        var driver = new FlashDriverImage("driver.bin", ImmutableArray.Create(raw),
+            Array.Empty<FirmwareImageSegment>());
+
+        var ctx = FlashRunContext.Create(Guid.NewGuid(), Array.Empty<FlashStepSnapshot>(),
+            Array.Empty<FirmwareImageFile>(), driver, new Dictionary<int, FirmwareImage>(),
+            Programming(), true);
+
+        raw[0] = 0x00;
+
+        // raw 驱动（Segments 为空，执行器回退到 Data）必须保住原始字节。
+        ctx.FlashDriver.Should().NotBeNull();
+        ctx.FlashDriver!.Segments.Should().BeEmpty();
+        ctx.FlashDriver.Data.Should().Equal(0xAA, 0xBB);
     }
 }
