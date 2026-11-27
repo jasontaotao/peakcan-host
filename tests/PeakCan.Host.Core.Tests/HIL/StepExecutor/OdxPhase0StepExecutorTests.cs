@@ -189,8 +189,10 @@ public class OdxPhase0StepExecutorTests
         result.Passed.Should().BeTrue();
         uds.Calls.Should().Contain(c => c.SID == 0x11 && c.Data!.SequenceEqual(new byte[] { 0x01 }),
             "reset leg must send 0x11 + resetType");
-        uds.Calls.Should().Contain(c => c.SID == 0x3E && c.Data!.SequenceEqual(new byte[] { 0x80 }),
-            "reconnect poll must send suppressed-pos-response TesterPresent 0x3E 0x80");
+        uds.Calls.Should().Contain(c => c.SID == 0x3E && c.Data!.SequenceEqual(new byte[] { 0x00 }),
+            "reconnect poll must send TesterPresent 0x3E 0x00 — SendRequestAsync waits for the "
+            + "response frame, a suppressed (0x80) probe never gets one and would time out on a "
+            + "healthy ECU (spec §10.1: wait for the ECU to become RESPONSIVE again)");
     }
 
     [Fact]
