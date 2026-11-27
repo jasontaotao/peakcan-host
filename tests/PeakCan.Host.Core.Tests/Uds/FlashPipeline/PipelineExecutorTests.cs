@@ -258,7 +258,9 @@ public sealed class PipelineExecutorTests
         var act = async () => await PipelineExecutor.ExecuteAsync(client, new[] { step },
             firmware: null, progress: null, ct: default);
 
-        await act.Should().ThrowAsync<ArgumentException>();
+        var ex = await act.Should().ThrowAsync<ArgumentException>();
+        ex.Which.Message.Should().NotContain("ZZ-not-hex-ZZ",
+            "the operator's key must never appear in exception text: it reaches logs and reports");
         client.Calls.Should().NotContain(c => c.Op == RecordingUdsClient.Op.SecurityAccess3Arg,
             "no wire call may escape when the hex is rejected locally");
     }

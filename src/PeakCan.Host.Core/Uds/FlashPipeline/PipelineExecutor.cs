@@ -383,8 +383,9 @@ public static partial class PipelineExecutor
         var trimmed = hex.Replace(" ", string.Empty).Replace("\t", string.Empty);
         if (trimmed.Length == 0 || trimmed.Length % 2 != 0 || !IsAllHex(trimmed))
         {
+            // Never echo the key itself: this message reaches logs and exported reports.
             throw new ArgumentException(
-                $"Manual SecurityAccess key '{hex}' is not valid hex (must be even-length hex digits).",
+                "Manual SecurityAccess key is not valid hex (must be even-length hex digits).",
                 nameof(hex));
         }
 
