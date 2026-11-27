@@ -72,6 +72,15 @@ public sealed partial class BenchCyclicScheduler : IDisposable
         }
     }
 
+    /// <summary>
+    /// 轻量「最后发送时刻」读取口：视图状态区的 33ms 年龄刷新不能每拍复制
+    /// <see cref="Status"/> 的组错误字典（那是 200ms 轮询的活）。
+    /// </summary>
+    public long LastSendTickCount64
+    {
+        get { lock (_gate) { return _lastSendTick; } }
+    }
+
     public void Start(Func<BenchSendPlan?> planProvider, TimeSpan period)
     {
         ArgumentNullException.ThrowIfNull(planProvider);

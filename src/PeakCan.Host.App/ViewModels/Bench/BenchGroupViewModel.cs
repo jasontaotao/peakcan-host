@@ -37,6 +37,7 @@ public sealed partial class BenchGroupViewModel : ObservableObject
             OnPropertyChanged(nameof(Message));
             OnPropertyChanged(nameof(MessageName));
             OnPropertyChanged(nameof(MessageId));
+            OnPropertyChanged(nameof(DisplayId));
             OnPropertyChanged(nameof(Dlc));
             OnPropertyChanged(nameof(HasMux));
 
@@ -52,6 +53,13 @@ public sealed partial class BenchGroupViewModel : ObservableObject
 
     public string MessageName => Message.Name;
     public uint MessageId => Message.Id;
+
+    /// <summary>
+    /// 组头展示用 ID：掩掉扩展帧的 bit31（与 <c>StartAsync</c> 的清单同口径，
+    /// spec §5.2 只展示 29 位标识）。
+    /// </summary>
+    public string DisplayId => $"0x{Message.Id & 0x1FFFFFFF:X}";
+
     public byte Dlc => Message.Dlc;
     public bool HasMux => Message.IsMultiplexed;
     public IReadOnlyList<ushort> BranchOptions { get; private set; } = Array.Empty<ushort>();

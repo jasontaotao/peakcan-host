@@ -125,6 +125,78 @@ public sealed partial class BenchPanelViewModel : ObservableObject
     /// <summary>「全部停发」命令（显式构造原因见 ctor 注释）。</summary>
     public IRelayCommand StopAllGroupsCommand { get; }
 
+    /// <summary>
+    /// 当前选中的卡片（点击卡片或重复添加时由 VM 设置）。Delete 键与右键菜单
+    /// 都作用在它上面（spec §5.1）。
+    /// </summary>
+    [ObservableProperty] private BenchCardViewModel? _selectedCard;
+
+    /// <summary>状态区「最后发送 X.XXs 前」；33ms 高频刷新但只在文本变化时通知。</summary>
+    [ObservableProperty] private string _lastSendAgeText = "尚未发送";
+
+    /// <summary>最近一次停表原因是否属于「错误停表」（红字，spec §5.1）。</summary>
+    public bool StatusIsError { get; private set; }
+
+    /// <summary>状态区通道文案；无活动通道时显示「无通道」。</summary>
+    public string ChannelText => _sendService.ActiveChannel is { } channel
+        ? $"通道 {channel.Id.Handle:X}"
+        : "无通道";
+
+    /// <summary>
+    /// 工具条右侧状态：运行中「● N 组周期中 · 最后发送 … · 通道 …」；
+    /// 错误停表只显示红色原因；空闲显示灰色「已保存」（spec §5.1）。
+    /// </summary>
+    public string StatusDisplay
+    {
+        get
+        {
+            if (StatusIsError) return $"● {StatusText}";
+            return IsRunning
+                ? $"● {StatusText} · 最后发送 {LastSendAgeText} · {ChannelText}"
+                : "已保存";
+        }
+    }
+
+    /// <summary>启动按钮是否可用（spec §5.1）：有活动通道 + 至少一张已武装控制卡。</summary>
+    public bool CanStart => StartDisabledReason is null;
+
+    /// <summary>不可启动的原因（Tooltip 原文）；可启动时为 null。</summary>
+    public string? StartDisabledReason
+    {
+        get
+        {
+            if (IsRunning) return "周期发送中";
+            if (_sendService.ActiveChannel is null) return "无活动通道";
+            if (!HasArmedCtrlCard) return "没有已武装的控制卡";
+            return null;
+        }
+    }
+
+    /// <summary>启动按钮 Tooltip（禁用时说明原因）。</summary>
+    public string StartTooltip => StartDisabledReason ?? "启动周期发送";
+
+    /// <summary>空态判定：DBC 是否已加载（spec §5.1 两种空态）。</summary>
+    public bool HasDbc => _dbc.Current is not null;
+
+    private bool HasArmedCtrlCard => Groups.Any(g => !g.IsStopped
+        && g.Cards.Any(c => c.Role == BenchCardRole.Ctrl && c.IsArmed && !c.IsMismatched));
+
+    partial void OnSelectedCardChanged(BenchCardViewModel? oldValue, BenchCardViewModel? newValue)
+    {
+        if (oldValue is not null) oldValue.IsSelected = false;
+        if (newValue is not null) newValue.IsSelected = true;
+    }
+
+    partial void OnIsRunningChanged(bool value)
+    {
+        OnPropertyChanged(nameof(StatusDisplay));
+        RefreshStartCommand();
+    }
+
+    partial void OnStatusTextChanged(string value) => OnPropertyChanged(nameof(StatusDisplay));
+
+    partial void OnLastSendAgeTextChanged(string value) => OnPropertyChanged(nameof(StatusDisplay));
+
     [ObservableProperty] private int _periodMs = 100;
     [ObservableProperty] private bool _isRunning;
     [ObservableProperty] private string _statusText = "未启动";
@@ -176,6 +248,9 @@ public sealed partial class BenchPanelViewModel : ObservableObject
             if (group?.Cards.Any(c => c.SignalName == signalName) == true
                 || HasUnmatchedSlot(message.Name, signalName))
             {
+                // 重复添加 = 用户想找那张卡：选中已有卡（spec §5.4），不能只给一行提示。
+                if (group?.Cards.FirstOrDefault(c => c.SignalName == signalName) is { } existing)
+                    SelectedCard = existing;
                 skipped.Add(new AddSignalSkip(canId, signalName, AddSignalSkipReason.Duplicate));
                 continue;
             }
@@ -194,6 +269,7 @@ public sealed partial class BenchPanelViewModel : ObservableObject
         }
         SaveLayout();
         EnsureSubscriptions();
+        RefreshStartCommand();
         return new AddSignalsResult(skipped);
     }
 
@@ -226,6 +302,7 @@ public sealed partial class BenchPanelViewModel : ObservableObject
         EnsureSlotsSeeded();
         var group = GroupOf(card);
         if (group is null) return;
+        if (ReferenceEquals(SelectedCard, card)) SelectedCard = null;
         group.Cards.Remove(card);
         _slots.RemoveAll(s => ReferenceEquals(s.Card, card));
         if (group.Cards.Count == 0) Groups.Remove(group);
@@ -234,6 +311,7 @@ public sealed partial class BenchPanelViewModel : ObservableObject
         RefreshPlan();
         // 整组删掉后该报文的帧不再关心：订阅集要收缩，否则白缓存外来的同 ID 帧。
         EnsureSubscriptions();
+        RefreshStartCommand();
     }
 
     private BenchGroupViewModel? GroupOf(BenchCardViewModel card)
@@ -262,6 +340,7 @@ public sealed partial class BenchPanelViewModel : ObservableObject
                 _scheduler.ClearGroupError(group.MessageName);
                 SaveLayout();
                 RefreshPlan();
+                RefreshStartCommand();
                 break;
             case nameof(BenchGroupViewModel.IsCollapsed):
                 SaveLayout();
@@ -286,6 +365,7 @@ public sealed partial class BenchPanelViewModel : ObservableObject
         // 改值/武装是用户动作：清掉该组的粘性错误并立即重发计划快照。
         _scheduler.ClearGroupError(group.MessageName);
         RefreshPlan();
+        RefreshStartCommand();
         ArmChanged?.Invoke(this, group);
     }
 
@@ -400,7 +480,7 @@ public sealed partial class BenchPanelViewModel : ObservableObject
     }
 
     /// <summary>启动周期发送（确认框 owner 由视图注入的 <see cref="OwnerProvider"/> 提供）。</summary>
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanStart))]
     private async Task Start()
     {
         // 工具条周期框可自由键入：越界值会让调度器抛 ArgumentOutOfRangeException
@@ -420,6 +500,7 @@ public sealed partial class BenchPanelViewModel : ObservableObject
         Stop(BenchStopReason.Manual);
         IsRunning = false;
         StatusText = "已停止";
+        SetStatusError(false);
     }
 
     private static string FormatAddResult(int added, IReadOnlyList<AddSignalSkip> skipped)
@@ -441,6 +522,34 @@ public sealed partial class BenchPanelViewModel : ObservableObject
         AddSignalSkipReason.MessageNotFound => "报文不在 DBC",
         _ => reason.ToString(),
     };
+
+    /// <summary>武装/停发/通道变化后重算启动按钮可用性（CanExecute，spec §5.1）。</summary>
+    private void RefreshStartCommand()
+    {
+        OnPropertyChanged(nameof(CanStart));
+        OnPropertyChanged(nameof(StartDisabledReason));
+        OnPropertyChanged(nameof(StartTooltip));
+        StartCommand.NotifyCanExecuteChanged();
+    }
+
+    /// <summary>刷新「最后发送 X.XXs 前」；只在 0.01s 文案变化时发通知。</summary>
+    private void UpdateLastSendAgeText()
+    {
+        var last = _scheduler.LastSendTickCount64;
+        var text = last == 0
+            ? "尚未发送"
+            : FormattableString.Invariant($"{(_now() - last) / 1000.0:0.00}s 前");
+        if (text != LastSendAgeText) LastSendAgeText = text;
+    }
+
+    /// <summary>错误停表（无通道/切换/发送失败）→ 红字；其它停表/空闲 → 灰字。</summary>
+    private void SetStatusError(bool value)
+    {
+        if (StatusIsError == value) return;
+        StatusIsError = value;
+        OnPropertyChanged(nameof(StatusIsError));
+        OnPropertyChanged(nameof(StatusDisplay));
+    }
 
     /// <summary>调度器 planProvider：无锁读最新快照，不触碰 VM 的 Observable 集合。</summary>
     private BenchSendPlan? ReadPlan() => Volatile.Read(ref _latestPlan);
@@ -515,6 +624,10 @@ public sealed partial class BenchPanelViewModel : ObservableObject
         finally
         {
             Volatile.Write(ref _startInFlight, 0);
+            // 启动成功/失败/取消都会改变启动按钮可用性与状态区文案。
+            SetStatusError(StatusText == "无活动通道" && _sendService.ActiveChannel is null);
+            UpdateLastSendAgeText();
+            RefreshStartCommand();
         }
     }
 
@@ -574,6 +687,9 @@ public sealed partial class BenchPanelViewModel : ObservableObject
 
         RefreshPlan();
         Resubscribe();
+        // DBC 首次加载/换文本后空态与启动可用性都变了。
+        OnPropertyChanged(nameof(HasDbc));
+        RefreshStartCommand();
     }
 
     private void OnDbcLoaded(DbcDocument doc) => new Action(() => HandleDbcLoaded(doc)).RunOnUiPost();
@@ -707,6 +823,7 @@ public sealed partial class BenchPanelViewModel : ObservableObject
         // 同步会话态：重新开窗时工具条直接显示停止态，不必等第一拍轮询。
         IsRunning = false;
         StatusText = "已停止";
+        SetStatusError(false);
     }
 
     public void StopAllGroups()
@@ -725,8 +842,10 @@ public sealed partial class BenchPanelViewModel : ObservableObject
         StatusText = "已全部停发";
         IsRunning = false;
         _stoppedAllByUser = true;
+        SetStatusError(false);
         SaveLayout();
         RefreshPlan();
+        RefreshStartCommand();
     }
 
     /// <summary>视图定时器轮询（200ms）：把调度器的不可变状态映射到组头。</summary>
@@ -763,6 +882,17 @@ public sealed partial class BenchPanelViewModel : ObservableObject
         {
             IsRunning = status.IsRunning;
         }
+
+        // 状态区分段：最后发送时间（33ms 也会刷） + 通道 + 错误停表红字判定。
+        UpdateLastSendAgeText();
+        var errorStop = !status.IsRunning
+            && status.StopReason is BenchStopReason.NoChannel
+                or BenchStopReason.ChannelChanged or BenchStopReason.SendFailures;
+        SetStatusError(errorStop
+            || (StatusText == "无活动通道" && _sendService.ActiveChannel is null));
+        OnPropertyChanged(nameof(ChannelText));
+        OnPropertyChanged(nameof(StatusDisplay));
+        RefreshStartCommand();
     }
 
     /// <summary>
@@ -771,6 +901,9 @@ public sealed partial class BenchPanelViewModel : ObservableObject
     /// </summary>
     public void RefreshFeedback()
     {
+        // 状态区「最后发送 X.XXs 前」按 33ms 节拍刷新；只在文案变化时发通知。
+        UpdateLastSendAgeText();
+
         var doc = _dbc.Current;
         if (doc is null) return;
 

@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
+using System.Windows.Input;
 using System.Windows.Threading;
 using PeakCan.Host.App.ViewModels.Bench;
 
@@ -17,6 +18,7 @@ public partial class BenchPanelView : UserControl
     private DispatcherTimer? _feedbackTimer;
     private DispatcherTimer? _statusTimer;
     private Func<Window?>? _ownerProvider;
+    private Window? _hookedWindow;
 
     public BenchPanelView()
     {
@@ -31,6 +33,13 @@ public partial class BenchPanelView : UserControl
         // 模态窗口（选择器 / 启动确认）要用面板窗口当 owner；DataContext 可能
         // 晚于 ctor 就位，所以 Loaded 与 DataContextChanged 都挂一次（幂等）。
         AttachOwnerProvider();
+
+        // Delete 删除选中卡：挂在窗口上，避免 Border 不可聚焦导致按键收不到。
+        if (_hookedWindow is null && Window.GetWindow(this) is { } window)
+        {
+            _hookedWindow = window;
+            _hookedWindow.PreviewKeyDown += OnWindowPreviewKeyDown;
+        }
 
         if (_feedbackTimer is not null)
             return;
@@ -59,6 +68,11 @@ public partial class BenchPanelView : UserControl
         _statusTimer?.Stop();
         _feedbackTimer = null;
         _statusTimer = null;
+        if (_hookedWindow is not null)
+        {
+            _hookedWindow.PreviewKeyDown -= OnWindowPreviewKeyDown;
+            _hookedWindow = null;
+        }
         DetachOwnerProvider();
     }
 
@@ -88,6 +102,67 @@ public partial class BenchPanelView : UserControl
         if ((sender as FrameworkElement)?.DataContext is BenchGroupViewModel group)
             group.IsStopped = !group.IsStopped;
     }
+
+    /// <summary>点击卡片选中（spec §5.1：选中卡强调色描边，Delete 作用于它）。</summary>
+    private void OnCardMouseDown(object sender, MouseButtonEventArgs e)
+        => SelectCard(sender);
+
+    /// <summary>右键先选中再弹菜单，避免菜单操作作用在另一张卡上。</summary>
+    private void OnCardRightButtonDown(object sender, MouseButtonEventArgs e)
+        => SelectCard(sender);
+
+    private void SelectCard(object sender)
+    {
+        if ((sender as FrameworkElement)?.DataContext is BenchCardViewModel card
+            && DataContext is BenchPanelViewModel vm)
+        {
+            vm.SelectedCard = card;
+        }
+    }
+
+    /// <summary>Delete 删除选中卡；输入框/下拉框内不抢键（否则删的是文本）。</summary>
+    private void OnWindowPreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Delete) return;
+        if (Keyboard.FocusedElement is TextBox or ComboBox) return;
+        if (DataContext is not BenchPanelViewModel vm || vm.SelectedCard is not { } card) return;
+
+        vm.Remove(card);
+        e.Handled = true;
+    }
+
+    /// <summary>进入编辑：记录 Esc 回滚基线（spec §5.3）。</summary>
+    private void OnValueBoxGotFocus(object sender, KeyboardFocusChangedEventArgs e)
+    {
+        if (sender is TextBox { DataContext: BenchCardViewModel card }) card.BeginEdit();
+    }
+
+    /// <summary>失焦提交（spec §5.3）。Explicit 绑定保证只有 Enter/失焦才落到 VM。</summary>
+    private void OnValueBoxLostFocus(object sender, KeyboardFocusChangedEventArgs e)
+    {
+        if (sender is TextBox box) CommitValueBox(box);
+    }
+
+    private void OnValueBoxPreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (sender is not TextBox box) return;
+
+        if (e.Key == Key.Enter)
+        {
+            CommitValueBox(box);
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Escape)
+        {
+            if (box.DataContext is BenchCardViewModel card) card.CancelEdit();
+            // 回滚是 VM 侧改值；目标框需要显式重取（Explicit 绑定不会自动回写）。
+            box.GetBindingExpression(TextBox.TextProperty)?.UpdateTarget();
+            e.Handled = true;
+        }
+    }
+
+    private static void CommitValueBox(TextBox box)
+        => box.GetBindingExpression(TextBox.TextProperty)?.UpdateSource();
 
     private void OnCardMoveUpClick(object sender, RoutedEventArgs e)
         => ApplyCardAction(sender, static (vm, card) => vm.MoveUp(card));
