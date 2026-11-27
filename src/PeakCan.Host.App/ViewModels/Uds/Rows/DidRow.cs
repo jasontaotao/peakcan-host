@@ -8,7 +8,8 @@ namespace PeakCan.Host.App.ViewModels.Uds.Rows;
 
 /// <summary>
 /// One DID row for the DIDs-tab DataGrid. ObservableObject because
-/// IsReading / ReadValue mutate during ReadDidCommand and XAML must react.
+/// IsReading / IsWriting / ReadValue mutate during the read/write
+/// commands and XAML must react.
 /// </summary>
 public sealed partial class DidRow : ObservableObject
 {
@@ -22,6 +23,7 @@ public sealed partial class DidRow : ObservableObject
 
     [ObservableProperty] private string? _readValue;
     [ObservableProperty] private bool    _isReading;
+    [ObservableProperty] private bool    _isWriting;
 
     // v3.49.0 MINOR T4.1: 字段类型表与解码结果,由 DidPanelViewModel 在
     // ctor / RefreshFromDatabase / ReadDidAsync 命中后注入。ObservableProperty

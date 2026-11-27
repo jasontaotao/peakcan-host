@@ -239,11 +239,10 @@ public sealed record CommunicationControlParams
     public PeakCan.Host.Core.Uds.CommunicationSubFunction SubFunction { get; set; } = PeakCan.Host.Core.Uds.CommunicationSubFunction.DisableRxAndTx;
 }
 
-/// <summary>Phase 2: DTCControl (0x14) parameters.</summary>
+/// <summary>清除 DTC（0x14）参数。</summary>
 public sealed record DtcControlParams
 {
-    public PeakCan.Host.Core.Uds.DtcControlSubFunction SubFunction { get; set; } = PeakCan.Host.Core.Uds.DtcControlSubFunction.ClearDTCInformation;
-    public uint DtcGroup { get; set; } = 0x00FFFFFF;  // All DTCs
+    public uint DtcGroup { get; set; } = 0xFFFFFF;
 }
 
 /// <summary>Flash Driver Download parameters. Driver 下载到 RAM, ECU 自动执行擦写。</summary>

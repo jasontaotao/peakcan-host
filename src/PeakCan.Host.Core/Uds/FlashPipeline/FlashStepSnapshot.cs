@@ -43,7 +43,6 @@ public sealed record CommunicationControlSnapshot(
     CommunicationSubFunction SubFunction);
 
 public sealed record DtcControlSnapshot(
-    byte SubFunction,
     uint DtcGroup);
 
 public sealed record DependencyCheckSnapshot(

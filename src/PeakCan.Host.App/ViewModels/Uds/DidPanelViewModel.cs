@@ -141,14 +141,52 @@ public sealed partial class DidPanelViewModel : ObservableObject, IUdsPanel
 
     private bool CanReadDid() => SelectedDid is { IsReading: false };
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanWriteDid))]
     private async Task WriteDidAsync()
     {
         var row = SelectedDid;
         if (row is null) return;
+
+        // 后端兜底：即使 CanExecute 被绕过（例如代码直接调 ExecuteAsync），
+        // 也只读行 / 空值 / 长度不符一律不得发出 0x2E。
+        if (!row.Writable)
+        {
+            AppendLog("Warn", $"DID 0x{row.Id:X4} 是只读项，已阻止写入。");
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(WriteValue))
+        {
+            AppendLog("Warn", $"DID 0x{row.Id:X4} 写入值为空，已阻止写入。");
+            return;
+        }
+
+        byte[] data;
         try
         {
-            var data = ParseHexString(WriteValue);
+            data = ParseHexString(WriteValue);
+        }
+        catch (FormatException ex)
+        {
+            AppendLog("Error", $"写入 DID 0x{row.Id:X4}：hex 输入无效 — {ex.Message}");
+            return;
+        }
+
+        if (data.Length == 0)
+        {
+            AppendLog("Warn", $"DID 0x{row.Id:X4} 写入值为零字节，已阻止写入。");
+            return;
+        }
+        if (row.LengthBytes > 0 && data.Length != row.LengthBytes)
+        {
+            AppendLog("Warn",
+                $"DID 0x{row.Id:X4} 写入长度 {data.Length} 字节，与定义的 {row.LengthBytes} 字节不符，已阻止写入。");
+            return;
+        }
+
+        row.IsWriting = true;
+        WriteDidCommand.NotifyCanExecuteChanged();
+        try
+        {
             AppendLog("Info", $"正在写入 DID 0x{row.Id:X4}（{data.Length} 字节）…");
             // v2.0.6 PATCH Bug-3: same reasoning as ReadDidAsync — no
             // ConfigureAwait(false) so the surrounding try/catch runs on the
@@ -168,7 +206,16 @@ public sealed partial class DidPanelViewModel : ObservableObject, IUdsPanel
         {
             AppendLog("Error", $"写入 DID 0x{row.Id:X4} 出错：{ex.Message}");
         }
+        finally
+        {
+            row.IsWriting = false;
+            WriteDidCommand.NotifyCanExecuteChanged();
+        }
     }
+
+    private bool CanWriteDid() =>
+        SelectedDid is { Writable: true, IsWriting: false } &&
+        !string.IsNullOrWhiteSpace(WriteValue);
 
     private static byte[] ParseHexString(string hex)
     {
@@ -183,5 +230,12 @@ public sealed partial class DidPanelViewModel : ObservableObject, IUdsPanel
     private void AppendLog(string level, string message)
         => _log?.Add(new UdsLogLine($"{DateTime.Now:HH:mm:ss.fff}", level, message));
 
-    partial void OnSelectedDidChanged(DidRow? value) => ReadDidCommand.NotifyCanExecuteChanged();
+    partial void OnSelectedDidChanged(DidRow? value)
+    {
+        ReadDidCommand.NotifyCanExecuteChanged();
+        WriteDidCommand.NotifyCanExecuteChanged();
+    }
+
+    partial void OnWriteValueChanged(string value)
+        => WriteDidCommand.NotifyCanExecuteChanged();
 }

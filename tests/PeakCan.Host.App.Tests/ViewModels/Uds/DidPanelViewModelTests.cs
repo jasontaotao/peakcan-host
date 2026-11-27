@@ -129,6 +129,10 @@ public sealed class DidPanelViewModelTests
         var fake = new RecordingUdsClient();
         var db = new DidDatabase(userJsonPath: null, logger: NullLogger<DidDatabase>.Instance);
         var vm = new DidPanelViewModel(fake, db);
+        // 内置 DID 全部只读，写入成功路径需要一个可写且长度匹配的行。
+        vm.Dids.Clear();
+        vm.Dids.Add(new DidRow { Id = 0xF190, Name = "rw", LengthBytes = 4, Writable = true });
+        vm.SelectedDid = vm.Dids[0];
         vm.WriteValue = "DE AD BE EF";
 
         await vm.WriteDidCommand.ExecuteAsync(null);
@@ -143,6 +147,10 @@ public sealed class DidPanelViewModelTests
         var fake = new RecordingUdsClient();
         var db = new DidDatabase(userJsonPath: null, logger: NullLogger<DidDatabase>.Instance);
         var vm = new DidPanelViewModel(fake, db);
+        // 只读行会在 hex 解析前被拦下，这里需要可写行才能覆盖 FormatException 路径。
+        vm.Dids.Clear();
+        vm.Dids.Add(new DidRow { Id = 0xF190, Name = "rw", LengthBytes = 4, Writable = true });
+        vm.SelectedDid = vm.Dids[0];
         var log = new ObservableCollection<UdsLogLine>();
         vm.AttachLog(log);
         vm.WriteValue = "ZZ";
@@ -151,6 +159,67 @@ public sealed class DidPanelViewModelTests
 
         log.Should().Contain(l => l.Level == "Error" && l.Message.Contains("hex 输入无效", StringComparison.OrdinalIgnoreCase));
         fake.Writes.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void WriteDidCommand_Is_Disabled_For_ReadOnly_Row()
+    {
+        var fake = new RecordingUdsClient();
+        var vm = new DidPanelViewModel(fake, new DidDatabase(userJsonPath: null, logger: NullLogger<DidDatabase>.Instance));
+        vm.Dids.Clear();
+        vm.Dids.Add(new DidRow { Id = 0xF190, Name = "ro", LengthBytes = 3, Writable = false });
+        vm.SelectedDid = vm.Dids[0];
+        vm.WriteValue = "01 02 03";
+
+        vm.WriteDidCommand.CanExecute(null).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task WriteDidCommand_ReadOnly_Does_Not_Send_Request()
+    {
+        var fake = new RecordingUdsClient();
+        var vm = new DidPanelViewModel(fake, new DidDatabase(userJsonPath: null, logger: NullLogger<DidDatabase>.Instance));
+        vm.Dids.Clear();
+        vm.Dids.Add(new DidRow { Id = 0xF190, Name = "ro", LengthBytes = 3, Writable = false });
+        vm.SelectedDid = vm.Dids[0];
+        vm.WriteValue = "01 02 03";
+
+        await vm.WriteDidCommand.ExecuteAsync(null);
+
+        fake.Writes.Should().BeEmpty("只读 DID 不得发出 0x2E");
+    }
+
+    [Fact]
+    public async Task WriteDidCommand_Empty_Or_Length_Mismatch_Does_Not_Send_Request()
+    {
+        var fake = new RecordingUdsClient();
+        var vm = new DidPanelViewModel(fake, new DidDatabase(userJsonPath: null, logger: NullLogger<DidDatabase>.Instance));
+        vm.Dids.Clear();
+        vm.Dids.Add(new DidRow { Id = 0xF190, Name = "rw", LengthBytes = 3, Writable = true });
+        vm.SelectedDid = vm.Dids[0];
+
+        vm.WriteValue = "";
+        await vm.WriteDidCommand.ExecuteAsync(null);
+
+        vm.WriteValue = "01 02";
+        await vm.WriteDidCommand.ExecuteAsync(null);
+
+        fake.Writes.Should().BeEmpty("空值与长度不符都必须在发送前拦截");
+    }
+
+    [Fact]
+    public async Task WriteDidCommand_Valid_Row_Sends_Once()
+    {
+        var fake = new RecordingUdsClient();
+        var vm = new DidPanelViewModel(fake, new DidDatabase(userJsonPath: null, logger: NullLogger<DidDatabase>.Instance));
+        vm.Dids.Clear();
+        vm.Dids.Add(new DidRow { Id = 0xF190, Name = "rw", LengthBytes = 3, Writable = true });
+        vm.SelectedDid = vm.Dids[0];
+        vm.WriteValue = "01 02 03";
+
+        await vm.WriteDidCommand.ExecuteAsync(null);
+
+        fake.Writes.Should().ContainSingle().Which.Data.Should().Equal(0x01, 0x02, 0x03);
     }
 
     // v3.49.0 MINOR T4.3 — ReadDid 命中后若该 DID 带 ODX 字段类型表,

@@ -315,15 +315,6 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
         Enum.GetValues<PeakCan.Host.Core.Uds.CommunicationSubFunction>();
 
     /// <summary>
-    /// DtcControlSubFunction values for the 0x14 step ComboBox.
-    /// </summary>
-    public IReadOnlyList<PeakCan.Host.Core.Uds.DtcControlSubFunction> DtcControlSubFunctions { get; } =
-        // 0x14 在枚举里有两个同值成员（0x19 的 ReportDTCFaultDetectionCounter 与
-        // 0x14 服务的 ClearDTCInformation）。Distinct 按底层值去重，避免下拉框
-        // 出现两个显示完全相同的选项。
-        Enum.GetValues<PeakCan.Host.Core.Uds.DtcControlSubFunction>().Distinct().ToArray();
-
-    /// <summary>
     /// Kinds the operator can add via the "Add Step" dropdown. Excludes
     /// <see cref="FlashStepKind.SessionControl"/> (no configurable parameters, always runs).
     /// </summary>
@@ -838,13 +829,19 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
             // auto-null it AFTER the swap (which would leave EraseSegmentIndex stale
             // and the Erase Segment ComboBox showing the wrong selection).
             SelectedStep = null;
-            CurrentProfile = FlashProfile.FromJson(json);
+            CurrentProfile = FlashProfile.FromJson(json, out var migrationWarnings);
+            // 旧 profile 的读取型 DTC 步骤已被强制改为清除（SubFunction 被丢弃），
+            // 逐条输出以便操作员核对——文件本身不重写。
+            foreach (var warning in migrationWarnings)
+                _logger.LogWarning("{Warning}", warning);
             // RefreshAllSegments runs via OnCurrentProfileChanged; EraseSegmentIndex is
             // now -1 (cleared by OnSelectedStepChanged above) and will re-sync when the
             // operator selects the Erase step again.
             // Phase 2 (spec §8): after profile load, apply ODX defaults to steps still at factory values.
             ApplyOdxDefaultsIfUnset();
             StatusMessage = $"配置已从 {path} 加载";
+            if (migrationWarnings.Count > 0)
+                StatusMessage += $"（{migrationWarnings.Count} 条迁移提示，见日志）";
         }
         catch (JsonException ex)
         {
@@ -927,7 +924,7 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
             v.SegmentIndex) : null,
         EcuReset = step.EcuReset is { } er ? new EcuResetSnapshot(er.ResetType) : null,
         CommunicationControl = step.CommunicationControl is { } cc ? new CommunicationControlSnapshot(cc.SubFunction) : null,
-        DtcControl = step.DtcControl is { } dc ? new DtcControlSnapshot((byte)dc.SubFunction, dc.DtcGroup) : null,
+        DtcControl = step.DtcControl is { } dc ? new DtcControlSnapshot(dc.DtcGroup) : null,
         DependencyCheck = step.DependencyCheck is { } dc2 ? new DependencyCheckSnapshot(dc2.RoutineId) : null,
         FlashDriverDownload = step.FlashDriverDownload is { } ? new FlashDriverDownloadSnapshot() : null,
 

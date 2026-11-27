@@ -217,11 +217,15 @@ internal sealed class UdsSessionAdapter : IUdsSession
     private static IReadOnlyList<DtcInfo> ParseDtcInfos(byte[] response)
     {
         var result = new List<DtcInfo>();
-        if (response.Length < 5) return result;
+        // response[0] = 0x02 sub-function echo, response[1] = availability mask.
+        // HIL's DtcInfo.Code is ushort, so only the low 16 bits of the 3-byte DTC are kept.
+        if (response.Length < 2) return result;
+        if (response[0] != 0x02)
+            throw new UdsProtocolException($"DTC response sub-function echo 0x{response[0]:X2} != 0x02.");
 
-        for (int i = 1; i + 3 < response.Length; i += 4)
+        for (int i = 2; i + 4 <= response.Length; i += 4)
         {
-            ushort code = (ushort)((response[i] << 8) | response[i + 1]);
+            ushort code = (ushort)((response[i + 1] << 8) | response[i + 2]);
             byte status = response[i + 3];
             result.Add(new DtcInfo(code, status));
         }

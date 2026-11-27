@@ -301,10 +301,10 @@ public static partial class PipelineExecutor
                 break;
 
             case FlashStepKind.DtcControl:
-                // Phase 2: 0x14 DTC control. Sub-function and DTC group from grouped params.
-                var dtcSubFunc = step.DtcControl is { } dc ? (DtcControlSubFunction)dc.SubFunction : DtcControlSubFunction.ClearDTCInformation;
+                // Phase 2: 刷写后清除 DTC 只走 service 0x14（ClearDiagnosticInformation）。
+                // 分组参数缺失时回退到 0x00FFFFFF（清除全部 DTC）。
                 var dtcGroup = step.DtcControl?.DtcGroup ?? 0x00FFFFFF;
-                await client.DtcControlAsync(dtcSubFunc, dtcGroup, ct).ConfigureAwait(false);
+                await client.ClearDiagnosticInformationAsync(dtcGroup, ct).ConfigureAwait(false);
                 break;
 
             case FlashStepKind.FlashDriverDownload:
@@ -457,7 +457,16 @@ public static partial class PipelineExecutor
             int blockIndex = offset / dataPerBlock;
             byte blockCounter = (byte)((blockIndex % 255) + 1);
 
-            await client.TransferDataAsync(blockCounter, chunk, ct).ConfigureAwait(false);
+            try
+            {
+                await client.TransferDataAsync(blockCounter, chunk, ct).ConfigureAwait(false);
+            }
+            catch (UdsTransferDataSequenceException ex)
+            {
+                throw new UdsException(
+                    $"DownloadTransfer failed at address 0x{memoryAddress + (uint)offset:X8}, " +
+                    $"block {blockIndex + 1}: {ex.Message}", ex);
+            }
 
             offset += chunkSize;
             done += (ulong)chunkSize;
@@ -495,8 +504,9 @@ public static partial class PipelineExecutor
         ulong totalBytes = (ulong)segments.Sum(s => (long)s.Data.Length);
 
         // 每段分别下载到对应地址（ISO 14229 多段下载: 每段独立 RequestDownload->TransferData->Exit 握手）。
-        foreach (var seg in segments)
+        for (int segIndex = 0; segIndex < segments.Count; segIndex++)
         {
+            var seg = segments[segIndex];
             var data = seg.Data;
             uint ramAddress = seg.StartAddress;
 
@@ -515,7 +525,16 @@ public static partial class PipelineExecutor
                 Array.Copy(data, offset, chunk, 0, chunkSize);
                 int blockIndex = offset / dataPerBlock;
                 byte blockCounter = (byte)((blockIndex % 255) + 1);
-                await client.TransferDataAsync(blockCounter, chunk, ct).ConfigureAwait(false);
+                try
+                {
+                    await client.TransferDataAsync(blockCounter, chunk, ct).ConfigureAwait(false);
+                }
+                catch (UdsTransferDataSequenceException ex)
+                {
+                    throw new UdsException(
+                        $"FlashDriver segment {segIndex} failed at address 0x{ramAddress + (uint)offset:X8}, " +
+                        $"block {blockIndex + 1} (total {totalDone + (ulong)offset} bytes): {ex.Message}", ex);
+                }
                 offset += chunkSize;
                 done += (ulong)chunkSize;
                 totalDone += (ulong)chunkSize;

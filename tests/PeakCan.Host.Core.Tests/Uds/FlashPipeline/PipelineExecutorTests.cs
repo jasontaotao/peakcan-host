@@ -49,7 +49,7 @@ public sealed class PipelineExecutorTests
             EcuReset,
             TesterPresent,
             CommunicationControl,
-            DtcControl,
+            ClearDiagnosticInformation,
         }
 
         public int RoutineControlCallCount { get; private set; }
@@ -63,6 +63,10 @@ public sealed class PipelineExecutorTests
 
         // Configurable: whether each call throws (used by failure-path tests).
         public Exception? ThrowOnNext { get; set; }
+
+        // Configurable: TransferData-only failure (used by block-sequence wrap tests).
+        // Checked before MaybeThrow so it can persist across repeated calls if needed.
+        public Exception? ThrowOnTransferData { get; set; }
 
         public override Task<DiagnosticSessionResponse> DiagnosticSessionControlAsync(byte sessionType, CancellationToken ct = default)
         {
@@ -107,6 +111,7 @@ public sealed class PipelineExecutorTests
         public override Task TransferDataAsync(byte blockSequenceCounter, byte[] data, CancellationToken ct = default)
         {
             Calls.Add(new Call(Op.TransferData, blockSequenceCounter, data.Length));
+            if (ThrowOnTransferData is { } ex) throw ex;
             MaybeThrow();
             return Task.CompletedTask;
         }
@@ -141,12 +146,12 @@ public sealed class PipelineExecutorTests
             return Task.CompletedTask;
         }
 
-        // Phase 2: DTCControl (0x14).
-        public override Task<byte[]> DtcControlAsync(DtcControlSubFunction subFunc, uint dtcGroup, CancellationToken ct = default)
+        // Phase 2: DTCControl step is clear-only via 0x14 (ClearDiagnosticInformation).
+        public override Task ClearDiagnosticInformationAsync(uint groupOfDtc = 0xFFFFFF, CancellationToken ct = default)
         {
-            Calls.Add(new Call(Op.DtcControl, (byte)subFunc, dtcGroup));
+            Calls.Add(new Call(Op.ClearDiagnosticInformation, groupOfDtc));
             MaybeThrow();
-            return Task.FromResult(Array.Empty<byte>());
+            return Task.CompletedTask;
         }
 
         private void MaybeThrow()
@@ -333,6 +338,28 @@ public sealed class PipelineExecutorTests
         client.Calls.Should().NotContain(c => c.Op == RecordingUdsClient.Op.RequestDownload);
     }
 
+    [Fact]
+    public async Task DownloadTransfer_Sequence_Mismatch_Is_Wrapped_With_Address_And_Block()
+    {
+        // TransferData BSC echo mismatch must surface with the failing address and block
+        // number so the operator can tell which chunk the ECU rejected.
+        var client = new RecordingUdsClient
+        {
+            DownloadBlockLength = 4,
+            ThrowOnTransferData = new UdsTransferDataSequenceException(1, 2, [0x02]),
+        };
+        var firmware = FirmwareFileParser.Parse(new byte[] { 0, 1, 2, 3, 4 });
+        var step = Step(FlashStepKind.DownloadTransfer) with { MemoryAddress = 0x0800_0000 };
+
+        var act = async () => await PipelineExecutor.ExecuteAsync(
+            client, new[] { step }, firmware, progress: null, ct: default);
+
+        var ex = await act.Should().ThrowAsync<UdsException>();
+        ex.Which.Message.Should().Contain("0x08000000");
+        ex.Which.Message.Should().Contain("block 1");
+        ex.Which.InnerException.Should().BeOfType<UdsTransferDataSequenceException>();
+    }
+
     // ---- FlashDriverDownload (C-2 fix: uses Segments not Data) ----
 
     [Fact]
@@ -398,6 +425,37 @@ public sealed class PipelineExecutorTests
             profileFlashDriver: null);
 
         client.Calls.Should().NotContain(c => c.Op == RecordingUdsClient.Op.RequestDownload);
+    }
+
+    [Fact]
+    public async Task FlashDriverDownload_Sequence_Mismatch_Is_Wrapped_With_Segment_Address_And_Block()
+    {
+        // Same wrap rule for the driver download path, with segment + global progress context.
+        var client = new RecordingUdsClient
+        {
+            DownloadBlockLength = 4,
+            ThrowOnTransferData = new UdsTransferDataSequenceException(1, 2, [0x02]),
+        };
+        var driver = new FlashDriver("driver.hex", Array.Empty<byte>())
+        {
+            Segments = new[] { new Segment(0x1000_0000u, new byte[] { 1, 2, 3, 4, 5 }) },
+        };
+        var step = new FlashStepSnapshot
+        {
+            Kind = FlashStepKind.FlashDriverDownload,
+            IsEnabled = true,
+            FlashDriverDownload = new FlashDriverDownloadSnapshot(),
+        };
+
+        var act = async () => await PipelineExecutor.ExecuteAsync(client, new[] { step },
+            firmware: null, progress: null, ct: default, profileFlashDriver: driver);
+
+        var ex = await act.Should().ThrowAsync<UdsException>();
+        ex.Which.Message.Should().Contain("FlashDriver segment 0");
+        ex.Which.Message.Should().Contain("0x10000000");
+        ex.Which.Message.Should().Contain("block 1");
+        ex.Which.Message.Should().Contain("total 0 bytes");
+        ex.Which.InnerException.Should().BeOfType<UdsTransferDataSequenceException>();
     }
 
     // ---- per-step firmware resolver (Phase 1.1) ----
@@ -576,5 +634,26 @@ public sealed class PipelineExecutorTests
         var routineCall = client.Calls.Should().ContainSingle(c => c.Op == RecordingUdsClient.Op.RoutineControl).Subject;
         (routineCall.Arg1 as byte?).Should().Be(PipelineExecutor.StartRoutine, "PreCheck 必须以 StartRoutine(0x01) 子函数启动例程");
         (routineCall.Arg2 as ushort?).Should().Be(0xFF01, "routineId 来自 PreCheckSnapshot");
+    }
+
+    // ---- DtcControl (Phase 2 correctness: clear-only via 0x14) ----
+
+    [Fact]
+    public async Task DtcControlStep_Sends_ClearDiagnosticInformation_With_Group()
+    {
+        // 刷写后清除 DTC 只走 service 0x14，不得再发 0x19 子功能混合帧。
+        var client = new RecordingUdsClient();
+        var snapshot = new FlashStepSnapshot
+        {
+            Kind = FlashStepKind.DtcControl,
+            IsEnabled = true,
+            DtcControl = new DtcControlSnapshot(0x00FF00),
+        };
+
+        await PipelineExecutor.ExecuteAsync(client, new[] { snapshot },
+            firmware: null, progress: null, ct: default);
+
+        var call = client.Calls.Should().ContainSingle(c => c.Op == RecordingUdsClient.Op.ClearDiagnosticInformation).Subject;
+        (call.Arg1 as uint?).Should().Be(0x00FF00u);
     }
 }

@@ -26,7 +26,7 @@ public static class UdsDisplayText
         FlashStepKind.DependencyCheck      => "编程依赖性检查（DependencyCheck）",
         FlashStepKind.FlashDriverDownload  => "刷写驱动下载（FlashDriverDownload）",
         FlashStepKind.CommunicationControl => "通信控制（CommunicationControl 0x28）",
-        FlashStepKind.DtcControl           => "DTC 控制（DTCControl 0x14）",
+        FlashStepKind.DtcControl           => "清除 DTC（DTCControl 0x14）",
         _                                  => kind.ToString(),
     };
 
@@ -60,26 +60,6 @@ public static class UdsDisplayText
         CommunicationSubFunction.DisableRxAndTx       => "禁用收发（0x02）",
         CommunicationSubFunction.DisableRxEnableTx    => "禁用接收、使能发送（0x03）",
         _                                            => sub.ToString(),
-    };
-
-    public static string DtcSubFunction(DtcControlSubFunction sub) => sub switch
-    {
-        DtcControlSubFunction.ReportDTCByStatusMask                 => "按状态掩码报告 DTC（0x01）",
-        DtcControlSubFunction.ReportDTCSnapshotIdentification        => "报告 DTC 快照标识（0x02）",
-        DtcControlSubFunction.ReportDTCSnapshotRecordByDTCNumber     => "按 DTC 编号报告快照记录（0x03）",
-        DtcControlSubFunction.ReportDTCExtendedDataRecordByDTCNumber => "按 DTC 编号报告扩展数据记录（0x06）",
-        DtcControlSubFunction.ReportSupportedDTC                     => "报告支持的 DTC（0x0A）",
-        DtcControlSubFunction.ReportFirstTestFailedDTC               => "报告首个测试失败 DTC（0x0B）",
-        DtcControlSubFunction.ReportFirstConfirmedDTC                => "报告首个已确认 DTC（0x0C）",
-        DtcControlSubFunction.ReportMostRecentTestFailedDTC          => "报告最近测试失败 DTC（0x0D）",
-        DtcControlSubFunction.ReportMostRecentConfirmedDTC           => "报告最近已确认 DTC（0x0E）",
-        DtcControlSubFunction.ReportMirrorMemoryDTCByStatusMask      => "按状态掩码报告镜像内存 DTC（0x10）",
-        DtcControlSubFunction.ReportEmissionsRelatedOBDDTCByStatusMask => "按状态掩码报告排放相关 OBD DTC（0x12）",
-        // 0x14 在枚举里有两个成员（ReportDTCFaultDetectionCounter 与 ClearDTCInformation）；
-        // 同一个底层值只能命中一个分支。刷写 DtcControl 步骤用的是清除语义，保留这个。
-        DtcControlSubFunction.ClearDTCInformation                    => "清除 DTC 信息（0x14）",
-        DtcControlSubFunction.ReportDTCWithPermanentStatus           => "报告永久状态 DTC（0x15）",
-        _                                                            => sub.ToString(),
     };
 
     public static string Checksum(ChecksumAlgorithm algorithm) => algorithm switch

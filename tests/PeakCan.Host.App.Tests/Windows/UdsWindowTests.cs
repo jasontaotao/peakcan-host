@@ -225,12 +225,13 @@ public class UdsWindowTests
 
     // ---- window/singleton lifecycle (v3.49.x PATCH plan-uds-window-lifecycle T3) ----
     //
-    // The panel VMs are DI singletons (AppHostBuilder.cs:261-288). UdsWindow.Unloaded must
+    // The panel VMs are DI singletons (AppHostBuilder.cs:261-288). UdsWindow must
     // NOT Dispose them — a one-shot gate would permanently freeze Flash after the first
-    // close. Unloaded now calls StopForWindowClose (window-scoped halt, leaves the
-    // singleton reusable). The tests drive UdsWindow.OnWindowUnloaded (the internal
-    // extraction of the Unloaded handler body) directly, instead of fighting WPF's
-    // RoutedEventArgs plumbing to fire the real event in a non-interactive test.
+    // close. A real close calls StopForWindowClose (window-scoped halt, leaves the
+    // singleton reusable). Closed is the real close event; Unloaded only detaches the
+    // log (theme changes re-template the visual tree without closing the window).
+    // Prefer driving OnWindowClosed when the test means "the window closed"; Unloaded
+    // semantics are pinned separately by Unloaded_Does_Not_Stop_TesterPresent.
 
     [Fact]
     public void Closing_UdsWindow_Leaves_Flash_Panel_Reusable_For_Next_Window_Instance()
@@ -246,15 +247,15 @@ public class UdsWindowTests
             var first = (UdsWindow?)vm.WindowHost.GetCached(WindowKey.Uds);
             first.Should().NotBeNull();
 
-            first!.OnWindowUnloaded();
+            first!.OnWindowClosed();
 
-            // After the unload the singleton VM's Flash must STILL be startable — the old
+            // After the close halt the singleton VM's Flash must STILL be startable — the old
             // Dispose() wired into Unloaded set a one-shot _disposed flag that made this
             // CanExecute permanently false. StopForWindowClose removes that gate.
             vm.UdsViewModelField().Flash.StartCommand.CanExecute(null).Should().BeTrue(
-                "Unloaded must call StopForWindowClose (not Dispose) so Flash survives window close/reopen");
+                "Closed must call StopForWindowClose (not Dispose) so Flash survives window close/reopen");
             vm.UdsViewModelField().Session.TesterPresentActive.Should().BeFalse(
-                "Unloaded stops the TesterPresent loop and reflects it in the flag");
+                "Closed stops the TesterPresent loop and reflects it in the flag");
         });
     }
 
@@ -403,6 +404,59 @@ public class UdsWindowTests
             shell.IsClosing = false;
             vm.UdsViewModelField().Flash.IsFlashing = false;
             win.Close();
+            shell.Close();
+        });
+    }
+
+    [Fact]
+    public void Unloaded_Does_Not_Stop_TesterPresent()
+    {
+        // Unloaded 不是关窗语义；它只应解绑日志，不能停 TesterPresent。
+        RunSta(() =>
+        {
+            var vm = NewVm();
+            var shell = new AppShell { DataContext = vm };
+            Application.Current!.MainWindow = shell;
+            shell.Show();
+
+            vm.ShowUdsCommand.Execute(null);
+            var win = (UdsWindow?)vm.WindowHost.GetCached(WindowKey.Uds);
+            win.Should().NotBeNull();
+            win!.Show();
+
+            vm.UdsViewModelField().Session.TesterPresentActive = true;
+            win.RaiseEvent(new RoutedEventArgs(FrameworkElement.UnloadedEvent));
+
+            vm.UdsViewModelField().Session.TesterPresentActive.Should()
+                .BeTrue("Unloaded 不是关窗，不得停止在途工作");
+
+            vm.UdsViewModelField().Session.TesterPresentActive = false;
+            win.Close();
+            shell.Close();
+        });
+    }
+
+    [Fact]
+    public void Real_Close_Stops_TesterPresent()
+    {
+        // 走真正的 Window.Close()，覆盖构造函数里的 Closed += 接线。
+        RunSta(() =>
+        {
+            var vm = NewVm();
+            var shell = new AppShell { DataContext = vm };
+            Application.Current!.MainWindow = shell;
+            shell.Show();
+
+            vm.ShowUdsCommand.Execute(null);
+            var win = (UdsWindow?)vm.WindowHost.GetCached(WindowKey.Uds);
+            win.Should().NotBeNull();
+            win!.Show();
+
+            vm.UdsViewModelField().Session.TesterPresentActive = true;
+            win.Close();
+
+            vm.UdsViewModelField().Session.TesterPresentActive.Should()
+                .BeFalse("真正关窗必须停止 TesterPresent");
             shell.Close();
         });
     }

@@ -23,6 +23,12 @@ public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
 
     public ObservableCollection<DtcRow> Dtcs { get; } = new();
 
+    /// <summary>
+    /// Availability mask reported by the last successful 0x19/0x02 read.
+    /// </summary>
+    [ObservableProperty]
+    private byte? _availabilityMask;
+
     public DtcPanelViewModel(UdsClient udsClient, DtcDatabase dtcDatabase)
     {
         ArgumentNullException.ThrowIfNull(udsClient);
@@ -54,20 +60,27 @@ public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
             // branch mutates the bound ObservableCollection<DtcRow>.
             var data = await _udsClient.ReadDtcInformationAsync(0x02, 0xFF);
 
+            // 响应去掉 SID 后为 [0x02, availabilityMask, DTC(3B), status, ...]，
+            // 必须从下标 2 开始按 4 字节切分。
+            var result = DtcResponseParser.ParseReportDtcByStatusMask(data);
+            AvailabilityMask = result.AvailabilityMask;
             Dtcs.Clear();
-            for (int i = 0; i + 3 < data.Length; i += 4)
+            foreach (var record in result.Records)
             {
-                var code   = (uint)((data[i] << 16) | (data[i + 1] << 8) | data[i + 2]);
-                var status = data[i + 3];
                 Dtcs.Add(new DtcRow
                 {
-                    Code = code,
-                    Status = status,
-                    Description = LookupDescription(code),
+                    Code = record.Code,
+                    Status = record.Status,
+                    Description = LookupDescription(record.Code),
                 });
             }
 
             AppendLog("Info", $"共读取 {Dtcs.Count} 个 DTC");
+        }
+        catch (UdsProtocolException ex)
+        {
+            AppendLog("Error", $"读取 DTC 响应格式错误：{ex.Message}");
+            Dtcs.Clear();
         }
         catch (UdsNegativeResponseException ex)
         {
