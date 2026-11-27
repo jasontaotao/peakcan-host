@@ -25,6 +25,26 @@ internal static class PeakCanFrameFormatter
     };
 
     /// <summary>
+    /// Translate a CAN-FD payload byte count to its legal DLC code.
+    /// Size 9–12 → code 9 (12 bytes on the wire), 13–16 → 10, and so on;
+    /// non-ladder lengths round UP because the wire only has the ladder
+    /// sizes. Values above 64 saturate at 15 (the caller —
+    /// <see cref="ToFixedBytes64"/> — already truncates).
+    /// </summary>
+    // 入参 = payload 字节数；出参 = CAN FD DLC 码（码 9 对应线上 12 字节）
+    public static byte BytesToDlc(byte byteCount) => byteCount switch
+    {
+        <= 8 => byteCount,
+        <= 12 => 9,
+        <= 16 => 10,
+        <= 20 => 11,
+        <= 24 => 12,
+        <= 32 => 13,
+        <= 48 => 14,
+        _ => 15,
+    };
+
+    /// <summary>
     /// Copy up to 8 bytes from <paramref name="src"/> into a fresh 8-byte
     /// array, padding with zeros if the source is shorter (or silently
     /// dropping the tail if it is longer — classic CAN DLC is capped at 8

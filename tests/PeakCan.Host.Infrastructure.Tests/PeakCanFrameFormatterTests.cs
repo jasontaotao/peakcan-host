@@ -68,4 +68,39 @@ public class PeakCanFrameFormatterTests
         dst.Length.Should().Be(64);
         dst.Should().AllBeEquivalentTo<byte>(0);
     }
+
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(1, 1)]
+    [InlineData(8, 8)]
+    [InlineData(9, 9)]    // 9..12 → code 9（线上 12 字节）
+    [InlineData(10, 9)]
+    [InlineData(12, 9)]
+    [InlineData(13, 10)]  // 13..16 → code 10（线上 16 字节）
+    [InlineData(16, 10)]
+    [InlineData(17, 11)]
+    [InlineData(20, 11)]
+    [InlineData(21, 12)]
+    [InlineData(24, 12)]
+    [InlineData(25, 13)]
+    [InlineData(32, 13)]
+    [InlineData(33, 14)]
+    [InlineData(48, 14)]
+    [InlineData(49, 15)]
+    [InlineData(64, 15)]
+    [InlineData(0xFF, 15)] // 畸形输入饱和到 15（ToFixedBytes64 已截断）
+    public void BytesToDlc_Rounds_Up_To_Legal_Fd_Code(byte byteCount, byte expected)
+    {
+        PeakCanFrameFormatter.BytesToDlc(byteCount).Should().Be(expected);
+    }
+
+    [Fact]
+    public void BytesToDlc_Is_Inverse_Of_DlcToBytes_On_Legal_Sizes()
+    {
+        foreach (var bytes in new byte[] { 0, 1, 8, 12, 16, 20, 24, 32, 48, 64 })
+        {
+            var code = PeakCanFrameFormatter.BytesToDlc(bytes);
+            PeakCanFrameFormatter.DlcToBytes(code).Should().Be(bytes);
+        }
+    }
 }
