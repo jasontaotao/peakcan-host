@@ -56,8 +56,9 @@ public sealed partial class BenchCardViewModel : ObservableObject
     [ObservableProperty] private string? _mismatchNote;
     [ObservableProperty] private string? _error;
 
-    public double? FeedbackValue => _feedback;
-    public long? FeedbackAgeMs => _feedbackAgeMs;
+    // 分支未激活时不暴露任何反馈值/时延：消费者（差值、图表）读不到别的分支的数据。
+    public double? FeedbackValue => IsBranchActive ? _feedback : null;
+    public long? FeedbackAgeMs => IsBranchActive ? _feedbackAgeMs : null;
 
     [ObservableProperty] private string _feedbackText = "—";
 
@@ -69,8 +70,13 @@ public sealed partial class BenchCardViewModel : ObservableObject
     partial void OnValueChanged(double value) => RaiseChange();
     partial void OnIsArmedChanged(bool value) => RaiseChange();
 
-    /// <summary>分支激活状态变化时反馈文案要跟着切换（未激活 → 「—」）。</summary>
-    partial void OnIsBranchActiveChanged(bool value) => RebuildFeedbackText();
+    /// <summary>分支激活状态变化时反馈文案与派生值都要跟着切换（未激活 → 「—」）。</summary>
+    partial void OnIsBranchActiveChanged(bool value)
+    {
+        OnPropertyChanged(nameof(FeedbackValue));
+        OnPropertyChanged(nameof(FeedbackAgeMs));
+        RebuildFeedbackText();
+    }
 
     private void RaiseChange()
     {
@@ -105,9 +111,13 @@ public sealed partial class BenchCardViewModel : ObservableObject
         _suppressChange = true;
         try
         {
+            // VAL_ 表可能随 DBC 重载变化；即使信号缺失也要换新表，避免继续渲染旧标签。
+            _tables = tables ?? _tables;
+            // 无信号即失配，不依赖每个调用方都记得传 note；调用方给的 note 优先。
+            var effectiveNote = mismatchNote ?? (signal is null ? "DBC 中已不存在" : null);
+
             if (signal is not null)
             {
-                _tables = tables ?? _tables;
                 Signal = signal;
                 ControlKind = ResolveControlKind(signal, _tables);
                 BranchTag = BranchTagOf(signal);
@@ -115,10 +125,9 @@ public sealed partial class BenchCardViewModel : ObservableObject
                 OnPropertyChanged(nameof(BranchTag));
             }
 
-            // signal 缺失即失配；清除失配时按现有信号重新判定可发送性，
-            // 让重载后恢复匹配的卡片能重新武装。
+            // 清除失配时按现有信号重新判定可发送性，让重载后恢复匹配的卡片能重新武装。
             var effective = signal ?? Signal;
-            if (effective is not null && mismatchNote is null)
+            if (effective is not null && effectiveNote is null)
             {
                 (IsSendable, SendableReason) = ResolveSendability(effective);
             }
@@ -130,8 +139,8 @@ public sealed partial class BenchCardViewModel : ObservableObject
             OnPropertyChanged(nameof(IsSendable));
             OnPropertyChanged(nameof(SendableReason));
 
-            IsMismatched = mismatchNote is not null;
-            MismatchNote = mismatchNote;
+            IsMismatched = effectiveNote is not null;
+            MismatchNote = effectiveNote;
         }
         finally
         {

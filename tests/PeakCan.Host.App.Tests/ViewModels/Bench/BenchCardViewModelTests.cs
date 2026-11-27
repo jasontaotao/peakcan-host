@@ -79,6 +79,28 @@ public class BenchCardViewModelTests
     }
 
     [Fact]
+    public void Rebind_To_Null_Without_Note_Still_Marks_Mismatch()
+    {
+        var card = new BenchCardViewModel(BenchCardRole.Ctrl, "M", "SOC", Sig(), null, null);
+
+        card.Rebind(null, null, mismatchNote: null);
+
+        card.IsMismatched.Should().BeTrue("无信号即失配，不依赖调用方传 note");
+        card.MismatchNote.Should().Be("DBC 中已不存在");
+    }
+
+    [Fact]
+    public void Rebind_To_Null_Keeps_Caller_Note()
+    {
+        var card = new BenchCardViewModel(BenchCardRole.Ctrl, "M", "SOC", Sig(), null, null);
+
+        card.Rebind(null, null, mismatchNote: "报文 DBC 中已不存在（原 0x3A1）");
+
+        card.IsMismatched.Should().BeTrue();
+        card.MismatchNote.Should().Be("报文 DBC 中已不存在（原 0x3A1）");
+    }
+
+    [Fact]
     public void Unsendable_Signal_Is_Marked_With_Reason()
     {
         var card = new BenchCardViewModel(BenchCardRole.Ctrl, "M", "SOC", Sig(min: 0, max: 0), null, null);
@@ -129,14 +151,6 @@ public class BenchCardViewModelTests
 
         card.IsSendable.Should().BeFalse("编码器会拒绝该信号的所有取值");
         card.SendableReason.Should().Contain("上下限写反");
-    }
-
-    [Fact]
-    public void Inverted_Range_With_Zero_Range_Is_Not_Sendable()
-    {
-        var card = new BenchCardViewModel(BenchCardRole.Ctrl, "M", "SOC", Sig(min: 0, max: 0), null, null);
-
-        card.IsSendable.Should().BeFalse();
     }
 
     // ---- 控制器追加 2（已收窄）：反向范围只在 Slider 时退化为 Numeric ----
@@ -204,13 +218,15 @@ public class BenchCardViewModelTests
     }
 
     [Fact]
-    public void MarkStale_Before_Any_Feedback_Keeps_Placeholder()
+    public void MarkStale_Transitions_Normal_Text_To_Not_Received()
     {
         var card = new BenchCardViewModel(BenchCardRole.Mon, "M", "SOC", Sig(), null, null);
+        card.ApplyFeedback(12, ageMs: 2500);
+        card.FeedbackText.Should().Be("12 %", "前提：停更前是正常态");
 
         card.MarkStale();
 
-        card.FeedbackText.Should().Be("—");
+        card.FeedbackText.Should().Be("12 % · 2.5s 前未收到", "MarkStale 必须真的切换文案");
     }
 
     [Fact]
@@ -226,6 +242,24 @@ public class BenchCardViewModelTests
         card.SetBranchActive(true);
 
         card.FeedbackText.Should().Be("3 %");
+    }
+
+    [Fact]
+    public void Inactive_Branch_Hides_Feedback_Value_And_Age()
+    {
+        var card = new BenchCardViewModel(BenchCardRole.Ctrl, "M", "SOC", Sig(), null, null);
+        card.ApplyFeedback(12, ageMs: 3200);
+
+        card.SetBranchActive(false);
+
+        card.FeedbackValue.Should().BeNull("分支未激活时不能暴露别的分支的值");
+        card.FeedbackAgeMs.Should().BeNull();
+        card.FeedbackText.Should().Be("— · 当前分支未激活");
+
+        card.SetBranchActive(true);
+
+        card.FeedbackValue.Should().Be(12);
+        card.FeedbackAgeMs.Should().Be(3200);
     }
 
     [Fact]
@@ -313,6 +347,28 @@ public class BenchCardViewModelTests
         card.IsSendable.Should().BeFalse();
         card.SendableReason.Should().Contain("上下限写反");
         card.ControlKind.Should().Be(BenchControlKind.Numeric);
+    }
+
+    [Fact]
+    public void Rebind_To_Null_Applies_New_Value_Tables()
+    {
+        var oldTables = new Dictionary<string, ValueTable>
+        {
+            ["T"] = new ValueTable("T", new Dictionary<long, string> { [1] = "Idle" }),
+        };
+        var newTables = new Dictionary<string, ValueTable>
+        {
+            ["T"] = new ValueTable("T", new Dictionary<long, string> { [1] = "Run" }),
+        };
+        var sig = Sig("State") with { ValueTableName = "T" };
+        var card = new BenchCardViewModel(BenchCardRole.Ctrl, "M", "State", sig, oldTables, null);
+        card.ApplyFeedback(1, ageMs: 100);
+        card.FeedbackText.Should().Be("Idle (1 %)");
+
+        card.Rebind(null, newTables, mismatchNote: null);
+
+        card.FeedbackText.Should().Be("Run (1 %)", "重载后 VAL_ 表变化必须反映到标签");
+        card.IsMismatched.Should().BeTrue("有旧 Signal 供显示，但无新定义仍标记失配");
     }
 
     [Fact]
