@@ -234,7 +234,11 @@
             <TextBlock Text="{Binding FilterErrorText}" Foreground="{StaticResource Error}" VerticalAlignment="Center" />
             <TextBlock Text="{Binding StatusText}" VerticalAlignment="Center" Margin="12,0,0,0" Foreground="{StaticResource TextSecondary}" />
             <TextBlock Text="上限" VerticalAlignment="Center" Margin="16,0,2,0" Foreground="{StaticResource TextSecondary}" />
-            <TextBox Text="{Binding MaxRowsText, UpdateSourceTrigger=PropertyChanged}" Width="50" VerticalAlignment="Center" ToolTip="最大行数 [100, 50000]" />
+            <!-- 提交式绑定：逐字符写回会让中间合法值（如 "100"）立刻生效并触发
+                 不可逆的 FIFO 截断；只在失焦 / 回车时提交一次。 -->
+            <TextBox Text="{Binding MaxRowsText, UpdateSourceTrigger=LostFocus}" Width="50" VerticalAlignment="Center"
+                     ToolTip="最大行数 [100, 50000]"
+                     KeyDown="OnMaxRowsKeyDown" />
             <TextBlock Text="行" VerticalAlignment="Center" Foreground="{StaticResource TextSecondary}" />
             <TextBlock Text="{Binding MaxRowsErrorText}" Foreground="{StaticResource Error}" VerticalAlignment="Center" Margin="12,0,0,0" />
         </StackPanel>

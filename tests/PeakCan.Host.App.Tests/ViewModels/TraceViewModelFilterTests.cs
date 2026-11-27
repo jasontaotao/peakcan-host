@@ -186,13 +186,15 @@ public class TraceViewModelFilterTests
     }
 
     [Fact]
-    public void MaxRows_Invalid_Input_Keeps_Old_Value_And_Reverts_Text()
+    public void MaxRows_Invalid_Input_Keeps_Old_Value_And_Preserves_Text()
     {
         var vm = new TraceViewModel();
         vm.MaxRowsText = "abc";
         vm.MaxRows.Should().Be(5_000, "非法输入应保持旧值");
         vm.MaxRowsErrorText.Should().NotBeNullOrEmpty();
-        vm.MaxRowsText.Should().Be("5000", "文本应回退旧值");
+        // 不再回退文本：回退会让「全选后重新输入」在第一个字符就被打断，
+        // 用户永远改不动上限（见 FilterStateFlow.OnMaxRowsTextChanged）。
+        vm.MaxRowsText.Should().Be("abc", "编辑中的文本必须原样保留");
     }
 
     [Fact]
@@ -204,5 +206,45 @@ public class TraceViewModelFilterTests
         vm.MaxRowsText = "99999";  // > 50000
         vm.MaxRows.Should().Be(5_000);
         vm.MaxRowsErrorText.Should().NotBeNullOrEmpty();
+        vm.MaxRowsText.Should().Be("99999", "越界文本保留，等用户改到合法值");
+    }
+
+    [Fact]
+    public void MaxRows_Sequential_Typing_To_50000_Applies()
+    {
+        // 模拟用户全选后逐字符输入 "50000"：中间非法态（"5"/"50"）必须
+        // 原样保留在文本框里，不能被回退打断；后续合法值依次生效。
+        var vm = new TraceViewModel();
+
+        vm.MaxRowsText = "5";
+        vm.MaxRowsText.Should().Be("5", "非法中间态不能被回退打断");
+        vm.MaxRows.Should().Be(5_000);
+
+        vm.MaxRowsText = "50";
+        vm.MaxRowsText.Should().Be("50", "非法中间态不能被回退打断");
+
+        foreach (var text in new[] { "500", "5000", "50000" })
+            vm.MaxRowsText = text;
+
+        vm.MaxRows.Should().Be(50_000);
+        vm.MaxRowsErrorText.Should().BeNull();
+        vm.MaxRowsText.Should().Be("50000");
+    }
+
+    [Fact]
+    public void MaxRows_Replace_50000_With_20000_Applies()
+    {
+        var vm = new TraceViewModel { MaxRowsText = "50000" };
+        vm.MaxRows.Should().Be(50_000);
+
+        vm.MaxRowsText = "2";
+        vm.MaxRowsText.Should().Be("2", "非法中间态不能被回退打断");
+        vm.MaxRows.Should().Be(50_000, "非法中间态不得改变上限");
+
+        foreach (var text in new[] { "20", "200", "2000", "20000" })
+            vm.MaxRowsText = text;
+
+        vm.MaxRows.Should().Be(20_000, "替换输入也必须能改小上限");
+        vm.MaxRowsErrorText.Should().BeNull();
     }
 }

@@ -108,6 +108,18 @@ public partial class TraceView : UserControl
         => $"{entry.Id} {entry.DataHex}".TrimEnd();
 
     /// <summary>
+    /// MaxRows 输入框是 <c>UpdateSourceTrigger=LostFocus</c>（逐字符提交会让
+    /// 中间合法值如 "100" 立刻生效并截断 FIFO）。回车时主动提交一次，
+    /// 让用户可以「输入 → 回车」而不必点击别处。
+    /// </summary>
+    private void OnMaxRowsKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter || sender is not TextBox box) return;
+        box.GetBindingExpression(TextBox.TextProperty)?.UpdateSource();
+        e.Handled = true;
+    }
+
+    /// <summary>
     /// P0-2：复制选中行的 ID + 数据 hex。剪贴板可能被其他进程短暂占用，
     /// 重试 3 次仍失败则弹窗告知——不静默吞掉异常。
     /// </summary>

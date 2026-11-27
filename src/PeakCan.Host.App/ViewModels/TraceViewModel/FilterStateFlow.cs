@@ -204,7 +204,14 @@ public sealed partial class TraceViewModel
 
     /// <summary>
     /// <see cref="MaxRowsText"/> 变更：解析成功且 ∈ [100, 50000] → 应用 <see cref="MaxRows"/>；
-    /// 非法 → <see cref="MaxRowsErrorText"/> 红字 + <see cref="MaxRows"/> 不变 + 文本回退旧值。
+    /// 非法 → 只挂 <see cref="MaxRowsErrorText"/> 红字，<see cref="MaxRows"/> 不变。
+    /// <para>
+    /// <b>不要回退文本</b>：任何调用路径都不许改用户正在编辑的文本——一旦回退，
+    /// 「全选后重新输入」就会在第一个字符（如 "5"）被判非法时被打断，用户永远
+    /// 改不动上限，还会出现「显示 50000、红字却说非法」的自相矛盾状态。
+    /// 视图侧（TraceView.xaml）已改为失焦/回车提交，正常输入只会在编辑结束时
+    /// 送来最终值；文本交给用户继续编辑，合法的那一刻自动生效并清掉红字。
+    /// </para>
     /// trim 在批次末按新值生效（调低后下一批次截断）。
     /// </summary>
     partial void OnMaxRowsTextChanged(string value)
@@ -218,10 +225,6 @@ public sealed partial class TraceViewModel
         else
         {
             MaxRowsErrorText = $"MaxRows 需在 [100, 50000] 之间";
-            // 直接写 backing 字段回退旧值，避免重入 OnMaxRowsTextChanged 清掉刚设的错误；
-            // 再手动 OnPropertyChanged 通知 UI 刷新文本框。
-            _maxRowsText = MaxRows.ToString();
-            OnPropertyChanged(nameof(MaxRowsText));
         }
     }
 
