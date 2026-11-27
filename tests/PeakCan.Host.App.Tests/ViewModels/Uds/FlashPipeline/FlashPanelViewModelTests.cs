@@ -1463,6 +1463,165 @@ public sealed class FlashPanelViewModelTests
         finally { File.Delete(tmp); }
     }
 
+    // ---- Task 7: current step + structured failure location ----
+
+    [Fact]
+    public async Task Failure_Populates_Step_Address_Block_And_Nrc()
+    {
+        var ctx = Create();
+        var tmp = Path.Combine(Path.GetTempPath(), $"fail_{Guid.NewGuid():N}.bin");
+        await File.WriteAllBytesAsync(tmp, new byte[] { 1, 2, 3, 4 });
+        try
+        {
+            var dl = ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.DownloadTransfer);
+            dl.FirmwarePath = tmp;
+            dl.MemoryAddress = 0x0800_0000;
+            // 真实路径：执行器把 TransferData 序列失配包成 FlashStepException，带 0x36 /
+            // 精确地址 / 线缆块计数器 / 原始响应。VM 只读这些结构化字段，不解析消息文本。
+            ctx.Factory.ClientOverride = new FailingTransferUdsClient(
+                new UdsTransferDataSequenceException(1, 0x99, new byte[] { 0x76, 0x99 }));
+
+            await ctx.Vm.StartAsync();
+
+            ctx.Vm.Status.Should().Be(FlashStatus.Failed);
+
+            // 失败步骤位置：Enabled 序列里的 0 基下标。
+            var enabledIndex = ctx.Vm.CurrentProfile.Steps.Where(s => s.IsEnabled).ToList().IndexOf(dl);
+            ctx.Vm.FailedStepIndex.Should().Be(enabledIndex);
+            ctx.Vm.FailedStepName.Should().Be(UdsDisplayText.StepKind(FlashStepKind.DownloadTransfer));
+
+            ctx.Vm.LastFailure.Should().NotBeNull();
+            ctx.Vm.LastFailure!.StepIndex.Should().Be(enabledIndex + 1, "FlashStepResult.StepIndex 是 1 基");
+            ctx.Vm.LastFailure.Service.Should().Be((byte)0x36);
+            ctx.Vm.LastFailure.Address.Should().Be(0x0800_0000u);
+            ctx.Vm.LastFailure.BlockIndex.Should().Be(1);
+            ctx.Vm.LastFailure.Nrc.Should().BeNull("块序号失配不是否定响应，没有 NRC");
+
+            // 结构化明细：地址/块号来自字段；序列失配没有 NRC，改用原始响应兜底（0x99 是 ECU
+            // 回显的实际块计数器）。
+            ctx.Vm.FailureDetailText.Should()
+                .Contain("0x36").And.Contain("0x08000000").And.Contain("块 1").And.Contain("0x99");
+
+            // Task 8 的报告要复用本轮 summary。
+            ctx.Vm.LastSummary.Should().NotBeNull();
+            ctx.Vm.LastSummary!.Steps.Should().ContainSingle(s => s.Outcome != FlashRunOutcome.Success,
+                "LastSummary 必须是本轮执行器的结果，失败步骤在其中");
+        }
+        finally { File.Delete(tmp); }
+    }
+
+    [Fact]
+    public async Task Success_Clears_Failure_Fields()
+    {
+        var ctx = Create();
+        var tmp = Path.Combine(Path.GetTempPath(), $"ok_{Guid.NewGuid():N}.bin");
+        await File.WriteAllBytesAsync(tmp, new byte[] { 1, 2, 3, 4 });
+        try
+        {
+            ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.DownloadTransfer)
+                .FirmwarePath = tmp;
+
+            // 先制造一次失败，让字段确实有值——否则"清空"断言在从未写入时也成立，测不出东西。
+            ctx.Factory.ClientOverride = new FailingTransferUdsClient(new InvalidOperationException("boom"));
+            await ctx.Vm.StartAsync();
+            ctx.Vm.LastFailure.Should().NotBeNull("前置条件：第一轮必须真的失败");
+            ctx.Vm.FailedStepIndex.Should().BeGreaterThanOrEqualTo(0);
+
+            // 第二轮成功：本轮启动时必须清空上一轮的失败位置与明细。
+            ctx.Factory.ClientOverride = null;
+            await ctx.Vm.StartAsync();
+
+            ctx.Vm.Status.Should().Be(FlashStatus.Success);
+            ctx.Vm.FailedStepIndex.Should().Be(-1);
+            ctx.Vm.LastFailure.Should().BeNull();
+            ctx.Vm.FailedStepName.Should().BeEmpty();
+            ctx.Vm.FailureDetailText.Should().BeEmpty();
+        }
+        finally { File.Delete(tmp); }
+    }
+
+    /// <summary>
+    /// 明细文案完全由结构化字段拼装：null 字段省略，不解析 ExceptionMessage。
+    /// </summary>
+    [Fact]
+    public void FailureDetailText_Uses_Documented_Form_And_Omits_Null_Fragments()
+    {
+        var full = new FlashFailureInfo(2, FlashStepKind.DownloadTransfer,
+            0x36, 0x0800_1000u, 7, 0x73, null, "wrapped");
+        FlashPanelViewModel.FormatFailureDetail(full)
+            .Should().Be("服务 0x36，地址 0x08001000，块 7，NRC 0x73");
+
+        var serviceOnly = new FlashFailureInfo(2, FlashStepKind.EcuReset,
+            0x11, null, null, null, null, "boom");
+        FlashPanelViewModel.FormatFailureDetail(serviceOnly).Should().Be("服务 0x11");
+
+        FlashPanelViewModel.FormatFailureDetail(null).Should().BeEmpty();
+    }
+
+    [Fact]
+    public void FailureDetailText_Falls_Back_To_Raw_Response_When_There_Is_No_Nrc()
+    {
+        // 0x36 块序号失配没有 NRC；此时把 ECU 的原始响应按字节列出，运维才能看到实际回显。
+        var mismatch = new FlashFailureInfo(2, FlashStepKind.DownloadTransfer,
+            0x36, 0x0800_0000u, 1, null, new byte[] { 0x76, 0x99 }, "mismatch");
+        FlashPanelViewModel.FormatFailureDetail(mismatch)
+            .Should().Be("服务 0x36，地址 0x08000000，块 1，响应 0x76 0x99");
+    }
+
+    [Fact]
+    public async Task Timeout_Failure_Also_Populates_Failure_Fields()
+    {
+        // 超时在 UI 上归入 Failed，失败明细必须同步落格（执行器的步骤 Outcome 是 Timeout）。
+        var ctx = Create();
+        var tmp = Path.Combine(Path.GetTempPath(), $"timeoutloc_{Guid.NewGuid():N}.bin");
+        await File.WriteAllBytesAsync(tmp, new byte[] { 1, 2, 3, 4 });
+        try
+        {
+            ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.DownloadTransfer)
+                .FirmwarePath = tmp;
+            ctx.Factory.ClientOverride = new TimeoutOnEcuResetUdsClient("ecu timeout");
+
+            await ctx.Vm.StartAsync();
+
+            ctx.Vm.Status.Should().Be(FlashStatus.Failed);
+            ctx.Vm.LastFailure.Should().NotBeNull("超时也是失败，明细不能空");
+            ctx.Vm.FailedStepIndex.Should().BeGreaterThanOrEqualTo(0);
+            ctx.Vm.FailedStepName.Should().Be(UdsDisplayText.StepKind(FlashStepKind.EcuReset));
+            ctx.Vm.FailureDetailText.Should().Contain("0x11", "ECUReset 的服务号是 0x11");
+        }
+        finally { File.Delete(tmp); }
+    }
+
+    [Fact]
+    public async Task Progress_Updates_CurrentStepName()
+    {
+        var ctx = Create();
+        var tmp = Path.Combine(Path.GetTempPath(), $"stepname_{Guid.NewGuid():N}.bin");
+        await File.WriteAllBytesAsync(tmp, new byte[] { 1, 2, 3, 4 });
+        var client = new GatedFirstStepUdsClient();
+        try
+        {
+            ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.DownloadTransfer)
+                .FirmwarePath = tmp;
+            ctx.Factory.ClientOverride = client;
+
+            var run = ctx.Vm.StartAsync();
+            // 运行被挂在 SessionControl 上：此时"当前步骤"必须已经指向它。
+            await WaitFor(() => client.Started, millisecondsTimeout: 2000);
+            await WaitFor(
+                () => ctx.Vm.CurrentStepName == UdsDisplayText.StepKind(FlashStepKind.SessionControl),
+                millisecondsTimeout: 2000);
+
+            client.Gate.TrySetResult(true);
+            await run;
+        }
+        finally
+        {
+            client.Gate.TrySetResult(true);
+            File.Delete(tmp);
+        }
+    }
+
     [Fact]
     public async Task Timeout_Outcome_Maps_To_Failed_With_Exception_Message()
     {

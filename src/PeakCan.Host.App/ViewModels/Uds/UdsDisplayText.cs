@@ -30,6 +30,12 @@ public static class UdsDisplayText
         _                                  => kind.ToString(),
     };
 
+    /// <summary>
+    /// 步骤中文名（Task 7 的「当前步骤／失败步骤」显示）。与 <see cref="StepKind"/> 共用
+    /// 同一份映射——保留两个入口只为界面语义更直白，映射本身只有一份。
+    /// </summary>
+    public static string StepKindText(FlashStepKind kind) => StepKind(kind);
+
     public static string Addressing(AddressingMode mode) => mode switch
     {
         AddressingMode.Physical   => "物理寻址",

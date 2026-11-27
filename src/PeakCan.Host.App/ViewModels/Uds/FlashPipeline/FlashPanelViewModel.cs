@@ -98,6 +98,26 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
     [ObservableProperty] private int _progressPercent;
     [ObservableProperty] private int _currentStepIndex;
     [ObservableProperty] private int _totalSteps;
+
+    // ---- Task 7: 当前步骤 + 失败位置（结构化，供界面与报告共用） ----
+
+    /// <summary>当前执行步骤的中文名；每轮启动时清空，进度回调持续更新。</summary>
+    [ObservableProperty] private string _currentStepName = string.Empty;
+
+    /// <summary>失败步骤在 Enabled 序列里的 0 基下标；-1 = 本轮没有失败步骤。</summary>
+    [ObservableProperty] private int _failedStepIndex = -1;
+
+    /// <summary>失败步骤的中文名；无失败时为空。</summary>
+    [ObservableProperty] private string _failedStepName = string.Empty;
+
+    /// <summary>失败步骤的结构化上下文（执行器 <see cref="FlashStepResult.Failure"/>）；无失败时为 null。</summary>
+    [ObservableProperty] private FlashFailureInfo? _lastFailure;
+
+    /// <summary>
+    /// 失败明细文案（如 <c>服务 0x36，地址 0x08001000，块 7，NRC 0x73</c>）。
+    /// 只由 <see cref="FlashFailureInfo"/> 的结构化字段拼装，空字段省略。
+    /// </summary>
+    [ObservableProperty] private string _failureDetailText = string.Empty;
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(RemoveStepCommand))]
     [NotifyCanExecuteChangedFor(nameof(SelectDllCommand))]
@@ -149,6 +169,12 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
     /// 只记录在这里, 不改写主 <see cref="Status"/>。
     /// </summary>
     internal FlashTeardownResult? LastTeardown { get; private set; }
+
+    /// <summary>
+    /// 本轮 <see cref="PipelineExecutor.ExecuteDetailedAsync"/> 返回的完整摘要（Task 8 组装
+    /// 报告用）。每轮启动先清空，执行器正常返回后写入；预检/建栈阶段失败时保持 null。
+    /// </summary>
+    internal FlashExecutionSummary? LastSummary { get; private set; }
 
     /// <summary>Read-only view of the in-flight flash stack for the params panel; null while idle.</summary>
     internal ISecondaryFlashStack? PeekActiveStack() => Volatile.Read(ref _activeStack);
@@ -389,6 +415,15 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
         {
             IsFlashing = true;                 // 建栈前即进入不可编辑状态
 
+            // Task 7: 每轮开始清掉上一轮的步骤/失败位置/明细与 summary。否则上一轮的失败
+            // 会跟着新一轮展示，报告也会拿到过期摘要（预检失败路径不会写入新的 summary）。
+            LastSummary = null;
+            LastFailure = null;
+            FailedStepIndex = -1;
+            FailedStepName = string.Empty;
+            FailureDetailText = string.Empty;
+            CurrentStepName = string.Empty;
+
             var runId = Guid.NewGuid();
             var enabled = CurrentProfile.Steps.Where(s => s.IsEnabled).ToList();
 
@@ -546,6 +581,12 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
         // 保证 await StartAsync() 返回时 Status 已是终值（不会先看到 Running 再变）。
         FlashStatus? finalStatus = null;
         string? finalStatusMessage = null;
+        // Task 7: 失败位置也必须在终态块里落到 UI 线程（属性 setter 会发 PropertyChanged）。
+        // 声明在 try 外，finally 才能读到。
+        FlashFailureInfo? finalFailure = null;
+        int finalFailedStepIndex = -1;
+        string finalFailedStepName = string.Empty;
+        string finalFailureDetail = string.Empty;
         try
         {
             // 段地址解析走冻结的扁平段列表（与 ToSnapshot 的 SegmentIndex 同一顺序）。
@@ -564,6 +605,17 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
                 context.FlashDriver,
                 context.AutoResetOnFailure,
                 progress, ct).ConfigureAwait(false);
+
+            // Task 8 的报告要复用本轮摘要；同时从中取失败步骤的结构化位置。
+            LastSummary = summary;
+            var failedStep = summary.Steps.FirstOrDefault(s => s.Failure is not null);
+            if (failedStep is not null)
+            {
+                finalFailure = failedStep.Failure;
+                finalFailedStepIndex = failedStep.StepIndex - 1;
+                finalFailedStepName = UdsDisplayText.StepKindText(failedStep.Kind);
+                finalFailureDetail = FormatFailureDetail(failedStep.Failure);
+            }
 
             switch (summary.Outcome)
             {
@@ -636,6 +688,15 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
                             StatusMessage = statusMessage ?? StatusMessage;
                         });
                     }
+                    // Task 7: 失败位置/明细同样在终态块里落到 UI 线程。本轮无失败（成功/取消/
+                    // 预检后异常）时写空值，配合启动时的清空保证界面不会留着上一轮的位置。
+                    RunTerminalGuarded(() =>
+                    {
+                        LastFailure = finalFailure;
+                        FailedStepIndex = finalFailedStepIndex;
+                        FailedStepName = finalFailedStepName;
+                        FailureDetailText = finalFailureDetail;
+                    });
                 }
                 finally
                 {
@@ -1033,6 +1094,7 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
         Status = p.Status;
         CurrentStepIndex = p.CurrentStepIndex;
         TotalSteps = p.TotalSteps;
+        CurrentStepName = UdsDisplayText.StepKindText(p.CurrentStepKind);
         StatusMessage = MapProgressMessage(p.Status, p.Message, StatusMessage);
         if (p.CurrentStepTotalBytes is { } total && total > 0 && p.CurrentStepDoneBytes is { } done)
         {
@@ -1052,6 +1114,27 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
             FlashStatus.Success   => "刷写完成。",
             _                     => message ?? current ?? string.Empty,
         };
+
+    /// <summary>
+    /// 失败明细文案：只拼 <see cref="FlashFailureInfo"/> 的结构化字段（服务/地址/块/NRC），
+    /// 空字段省略。块序号失配这类失败没有 NRC，退回把原始响应按字节列出——绝不解析
+    /// <see cref="FlashFailureInfo.ExceptionMessage"/>（消息文本不是契约）。
+    /// </summary>
+    internal static string FormatFailureDetail(FlashFailureInfo? failure)
+    {
+        if (failure is null) return string.Empty;
+
+        var parts = new List<string>(5);
+        if (failure.Service is { } service) parts.Add($"服务 0x{service:X2}");
+        if (failure.Address is { } address) parts.Add($"地址 0x{address:X8}");
+        if (failure.BlockIndex is { } block) parts.Add($"块 {block}");
+        if (failure.Nrc is { } nrc)
+            parts.Add($"NRC 0x{nrc:X2}");
+        else if (failure.RawResponse is { Length: > 0 } raw)
+            parts.Add("响应 " + string.Join(" ", raw.Select(b => $"0x{b:X2}")));
+
+        return string.Join("，", parts);
+    }
 
     private FlashStepSnapshot ToSnapshot(FlashStep step) => new()
     {

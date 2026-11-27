@@ -243,6 +243,46 @@ public sealed class UdsWindowLayoutTests
     }
 
     /// <summary>
+    /// <b>刷写进度/失败位置的可见性契约（Task 7）。</b>
+    /// <para>
+    /// 状态行下方必须有"当前步骤 x/y：名称"，失败时显示结构化明细。绑定名写错时
+    /// WPF 静默失败，用户只会看到空白——所以这里按声明逐项钉住。
+    /// </para>
+    /// </summary>
+    [Fact]
+    public void Flash_Shows_Current_Step_And_Failure_Detail()
+    {
+        var tab = UdsWindow().Descendants(P + "TabItem")
+            .Single(t => (string?)t.Attribute("Header") == "刷写");
+
+        var runs = tab.Descendants(P + "Run")
+            .Select(r => (string?)r.Attribute("Text"))
+            .Where(t => t is not null)
+            .ToList();
+
+        runs.Should().Contain(t => t!.Contains("Flash.CurrentStepIndex", StringComparison.Ordinal),
+            "状态行下要有「当前步骤 x/y」的 x");
+        runs.Should().Contain(t => t!.Contains("Flash.TotalSteps", StringComparison.Ordinal),
+            "状态行下要有「当前步骤 x/y」的 y");
+        runs.Should().Contain(t => t!.Contains("Flash.CurrentStepName", StringComparison.Ordinal),
+            "状态行下要显示当前步骤名称");
+
+        var detailRun = tab.Descendants(P + "Run")
+            .SingleOrDefault(r => ((string?)r.Attribute("Text"))?
+                .Contains("Flash.FailureDetailText", StringComparison.Ordinal) == true);
+        detailRun.Should().NotBeNull("失败时必须显示结构化明细文本");
+
+        var detailBlock = detailRun!.Ancestors(P + "TextBlock").FirstOrDefault();
+        detailBlock.Should().NotBeNull("明细文本必须在 TextBlock 里");
+        ((string?)detailBlock!.Attribute("Visibility")).Should()
+            .Contain("NullToVisibilityConverter",
+                "没有失败明细时该行必须收起，否则界面上留一行「失败步骤：（）」");
+
+        runs.Should().Contain(t => t!.Contains("Flash.FailedStepName", StringComparison.Ordinal),
+            "失败行要说明是哪个步骤失败");
+    }
+
+    /// <summary>
     /// <b>刷写配置锁定边界（Task 5）。</b>
     /// <para>
     /// 配置锁定只靠一个容器的 <c>IsEnabled="{Binding Flash.IsConfigEditable}"</c>：

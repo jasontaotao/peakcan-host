@@ -219,6 +219,15 @@
                                 <Run Text="状态："/><Run Text="{Binding Flash.StatusMessage, Mode=OneWay}"/>
                             </TextBlock>
                         </StackPanel>
+                        <!-- Task 7: 当前步骤（x/y + 中文名）在状态行下方持续可见；
+                             失败时下面一行显示结构化位置（服务/地址/块/NRC），无失败明细时整行收起。 -->
+                        <TextBlock Margin="0,0,0,4" FontFamily="Consolas">
+                            <Run Text="当前步骤 "/><Run Text="{Binding Flash.CurrentStepIndex, Mode=OneWay}"/><Run Text="/"/><Run Text="{Binding Flash.TotalSteps, Mode=OneWay}"/><Run Text="："/><Run Text="{Binding Flash.CurrentStepName, Mode=OneWay}"/>
+                        </TextBlock>
+                        <TextBlock Margin="0,0,0,8" TextWrapping="Wrap" Foreground="{StaticResource Error}"
+                                   Visibility="{Binding Flash.FailureDetailText, Converter={StaticResource NullToVisibilityConverter}}">
+                            <Run Text="失败步骤："/><Run Text="{Binding Flash.FailedStepName, Mode=OneWay}"/><Run Text="（"/><Run Text="{Binding Flash.FailureDetailText, Mode=OneWay}"/><Run Text="）"/>
+                        </TextBlock>
                         <ProgressBar Value="{Binding Flash.ProgressPercent, Mode=OneWay}"
                                      Height="14" Minimum="0" Maximum="100" Margin="0,0,0,8"/>
                     </StackPanel>
