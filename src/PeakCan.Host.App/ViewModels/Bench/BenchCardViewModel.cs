@@ -92,14 +92,22 @@ public sealed partial class BenchCardViewModel : ObservableObject
         ValueOrArmChanged?.Invoke(this, EventArgs.Empty);
     }
 
-    /// <summary>反馈刷新：值 + 时延；分支未激活时显示「—」。</summary>
-    public void ApplyFeedback(double? value, long ageMs)
+    /// <summary>
+    /// 反馈刷新：值 + 时延 + 停更态一次写入（停更态由调用方一并传入，避免
+    /// ApplyFeedback→MarkStale 每拍重建两次文案）。分支未激活时显示「—」。
+    /// </summary>
+    public void ApplyFeedback(double? value, long ageMs, bool stale = false)
     {
+        var previousValue = _feedback;
+        var previousAge = _feedbackAgeMs;
         _feedback = value;
         _feedbackAgeMs = value is null ? null : ageMs;
-        _feedbackStale = false;
-        OnPropertyChanged(nameof(FeedbackValue));
-        OnPropertyChanged(nameof(FeedbackAgeMs));
+        _feedbackStale = stale;
+        // 值/时延没变就不通知：33ms 一拍里绝大多数卡的值是稳定的。
+        if (!Nullable.Equals(previousValue, _feedback))
+            OnPropertyChanged(nameof(FeedbackValue));
+        if (previousAge != _feedbackAgeMs)
+            OnPropertyChanged(nameof(FeedbackAgeMs));
         RebuildFeedbackText();
     }
 

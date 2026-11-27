@@ -70,6 +70,9 @@ public sealed partial class BenchPanelViewModel : ObservableObject
     /// <summary>确认框是异步的：并发点击时用 0/1 闸门保证只起一块 timer。</summary>
     private int _startInFlight;
 
+    /// <summary>「全部停发」是用户动作：轮询不得把它改写成通用的「已停止」，直到再次启动。</summary>
+    private bool _stoppedAllByUser;
+
     private BenchPanelLayout _layout = BenchPanelLayout.Empty;
 
     public BenchPanelViewModel(
@@ -196,6 +199,8 @@ public sealed partial class BenchPanelViewModel : ObservableObject
         _slots.RemoveAll(s => ReferenceEquals(s.Card, card));
         if (group.Cards.Count == 0) Groups.Remove(group);
         SaveLayout();
+        // 删除武装卡（或整组）会改变武装集合：不刷新快照，调度器会继续发已删掉的信号。
+        RefreshPlan();
     }
 
     private BenchGroupViewModel? GroupOf(BenchCardViewModel card)
@@ -303,20 +308,22 @@ public sealed partial class BenchPanelViewModel : ObservableObject
 
         try
         {
-            var armedGroups = Groups.Where(g => !g.IsStopped && g.ArmedCount > 0).ToList();
-            if (armedGroups.Count == 0)
-            {
-                StatusText = "没有已武装的控制卡";
-                return false;
-            }
+            // 计划是唯一权威：失配卡不计入武装，空计划启动只会在总线上空转。
+            RefreshPlan();
+            var plan = Volatile.Read(ref _latestPlan);
             if (_sendService.ActiveChannel is null)
             {
                 StatusText = "无活动通道";
                 return false;
             }
+            if (plan is null || plan.Targets.Count == 0)
+            {
+                StatusText = "没有已武装的控制卡";
+                return false;
+            }
 
-            var lines = string.Join(Environment.NewLine, armedGroups.Select(g =>
-                $"  {g.MessageName} 0x{g.Message.Id & 0x1FFFFFFF:X} · {g.ArmedCount} 张武装卡"));
+            var lines = string.Join(Environment.NewLine, plan.Targets.Select(t =>
+                $"  {t.Message.Name} 0x{t.Message.Id & 0x1FFFFFFF:X} · {t.ArmedValues.Count} 张武装卡"));
             var message =
                 $"将以 {PeriodMs} ms 周期发送：{Environment.NewLine}{lines}{Environment.NewLine}" +
                 "未武装的信号将由最近一帧 ECU 数据回填；没有基线帧的报文会被跳过并标红。";
@@ -327,9 +334,11 @@ public sealed partial class BenchPanelViewModel : ObservableObject
                 if (answer != MessageBoxResult.Yes) return false;
             }
 
-            RefreshPlan();
+            // 确认期间面板被模态框挡住；把用户确认的这份快照原样交给调度器。
+            Volatile.Write(ref _latestPlan, plan);
             _scheduler.Start(ReadPlan, TimeSpan.FromMilliseconds(PeriodMs));
-            StatusText = $"{armedGroups.Count} 组周期中";
+            StatusText = $"{plan.Targets.Count} 组周期中";
+            _stoppedAllByUser = false;
             IsRunning = true;
             return true;
         }
@@ -356,6 +365,7 @@ public sealed partial class BenchPanelViewModel : ObservableObject
         }
         StatusText = "已全部停发";
         IsRunning = false;
+        _stoppedAllByUser = true;
         SaveLayout();
         RefreshPlan();
     }
@@ -382,6 +392,7 @@ public sealed partial class BenchPanelViewModel : ObservableObject
                 BenchStopReason.ChannelChanged => "已停止（通道已切换）",
                 BenchStopReason.SendFailures => "已停止（发送失败）",
                 BenchStopReason.DbReload => "已停止（DBC 已重载）",
+                BenchStopReason.Manual when _stoppedAllByUser => "已全部停发",
                 _ => "已停止",
             };
             IsRunning = false;
@@ -441,8 +452,7 @@ public sealed partial class BenchPanelViewModel : ObservableObject
                 if (!active || signal is null) { card.MarkStale(); continue; }
                 if (!BenchCyclicScheduler.CanDecode(signal, span)) { card.MarkStale(); continue; }
 
-                card.ApplyFeedback(SignalDecoder.Decode(span, signal), ageMs);
-                if (stale) card.MarkStale();
+                card.ApplyFeedback(SignalDecoder.Decode(span, signal), ageMs, stale);
             }
         }
     }

@@ -22,12 +22,12 @@ internal sealed class BenchPanelHarness : IDisposable
     private readonly string _layoutFile;
     private long _offsetMs;
 
-    public BenchPanelHarness()
+    public BenchPanelHarness(DbcDocument? doc = null)
     {
         _layoutFile = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".json");
 
         Dbc = new DbcService(NullLogger<DbcService>.Instance);
-        Dbc.SetCurrentForTests(Doc(StatusMessage(), MuxMessage()));
+        Dbc.SetCurrentForTests(doc ?? Doc(StatusMessage(), MuxMessage()));
 
         SendService.ActiveChannel = new StubChannel(Channel);
         Scheduler = new BenchCyclicScheduler(
@@ -64,14 +64,14 @@ internal sealed class BenchPanelHarness : IDisposable
     public void Advance(long ms) => _offsetMs += ms;
 
     /// <summary>默认报文 BMS_Status：SOC(0|16, factor 0.1) + Fault(16|8)。</summary>
-    public static Message StatusMessage() => new(
+    public static Message StatusMessage(uint? cycleMs = null) => new(
         0x3A1u, "BMS_Status", 8, "ECU",
         new[]
         {
             Sig("SOC", 0, 16, factor: 0.1, max: 6553.5),
             Sig("Fault", 16, 8),
         },
-        false, null);
+        false, null, GenMsgCycleTimeMs: cycleMs);
 
     /// <summary>mux 报文：Mode 选择器；MuxA 属于分支 1，MuxB 属于分支 3。</summary>
     public static Message MuxMessage() => new(

@@ -248,4 +248,72 @@ public sealed class BenchPanelViewModelCycleTests
         var saved = new BenchPanelStore(NullLogger<BenchPanelStore>.Instance, h.LayoutPath).Load();
         saved.CollapsedGroups.Should().Contain("BMS_Status");
     }
+
+    [Fact]
+    public async Task Remove_Armed_Card_Stops_Further_Sends()
+    {
+        using var h = new BenchPanelHarness();
+        // mux 分支 1 只有一张已武装卡：不需要基线帧就能成功发送，删除后必须立即静默。
+        h.Vm.AddSignals(new[] { (0x3A3u, "MuxA") }, BenchCardRole.Ctrl);
+        var card = h.Vm.Groups[0].Cards[0];
+        card.IsArmed = true;
+        (await h.Vm.StartAsync(null)).Should().BeTrue();
+
+        h.Vm.Remove(card);
+        h.Timers.CreatedCyclicTimers.Single().Fire();
+
+        h.SendService.Sent.Should().BeEmpty("删除武装卡后计划快照必须立刻清空");
+    }
+
+    [Fact]
+    public async Task Start_With_Only_Mismatched_Armed_Cards_Is_Refused()
+    {
+        using var h = new BenchPanelHarness();
+        h.Vm.AddSignals(new[] { (0x3A1u, "SOC") }, BenchCardRole.Ctrl);
+        var card = h.Vm.Groups[0].Cards[0];
+        card.IsArmed = true;
+        // DBC 重载后信号丢失：卡仍武装（ArmedCount>0）但已失配，计划里不应有它。
+        card.SetMismatch("原 0x3A1");
+        h.Vm.RefreshPlan();
+
+        (await h.Vm.StartAsync(owner: null)).Should().BeFalse();
+        h.Vm.StatusText.Should().Contain("武装");
+        h.Timers.CreatedCyclicTimers.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void RefreshFeedback_Uses_150ms_Floor_For_Fast_Cycles()
+    {
+        // 10ms 周期 → 3×周期 = 30ms，但下限 150ms 必须生效。
+        using var h = new BenchPanelHarness(BenchPanelHarness.Doc(
+            BenchPanelHarness.StatusMessage(cycleMs: 10u), BenchPanelHarness.MuxMessage()));
+        h.Vm.AddSignals(new[] { (0x3A1u, "SOC"), (0x3A1u, "Fault") }, BenchCardRole.Mon);
+        h.PushBaseline(new byte[] { 0x64, 0, 0, 0, 0, 0, 0, 0 });
+        var card = h.Vm.Groups[0].Cards[0];
+
+        h.Vm.RefreshFeedback();
+        h.Advance(100);
+        h.Vm.RefreshFeedback();
+
+        card.FeedbackText.Should().NotContain("未收到", "150ms 下限：10ms 周期不得在 30ms 就判停更");
+
+        h.Advance(100);
+        h.Vm.RefreshFeedback();
+
+        card.FeedbackText.Should().Contain("未收到");
+    }
+
+    [Fact]
+    public async Task PollSchedulerStatus_Keeps_StoppedAll_Text()
+    {
+        using var h = new BenchPanelHarness();
+        h.Vm.AddSignals(new[] { (0x3A1u, "SOC") }, BenchCardRole.Ctrl);
+        h.Vm.Groups[0].Cards[0].IsArmed = true;
+        (await h.Vm.StartAsync(null)).Should().BeTrue();
+
+        h.Vm.StopAllGroups();
+        h.Vm.PollSchedulerStatus();
+
+        h.Vm.StatusText.Should().Be("已全部停发", "轮询不得把用户主动全部停发的文案覆盖成通用「已停止」");
+    }
 }
