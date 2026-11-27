@@ -38,6 +38,8 @@ public sealed partial class BenchCyclicScheduler : IDisposable
     private long _successCount;
     private long _failureCount;
     private long _lastSendTick;
+    /// <summary>连续「有发送且至少一次失败」的 tick 数；无实际发送的 tick 不改它。</summary>
+    private int _consecutiveFailureTicks;
     private readonly Dictionary<string, string> _groupErrors = new(StringComparer.Ordinal);
 
     public BenchCyclicScheduler(
@@ -90,6 +92,7 @@ public sealed partial class BenchCyclicScheduler : IDisposable
             _successCount = 0;
             _failureCount = 0;
             _lastSendTick = 0;
+            _consecutiveFailureTicks = 0;
         }
     }
 
@@ -171,9 +174,17 @@ public sealed partial class BenchCyclicScheduler : IDisposable
         }
     }
 
-    /// <summary>本拍执行一次：逐目标回填基线、覆盖武装值、编码并发送。</summary>
+    /// <summary>
+    /// 本拍执行一次：逐目标回填基线、覆盖武装值、编码并发送。
+    /// 失败语义（spec §7.5）：编码失败只标红；发送失败按「拍」统计，
+    /// 连续 3 个真实发起过发送且失败的拍 → 停表。完全没发出去的拍
+    /// （全组跳过 / 未武装 / 编码失败）既不清零也不推进连拍计数。
+    /// </summary>
     private void ExecuteTick(BenchSendPlan plan, long gen)
     {
+        var attempted = 0;
+        var failed = 0;
+
         foreach (var target in plan.Targets)
         {
             lock (_gate)
@@ -182,11 +193,45 @@ public sealed partial class BenchCyclicScheduler : IDisposable
                 if (!_isRunning || gen != _generation) return;
             }
             if (target.ArmedValues.Count == 0) continue;
-            SendTarget(plan.ChannelId, target, gen);
+            switch (SendTarget(plan.ChannelId, target, gen))
+            {
+                case SendOutcome.Sent:
+                    attempted++;
+                    break;
+                case SendOutcome.SendFailed:
+                    attempted++;
+                    failed++;
+                    break;
+            }
+        }
+
+        lock (_gate)
+        {
+            // 陈旧 tick 的判定不得写进新一轮的连拍计数。
+            if (!_isRunning || gen != _generation) return;
+            if (attempted == 0) return;          // 本拍无实际发送：计数不变
+            if (failed == 0)
+            {
+                _consecutiveFailureTicks = 0;
+                return;
+            }
+            _consecutiveFailureTicks++;
+            if (_consecutiveFailureTicks >= 3)
+            {
+                StopInner(BenchStopReason.SendFailures);
+            }
         }
     }
 
-    private void SendTarget(ChannelId channelId, BenchSendTarget target, long gen)
+    private enum SendOutcome
+    {
+        /// <summary>未实际发送（拒绝 / 编码失败 / 陈旧 tick）。</summary>
+        Skipped,
+        Sent,
+        SendFailed,
+    }
+
+    private SendOutcome SendTarget(ChannelId channelId, BenchSendTarget target, long gen)
     {
         try
         {
@@ -194,7 +239,7 @@ public sealed partial class BenchCyclicScheduler : IDisposable
             {
                 // 拒绝发送：不计入成功/失败计数，只标该组（spec §7.4）。
                 RecordGroupError(target.Message.Name, error!);
-                return;
+                return SendOutcome.Skipped;
             }
 
             var payload = _encoder.Encode(target.Message, values);
@@ -205,20 +250,24 @@ public sealed partial class BenchCyclicScheduler : IDisposable
             lock (_gate)
             {
                 // 陈旧 tick 的发送结果不得计入新一轮的计数/时间戳。
-                if (!_isRunning || gen != _generation) return;
+                if (!_isRunning || gen != _generation) return SendOutcome.Skipped;
                 if (result.IsSuccess) _successCount++;
                 else _failureCount++;
                 _lastSendTick = _now();
             }
+            return result.IsSuccess ? SendOutcome.Sent : SendOutcome.SendFailed;
         }
         catch (DbcSignalEncodeException ex)
         {
+            // 编码失败：标红、跳过、不停表、不计发送失败（spec §7.5）。
             RecordGroupError(target.Message.Name, ex.Message);
+            return SendOutcome.Skipped;
         }
         catch (Exception ex)
         {
             RecordGroupError(target.Message.Name, ex.Message);
             LogTargetThrew(_logger, ex, target.Message.Name);
+            return SendOutcome.Skipped;
         }
     }
 
@@ -386,7 +435,13 @@ public sealed partial class BenchCyclicScheduler : IDisposable
         return new BenchFrameKey(channelId, raw, isExtended);
     }
 
-    private void RecordGroupError(string messageName, string error)
+    /// <summary>VM 在用户改值 / 恢复该组时调用：组错误是粘性的，只能由用户动作清除。</summary>
+    public void ClearGroupError(string messageName)
+    {
+        lock (_gate) { _groupErrors.Remove(messageName); }
+    }
+
+    internal void RecordGroupError(string messageName, string error)
     {
         lock (_gate) { _groupErrors[messageName] = error; }
     }

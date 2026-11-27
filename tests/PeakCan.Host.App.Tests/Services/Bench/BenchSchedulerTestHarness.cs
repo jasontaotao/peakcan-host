@@ -15,7 +15,8 @@ internal sealed class RecordingEncoder : DbcEncodeService
     public RecordingEncoder(Func<Message, IReadOnlyDictionary<string, double>, byte[]>? impl = null)
         => Impl = impl;
 
-    public Func<Message, IReadOnlyDictionary<string, double>, byte[]>? Impl { get; }
+    /// <summary>可随时替换（测试中途切换成功/失败/抛异常）。</summary>
+    public Func<Message, IReadOnlyDictionary<string, double>, byte[]>? Impl { get; set; }
 
     public List<(Message Message, IReadOnlyDictionary<string, double> Values)> Calls { get; } = new();
 
