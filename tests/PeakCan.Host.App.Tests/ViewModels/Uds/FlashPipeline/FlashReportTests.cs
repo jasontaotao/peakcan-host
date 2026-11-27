@@ -63,6 +63,8 @@ public sealed class FlashReportTests
         json.Should().NotContain("A1B2C3D4");
         md.Should().NotContain("A1B2C3D4");
         report.FailureDetail.Should().BeNull("没有失败时失败详情必须是 null，不是空字符串");
+        report.AutoReset.Should().Be("未尝试");
+        report.Teardown.Should().Be("成功");
         // 快照参数对象整体序列化是红线，连字段名都不应出现。
         json.Should().NotContain("ManualKeyHex");
         json.Should().NotContain("SecurityAccessSnapshot");
@@ -82,8 +84,8 @@ public sealed class FlashReportTests
             new FlashTeardownResult(true, null));
 
         var report = FlashReportFactory.Create(ctx, result);
-        report.FailureDetail.Should().Contain("0x08001000").And.Contain("0x73");
-        FlashReportWriter.ToMarkdown(report).Should().Contain("0x73");
+        report.FailureDetail.Should().Contain("0x08001000").And.Contain("NRC 0x73（块序号错误）");
+        FlashReportWriter.ToMarkdown(report).Should().Contain("NRC 0x73（块序号错误）");
         // 自由文本异常消息不是契约，报告不写它（夹具里是 "wrapped"）。
         FlashReportWriter.ToJson(report).Should().NotContain("wrapped");
     }
@@ -153,6 +155,95 @@ public sealed class FlashReportTests
 
         var report = FlashReportFactory.Create(ctx, result);
         report.FailureDetail.Should().Contain("0x99");
+    }
+
+    /// <summary>
+    /// spec §2.4：报告必须包含编程 CAN ID、AutoResetOnFailure 与启用步骤的逐字段参数。
+    /// SecurityAccess 只允许 Level/Mode/SeedLength/DllPath，ManualKeyHex 永不出现。
+    /// </summary>
+    [Fact]
+    public void Report_Includes_CanId_AutoReset_And_Step_Parameters()
+    {
+        var ctx = FlashRunContext.Create(Guid.NewGuid(),
+            new[]
+            {
+                new FlashStepSnapshot
+                {
+                    Kind = FlashStepKind.SecurityAccess,
+                    IsEnabled = true,
+                    SecurityAccess = new SecurityAccessSnapshot(
+                        0x11, SecurityAccessMode.Dll, "DEADBEEF", @"C:\oem\seedkey.dll", 16),
+                    SecurityLevel = 0x11,
+                    SecurityMode = SecurityAccessMode.Dll,
+                    ManualKeyHex = "DEADBEEF",
+                    DllPath = @"C:\oem\seedkey.dll",
+                    SeedLength = 16,
+                },
+                new FlashStepSnapshot
+                {
+                    Kind = FlashStepKind.Erase,
+                    IsEnabled = true,
+                    RoutineControl = new RoutineControlSnapshot(0xFF00, 0x0800_0000, 0x1000, SegmentIndex: 0),
+                    RoutineId = 0xFF00,
+                },
+            },
+            Array.Empty<FirmwareImageFile>(),
+            null, new Dictionary<int, FirmwareImage>(),
+            new CanIdConfig { RequestId = 0x714, ResponseId = 0x760, FunctionalId = 0x7DF },
+            autoResetOnFailure: true);
+        var result = new FlashRunResult(ctx.RunId, FlashRunOutcome.Success,
+            Array.Empty<FlashStepResult>(), new FlashAutoResetResult(false, false, null),
+            new FlashTeardownResult(true, null));
+
+        var report = FlashReportFactory.Create(ctx, result);
+
+        report.ProgrammingCanId.Should().Be(new FlashReportCanId(0x714, 0x760, 0x7DF));
+        report.AutoResetOnFailure.Should().BeTrue();
+        report.StepParameters.Should().HaveCount(2);
+
+        var security = report.StepParameters[0];
+        security.Index.Should().Be(1);
+        security.Kind.Should().Contain("SecurityAccess");
+        security.IsEnabled.Should().BeTrue();
+        security.Level.Should().Be(0x11);
+        security.Mode.Should().Be("DLL");
+        security.SeedLength.Should().Be(16);
+        security.DllPath.Should().Be(@"C:\oem\seedkey.dll");
+
+        var erase = report.StepParameters[1];
+        erase.Index.Should().Be(2);
+        erase.RoutineId.Should().Be(0xFF00);
+        erase.StartAddress.Should().Be(0x0800_0000u);
+        erase.Size.Should().Be(0x1000u);
+        erase.SegmentIndex.Should().Be(0);
+
+        var json = FlashReportWriter.ToJson(report);
+        var md = FlashReportWriter.ToMarkdown(report);
+        json.Should().NotContain("DEADBEEF").And.NotContain("ManualKeyHex");
+        md.Should().NotContain("DEADBEEF");
+        md.Should().Contain("0x714").And.Contain("Level 0x11").And.Contain("RoutineId 0xFF00");
+    }
+
+    /// <summary>
+    /// 自由文本一律不进报告：reset/teardown 的 Error 只保留布尔结果，异常消息也不写。
+    /// </summary>
+    [Fact]
+    public void Report_Omits_Reset_And_Teardown_Error_Text()
+    {
+        var (ctx, _) = SuccessRun();
+        var result = new FlashRunResult(ctx.RunId, FlashRunOutcome.Failed,
+            Array.Empty<FlashStepResult>(),
+            new FlashAutoResetResult(true, false, "SENSITIVE-RESET-TEXT"),
+            new FlashTeardownResult(false, "SENSITIVE-TEARDOWN-TEXT"));
+
+        var report = FlashReportFactory.Create(ctx, result);
+
+        report.AutoReset.Should().Be("失败");
+        report.Teardown.Should().Be("失败");
+        var json = FlashReportWriter.ToJson(report);
+        var md = FlashReportWriter.ToMarkdown(report);
+        json.Should().NotContain("SENSITIVE-RESET-TEXT").And.NotContain("SENSITIVE-TEARDOWN-TEXT");
+        md.Should().NotContain("SENSITIVE-RESET-TEXT").And.NotContain("SENSITIVE-TEARDOWN-TEXT");
     }
 
     /// <summary>固件指纹按「文件内段顺序」拼接后计算，大小是段长之和。</summary>

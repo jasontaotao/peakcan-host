@@ -1295,7 +1295,8 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
         RoutineControl = step.RoutineControl is { } rc
             ? new RoutineControlSnapshot(rc.RoutineId,
                 step.Kind == FlashStepKind.Erase && SegmentAtIndex(rc.SegmentIndex) is { } seg ? seg.StartAddress : rc.StartAddress,
-                step.Kind == FlashStepKind.Erase && SegmentAtIndex(rc.SegmentIndex) is { } seg2 ? seg2.Length : rc.Size)
+                step.Kind == FlashStepKind.Erase && SegmentAtIndex(rc.SegmentIndex) is { } seg2 ? seg2.Length : rc.Size,
+                rc.SegmentIndex)
             : null,
         Download = step.Download is { } dl ? new DownloadSnapshot(dl.SegmentIndex) : null,
         // Phase 2: Verify 的 ExpectedChecksum / StartAddress / EndAddress 从 Segment 自动算, 避免 operator 手工填错.

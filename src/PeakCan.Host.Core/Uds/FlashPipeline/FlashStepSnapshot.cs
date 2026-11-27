@@ -23,7 +23,10 @@ public sealed record SecurityAccessSnapshot(
 public sealed record RoutineControlSnapshot(
     ushort RoutineId,
     uint StartAddress,
-    uint Size);
+    uint Size,
+    // Task 8: -1 = 未引用段（手工填写地址）。仅 Erase 在界面上选择段时有意义，
+    // 报告要靠它说明刷写配置指向哪个固件段。
+    int SegmentIndex = -1);
 
 public sealed record DownloadSnapshot(
     int SegmentIndex);

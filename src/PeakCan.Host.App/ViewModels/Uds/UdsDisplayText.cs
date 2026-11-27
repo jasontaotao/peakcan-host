@@ -76,6 +76,41 @@ public static class UdsDisplayText
         _                            => algorithm.ToString(),
     };
 
+    /// <summary>
+    /// 否定响应码（NRC）的完整显示文案，如 <c>NRC 0x73（块序号错误）</c>。
+    /// 覆盖 <see cref="UdsNegativeResponseCode"/> 现有成员；未定义值只回落到 hex（绝不编造名称）。
+    /// 报告与界面共用这一份映射。
+    /// </summary>
+    public static string NegativeResponseCodeText(byte nrc)
+    {
+        var name = (UdsNegativeResponseCode)nrc switch
+        {
+            UdsNegativeResponseCode.GeneralReject => "一般拒绝",
+            UdsNegativeResponseCode.ServiceNotSupported => "服务不支持",
+            UdsNegativeResponseCode.SubFunctionNotSupported => "子功能不支持",
+            UdsNegativeResponseCode.IncorrectMessageLength => "报文长度或格式无效",
+            UdsNegativeResponseCode.ResponseTooLong => "响应过长",
+            UdsNegativeResponseCode.ConditionsNotCorrect => "条件不满足",
+            UdsNegativeResponseCode.RequestSequenceError => "请求顺序错误",
+            UdsNegativeResponseCode.NoResponseFromSubnet => "子网组件无响应",
+            UdsNegativeResponseCode.FailurePreventsExecution => "故障阻止执行",
+            UdsNegativeResponseCode.RequestOutOfRange => "请求超出范围",
+            UdsNegativeResponseCode.SecurityAccessDenied => "安全访问被拒绝",
+            UdsNegativeResponseCode.InvalidKey => "密钥无效",
+            UdsNegativeResponseCode.ExceededNumberOfAttempts => "尝试次数超限",
+            UdsNegativeResponseCode.RequiredTimeDelayNotExpired => "所需延时未到",
+            UdsNegativeResponseCode.UploadDownloadNotAccepted => "上传/下载未被接受",
+            UdsNegativeResponseCode.TransferDataSuspended => "传输数据挂起",
+            UdsNegativeResponseCode.GeneralProgrammingFailure => "一般编程失败",
+            UdsNegativeResponseCode.WrongBlockSequenceCounter => "块序号错误",
+            UdsNegativeResponseCode.SubFunctionNotSupportedInActiveSession => "当前会话不支持该子功能",
+            UdsNegativeResponseCode.ServiceNotSupportedInActiveSession => "当前会话不支持该服务",
+            _ => null,
+        };
+
+        return name is null ? $"NRC 0x{nrc:X2}" : $"NRC 0x{nrc:X2}（{name}）";
+    }
+
     public static string FirmwareFormatText(FirmwareFormat format) => format switch
     {
         FirmwareFormat.RawBinary    => "裸二进制",

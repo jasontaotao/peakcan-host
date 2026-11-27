@@ -34,6 +34,16 @@ public static class FlashReportWriter
         sb.AppendLine("# 刷写报告");
         sb.AppendLine();
         sb.AppendLine(CultureInfo.InvariantCulture, $"- 运行 ID：`{report.RunId}`");
+        var canId = report.ProgrammingCanId;
+        var canIdLine = "- 编程 CAN ID：请求 0x"
+            + canId.RequestId.ToString("X3", CultureInfo.InvariantCulture)
+            + "，响应 0x" + canId.ResponseId.ToString("X3", CultureInfo.InvariantCulture)
+            + (canId.FunctionalId is { } functionalId
+                ? "，功能 0x" + functionalId.ToString("X3", CultureInfo.InvariantCulture)
+                : string.Empty);
+        sb.AppendLine(canIdLine);
+        sb.AppendLine(CultureInfo.InvariantCulture,
+            $"- 出错自动复位：{(report.AutoResetOnFailure ? "是" : "否")}");
         sb.AppendLine(CultureInfo.InvariantCulture, $"- 开始时间：{FormatTime(report.StartedAt)}");
         sb.AppendLine(CultureInfo.InvariantCulture, $"- 结束时间：{FormatTime(report.EndedAt)}");
         sb.AppendLine(CultureInfo.InvariantCulture, $"- 结果：{report.Outcome}");
@@ -48,6 +58,18 @@ public static class FlashReportWriter
         foreach (var file in report.Firmware)
             sb.AppendLine(CultureInfo.InvariantCulture,
                 $"| {Escape(file.Path)} | {file.Size} | `{file.Sha256}` |");
+        sb.AppendLine();
+
+        sb.AppendLine("## 步骤配置");
+        sb.AppendLine();
+        sb.AppendLine("| # | 步骤 | 启用 | 参数 |");
+        sb.AppendLine("| ---: | --- | --- | --- |");
+        foreach (var step in report.StepParameters)
+        {
+            sb.AppendLine(CultureInfo.InvariantCulture,
+                $"| {step.Index} | {Escape(step.Kind)} | {(step.IsEnabled ? "是" : "否")} | " +
+                $"{Escape(ParameterSummary(step))} |");
+        }
         sb.AppendLine();
 
         sb.AppendLine("## 执行步骤");
@@ -74,6 +96,26 @@ public static class FlashReportWriter
 
     private static string FormatTime(DateTimeOffset value)
         => value.ToString("yyyy-MM-dd HH:mm:ss zzz", CultureInfo.InvariantCulture);
+
+    /// <summary>把非 null 的白名单参数拼成一行；绝不回读任何快照对象。</summary>
+    private static string ParameterSummary(FlashReportStepParameters p)
+    {
+        var parts = new List<string>(12);
+        if (p.Level is { } level) parts.Add($"Level 0x{level:X2}");
+        if (p.Mode is { } mode) parts.Add($"模式：{mode}");
+        if (p.SeedLength is { } seedLength) parts.Add($"SeedLength：{seedLength}");
+        if (p.DllPath is { } dllPath) parts.Add($"DLL：{dllPath}");
+        if (p.RoutineId is { } routineId) parts.Add($"RoutineId 0x{routineId:X4}");
+        if (p.StartAddress is { } startAddress) parts.Add($"地址 0x{startAddress:X8}");
+        if (p.EndAddress is { } endAddress) parts.Add($"结束地址 0x{endAddress:X8}");
+        if (p.Size is { } size) parts.Add($"大小 {size} 字节");
+        if (p.SegmentIndex is { } segmentIndex) parts.Add($"段 #{segmentIndex}");
+        if (p.ChecksumAlgorithm is { } algorithm) parts.Add($"校验：{algorithm}");
+        if (p.ResetType is { } resetType) parts.Add($"复位类型：{resetType}");
+        if (p.CommunicationSubFunction is { } subFunction) parts.Add($"子功能：{subFunction}");
+        if (p.DtcGroup is { } dtcGroup) parts.Add($"DTC 组 0x{dtcGroup:X6}");
+        return parts.Count == 0 ? "（无参数）" : string.Join("，", parts);
+    }
 
     /// <summary>Markdown 表格/段落转义：竖线会拆列，换行会断行。</summary>
     private static string Escape(string value)

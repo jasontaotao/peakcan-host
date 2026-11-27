@@ -2300,8 +2300,9 @@ public sealed class FlashPanelViewModelTests
             ctx.Vm.Status.Should().Be(FlashStatus.Success, "teardown 与主结果是平级的");
             ctx.Vm.LastReport.Should().NotBeNull();
             ctx.Vm.LastReport!.Outcome.Should().Be("成功", "teardown 失败不得改写报告主结果");
-            ctx.Vm.LastReport.Teardown.Should().Contain("detach failed",
-                "报告必须如实记录收尾失败");
+            ctx.Vm.LastReport.Teardown.Should().Be("失败",
+                "报告只写布尔结果，不写 teardown 的错误原文");
+            FlashReportWriter.ToJson(ctx.Vm.LastReport).Should().NotContain("detach failed");
         }
         finally
         {
