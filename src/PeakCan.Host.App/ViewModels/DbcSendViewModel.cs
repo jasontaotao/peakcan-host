@@ -167,9 +167,10 @@ public sealed partial class DbcSendViewModel : ObservableObject
     /// <see cref="CanFrame"/> (Standard or Extended format depending on
     /// the message ID's bit-31 IDE flag), and dispatch it through
     /// <see cref="SendService.SendAsync"/>. Surfaces
-    /// <see cref="DbcSignalEncodeException"/> as <see cref="ErrorMessage"/>
-    /// so the user can correct the input; any other exception escapes
-    /// (the WPF dispatcher will surface it).
+    /// <see cref="DbcSignalEncodeException"/> and the <see cref="ArgumentException"/>
+    /// thrown by <see cref="DbcFrameFactory"/> (invalid message DLC / oversized
+    /// payload) as <see cref="ErrorMessage"/> so the user can correct the input;
+    /// any other exception escapes (the WPF dispatcher will surface it).
     /// </summary>
     [RelayCommand]
     private async Task SendAsync()
@@ -196,6 +197,13 @@ public sealed partial class DbcSendViewModel : ObservableObject
             // identifies the offending signal and (when applicable) the
             // valid range — show it directly so the user can correct the
             // input without consulting logs.
+            ErrorMessage = ex.Message;
+        }
+        catch (ArgumentException ex)
+        {
+            // DbcFrameFactory 对非法报文定义（DLC 超过 CAN FD 上限、payload 长于
+            // DLC）抛 ArgumentException。这同样是用户可修正的输入问题，像编码
+            // 错误一样显示在 ErrorMessage 上，不让异常从 SendCommand 逃逸。
             ErrorMessage = ex.Message;
         }
     }

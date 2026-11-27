@@ -276,8 +276,13 @@ public class CyclicDbcSendServiceTests
     /// tick 失败，且不能从计时器回调逃逸：生产环境里 <c>OnTimerTick</c>
     /// 是 <c>async void</c>，未捕获异常会直接终止进程。
     /// <para>
-    /// 回归保护：把 <c>DbcFrameFactory.Create</c> 挪出 try/catch 会让本
-    /// 测试变红（异常从 <c>FakeCyclicTimer.Fire()</c> 同步抛出）。
+    /// 回归保护：把 <c>DbcFrameFactory.Create</c> 挪出 try/catch 会让本测试
+    /// 变红。注意 <c>OnTimerTick</c> 是 <c>async void</c>，异常会从
+    /// <c>AsyncVoidMethodBuilder</c> 被 Post 回进入方法时的
+    /// <see cref="SynchronizationContext"/>，而不会从 <c>Fire()</c> 同步抛出
+    /// （单独用 <c>NotThrow</c> 会假通过）；本测试用
+    /// <see cref="RecordingSynchronizationContext"/> 捕获逃逸异常，并断言
+    /// <c>FailureCount</c>。
     /// </para>
     /// </summary>
     [Fact]
