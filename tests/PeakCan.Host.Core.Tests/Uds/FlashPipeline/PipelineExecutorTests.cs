@@ -123,9 +123,31 @@ public sealed class PipelineExecutorTests
             return Task.CompletedTask;
         }
 
+        // Configurable: failure of a step-initiated EcuReset (the FIRST EcuReset call of a run).
+        public Exception? ThrowOnEcuReset { get; set; }
+
+        // Configurable: failure of the auto-reset safety net (every EcuReset call after the first).
+        public Exception? ThrowOnAutoReset { get; set; }
+
+        // Auto-reset safety-net attempts (EcuReset calls after the first). The fake cannot see
+        // why the executor calls it, so "not the first EcuReset of this run" is the proxy for
+        // "this is the safety-net reset".
+        public int AutoResetAttempts { get; private set; }
+
+        private int _ecuResetCalls;
+
         public override Task<byte> EcuResetAsync(byte resetType, CancellationToken ct = default)
         {
             Calls.Add(new Call(Op.EcuReset, resetType));
+            if (++_ecuResetCalls == 1)
+            {
+                if (ThrowOnEcuReset is { } stepEx) throw stepEx;
+            }
+            else
+            {
+                AutoResetAttempts++;
+                if (ThrowOnAutoReset is { } autoEx) throw autoEx;
+            }
             MaybeThrow();
             return Task.FromResult((byte)0);
         }
@@ -657,5 +679,90 @@ public sealed class PipelineExecutorTests
 
         var call = client.Calls.Should().ContainSingle(c => c.Op == RecordingUdsClient.Op.ClearDiagnosticInformation).Subject;
         (call.Arg1 as uint?).Should().Be(0x00FF00u);
+    }
+
+    // ---- Task 6: structured per-step results from ExecuteDetailedAsync ----
+
+    [Fact]
+    public async Task ExecuteDetailed_Records_Step_Timing_And_Success()
+    {
+        var client = new RecordingUdsClient();
+        var steps = new[] { Step(FlashStepKind.EcuReset) };
+
+        var summary = await PipelineExecutor.ExecuteDetailedAsync(client, steps,
+            (_, _) => null, null, progress: null, ct: default);
+
+        summary.Outcome.Should().Be(FlashRunOutcome.Success);
+        summary.Exception.Should().BeNull();
+        summary.AutoReset.Attempted.Should().BeFalse("a successful run never attempts the safety net");
+        summary.Steps.Should().ContainSingle();
+        var s = summary.Steps[0];
+        s.StepIndex.Should().Be(1, "step indexes are 1-based in reports");
+        s.Kind.Should().Be(FlashStepKind.EcuReset);
+        s.Outcome.Should().Be(FlashRunOutcome.Success);
+        s.EndedAt.Should().BeOnOrAfter(s.StartedAt);
+        s.Failure.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task ExecuteDetailed_Nrc_Failure_Returns_Structured_Failure()
+    {
+        var client = new RecordingUdsClient
+        {
+            ThrowOnEcuReset = new UdsNegativeResponseException(0x11, UdsNegativeResponseCode.ConditionsNotCorrect),
+        };
+        var steps = new[] { Step(FlashStepKind.EcuReset) };
+
+        var summary = await PipelineExecutor.ExecuteDetailedAsync(client, steps,
+            (_, _) => null, null, progress: null, ct: default);
+
+        summary.Outcome.Should().Be(FlashRunOutcome.Failed);
+        var failure = summary.Steps.Single(s => s.Outcome == FlashRunOutcome.Failed).Failure!;
+        failure.StepIndex.Should().Be(1);
+        failure.Service.Should().Be(0x11);
+        failure.Nrc.Should().Be((byte)0x22);
+
+        // The summary exception is the structured wrapper; ExecuteAsync unwraps it so the
+        // legacy contract still surfaces the original UDS exception to callers.
+        var stepEx = summary.Exception.Should().BeOfType<FlashStepException>().Subject;
+        stepEx.InnerException.Should().BeOfType<UdsNegativeResponseException>();
+        stepEx.Nrc.Should().Be((byte)0x22);
+    }
+
+    [Fact]
+    public async Task ExecuteDetailed_Timeout_Is_Classified_From_Type_Not_Message()
+    {
+        // A timeout that never says the word "timeout" must still classify as Timeout.
+        var client = new RecordingUdsClient { ThrowOnEcuReset = new UdsTimeoutException("nothing came back") };
+        var steps = new[] { Step(FlashStepKind.EcuReset) };
+
+        var summary = await PipelineExecutor.ExecuteDetailedAsync(client, steps,
+            (_, _) => null, null, progress: null, ct: default);
+
+        summary.Outcome.Should().Be(FlashRunOutcome.Timeout);
+    }
+
+    [Fact]
+    public async Task ExecuteDetailed_AutoReset_Failure_Is_Recorded_Not_Swallowed()
+    {
+        var client = new RecordingUdsClient
+        {
+            ThrowOnEcuReset = new InvalidOperationException("step boom"),
+            ThrowOnAutoReset = new IOException("reset boom"),
+        };
+        var steps = new[] { Step(FlashStepKind.EcuReset) };
+
+        var summary = await PipelineExecutor.ExecuteDetailedAsync(client, steps,
+            (_, _) => null, null, profileAutoResetOnFailure: true, progress: null, ct: default);
+
+        summary.AutoReset.Attempted.Should().BeTrue();
+        summary.AutoReset.Succeeded.Should().BeFalse();
+        summary.AutoReset.Error.Should().Contain("reset boom");
+        client.AutoResetAttempts.Should().Be(1);
+
+        // 原始失败不得被复位失败覆盖。
+        summary.Exception.Should().BeOfType<FlashStepException>()
+            .Which.InnerException.Should().BeOfType<InvalidOperationException>()
+            .Which.Message.Should().Be("step boom");
     }
 }

@@ -1,4 +1,5 @@
 using System.Linq;
+using System.Runtime.ExceptionServices;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -104,7 +105,70 @@ public static partial class PipelineExecutor
         ArgumentNullException.ThrowIfNull(enabledSteps);
         ArgumentNullException.ThrowIfNull(firmwareResolver);
 
+        // Task 6: delegate the walk to the structured entry point, then rebuild the legacy
+        // exception contract from the summary. Callers that catch the original exception
+        // types (NotImplementedException, ArgumentException, InvalidOperationException,
+        // UdsException, …) keep seeing exactly what the pre-Task-6 executor threw.
+        var summary = await ExecuteDetailedAsync(
+            client, enabledSteps, firmwareResolver, segmentAddressResolver,
+            profileFlashDriver, profileAutoResetOnFailure, progress, ct).ConfigureAwait(false);
+
+        switch (summary.Outcome)
+        {
+            case FlashRunOutcome.Success:
+                return;
+
+            case FlashRunOutcome.Cancelled:
+                throw new OperationCanceledException(ct);
+
+            default:
+                var failure = summary.Exception;
+                // The structured failure wraps the original exception. Legacy behavior threw
+                // the original itself, so unwrap it — EXCEPT for the two 0x36 TransferData
+                // wrappers, whose legacy contract was a UdsException carrying the address/
+                // block context with the sequence exception as its InnerException.
+                Exception toThrow = failure is FlashStepException stepFailure
+                    ? (stepFailure.InnerException is UdsTransferDataSequenceException
+                        ? stepFailure
+                        : stepFailure.InnerException ?? stepFailure)
+                    : failure ?? new UdsException("Flash execution failed without an exception.");
+                ExceptionDispatchInfo.Capture(toThrow).Throw();
+                throw new InvalidOperationException("unreachable");  // ExceptionDispatchInfo.Throw never returns
+        }
+    }
+
+    /// <summary>
+    /// Task 6: structured counterpart of <see cref="ExecuteAsync(UdsClient, IReadOnlyList{FlashStepSnapshot}, FirmwareResolver, SegmentAddressResolver?, FlashDriver?, bool, IProgress{FlashProgress}?, CancellationToken)"/>.
+    /// Same parameters, same dispatch — but it NEVER throws a step exception: success,
+    /// cancellation and failure all come back as a <see cref="FlashExecutionSummary"/> so the
+    /// UI and the flash report read typed fields instead of parsing message strings.
+    /// <para>
+    /// On failure <see cref="FlashExecutionSummary.Steps"/> contains the failed step and
+    /// <see cref="FlashExecutionSummary.Exception"/> is a <see cref="FlashStepException"/>
+    /// wrapping the original exception. Cancellation records a <c>Cancelled</c> step (when the
+    /// step had started) without firing the auto-reset net. The auto-reset result is recorded
+    /// whether the safety-net reset succeeded or failed — a failed reset never masks the cause.
+    /// </para>
+    /// </summary>
+    public static async Task<FlashExecutionSummary> ExecuteDetailedAsync(
+        UdsClient client,
+        IReadOnlyList<FlashStepSnapshot> enabledSteps,
+        FirmwareResolver firmwareResolver,
+        SegmentAddressResolver? segmentAddressResolver,
+        FlashDriver? profileFlashDriver = null,
+        bool profileAutoResetOnFailure = true,
+        IProgress<FlashProgress>? progress = null,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(client);
+        ArgumentNullException.ThrowIfNull(enabledSteps);
+        ArgumentNullException.ThrowIfNull(firmwareResolver);
+
         var total = enabledSteps.Count;
+        var results = new List<FlashStepResult>(total);
+        var autoReset = new FlashAutoResetResult(false, false, null);
+        var outcome = FlashRunOutcome.Success;
+        Exception? failure = null;
 
         // Phase 2 §6.2: Start a background keep-alive loop so long downloads don't
         // hit the ECU's S3 timeout (typically 5s). Sends 0x3E 80 every 1.5s.
@@ -113,43 +177,84 @@ public static partial class PipelineExecutor
 
         try
         {
-            for (int i = 0; i < total; i++)
+            try
             {
-                ct.ThrowIfCancellationRequested();
-                var step = enabledSteps[i];
+                for (int i = 0; i < total; i++)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var step = enabledSteps[i];
+                    var started = DateTimeOffset.UtcNow;
 
-                try
-                {
-                    Report(progress, i, total, step.Kind, FlashStatus.Running, message: null);
-                    await ExecuteStepAsync(client, step, firmwareResolver, segmentAddressResolver, profileFlashDriver, progress, i, total, ct).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException)
-                {
-                    // Cancellation is operator-intent, NOT a failure — never triggers the auto-reset net.
-                    progress?.Report(MakeProgress(i, total, step.Kind, FlashStatus.Cancelled, message: "Cancelled"));
-                    throw;
-                }
-                catch (Exception ex)
-                {
-                    // Safety net: auto-reset to leave the ECU in a sane state on failure.
-                    // Phase 2 §3.3: gated by BOTH the per-step flag AND the profile master switch.
-                    if (step.AutoResetOnFailure && profileAutoResetOnFailure)
+                    try
                     {
-                        try
-                        {
-                            await client.EcuResetAsync(0x01, ct).ConfigureAwait(false);
-                        }
-                        catch
-                        {
-                            // A reset that itself fails must NOT mask the original cause.
-                        }
+                        Report(progress, i, total, step.Kind, FlashStatus.Running, message: null);
+                        await ExecuteStepAsync(client, step, firmwareResolver, segmentAddressResolver, profileFlashDriver, progress, i, total, ct).ConfigureAwait(false);
+
+                        results.Add(new FlashStepResult(
+                            i + 1, step.Kind, started, DateTimeOffset.UtcNow, FlashRunOutcome.Success,
+                            ServiceFor(step.Kind), AddressFor(step), BlockIndex: null, Failure: null));
                     }
-                    progress?.Report(MakeProgress(i, total, step.Kind, FlashStatus.Failed, message: ex.Message));
-                    throw;
+                    catch (OperationCanceledException)
+                    {
+                        // Cancellation is operator-intent, NOT a failure — never triggers the auto-reset net.
+                        progress?.Report(MakeProgress(i, total, step.Kind, FlashStatus.Cancelled, message: "Cancelled"));
+                        results.Add(new FlashStepResult(
+                            i + 1, step.Kind, started, DateTimeOffset.UtcNow, FlashRunOutcome.Cancelled,
+                            ServiceFor(step.Kind), AddressFor(step), BlockIndex: null, Failure: null));
+                        outcome = FlashRunOutcome.Cancelled;
+                        break;  // 不重抛 —— 本方法不抛步骤异常
+                    }
+                    catch (Exception ex)
+                    {
+                        var service = ServiceFor(step.Kind);
+                        var stepFailure = ex as FlashStepException
+                            ?? new FlashStepException(
+                                i + 1, step.Kind, ex.Message, ex,
+                                service: service,
+                                address: AddressFor(step),
+                                nrc: (ex as UdsNegativeResponseException)?.ResponseCode is { } code ? (byte)code : null);
+
+                        // Outcome 分类只看异常类型，不解消息字符串。
+                        var stepOutcome = IsTimeout(ex) ? FlashRunOutcome.Timeout : FlashRunOutcome.Failed;
+
+                        // Safety net: auto-reset to leave the ECU in a sane state on failure.
+                        // Phase 2 §3.3: gated by BOTH the per-step flag AND the profile master switch.
+                        // Record success AND failure — a reset that itself fails must not be swallowed,
+                        // but it still must not mask the original cause.
+                        if (step.AutoResetOnFailure && profileAutoResetOnFailure)
+                        {
+                            try
+                            {
+                                await client.EcuResetAsync(0x01, ct).ConfigureAwait(false);
+                                autoReset = new FlashAutoResetResult(true, true, null);
+                            }
+                            catch (Exception resetEx)
+                            {
+                                autoReset = new FlashAutoResetResult(true, false, resetEx.Message);
+                            }
+                        }
+
+                        progress?.Report(MakeProgress(i, total, step.Kind, FlashStatus.Failed, message: ex.Message));
+                        results.Add(new FlashStepResult(
+                            i + 1, step.Kind, started, DateTimeOffset.UtcNow, stepOutcome,
+                            stepFailure.Service, stepFailure.Address, stepFailure.BlockIndex,
+                            new FlashFailureInfo(
+                                stepFailure.StepIndex, stepFailure.Kind, stepFailure.Service,
+                                stepFailure.Address, stepFailure.BlockIndex, stepFailure.Nrc,
+                                stepFailure.RawResponse, stepFailure.Message)));
+                        outcome = stepOutcome;
+                        failure = stepFailure;
+                        break;  // 不重抛 —— 本方法不抛步骤异常
+                    }
                 }
             }
+            catch (OperationCanceledException)
+            {
+                // Cancelled before a step body ran (top-of-loop check). No step result to record.
+                outcome = FlashRunOutcome.Cancelled;
+            }
 
-            if (total > 0)
+            if (outcome == FlashRunOutcome.Success && total > 0)
             {
                 progress?.Report(MakeProgress(total - 1, total, enabledSteps[total - 1].Kind, FlashStatus.Success, message: "Done"));
             }
@@ -160,7 +265,42 @@ public static partial class PipelineExecutor
             try { await keepAliveTask.ConfigureAwait(false); }  // ensure the loop exits cleanly
             catch (OperationCanceledException) { /* expected — we just cancelled it */ }
         }
+
+        return new FlashExecutionSummary(results, autoReset, outcome, failure);
     }
+
+    /// <summary>ISO 14229 service byte a step drives, for the structured report. Null = unknown kind.</summary>
+    private static byte? ServiceFor(FlashStepKind kind) => kind switch
+    {
+        FlashStepKind.SessionControl => 0x10,
+        FlashStepKind.EcuReset => 0x11,
+        FlashStepKind.DtcControl => 0x14,
+        FlashStepKind.SecurityAccess => 0x27,
+        FlashStepKind.CommunicationControl => 0x28,
+        FlashStepKind.PreCheck => 0x31,
+        FlashStepKind.Erase => 0x31,
+        FlashStepKind.DependencyCheck => 0x31,
+        FlashStepKind.Verify => 0x31,
+        FlashStepKind.DownloadTransfer => 0x36,
+        FlashStepKind.FlashDriverDownload => 0x36,
+        _ => null,
+    };
+
+    /// <summary>Best-effort target address for a step, for the structured report. Null = not applicable.</summary>
+    private static uint? AddressFor(FlashStepSnapshot step)
+    {
+        var address = step.Kind switch
+        {
+            FlashStepKind.Erase => step.RoutineControl?.StartAddress ?? step.MemoryAddress,
+            FlashStepKind.Verify => step.Verify?.StartAddress ?? step.MemoryAddress,
+            FlashStepKind.DownloadTransfer or FlashStepKind.FlashDriverDownload => step.MemoryAddress,
+            _ => 0u,
+        };
+        return address == 0 ? null : address;
+    }
+
+    /// <summary>Timeout classification is type-only; message text is never inspected.</summary>
+    private static bool IsTimeout(Exception ex) => ex is UdsTimeoutException || ex.InnerException is UdsTimeoutException;
 
     /// <summary>
     /// Phase 2 §6.2: Background keep-alive loop. Sends TesterPresent with suppress-pos-response
@@ -441,9 +581,17 @@ public static partial class PipelineExecutor
             }
             catch (UdsTransferDataSequenceException ex)
             {
-                throw new UdsException(
+                // Structured wrap: the report needs the exact address/block/raw bytes, and the
+                // FlashStepException keeps the legacy UdsException type + human message.
+                throw new FlashStepException(
+                    stepIndex + 1, step.Kind,
                     $"DownloadTransfer failed at address 0x{memoryAddress + (uint)offset:X8}, " +
-                    $"block {blockIndex + 1}: {ex.Message}", ex);
+                    $"block {blockIndex + 1}: {ex.Message}",
+                    ex,
+                    service: 0x36,
+                    address: memoryAddress + (uint)offset,
+                    blockIndex: blockCounter,
+                    raw: ex.Raw);
             }
 
             offset += chunkSize;
@@ -509,9 +657,16 @@ public static partial class PipelineExecutor
                 }
                 catch (UdsTransferDataSequenceException ex)
                 {
-                    throw new UdsException(
+                    // Same structured wrap as the DownloadTransfer path, with segment context.
+                    throw new FlashStepException(
+                        stepIndex + 1, FlashStepKind.FlashDriverDownload,
                         $"FlashDriver segment {segIndex} failed at address 0x{ramAddress + (uint)offset:X8}, " +
-                        $"block {blockIndex + 1} (total {totalDone + (ulong)offset} bytes): {ex.Message}", ex);
+                        $"block {blockIndex + 1} (total {totalDone + (ulong)offset} bytes): {ex.Message}",
+                        ex,
+                        service: 0x36,
+                        address: ramAddress + (uint)offset,
+                        blockIndex: blockCounter,
+                        raw: ex.Raw);
                 }
                 offset += chunkSize;
                 done += (ulong)chunkSize;
