@@ -23,6 +23,11 @@ public sealed partial class BenchCyclicScheduler : IDisposable
 
     private readonly object _gate = new();
     private ICyclicTimer? _timer;
+    /// <summary>
+    /// 运行代号：每次 Start/Stop 递增。timer 的 state 携带创建时的代号，
+    /// 用来丢弃在飞行中的陈旧 tick（Dispose 不会等待已进入的回调）。
+    /// </summary>
+    private long _generation;
     private bool _isRunning;
     private BenchStopReason? _stopReason;
     private ChannelId? _channelId;
@@ -64,19 +69,23 @@ public sealed partial class BenchCyclicScheduler : IDisposable
     public void Start(Func<BenchSendPlan?> planProvider, TimeSpan period)
     {
         ArgumentNullException.ThrowIfNull(planProvider);
-        if (period <= TimeSpan.Zero || period > TimeSpan.FromSeconds(60))
+        if (period < TimeSpan.FromMilliseconds(1) || period > TimeSpan.FromSeconds(60))
             throw new ArgumentOutOfRangeException(nameof(period), period, "周期必须在 1..60000 ms。");
 
         lock (_gate)
         {
             StopInner(BenchStopReason.Manual);
+            var gen = ++_generation;
+            // 先建表再置运行位：工厂抛异常时不能留下「运行中却没有表」的状态。
+            var timer = _timerFactory.CreateCyclicTimer(
+                state => OnTick(planProvider, (long)state!), gen, period);
+            _timer = timer;
             _channelId = _sendService.ActiveChannel?.Id;
             _isRunning = true;
             _stopReason = null;
             _successCount = 0;
             _failureCount = 0;
-            _timer = _timerFactory.CreateCyclicTimer(
-                state => OnTick(planProvider), null, period);
+            _lastSendTick = 0;
         }
     }
 
@@ -94,16 +103,24 @@ public sealed partial class BenchCyclicScheduler : IDisposable
     {
         if (!_isRunning) return;
         _isRunning = false;
+        // 递增代号：已进入回调但尚未取锁的 tick 会看到不匹配并退出。
+        _generation++;
         _stopReason = reason;
         _timer?.Dispose();
         _timer = null;
     }
 
     /// <summary>timer 线程。捕获一切异常：定时器回调里冒泡会杀进程。</summary>
-    private void OnTick(Func<BenchSendPlan?> planProvider)
+    private void OnTick(Func<BenchSendPlan?> planProvider, long gen)
     {
         try
         {
+            lock (_gate)
+            {
+                // 陈旧 tick（Stop/重启后仍在飞行）不得触碰新一轮状态或发帧。
+                if (!_isRunning || gen != _generation) return;
+            }
+
             BenchSendPlan? plan;
             try { plan = planProvider(); }
             catch (Exception ex)
@@ -115,7 +132,17 @@ public sealed partial class BenchCyclicScheduler : IDisposable
             if (!CheckChannel()) return;
             if (plan is null) return;
 
-            ExecuteTick(plan);
+            // 计划通道与当前活动通道不一致时绝不发帧：否则帧会被盖成外来通道。
+            var activeId = _sendService.ActiveChannel?.Id;
+            if (activeId != plan.ChannelId)
+            {
+                var error = $"计划通道 {plan.ChannelId} 与当前通道 {activeId?.ToString() ?? "<none>"} 不一致，跳过发送";
+                foreach (var target in plan.Targets)
+                    RecordGroupError(target.Message.Name, error);
+                return;
+            }
+
+            ExecuteTick(plan, gen);
         }
         catch (Exception ex)
         {
@@ -141,16 +168,21 @@ public sealed partial class BenchCyclicScheduler : IDisposable
     }
 
     /// <summary>本任务先只做「全武装」路径；基线回填在 Task 8 填入。</summary>
-    private void ExecuteTick(BenchSendPlan plan)
+    private void ExecuteTick(BenchSendPlan plan, long gen)
     {
         foreach (var target in plan.Targets)
         {
+            lock (_gate)
+            {
+                // 逐个目标发送前再核代号：Stop/重启后不得继续把帧推上总线。
+                if (!_isRunning || gen != _generation) return;
+            }
             if (target.ArmedValues.Count == 0) continue;
-            SendTarget(plan.ChannelId, target);
+            SendTarget(plan.ChannelId, target, gen);
         }
     }
 
-    private void SendTarget(ChannelId channelId, BenchSendTarget target)
+    private void SendTarget(ChannelId channelId, BenchSendTarget target, long gen)
     {
         try
         {
@@ -160,6 +192,8 @@ public sealed partial class BenchCyclicScheduler : IDisposable
             var result = _sendService.SendAsync(frame).AsTask().GetAwaiter().GetResult();
             lock (_gate)
             {
+                // 陈旧 tick 的发送结果不得计入新一轮的计数/时间戳。
+                if (!_isRunning || gen != _generation) return;
                 if (result.IsSuccess) _successCount++;
                 else _failureCount++;
                 _lastSendTick = _now();

@@ -1,6 +1,8 @@
 using FluentAssertions;
+using Microsoft.Extensions.Logging.Abstractions;
 using PeakCan.HIL.Core;
 using PeakCan.Host.App.Services.Bench;
+using PeakCan.Host.Core.Services;
 using Xunit;
 
 namespace PeakCan.Host.App.Tests.Services.Bench;
@@ -92,15 +94,98 @@ public class BenchCyclicSchedulerLifecycleTests
     public void Start_While_Running_Stops_First_Then_Starts_New_Timer()
     {
         using var h = new SchedulerHarness();
-        h.Scheduler.Start(() => null, TimeSpan.FromMilliseconds(100));
+        var msg = BenchTestDbc.ThreeSignals();
+        var plan = () => h.Plan(h.Target(msg, null, ("A", 1), ("B", 2), ("C", 3)));
+        h.Scheduler.Start(plan, TimeSpan.FromMilliseconds(100));
         var first = h.Timers.CreatedCyclicTimers.Single();
+        h.Tick();
+        h.Scheduler.Status.LastSendTickCount64.Should().BeGreaterThan(0, "第一轮已成功发送过一拍");
+        var firedBeforeRestart = first.FireCount;
 
-        h.Scheduler.Start(() => null, TimeSpan.FromMilliseconds(50));
+        h.Scheduler.Start(plan, TimeSpan.FromMilliseconds(50));
 
         h.Timers.CreatedCyclicTimers.Should().HaveCount(2, "第二次 Start 先 Stop(Manual) 再起新表");
         first.Fire();
-        first.FireCount.Should().Be(0, "第一次的 timer 必须被 Stop 释放");
+        first.FireCount.Should().Be(firedBeforeRestart, "第一次的 timer 必须被 Stop 释放");
         h.Scheduler.Status.IsRunning.Should().BeTrue();
+        h.Scheduler.Status.LastSendTickCount64.Should().Be(0, "重启不得继承上一轮的 tick");
+        h.Scheduler.Status.SuccessCount.Should().Be(0);
+    }
+
+    [Fact]
+    public void Stale_Timer_From_Previous_Run_Does_Not_Send_Or_Count()
+    {
+        using var h = new SchedulerHarness();
+        var msg = BenchTestDbc.ThreeSignals();
+        var plan = () => h.Plan(h.Target(msg, null, ("A", 1), ("B", 2), ("C", 3)));
+        h.Scheduler.Start(plan, TimeSpan.FromMilliseconds(100));
+        var first = h.Timers.CreatedCyclicTimers.Single();
+        // 捕获旧回调与状态：模拟「已越过 CheckChannel、Stop/重启后才落地」的在飞行 tick。
+        var staleCallback = first.TickCallback;
+        var staleState = first.State;
+        h.Tick();
+        h.Sender.Sent.Should().HaveCount(1);
+        h.Scheduler.Status.SuccessCount.Should().Be(1);
+
+        h.Scheduler.Stop(BenchStopReason.Manual);
+        h.Scheduler.Start(plan, TimeSpan.FromMilliseconds(100));
+
+        staleCallback(staleState);
+
+        h.Sender.Sent.Should().HaveCount(1, "旧 timer 的 tick 不得再发帧");
+        h.Scheduler.Status.SuccessCount.Should().Be(0, "不得污染新一轮计数");
+        h.Scheduler.Status.LastSendTickCount64.Should().Be(0);
+    }
+
+    [Fact]
+    public void Start_Rejects_Sub_Millisecond_Period()
+    {
+        using var h = new SchedulerHarness();
+
+        var act = () => h.Scheduler.Start(() => null, TimeSpan.FromTicks(1));
+
+        act.Should().Throw<ArgumentOutOfRangeException>();
+        h.Timers.CreatedCyclicTimers.Should().BeEmpty();
+        h.Scheduler.Status.IsRunning.Should().BeFalse();
+    }
+
+    [Fact]
+    public void Plan_Channel_Mismatch_Records_Group_Error_And_Sends_Nothing()
+    {
+        using var h = new SchedulerHarness();
+        var msg = BenchTestDbc.ThreeSignals();
+        var foreign = new ChannelId(0x52);
+        h.Scheduler.Start(
+            () => new BenchSendPlan(foreign, new[] { h.Target(msg, null, ("A", 1)) }),
+            TimeSpan.FromMilliseconds(100));
+
+        h.Tick();
+
+        h.Sender.Sent.Should().BeEmpty("计划通道与当前通道不一致时不得发帧");
+        h.Scheduler.Status.GroupErrors.Should().ContainKey("BMS_Status");
+        h.Scheduler.Status.IsRunning.Should().BeTrue();
+    }
+
+    [Fact]
+    public void Start_When_Timer_Factory_Throws_Leaves_Scheduler_Not_Running()
+    {
+        var sender = new FakeSendService { ActiveChannel = new StubChannel(new ChannelId(0x51)) };
+        var scheduler = new BenchCyclicScheduler(
+            new ThrowingTimerFactory(), new RecordingEncoder(), sender,
+            new BenchFrameHub(), NullLogger<BenchCyclicScheduler>.Instance);
+
+        var act = () => scheduler.Start(() => null, TimeSpan.FromMilliseconds(100));
+
+        act.Should().Throw<InvalidOperationException>();
+        scheduler.Status.IsRunning.Should().BeFalse("工厂抛异常时不得停留在运行中");
+    }
+
+    private sealed class ThrowingTimerFactory : ITimerFactory
+    {
+        public IPeriodicTimer CreateTimer(TimeSpan period) => throw new InvalidOperationException("factory boom");
+
+        public ICyclicTimer CreateCyclicTimer(Action<object?> tickCallback, object? state, TimeSpan period)
+            => throw new InvalidOperationException("factory boom");
     }
 
     [Fact]
