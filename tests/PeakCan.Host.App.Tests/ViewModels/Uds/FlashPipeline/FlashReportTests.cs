@@ -71,6 +71,47 @@ public sealed class FlashReportTests
     }
 
     [Fact]
+    public void Report_Includes_Per_Step_Duration()
+    {
+        var (ctx, result) = SuccessRun();
+
+        var report = FlashReportFactory.Create(ctx, result);
+
+        report.Steps.Single().DurationMs.Should().Be(1000,
+            "开始/结束时间差必须落成显式耗时字段");
+        FlashReportWriter.ToJson(report).Should().Contain("\"DurationMs\": 1000");
+        FlashReportWriter.ToMarkdown(report).Should()
+            .Contain("耗时（ms）").And.Contain("| 1000 |");
+    }
+
+    [Theory]
+    [InlineData(FlashRunOutcome.Cancelled, "已取消")]
+    [InlineData(FlashRunOutcome.Timeout, "超时")]
+    [InlineData(FlashRunOutcome.Failed, "失败")]
+    public void Report_Maps_Terminal_Outcome_To_Chinese_Text(
+        FlashRunOutcome outcome, string expected)
+    {
+        var (ctx, result) = SuccessRun();
+
+        var report = FlashReportFactory.Create(ctx, result with { Outcome = outcome });
+
+        report.Outcome.Should().Be(expected);
+    }
+
+    [Fact]
+    public void Report_Records_AutoReset_Failure_Without_Error_Text()
+    {
+        var (ctx, result) = SuccessRun();
+
+        var report = FlashReportFactory.Create(ctx,
+            result with { AutoReset = new FlashAutoResetResult(true, false, "reset boom") });
+
+        report.AutoReset.Should().Be("失败");
+        FlashReportWriter.ToMarkdown(report).Should().NotContain("reset boom",
+            "自动复位的错误原文可能夹带内部上下文，报告只写布尔结果");
+    }
+
+    [Fact]
     public void Report_Includes_Failure_Address_Block_And_Nrc()
     {
         var (ctx, _) = SuccessRun();

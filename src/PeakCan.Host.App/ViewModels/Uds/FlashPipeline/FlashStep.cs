@@ -440,6 +440,21 @@ public sealed partial class FlashStep : ObservableObject
         OnPropertyChanged(nameof(IsSecurityLevelFromOdx));
     }
 
+    /// <summary>
+    /// Set the OEM DLL path in the grouped (UI binding source) and flat (legacy) fields.
+    /// Replacing the group instance raises <c>SecurityAccess</c> so the bound TextBox shows
+    /// the browsed file immediately.
+    /// </summary>
+    public void SetDllPath(string path)
+    {
+        if (SecurityAccess is { } group)
+        {
+            SecurityAccess = group with { DllPath = path };
+            OnPropertyChanged(nameof(SecurityAccess));
+        }
+        DllPath = path;  // sync flat field (legacy + snapshot fallback)
+    }
+
     /// <summary>Set seed byte length (helper for templates / ODX auto-fill).</summary>
     public void SetSeedLength(int? seedLength)
     {

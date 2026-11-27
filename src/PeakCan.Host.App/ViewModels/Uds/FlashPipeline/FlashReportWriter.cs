@@ -74,13 +74,14 @@ public static class FlashReportWriter
 
         sb.AppendLine("## 执行步骤");
         sb.AppendLine();
-        sb.AppendLine("| # | 步骤 | 开始 | 结束 | 结果 | 错误 |");
-        sb.AppendLine("| ---: | --- | --- | --- | --- | --- |");
+        sb.AppendLine("| # | 步骤 | 开始 | 结束 | 耗时（ms） | 结果 | 错误 |");
+        sb.AppendLine("| ---: | --- | --- | --- | ---: | --- | --- |");
         foreach (var step in report.Steps)
         {
             sb.AppendLine(CultureInfo.InvariantCulture,
                 $"| {step.Index} | {Escape(step.Kind)} | {FormatTime(step.StartedAt)} | " +
-                $"{FormatTime(step.EndedAt)} | {Escape(step.Outcome)} | {Escape(step.Error ?? string.Empty)} |");
+                $"{FormatTime(step.EndedAt)} | {step.DurationMs} | {Escape(step.Outcome)} | " +
+                $"{Escape(step.Error ?? string.Empty)} |");
         }
 
         if (!string.IsNullOrEmpty(report.FailureDetail))

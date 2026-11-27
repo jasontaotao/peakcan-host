@@ -209,13 +209,16 @@ public static partial class PipelineExecutor
                         // Sample the failure time HERE: a slow auto-reset below must not be
                         // counted as part of the failed step's duration.
                         var failedAt = DateTimeOffset.UtcNow;
-                        var service = ServiceFor(step.Kind);
+                        // spec 2.3: take the service from the structured negative response when
+                        // present; the kind→service map is only the fallback for transport errors.
+                        var negative = ex as UdsNegativeResponseException;
+                        var service = negative?.ServiceId ?? ServiceFor(step.Kind);
                         var stepFailure = ex as FlashStepException
                             ?? new FlashStepException(
                                 i + 1, step.Kind, ex.Message, ex,
                                 service: service,
                                 address: AddressFor(step),
-                                nrc: (ex as UdsNegativeResponseException)?.ResponseCode is { } code ? (byte)code : null);
+                                nrc: negative?.ResponseCode is { } code ? (byte)code : null);
 
                         // Outcome 分类只看异常类型，不解消息字符串。
                         var stepOutcome = IsTimeout(ex) ? FlashRunOutcome.Timeout : FlashRunOutcome.Failed;
@@ -506,7 +509,7 @@ public static partial class PipelineExecutor
                     "or wait for Phase 3's deploy-time DLL registration.");
 
             default:
-                throw new ArgumentOutOfRangeException(nameof(step), step.SecurityMode, "Unknown SecurityAccessMode");
+                throw new ArgumentOutOfRangeException(nameof(step), mode, "Unknown SecurityAccessMode");
         }
     }
 

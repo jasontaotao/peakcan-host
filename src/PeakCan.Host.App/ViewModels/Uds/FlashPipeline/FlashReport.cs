@@ -22,6 +22,7 @@ public sealed record FlashReportStep(
     string Kind,
     DateTimeOffset StartedAt,
     DateTimeOffset EndedAt,
+    long DurationMs,
     string Outcome,
     string? Error);
 
@@ -106,6 +107,7 @@ public static class FlashReportFactory
                 UdsDisplayText.StepKindText(s.Kind),
                 s.StartedAt,
                 s.EndedAt,
+                DurationMs(s.StartedAt, s.EndedAt),
                 OutcomeText(s.Outcome),
                 FormatFailureOrDefault(s.Failure)))
             .ToList();
@@ -140,6 +142,10 @@ public static class FlashReportFactory
         => new(file.Path,
             file.Segments.Sum(s => (long)s.Data.Length),
             ComputeSha256(file.Segments));
+
+    /// <summary>Per-step duration for the report; never negative if the clock steps back.</summary>
+    private static long DurationMs(DateTimeOffset startedAt, DateTimeOffset endedAt)
+        => Math.Max(0, (long)Math.Round((endedAt - startedAt).TotalMilliseconds));
 
     /// <summary>SHA-256 over the segment payloads concatenated in parse order.</summary>
     private static string ComputeSha256(IReadOnlyList<FirmwareImageSegment> segments)

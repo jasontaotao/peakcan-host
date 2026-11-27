@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Collections.ObjectModel;
 using System.IO;
 using PeakCan.Host.Core.Uds.FlashPipeline;
@@ -27,10 +28,14 @@ public sealed record PreflightIssue(
 /// <summary>
 /// 预检结果。<see cref="FirmwareByStep"/> 按已启用步骤的 0 基索引保存一次性解析好的
 /// 固件镜像；只要有阻断项就为空（解析在预检通过后才进行）。
+/// <see cref="FirmwareFiles"/> 与 <see cref="Driver"/> 是同一轮预检产出的冻结输入，
+/// 直接交给 <see cref="FlashRunContext"/>——运行期不再回读 profile 的数组。
 /// </summary>
 public sealed record PreflightResult(
     IReadOnlyList<PreflightIssue> Issues,
-    IReadOnlyDictionary<int, FirmwareImage> FirmwareByStep);
+    IReadOnlyDictionary<int, FirmwareImage> FirmwareByStep,
+    IReadOnlyList<FirmwareImageFile> FirmwareFiles,
+    FlashDriverImage? Driver);
 
 /// <summary>
 /// 共享的寻址退化判定：编程 ResponseId 与诊断 ResponseId 相同时，副栈的 IsoTpLayer
@@ -77,6 +82,26 @@ public static class FlashPreflightChecker
 
         // 把所有固件文件的 segment 摊平，索引与 FlashPanelViewModel.SegmentAtIndex 一致。
         var segments = profile.FirmwareFiles.SelectMany(f => f.Segments).ToList();
+
+        // 报告/上下文用的冻结固件清单：profile 文件在前（保持 SegmentIndex 的扁平顺序），
+        // 旧式 FirmwarePath 解析出的文件追加在后——它们不参与 SegmentIndex 寻址。
+        var firmwareFiles = profile.FirmwareFiles
+            .Select(f => new FirmwareImageFile(
+                f.Path,
+                f.Segments.Select(s => new FirmwareImageSegment(
+                    s.StartAddress, ImmutableArray.Create(s.Data))).ToList()))
+            .ToList();
+        // Windows paths are case-insensitive: the same file spelled differently must not
+        // appear twice in the report.
+        var knownPaths = new HashSet<string>(firmwareFiles.Select(f => f.Path), StringComparer.OrdinalIgnoreCase);
+
+        var driverImage = profile.FlashDriver is { } drv
+            ? new FlashDriverImage(
+                drv.Path,
+                ImmutableArray.Create(drv.Data),
+                drv.Segments.Select(s => new FirmwareImageSegment(
+                    s.StartAddress, ImmutableArray.Create(s.Data))).ToList())
+            : null;
 
         void Blocker(int stepIndex, string stepName, string message) =>
             blockers.Add(new PreflightIssue(PreflightSeverity.Blocker, stepIndex, stepName, message));
@@ -126,8 +151,8 @@ public static class FlashPreflightChecker
             {
                 Blocker(i, step.Kind.ToString(), $"固件文件不存在：{step.FirmwarePath}");
             }
-            // 既没有 SegmentIndex 也没有 FirmwarePath 的步骤不在这里拦——运行期由执行器
-            // 报“没有固件镜像”，保持 Phase 1.1 的既有失败路径。
+            // 既没有 SegmentIndex 也没有 FirmwarePath 的步骤留到第 5 节统一阻断：
+            // spec 2.1 要求每个 DownloadTransfer 都必须能解析到固件，不能等到运行期。
         }
 
         // ---- 4. Erase / Verify：段索引越界 ----
@@ -154,7 +179,7 @@ public static class FlashPreflightChecker
         if (blockers.Count == 0)
         {
             // 同一 FirmwarePath 被多个 DownloadTransfer 引用时只读盘/解析一次。
-            var firmwareByPath = new Dictionary<string, FirmwareImage>(StringComparer.Ordinal);
+            var firmwareByPath = new Dictionary<string, (FirmwareImage Image, FirmwareImageFile File)>(StringComparer.Ordinal);
             for (int i = 0; i < enabled.Count; i++)
             {
                 var step = enabled[i];
@@ -162,9 +187,18 @@ public static class FlashPreflightChecker
 
                 try
                 {
-                    var image = ResolveFirmware(step, segments, firmwareByPath);
-                    if (image is not null)
-                        firmwareByStep[i] = image;
+                    var (image, legacyFile) = ResolveFirmware(step, segments, firmwareByPath);
+                    if (image is null)
+                    {
+                        // spec 2.1：每个 DownloadTransfer 都必须能解析到固件。既没选段也没填
+                        // 旧式路径属于操作员配置错误，必须在建栈前拦下，而不是让执行器兜底。
+                        Blocker(i, step.Kind.ToString(),
+                            "DownloadTransfer 未选择固件段（SegmentIndex）或固件文件路径。");
+                        continue;
+                    }
+                    if (legacyFile is not null && knownPaths.Add(legacyFile.Path))
+                        firmwareFiles.Add(legacyFile);
+                    firmwareByStep[i] = image;
                 }
                 catch (Exception ex) when (ex is IOException
                                                or FormatException
@@ -195,9 +229,14 @@ public static class FlashPreflightChecker
         var issues = new List<PreflightIssue>(blockers.Count + warnings.Count);
         issues.AddRange(blockers);
         issues.AddRange(warnings);
+        // Contract symmetry with FirmwareByStep: a blocked result must not hand downstream
+        // consumers usable-looking firmware/driver inputs.
+        var blocked = blockers.Count > 0;
         return new PreflightResult(
             issues,
-            new ReadOnlyDictionary<int, FirmwareImage>(firmwareByStep));
+            new ReadOnlyDictionary<int, FirmwareImage>(firmwareByStep),
+            blocked ? Array.Empty<FirmwareImageFile>() : firmwareFiles.AsReadOnly(),
+            blocked ? null : driverImage);
     }
 
     private static void CheckSecurityAccess(
@@ -259,29 +298,34 @@ public static class FlashPreflightChecker
         }
     }
 
-    private static FirmwareImage? ResolveFirmware(
+    private static (FirmwareImage? Image, FirmwareImageFile? File) ResolveFirmware(
         FlashStep step,
         List<Segment> segments,
-        Dictionary<string, FirmwareImage> firmwareByPath)
+        Dictionary<string, (FirmwareImage Image, FirmwareImageFile File)> firmwareByPath)
     {
         // Phase 2 主路径：FirmwareFiles + SegmentIndex（与 LoadAllFirmwareAsync 一致）。
         if (step.Download is { SegmentIndex: >= 0 } download)
         {
             var segment = segments[download.SegmentIndex];
-            return FirmwareFileParser.Parse(segment.Data);
+            return (FirmwareFileParser.Parse(segment.Data), null);
         }
 
         // Phase 1.1 兼容路径：按 FirmwarePath 读盘并摊平所有段。
         // 同一路径被多个步骤引用时复用首次解析结果，避免重复读盘。
         if (string.IsNullOrWhiteSpace(step.FirmwarePath))
-            return null;
+            return (null, null);
         if (firmwareByPath.TryGetValue(step.FirmwarePath, out var cached))
             return cached;
 
         var file = FirmwareFileParser.ParseFile(step.FirmwarePath);
         var allBytes = file.Segments.SelectMany(s => s.Data).ToArray();
         var parsed = FirmwareFileParser.Parse(allBytes);
-        firmwareByPath[step.FirmwarePath] = parsed;
-        return parsed;
+        var imageFile = new FirmwareImageFile(
+            step.FirmwarePath,
+            file.Segments.Select(s => new FirmwareImageSegment(
+                s.StartAddress, ImmutableArray.Create(s.Data))).ToList());
+        var result = (parsed, imageFile);
+        firmwareByPath[step.FirmwarePath] = result;
+        return result;
     }
 }

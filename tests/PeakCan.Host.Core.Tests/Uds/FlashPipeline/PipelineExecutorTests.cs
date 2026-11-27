@@ -745,6 +745,27 @@ public sealed class PipelineExecutorTests
     }
 
     [Fact]
+    public async Task ExecuteDetailed_Nrc_Failure_Uses_The_Response_ServiceId()
+    {
+        // DownloadTransfer's kind maps to 0x36, but the rejected request was 0x34
+        // (RequestDownload). The structured Service must come from the response, not the map.
+        var client = new RecordingUdsClient
+        {
+            DownloadBlockLength = 16,
+            ThrowOnNext = new UdsNegativeResponseException(0x34, UdsNegativeResponseCode.ConditionsNotCorrect),
+        };
+        var firmware = FirmwareFileParser.Parse(new byte[] { 0, 1, 2, 3 });
+        var steps = new[] { Step(FlashStepKind.DownloadTransfer) with { MemoryAddress = 0x0800_0000 } };
+
+        var summary = await PipelineExecutor.ExecuteDetailedAsync(client, steps,
+            (_, _) => firmware, null, progress: null, ct: default);
+
+        var failure = summary.Steps.Single(s => s.Failure is not null).Failure!;
+        failure.Service.Should().Be(0x34);
+        failure.Nrc.Should().Be((byte)0x22);
+    }
+
+    [Fact]
     public async Task ExecuteDetailed_Timeout_Is_Classified_From_Type_Not_Message()
     {
         // A timeout that never says the word "timeout" must still classify as Timeout.

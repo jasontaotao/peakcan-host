@@ -47,7 +47,8 @@ public sealed record FlashDriverImage(
 /// cannot affect the run.</item>
 /// <item><see cref="Segments"/> flattens all files in file order, then segment order —
 /// exactly the ordering of <c>FlashPanelViewModel.SegmentAtIndex</c>, so a step's
-/// <c>SegmentIndex</c> keeps its meaning.</item>
+/// <c>SegmentIndex</c> keeps its meaning. Legacy <c>FirmwarePath</c> files are appended
+/// after the profile's files and are never referenced by <c>SegmentIndex</c>.</item>
 /// <item><see cref="FirmwareByStep"/> is keyed by the <b>0-based index into the enabled
 /// step list</b> (the same list <see cref="Steps"/> snapshots, the one the App's
 /// <c>ToSnapshot</c> produces) — not by the profile-wide step index.</item>
@@ -89,6 +90,9 @@ public sealed class FlashRunContext
     /// <summary>
     /// All firmware segments flattened across <see cref="FirmwareFiles"/> (file order,
     /// then segment order) — the frozen equivalent of <c>FlashPanelViewModel.SegmentAtIndex</c>.
+    /// Files parsed from the legacy <c>FirmwarePath</c> are appended after the profile's
+    /// <c>FirmwareFiles</c>, so <c>SegmentIndex</c> values (which only address profile files)
+    /// keep their meaning.
     /// </summary>
     public IReadOnlyList<FirmwareImageSegment> Segments { get; }
 

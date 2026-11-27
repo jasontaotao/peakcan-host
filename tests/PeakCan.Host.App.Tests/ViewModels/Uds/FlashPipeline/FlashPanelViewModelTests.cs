@@ -4,6 +4,7 @@ using System.Linq;
 using FluentAssertions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
+using PeakCan.Host.App.Services;
 using PeakCan.Host.App.ViewModels.Uds;
 using PeakCan.Host.App.ViewModels.Uds.FlashPipeline;
 using PeakCan.HIL.Core;
@@ -272,12 +273,20 @@ public sealed class FlashPanelViewModelTests
     /// Test double for <see cref="IFileDialogService"/> — returns a configurable path
     /// (or null to simulate cancellation).
     /// </summary>
-    private sealed class FakeFileDialogService : IFileDialogService
+    private sealed class FakeFileDialogService : IFileDialogService, ISaveDialogWithDefaultName
     {
         public string? NextOpenResult { get; set; }
         public string? NextSaveResult { get; set; }
+        public string? LastSuggestedSaveName { get; private set; }
         public string? ShowOpenDialog(string filter) => NextOpenResult;
         public string? ShowSaveDialog(string filter, string? defaultExt, string? initialDirectory) => NextSaveResult;
+
+        public string? ShowSaveDialog(
+            string filter, string? defaultExt, string? initialDirectory, string? defaultFileName)
+        {
+            LastSuggestedSaveName = defaultFileName;
+            return NextSaveResult;
+        }
     }
 
     private static FlashViewModelTestContext Create(
@@ -511,30 +520,38 @@ public sealed class FlashPanelViewModelTests
         sec.SecurityAccess.DllPath = typeof(FlashPanelViewModelTests).Assembly.Location;
         sec.SecurityMode = SecurityAccessMode.Dll;
 
-        await ctx.Vm.StartCommand.ExecuteAsync(null);
+        // 预检现在要求每个 DownloadTransfer 都能解析到固件（spec 2.1），补一个合法来源。
+        var tmp = Path.Combine(Path.GetTempPath(), $"sameaddr_{Guid.NewGuid():N}.bin");
+        await File.WriteAllBytesAsync(tmp, new byte[] { 1, 2, 3, 4 });
+        ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.DownloadTransfer)
+            .FirmwarePath = tmp;
+        try
+        {
+            await ctx.Vm.StartCommand.ExecuteAsync(null);
 
-        ctx.Factory.Calls.Should().ContainSingle(
-            "0x7E8 与诊断 0x760 不撞车，守卫不该再按写死的 0x7E8 拦下它");
+            ctx.Factory.Calls.Should().ContainSingle(
+                "0x7E8 与诊断 0x760 不撞车，守卫不该再按写死的 0x7E8 拦下它");
+        }
+        finally { File.Delete(tmp); }
     }
 
     [Fact]
-    public async Task Start_Without_DownloadTransfer_Firmware_Reports_Failed_And_Tears_Down()
+    public async Task Start_Without_DownloadTransfer_Firmware_Is_Blocked_Before_Stack()
     {
         var ctx = Create();
-        // DownloadTransfer enabled but no FirmwarePath → PipelineExecutor throws
-        // InvalidOperationException; VM must catch → status Failed, and stack torn down.
+        // DownloadTransfer enabled but no firmware source → spec 2.1 requires the preflight
+        // to refuse BEFORE the secondary stack exists (not the executor's runtime error).
         var dl = ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.DownloadTransfer);
         dl.MemoryAddress = 0x0800_0000u;   // FirmwarePath empty by default
-        // 预检要求 SecurityAccess 可用（spec 2.1 有意变更），补一个合法 Manual 密钥，
-        // 让本用例仍然走到“缺固件由执行器报错”的既有失败路径。
-        ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.SecurityAccess).SecurityAccess!.ManualKeyHex = "AABBCCDD";
 
         await ctx.Vm.StartCommand.ExecuteAsync(null);
 
         ctx.Vm.Status.Should().Be(FlashStatus.Failed);
+        ctx.Vm.StatusMessage.Should().Contain("未选择固件",
+            "缺固件必须在建栈前暴露，并指名具体步骤");
         ctx.Vm.IsFlashing.Should().BeFalse();
-        ctx.Factory.LastStack.CallOrder.Should().Contain("detach").And.Contain("dispose",
-            "even on failure the stack must be torn down (no native/CAN leaks)");
+        ctx.Factory.Calls.Should().BeEmpty(
+            "预检阻断不得建栈；没有副栈也就不需要 teardown");
     }
 
     // ---- step add/remove (Phase 1.1) ----
@@ -679,10 +696,16 @@ public sealed class FlashPanelViewModelTests
         var ctx = Create(dialog);
         var sec = ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.SecurityAccess);
         ctx.Vm.SelectedStep = sec;
+        var raised = new List<string?>();
+        sec.PropertyChanged += (_, e) => raised.Add(e.PropertyName);
 
         ctx.Vm.SelectDllCommand.Execute(null);
 
         sec.DllPath.Should().Be(@"C:\oem\seedkey.dll");
+        sec.SecurityAccess!.DllPath.Should().Be(@"C:\oem\seedkey.dll",
+            "UI 绑定的是分组字段；只写扁平字段会让预检/执行器看不到所选 DLL");
+        raised.Should().Contain(nameof(FlashStep.SecurityAccess),
+            "分组字段被替换后必须通知，否则绑定 TextBox 不会刷新");
     }
 
     [Fact]
@@ -1189,14 +1212,18 @@ public sealed class FlashPanelViewModelTests
         {
             var dl = ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.DownloadTransfer);
             dl.FirmwarePath = tmp;
+            ctx.Vm.CurrentProfile.AutoResetOnFailure = false;
 
             // StartAsync 的预检/上下文/建栈是同步阶段：返回时上下文已冻结。
             var run = ctx.Vm.StartAsync();
             dl.FirmwarePath = null!;                // 运行中改配置
+            ctx.Vm.CurrentProfile.AutoResetOnFailure = true;
 
             await run;
             ctx.Vm.Status.Should().Be(FlashStatus.Success);
             ctx.Vm.RunContext.Should().NotBeNull("预检通过后必须冻结执行上下文");
+            ctx.Vm.RunContext!.AutoResetOnFailure.Should().BeFalse(
+                "运行中改 profile 的 AutoReset 不得影响已冻结的执行上下文");
         }
         finally { File.Delete(tmp); }
     }
@@ -1266,6 +1293,31 @@ public sealed class FlashPanelViewModelTests
             ctx.Vm.IsConfigEditable.Should().BeTrue("运行结束后配置必须恢复可编辑");
         }
         finally { File.Delete(tmp); }
+    }
+
+    [Fact]
+    public void IsFlashing_Change_Refreshes_Firmware_Driver_And_Move_Commands()
+    {
+        // spec 2.2：IsConfigEditable 及依赖它的命令必须同步刷新。这些命令的 CanExecute
+        // 都读 !IsFlashing，缺少 NotifyCanExecuteChangedFor 时 UI 容器虽灰但命令仍可执行。
+        var ctx = Create();
+        var commands = new System.Windows.Input.ICommand[]
+        {
+            ctx.Vm.AddFirmwareFileCommand,
+            ctx.Vm.RemoveFirmwareFileCommand,
+            ctx.Vm.AddFlashDriverCommand,
+            ctx.Vm.RemoveFlashDriverCommand,
+            ctx.Vm.MoveUpCommand,
+            ctx.Vm.MoveDownCommand,
+        };
+        var raised = new HashSet<System.Windows.Input.ICommand>();
+        foreach (var command in commands)
+            command.CanExecuteChanged += (_, _) => raised.Add(command);
+
+        ctx.Vm.IsFlashing = true;
+
+        raised.Should().BeEquivalentTo(commands,
+            "IsFlashing 变化必须刷新所有依赖它的命令");
     }
 
     [Fact]
@@ -1821,9 +1873,10 @@ public sealed class FlashPanelViewModelTests
 
             await ctx.Vm.StartAsync();
 
-            // FlashStatus 没有 Timeout 值：超时对运营者就是失败，但文案保留原始消息。
+            // FlashStatus 没有 Timeout 值：超时对运营者就是失败，文案必须写明"超时/无响应"，
+            // 同时保留原始异常消息便于定位。
             ctx.Vm.Status.Should().Be(FlashStatus.Failed);
-            ctx.Vm.StatusMessage.Should().Be("ecu timeout");
+            ctx.Vm.StatusMessage.Should().StartWith("超时/无响应").And.Contain("ecu timeout");
         }
         finally { File.Delete(tmp); }
     }
@@ -2209,6 +2262,8 @@ public sealed class FlashPanelViewModelTests
 
             dialog.NextSaveResult = jsonPath;
             await ctx.Vm.ExportReportCommand.ExecuteAsync(null);
+            dialog.LastSuggestedSaveName.Should().MatchRegex(@"^flash-report-\d{8}-\d{6}$",
+                "spec 2.4：保存对话框的默认文件名必须含时间戳");
             File.Exists(jsonPath).Should().BeTrue("选 .json 必须写 JSON");
             var json = await File.ReadAllTextAsync(jsonPath);
             json.Should().Contain(ctx.Vm.LastReport.RunId.ToString()).And.NotContain("AABBCCDD");

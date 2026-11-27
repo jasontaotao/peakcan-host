@@ -254,21 +254,29 @@ internal sealed class SecondaryFlashStackFactory : ISecondaryFlashStackFactory
         // never consults the injected algorithm, so Placeholder is a safe inert stand-in.
         // Auto mode is refused by the VM BEFORE Build is called (Phase 1 placeholder); if a
         // snapshot with Auto ever reaches here it is a programming error — refuse defensively.
+        // Phase 2: the grouped snapshot is the operator-edited source of truth (the UI
+        // binds SecurityAccess.Mode/DllPath). The flat fields are legacy fallbacks and
+        // are only synced at FlashStep construction, so reading them here made a step
+        // switched to Dll in the UI build the Manual placeholder algorithm. Preflight
+        // and the executor already read grouped-first; do the same here.
+        var securityMode = securityStep.SecurityAccess?.Mode ?? securityStep.SecurityMode;
+        var dllPath = securityStep.SecurityAccess?.DllPath ?? securityStep.DllPath;
+
         DllKeyDerivationAlgorithm? dllKey = null;
         IKeyDerivationAlgorithm keyAlgo;
-        if (securityStep.SecurityMode == SecurityAccessMode.Dll)
+        if (securityMode == SecurityAccessMode.Dll)
         {
-            if (string.IsNullOrWhiteSpace(securityStep.DllPath))
+            if (string.IsNullOrWhiteSpace(dllPath))
             {
                 // Dispose the IsoTpLayer we just built so no handle leaks before the throw.
                 isoTp.Dispose();
                 throw new InvalidOperationException(
                     "SecurityAccess Dll mode selected but no OEM DLL path was provided.");
             }
-            dllKey = new DllKeyDerivationAlgorithm(securityStep.DllPath);
+            dllKey = new DllKeyDerivationAlgorithm(dllPath);
             keyAlgo = dllKey;
         }
-        else if (securityStep.SecurityMode == SecurityAccessMode.Auto)
+        else if (securityMode == SecurityAccessMode.Auto)
         {
             isoTp.Dispose();
             throw new NotImplementedException(

@@ -174,6 +174,39 @@ public sealed class SecondaryFlashStackTests
         // pair's default values directly.
     }
 
+    // ---- Phase 2: grouped snapshot is the source of truth (UI binds SecurityAccess.*) ----
+
+    [Fact]
+    public void Build_Reads_Grouped_Download_Mode_Over_Stale_Flat_Fields()
+    {
+        // UI 编辑分组字段；扁平字段只在构造时同步。分组=Dll + 空路径必须走 Dll 分支
+        // 并在 native load 前拒绝——若读旧扁平 Manual 会静默建出占位算法。
+        var step = SecurityStep(SecurityAccessMode.Manual) with
+        {
+            SecurityAccess = new SecurityAccessSnapshot(
+                0x01, SecurityAccessMode.Dll, ManualKeyHex: "", DllPath: "", SeedLength: null),
+        };
+
+        var act = () => CreateFactory().Build(step, Profile.ProgrammingCanId);
+
+        act.Should().Throw<InvalidOperationException>().WithMessage("*DLL path*");
+    }
+
+    [Fact]
+    public void Build_Reads_Grouped_Manual_Mode_Over_Stale_Flat_Dll()
+    {
+        // 反向：分组=Manual 时不得因为旧扁平字段是 Dll + 空路径而拒绝启动。
+        var step = SecurityStep(SecurityAccessMode.Dll, dllPath: "") with
+        {
+            SecurityAccess = new SecurityAccessSnapshot(
+                0x01, SecurityAccessMode.Manual, ManualKeyHex: "AABB", DllPath: "", SeedLength: null),
+        };
+
+        var act = () => CreateFactory().Build(step, Profile.ProgrammingCanId);
+
+        act.Should().NotThrow();
+    }
+
     // ---- Dll mode: missing path refuses BEFORE native load ----
 
     [Fact]

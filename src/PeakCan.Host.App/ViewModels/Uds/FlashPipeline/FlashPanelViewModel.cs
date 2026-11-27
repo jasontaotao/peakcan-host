@@ -1,4 +1,3 @@
-using System.Collections.Immutable;
 using System.Collections.ObjectModel;
 using System.IO;
 using System.Text.Json;
@@ -89,6 +88,12 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
     [NotifyCanExecuteChangedFor(nameof(ExportReportCommand))]
     [NotifyCanExecuteChangedFor(nameof(AddStepCommand))]
     [NotifyCanExecuteChangedFor(nameof(RemoveStepCommand))]
+    [NotifyCanExecuteChangedFor(nameof(AddFirmwareFileCommand))]
+    [NotifyCanExecuteChangedFor(nameof(RemoveFirmwareFileCommand))]
+    [NotifyCanExecuteChangedFor(nameof(AddFlashDriverCommand))]
+    [NotifyCanExecuteChangedFor(nameof(RemoveFlashDriverCommand))]
+    [NotifyCanExecuteChangedFor(nameof(MoveUpCommand))]
+    [NotifyCanExecuteChangedFor(nameof(MoveDownCommand))]
     [NotifyCanExecuteChangedFor(nameof(SelectDllCommand))]
     [NotifyCanExecuteChangedFor(nameof(SelectFirmwareCommand))]
     [NotifyCanExecuteChangedFor(nameof(SaveProfileCommand))]
@@ -499,14 +504,8 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
                 var context = FlashRunContext.Create(
                     runId,
                     enabled.Select(ToSnapshot).ToList(),
-                    CurrentProfile.FirmwareFiles.Select(f => new FirmwareImageFile(f.Path,
-                        f.Segments.Select(s => new FirmwareImageSegment(s.StartAddress,
-                            ImmutableArray.Create(s.Data))).ToList())).ToList(),
-                    CurrentProfile.FlashDriver is { } drv
-                        ? new FlashDriverImage(drv.Path, ImmutableArray.Create(drv.Data),
-                            drv.Segments.Select(s => new FirmwareImageSegment(s.StartAddress,
-                                ImmutableArray.Create(s.Data))).ToList())
-                        : null,
+                    preflight.FirmwareFiles,
+                    preflight.Driver,
                     preflight.FirmwareByStep,
                     CurrentProfile.ProgrammingCanId,
                     CurrentProfile.AutoResetOnFailure);
@@ -679,8 +678,17 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
                     finalStatusMessage = MapProgressMessage(FlashStatus.Cancelled, null, StatusMessage);
                     break;
 
-                // Timeout has no dedicated FlashStatus — it is a failure for the operator.
+                // Timeout has no dedicated FlashStatus — it is a failure for the operator, but
+                // the UI copy must say "超时/无响应" (spec 2.3): "no response" is a P2 timeout.
                 case FlashRunOutcome.Timeout:
+                    if (summary.Exception is { } timeoutFailure)
+                        _logger.LogError(timeoutFailure, "Flash run {RunId} timed out.", context.RunId);
+                    finalStatus = FlashStatus.Failed;
+                    finalStatusMessage = summary.Exception is { } timeout
+                        ? $"超时/无响应：{timeout.Message}"
+                        : "超时/无响应：ECU 未在 P2 时间内响应。";
+                    break;
+
                 case FlashRunOutcome.Failed:
                 default:
                     if (summary.Exception is { } failure)
@@ -1073,8 +1081,9 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
     // ---- file browse (Phase 1.1) ----
 
     /// <summary>
-    /// Browse for the OEM SecurityAccess DLL. Writes to the selected SecurityAccess step's
-    /// <see cref="FlashStep.DllPath"/>. No-op if the selected step is not SecurityAccess
+    /// Browse for the OEM SecurityAccess DLL. Writes the grouped (UI binding source) and flat
+    /// <see cref="FlashStep.DllPath"/> fields via <see cref="FlashStep.SetDllPath"/>.
+    /// No-op if the selected step is not SecurityAccess
     /// (CanExecute guards this) or the user cancels the dialog.
     /// </summary>
     [RelayCommand(CanExecute = nameof(CanSelectDll))]
@@ -1083,7 +1092,10 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
         var path = _fileDialog.ShowOpenDialog("DLL files (*.dll)|*.dll|All files|*.*");
         if (path is null) return;
         if (SelectedStep is { Kind: FlashStepKind.SecurityAccess } step)
-            step.DllPath = path;
+        {
+            // 分组字段是 UI 与预检/执行器的真实来源；helper 同时写扁平字段并刷新嵌套绑定。
+            step.SetDllPath(path);
+        }
     }
 
     /// <summary>
@@ -1194,8 +1206,13 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
         var report = LastReport;
         if (report is null) return;
 
-        var path = _fileDialog.ShowSaveDialog(
-            "刷写报告 (*.json)|*.json|Markdown (*.md)|*.md", ".json", null);
+        // spec 2.4：默认文件名含时间戳。共享接口不支持建议文件名，WPF 实现通过
+        // ISaveDialogWithDefaultName 提供；其他实现回退到原三参调用。
+        const string filter = "刷写报告 (*.json)|*.json|Markdown (*.md)|*.md";
+        var suggestedName = $"flash-report-{DateTimeOffset.Now:yyyyMMdd-HHmmss}";
+        var path = _fileDialog is ISaveDialogWithDefaultName namedDialog
+            ? namedDialog.ShowSaveDialog(filter, ".json", null, suggestedName)
+            : _fileDialog.ShowSaveDialog(filter, ".json", null);
         if (path is null) return;  // user cancelled
 
         try
