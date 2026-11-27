@@ -101,6 +101,98 @@ public sealed partial class BenchCyclicScheduler : IDisposable
         lock (_gate) { StopInner(reason); }
     }
 
+    /// <summary>
+    /// 「发送一次」：对当前发送计划执行一拍，工作在 worker 上而不是 timer 线程。
+    /// <para>
+    /// 周期运行中直接拒绝（避免叠加帧）；执行前校验计划通道 = 当前活动通道。
+    /// 与周期拍共用 <see cref="TryBuildFrame"/>，因此同一计划的单次帧与周期帧逐字节相同。
+    /// </para>
+    /// <para>
+    /// 并发窗口说明：本方法只保证「点击时未运行」与「每帧发送前仍未运行」。
+    /// 与 <see cref="Start"/> 交错时最多多发一帧——真正消除需要 Start 等待
+    /// 单次发送完成，超出本接口范围，故接受该代价。
+    /// </para>
+    /// </summary>
+    public Task<BenchSendOnceResult> SendOnceAsync(Func<BenchSendPlan?> planProvider)
+    {
+        ArgumentNullException.ThrowIfNull(planProvider);
+
+        lock (_gate)
+        {
+            if (_isRunning)
+                return Task.FromResult(new BenchSendOnceResult(false, "周期发送中", EmptyErrors));
+        }
+
+        return Task.Run(() => RunSendOnce(planProvider));
+    }
+
+    /// <summary>worker 线程：构建计划 → 校验通道 → 逐目标构建并发送。</summary>
+    private BenchSendOnceResult RunSendOnce(Func<BenchSendPlan?> planProvider)
+    {
+        BenchSendPlan? plan;
+        try { plan = planProvider(); }
+        catch (Exception ex)
+        {
+            LogPlanProviderThrew(_logger, ex);
+            return new BenchSendOnceResult(false, ex.Message, EmptyErrors);
+        }
+
+        if (plan is null)
+            return new BenchSendOnceResult(false, "没有可发送的报文", EmptyErrors);
+
+        var active = _sendService.ActiveChannel?.Id;
+        if (active is null)
+            return new BenchSendOnceResult(false, "无活动通道", EmptyErrors);
+        if (active.Value != plan.ChannelId)
+            return new BenchSendOnceResult(false, "活动通道已变化，请重试", EmptyErrors);
+
+        var errors = new Dictionary<string, string>(StringComparer.Ordinal);
+        var sent = 0;
+        foreach (var target in plan.Targets)
+        {
+            if (target.ArmedValues.Count == 0) continue;
+
+            lock (_gate)
+            {
+                // 构建/发送期间用户启动了周期：放弃剩余帧，避免与周期拍叠加。
+                if (_isRunning)
+                    return new BenchSendOnceResult(false, "周期发送中", errors);
+            }
+            var current = _sendService.ActiveChannel?.Id;
+            if (current is null || current.Value != plan.ChannelId)
+                return new BenchSendOnceResult(false, "活动通道已变化，请重试", errors);
+
+            try
+            {
+                if (!TryBuildFrame(plan.ChannelId, target, out var frame, out var error))
+                {
+                    errors[target.Message.Name] = error!;
+                    continue;
+                }
+                var result = _sendService.SendAsync(frame).AsTask().GetAwaiter().GetResult();
+                if (result.IsSuccess) sent++;
+                else errors[target.Message.Name] = result.Error?.Message ?? "发送失败";
+            }
+            catch (DbcSignalEncodeException ex)
+            {
+                errors[target.Message.Name] = ex.Message;
+            }
+            catch (Exception ex)
+            {
+                errors[target.Message.Name] = ex.Message;
+                LogTargetThrew(_logger, ex, target.Message.Name);
+            }
+        }
+
+        return new BenchSendOnceResult(
+            sent > 0 && errors.Count == 0,
+            errors.Count == 0 ? null : "部分报文未发送",
+            errors);
+    }
+
+    private static readonly IReadOnlyDictionary<string, string> EmptyErrors =
+        new Dictionary<string, string>();
+
     public void Dispose()
     {
         lock (_gate) { StopInner(BenchStopReason.AppShutdown); }
@@ -145,7 +237,7 @@ public sealed partial class BenchCyclicScheduler : IDisposable
             {
                 var error = $"计划通道 {plan.ChannelId} 与当前通道 {activeId?.ToString() ?? "<none>"} 不一致，跳过发送";
                 foreach (var target in plan.Targets)
-                    RecordGroupError(target.Message.Name, error);
+                    RecordGroupError(target.Message.Name, error, gen);
                 return;
             }
 
@@ -235,17 +327,13 @@ public sealed partial class BenchCyclicScheduler : IDisposable
     {
         try
         {
-            if (!TryBuildValues(channelId, target, out var values, out var baseline, out var error))
+            if (!TryBuildFrame(channelId, target, out var frame, out var error))
             {
                 // 拒绝发送：不计入成功/失败计数，只标该组（spec §7.4）。
-                RecordGroupError(target.Message.Name, error!);
+                RecordGroupError(target.Message.Name, error!, gen);
                 return SendOutcome.Skipped;
             }
 
-            var payload = _encoder.Encode(target.Message, values);
-            // Encode 从全 0 起算，未覆盖的位（保留位、CRC 以外的无名字节）必须沿用基线。
-            PreserveBaselineBits(target.Message, target, baseline.Span, payload);
-            var frame = DbcFrameFactory.Create(target.Message, payload, channelId);
             var result = _sendService.SendAsync(frame).AsTask().GetAwaiter().GetResult();
             lock (_gate)
             {
@@ -260,15 +348,34 @@ public sealed partial class BenchCyclicScheduler : IDisposable
         catch (DbcSignalEncodeException ex)
         {
             // 编码失败：标红、跳过、不停表、不计发送失败（spec §7.5）。
-            RecordGroupError(target.Message.Name, ex.Message);
+            RecordGroupError(target.Message.Name, ex.Message, gen);
             return SendOutcome.Skipped;
         }
         catch (Exception ex)
         {
-            RecordGroupError(target.Message.Name, ex.Message);
+            RecordGroupError(target.Message.Name, ex.Message, gen);
             LogTargetThrew(_logger, ex, target.Message.Name);
             return SendOutcome.Skipped;
         }
+    }
+
+    /// <summary>
+    /// 单帧构建的唯一入口：回填基线 → 武装值覆盖 → 编码 → 用基线逐位保留
+    /// 未被武装信号覆盖的位 → 造帧。周期拍与单次发送都走这里，
+    /// 保证同一计划的两条路径逐字节一致。不触碰计数、不写组错误。
+    /// </summary>
+    private bool TryBuildFrame(
+        ChannelId channelId, BenchSendTarget target, out CanFrame frame, out string? error)
+    {
+        frame = default;
+        if (!TryBuildValues(channelId, target, out var values, out var baseline, out error))
+            return false;
+
+        var payload = _encoder.Encode(target.Message, values);
+        // Encode 从全 0 起算，未覆盖的位（保留位、CRC 以外的无名字节）必须沿用基线。
+        PreserveBaselineBits(target.Message, target, baseline.Span, payload);
+        frame = DbcFrameFactory.Create(target.Message, payload, channelId);
+        return true;
     }
 
     /// <summary>
@@ -441,9 +548,17 @@ public sealed partial class BenchCyclicScheduler : IDisposable
         lock (_gate) { _groupErrors.Remove(messageName); }
     }
 
-    internal void RecordGroupError(string messageName, string error)
+    /// <summary>
+    /// 写入组错误（粘性）。只接受当前代号的在跑 tick：Stop→Start 之后仍走到
+    /// 错误分支的陈旧 tick 不得把红字盖进新一轮。
+    /// </summary>
+    internal void RecordGroupError(string messageName, string error, long gen)
     {
-        lock (_gate) { _groupErrors[messageName] = error; }
+        lock (_gate)
+        {
+            if (!_isRunning || gen != _generation) return;
+            _groupErrors[messageName] = error;
+        }
     }
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Bench scheduler plan provider threw")]
