@@ -279,8 +279,10 @@
                             <TextBlock Text="{Binding FeedbackValueText}" FontSize="10"
                                        FontWeight="SemiBold"
                                        Foreground="{StaticResource TextPrimary}" />
+                            <!-- 分隔符只在后一段存在时出现，避免无反馈时留下「 · 」。 -->
                             <TextBlock Text=" · " FontSize="10"
-                                       Foreground="{StaticResource TextSecondary}" />
+                                       Foreground="{StaticResource TextSecondary}"
+                                       Visibility="{Binding FeedbackAgeText, Converter={StaticResource TextToVis}}" />
                             <TextBlock Text="{Binding FeedbackAgeText}" FontSize="10">
                                 <TextBlock.Style>
                                     <Style TargetType="TextBlock">
@@ -293,8 +295,11 @@
                                     </Style>
                                 </TextBlock.Style>
                             </TextBlock>
+                            <TextBlock Text=" · " FontSize="10"
+                                       Foreground="{StaticResource TextSecondary}"
+                                       Visibility="{Binding FeedbackDeltaText, Converter={StaticResource TextToVis}}" />
                             <TextBlock Text="{Binding FeedbackDeltaText}" FontSize="10"
-                                       FontWeight="SemiBold" Margin="4,0,0,0"
+                                       FontWeight="SemiBold"
                                        Foreground="{StaticResource WarnText}"
                                        Visibility="{Binding FeedbackDeltaText, Converter={StaticResource TextToVis}}" />
                         </WrapPanel>
@@ -459,7 +464,7 @@
                                 <DataTrigger Binding="{Binding IsRunning}" Value="True">
                                     <Setter Property="Foreground" Value="{StaticResource Ok}" />
                                 </DataTrigger>
-                                <DataTrigger Binding="{Binding StatusIsError}" Value="True">
+                                <DataTrigger Binding="{Binding StatusDisplayIsError}" Value="True">
                                     <Setter Property="Foreground" Value="{StaticResource Error}" />
                                 </DataTrigger>
                             </Style.Triggers>

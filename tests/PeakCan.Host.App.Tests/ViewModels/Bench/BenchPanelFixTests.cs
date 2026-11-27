@@ -87,6 +87,52 @@ public sealed class BenchPanelFixTests
         h.Vm.StatusDisplay.Should().StartWith("● 已停止");
     }
 
+    [Fact]
+    public async Task SendOnce_Failure_Surfaces_A_Visible_Error_Status()
+    {
+        using var h = new BenchPanelHarness();
+        h.SendService.ActiveChannel = null;
+        h.Vm.AddSignals(new[] { (0x3A1u, "SOC") }, BenchCardRole.Ctrl);
+
+        await h.Vm.SendOnceCommand.ExecuteAsync(null);
+
+        h.Vm.StatusText.Should().NotBe("未启动");
+        h.Vm.StatusIsError.Should().BeTrue("单次发送失败没有组错误通道，状态区必须标红");
+        h.Vm.StatusDisplay.Should().Contain("没有可发送的报文");
+        h.Vm.StatusDisplay.Should().StartWith("● ");
+    }
+
+    [Fact]
+    public async Task SendOnce_Failure_Status_Falls_Back_To_Saved_After_Ttl()
+    {
+        using var h = new BenchPanelHarness();
+        h.SendService.ActiveChannel = null;
+        h.Vm.AddSignals(new[] { (0x3A1u, "SOC") }, BenchCardRole.Ctrl);
+        await h.Vm.SendOnceCommand.ExecuteAsync(null);
+        h.Vm.StatusDisplay.Should().Contain("没有可发送的报文", "前提：失败文案先可见");
+
+        h.Advance(5001);
+        h.Vm.PollSchedulerStatus();
+
+        h.Vm.StatusDisplay.Should().Be("已保存");
+        h.Vm.StatusIsError.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Period_Out_Of_Range_Shows_A_Visible_Error_Status()
+    {
+        using var h = new BenchPanelHarness();
+        h.Vm.AddSignals(new[] { (0x3A1u, "SOC") }, BenchCardRole.Ctrl);
+        h.Vm.Groups[0].Cards[0].IsArmed = true;
+        h.Vm.PeriodMs = 0;
+
+        await h.Vm.StartCommand.ExecuteAsync(null);
+
+        h.Vm.StatusText.Should().Contain("周期必须");
+        h.Vm.StatusIsError.Should().BeTrue();
+        h.Vm.StatusDisplay.Should().Contain("周期必须");
+    }
+
     // ---- §5.1 状态区 ----
 
     [Fact]
@@ -201,6 +247,22 @@ public sealed class BenchPanelFixTests
         card.FeedbackAgeText.Should().Be("0.12s 前未收到");
         card.FeedbackDeltaText.Should().BeNull("停更时数值不可信，不显示差值");
         card.FeedbackIsStale.Should().BeTrue();
+    }
+
+    [Fact]
+    public void Toggling_Hex_Does_Not_Silently_Drop_An_Edit_Error()
+    {
+        var card = new BenchCardViewModel(
+            BenchCardRole.Ctrl, "M", "SOC", Sig(max: 100), null, feedback: 10);
+
+        card.BeginEdit();
+        card.DisplayValueText = "999";
+        card.EditError.Should().NotBeNull("前提：先制造越界错误");
+
+        card.IsHex = true;
+
+        card.EditError.Should().NotBeNull("切换 hex/dec 不得吞掉错误；用户下一次编辑才清");
+        card.Value.Should().Be(10, "错误仍未清，Value 也不能被切换动作改变");
     }
 
     // ---- §5.3 枚举未定义 raw ----

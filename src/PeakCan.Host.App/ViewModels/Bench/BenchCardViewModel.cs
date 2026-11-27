@@ -156,7 +156,8 @@ public sealed partial class BenchCardViewModel : ObservableObject
 
     partial void OnIsHexChanged(bool value)
     {
-        EditError = null;
+        // 不在这里清 EditError：切换 hex/dec 不能把刚才的越界/解析错误悄悄吞掉，
+        // 错误保留到用户下一次编辑或成功提交（spec §5.3）。
         OnPropertyChanged(nameof(DisplayValueText));
     }
 

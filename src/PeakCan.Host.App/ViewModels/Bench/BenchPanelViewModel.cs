@@ -76,6 +76,18 @@ public sealed partial class BenchPanelViewModel : ObservableObject
     /// <summary>「全部停发」是用户动作：轮询不得把它改写成通用的「已停止」，直到再次启动。</summary>
     private bool _stoppedAllByUser;
 
+    /// <summary>用户可见状态文案的保留时长；超过后状态区回落「已保存」（spec §5.1）。</summary>
+    private const int StatusMessageTtlMs = 5000;
+
+    /// <summary>最近一次写 <see cref="StatusText"/> 的时刻；0 = 从未写过（初始文案不算瞬态消息）。</summary>
+    private long _statusTextAt;
+
+    /// <summary>轮询已上报过的停表原因：只在原因变化时改写文案，避免覆盖 SendOnce/添加信号的结果。</summary>
+    private BenchStopReason? _lastReportedStopReason;
+
+    /// <summary>调度器是否因错误原因（无通道/通道切换/发送失败）停表——优先于瞬态消息。</summary>
+    private bool _errorStop;
+
     /// <summary>
     /// DBC 重载代号：确认框开着时发生重载，用户确认的清单已过期，
     /// 不能再把那份旧计划交给调度器（否则按旧定义发帧）。
@@ -143,19 +155,30 @@ public sealed partial class BenchPanelViewModel : ObservableObject
         : "无通道";
 
     /// <summary>
-    /// 工具条右侧状态：运行中「● N 组周期中 · 最后发送 … · 通道 …」；
-    /// 错误停表只显示红色原因；空闲显示灰色「已保存」（spec §5.1）。
+    /// 工具条右侧状态。显示优先级（spec §5.1）：
+    /// 错误停表（红） → 运行中（`● N 组周期中 · 最后发送 … · 通道 …`）
+    /// → 最近 5 秒内的 StatusText（红/灰取决于 <see cref="StatusIsError"/>）
+    /// → 空闲「已保存」（灰）。
     /// </summary>
     public string StatusDisplay
     {
         get
         {
-            if (StatusIsError) return $"● {StatusText}";
-            return IsRunning
-                ? $"● {StatusText} · 最后发送 {LastSendAgeText} · {ChannelText}"
-                : "已保存";
+            if (_errorStop) return $"● {StatusText}";
+            if (IsRunning) return $"● {StatusText} · 最后发送 {LastSendAgeText} · {ChannelText}";
+            if (IsStatusTextFresh) return $"● {StatusText}";
+            return "已保存";
         }
     }
+
+    /// <summary>状态区当前显示的内容是否应着红色（错误停表或瞬态错误消息）。</summary>
+    public bool StatusDisplayIsError => _errorStop
+        || (!IsRunning && IsStatusTextFresh && StatusIsError);
+
+    /// <summary>StatusText 是否在保留窗口内（初始「未启动」不算瞬态消息）。</summary>
+    private bool IsStatusTextFresh => _statusTextAt != 0
+        && StatusText.Length > 0
+        && _now() - _statusTextAt <= StatusMessageTtlMs;
 
     /// <summary>启动按钮是否可用（spec §5.1）：有活动通道 + 至少一张已武装控制卡。</summary>
     public bool CanStart => StartDisabledReason is null;
@@ -189,13 +212,18 @@ public sealed partial class BenchPanelViewModel : ObservableObject
 
     partial void OnIsRunningChanged(bool value)
     {
-        OnPropertyChanged(nameof(StatusDisplay));
+        RefreshStatusDisplay();
         RefreshStartCommand();
     }
 
-    partial void OnStatusTextChanged(string value) => OnPropertyChanged(nameof(StatusDisplay));
+    partial void OnStatusTextChanged(string value)
+    {
+        // 每次写入都是一条新的瞬态消息；初始字段初始化不经过这里（_statusTextAt 保持 0）。
+        _statusTextAt = _now();
+        RefreshStatusDisplay();
+    }
 
-    partial void OnLastSendAgeTextChanged(string value) => OnPropertyChanged(nameof(StatusDisplay));
+    partial void OnLastSendAgeTextChanged(string value) => RefreshStatusDisplay();
 
     [ObservableProperty] private int _periodMs = 100;
     [ObservableProperty] private bool _isRunning;
@@ -431,6 +459,8 @@ public sealed partial class BenchPanelViewModel : ObservableObject
         var result = AddSignals(RemapPickerIds(picked, doc), dialog.SelectedRole);
         var added = picked.Count - result.Skipped.Count;
         StatusText = FormatAddResult(added, result.Skipped);
+        // 添加结果（含跳过/重复）是信息，不是错误；清掉上一条错误着色。
+        SetStatusError(false);
     }
 
     /// <summary>
@@ -470,6 +500,7 @@ public sealed partial class BenchPanelViewModel : ObservableObject
         if (result.IsSuccess)
         {
             StatusText = "已发送一次";
+            SetStatusError(false);
             return;
         }
 
@@ -477,6 +508,9 @@ public sealed partial class BenchPanelViewModel : ObservableObject
             ? string.Empty
             : $"：{string.Join("；", result.GroupErrors.Select(e => $"{e.Key} {e.Value}"))}";
         StatusText = $"{result.Error ?? "发送失败"}{detail}";
+        // 单次发送失败没有组错误通道（调度器不写 _groupErrors）：必须由状态
+        // 区承载，且要可见到用户看到为止（瞬态 5 秒，spec §5.1）。
+        SetStatusError(true);
     }
 
     /// <summary>启动周期发送（确认框 owner 由视图注入的 <see cref="OwnerProvider"/> 提供）。</summary>
@@ -488,6 +522,7 @@ public sealed partial class BenchPanelViewModel : ObservableObject
         if (PeriodMs is < 1 or > 60000)
         {
             StatusText = "周期必须在 1..60000 ms";
+            SetStatusError(true);
             return;
         }
         await StartAsync(OwnerProvider?.Invoke()).ConfigureAwait(true);
@@ -501,6 +536,8 @@ public sealed partial class BenchPanelViewModel : ObservableObject
         IsRunning = false;
         StatusText = "已停止";
         SetStatusError(false);
+        SetErrorStop(false);
+        _lastReportedStopReason = null;
     }
 
     private static string FormatAddResult(int added, IReadOnlyList<AddSignalSkip> skipped)
@@ -545,10 +582,26 @@ public sealed partial class BenchPanelViewModel : ObservableObject
     /// <summary>错误停表（无通道/切换/发送失败）→ 红字；其它停表/空闲 → 灰字。</summary>
     private void SetStatusError(bool value)
     {
-        if (StatusIsError == value) return;
-        StatusIsError = value;
-        OnPropertyChanged(nameof(StatusIsError));
+        if (StatusIsError != value)
+        {
+            StatusIsError = value;
+            OnPropertyChanged(nameof(StatusIsError));
+        }
+        RefreshStatusDisplay();
+    }
+
+    /// <summary>调度器错误停表标记（优先于瞬态消息；只在状态转换时改）。</summary>
+    private void SetErrorStop(bool value)
+    {
+        if (_errorStop == value) return;
+        _errorStop = value;
+        RefreshStatusDisplay();
+    }
+
+    private void RefreshStatusDisplay()
+    {
         OnPropertyChanged(nameof(StatusDisplay));
+        OnPropertyChanged(nameof(StatusDisplayIsError));
     }
 
     /// <summary>调度器 planProvider：无锁读最新快照，不触碰 VM 的 Observable 集合。</summary>
@@ -626,6 +679,12 @@ public sealed partial class BenchPanelViewModel : ObservableObject
             Volatile.Write(ref _startInFlight, 0);
             // 启动成功/失败/取消都会改变启动按钮可用性与状态区文案。
             SetStatusError(StatusText == "无活动通道" && _sendService.ActiveChannel is null);
+            if (IsRunning)
+            {
+                // 新一周期开始：上一轮的错误停表标记立即失效（不必等下一拍轮询）。
+                SetErrorStop(false);
+                _lastReportedStopReason = null;
+            }
             UpdateLastSendAgeText();
             RefreshStartCommand();
         }
@@ -824,6 +883,8 @@ public sealed partial class BenchPanelViewModel : ObservableObject
         IsRunning = false;
         StatusText = "已停止";
         SetStatusError(false);
+        SetErrorStop(false);
+        _lastReportedStopReason = null;
     }
 
     public void StopAllGroups()
@@ -843,6 +904,8 @@ public sealed partial class BenchPanelViewModel : ObservableObject
         IsRunning = false;
         _stoppedAllByUser = true;
         SetStatusError(false);
+        SetErrorStop(false);
+        _lastReportedStopReason = null;
         SaveLayout();
         RefreshPlan();
         RefreshStartCommand();
@@ -865,33 +928,53 @@ public sealed partial class BenchPanelViewModel : ObservableObject
                 : status.IsRunning ? "周期中" : "未启动";
         }
 
-        if (!status.IsRunning && status.StopReason is { } reason)
-        {
-            StatusText = reason switch
-            {
-                BenchStopReason.NoChannel => "已停止（无通道）",
-                BenchStopReason.ChannelChanged => "已停止（通道已切换）",
-                BenchStopReason.SendFailures => "已停止（发送失败）",
-                BenchStopReason.DbReload => "已停止（DBC 已重载）",
-                BenchStopReason.Manual when _stoppedAllByUser => "已全部停发",
-                _ => "已停止",
-            };
-            IsRunning = false;
-        }
-        else
-        {
-            IsRunning = status.IsRunning;
-        }
-
-        // 状态区分段：最后发送时间（33ms 也会刷） + 通道 + 错误停表红字判定。
-        UpdateLastSendAgeText();
         var errorStop = !status.IsRunning
             && status.StopReason is BenchStopReason.NoChannel
                 or BenchStopReason.ChannelChanged or BenchStopReason.SendFailures;
-        SetStatusError(errorStop
-            || (StatusText == "无活动通道" && _sendService.ActiveChannel is null));
+        SetErrorStop(errorStop);
+
+        if (status.IsRunning)
+        {
+            _lastReportedStopReason = null;
+            IsRunning = true;
+        }
+        else if (status.StopReason is { } reason)
+        {
+            // 只在停表原因变化时改写文案。否则 200ms 轮询会把 SendOnce 失败、
+            // 周期校验、添加信号结果这些瞬态消息在下一拍抹掉。
+            if (reason != _lastReportedStopReason)
+            {
+                StatusText = reason switch
+                {
+                    BenchStopReason.NoChannel => "已停止（无通道）",
+                    BenchStopReason.ChannelChanged => "已停止（通道已切换）",
+                    BenchStopReason.SendFailures => "已停止（发送失败）",
+                    BenchStopReason.DbReload => "已停止（DBC 已重载）",
+                    BenchStopReason.Manual when _stoppedAllByUser => "已全部停发",
+                    _ => "已停止",
+                };
+                _lastReportedStopReason = reason;
+                IsRunning = false;
+                SetStatusError(errorStop);
+            }
+            else
+            {
+                IsRunning = false;
+            }
+        }
+        else
+        {
+            _lastReportedStopReason = null;
+            IsRunning = false;
+        }
+
+        // 状态区分段：最后发送时间（33ms 也会刷） + 通道 + 瞬态消息过期回落。
+        UpdateLastSendAgeText();
+        if (errorStop) SetStatusError(true);
+        else if (!IsStatusTextFresh) SetStatusError(false);
+
         OnPropertyChanged(nameof(ChannelText));
-        OnPropertyChanged(nameof(StatusDisplay));
+        RefreshStatusDisplay();
         RefreshStartCommand();
     }
 
