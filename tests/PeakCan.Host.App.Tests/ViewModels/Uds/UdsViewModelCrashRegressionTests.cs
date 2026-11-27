@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using PeakCan.Host.App.ViewModels.Uds;
+using PeakCan.Host.App.ViewModels.Uds.Rows;
 using PeakCan.Host.Core.Uds;
 using PeakCan.HIL.Core.Uds.Database;
 using PeakCan.HIL.Core.Uds.IsoTp;
@@ -120,11 +121,18 @@ public sealed class UdsViewModelCrashRegressionTests
     {
         var fake = new AlwaysThrowingUdsClient();
         var vm = new DidPanelViewModel(fake, NewDidDb());
+        // 内置 DID 全部只读；装一个可写且长度匹配的行，写入才能到达抛错的 UdsClient，
+        // 否则只读守卫会在发送前返回，本测试就覆盖不到异常路径。
+        vm.Dids.Clear();
+        vm.Dids.Add(new DidRow { Id = 0xF190, Name = "rw", LengthBytes = 4, Writable = true });
+        vm.SelectedDid = vm.Dids[0];
         vm.WriteValue = "DEADBEEF";
 
         var act = async () => await vm.WriteDidCommand.ExecuteAsync(null);
 
         await act.Should().NotThrowAsync();
+        fake.CallCount.Should().Be(1, "写入必须真正发到 UdsClient，测试才覆盖到异常路径");
+        vm.SelectedDid!.IsWriting.Should().BeFalse("finally 必须复位 IsWriting，面板保持可用");
     }
 
     [Fact]
