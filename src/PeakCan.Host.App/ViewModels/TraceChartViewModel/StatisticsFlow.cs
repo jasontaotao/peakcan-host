@@ -37,7 +37,9 @@ public sealed partial class TraceChartViewModel
         foreach (var s in Series) sb.Append(',').Append(s.DisplayName);
         sb.AppendLine();
         var allX = Series.SelectMany(s => s.XValues).Distinct().OrderBy(x => x).ToList();
-        var lookups = Series.ToDictionary(s => s.SignalKey, s =>
+        // 用 EffectiveKey 建表：标准/扩展同数值的 signal 共享 SignalKey，
+        // ToDictionary 会抛重复键（导出直接失败）。
+        var lookups = Series.ToDictionary(s => s.EffectiveKey, s =>
         {
             var dict = new Dictionary<double, double>(s.XValues.Count);
             for (int i = 0; i < s.XValues.Count; i++) dict[s.XValues[i]] = s.YValues[i];
@@ -49,7 +51,7 @@ public sealed partial class TraceChartViewModel
             foreach (var s in Series)
             {
                 sb.Append(',');
-                if (lookups[s.SignalKey].TryGetValue(x, out var y))
+                if (lookups[s.EffectiveKey].TryGetValue(x, out var y))
                     sb.Append(y.ToString("G", CultureInfo.InvariantCulture));
             }
             sb.AppendLine();

@@ -388,14 +388,25 @@ public sealed partial class TraceViewerViewModel
     private void UnplotSignalFromTableRow(WatchedSignalRow row)
     {
         var key = row.SignalKey;
-        // Snapshot because RemoveSeries mutates the collection.
+        // Snapshot because RemoveSeries mutates the collection. MessageName 必须
+        // 一起比：标准/扩展同数值同名信号的 SignalKey 相同，只按 key 会误删
+        // 另一条格式的曲线。
         var matches = ChartViewModel.Series
-            .Where(s => s.SignalKey == key
-                        || s.SignalKey.EndsWith("." + key, StringComparison.Ordinal))
+            .Where(s => MessageMatches(s.MessageName, row.MessageName)
+                        && (s.SignalKey == key
+                            || s.SignalKey.EndsWith("." + key, StringComparison.Ordinal)))
             .ToList();
         foreach (var s in matches)
             ChartViewModel.RemoveSeries(s);
     }
+
+    /// <summary>
+    /// 报文名匹配：行里一定有名字；手工构造的 series 可能为空，空值不参与
+    /// 过滤（保持旧行为，避免测试/legacy 路径匹配不到）。
+    /// </summary>
+    private static bool MessageMatches(string? seriesMessageName, string? rowMessageName)
+        => string.IsNullOrEmpty(rowMessageName)
+           || string.Equals(seriesMessageName, rowMessageName, StringComparison.Ordinal);
 
     /// <summary>
     /// 按 CAN ID 找报文。入参可能是带 IDE 位的合并 ID（DBC 树选择器 / 测试），
@@ -429,7 +440,7 @@ public sealed partial class TraceViewerViewModel
             if (!precedingRow.IsPlotted) continue;
             for (int j = ChartViewModel.Series.Count - 1; j >= 0; j--)
             {
-                if (SeriesKeyMatches(ChartViewModel.Series[j], precedingRow.SignalKey))
+                if (SeriesKeyMatches(ChartViewModel.Series[j], precedingRow))
                 {
                     insertAfter = Math.Max(insertAfter, j);
                     break;
@@ -441,9 +452,10 @@ public sealed partial class TraceViewerViewModel
 
     /// <summary>v3.62.0: match a chart series against a row's SignalKey
     /// (same logic as UnplotSignalFromTableRow).</summary>
-    private static bool SeriesKeyMatches(TraceChartSeries series, string rowSignalKey)
+    private static bool SeriesKeyMatches(TraceChartSeries series, WatchedSignalRow row)
     {
-        return series.SignalKey == rowSignalKey
-            || series.SignalKey.EndsWith("." + rowSignalKey, StringComparison.Ordinal);
+        return MessageMatches(series.MessageName, row.MessageName)
+            && (series.SignalKey == row.SignalKey
+                || series.SignalKey.EndsWith("." + row.SignalKey, StringComparison.Ordinal));
     }
 }

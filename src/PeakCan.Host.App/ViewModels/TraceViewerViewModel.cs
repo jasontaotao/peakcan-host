@@ -114,7 +114,7 @@ public sealed partial class TraceViewerViewModel : ObservableObject, IDisposable
                      ?? ChartViewModel.Series.FirstOrDefault(s => !s.IsCollapsed);
         if (source is null) return;
 
-        var plot = ChartViewModel.PlotResolver?.Invoke(source.SignalKey);
+        var plot = ChartViewModel.PlotResolver?.Invoke(source.EffectiveKey);
         if (plot is null) return;
 
         ChartViewModel.SyncXAxis(plot.Axes.Bottom.Min, plot.Axes.Bottom.Max);
@@ -304,7 +304,9 @@ public sealed partial class TraceViewerViewModel : ObservableObject, IDisposable
         if (dbc is null) return;
         foreach (WatchedSignalRow row in e.NewItems)
         {
-            var key = row.SignalKey;
+            // 键带 MessageName：标准/扩展同数值且同名信号是两条不同定义，
+            // 只按 SignalKey 去重会让第二行复用第一行的 Signal。
+            var key = $"{row.MessageName}|{row.SignalKey}";
             if (_signalByKey.ContainsKey(key)) continue;
             // Inline message lookup by (id + name) — DbcDocument has no
             // FindSignal helper, so walk Messages once per add.

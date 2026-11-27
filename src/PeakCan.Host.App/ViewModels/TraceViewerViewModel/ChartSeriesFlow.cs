@@ -65,19 +65,23 @@ public sealed partial class TraceViewerViewModel
         // Compute time range from frames (cheap — just timestamps)
         var xValues = frames.Select(f => f.Timestamp).ToArray();
 
-        // Calculate adaptive gap threshold and start background fill
+        // Calculate adaptive gap threshold and start background fill.
+        // 键与 series.EffectiveKey 必须完全一致：标准/扩展同数值、多源同信号
+        // 都要各自独立，否则第二路填充会覆盖第一路。
+        var seriesKey = TraceChartSeries.BuildEffectiveKey(
+            source.SourceId, messageName, idHex + "." + sigName);
         double gapThreshold = ChartFillEngine.CalculateGapThreshold(frames);
         var fillRequest = new FillRequest(
-            SignalKey: idHex + "." + sigName,
+            SignalKey: seriesKey,
             Frames: frames,
             Signal: sig,
             Source: progSource,
             GapThreshold: gapThreshold);
 
         // Store active request so View can wire RefreshCallback
-        _activeFillRequests[idHex + "." + sigName] = fillRequest;
+        _activeFillRequests[seriesKey] = fillRequest;
 
-        _fillEngine.Start(idHex + "." + sigName, fillRequest);
+        _fillEngine.Start(seriesKey, fillRequest);
 
         return new TraceChartSeries(
             SignalKey: idHex + "." + sigName,

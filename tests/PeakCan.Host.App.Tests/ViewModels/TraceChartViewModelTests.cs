@@ -1,3 +1,4 @@
+using System.IO;
 using FluentAssertions;
 using ScottPlot;
 using PeakCan.Host.App.Services.Trace;
@@ -356,5 +357,45 @@ public class TraceChartViewModelTests
         var act = () => sut.ApplyViewports(viewports);
         act.Should().NotThrow<ArgumentException>(
             "ApplyViewports must tolerate duplicate EffectiveKeys (defensive against hand-crafted bundles)");
+    }
+
+    // ---------- 2026-11-27：标准/扩展同数值的图表身份 ----------
+
+    [Fact]
+    public void SameSignalKey_DifferentMessageName_HaveDistinctIdentity_AndRemoveTargetsTheRightOne()
+    {
+        var sut = new TraceChartViewModel();
+        var std = MakeSeries("0x100.S", (0, 1), (1, 2)) with { MessageName = "StdMsg" };
+        var ext = MakeSeries("0x100.S", (0, 3), (1, 4)) with { MessageName = "ExtMsg" };
+        sut.AddSeries(std);
+        sut.AddSeries(ext);
+
+        std.EffectiveKey.Should().NotBe(ext.EffectiveKey,
+            "MessageName must disambiguate two series whose SignalKey is identical");
+
+        // 删后加的那条（扩展）：旧实现按 SignalKey 命中第一条，会把标准曲线删掉。
+        // RecomputeHeights 会用 with 表达式换新实例，因此比较身份键而不是引用。
+        sut.RemoveSeries(ext);
+        sut.Series.Should().ContainSingle().Which.EffectiveKey.Should().Be(std.EffectiveKey);
+    }
+
+    [Fact]
+    public void ExportToCsv_WithSameSignalKeyVariants_DoesNotThrow()
+    {
+        var sut = new TraceChartViewModel();
+        sut.AddSeries(MakeSeries("0x100.S", (0, 1), (1, 2)) with { MessageName = "StdMsg" });
+        sut.AddSeries(MakeSeries("0x100.S", (0, 3), (1, 4)) with { MessageName = "ExtMsg" });
+
+        var path = Path.Combine(Path.GetTempPath(), $"peakcan-chart-{Guid.NewGuid():N}.csv");
+        try
+        {
+            var act = () => sut.ExportToCsv(path);
+            act.Should().NotThrow("duplicate SignalKey must not collide in the export lookup");
+            File.Exists(path).Should().BeTrue();
+        }
+        finally
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
     }
 }

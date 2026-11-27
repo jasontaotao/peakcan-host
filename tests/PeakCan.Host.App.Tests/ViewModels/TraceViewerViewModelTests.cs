@@ -991,21 +991,22 @@ public class TraceViewerViewModelTests
     public void IsXAxisSyncEnabled_ToggleOn_AlignsToFocusedSeries()
     {
         var vm = NewVm();
-        var plots = new Dictionary<string, Plot> { ["A"] = new(), ["B"] = new() };
+        // PlotResolver / _activePlots 统一用 EffectiveKey（SourceId.SignalKey）。
+        var plots = new Dictionary<string, Plot> { ["S.A"] = new(), ["S.B"] = new() };
         vm.ChartViewModel.PlotResolver = key => plots.GetValueOrDefault(key);
         vm.ChartViewModel.AddSeries(new TraceChartSeries("A", "A", "", Colors.Blue, null,
             _xs, _ys, 0, 1, true, false, SourceId: "S"));
         vm.ChartViewModel.AddSeries(new TraceChartSeries("B", "B", "", Colors.Blue, null,
             _xs, _ys, 0, 1, false, false, SourceId: "S"));
-        plots["A"].Axes.SetLimitsX(10, 20);
-        plots["B"].Axes.SetLimitsX(30, 40);
+        plots["S.A"].Axes.SetLimitsX(10, 20);
+        plots["S.B"].Axes.SetLimitsX(30, 40);
 
         vm.IsXAxisSyncEnabled = false;
         vm.IsXAxisSyncEnabled = true;
 
-        plots["A"].Axes.Bottom.Min.Should().Be(10);
-        plots["B"].Axes.Bottom.Min.Should().Be(10);
-        plots["B"].Axes.Bottom.Max.Should().Be(20);
+        plots["S.A"].Axes.Bottom.Min.Should().Be(10);
+        plots["S.B"].Axes.Bottom.Min.Should().Be(10);
+        plots["S.B"].Axes.Bottom.Max.Should().Be(20);
     }
     // v3.x (会话状态剥离 Task 3): Reset() 已删除——VM 改 transient 后窗口关闭即
     // 释放实例，无需手工清理窗口级状态。原 Reset_Clears_WatchedSignals_Collection /

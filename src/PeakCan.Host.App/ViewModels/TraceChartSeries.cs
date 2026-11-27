@@ -43,20 +43,31 @@ public sealed record TraceChartSeries(
     public Action? RefreshCallback { get; set; }
 
     /// <summary>
-    /// v3.2.0 MINOR: unique lookup key for chart-internal operations
-    /// (remove, toggle, focus, height recompute). When <see cref="SourceId"/>
-    /// is empty (single-trace legacy callers), falls back to <see cref="SignalKey"/>
-    /// so existing v3.0 tests and fixtures continue to match by SignalKey.
+    /// 图表内部操作的唯一身份键（删除 / 折叠 / 聚焦 / 视口持久化 /
+    /// 绘图注册 / 渐进填充）。
+    /// <para>
+    /// 组成：<c>[SourceId.][MessageName|]SignalKey</c>。标准 0x100 与扩展
+    /// 0x80000100 的 <see cref="SignalKey"/> 相同（都是裸 hex），必须靠
+    /// <see cref="MessageName"/> 区分；<see cref="SourceId"/> 区分多源绘制。
+    /// 两个可选项都为空时退化为 <see cref="SignalKey"/>，兼容 v3.0 的测试
+    /// 与手工构造的 series。
+    /// </para>
     /// </summary>
     public string EffectiveKey =>
-        string.IsNullOrEmpty(SourceId) ? SignalKey : $"{SourceId}.{SignalKey}";
+        BuildEffectiveKey(SourceId, MessageName, SignalKey);
 
-    // 已知限制（2026-11-27 审查 MEDIUM-1）：标准 0x100 与扩展 0x80000100 同时
-    // 绘制、且两条报文有同名信号时，SignalKey/EffectiveKey 完全相同 ——
-    // RemoveSeries / ToggleCollapse / SetFocus / Viewport 持久化 / 填充引擎键
-    // 会互相命中。彻底修法需要把 (MessageName, 格式) 并入身份键，并同步
-    // TraceViewerView 的 fill 查找键（series.SignalKey）与旧会话的 viewport 键；
-    // 属于键模型改造，本次不做。MessageName 字段已就位，供后续接入。
+    /// <summary>
+    /// <see cref="EffectiveKey"/> 的统一构造入口。填充引擎在 series 构造前
+    /// 就要用同一个键，不能依赖实例属性。
+    /// </summary>
+    public static string BuildEffectiveKey(string sourceId, string messageName, string signalKey)
+    {
+        var sb = new System.Text.StringBuilder(signalKey.Length + sourceId.Length + messageName.Length + 2);
+        if (!string.IsNullOrEmpty(sourceId)) sb.Append(sourceId).Append('.');
+        if (!string.IsNullOrEmpty(messageName)) sb.Append(messageName).Append('|');
+        sb.Append(signalKey);
+        return sb.ToString();
+    }
 
     /// <summary>
     /// Computed per-instance subplot height in pixels. Bound from XAML

@@ -41,7 +41,7 @@ public partial class TraceViewerView : Window
         if (DataContext is not TraceViewerViewModel vm) return;
         foreach (var (signalKey, handler) in _completedHandlers)
         {
-            var series = vm.ChartViewModel.Series.FirstOrDefault(s => s.SignalKey == signalKey);
+            var series = vm.ChartViewModel.Series.FirstOrDefault(s => s.EffectiveKey == signalKey);
             if (series?.ProgressiveSource is not null)
                 series.ProgressiveSource.OnCompleted -= handler;
         }
@@ -364,7 +364,7 @@ public partial class TraceViewerView : Window
         if (DataContext is not TraceViewerViewModel vm) return;
 
         // Register the WpfPlot's Plot with the VM (for anchor lines, axis sync)
-        vm.RegisterPlot(series.SignalKey, plot.Plot);
+        vm.RegisterPlot(series.EffectiveKey, plot.Plot);
 
         // Let the VM populate the WpfPlot's Plot (scatter + axes + LabelFormatter)
         vm.PopulatePlot(plot.Plot, series);
@@ -377,7 +377,7 @@ public partial class TraceViewerView : Window
         series.RefreshCallback = () => plot.Refresh();
 
         // Wire the progressive fill callback so background decode triggers UI updates
-        if (vm.TryGetActiveFillRequest(series.SignalKey, out var fillRequest))
+        if (vm.TryGetActiveFillRequest(series.EffectiveKey, out var fillRequest))
         {
             fillRequest.RefreshCallback = () => plot.Refresh();
         }
@@ -427,7 +427,7 @@ public partial class TraceViewerView : Window
             };
 
             // 保存引用以便后续取消订阅
-            _completedHandlers[series.SignalKey] = handler;
+            _completedHandlers[series.EffectiveKey] = handler;
             series.ProgressiveSource.OnCompleted += handler;
 
             // 修复竞态条件：若填充已在订阅前完成，立即触发 Y 轴适配
@@ -600,7 +600,7 @@ public partial class TraceViewerView : Window
         foreach (var old in responses.OfType<SharedXAxisSyncResponse>().ToList())
             responses.Remove(old);
         responses.Add(new SharedXAxisSyncResponse(
-            series.SignalKey,
+            series.EffectiveKey,
             vm.ChartViewModel.SyncXAxis,
             () => vm.IsXAxisSyncEnabled));
 
@@ -622,7 +622,7 @@ public partial class TraceViewerView : Window
         if (sender is FrameworkElement fe
             && fe.DataContext is TraceChartSeries series
             && DataContext is TraceViewerViewModel vm
-            && vm.TryGetPlot(series.SignalKey, out var plot))
+            && vm.TryGetPlot(series.EffectiveKey, out var plot))
         {
             FitSubplot(plot, series, vm);
         }

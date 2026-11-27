@@ -15,8 +15,8 @@ public sealed partial class TraceChartViewModel
     {
         foreach (var s in Series)
         {
-            if (excludeKey is not null && s.SignalKey == excludeKey) continue;
-            var plot = PlotResolver?.Invoke(s.SignalKey);
+            if (excludeKey is not null && s.EffectiveKey == excludeKey) continue;
+            var plot = PlotResolver?.Invoke(s.EffectiveKey);
             if (plot is null) continue;
             var xAxis = plot.Axes.Bottom;
             if (xAxis.Min == minimum && xAxis.Max == maximum) continue;
@@ -32,7 +32,7 @@ public sealed partial class TraceChartViewModel
     public void SyncYAxes()
     {
         const double PaddingFraction = 0.05;
-        foreach (var group in Series.GroupBy(s => s.SignalKey))
+        foreach (var group in Series.GroupBy(s => s.EffectiveKey))
         {
             double min = double.PositiveInfinity, max = double.NegativeInfinity;
             bool hasData = false;
@@ -54,7 +54,7 @@ public sealed partial class TraceChartViewModel
             var yMax = max + pad;
             foreach (var s in group)
             {
-                var plot = PlotResolver?.Invoke(s.SignalKey);
+                var plot = PlotResolver?.Invoke(s.EffectiveKey);
                 if (plot is null) continue;
                 plot.Axes.SetLimitsY(yMin, yMax);
                 s.RefreshCallback?.Invoke();

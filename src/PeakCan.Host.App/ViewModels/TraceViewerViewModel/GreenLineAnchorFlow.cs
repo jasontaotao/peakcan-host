@@ -234,6 +234,10 @@ public sealed partial class TraceViewerViewModel
         var bestNonNaN = -1;
         foreach (var s in ChartViewModel.Series)
         {
+            // 标准/扩展同数值同名信号的 SignalKey 相同，必须用报文名区分。
+            if (!string.IsNullOrEmpty(row.MessageName)
+                && !string.Equals(s.MessageName, row.MessageName, StringComparison.Ordinal))
+                continue;
             var (sIdHex, sSigName, _) = ParseSignalKey(s.SignalKey);
             if (!string.Equals(sIdHex, rowIdHex, StringComparison.OrdinalIgnoreCase)) continue;
             if (!string.Equals(sSigName, rowSigName, StringComparison.Ordinal)) continue;
