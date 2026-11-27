@@ -10,10 +10,10 @@ using PeakCan.Host.Core.Uds.IsoTp;
 namespace PeakCan.Host.App.Tests.ViewModels.Uds;
 
 /// <summary>
-/// Tests for DtcPanelViewModel. Covers 4-byte DTC chunk parsing
-/// (3-byte code + 1-byte status), empty-response clearing, NRC
-/// leaving pre-existing DTCs intact, and Clear invoking
-/// ClearDiagnosticInformation + emptying the collection.
+/// Tests for DtcPanelViewModel. Covers 4-byte DTC chunk parsing after the
+/// 0x02/availability-mask header (3-byte code + 1-byte status),
+/// protocol-error clearing, NRC leaving pre-existing DTCs intact, and Clear
+/// invoking ClearDiagnosticInformation + emptying the collection.
 /// </summary>
 public sealed class DtcPanelViewModelTests
 {
@@ -47,12 +47,18 @@ public sealed class DtcPanelViewModelTests
         // Two DTCs: 0x0100AB (Chassis) and 0x0200CD (Body), with status bytes 0x08 and 0x04.
         var fake = new RecordingUdsClient
         {
-            NextReadResult = new byte[] { 0x01, 0x00, 0xAB, 0x08, 0x02, 0x00, 0xCD, 0x04 }
+            NextReadResult = new byte[]
+            {
+                0x02, 0xFF,             // sub-function echo + availability mask
+                0x01, 0x00, 0xAB, 0x08, // DTC 0x0100AB status 0x08
+                0x02, 0x00, 0xCD, 0x04, // DTC 0x0200CD status 0x04
+            }
         };
         var vm = new DtcPanelViewModel(fake);
 
         await vm.ReadDtcsCommand.ExecuteAsync(null);
 
+        vm.AvailabilityMask.Should().Be((byte)0xFF);
         vm.Dtcs.Should().HaveCount(2);
         vm.Dtcs[0].Code.Should().Be(0x0100ABu);
         vm.Dtcs[0].Status.Should().Be((byte)0x08);
@@ -63,16 +69,17 @@ public sealed class DtcPanelViewModelTests
     }
 
     [Fact]
-    public async Task ReadDtcsCommand_With_Empty_Response_Clears_Dtcs()
+    public async Task ReadDtcsCommand_With_Empty_Response_Logs_Protocol_Error()
     {
         var fake = new RecordingUdsClient { NextReadResult = Array.Empty<byte>() };
         var vm = new DtcPanelViewModel(fake);
-        // Pre-populate
-        vm.Dtcs.Add(new DtcRow { Code = 0x123456, Status = 0x01, Description = "old" });
+        var log = new ObservableCollection<UdsLogLine>();
+        vm.AttachLog(log);
 
         await vm.ReadDtcsCommand.ExecuteAsync(null);
 
         vm.Dtcs.Should().BeEmpty();
+        log.Should().Contain(l => l.Level == "Error" && l.Message.Contains("格式错误"));
     }
 
     [Fact]

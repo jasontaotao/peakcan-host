@@ -95,6 +95,14 @@ public enum UdsNegativeResponseCode : byte
 }
 
 /// <summary>
+/// Thrown when a UDS response does not match the expected structure.
+/// </summary>
+public sealed class UdsProtocolException : UdsException
+{
+    public UdsProtocolException(string message) : base(message) { }
+}
+
+/// <summary>
 /// Thrown when the ECU's TransferData (0x36) positive response does not echo
 /// the block sequence counter we sent. Carries the raw response for diagnosis.
 /// </summary>
