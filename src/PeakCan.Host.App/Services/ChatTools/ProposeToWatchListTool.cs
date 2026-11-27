@@ -23,7 +23,7 @@ namespace PeakCan.Host.App.Services.ChatTools;
 public sealed class ProposeToWatchListTool : ChatToolBase
 {
     private const string DefinitionSchema =
-        """{"type":"object","properties":{"signal_keys":{"type":"array","items":{"type":"string"},"description":"Signal keys in CAN_ID_HEX.SignalName format, e.g. 0x182.BmsFaultState"}},"required":["signal_keys"],"additionalProperties":false}""";
+        """{"type":"object","properties":{"signal_keys":{"type":"array","items":{"type":"string"},"description":"Signal keys in CAN_ID_HEX.SignalName format, e.g. 0x182.BmsFaultState. Extended messages may use the merged 32-bit ID (0x80000100) returned by get_anchor_info/search_signals."},"message_names":{"type":"array","items":{"type":"string"},"description":"Optional, parallel to signal_keys. Required when the same numeric CAN ID exists in both standard and extended form; pass the DBC message name of the intended message. Entries may be null."}},"required":["signal_keys"],"additionalProperties":false}""";
 
     private readonly IChatToolContext _context;
 
@@ -48,40 +48,34 @@ public sealed class ProposeToWatchListTool : ChatToolBase
         if (keysNode is null)
             return Task.FromResult("""{"error":"missing 'signal_keys'"}""");
 
+        var refs = GetSignalOverviewTool.ParseSignalRefs(args);
+        if (refs.Count == 0)
+            return Task.FromResult("""{"error":"missing 'signal_keys'"}""");
+
         var toAdd = new List<WatchedSignalRow>();
+        // 同一次调用内的判重集合：模型可能重复传同一个键，或同时用裸键/合并键。
+        var pending = new List<(uint Id, string Msg, string Sig, string? Src)>();
         var skipped = new JsonArray();
 
-        foreach (var item in keysNode.AsArray())
+        foreach (var keyRef in refs)
         {
-            var key = item?.GetValue<string>() ?? "";
-            if (string.IsNullOrWhiteSpace(key))
+            // 同数值 ID 的标准/扩展报文且信号同名时，裸键会命中多个候选：
+            // 不猜，报 ambiguous 让调用方补 message_names（或改用合并 ID 键）。
+            if (!SignalKeyResolver.TryResolve(dbc, keyRef, out var msg, out var sig, out var sourceId, out var error))
             {
-                skipped.Add(SkipEntry(key, "empty key"));
+                skipped.Add(SkipEntry(keyRef.Key, error ?? "signal not found"));
                 continue;
             }
-            if (!TryParseSignalKey(key, out var canIdHex, out var signalName, out var sourceId))
+
+            var canIdHex = SignalKeyResolver.FormatBareId(msg.Id);
+            var numericId = msg.Id & 0x7FFFFFFFu;
+            if (pending.Any(p => SameRow(p, numericId, msg.Name, sig.Name, sourceId))
+                || _context.WatchedSignals.Any(r => RowMatches(r, numericId, msg.Name, sig.Name, sourceId)))
             {
-                skipped.Add(SkipEntry(key, "invalid key format (expected CAN_ID_HEX.SignalName)"));
+                skipped.Add(SkipEntry(keyRef.Key, "already in watch list"));
                 continue;
             }
-            if (!FindRelatedSignalsTool.TryParseCanId(canIdHex, out var id) ||
-                !FindRelatedSignalsTool.TryFindMessage(dbc, id, out var msg))
-            {
-                skipped.Add(SkipEntry(key, "message not found"));
-                continue;
-            }
-            var sig = msg.Signals.FirstOrDefault(s =>
-                string.Equals(s.Name, signalName, StringComparison.Ordinal));
-            if (sig is null)
-            {
-                skipped.Add(SkipEntry(key, "signal not found in message"));
-                continue;
-            }
-            if (_context.WatchedSignals.Any(r => r.SignalKey == key))
-            {
-                skipped.Add(SkipEntry(key, "already in watch list"));
-                continue;
-            }
+            pending.Add((numericId, msg.Name, sig.Name, sourceId));
             toAdd.Add(new WatchedSignalRow(canIdHex, msg.Name, sig.Name, sig.Unit, sourceId));
         }
 
@@ -108,24 +102,26 @@ public sealed class ProposeToWatchListTool : ChatToolBase
         ["reason"] = reason,
     };
 
-    /// <summary>Parse "CAN_ID_HEX.SignalName[.SourceId]" into parts.</summary>
-    private static bool TryParseSignalKey(string key, out string canIdHex, out string signalName, out string? sourceId)
+    private static bool SameRow(
+        (uint Id, string Msg, string Sig, string? Src) p,
+        uint id, string messageName, string signalName, string? sourceId)
+        => p.Id == id
+           && string.Equals(p.Msg, messageName, StringComparison.Ordinal)
+           && string.Equals(p.Sig, signalName, StringComparison.Ordinal)
+           && string.Equals(p.Src, sourceId, StringComparison.Ordinal);
+
+    /// <summary>
+    /// 判重按数值 ID 比较：行的 <c>CanIdHex</c> 由 UI 路径（X3 补零）或
+    /// 旧版工具（可能带 IDE 位）写入，字符串直比会漏判重。
+    /// </summary>
+    private static bool RowMatches(
+        WatchedSignalRow row, uint numericId, string messageName, string signalName, string? sourceId)
     {
-        canIdHex = "";
-        signalName = "";
-        sourceId = null;
-        var dot1 = key.IndexOf('.');
-        if (dot1 <= 0) return false;
-        canIdHex = key[..dot1];
-        var rest = key[(dot1 + 1)..];
-        var dot2 = rest.IndexOf('.');
-        if (dot2 < 0)
-        {
-            signalName = rest;
-            return true;
-        }
-        signalName = rest[..dot2];
-        sourceId = rest[(dot2 + 1)..];
-        return true;
+        if (row.IsPlaceholder) return false;
+        if (!string.Equals(row.MessageName, messageName, StringComparison.Ordinal)) return false;
+        if (!string.Equals(row.SignalName, signalName, StringComparison.Ordinal)) return false;
+        if (!string.Equals(row.SourceId, sourceId, StringComparison.Ordinal)) return false;
+        return FindRelatedSignalsTool.TryParseCanId(row.CanIdHex, out var rowId)
+               && (rowId & 0x7FFFFFFFu) == numericId;
     }
 }

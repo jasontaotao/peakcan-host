@@ -46,12 +46,15 @@ internal sealed class FakeChatToolContext : IChatToolContext
     // === v12 new members ===
 
     public List<string> RemovedSignalKeys { get; } = new();
-    public bool RemoveWatchedSignal(string signalKey)
+    public WatchMutationResult RemoveWatchedSignal(string signalKey, string? messageName = null)
     {
         RemovedSignalKeys.Add(signalKey);
-        int idx = WatchedSignals.FindIndex(r => r.SignalKey == signalKey);
-        if (idx >= 0) { WatchedSignals.RemoveAt(idx); return true; }
-        return false;
+        // 与 VM 共用同一套匹配逻辑，避免 fake 与生产漂移。
+        var match = WatchRowMatcher.Find(WatchedSignals, signalKey, messageName, CurrentDbc);
+        if (match.IsAmbiguous) return WatchMutationResult.Ambiguous(match.AmbiguousCandidates);
+        if (match.Row is null) return WatchMutationResult.NotFound;
+        WatchedSignals.Remove(match.Row);
+        return WatchMutationResult.Applied;
     }
 
     public TraceInfo TraceInfoValue { get; set; } = new(0, 0, false, null, 0, null, Array.Empty<TraceSourceInfo>());
@@ -97,7 +100,16 @@ internal sealed class FakeChatToolContext : IChatToolContext
     }
 
     public Dictionary<string, string?> AliasSet { get; } = new();
-    public void SetSignalAlias(string signalKey, string? alias) => AliasSet[signalKey] = alias;
+    public WatchMutationResult SetSignalAlias(
+        string signalKey, string? alias, string? messageName = null)
+    {
+        var match = WatchRowMatcher.Find(WatchedSignals, signalKey, messageName, CurrentDbc);
+        if (match.IsAmbiguous) return WatchMutationResult.Ambiguous(match.AmbiguousCandidates);
+        if (match.Row is null) return WatchMutationResult.NotFound;
+        AliasSet[signalKey] = alias;
+        match.Row.Alias = alias;
+        return WatchMutationResult.Applied;
+    }
 
     public List<ReplayFrame> Frames { get; } = new();
     public IReadOnlyList<ReplayFrame> GetFrames(string sourceId) => Frames;

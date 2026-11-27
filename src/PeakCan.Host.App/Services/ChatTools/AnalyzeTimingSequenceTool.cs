@@ -15,7 +15,7 @@ namespace PeakCan.Host.App.Services.ChatTools;
 public sealed class AnalyzeTimingSequenceTool : ChatToolBase
 {
     private const string DefinitionSchema =
-        """{"type":"object","properties":{"signal_keys":{"type":"array","items":{"type":"string","pattern":"^0x[0-9A-Fa-f]+\\\\.[A-Za-z0-9_]+(\\\\.[A-Za-z0-9_-]+)?$"},"minItems":1,"maxItems":8,"description":"Signal keys in format CAN_ID_HEX.SignalName[.SourceId]. SourceId is optional. Use search_signals or anomaly_scan to discover keys."},"t_start":{"type":"number","description":"Window start time in seconds."},"t_end":{"type":"number","description":"Window end time in seconds."},"detect_types":{"type":"array","items":{"type":"string","enum":["sharp_drop","sharp_rise","step_change","jitter_start","jitter_stop","value_appeared","value_disappeared","flatline"]},"description":"Optional filter: only detect specific event types. Omit to detect all."}},"required":["signal_keys","t_start","t_end"],"additionalProperties":false}""";
+        """{"type":"object","properties":{"signal_keys":{"type":"array","items":{"type":"string","pattern":"^0x[0-9A-Fa-f]+\\\\.[A-Za-z0-9_]+(\\\\.[A-Za-z0-9_-]+)?$"},"minItems":1,"maxItems":8,"description":"Signal keys in format CAN_ID_HEX.SignalName[.SourceId]. SourceId is optional. Use search_signals or anomaly_scan to discover keys."},"t_start":{"type":"number","description":"Window start time in seconds."},"t_end":{"type":"number","description":"Window end time in seconds."},"detect_types":{"type":"array","items":{"type":"string","enum":["sharp_drop","sharp_rise","step_change","jitter_start","jitter_stop","value_appeared","value_disappeared","flatline"]},"description":"Optional filter: only detect specific event types. Omit to detect all."},"message_names":{"type":"array","items":{"type":"string"},"description":"Optional, parallel to signal_keys. Required when the same numeric CAN ID exists in both standard and extended form; pass the DBC message name of the intended message. Entries may be null."}},"required":["signal_keys","t_start","t_end"],"additionalProperties":false}""";
 
     private readonly IChatToolContext _context;
 
@@ -36,7 +36,7 @@ public sealed class AnalyzeTimingSequenceTool : ChatToolBase
             return Task.FromResult("""{"error":"no DBC loaded"}""");
 
         var args = ParseArgs(argsJson);
-        var keys = GetSignalOverviewTool.ParseSignalKeys(args);
+        var keys = GetSignalOverviewTool.ParseSignalRefs(args);
         if (keys.Count == 0)
             return Task.FromResult("""{"error":"missing 'signal_keys'"}""");
 
@@ -67,14 +67,14 @@ public sealed class AnalyzeTimingSequenceTool : ChatToolBase
 
         foreach (var key in keys)
         {
-            if (!GetSignalOverviewTool.TryResolveSignal(dbc, key, out var msg, out var sig, out var canId))
+            if (!GetSignalOverviewTool.TryResolveSignal(dbc, key, out _, out var sig, out var canId, out _))
                 continue;
 
             var decoded = GetSignalOverviewTool.DecodeSignalFrames(allFrames, canId, sig, ct);
             var windowed = decoded.Where(d => d.T >= tStart && d.T <= tEnd).ToList();
             if (windowed.Count < 2) continue;
 
-            DetectEvents(key, windowed, detectTypes, allEvents);
+            DetectEvents(key.Key, windowed, detectTypes, allEvents);
         }
 
         // Sort by timestamp.

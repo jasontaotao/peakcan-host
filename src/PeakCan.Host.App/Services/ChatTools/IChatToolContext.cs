@@ -4,6 +4,34 @@ using PeakCan.Host.Core.Replay;
 
 namespace PeakCan.Host.App.Services.ChatTools;
 
+/// <summary>监视列表按信号键变更的结果。</summary>
+public enum WatchMutationOutcome
+{
+    /// <summary>已执行变更。</summary>
+    Applied,
+    /// <summary>监视列表里没有匹配的行。</summary>
+    NotFound,
+    /// <summary>键在监视列表里命中多行（同数值 ID 的标准/扩展报文同名信号）——
+    /// 不做任何变更，由调用方提示候选报文名。</summary>
+    Ambiguous,
+}
+
+/// <summary>监视列表变更结果。<see cref="CandidateMessageNames"/> 仅在
+/// <see cref="WatchMutationOutcome.Ambiguous"/> 时有值。</summary>
+public sealed record WatchMutationResult(
+    WatchMutationOutcome Outcome,
+    IReadOnlyList<string> CandidateMessageNames)
+{
+    public static WatchMutationResult Applied { get; } =
+        new(WatchMutationOutcome.Applied, Array.Empty<string>());
+
+    public static WatchMutationResult NotFound { get; } =
+        new(WatchMutationOutcome.NotFound, Array.Empty<string>());
+
+    public static WatchMutationResult Ambiguous(IReadOnlyList<string> candidates) =>
+        new(WatchMutationOutcome.Ambiguous, candidates);
+}
+
 /// <summary>
 /// Bridge between a chat tool and the <see cref="TraceViewerViewModel"/>
 /// state the tools need to read/mutate (watch list, anchors, DBC, seek).
@@ -42,9 +70,12 @@ public interface IChatToolContext
     void AddWatchedSignals(IEnumerable<WatchedSignalRow> rows);
 
     /// <summary>v12: Remove a single signal from the watch list by its
-    /// SignalKey. Returns true if a row was removed. VM marshals to UI
-    /// thread and re-runs RefreshAtAnchor for remaining rows.</summary>
-    bool RemoveWatchedSignal(string signalKey);
+    /// SignalKey. <paramref name="messageName"/> disambiguates the
+    /// standard/extended messages that share a numeric CAN ID — when it is
+    /// omitted and the key hits more than one row, nothing is removed and
+    /// <see cref="WatchMutationOutcome.Ambiguous"/> is returned. VM marshals
+    /// to UI thread and re-runs RefreshAtAnchor for remaining rows.</summary>
+    WatchMutationResult RemoveWatchedSignal(string signalKey, string? messageName = null);
 
     /// <summary>Recompute every watch row's green-anchor value at
     /// <paramref name="timestampSeconds"/>. Idempotent (passing the current
@@ -86,8 +117,9 @@ public interface IChatToolContext
     void SetGroupNotes(string groupId, string notes);
 
     /// <summary>Sets a display alias for a watched signal. Pass null to
-    /// clear.</summary>
-    void SetSignalAlias(string signalKey, string? alias);
+    /// clear. Same standard/extended disambiguation contract as
+    /// <see cref="RemoveWatchedSignal"/>: an ambiguous key touches nothing.</summary>
+    WatchMutationResult SetSignalAlias(string signalKey, string? alias, string? messageName = null);
 
     /// <summary>Read-only view of all signal groups.</summary>
     IReadOnlyList<WatchedSignalGroup> SignalGroups { get; }

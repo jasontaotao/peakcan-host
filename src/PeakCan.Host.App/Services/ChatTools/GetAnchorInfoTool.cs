@@ -48,13 +48,21 @@ public sealed class GetAnchorInfoTool : ChatToolBase
                 ? null : TraceTimeFormatter.Format(_context.BlueAnchorTimestampSeconds, wallClockOrigin),
         };
 
+        var dbc = _context.CurrentDbc;
         var signals = new JsonArray();
         foreach (var row in _context.WatchedSignals)
         {
             if (row.IsPlaceholder) continue;
+            // 扩展报文的键带 IDE 位（0x80000100）——同数值 ID 的标准/扩展
+            // 报文因此可区分；DBC 不可用或报文已删时退回行内键。
+            var msg = SignalKeyResolver.FindMessageForRow(dbc, row.CanIdHex, row.MessageName);
             signals.Add(new JsonObject
             {
-                ["key"] = row.SignalKey,
+                ["key"] = msg is null
+                    ? row.SignalKey
+                    : SignalKeyResolver.BuildKey(msg, row.SignalName, row.SourceId),
+                ["message_name"] = row.MessageName,
+                ["is_extended"] = msg is not null && SignalKeyResolver.IsExtended(msg.Id),
                 ["latest"] = NanOrNull(row.GreenAnchorValue),
                 ["blue"] = NanOrNull(row.BlueLatestValue),
                 ["delta"] = NanOrNull(row.DeltaValue),

@@ -65,33 +65,38 @@ public sealed partial class TraceViewerViewModel
         });
     }
 
-    bool IChatToolContext.RemoveWatchedSignal(string signalKey)
+    WatchMutationResult IChatToolContext.RemoveWatchedSignal(string signalKey, string? messageName)
     {
-        bool removed = false;
+        var result = WatchMutationResult.NotFound;
         Application.Current.Dispatcher.Invoke(() =>
         {
-            for (int i = WatchedSignals.Count - 1; i >= 0; i--)
+            // 同数值 ID 的标准/扩展报文同名信号时，裸键会命中两行——报 ambiguous，
+            // 不猜（删错对象比报错更难发现）。
+            var match = WatchRowMatcher.Find(
+                WatchedSignals, signalKey, messageName, _dbcService.Current);
+            if (match.IsAmbiguous)
             {
-                if (WatchedSignals[i].SignalKey == signalKey)
-                {
-                    WatchedSignals.RemoveAt(i);
-                    removed = true;
-                    break;
-                }
+                result = WatchMutationResult.Ambiguous(match.AmbiguousCandidates);
+                return;
             }
-            if (removed)
-            {
-                // Re-decode anchor values for remaining rows.
-                if (!double.IsNaN(_anchorTimestampSeconds))
-                    RefreshAtAnchor(_anchorTimestampSeconds);
-                if (!double.IsNaN(_blueAnchorTimestampSeconds))
-                    RefreshAtAnchorBlue(_blueAnchorTimestampSeconds);
-                // Force CollectionView resync (same reason as AddWatchedSignals).
-                System.Windows.Data.CollectionViewSource
-                    .GetDefaultView(WatchedSignals).Refresh();
-            }
+            if (match.Row is null) return;
+
+            // 与手工移除路径（WatchFlow.RemoveFromWatch）一致：先撤图表曲线再删行，
+            // 否则 AI 删掉的信号曲线会残留在图上。
+            UnplotSignalFromTableRow(match.Row);
+            WatchedSignals.Remove(match.Row);
+            result = WatchMutationResult.Applied;
+
+            // Re-decode anchor values for remaining rows.
+            if (!double.IsNaN(_anchorTimestampSeconds))
+                RefreshAtAnchor(_anchorTimestampSeconds);
+            if (!double.IsNaN(_blueAnchorTimestampSeconds))
+                RefreshAtAnchorBlue(_blueAnchorTimestampSeconds);
+            // Force CollectionView resync (same reason as AddWatchedSignals).
+            System.Windows.Data.CollectionViewSource
+                .GetDefaultView(WatchedSignals).Refresh();
         });
-        return removed;
+        return result;
     }
 
     void IChatToolContext.RefreshAtAnchor(double timestampSeconds)
@@ -220,19 +225,25 @@ public sealed partial class TraceViewerViewModel
         });
     }
 
-    void IChatToolContext.SetSignalAlias(string signalKey, string? alias)
+    WatchMutationResult IChatToolContext.SetSignalAlias(
+        string signalKey, string? alias, string? messageName)
     {
+        var result = WatchMutationResult.NotFound;
         Application.Current.Dispatcher.Invoke(() =>
         {
-            foreach (var row in WatchedSignals)
+            var match = WatchRowMatcher.Find(
+                WatchedSignals, signalKey, messageName, _dbcService.Current);
+            if (match.IsAmbiguous)
             {
-                if (row.SignalKey == signalKey)
-                {
-                    row.Alias = alias;
-                    return;
-                }
+                result = WatchMutationResult.Ambiguous(match.AmbiguousCandidates);
+                return;
             }
+            if (match.Row is null) return;
+
+            match.Row.Alias = alias;
+            result = WatchMutationResult.Applied;
         });
+        return result;
     }
 
     IReadOnlyList<ReplayFrame> IChatToolContext.GetFrames(string sourceId)

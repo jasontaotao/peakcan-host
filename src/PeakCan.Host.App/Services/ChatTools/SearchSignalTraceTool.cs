@@ -14,7 +14,7 @@ namespace PeakCan.Host.App.Services.ChatTools;
 public sealed class SearchSignalTraceTool : ChatToolBase
 {
     private const string DefinitionSchema =
-        """{"type":"object","properties":{"signal_keys":{"type":"array","items":{"type":"string","pattern":"^0x[0-9A-Fa-f]+\\\\.[A-Za-z0-9_]+(\\\\.[A-Za-z0-9_-]+)?$"},"minItems":1,"maxItems":8,"description":"Signal keys in format CAN_ID_HEX.SignalName[.SourceId]. SourceId is optional (for multi-source traces, use the key returned by get_anchor_info or search_signals). Use search_signals to discover keys."},"t_start":{"type":"number","description":"Window start time in seconds."},"t_end":{"type":"number","description":"Window end time in seconds."},"window_ref":{"type":"string","enum":["absolute","green_anchor","blue_anchor"],"default":"absolute","description":"Reference mode."},"max_points":{"type":"integer","minimum":10,"maximum":1000,"default":200,"description":"Target sample count per signal."}},"required":["signal_keys"],"additionalProperties":false}""";
+        """{"type":"object","properties":{"signal_keys":{"type":"array","items":{"type":"string","pattern":"^0x[0-9A-Fa-f]+\\\\.[A-Za-z0-9_]+(\\\\.[A-Za-z0-9_-]+)?$"},"minItems":1,"maxItems":8,"description":"Signal keys in format CAN_ID_HEX.SignalName[.SourceId]. SourceId is optional (for multi-source traces, use the key returned by get_anchor_info or search_signals). Use search_signals to discover keys."},"t_start":{"type":"number","description":"Window start time in seconds."},"t_end":{"type":"number","description":"Window end time in seconds."},"window_ref":{"type":"string","enum":["absolute","green_anchor","blue_anchor"],"default":"absolute","description":"Reference mode."},"max_points":{"type":"integer","minimum":10,"maximum":1000,"default":200,"description":"Target sample count per signal."},"message_names":{"type":"array","items":{"type":"string"},"description":"Optional, parallel to signal_keys. Required when the same numeric CAN ID exists in both standard and extended form; pass the DBC message name of the intended message. Entries may be null."}},"required":["signal_keys"],"additionalProperties":false}""";
 
     private readonly IChatToolContext _context;
 
@@ -35,7 +35,7 @@ public sealed class SearchSignalTraceTool : ChatToolBase
             return Task.FromResult("""{"error":"no DBC loaded"}""");
 
         var args = ParseArgs(argsJson);
-        var keys = GetSignalOverviewTool.ParseSignalKeys(args);
+        var keys = GetSignalOverviewTool.ParseSignalRefs(args);
         if (keys.Count == 0)
             return Task.FromResult("""{"error":"missing 'signal_keys'"}""");
 
@@ -74,9 +74,9 @@ public sealed class SearchSignalTraceTool : ChatToolBase
         var signals = new JsonArray();
         foreach (var key in keys)
         {
-            if (!GetSignalOverviewTool.TryResolveSignal(dbc, key, out var msg, out var sig, out var canId))
+            if (!GetSignalOverviewTool.TryResolveSignal(dbc, key, out var msg, out var sig, out var canId, out var error))
             {
-                signals.Add(new JsonObject { ["key"] = key, ["error"] = "signal not found" });
+                signals.Add(new JsonObject { ["key"] = key.Key, ["error"] = error });
                 continue;
             }
 
@@ -85,7 +85,7 @@ public sealed class SearchSignalTraceTool : ChatToolBase
             var windowed = decoded.Where(d => d.T >= tStart && d.T <= tEnd).ToList();
             if (windowed.Count == 0)
             {
-                signals.Add(new JsonObject { ["key"] = key, ["error"] = "no frames in window" });
+                signals.Add(new JsonObject { ["key"] = key.Key, ["error"] = "no frames in window" });
                 continue;
             }
 
@@ -96,7 +96,7 @@ public sealed class SearchSignalTraceTool : ChatToolBase
 
             // Statistics on windowed data.
             var stats = GetSignalOverviewTool.ComputeStatistics(windowed);
-            stats["key"] = key;
+            stats["key"] = key.Key;
             stats["unit"] = sig.Unit;
             stats["sample_count"] = downsampled.Count;
 

@@ -172,7 +172,12 @@ public sealed class AnomalyScanTool : ChatToolBase
             changesJson.Add(new JsonObject
             {
                 ["rank"] = i + 1,
-                ["signal_key"] = $"{canIdHex}.{c.Sig.Name}",
+                // signal_key 对扩展报文用合并 ID（bit31），与 search_signals 一致；
+                // 否则同数值 ID 的标准/扩展报文在这里无法区分。
+                ["signal_key"] = SignalKeyResolver.BuildKey(c.Msg, c.Sig.Name),
+                ["can_id"] = canIdHex,
+                ["message_name"] = c.Msg.Name,
+                ["is_extended"] = SignalKeyResolver.IsExtended(c.Msg.Id),
                 ["signal_name"] = c.Sig.Name,
                 ["unit"] = c.Sig.Unit,
                 ["change_type"] = c.ChangeType,

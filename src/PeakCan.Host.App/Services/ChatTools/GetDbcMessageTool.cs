@@ -45,6 +45,7 @@ public sealed class GetDbcMessageTool : ChatToolBase
         var root = new JsonObject
         {
             ["can_id"] = FindRelatedSignalsTool.FormatCanId(msg.Id),
+            ["is_extended"] = SignalKeyResolver.IsExtended(msg.Id),
             ["name"] = msg.Name,
             ["dlc"] = msg.Dlc,
             ["sender"] = msg.Sender,

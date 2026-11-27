@@ -52,11 +52,15 @@ public sealed class SearchSignalsTool : ChatToolBase
         bool searchComments = args["search_comments"]?.GetValue<bool>() ?? true;
 
         // Pre-compute which signals are source-pinned in the watch list.
-        var pinnedKeys = new HashSet<string>(
-            _context.WatchedSignals
-                .Where(r => !r.IsPlaceholder && r.SourceId is not null)
-                .Select(r => r.SignalKey),
-            StringComparer.Ordinal);
+        // 按数值 ID + 信号名比较：signal_key 对扩展报文用合并 ID，且行的
+        // CanIdHex 可能是 X3 补零或带 IDE 位的旧写法，字符串直比会误判。
+        var pinnedKeys = new HashSet<(uint Id, string Signal)>();
+        foreach (var row in _context.WatchedSignals)
+        {
+            if (row.IsPlaceholder || row.SourceId is null) continue;
+            if (FindRelatedSignalsTool.TryParseCanId(row.CanIdHex, out var rowId))
+                pinnedKeys.Add((rowId & 0x7FFFFFFFu, row.SignalName));
+        }
 
         var results = new List<(int Rank, double Score, string MatchedIn, string MatchedTerm, Message Msg, Signal Sig)>();
 
@@ -101,7 +105,9 @@ public sealed class SearchSignalsTool : ChatToolBase
         {
             var (rank, score, matchedIn, matchedTerm, msg, sig) = topResults[i];
             var canIdHex = FindRelatedSignalsTool.FormatCanId(msg.Id);
-            var signalKey = $"{canIdHex}.{sig.Name}";
+            // signal_key 用合并 32 位 ID（扩展帧带 bit31），使结果可以直接
+            // 喂回 get_signal_overview / propose_to_watch_list 而不丢格式。
+            var signalKey = SignalKeyResolver.BuildKey(msg, sig.Name);
 
             JsonObject? enums = null;
             if (sig.ValueTableName is not null &&
@@ -129,7 +135,7 @@ public sealed class SearchSignalsTool : ChatToolBase
                 ["min"] = sig.Min,
                 ["max"] = sig.Max,
                 ["enums"] = enums,
-                ["source_pinned"] = pinnedKeys.Contains(signalKey),
+                ["source_pinned"] = pinnedKeys.Contains((msg.Id & 0x7FFFFFFFu, sig.Name)),
             });
         }
 

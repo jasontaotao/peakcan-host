@@ -131,3 +131,42 @@ public class GetAnchorInfoToolTests
         json["blue_ts_label"]!.GetValue<string>().Should().Be("12.0000");
     }
 }
+
+// === 2026-11-27：扩展帧行回传 IDE 位键 + 报文名，供后续工具消歧 ===
+
+public class GetAnchorInfoDualFormatTests
+{
+    [Fact]
+    public async Task Emits_Merged_Key_And_Message_Name_For_Extended_Row()
+    {
+        var ctx = new FakeChatToolContext { CurrentDbc = ChatToolTestDbc.BuildDualFormatDbc() };
+        ctx.WatchedSignals.Add(new("0x100", "ExtMsg", "Foo", "", null));
+        ctx.WatchedSignals.Add(new("0x100", "StdMsg", "Foo", "", null));
+        var tool = new GetAnchorInfoTool(ctx, NullLogger<GetAnchorInfoTool>.Instance);
+
+        var result = await tool.ExecuteAsync("{}", CancellationToken.None);
+        var signals = JsonNode.Parse(result)!["signals"]!.AsArray();
+
+        signals[0]!["key"]!.GetValue<string>().Should().Be("0x80000100.Foo");
+        signals[0]!["message_name"]!.GetValue<string>().Should().Be("ExtMsg");
+        signals[0]!["is_extended"]!.GetValue<bool>().Should().BeTrue();
+
+        signals[1]!["key"]!.GetValue<string>().Should().Be("0x100.Foo");
+        signals[1]!["message_name"]!.GetValue<string>().Should().Be("StdMsg");
+        signals[1]!["is_extended"]!.GetValue<bool>().Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Keeps_Row_Key_When_Dbc_Is_Not_Loaded()
+    {
+        var ctx = new FakeChatToolContext { CurrentDbc = null };
+        ctx.WatchedSignals.Add(new("0x100", "ExtMsg", "Foo", "", null));
+        var tool = new GetAnchorInfoTool(ctx, NullLogger<GetAnchorInfoTool>.Instance);
+
+        var result = await tool.ExecuteAsync("{}", CancellationToken.None);
+        var sig = JsonNode.Parse(result)!["signals"]![0]!;
+
+        sig["key"]!.GetValue<string>().Should().Be("0x100.Foo");
+        sig["message_name"]!.GetValue<string>().Should().Be("ExtMsg");
+    }
+}

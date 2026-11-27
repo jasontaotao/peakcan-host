@@ -28,4 +28,20 @@ internal static class ChatToolTestDbc
             new Dictionary<string, ValueTable>(),
             "");
     }
+
+    /// <summary>
+    /// 标准 0x100 与扩展 0x80000100 同数值 ID、且都含同名信号 <c>Foo</c>。
+    /// 工具层键 <c>0x100.Foo</c> 因此无法唯一确定报文——必须靠报文名
+    /// （或键里的 IDE 位）区分。用真实解析器构造，保证键约定与生产一致。
+    /// </summary>
+    public static DbcDocument BuildDualFormatDbc()
+    {
+        return DbcParser.Parse("""
+VERSION ""
+BO_ 256 StdMsg: 8 ECU
+ SG_ Foo : 0|8@1+ (1,0) [0|255] "" ECU
+BO_ 2147483904 ExtMsg: 8 ECU
+ SG_ Foo : 0|8@1+ (1,0) [0|255] "" ECU
+""").Value!;
+    }
 }

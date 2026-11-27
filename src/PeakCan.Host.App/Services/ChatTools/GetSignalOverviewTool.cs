@@ -19,7 +19,7 @@ namespace PeakCan.Host.App.Services.ChatTools;
 public sealed class GetSignalOverviewTool : ChatToolBase
 {
     private const string DefinitionSchema =
-        """{"type":"object","properties":{"signal_keys":{"type":"array","items":{"type":"string","pattern":"^0x[0-9A-Fa-f]+\\\\.[A-Za-z0-9_]+(\\\\.[A-Za-z0-9_-]+)?$"},"minItems":1,"maxItems":8,"description":"Signal keys in format CAN_ID_HEX.SignalName[.SourceId]. SourceId is optional (for multi-source traces, use the key returned by get_anchor_info or search_signals). Use search_signals to discover keys."}},"required":["signal_keys"],"additionalProperties":false}""";
+        """{"type":"object","properties":{"signal_keys":{"type":"array","items":{"type":"string","pattern":"^0x[0-9A-Fa-f]+\\\\.[A-Za-z0-9_]+(\\\\.[A-Za-z0-9_-]+)?$"},"minItems":1,"maxItems":8,"description":"Signal keys in format CAN_ID_HEX.SignalName[.SourceId]. SourceId is optional (for multi-source traces, use the key returned by get_anchor_info or search_signals). Use search_signals to discover keys."},"message_names":{"type":"array","items":{"type":"string"},"description":"Optional, parallel to signal_keys. Required when the same numeric CAN ID exists in both standard and extended form (e.g. standard 0x100 and extended 0x80000100): pass the DBC message name of the intended message. Entries may be null for keys that need no disambiguation."}},"required":["signal_keys"],"additionalProperties":false}""";
 
     private readonly IChatToolContext _context;
 
@@ -40,7 +40,7 @@ public sealed class GetSignalOverviewTool : ChatToolBase
             return Task.FromResult("""{"error":"no DBC loaded"}""");
 
         var args = ParseArgs(argsJson);
-        var keys = ParseSignalKeys(args);
+        var keys = ParseSignalRefs(args);
         if (keys.Count == 0)
             return Task.FromResult("""{"error":"missing or invalid 'signal_keys'"}""");
 
@@ -59,21 +59,21 @@ public sealed class GetSignalOverviewTool : ChatToolBase
         var signals = new JsonArray();
         foreach (var key in keys)
         {
-            if (!TryResolveSignal(dbc, key, out var msg, out var sig, out var canId))
+            if (!TryResolveSignal(dbc, key, out var msg, out var sig, out var canId, out var error))
             {
-                signals.Add(new JsonObject { ["key"] = key, ["error"] = "signal not found" });
+                signals.Add(new JsonObject { ["key"] = key.Key, ["error"] = error });
                 continue;
             }
 
             var decoded = DecodeSignalFrames(allFrames, canId, sig, ct);
             if (decoded.Count == 0)
             {
-                signals.Add(new JsonObject { ["key"] = key, ["error"] = "no frames for this signal" });
+                signals.Add(new JsonObject { ["key"] = key.Key, ["error"] = "no frames for this signal" });
                 continue;
             }
 
             var stats = ComputeStatistics(decoded);
-            stats["key"] = key;
+            stats["key"] = key.Key;
             stats["unit"] = sig.Unit;
             stats["total_frames"] = decoded.Count;
             signals.Add(stats);
@@ -198,44 +198,44 @@ public sealed class GetSignalOverviewTool : ChatToolBase
     // === Signal key parsing (shared pattern) ===
 
     internal static List<string> ParseSignalKeys(JsonObject args)
+        => ParseSignalRefs(args).Select(r => r.Key).ToList();
+
+    /// <summary>
+    /// Parse <c>signal_keys</c> plus the optional parallel <c>message_names</c>
+    /// array. A missing/short/null entry means "no message name" (the key must
+    /// then be unambiguous, or carry the IDE bit for extended messages).
+    /// </summary>
+    internal static List<SignalKeyRef> ParseSignalRefs(JsonObject args)
     {
         var keysNode = args["signal_keys"]?.AsArray();
-        if (keysNode is null) return new List<string>();
-        var keys = new List<string>();
-        foreach (var item in keysNode)
+        if (keysNode is null) return new List<SignalKeyRef>();
+        var namesNode = args["message_names"]?.AsArray();
+        var refs = new List<SignalKeyRef>();
+        for (int i = 0; i < keysNode.Count; i++)
         {
-            var k = item?.GetValue<string>() ?? "";
-            if (!string.IsNullOrWhiteSpace(k))
-                keys.Add(k);
+            var key = keysNode[i]?.GetValue<string>() ?? "";
+            if (string.IsNullOrWhiteSpace(key)) continue;
+            var name = namesNode is not null && i < namesNode.Count
+                ? namesNode[i]?.GetValue<string>()
+                : null;
+            refs.Add(new SignalKeyRef(key, string.IsNullOrWhiteSpace(name) ? null : name));
         }
-        return keys;
+        return refs;
     }
 
     internal static bool TryResolveSignal(
-        DbcDocument dbc, string signalKey,
+        DbcDocument dbc, SignalKeyRef keyRef,
         [NotNullWhen(true)] out Message? msg,
         [NotNullWhen(true)] out Signal? sig,
-        out uint canId)
+        out uint canId,
+        out string? error)
     {
-        msg = null;
-        sig = null;
         canId = 0;
-        var dot1 = signalKey.IndexOf('.');
-        if (dot1 <= 0) return false;
-        var canIdHex = signalKey[..dot1];
-        var rest = signalKey[(dot1 + 1)..];
-        var dot2 = rest.IndexOf('.');
-        var signalName = dot2 < 0 ? rest : rest[..dot2];
-
-        if (!FindRelatedSignalsTool.TryParseCanId(canIdHex, out canId))
-            return false;
-        if (!FindRelatedSignalsTool.TryFindMessage(dbc, canId, out msg))
+        if (!SignalKeyResolver.TryResolve(dbc, keyRef, out msg, out sig, out _, out error))
             return false;
         // 用 Message.Id（带 IDE 位）覆盖：下游 DecodeSignalFrames 需要靠 bit31
         // 区分标准/扩展帧，裸 29 位 ID 会丢掉格式信息。
         canId = msg.Id;
-        sig = msg.Signals.FirstOrDefault(s =>
-            string.Equals(s.Name, signalName, StringComparison.Ordinal));
-        return sig is not null;
+        return true;
     }
 }

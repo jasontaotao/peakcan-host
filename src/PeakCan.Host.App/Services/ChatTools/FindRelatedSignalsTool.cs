@@ -57,6 +57,10 @@ public sealed class FindRelatedSignalsTool : ChatToolBase
         var root = new JsonObject
         {
             ["can_id"] = FormatCanId(msg.Id),
+            // 标准/扩展同数值时，can_id 无法区分报文；merged_id 保留 IDE 位，
+            // 可直接拼进 signal key（0x80000100.Sig）。
+            ["merged_id"] = SignalKeyResolver.FormatId(msg.Id),
+            ["is_extended"] = SignalKeyResolver.IsExtended(msg.Id),
             ["name"] = msg.Name,
             ["signal_count"] = msg.Signals.Count,
             ["signals"] = SignalsToJsonArray(msg.Signals),
