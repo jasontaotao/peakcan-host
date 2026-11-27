@@ -61,7 +61,7 @@ public static class FlashReportFactory
                 s.StartedAt,
                 s.EndedAt,
                 OutcomeText(s.Outcome),
-                s.Failure is null ? null : FormatFailure(s.Failure)))
+                FormatFailureOrDefault(s.Failure)))
             .ToList();
 
         var failure = result.StepResults
@@ -75,7 +75,7 @@ public static class FlashReportFactory
             OutcomeText(result.Outcome),
             ctx.FirmwareFiles.Select(ToFile).ToList(),
             steps,
-            failure is null ? null : FormatFailure(failure),
+            FormatFailureOrDefault(failure),
             AutoResetText(result.AutoReset),
             TeardownText(result.Teardown));
     }
@@ -92,6 +92,14 @@ public static class FlashReportFactory
         foreach (var segment in segments)
             hash.AppendData(segment.Data.AsSpan());
         return Convert.ToHexString(hash.GetHashAndReset());
+    }
+
+    /// <summary>无失败、或结构化字段全空时返回 null，报告里不出现空字符串。</summary>
+    private static string? FormatFailureOrDefault(FlashFailureInfo? failure)
+    {
+        if (failure is null) return null;
+        var text = FormatFailure(failure);
+        return text.Length == 0 ? null : text;
     }
 
     /// <summary>

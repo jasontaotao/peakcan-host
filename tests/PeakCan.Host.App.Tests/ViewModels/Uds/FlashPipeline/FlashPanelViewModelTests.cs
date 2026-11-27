@@ -2178,6 +2178,45 @@ public sealed class FlashPanelViewModelTests
     }
 
     [Fact]
+    public async Task Export_Failure_Keeps_Success_Status_And_Report_Retryable()
+    {
+        var dialog = new FakeFileDialogService();
+        var ctx = Create(fileDialog: dialog);
+        var firmwarePath = await PrepareSuccessfulRun(ctx.Vm);
+        // 用一个「父路径是文件」的目标制造真实的目录不存在异常（IOException 系）。
+        var blocker = Path.Combine(Path.GetTempPath(), $"exportblock_{Guid.NewGuid():N}");
+        var badPath = Path.Combine(blocker, "report.json");
+        var retryPath = Path.Combine(Path.GetTempPath(), $"flashreport_retry_{Guid.NewGuid():N}.json");
+        await File.WriteAllTextAsync(blocker, "blocker");
+        try
+        {
+            await ctx.Vm.StartCommand.ExecuteAsync(null);
+            ctx.Vm.Status.Should().Be(FlashStatus.Success);
+
+            dialog.NextSaveResult = badPath;
+            await ctx.Vm.ExportReportCommand.ExecuteAsync(null);
+
+            ctx.Vm.Status.Should().Be(FlashStatus.Success,
+                "导出失败是文件系统问题，不能把刷写结果改写成失败");
+            ctx.Vm.LastReport.Should().NotBeNull("报告仍然存在，失败只影响本次写盘");
+            ctx.Vm.ExportReportCommand.CanExecute(null).Should().BeTrue("报告必须可重试导出");
+            ctx.Vm.StatusMessage.Should().Contain("导出失败").And.Contain("可重试导出");
+
+            // 重试成功后恢复正常文案，证明报告没有被失败路径丢弃。
+            dialog.NextSaveResult = retryPath;
+            await ctx.Vm.ExportReportCommand.ExecuteAsync(null);
+            File.Exists(retryPath).Should().BeTrue("失败后仍能导出到有效路径");
+            ctx.Vm.Status.Should().Be(FlashStatus.Success);
+        }
+        finally
+        {
+            if (File.Exists(firmwarePath)) File.Delete(firmwarePath);
+            if (File.Exists(blocker)) File.Delete(blocker);
+            if (File.Exists(retryPath)) File.Delete(retryPath);
+        }
+    }
+
+    [Fact]
     public async Task Report_Records_Teardown_Failure_Without_Changing_Main_Outcome()
     {
         var ctx = Create();

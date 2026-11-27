@@ -86,6 +86,7 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
 
     [ObservableProperty] private FlashProfile _currentProfile = FlashProfile.CreateDefault();
     [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(ExportReportCommand))]
     [NotifyCanExecuteChangedFor(nameof(AddStepCommand))]
     [NotifyCanExecuteChangedFor(nameof(RemoveStepCommand))]
     [NotifyCanExecuteChangedFor(nameof(SelectDllCommand))]
@@ -1137,8 +1138,8 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to export the flash report to {Path}", path);
-            Status = FlashStatus.Failed;
-            StatusMessage = $"报告导出失败：{ex.Message}";
+            // 导出失败是文件系统问题，不是刷写结果：Status 保持终态，报告仍可重试导出。
+            StatusMessage = $"报告已生成，导出失败：{ex.Message}（可重试导出）";
         }
     }
 

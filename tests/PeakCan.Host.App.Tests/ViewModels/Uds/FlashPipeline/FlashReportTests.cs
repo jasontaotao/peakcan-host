@@ -62,6 +62,7 @@ public sealed class FlashReportTests
         json.Should().Contain(ctx.RunId.ToString()).And.Contain("fw.hex");
         json.Should().NotContain("A1B2C3D4");
         md.Should().NotContain("A1B2C3D4");
+        report.FailureDetail.Should().BeNull("没有失败时失败详情必须是 null，不是空字符串");
         // 快照参数对象整体序列化是红线，连字段名都不应出现。
         json.Should().NotContain("ManualKeyHex");
         json.Should().NotContain("SecurityAccessSnapshot");
@@ -116,8 +117,9 @@ public sealed class FlashReportTests
     {
         var (ctx, _) = SuccessRun();
         var raw = new byte[] { 0xDE, 0xAD, 0xBE, 0xEF };
+        // 结构化字段全空，确保 FailureDetail 走「无内容 → null」分支，同时 raw 必须被抑制。
         var failure = new FlashFailureInfo(1, FlashStepKind.SecurityAccess,
-            0x27, null, null, null, raw, "seed mismatch A1B2C3D4");
+            null, null, null, null, raw, "seed mismatch A1B2C3D4");
         var result = new FlashRunResult(ctx.RunId, FlashRunOutcome.Failed,
             new[] { new FlashStepResult(1, FlashStepKind.SecurityAccess,
                 DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch.AddSeconds(2),
@@ -129,8 +131,8 @@ public sealed class FlashReportTests
         var json = FlashReportWriter.ToJson(report);
         var md = FlashReportWriter.ToMarkdown(report);
 
-        report.FailureDetail.Should().NotContain("响应");
-        report.Steps.Single().Error.Should().NotContain("响应");
+        report.FailureDetail.Should().BeNull("SecurityAccess 的空明细不得变成空字符串");
+        report.Steps.Single().Error.Should().BeNull("步骤错误列同样无内容即 null");
         json.Should().NotContain("0xDE").And.NotContain("A1B2C3D4").And.NotContain("seed mismatch");
         md.Should().NotContain("0xDE").And.NotContain("A1B2C3D4").And.NotContain("seed mismatch");
     }
