@@ -2,6 +2,7 @@ using System.Globalization;
 using FluentAssertions;
 using PeakCan.HIL.Core.Dbc;
 using PeakCan.Host.App.Models.Bench;
+using PeakCan.Host.App.Tests.Services.Bench;
 using PeakCan.Host.App.ViewModels.Bench;
 using Xunit;
 using ValueType = PeakCan.HIL.Core.Dbc.ValueType;
@@ -116,6 +117,34 @@ public sealed class BenchPanelFixTests
 
         h.Vm.StatusDisplay.Should().Be("已保存");
         h.Vm.StatusIsError.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Error_Stop_Text_Wins_Over_Later_Transient_Success_Status()
+    {
+        using var h = new BenchPanelHarness();
+        h.Vm.AddSignals(new[] { (0x3A1u, "SOC"), (0x3A1u, "Fault") }, BenchCardRole.Ctrl);
+        h.Vm.Groups[0].Cards[0].IsArmed = true;
+        h.Vm.Groups[0].Cards[1].IsArmed = true;
+        (await h.Vm.StartAsync(null)).Should().BeTrue();
+
+        // 通道断开 → 调度器错误停表；状态行锁定「已停止（无通道）」。
+        h.SendService.ActiveChannel = null;
+        h.Timers.CreatedCyclicTimers.Single().Fire();
+        h.Vm.PollSchedulerStatus();
+        h.Vm.StatusDisplay.Should().Contain("已停止（无通道）");
+
+        // 通道恢复后成功单发：StatusText 变成「已发送一次」，但状态行必须仍是停表原因。
+        h.SendService.ActiveChannel = new StubChannel(h.Channel);
+        await h.Vm.SendOnceCommand.ExecuteAsync(null);
+        h.Vm.StatusText.Should().Be("已发送一次");
+        h.Vm.StatusDisplay.Should().Contain("已停止（无通道）");
+        h.Vm.StatusDisplay.Should().NotContain("已发送一次");
+
+        // AddSignals 成功的瞬态文案同理不得覆盖停表原因（命令路径写 StatusText）。
+        h.Vm.StatusText = "已添加 1 个信号";
+        h.Vm.StatusDisplay.Should().Contain("已停止（无通道）");
+        h.Vm.StatusDisplay.Should().NotContain("已添加");
     }
 
     [Fact]

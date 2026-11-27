@@ -89,6 +89,12 @@ public sealed partial class BenchPanelViewModel : ObservableObject
     private bool _errorStop;
 
     /// <summary>
+    /// 错误停表时锁定的原因文案。停表后 AddSignals/SendOnce 仍可写 StatusText，
+    /// 但状态行必须一直说明「为什么停」直到成功启动或显式停止（spec §5.1）。
+    /// </summary>
+    private string? _latchedErrorStopText;
+
+    /// <summary>
     /// DBC 重载代号：确认框开着时发生重载，用户确认的清单已过期，
     /// 不能再把那份旧计划交给调度器（否则按旧定义发帧）。
     /// </summary>
@@ -164,7 +170,7 @@ public sealed partial class BenchPanelViewModel : ObservableObject
     {
         get
         {
-            if (_errorStop) return $"● {StatusText}";
+            if (_errorStop) return $"● {_latchedErrorStopText ?? StatusText}";
             if (IsRunning) return $"● {StatusText} · 最后发送 {LastSendAgeText} · {ChannelText}";
             if (IsStatusTextFresh) return $"● {StatusText}";
             return "已保存";
@@ -595,6 +601,8 @@ public sealed partial class BenchPanelViewModel : ObservableObject
     {
         if (_errorStop == value) return;
         _errorStop = value;
+        // 解除错误停表（成功启动/显式停止）才释放锁定的原因文案。
+        if (!value) _latchedErrorStopText = null;
         RefreshStatusDisplay();
     }
 
@@ -940,19 +948,25 @@ public sealed partial class BenchPanelViewModel : ObservableObject
         }
         else if (status.StopReason is { } reason)
         {
+            var stopText = reason switch
+            {
+                BenchStopReason.NoChannel => "已停止（无通道）",
+                BenchStopReason.ChannelChanged => "已停止（通道已切换）",
+                BenchStopReason.SendFailures => "已停止（发送失败）",
+                BenchStopReason.DbReload => "已停止（DBC 已重载）",
+                BenchStopReason.Manual when _stoppedAllByUser => "已全部停发",
+                _ => "已停止",
+            };
+
+            // 错误停表锁定原因文案：之后 AddSignals/SendOnce 成功写 StatusText
+            // 也不得把状态行从「为什么停」改成一条操作结果。
+            if (errorStop) _latchedErrorStopText = stopText;
+
             // 只在停表原因变化时改写文案。否则 200ms 轮询会把 SendOnce 失败、
             // 周期校验、添加信号结果这些瞬态消息在下一拍抹掉。
             if (reason != _lastReportedStopReason)
             {
-                StatusText = reason switch
-                {
-                    BenchStopReason.NoChannel => "已停止（无通道）",
-                    BenchStopReason.ChannelChanged => "已停止（通道已切换）",
-                    BenchStopReason.SendFailures => "已停止（发送失败）",
-                    BenchStopReason.DbReload => "已停止（DBC 已重载）",
-                    BenchStopReason.Manual when _stoppedAllByUser => "已全部停发",
-                    _ => "已停止",
-                };
+                StatusText = stopText;
                 _lastReportedStopReason = reason;
                 IsRunning = false;
                 SetStatusError(errorStop);
