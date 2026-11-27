@@ -1,4 +1,6 @@
 using FluentAssertions;
+using Peak.Can.Basic.BackwardCompatibility;
+using PeakCan.HIL.Core;
 using PeakCan.Host.Infrastructure.Channel;
 using Xunit;
 
@@ -88,6 +90,7 @@ public class PeakCanFrameFormatterTests
     [InlineData(48, 14)]
     [InlineData(49, 15)]
     [InlineData(64, 15)]
+    [InlineData(65, 15)]  // 阶梯外的第一个值：饱和到 15
     [InlineData(0xFF, 15)] // 畸形输入饱和到 15（ToFixedBytes64 已截断）
     public void BytesToDlc_Rounds_Up_To_Legal_Fd_Code(byte byteCount, byte expected)
     {
@@ -102,5 +105,55 @@ public class PeakCanFrameFormatterTests
             var code = PeakCanFrameFormatter.BytesToDlc(bytes);
             PeakCanFrameFormatter.DlcToBytes(code).Should().Be(bytes);
         }
+    }
+
+    private static CanFrame FdFrame(byte payloadBytes, bool extended = false,
+        FrameFlags flags = FrameFlags.Fd)
+    {
+        var raw = extended ? 0x18FF50E5u : 0x3A1u;
+        var id = new CanId(raw, extended ? FrameFormat.Extended : FrameFormat.Standard);
+        return new CanFrame(id, new byte[payloadBytes], flags, ChannelId.None, default);
+    }
+
+    [Theory]
+    [InlineData(8, 8)]
+    [InlineData(12, 9)]   // 回归：旧实现按 min(12,15)=12 发 24 字节
+    [InlineData(16, 10)]
+    [InlineData(64, 15)]
+    public void BuildFdMessage_Uses_Legal_Dlc_Code(byte payloadBytes, byte expectedDlc)
+    {
+        var msg = PeakCanFrameFormatter.BuildFdMessage(FdFrame(payloadBytes));
+
+        msg.DLC.Should().Be(expectedDlc);
+        msg.DATA.Length.Should().Be(64, "TPCANMsgFD.DATA 是定长 64 字节缓冲");
+    }
+
+    [Fact]
+    public void BuildFdMessage_Preserves_Extended_Id_And_Sets_Fd_Flag()
+    {
+        var msg = PeakCanFrameFormatter.BuildFdMessage(FdFrame(12, extended: true));
+
+        msg.ID.Should().Be(0x18FF50E5u);
+        (msg.MSGTYPE & TPCANMessageType.PCAN_MESSAGE_EXTENDED).Should().NotBe(0);
+        (msg.MSGTYPE & TPCANMessageType.PCAN_MESSAGE_FD).Should().NotBe(0);
+    }
+
+    [Fact]
+    public void BuildFdMessage_Maps_Brs_And_Esi_Flags()
+    {
+        var msg = PeakCanFrameFormatter.BuildFdMessage(
+            FdFrame(16, flags: FrameFlags.Fd | FrameFlags.BitRateSwitch | FrameFlags.ErrorStateIndicator));
+
+        (msg.MSGTYPE & TPCANMessageType.PCAN_MESSAGE_BRS).Should().NotBe(0);
+        (msg.MSGTYPE & TPCANMessageType.PCAN_MESSAGE_ESI).Should().NotBe(0);
+    }
+
+    [Fact]
+    public void BuildFdMessage_Pads_Payload_With_Zeros()
+    {
+        var msg = PeakCanFrameFormatter.BuildFdMessage(FdFrame(12));
+
+        msg.DATA.Take(12).Should().AllBeEquivalentTo((byte)0);
+        msg.DATA.Skip(12).Should().AllBeEquivalentTo((byte)0);
     }
 }
