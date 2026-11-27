@@ -51,14 +51,13 @@ public class DbcParserTests
     [Fact]
     public void Parses_Extended_Id_With_Ide_Bit()
     {
-        // v3.14.1 PATCH: PEAK convention stores extended-frame DBC IDs
-        // with the IDE bit set in bit 31 (0x80001000 = 2147487744). Pre-fix,
-        // the parser keyed MessagesById by the raw DBC value (with IDE bit
-        // set), so a runtime lookup against an incoming .asc frame id
-        // (which is the masked 29-bit raw) NEVER matched. Post-fix,
-        // MessagesById is keyed by the masked 29-bit value. m.Id itself
-        // is still the raw DBC value (with IDE bit) so callers that want
-        // the IDE-merged form still get it via m.Id.
+        // PEAK convention stores extended-frame DBC IDs with the IDE bit set
+        // in bit 31 (0x80001000 = 2147487744). MessagesById must key by the
+        // SAME 32-bit value as Message.Id: stripping the IDE bit (the
+        // temporary v3.14.1 behaviour) made standard 0x100 and extended
+        // 0x80000100 collide and forced every .asc-frame lookup site to
+        // re-add the bit. Callers that hold a bare 29-bit id merge it
+        // themselves (see DbcDecodeBackgroundService).
         var src = """
         BU_: ECU
         BO_ 2147487744 ExtMsg: 8 ECU
@@ -69,12 +68,30 @@ public class DbcParserTests
         r.IsSuccess.Should().BeTrue();
         // m.Id preserves the IDE-bit-set raw DBC value
         r.Value!.Messages[0].Id.Should().Be(0x80001000u);
-        // MessagesById is keyed by the masked 29-bit value (0x1000)
-        r.Value.MessagesById.ContainsKey(0x1000u).Should().BeTrue(
-            "v3.14.1 PATCH: MessagesById must key by the masked 29-bit value so it matches incoming .asc frame ids");
-        // The masked key, when looked up, returns the message whose raw
-        // Id still carries the IDE bit (callers that need it).
-        ((r.Value.MessagesById[0x1000u].Id & 0x80000000u) != 0).Should().BeTrue();
+        // MessagesById is keyed by the same merged 32-bit value as m.Id.
+        r.Value.MessagesById.ContainsKey(0x80001000u).Should().BeTrue(
+            "MessagesById's key must stay in the same domain as Message.Id (IDE bit preserved)");
+        r.Value.MessagesById.ContainsKey(0x1000u).Should().BeFalse(
+            "stripping the IDE bit would collide with a standard message of the same numeric id");
+        r.Value.MessagesById[0x80001000u].Id.Should().Be(0x80001000u);
+    }
+
+    [Fact]
+    public void Standard_And_Extended_With_Same_Low_Bits_Do_Not_Collide()
+    {
+        // 标准 100 与扩展 0x80000064 的低 29 位相同。裸键约定下 ToDictionary
+        // 会直接抛重复键（整份 DBC 解析崩溃）；合并键约定下两条报文各自成键。
+        var src = """
+        BO_ 100 StdMsg: 8 ECU
+         SG_ S1 : 0|8@1+ (1,0) [0|255] ""  ECU
+        BO_ 2147483748 ExtMsg: 8 ECU
+         SG_ S2 : 0|8@1+ (1,0) [0|255] ""  ECU
+        """;
+        var r = DbcParser.Parse(src);
+        r.IsSuccess.Should().BeTrue($"both messages must coexist; error: {r.Error?.Message}");
+        r.Value!.MessagesById.Should().ContainKey(100u);
+        r.Value.MessagesById.Should().ContainKey(0x80000064u);
+        r.Value.MessagesById.Should().HaveCount(2);
     }
 
     [Fact]

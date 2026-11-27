@@ -104,8 +104,8 @@ public static class NmStsResolver
 
     /// <summary>
     /// 按 ID 与帧类型查 DBC 报文。与 <see cref="NmSignalSummary"/> 同一口径：
-    /// <see cref="DbcDocument.MessagesById"/> 的键抹掉了 IDE 位，必须再核对格式，
-    /// 否则会拿标准报文的信号表去校验扩展帧。
+    /// <see cref="DbcDocument.MessagesById"/> 的键带 IDE 位（与 Message.Id 同域），
+    /// 裸 29 位扩展 ID 必须先补 bit31 再查，否则会漏掉全部扩展帧。
     /// </summary>
     private static bool TryFindMessage(
         DbcDocument dbc, string canIdHex, bool isExtended, out Message message)
@@ -113,9 +113,9 @@ public static class NmStsResolver
         message = null!;
         if (!canIdHex.StartsWith("0x", StringComparison.OrdinalIgnoreCase)) return false;
         if (!uint.TryParse(canIdHex.AsSpan(2), NumberStyles.HexNumber,
-                CultureInfo.InvariantCulture, out var id)) return false;
+                CultureInfo.InvariantCulture, out var rawId)) return false;
+        var id = isExtended ? rawId | 0x80000000u : rawId;
         if (!dbc.MessagesById.TryGetValue(id, out var found)) return false;
-        if (((found.Id & 0x80000000u) != 0) != isExtended) return false;
         message = found;
         return true;
     }

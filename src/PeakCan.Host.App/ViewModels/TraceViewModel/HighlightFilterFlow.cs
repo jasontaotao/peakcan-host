@@ -17,8 +17,9 @@ public sealed partial class TraceViewModel
             .OrderByDescending(kv => kv.Value)
             .Take(topN)
             .Select(kv => new MessageIdStat(
-                $"0x{kv.Key:X}",
-                kv.Key,
+                $"0x{kv.Key.RawId:X}",
+                kv.Key.RawId,
+                kv.Key.IsExtended,
                 kv.Value,
                 100.0 * kv.Value / TotalFrameCount))
             .ToList();

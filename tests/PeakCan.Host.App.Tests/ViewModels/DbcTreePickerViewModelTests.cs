@@ -105,6 +105,40 @@ public class DbcTreePickerViewModelTests
     }
 
     [Fact]
+    public void GetSelectedTuples_Preserves_Format_For_Same_Numeric_Id()
+    {
+        // 标准 0x100 与扩展 0x80000100 的裸 ID 相同。picker 必须把 IDE 位
+        // 传给 AddToWatch，否则下游只能二选一（会选错报文）。
+        Signal Sig() => new(Name: "S", StartBit: 0, Length: 8,
+            Order: ByteOrder.LittleEndian, ValueType: ValueType.Unsigned,
+            Factor: 1.0, Offset: 0.0, Min: 0, Max: 255, Unit: "",
+            Receivers: System.Array.Empty<string>());
+        var std = new Message(Id: 0x100, Name: "M_STD", Dlc: 8, Sender: "ECU",
+            Signals: new[] { Sig() }, IsMultiplexed: false, MultiplexorSignalIndex: null);
+        var ext = new Message(Id: 0x80000100, Name: "M_EXT", Dlc: 8, Sender: "ECU",
+            Signals: new[] { Sig() }, IsMultiplexed: false, MultiplexorSignalIndex: null);
+        var doc = new DbcDocument(
+            Version: "",
+            Nodes: System.Array.Empty<Node>(),
+            Messages: new[] { std, ext },
+            MessagesById: new Dictionary<uint, Message>
+            {
+                [0x100] = std,
+                [0x80000100] = ext,
+            },
+            ValueTables: new Dictionary<string, ValueTable>());
+        var vm = new DbcTreePickerViewModel(doc);
+
+        vm.ToggleSelection(vm.Roots[0].Children[0]);
+        vm.ToggleSelection(vm.Roots[1].Children[0]);
+
+        var tuples = vm.GetSelectedTuples();
+        tuples.Should().HaveCount(2);
+        tuples.Should().Contain((0x100u, "S"));
+        tuples.Should().Contain((0x80000100u, "S"));
+    }
+
+    [Fact]
     public void DbcTreeNode_Matches_SearchFiltersByName()
     {
         var vm = new DbcTreePickerViewModel(DocWithTwoMessages());

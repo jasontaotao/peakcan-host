@@ -65,11 +65,11 @@ public sealed partial class TraceViewerViewModel
         foreach (var vf in _j1939VirtualFrames)
         {
             if (allowed is not null && !allowed.Contains(vf.Id)) continue;
-            var vfMasked = vf.Id & 0x7FFFFFFFu;
-            if (!byId.TryGetValue(vfMasked, out var vfList))
+            var vfKey = (vf.Id & 0x7FFFFFFFu, vf.IsExtended);
+            if (!byId.TryGetValue(vfKey, out var vfList))
             {
                 vfList = new List<ReplayFrame>();
-                byId[vfMasked] = vfList;
+                byId[vfKey] = vfList;
             }
             vfList.Add(vf);
         }
@@ -87,7 +87,14 @@ public sealed partial class TraceViewerViewModel
                                System.Globalization.NumberStyles.HexNumber,
                                null, out var canId)) continue;
             var lookupId = canId & 0x7FFFFFFFu;
-            var matching = byId.TryGetValue(lookupId, out var list) ? list : null;
+            // SignalKey 只存裸 hex，格式靠行里的报文名定位；找不到名字时
+            // 退化到"数值相同的第一条"（旧行为）。
+            var rowMsg = dbc.Messages.FirstOrDefault(m =>
+                             string.Equals(m.Name, row.MessageName, StringComparison.Ordinal)
+                             && (m.Id & 0x7FFFFFFFu) == lookupId)
+                         ?? dbc.Messages.FirstOrDefault(m => (m.Id & 0x7FFFFFFFu) == lookupId);
+            var isExtended = rowMsg is not null && (rowMsg.Id & 0x80000000u) != 0;
+            var matching = byId.TryGetValue((lookupId, isExtended), out var list) ? list : null;
 
             // v3.15.0 MINOR: source-pinned watches filter the frame
             // count by that specific SourceId. Cross-source watches
@@ -145,10 +152,7 @@ public sealed partial class TraceViewerViewModel
                 else if (lastFrame is not null)
                 {
                     var sig = row.Signal
-                        ?? dbc.Messages
-                            .Where(m => (m.Id & 0x7FFFFFFFu) == lookupId)
-                            .SelectMany(m => m.Signals)
-                            .FirstOrDefault(s => s.Name == row.SignalName);
+                        ?? rowMsg?.Signals.FirstOrDefault(s => s.Name == row.SignalName);
                     if (sig is not null)
                     {
                         row.LatestValue = SignalDecoder.Decode(lastFrame.Data, sig);
@@ -167,10 +171,12 @@ public sealed partial class TraceViewerViewModel
     /// the first half of the original 145-LoC <c>RebuildSignalsCore</c>
     /// body.
     /// </summary>
-    private Dictionary<uint, List<ReplayFrame>> BucketFramesByCanId(IReadOnlySet<uint>? globalAllowed)
+    private Dictionary<(uint RawId, bool IsExtended), List<ReplayFrame>> BucketFramesByCanId(
+        IReadOnlySet<uint>? globalAllowed)
     {
-        // v3.2.0 MINOR: bucket frames from all loaded sources by CAN ID.
-        var byId = new Dictionary<uint, List<ReplayFrame>>();
+        // v3.2.0 MINOR: bucket frames from all loaded sources by (裸 ID, 格式)。
+        // 标准 0x100 与扩展 0x100 是两条报文，只按裸数值分桶会把它们混在一起。
+        var byId = new Dictionary<(uint RawId, bool IsExtended), List<ReplayFrame>>();
         foreach (var source in _registry.Sources)
         {
             // v3.4.3 PATCH: per-source filter overrides the global one. Empty
@@ -181,16 +187,11 @@ public sealed partial class TraceViewerViewModel
             foreach (var f in _registry.GetFrames(source.SourceId))
             {
                 if (effective is not null && !effective.Contains(f.Id)) continue;
-                // v12 fix: mask IDE bit (bit 31) so the key matches
-                // RefreshFrameCounts' lookupId = canId & 0x7FFFFFFF.
-                // Without this, extended-frame IDs (with IDE bit set)
-                // create a key that lookupId can never match, causing
-                // matching=null -> lastFrame=null -> LatestValue stays NaN.
-                var maskedId = f.Id & 0x7FFFFFFFu;
-                if (!byId.TryGetValue(maskedId, out var list))
+                var key = (f.Id & 0x7FFFFFFFu, f.IsExtended);
+                if (!byId.TryGetValue(key, out var list))
                 {
                     list = new List<ReplayFrame>();
-                    byId[maskedId] = list;
+                    byId[key] = list;
                 }
                 list.Add(f);
             }
@@ -217,20 +218,17 @@ public sealed partial class TraceViewerViewModel
     /// </para>
     /// </summary>
     private List<TraceSignalRow> BuildSignalRowsFromDbcOnly(
-        Dictionary<uint, List<ReplayFrame>> byId,
+        Dictionary<(uint RawId, bool IsExtended), List<ReplayFrame>> byId,
         DbcDocument dbc)
     {
         var rows = new List<TraceSignalRow>();
         foreach (var msg in dbc.Messages)
         {
-            // v3.14.1 PATCH: strip the DBC IDE-bit (0x80000000) before
-            // looking up in byId. The DBC stores extended-frame IDs with
-            // the IDE bit set in bit 31, but BucketFramesByCanId keys by
-            // raw ASC frame ids which are 29-bit (no IDE bit). Mask the
-            // DBC side to match. msg.Id itself is preserved (callers
-            // can still see the original via msg.Id).
+            // 桶键是 (裸 29 位 ID, 格式)：标准 0x100 与扩展 0x100 各自独立，
+            // 不会拿错帧去解信号。
             var maskedId = msg.Id & 0x7FFFFFFFu;
-            byId.TryGetValue(maskedId, out var matching);
+            var isExtended = (msg.Id & 0x80000000u) != 0;
+            byId.TryGetValue((maskedId, isExtended), out var matching);
             var frameCount = matching?.Count ?? 0;
             var idHex = FormatCanIdHex(maskedId);
             foreach (var sig in msg.Signals)

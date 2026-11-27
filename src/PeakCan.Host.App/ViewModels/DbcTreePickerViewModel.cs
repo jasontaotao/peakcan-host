@@ -117,11 +117,13 @@ public sealed partial class DbcTreePickerViewModel : ObservableObject
         if (_doc is null) return;
         foreach (var msg in _doc.Messages)
         {
-            var maskedId = msg.Id & 0x7FFFFFFFu;
-            var msgNode = new DbcTreeNode(maskedId, msg.Name);
+            // 保留 Message.Id 的 IDE 位：标准 0x100 与扩展 0x80000100 的低位
+            // 相同，剥掉格式后下游 AddToWatch 只能二选一（会选错报文）。
+            var canId = msg.Id;
+            var msgNode = new DbcTreeNode(canId, msg.Name);
             foreach (var sig in msg.Signals)
             {
-                var sigNode = new DbcTreeNode(maskedId, msg.Name, sig.Name, sig.Unit);
+                var sigNode = new DbcTreeNode(canId, msg.Name, sig.Name, sig.Unit);
                 msgNode.Children.Add(sigNode);
             }
             Roots.Add(msgNode);
@@ -166,7 +168,8 @@ public sealed partial class DbcTreePickerViewModel : ObservableObject
 
     /// <summary>v3.16.0 MINOR: returns the selection as (canId, signalName)
     /// tuples for the caller to pass to
-    /// <c>TraceViewerViewModel.AddToWatch</c>.</summary>
+    /// <c>TraceViewerViewModel.AddToWatch</c>. <c>canId</c> 是带 IDE 位的
+    /// <c>Message.Id</c>，下游据此区分标准/扩展同数值报文。</summary>
     public IReadOnlyList<(uint CanId, string SignalName)> GetSelectedTuples()
     {
         var list = new List<(uint, string)>();

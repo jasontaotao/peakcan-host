@@ -79,22 +79,23 @@ public sealed class AnomalyScanTool : ChatToolBase
         if (baselineDuration <= 0)
             return Task.FromResult("""{"error":"baseline too short","hint":"请缩小时间窗口"}""");
 
-        // Count frames per CAN ID in window vs baseline.
-        var windowById = new Dictionary<uint, int>();
-        var baselineById = new Dictionary<uint, int>();
+        // Count frames per CAN ID (ID + format) in window vs baseline. 标准 0x100
+        // 与扩展 0x100 是两条报文，只按裸数值计数会把它们混成同一组。
+        var windowById = new Dictionary<(uint RawId, bool IsExtended), int>();
+        var baselineById = new Dictionary<(uint RawId, bool IsExtended), int>();
         foreach (var f in windowFrames)
         {
-            var id = f.Id & 0x7FFFFFFFu;
+            var id = (f.Id, f.IsExtended);
             windowById[id] = windowById.TryGetValue(id, out var c) ? c + 1 : 1;
         }
         foreach (var f in baselineFrames)
         {
-            var id = f.Id & 0x7FFFFFFFu;
+            var id = (f.Id, f.IsExtended);
             baselineById[id] = baselineById.TryGetValue(id, out var c) ? c + 1 : 1;
         }
 
         // Filter: CAN IDs present in window AND with frame-rate change > 50%.
-        var candidateIds = new List<uint>();
+        var candidateIds = new List<(uint RawId, bool IsExtended)>();
         foreach (var (id, winCount) in windowById)
         {
             double winRate = winCount / windowDuration;
@@ -114,8 +115,8 @@ public sealed class AnomalyScanTool : ChatToolBase
 
         foreach (var msg in dbc.Messages)
         {
-            uint maskedId = msg.Id & 0x7FFFFFFFu;
-            if (!candidateIds.Contains(maskedId)) continue;
+            var msgKey = ((uint)(msg.Id & 0x7FFFFFFFu), (msg.Id & 0x80000000u) != 0);
+            if (!candidateIds.Contains(msgKey)) continue;
 
             foreach (var sig in msg.Signals)
             {

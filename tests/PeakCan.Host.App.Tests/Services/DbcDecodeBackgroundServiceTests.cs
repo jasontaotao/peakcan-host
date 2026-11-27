@@ -134,10 +134,9 @@ public class DbcDecodeBackgroundServiceTests
     }
 
     /// <summary>
-    /// Build a one-signal DBC matching an Extended message id with the
-    /// merged-IDE bit set (bit 31), matching PEAK's
-    /// <c>PCAN_MESSAGE_ID</c> convention used by <see cref="DbcParser"/>
-    /// and recorded at <see cref="Message.Id"/>.
+    /// Build a one-signal DBC matching an Extended message id. The
+    /// <see cref="Message.Id"/> and the <see cref="DbcDocument.MessagesById"/>
+    /// key are in the same domain: both carry the merged IDE bit (bit 31).
     /// </summary>
     private static DbcDocument DocWithOneExtendedSignal()
     {
@@ -147,7 +146,6 @@ public class DbcDecodeBackgroundServiceTests
             ValueType: DbcValueType.Unsigned,
             Factor: 1.0, Offset: 0.0,
             Min: 0, Max: 255, Unit: "u", Receivers: Array.Empty<string>());
-        // Merged-IDE form: bit 31 set for Extended (matches PCAN_MESSAGE_ID).
         var mergedId = 0x80000100u;
         var msg = new Message(
             Id: mergedId, Name: "MExt", Dlc: 8, Sender: "n1",
@@ -162,17 +160,67 @@ public class DbcDecodeBackgroundServiceTests
             ValueTables: new Dictionary<string, ValueTable>());
     }
 
+    /// <summary>
+    /// Regression test for the "extended frames never decode" bug: the
+    /// host looked up <see cref="DbcDocument.MessagesById"/> with a bare
+    /// 29-bit id after an earlier parser revision had stripped the IDE
+    /// bit, so every Extended message missed. Keys are now merged again;
+    /// this test goes through the REAL <see cref="DbcParser"/> so the
+    /// fixture can never drift from the parser's actual output.
+    /// </summary>
     [Fact]
-    public async Task OnFrame_With_Extended_Id_Decodes_When_Dbc_Has_Merged_Ide_Bit()
+    public async Task OnFrame_With_Extended_Id_From_Real_Parser_Decodes()
     {
-        // Regression test for the v1.2.4 PATCH extended-frame decode bug:
-        // PEAK's CanId.Raw carries 11/29-bit pure IDs (bit 31 = 0), but
-        // DbcDocument.MessagesById is keyed by the merged-IDE convention
-        // (bit 31 set for Extended, matching PCAN_MESSAGE_ID and
-        // DbcParser's BO_ 2147487744 = 0x80001000 acceptance). Without
-        // normalizing frame.Id.Raw to the merged-IDE form before lookup,
-        // every Extended frame misses the dictionary and SignalViewModel
-        // stays empty for any DBC that contains an Extended message.
+        const string dbcText = """
+            VERSION ""
+            BO_ 2147483904 ExtMsg: 8 ECU
+             SG_ Ext1 : 0|8@1+ (1,0) [0|255] "u" ECU
+            """;
+        var parsed = DbcParser.Parse(dbcText);
+        parsed.IsSuccess.Should().BeTrue($"test DBC must parse; error: {parsed.Error?.Message}");
+        var document = parsed.Value!;
+        // 0x80000100 (BO_ 2147483904) keeps the IDE bit in MessagesById.
+        document.MessagesById.Keys.Should().Contain(0x80000100u);
+
+        var dbc = new DbcService(NullLogger<DbcService>.Instance);
+        dbc.SetCurrentForTests(document);
+        var sigVm = new SignalViewModel();
+        var traceVm = new TraceViewModel();
+        var svc = new DbcDecodeBackgroundService(dbc, sigVm, traceVm, new LiveFrameSlot(), NullLogger<DbcDecodeBackgroundService>.Instance);
+
+        using var startCts = new System.Threading.CancellationTokenSource();
+        await svc.StartAsync(startCts.Token);
+        try
+        {
+            svc.OnFrame(new CanFrame(
+                new CanId(0x100, FrameFormat.Extended),
+                new byte[] { 0x42 },
+                FrameFlags.None,
+                new ChannelId(0x51),
+                Timestamp.FromMicroseconds(0)));
+
+            var deadline = DateTime.UtcNow.AddSeconds(5);
+            while (sigVm.Latest.Count == 0 && DateTime.UtcNow < deadline)
+            {
+                await Task.Delay(20);
+            }
+
+            sigVm.Latest.Should().HaveCount(1, "an Extended frame must decode against the parser's bare-ID keys");
+            sigVm.Latest[0].Signal.Should().Be("Ext1");
+            sigVm.Latest[0].Message.Should().Be("ExtMsg");
+        }
+        finally
+        {
+            await svc.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task OnFrame_With_Extended_Id_Decodes_With_Merged_Key_Document()
+    {
+        // 手工构造的合并键文档（与真实解析器输出一致），用于不依赖解析器的
+        // 快速单元测试；真实解析器路径由
+        // OnFrame_With_Extended_Id_From_Real_Parser_Decodes 守卫，两者都保留。
         var dbc = new DbcService(NullLogger<DbcService>.Instance);
         dbc.SetCurrentForTests(DocWithOneExtendedSignal());
         var sigVm = new SignalViewModel();
@@ -202,6 +250,39 @@ public class DbcDecodeBackgroundServiceTests
             sigVm.Latest.Should().HaveCount(1, "the matching DBC Extended message must produce one decoded-signal row");
             sigVm.Latest[0].Signal.Should().Be("Ext1");
             sigVm.Latest[0].Message.Should().Be("MExt");
+        }
+        finally
+        {
+            await svc.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task Extended_Frame_Does_Not_Borrow_Same_Numeric_Standard_Message()
+    {
+        // DBC 只有标准 0x100。总线上来一帧扩展 0x100（裸 ID 相同、格式不同）
+        // 时，裸键回退不能把它错配成标准报文——那会用另一条报文的信号表
+        // 显示出看似有效的值。只有旧式裸键文档才允许回退。
+        var dbc = new DbcService(NullLogger<DbcService>.Instance);
+        dbc.SetCurrentForTests(DocWithOneSignal());   // standard 0x100 only
+        var sigVm = new SignalViewModel();
+        var traceVm = new TraceViewModel();
+        var svc = new DbcDecodeBackgroundService(dbc, sigVm, traceVm, new LiveFrameSlot(), NullLogger<DbcDecodeBackgroundService>.Instance);
+
+        using var startCts = new System.Threading.CancellationTokenSource();
+        await svc.StartAsync(startCts.Token);
+        try
+        {
+            svc.OnFrame(new CanFrame(
+                new CanId(0x100, FrameFormat.Extended),
+                new byte[] { 0x42 },
+                FrameFlags.None,
+                new ChannelId(0x51),
+                Timestamp.FromMicroseconds(0)));
+
+            await Task.Delay(200);
+            sigVm.Latest.Should().BeEmpty(
+                "an Extended frame must not be decoded with a same-numeric Standard message's signal table");
         }
         finally
         {

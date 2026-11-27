@@ -48,6 +48,32 @@ BO_ 1280 NM_Message: 8 ECU_A
     }
 
     [Fact]
+    public void Build_ExtendedMessage_UsesMergedDbcKey()
+    {
+        // NM 帧 ID 是裸 29 位（0x500），DBC 的 MessagesById 键带 bit31
+        // （0x80000500）。不合并就永远解不出扩展 NM 报文的信号。
+        var dbc = DbcParser.Parse("""
+VERSION ""
+
+BO_ 2147484928 NM_Message: 8 ECU_A
+ SG_ WakeReason : 0|8@1+ (1,0) [0|255] "" ECU_B
+""").Value!;
+
+        var frames = new[]
+        {
+            NmAt(0x500, "0x500", 0.0, ZeroPayload, ext: true),
+            NmAt(0x500, "0x500", 0.5, TwoPayload, ext: true),
+        };
+
+        var events = NmSignalSummary.Build(dbc, frames);
+
+        var e = Assert.Single(events, x => x.Type == "signal_change");
+        Assert.Equal("WakeReason: 0 → 2", e.Detail);
+        Assert.Equal("0x500", e.CanIdHex);
+        Assert.True(e.IsExtended);
+    }
+
+    [Fact]
     public void Build_NoSignalsOnMessage_ReturnsEmpty()
     {
         var dbc = DbcParser.Parse("""

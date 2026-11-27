@@ -13,6 +13,12 @@ public sealed partial class MessageIdStatRow : ObservableObject
     /// <summary>消息 ID 显示（0x 前缀裸 ID）。</summary>
     public string IdHex { get; init; } = "";
 
+    /// <summary>
+    /// 帧格式。标准 0x100 与扩展 0x100 的 <see cref="IdHex"/> 相同，
+    /// 原地更新的"是否同一行"判据必须带上它。
+    /// </summary>
+    public bool IsExtended { get; init; }
+
     /// <summary>DBC 消息名（刷新时解析；无则 null/空）。</summary>
     [ObservableProperty]
     private string? _dbcName;

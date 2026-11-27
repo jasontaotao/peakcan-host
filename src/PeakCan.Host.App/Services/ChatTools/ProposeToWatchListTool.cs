@@ -65,7 +65,7 @@ public sealed class ProposeToWatchListTool : ChatToolBase
                 continue;
             }
             if (!FindRelatedSignalsTool.TryParseCanId(canIdHex, out var id) ||
-                !dbc.MessagesById.TryGetValue(id, out var msg))
+                !FindRelatedSignalsTool.TryFindMessage(dbc, id, out var msg))
             {
                 skipped.Add(SkipEntry(key, "message not found"));
                 continue;

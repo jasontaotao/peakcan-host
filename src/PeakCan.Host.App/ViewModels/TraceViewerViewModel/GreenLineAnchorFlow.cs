@@ -4,6 +4,7 @@
 using System;
 using ScottPlot;
 using ScottPlot.Plottables;
+using PeakCan.HIL.Core.Dbc;
 using PeakCan.Host.Core.Replay;
 
 namespace PeakCan.Host.App.ViewModels;
@@ -137,7 +138,7 @@ public sealed partial class TraceViewerViewModel
             if (row.Signal is null) continue;
 
             // Fix #3: Filter frames by CAN ID before decoding
-            var filteredFrames = FilterFramesByCanId(frames, row.SignalKey);
+            var filteredFrames = FilterFramesByCanId(frames, row, _dbcService.Current);
             if (filteredFrames.Count == 0) continue;
 
             // Fix #2: SNAP to nearest sample point
@@ -157,16 +158,32 @@ public sealed partial class TraceViewerViewModel
         OnPropertyChanged(nameof(WatchedSignals));
     }
 
-    /// <summary>Fix #3: Filter frames to only those matching the target signal's CAN ID.</summary>
+    /// <summary>
+    /// Fix #3: Filter frames to only those matching the target signal's CAN ID
+    /// (and frame format). SignalKey 只有裸 hex，格式靠行里的报文名从 DBC
+    /// 反查；查不到时保持旧行为（同数值两种格式都收），避免误清空。
+    /// </summary>
     private static List<global::PeakCan.Host.Core.Replay.ReplayFrame> FilterFramesByCanId(
-        IReadOnlyList<global::PeakCan.Host.Core.Replay.ReplayFrame> frames, string signalKey)
+        IReadOnlyList<global::PeakCan.Host.Core.Replay.ReplayFrame> frames,
+        WatchedSignalRow row,
+        DbcDocument? dbc)
     {
-        var (idHex, _, _) = ParseSignalKey(signalKey);
+        var (idHex, _, _) = ParseSignalKey(row.SignalKey);
         if (idHex is null) return frames.ToList();
         if (!uint.TryParse(idHex.AsSpan(2), System.Globalization.NumberStyles.HexNumber, null, out var canId))
             return frames.ToList();
         var maskedId = canId & 0x7FFFFFFFu;
-        return frames.Where(f => (f.Id & 0x7FFFFFFFu) == maskedId).ToList();
+
+        bool? isExtended = null;
+        var msg = dbc?.Messages.FirstOrDefault(m =>
+            string.Equals(m.Name, row.MessageName, StringComparison.Ordinal)
+            && (m.Id & 0x7FFFFFFFu) == maskedId);
+        if (msg is not null) isExtended = (msg.Id & 0x80000000u) != 0;
+
+        return frames
+            .Where(f => (f.Id & 0x7FFFFFFFu) == maskedId
+                        && (isExtended is null || f.IsExtended == isExtended))
+            .ToList();
     }
 
     private static int BinarySearchLatestAtOrBeforeAnchorFrames(

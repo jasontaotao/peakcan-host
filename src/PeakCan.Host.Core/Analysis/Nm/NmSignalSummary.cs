@@ -14,7 +14,7 @@ public static class NmSignalSummary
     /// <c>signal_change</c> event per value transition. Messages without
     /// signals, and CAN IDs absent from the DBC, contribute nothing.
     /// </summary>
-    /// <param name="dbc">Parsed DBC document; <see cref="DbcDocument.MessagesById"/> is keyed by the bare CAN ID.</param>
+    /// <param name="dbc">Parsed DBC document; <see cref="DbcDocument.MessagesById"/> is keyed by the IDE-merged 32-bit ID (same domain as <c>Message.Id</c>), so bare 29-bit frame IDs must OR <c>0x80000000</c> first.</param>
     /// <param name="frames">NM frames already selected from the trace.</param>
     /// <returns>
     /// Signal-change events ordered by timestamp ascending (stable). Empty when
@@ -44,13 +44,11 @@ public static class NmSignalSummary
         // 分组键含扩展位：标准 0x500 与扩展 0x500 是两条报文，不能共用一份信号状态。
         foreach (var group in frames.GroupBy(f => (f.Def.CanIdHex, f.Def.IsExtended)))
         {
-            // CanIdHex 形如 "0x500"，去掉前缀后按十六进制解析。
-            var id = uint.Parse(group.Key.CanIdHex.AsSpan(2), NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+            // CanIdHex 形如 "0x500"，去掉前缀后按十六进制解析；MessagesById
+            // 的键带 IDE 位（与 Message.Id 同域），扩展帧先补 bit31 再查。
+            var rawId = uint.Parse(group.Key.CanIdHex.AsSpan(2), NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+            var id = group.Key.IsExtended ? rawId | 0x80000000u : rawId;
             if (!dbc.MessagesById.TryGetValue(id, out var message) || message.Signals.Count == 0)
-                continue;
-            // MessagesById 的键已抹掉 IDE 位，同数值的标准/扩展报文会命中同一条 DBC；
-            // 必须再核对格式，否则会拿标准报文的信号表去解扩展帧。
-            if (((message.Id & 0x80000000u) != 0) != group.Key.IsExtended)
                 continue;
             var canId = group.Key.CanIdHex;
 

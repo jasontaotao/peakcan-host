@@ -89,6 +89,63 @@ public class TraceStatsTests
     }
 
     [Fact]
+    public void Stats_Separates_Standard_And_Extended_With_Same_Numeric_Id()
+    {
+        // 标准 0x100 与扩展 0x80000100 的 IdHex 都是 "0x100"，但 DBC 名
+        // 必须各归各的——统计键要带格式。
+        var std = new Message(0x100, "StdMsg", 8, "ECU",
+            Array.Empty<Signal>(), false, null);
+        var dbc = new DbcService(NullLogger<DbcService>.Instance);
+        dbc.SetCurrentForTests(Doc(std, ExtendedMsg(0x100, "ExtMsg")));
+        var vm = new TraceViewModel(dbc);
+
+        vm.AppendBatchCore(new[]
+        {
+            Frame(0x100),
+            Frame(0x100, FrameFormat.Extended),
+        });
+        vm.StatsExpanded = true;
+
+        vm.StatsRows.Should().HaveCount(2);
+        vm.StatsRows.Single(r => !r.IsExtended).DbcName.Should().Be("StdMsg");
+        vm.StatsRows.Single(r => r.IsExtended).DbcName.Should().Be("ExtMsg");
+    }
+
+    [Fact]
+    public void Stats_InPlace_Refresh_Does_Not_Mislabel_When_Formats_Swap()
+    {
+        // 两种格式的计数换位时，"ID 序列未变"的判据若只看 IdHex，会把计数
+        // 原地写到另一格式的行上、名字却保持原样。必须比 (IdHex, 格式)。
+        var std = new Message(0x100, "StdMsg", 8, "ECU",
+            Array.Empty<Signal>(), false, null);
+        var dbc = new DbcService(NullLogger<DbcService>.Instance);
+        dbc.SetCurrentForTests(Doc(std, ExtendedMsg(0x100, "ExtMsg")));
+        var vm = new TraceViewModel(dbc) { StatsExpanded = true };
+
+        vm.AppendBatchCore(new[]
+        {
+            Frame(0x100),
+            Frame(0x100),
+            Frame(0x100, FrameFormat.Extended),
+        });
+        vm.StatsExpanded = false;
+        vm.StatsExpanded = true;   // 强制刷新，绕开 500ms 节流
+        vm.StatsRows[0].IsExtended.Should().BeFalse("标准帧计数 2 领先");
+
+        vm.AppendBatchCore(new[]
+        {
+            Frame(0x100, FrameFormat.Extended),
+            Frame(0x100, FrameFormat.Extended),
+        });
+        vm.StatsExpanded = false;
+        vm.StatsExpanded = true;   // 强制刷新，走"序列变化"分支
+
+        vm.StatsRows[0].IsExtended.Should().BeTrue("扩展帧计数 3 反超");
+        vm.StatsRows[0].DbcName.Should().Be("ExtMsg");
+        vm.StatsRows.Single(r => !r.IsExtended).DbcName.Should().Be("StdMsg");
+    }
+
+    [Fact]
     public void Stats_DbcName_Empty_When_No_Dbc()
     {
         var vm = new TraceViewModel();

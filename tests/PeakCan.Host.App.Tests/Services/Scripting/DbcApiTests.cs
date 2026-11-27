@@ -70,6 +70,39 @@ public class DbcApiTests
     }
 
     [Fact]
+    public async Task Decode_Extended_Frame_Matches_Message_By_Raw_Id()
+    {
+        // Message.Id 带 IDE 位（0x80000100），frame.Id.Raw 是裸 0x100。
+        // 只比数值会让扩展帧永远解不出报文明细。
+        var path = WriteTempDbc("""
+            VERSION ""
+            BU_: ECU1
+            BO_ 2147483904 ExtMsg: 8 ECU1
+             SG_ Ext1 : 0|8@1+ (1,0) [0|255] "u" ECU1
+            """);
+        try
+        {
+            var dbcService = new DbcService(NullLogger<DbcService>.Instance);
+            var api = new DbcApi(NullLogger<DbcApi>.Instance, dbcService);
+            await api.Load(path);
+
+            var frame = new CanFrame(
+                new CanId(0x100, FrameFormat.Extended),
+                new byte[] { 0x42 },
+                FrameFlags.None,
+                new ChannelId(0x51),
+                Timestamp.FromMicroseconds(0));
+
+            var decoded = api.Decode(frame);
+
+            decoded.Should().NotBeNull();
+            decoded!.GetType().GetProperty("message")!.GetValue(decoded)
+                .Should().Be("ExtMsg");
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
     public async Task Load_Nonexistent_Path_Returns_Success_False_With_IoError_Code()
     {
         // Arrange — DbcService swallows IO failures and fires LoadFailed

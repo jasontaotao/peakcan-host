@@ -98,12 +98,13 @@ public sealed class GetSignalOverviewTool : ChatToolBase
         IReadOnlyList<ReplayFrame> frames, uint canId, Signal sig, CancellationToken ct)
     {
         var result = new List<(double T, double V)>();
-        // Strip IDE bit for matching (DBC stores extended IDs with bit 31 set,
-        // ASC frame ids are 29-bit without IDE bit).
-        uint maskedId = canId & 0x7FFFFFFFu;
+        // canId 是 Message.Id（带 IDE 位），f.Id 是裸 11/29 位 ID。数值和格式
+        // 都要比：否则标准 0x100 与扩展 0x100 会互相取到对方的帧。
+        var isExtended = (canId & 0x80000000u) != 0;
+        var rawId = canId & 0x7FFFFFFFu;
         foreach (var f in frames)
         {
-            if ((f.Id & 0x7FFFFFFFu) != maskedId)
+            if ((f.Id & 0x7FFFFFFFu) != rawId || f.IsExtended != isExtended)
                 continue;
             double v = SignalDecoder.Decode(f.Data, sig);
             result.Add((f.Timestamp, v));
@@ -228,13 +229,11 @@ public sealed class GetSignalOverviewTool : ChatToolBase
 
         if (!FindRelatedSignalsTool.TryParseCanId(canIdHex, out canId))
             return false;
-        // DBC stores extended IDs with IDE bit set; mask to match.
-        if (!dbc.MessagesById.TryGetValue(canId, out msg))
-        {
-            // Try with IDE bit stripped (DBC convention).
-            if (!dbc.MessagesById.TryGetValue(canId & 0x7FFFFFFFu, out msg))
-                return false;
-        }
+        if (!FindRelatedSignalsTool.TryFindMessage(dbc, canId, out msg))
+            return false;
+        // 用 Message.Id（带 IDE 位）覆盖：下游 DecodeSignalFrames 需要靠 bit31
+        // 区分标准/扩展帧，裸 29 位 ID 会丢掉格式信息。
+        canId = msg.Id;
         sig = msg.Signals.FirstOrDefault(s =>
             string.Equals(s.Name, signalName, StringComparison.Ordinal));
         return sig is not null;

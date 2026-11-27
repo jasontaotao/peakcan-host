@@ -544,11 +544,11 @@ BO_ 2566912756 BMS_NWM: 8 BMS
     }
 
     [Fact]
-    public void DbcWithSameNumericIdOnBothFormats_CannotReachAnalyzer()
+    public void DbcWithSameNumericIdOnBothFormats_IsParsedAndFormatDisambiguates()
     {
-        // hil-core 的 MessagesById 用剥离 IDE 位的数值 ID 作唯一键，同数值的标准/扩展
-        // 报文会让解析直接抛 ArgumentException（ToDictionary 重复键）——DBC 根本加载不了。
-        // 因此“按错误格式解码”不可能发生；这是上游限制，本功能不改 hil-core。
+        // MessagesById 的键带 IDE 位，标准 0x500 与扩展 0x80000500 各自成键，
+        // DBC 可正常加载；分析器按 frame.IsExtended 补 bit31 后查表，
+        // 不会再发生「同数值串用信号表」的问题。
         var text = """
 VERSION ""
 BO_ 1280 STD: 8 BMS
@@ -556,7 +556,12 @@ BO_ 1280 STD: 8 BMS
 BO_ 2147484928 EXT: 8 BMS
  SG_ BMS_Wakeup_reasons : 16|8@1+ (1,0) [0|255] "bit" Vector__XXX
 """;
-        Assert.Throws<ArgumentException>(() => DbcParser.Parse(text));
+        var parsed = DbcParser.Parse(text);
+        Assert.True(parsed.IsSuccess, parsed.Error?.Message);
+        var doc = parsed.Value!;
+        Assert.Equal(2, doc.MessagesById.Count);
+        Assert.Equal("STD", doc.MessagesById[0x500u].Name);
+        Assert.Equal("EXT", doc.MessagesById[0x80000500u].Name);
     }
 
     [Fact]

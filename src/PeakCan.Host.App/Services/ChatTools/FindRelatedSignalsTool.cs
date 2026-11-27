@@ -40,7 +40,7 @@ public sealed class FindRelatedSignalsTool : ChatToolBase
             return Task.FromResult("""{"error":"missing 'target'"}""");
 
         Message? msg = null;
-        if (TryParseCanId(target, out var id) && dbc.MessagesById.TryGetValue(id, out var byId))
+        if (TryParseCanId(target, out var id) && TryFindMessage(dbc, id, out var byId))
         {
             msg = byId;
         }
@@ -62,6 +62,28 @@ public sealed class FindRelatedSignalsTool : ChatToolBase
             ["signals"] = SignalsToJsonArray(msg.Signals),
         };
         return Task.FromResult(root.ToJsonString());
+    }
+
+    /// <summary>
+    /// 按 CAN ID 查 DBC 报文。入参可能是裸 11/29 位 ID（工具链对外用
+    /// <see cref="FormatCanId"/> 剥掉了 IDE 位），也可能是已合并的键。
+    /// <c>MessagesById</c> 的键带 IDE 位（与 <c>Message.Id</c> 同域）：
+    /// <list type="bullet">
+    /// <item>先按原样查——标准帧、已合并键直接命中；同数值的标准/扩展
+    /// 报文都存在时，标准帧优先生效。</item>
+    /// <item>再补 bit31 查——裸扩展 ID 命中；注意裸扩展 ID 也可能 ≤0x7FF
+    /// （如 BO_ 2147483904 即 0x80000100，工具对外显示 0x100），
+    /// 所以不能用 <c>id &gt; 0x7FF</c> 决定是否合并。</item>
+    /// </list>
+    /// </summary>
+    internal static bool TryFindMessage(
+        DbcDocument dbc, uint id, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out Message? message)
+    {
+        if (dbc.MessagesById.TryGetValue(id, out message) && message is not null) return true;
+        var merged = id | 0x80000000u;
+        if (merged != id && dbc.MessagesById.TryGetValue(merged, out message) && message is not null) return true;
+        message = null;
+        return false;
     }
 
     /// <summary>Parse a CAN ID string: <c>0x</c>-prefixed hex or decimal.

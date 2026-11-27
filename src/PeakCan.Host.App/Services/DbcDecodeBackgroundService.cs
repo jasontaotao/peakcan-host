@@ -138,26 +138,32 @@ public sealed partial class DbcDecodeBackgroundService : BackgroundService, IFra
                     if (doc is null) continue;
                     // PEAK's CanId.Raw carries the pure 11/29-bit
                     // identifier (bit 31 = 0, enforced by CanId ctor
-                    // validation), but DbcDocument.MessagesById is keyed
-                    // by the merged-IDE convention (bit 31 set for
-                    // Extended, matching PCAN_MESSAGE_ID). The DBC parser
-                    // stores Extended message IDs with the IDE bit set,
-                    // e.g. "BO_ 2147487744 X" lands as 0x80001000.
-                    // Without this normalization, every Extended frame
-                    // misses the dictionary and SignalViewModel stays
-                    // empty for any DBC containing an Extended message.
+                    // validation), while DbcDocument.MessagesById is keyed
+                    // by the IDE-merged 32-bit ID (bit 31 set for Extended,
+                    // same domain as Message.Id). Merge before the lookup —
+                    // without this, every Extended frame misses and
+                    // SignalViewModel stays empty for any extended-ID DBC.
+                    //
+                    // The bare-ID probe is a defensive fallback only: it
+                    // keeps decoding if a caller hands us a document whose
+                    // keys were built by an older/foreign convention.
                     //
                     // NOTE: the scripting API
                     // (Scripting/CanApi.cs:217 _messageCallbacks lookup)
-                    // intentionally uses the opposite convention — raw
-                    // ID, no IDE bit merge — because there script
-                    // authors supply the int literal directly. Do not
-                    // "consistency-fix" that lookup without revisiting
-                    // the script API contract.
+                    // keys its *own* callback dictionary by raw ID because
+                    // script authors pass int literals; that is unrelated
+                    // to MessagesById.
                     var lookupId = frame.Id.IsExtended
                         ? frame.Id.Raw | 0x80000000u
                         : frame.Id.Raw;
-                    if (!doc.MessagesById.TryGetValue(lookupId, out var msg)) continue;
+                    var found = doc.MessagesById.TryGetValue(lookupId, out var msg);
+                    // 裸键回退只对「旧式裸键文档」启用（扩展报文的合并键不在
+                    // 字典里）。否则：DBC 只有标准 0x100、总线上来一帧扩展
+                    // 0x100 时，回退会拿标准报文的信号表去解扩展帧，显示出
+                    // 看似有效但属于另一条报文的值。
+                    if (!found && lookupId != frame.Id.Raw && UsesBareExtendedKeys(doc))
+                        found = doc.MessagesById.TryGetValue(frame.Id.Raw, out msg);
+                    if (!found || msg is null) continue;
                     _signalVm.ApplyFrame(frame, msg);
 
                     // 二期：只缓存当前选中消息的原始载荷（单槽，非选中消息零拷贝）。
@@ -196,6 +202,22 @@ public sealed partial class DbcDecodeBackgroundService : BackgroundService, IFra
             // silently but the data is never consumed.
             _queue.Writer.TryComplete();
         }
+    }
+
+    /// <summary>
+    /// 是否为「旧式裸键文档」：存在扩展报文，但它的合并键不在
+    /// <c>MessagesById</c> 里。只有这种文档才允许用裸 29 位 ID 回退查表，
+    /// 否则会把扩展帧错配到同数值的标准报文。判定只在扩展帧未命中时
+    /// 执行（8kfps 下几乎不会触发），成本可接受。
+    /// </summary>
+    private static bool UsesBareExtendedKeys(DbcDocument doc)
+    {
+        foreach (var message in doc.Messages)
+        {
+            if ((message.Id & 0x80000000u) != 0 && !doc.MessagesById.ContainsKey(message.Id))
+                return true;
+        }
+        return false;
     }
 
     /// <summary>

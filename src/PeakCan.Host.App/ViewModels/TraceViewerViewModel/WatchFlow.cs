@@ -90,7 +90,7 @@ public sealed partial class TraceViewerViewModel
 
         // Lookup the message + signal in the DBC.
         var maskedId = canId & 0x7FFFFFFFu;
-        var msg = dbc.Messages.FirstOrDefault(m => (m.Id & 0x7FFFFFFFu) == maskedId);
+        var msg = FindMessageForWatch(dbc, canId);
         if (msg is null) return;
         var sig = msg.Signals.FirstOrDefault(s => s.Name == signalName);
         if (sig is null) return;
@@ -103,6 +103,7 @@ public sealed partial class TraceViewerViewModel
         var existing = WatchedSignals.FirstOrDefault(w =>
             !w.IsPlaceholder
             && w.CanIdHex == canIdHex
+            && w.MessageName == msg.Name
             && w.SignalName == signalName
             && w.SourceId == pinnedSource);
         if (existing is not null) return;
@@ -150,7 +151,7 @@ public sealed partial class TraceViewerViewModel
         if (_dbcService.Current is null) return null!;
         var dbc = _dbcService.Current;
         var maskedId = canId & 0x7FFFFFFFu;
-        var msg = dbc.Messages.FirstOrDefault(m => (m.Id & 0x7FFFFFFFu) == maskedId);
+        var msg = FindMessageForWatch(dbc, canId);
         if (msg is null) return null!;
         var sig = msg.Signals.FirstOrDefault(s => s.Name == signalName);
         if (sig is null) return null!;
@@ -160,6 +161,7 @@ public sealed partial class TraceViewerViewModel
         var existing = WatchedSignals.FirstOrDefault(w =>
             !w.IsPlaceholder
             && w.CanIdHex == canIdHex
+            && w.MessageName == msg.Name
             && w.SignalName == signalName
             && w.SourceId == pinnedSource);
         if (existing is not null) return existing;
@@ -307,11 +309,16 @@ public sealed partial class TraceViewerViewModel
                            System.Globalization.NumberStyles.HexNumber,
                            null, out var canId)) return;
         var lookupId = canId & 0x7FFFFFFFu;
-        var sig = dbc.Messages
-            .Where(m => (m.Id & 0x7FFFFFFFu) == lookupId)
-            .SelectMany(m => m.Signals)
-            .FirstOrDefault(s => s.Name == row.SignalName);
+        // 行里存着报文名：标准/扩展同数值时靠它定位唯一的报文，
+        // 再按该报文的 IDE 位过滤帧（SignalKey 只有裸 hex，分不出格式）。
+        var msg = dbc.Messages.FirstOrDefault(m =>
+                      string.Equals(m.Name, row.MessageName, StringComparison.Ordinal)
+                      && (m.Id & 0x7FFFFFFFu) == lookupId)
+                  ?? dbc.Messages.FirstOrDefault(m => (m.Id & 0x7FFFFFFFu) == lookupId);
+        if (msg is null) return;
+        var sig = msg.Signals.FirstOrDefault(s => s.Name == row.SignalName);
         if (sig is null) return;
+        var isExtended = (msg.Id & 0x80000000u) != 0;
 
         var created = 0;
         TraceChartSeries? firstBuilt = null;
@@ -323,7 +330,8 @@ public sealed partial class TraceViewerViewModel
             // their pinned source; cross-source watches (SourceId null)
             // plot all sources.
             if (row.SourceId is not null && source.SourceId != row.SourceId) continue;
-            var built = BuildOneChartSeriesForSource(source, sig, lookupId, row.CanIdHex, row.SignalName);
+            var built = BuildOneChartSeriesForSource(
+                source, sig, lookupId, row.CanIdHex, row.SignalName, isExtended, msg.Name);
             if (built is null) continue;  // no frames in this source
             // v3.62.0: insert at watch-list order position so re-plotting
             // a signal restores its original chart position (not bottom).
@@ -387,6 +395,21 @@ public sealed partial class TraceViewerViewModel
             .ToList();
         foreach (var s in matches)
             ChartViewModel.RemoveSeries(s);
+    }
+
+    /// <summary>
+    /// 按 CAN ID 找报文。入参可能是带 IDE 位的合并 ID（DBC 树选择器 / 测试），
+    /// 也可能是裸 ID。同数值的标准/扩展报文同时存在时必须比格式；裸 ID
+    /// 没有格式信息时按旧行为回退到"数值相同的第一条"。
+    /// </summary>
+    private static Message? FindMessageForWatch(DbcDocument dbc, uint canId)
+    {
+        var rawId = canId & 0x7FFFFFFFu;
+        var isExtended = (canId & 0x80000000u) != 0;
+        return dbc.Messages.FirstOrDefault(m =>
+                   (m.Id & 0x7FFFFFFFu) == rawId
+                   && ((m.Id & 0x80000000u) != 0) == isExtended)
+               ?? dbc.Messages.FirstOrDefault(m => (m.Id & 0x7FFFFFFFu) == rawId);
     }
 
     /// <summary>v3.62.0: find the correct insertion index for a new series

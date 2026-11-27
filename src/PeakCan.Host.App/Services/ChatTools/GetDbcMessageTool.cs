@@ -37,7 +37,7 @@ public sealed class GetDbcMessageTool : ChatToolBase
             return Task.FromResult("""{"error":"missing 'can_id_nhex'"}""");
 
         if (!FindRelatedSignalsTool.TryParseCanId(hex, out var id) ||
-            !dbc.MessagesById.TryGetValue(id, out var msg))
+            !FindRelatedSignalsTool.TryFindMessage(dbc, id, out var msg))
         {
             return Task.FromResult($"{{\"error\":\"message not found: {hex.Replace("\"", "\\\"")}\"}}");
         }

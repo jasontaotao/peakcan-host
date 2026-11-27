@@ -73,11 +73,11 @@ public static class NmDataQualityAnalyzer
         foreach (var frame in frames)
         {
             var hex = "0x" + frame.Id.ToString("X", CultureInfo.InvariantCulture);
-            // DBC 侧按数值比对 Id：MessagesById 的键是解析器剥掉 IDE 位（bit31）后的 29 位原始 ID
-            // （ParseDocumentFlow.cs 的 `m.Id & 0x7FFFFFFF`），与 ReplayFrame.Id 同域。
-            // 注意耦合：Message.Id 本身是带 bit31 的；若解析器改为保留该位，
-            // 这里会静默漏判全部扩展帧。标准帧与扩展帧同数值时也会互相掩护。
-            var knownInDbc = dbcIds is not null && dbcIds.Contains(frame.Id);
+            // MessagesById 的键是带 IDE 位的 32 位 ID（与 Message.Id 同域），
+            // 而 ReplayFrame.Id 是裸 11/29 位 ID —— 扩展帧必须先补 bit31 再比对。
+            // 不做这一步会把全部扩展帧误判成「未知 ID」。
+            var lookupId = frame.IsExtended ? frame.Id | 0x80000000u : frame.Id;
+            var knownInDbc = dbcIds is not null && dbcIds.Contains(lookupId);
             var knownInProfile = declaredNm.Contains((hex, frame.IsExtended));
             if (!knownInDbc && !knownInProfile)
             {
@@ -142,8 +142,10 @@ public static class NmDataQualityAnalyzer
             var hex = "0x" + frame.Id.ToString("X", CultureInfo.InvariantCulture);
 
             // 声明优先级：DBC（任意报文）> profile 的 NM 声明 > 无声明。
+            // MessagesById 的键带 IDE 位，扩展帧先补 bit31（与 unknown_id 检查同口径）。
+            var lookupId = frame.IsExtended ? frame.Id | 0x80000000u : frame.Id;
             byte? declared = null;
-            if (dbcMessages is not null && dbcMessages.TryGetValue(frame.Id, out var dbcMessage))
+            if (dbcMessages is not null && dbcMessages.TryGetValue(lookupId, out var dbcMessage))
             {
                 declared = dbcMessage.Dlc;
             }

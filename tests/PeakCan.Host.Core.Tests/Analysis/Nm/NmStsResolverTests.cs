@@ -67,6 +67,19 @@ public class NmStsResolverTests
     }
 
     [Fact]
+    public void TryResolve_ExtendedMessage_UsesMergedDbcKey()
+    {
+        // NM DEF 用裸 29 位 hex + IsExtended；DBC 的 MessagesById 键带 bit31。
+        // 不合并就永远查不到扩展报文的 NMSts 位。
+        var dbc = DbcWith(NmStsSignal(), id: 0x80000500);
+
+        var probe = NmStsResolver.TryResolve(Roles, dbc, "0x500", isExtended: true, out var reason);
+
+        Assert.NotNull(probe);
+        Assert.Null(reason);
+    }
+
+    [Fact]
     public void TryResolve_MultiBitSignal_IsUnavailableWithReason()
     {
         // 位宽 ≠ 1：`>> bit & 1` 只取最低位，与信号真值不等价。

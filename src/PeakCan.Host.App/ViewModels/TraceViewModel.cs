@@ -12,6 +12,7 @@ namespace PeakCan.Host.App.ViewModels;
 public sealed record MessageIdStat(
     string IdHex,
     uint RawId,
+    bool IsExtended,
     long Count,
     double Percent);
 
@@ -117,8 +118,10 @@ public sealed partial class TraceViewModel : ObservableObject
     [ObservableProperty]
     private bool _isPaused;
 
-    // Per-message-ID counter. Key = raw CAN ID.
-    private readonly Dictionary<uint, long> _messageCounts = new();
+    // Per-message-ID counter. Key = (raw 11/29-bit ID, format). 标准 0x100 与
+    // 扩展 0x100 是两条报文，只按裸数值计数会把它们混成一行，DBC 名也就会
+    // 取错（MessagesById 现在能同时容纳两种格式）。
+    private readonly Dictionary<(uint RawId, bool IsExtended), long> _messageCounts = new();
 
     // v1.2.11: pending entries awaiting DBC decode. ConcurrentDictionary
     // because DbcDecodeBackgroundService worker reads (TryCompletePending)

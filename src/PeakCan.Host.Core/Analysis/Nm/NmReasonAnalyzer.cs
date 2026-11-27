@@ -264,10 +264,10 @@ public static class NmReasonAnalyzer
     {
         if (!canIdHex.StartsWith("0x", StringComparison.OrdinalIgnoreCase)) return null;
         if (!uint.TryParse(canIdHex.AsSpan(2), NumberStyles.HexNumber,
-                CultureInfo.InvariantCulture, out var id)) return null;
-        if (!dbc.MessagesById.TryGetValue(id, out var message)) return null;
-        if (((message.Id & 0x80000000u) != 0) != isExtended) return null;
-        return message;
+                CultureInfo.InvariantCulture, out var rawId)) return null;
+        // MessagesById 的键带 IDE 位（与 Message.Id 同域）；裸 29 位扩展 ID 必须先补 bit31。
+        var id = isExtended ? rawId | 0x80000000u : rawId;
+        return dbc.MessagesById.TryGetValue(id, out var message) ? message : null;
     }
 
     /// <summary>

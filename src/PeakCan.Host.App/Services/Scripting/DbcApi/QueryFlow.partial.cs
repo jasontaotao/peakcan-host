@@ -33,7 +33,11 @@ public sealed partial class DbcApi
         var doc = _currentDocument;
         if (doc is null) return null;
 
-        var message = doc.Messages.FirstOrDefault(m => m.Id == frame.Id.Raw);
+        // Message.Id 带 IDE 位（扩展帧 bit31），frame.Id.Raw 是裸 11/29 位 ID。
+        // 只比数值会让所有扩展帧都找不到报文明细。
+        var message = doc.Messages.FirstOrDefault(m =>
+            (m.Id & 0x7FFFFFFFu) == frame.Id.Raw
+            && ((m.Id & 0x80000000u) != 0) == frame.Id.IsExtended);
         if (message is null) return null;
 
         var signals = new Dictionary<string, object>();

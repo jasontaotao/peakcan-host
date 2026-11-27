@@ -152,7 +152,7 @@ public sealed partial class TraceViewerViewModel
             if (row.Signal is null) continue;
 
             // Fix #3: Filter frames by CAN ID before decoding
-            var filteredFrames = FilterFramesByCanId(frames, row.SignalKey);
+            var filteredFrames = FilterFramesByCanId(frames, row, _dbcService.Current);
             if (filteredFrames.Count == 0) continue;
 
             // Fix #2: SNAP to nearest sample point

@@ -30,7 +30,11 @@ public sealed record TraceChartSeries(
     // v3.62.0: data needed by View to populate the WpfPlot's Plot
     TraceSource? Source = null,
     Signal? Signal = null,
-    ProgressiveScatterSource? ProgressiveSource = null)
+    ProgressiveScatterSource? ProgressiveSource = null,
+    // 2026-11-27：标准 0x100 与扩展 0x100 的 SignalKey 都是 "0x100.X"，光靠 key
+    // 分不出格式。记录报文名，重新解析（PlotSignal）时用名称定位 DBC 报文，
+    // 再按它的 IDE 位过滤帧。
+    string MessageName = "")
 {
     // v3.62.0 MINOR: callback set by the View code-behind when the WpfPlot
     // control is materialized. The VM calls RefreshCallback?.Invoke() to
@@ -46,6 +50,13 @@ public sealed record TraceChartSeries(
     /// </summary>
     public string EffectiveKey =>
         string.IsNullOrEmpty(SourceId) ? SignalKey : $"{SourceId}.{SignalKey}";
+
+    // 已知限制（2026-11-27 审查 MEDIUM-1）：标准 0x100 与扩展 0x80000100 同时
+    // 绘制、且两条报文有同名信号时，SignalKey/EffectiveKey 完全相同 ——
+    // RemoveSeries / ToggleCollapse / SetFocus / Viewport 持久化 / 填充引擎键
+    // 会互相命中。彻底修法需要把 (MessageName, 格式) 并入身份键，并同步
+    // TraceViewerView 的 fill 查找键（series.SignalKey）与旧会话的 viewport 键；
+    // 属于键模型改造，本次不做。MessageName 字段已就位，供后续接入。
 
     /// <summary>
     /// Computed per-instance subplot height in pixels. Bound from XAML

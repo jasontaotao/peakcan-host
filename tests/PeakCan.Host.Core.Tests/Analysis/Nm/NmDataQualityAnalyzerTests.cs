@@ -389,17 +389,17 @@ public class NmDataQualityAnalyzerTests
 
     private static DbcDocument DbcWith(uint id, byte dlc = 8)
     {
-        // 生产口径：Message.Id 带 IDE 位（bit31），MessagesById 的键是解析器剥掉该位后的原始 ID。
-        // 夹具必须照此构造，否则「按 Messages.Select(m => m.Id) 比对」这类回归会漏网。
+        // 生产口径：Message.Id 与 MessagesById 的键同域，都带 IDE 位（bit31）。
+        var mergedId = id | 0x80000000u;
         var message = new Message(
-            Id: id | 0x80000000u, Name: "M", Dlc: dlc, Sender: "n",
+            Id: mergedId, Name: "M", Dlc: dlc, Sender: "n",
             Signals: Array.Empty<Signal>(),
             IsMultiplexed: false, MultiplexorSignalIndex: null);
         return new DbcDocument(
             Version: "",
             Nodes: Array.Empty<Node>(),
             Messages: [message],
-            MessagesById: new Dictionary<uint, Message> { [id] = message },
+            MessagesById: new Dictionary<uint, Message> { [mergedId] = message },
             ValueTables: new Dictionary<string, ValueTable>());
     }
 

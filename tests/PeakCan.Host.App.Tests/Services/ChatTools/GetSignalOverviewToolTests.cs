@@ -3,8 +3,10 @@ using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using PeakCan.Host.App.Services.ChatTools;
 using PeakCan.HIL.Core;
+using PeakCan.HIL.Core.Dbc;
 using PeakCan.Host.Core.Replay;
 using Xunit;
+using DbcValueType = PeakCan.HIL.Core.Dbc.ValueType;
 
 namespace PeakCan.Host.App.Tests.Services.ChatTools;
 
@@ -51,6 +53,24 @@ public class GetSignalOverviewToolTests
         var tool = new GetSignalOverviewTool(ctx, NullLogger<GetSignalOverviewTool>.Instance);
         var result = await tool.ExecuteAsync("""{"signal_keys":["0x182.BmsFaultState"]}""", CancellationToken.None);
         JsonNode.Parse(result)!["error"]!.GetValue<string>().Should().Be("no DBC loaded");
+    }
+
+    [Fact]
+    public void DecodeSignalFrames_Does_Not_Mix_Standard_And_Extended_With_Same_Numeric_Id()
+    {
+        var sig = new Signal("S", 0, 8, ByteOrder.LittleEndian, DbcValueType.Unsigned,
+            1, 0, 0, 255, "", Array.Empty<string>());
+        var frames = new[]
+        {
+            new ReplayFrame(1.0, 0x100, 1, new byte[] { 0x11 }, FrameFlags.None, IsExtended: false),
+            new ReplayFrame(2.0, 0x100, 1, new byte[] { 0x22 }, FrameFlags.None, IsExtended: true),
+        };
+
+        var std = GetSignalOverviewTool.DecodeSignalFrames(frames, 0x100u, sig, CancellationToken.None);
+        var ext = GetSignalOverviewTool.DecodeSignalFrames(frames, 0x80000100u, sig, CancellationToken.None);
+
+        std.Select(x => x.V).Should().Equal(0x11);
+        ext.Select(x => x.V).Should().Equal(0x22);
     }
 
     [Fact]

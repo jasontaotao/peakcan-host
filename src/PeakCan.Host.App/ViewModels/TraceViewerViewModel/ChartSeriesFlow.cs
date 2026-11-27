@@ -30,7 +30,8 @@ public sealed partial class TraceViewerViewModel
     /// </para>
     /// </summary>
     private TraceChartSeries? BuildOneChartSeriesForSource(
-        TraceSource source, Signal sig, uint lookupId, string idHex, string sigName)
+        TraceSource source, Signal sig, uint lookupId, string idHex, string sigName,
+        bool isExtended, string messageName)
     {
         // v3.4.3 PATCH per-source filter override
         var globalAllowed = CanIdListParser.Parse(CanIdFilter).AllowList;
@@ -45,8 +46,10 @@ public sealed partial class TraceViewerViewModel
         // 解码域（原始帧 + J1939 虚拟帧）——DecodeFrames 为 master 域，多源会话下
         // 非 master 源的序列也会绘制 master 的帧；单源（主用例）不受影响。
         // 多源按源解码为已知限制，推迟到未来的 per-source 设计，本任务不做重设计。
+        // 数值 + 格式都要比：标准 0x100 与扩展 0x100 是两条报文，
+        // 只比裸数值会把两种帧混进同一条曲线。
         var frames = DecodeFrames
-            .Where(f => (f.Id & 0x7FFFFFFFu) == lookupId
+            .Where(f => (f.Id & 0x7FFFFFFFu) == lookupId && f.IsExtended == isExtended
                         && (effective is null || effective.Contains(f.Id)))
             .OrderBy(f => f.Timestamp)
             .ToList();
@@ -92,7 +95,8 @@ public sealed partial class TraceViewerViewModel
             IsPlotPending: false,
             Source: source,
             Signal: sig,
-            ProgressiveSource: progSource);
+            ProgressiveSource: progSource,
+            MessageName: messageName);
     }
 
     /// <summary>v3.62.0 MINOR: Populate a Plot with chart data (Scatter + axes + LabelFormatter).
@@ -133,6 +137,23 @@ public sealed partial class TraceViewerViewModel
             : "0x" + id.ToString("X8", CultureInfo.InvariantCulture);
     }
 
+    /// <summary>
+    /// 重新解析时定位报文：优先按 <see cref="TraceChartSeries.MessageName"/>
+    /// （标准/扩展同数值时唯一可靠），退化到裸 ID 匹配（旧 series 没有名字）。
+    /// </summary>
+    private static Message? ResolveMessageForChart(
+        DbcDocument dbc, TraceChartSeries series, uint lookupId)
+    {
+        if (!string.IsNullOrEmpty(series.MessageName))
+        {
+            var byName = dbc.Messages.FirstOrDefault(m =>
+                string.Equals(m.Name, series.MessageName, StringComparison.Ordinal)
+                && (m.Id & 0x7FFFFFFFu) == lookupId);
+            if (byName is not null) return byName;
+        }
+        return dbc.Messages.FirstOrDefault(m => (m.Id & 0x7FFFFFFFu) == lookupId);
+    }
+
     public void PlotSignal(TraceChartSeries series)
     {
         ArgumentNullException.ThrowIfNull(series);
@@ -152,14 +173,14 @@ public sealed partial class TraceViewerViewModel
 
         var dbc = _dbcService.Current;
         if (dbc is null) return;
-        var sigName = series.SignalKey.Substring(dot + 1);
-        var sig = dbc.Messages
-            .Where(m => (m.Id & 0x7FFFFFFFu) == lookupId)
-            .SelectMany(m => m.Signals)
-            .FirstOrDefault(s => s.Name == sigName);
+        var sig = series.Signal;
         if (sig is null) return;
 
-        var built = BuildOneChartSeriesForSource(source, sig, lookupId, idHexStr, sigName);
+        var msg = ResolveMessageForChart(dbc, series, lookupId);
+        if (msg is null) return;
+        var built = BuildOneChartSeriesForSource(
+            source, sig, lookupId, idHexStr, series.SignalKey.Substring(dot + 1),
+            (msg.Id & 0x80000000u) != 0, msg.Name);
         if (built is null) return;
 
         var idx = ChartViewModel.Series.IndexOf(series);
