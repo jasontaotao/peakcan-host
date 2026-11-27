@@ -182,6 +182,40 @@ public sealed class BenchPanelViewModelReloadTests
     }
 
     [Fact]
+    public async Task Definition_Changed_Line_Only_On_First_Start_After_Reload()
+    {
+        using var h = new BenchPanelHarness();
+        h.Vm.AddSignals(new[] { (0x3A1u, "SOC") }, BenchCardRole.Ctrl);
+        h.SetDbc(BenchPanelHarness.Doc(new[] { (0x3A1u, "BMS_Status", "SOC") }, factor: 0.5));
+        h.Vm.HandleDbcLoaded(h.Dbc.Current!);
+        h.Vm.Groups[0].Cards[0].IsArmed = true;
+
+        (await h.Vm.StartAsync(owner: null)).Should().BeTrue();
+        h.Prompt.LastMessage.Should().Contain("信号定义已变更");
+        h.Vm.Groups[0].DefinitionChanged.Should().BeFalse("起表成功后必须清标记");
+
+        (await h.Vm.StartAsync(owner: null)).Should().BeTrue();
+        h.Prompt.LastMessage.Should().NotContain("信号定义已变更", "提示只针对重载后第一次启动");
+    }
+
+    [Fact]
+    public void WindowClosed_Does_Not_Write_Layout()
+    {
+        var path = TempLayoutPath();
+        var store = new BenchPanelStore(NullLogger<BenchPanelStore>.Instance, path);
+        var card = new BenchPanelCard(BenchCardRole.Ctrl, "BMS_Status", "SOC", 0x3A1u);
+        store.Save(BenchPanelLayout.Empty with { PeriodMs = 100, Cards = new[] { card } });
+
+        using var h = new BenchPanelHarness(layoutPath: path);
+        // 构造之后外部改写磁盘内容：若关窗顺手落盘，会被内存里的 100 盖回去。
+        store.Save(BenchPanelLayout.Empty with { PeriodMs = 500, Cards = new[] { card } });
+
+        h.Vm.OnWindowClosed();
+
+        store.Load().PeriodMs.Should().Be(500, "spec §9.4：关窗不额外写");
+    }
+
+    [Fact]
     public async Task WindowClosed_Stops_Cyclic_But_Keeps_Cards_And_Arm()
     {
         using var h = new BenchPanelHarness();

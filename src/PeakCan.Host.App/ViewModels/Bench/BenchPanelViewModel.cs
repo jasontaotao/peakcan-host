@@ -3,6 +3,7 @@ using System.ComponentModel;
 using System.Windows;
 using CommunityToolkit.Mvvm.ComponentModel;
 using Microsoft.Extensions.Logging;
+using PeakCan.HIL.Core;
 using PeakCan.HIL.Core.Dbc;
 using PeakCan.Host.App.Models.Bench;
 using PeakCan.Host.App.Services;
@@ -78,6 +79,9 @@ public sealed partial class BenchPanelViewModel : ObservableObject
     /// 不能再把那份旧计划交给调度器（否则按旧定义发帧）。
     /// </summary>
     private int _reloadGeneration;
+
+    /// <summary>最近一次写进 hub 的通道；视图轮询据此发现通道切换/断开（spec §9.1）。</summary>
+    private ChannelId? _lastSubscribedChannel;
 
     private BenchPanelLayout _layout = BenchPanelLayout.Empty;
 
@@ -175,6 +179,7 @@ public sealed partial class BenchPanelViewModel : ObservableObject
                 new BenchPanelCard(role, message.Name, signal.Name, message.Id), card));
         }
         SaveLayout();
+        EnsureSubscriptions();
         return new AddSignalsResult(skipped);
     }
 
@@ -213,6 +218,8 @@ public sealed partial class BenchPanelViewModel : ObservableObject
         SaveLayout();
         // 删除武装卡（或整组）会改变武装集合：不刷新快照，调度器会继续发已删掉的信号。
         RefreshPlan();
+        // 整组删掉后该报文的帧不再关心：订阅集要收缩，否则白缓存外来的同 ID 帧。
+        EnsureSubscriptions();
     }
 
     private BenchGroupViewModel? GroupOf(BenchCardViewModel card)
@@ -365,6 +372,9 @@ public sealed partial class BenchPanelViewModel : ObservableObject
             // 确认期间面板被模态框挡住；把用户确认的这份快照原样交给调度器。
             Volatile.Write(ref _latestPlan, plan);
             _scheduler.Start(ReadPlan, TimeSpan.FromMilliseconds(PeriodMs));
+            // 变更提示只针对「重载后第一次启动」（spec §5.5）：起表成功才清标记，
+            // 取消确认时保留，下次启动仍提醒。
+            foreach (var group in Groups) group.DefinitionChanged = false;
             StatusText = $"{plan.Targets.Count} 组周期中";
             _stoppedAllByUser = false;
             IsRunning = true;
@@ -476,6 +486,8 @@ public sealed partial class BenchPanelViewModel : ObservableObject
             group.Cards.Add(card);
             _slots[i] = slot with { Card = card };
         }
+
+        EnsureSubscriptions();
     }
 
     /// <summary>新组按布局顺序插到「前一张已物化卡所属组」之后。</summary>
@@ -498,28 +510,66 @@ public sealed partial class BenchPanelViewModel : ObservableObject
     {
         _hub.Clear();
         var channel = _sendService.ActiveChannel?.Id;
+        _lastSubscribedChannel = channel;
         if (channel is null)
         {
             _hub.SetSubscriptions(Array.Empty<BenchFrameKey>());
             return;
         }
-
-        var keys = Groups
-            .Select(g => BenchCyclicScheduler.FrameKeyOf(g.Message, channel.Value))
-            .Distinct()
-            .ToArray();
-        _hub.SetSubscriptions(keys);
+        _hub.SetSubscriptions(BuildSubscriptionKeys(channel.Value));
     }
 
     /// <summary>
-    /// 面板窗口关闭（View 调用）：停表并落一次布局。VM 单例保留卡片、值、武装；
-    /// 重新开窗后周期仍是停止态（spec §10）。
+    /// 面板关心的帧变了（打开/加卡/删卡）：重算订阅集。不 Clear 快照——
+    /// 仍在订阅集里的键必须留着基线帧给回填。
     /// </summary>
-    public void OnWindowClosed()
+    private void EnsureSubscriptions()
     {
-        _scheduler.Stop(BenchStopReason.Manual);
-        SaveLayout();
+        var channel = _sendService.ActiveChannel?.Id;
+        _lastSubscribedChannel = channel;
+        if (channel is null)
+        {
+            _hub.SetSubscriptions(Array.Empty<BenchFrameKey>());
+            return;
+        }
+        _hub.SetSubscriptions(BuildSubscriptionKeys(channel.Value));
     }
+
+    /// <summary>
+    /// 视图轮询顺带盯通道：切换/断开时旧订阅集必须立即失效（spec §9.1）。
+    /// 通道没变就什么都不做（这是 200ms 热路径，不能每拍重算哈希）。
+    /// </summary>
+    private void EnsureChannelSubscriptions()
+    {
+        var channel = _sendService.ActiveChannel?.Id;
+        if (channel == _lastSubscribedChannel) return;
+
+        // 通道切换/断开：旧通道的快照不得再参与反馈/回填（先清快照再换订阅集）。
+        _hub.Clear();
+        EnsureSubscriptions();
+    }
+
+    /// <summary>
+    /// 订阅键集合。报文已从当前 DBC 消失的组排除在外：旧 raw ID 可能被别的报文复用，
+    /// 继续订阅会把外来帧当成本组反馈。
+    /// </summary>
+    private BenchFrameKey[] BuildSubscriptionKeys(ChannelId channel)
+    {
+        var doc = _dbc.Current;
+        var keys = new List<BenchFrameKey>(Groups.Count);
+        foreach (var group in Groups)
+        {
+            if (doc is not null && !doc.Messages.Any(m => m.Name == group.MessageName)) continue;
+            keys.Add(BenchCyclicScheduler.FrameKeyOf(group.Message, channel));
+        }
+        return keys.Distinct().ToArray();
+    }
+
+    /// <summary>
+    /// 面板窗口关闭（View 调用）：只停表，不写布局（spec §9.4：每次变更已落盘，关窗不额外写）。
+    /// VM 单例保留卡片、值、武装；重新开窗后周期仍是停止态（spec §10）。
+    /// </summary>
+    public void OnWindowClosed() => _scheduler.Stop(BenchStopReason.Manual);
 
     public void StopAllGroups()
     {
@@ -544,6 +594,9 @@ public sealed partial class BenchPanelViewModel : ObservableObject
     /// <summary>视图定时器轮询（200ms）：把调度器的不可变状态映射到组头。</summary>
     public void PollSchedulerStatus()
     {
+        // 没人别的任务负责通道切换后的重订阅，轮询是 UI 线程上最自然的检查点。
+        EnsureChannelSubscriptions();
+
         var status = _scheduler.Status;
         foreach (var group in Groups)
         {
@@ -753,6 +806,10 @@ public sealed partial class BenchPanelViewModel : ObservableObject
             _suppressGroupSync = wasSuppressed;
         }
         _slotsSeeded = true;
+
+        // 打开面板/后到 DBC 物化完成：此刻才知道关心哪些帧，必须立即订阅，
+        // 否则 33ms 反馈 tick 与回填都拿不到基线帧。
+        EnsureSubscriptions();
     }
 
     /// <summary>存档里是否有同报文同信号的未物化槽位（只按名字，不看原始 ID）。</summary>
