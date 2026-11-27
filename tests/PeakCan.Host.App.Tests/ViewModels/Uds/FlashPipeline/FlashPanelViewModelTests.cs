@@ -1187,6 +1187,53 @@ public sealed class FlashPanelViewModelTests
         ctx.Factory.Calls.Should().BeEmpty("预检失败必须不建栈");
     }
 
+    // ---- Task 5: config edit gate ----
+
+    [Fact]
+    public async Task Config_Is_Not_Editable_At_Build_Time_And_Restored_After()
+    {
+        var ctx = Create();
+        var tmp = Path.Combine(Path.GetTempPath(), $"editable_{Guid.NewGuid():N}.bin");
+        await File.WriteAllBytesAsync(tmp, new byte[] { 1, 2, 3, 4 });
+        try
+        {
+            ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.DownloadTransfer)
+                .FirmwarePath = tmp;
+            bool editableDuringBuild = true;
+            ctx.Factory.OnBuild = () => editableDuringBuild = ctx.Vm.IsConfigEditable;
+
+            await ctx.Vm.StartAsync();
+
+            editableDuringBuild.Should().BeFalse("建栈瞬间仍在刷写中，配置必须锁定");
+            ctx.Vm.IsConfigEditable.Should().BeTrue("运行结束后配置必须恢复可编辑");
+        }
+        finally { File.Delete(tmp); }
+    }
+
+    [Fact]
+    public void IsFlashing_Change_Raises_IsConfigEditable_PropertyChanged()
+    {
+        // IsConfigEditable 是派生属性：没有自己独立的通知源，必须由 IsFlashing 的 partial
+        // method 主动发 PropertyChanged，否则 XAML 的 IsEnabled 绑定不会刷新。
+        var ctx = Create();
+        var raised = new List<string?>();
+        ((System.ComponentModel.INotifyPropertyChanged)ctx.Vm).PropertyChanged +=
+            (_, e) => raised.Add(e.PropertyName);
+
+        ctx.Vm.IsFlashing = true;
+
+        raised.Should().Contain(nameof(FlashPanelViewModel.IsConfigEditable),
+            "IsFlashing 置 true 必须通知 IsConfigEditable");
+        ctx.Vm.IsConfigEditable.Should().BeFalse();
+
+        raised.Clear();
+        ctx.Vm.IsFlashing = false;
+
+        raised.Should().Contain(nameof(FlashPanelViewModel.IsConfigEditable),
+            "IsFlashing 复位也必须通知 IsConfigEditable");
+        ctx.Vm.IsConfigEditable.Should().BeTrue();
+    }
+
     [Fact]
     public async Task Double_Start_Builds_Stack_Once()
     {

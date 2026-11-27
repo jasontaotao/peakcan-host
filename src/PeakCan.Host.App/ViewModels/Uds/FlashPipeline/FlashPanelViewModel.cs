@@ -764,6 +764,18 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
     /// </summary>
     public bool IsConfigEditable => !IsFlashing;
 
+    /// <summary>
+    /// <see cref="IsFlashing"/> 变化即配置可编辑性变化：先通知派生属性 <see cref="IsConfigEditable"/>，
+    /// 再刷新 Start/Stop 的 CanExecute（这两条命令不在 IsFlashing 的
+    /// <see cref="NotifyCanExecuteChangedForAttribute"/> 列表里）。其余命令（Add/Remove/Select/
+    /// Save/Load）的 CanExecute 刷新仍由该特性负责，此处不重复。
+    /// </summary>
+    partial void OnIsFlashingChanged(bool value)
+    {
+        OnPropertyChanged(nameof(IsConfigEditable));
+        NotifyCommandCanExecute();
+    }
+
     // ---- firmware file + flash driver loading (Phase 2) ----
 
     /// <summary>

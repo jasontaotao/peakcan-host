@@ -209,7 +209,23 @@
                         <conv:NegativeToBooleanConverter x:Key="NegativeToBooleanConverter"/>
                         <conv:NonZeroToVisibilityConverter x:Key="NonZeroToVisibilityConverter"/>
                     </DockPanel.Resources>
-                    <StackPanel DockPanel.Dock="Top" Margin="8">
+                    <!-- 非配置区：启动/停止/状态/进度在刷写运行中仍可用/可见；
+                         IsConfigEditable 只锁下面的配置容器，不锁动作与进度。 -->
+                    <StackPanel DockPanel.Dock="Top" Margin="8,8,8,0">
+                        <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+                            <Button Content="启动"  Command="{Binding Flash.StartCommand}" Padding="8,3" MinWidth="72" Margin="0,0,8,0"/>
+                            <Button Content="停止"   Command="{Binding Flash.StopCommand}"  Padding="8,3" MinWidth="72" Margin="0,0,8,0"/>
+                            <TextBlock VerticalAlignment="Center" FontFamily="Consolas">
+                                <Run Text="状态："/><Run Text="{Binding Flash.StatusMessage, Mode=OneWay}"/>
+                            </TextBlock>
+                        </StackPanel>
+                        <ProgressBar Value="{Binding Flash.ProgressPercent, Mode=OneWay}"
+                                     Height="14" Minimum="0" Maximum="100" Margin="0,0,0,8"/>
+                    </StackPanel>
+
+                    <!-- 配置区：刷写运行中整体锁住（IsEnabled 向下继承到所有配置子控件）。 -->
+                    <DockPanel IsEnabled="{Binding Flash.IsConfigEditable}">
+                    <StackPanel DockPanel.Dock="Top" Margin="8,0,8,0">
                         <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
                             <TextBlock Text="CAN-ID（编程寻址，独立于诊断）：" VerticalAlignment="Center" Margin="0,0,8,0"
                                        ToolTip="刷写副栈自己的寻址，随刷写配置保存；与「通信参数」页的诊断 CAN ID 各自配置（响应 ID 相同时同寻址守卫会拒绝 DLL 模式刷写）"/>
@@ -231,13 +247,8 @@
                         <CheckBox Content="出错时自动重启 ECU（Fail-Safe Reset）" IsChecked="{Binding Flash.CurrentProfile.AutoResetOnFailure}"
                                   Margin="0,0,0,8" ToolTip="刷写失败时自动发 ECUReset（0x01）防止 ECU 半刷状态"/>
                         <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
-                            <Button Content="启动"  Command="{Binding Flash.StartCommand}" Padding="8,3" MinWidth="72" Margin="0,0,8,0"/>
-                            <Button Content="停止"   Command="{Binding Flash.StopCommand}"  Padding="8,3" MinWidth="72" Margin="0,0,8,0"/>
                             <Button Content="保存配置" Command="{Binding Flash.SaveProfileCommand}" Padding="8,3" MinWidth="80" Margin="0,0,4,0"/>
                             <Button Content="加载配置" Command="{Binding Flash.LoadProfileCommand}" Padding="8,3" MinWidth="80" Margin="0,0,12,0"/>
-                            <TextBlock VerticalAlignment="Center" FontFamily="Consolas">
-                                <Run Text="状态："/><Run Text="{Binding Flash.StatusMessage, Mode=OneWay}"/>
-                            </TextBlock>
                         </StackPanel>
                         <!-- Phase 2: Firmware Files + Flash Driver loading areas -->
                         <Grid Margin="0,0,0,8">
@@ -304,8 +315,7 @@
                                     Command="{Binding Flash.MoveDownCommand}"
                                     ToolTip="下移选中的步骤"/>
                         </StackPanel>
-                        <ProgressBar Value="{Binding Flash.ProgressPercent, Mode=OneWay}"
-                                     Height="14" Minimum="0" Maximum="100" Margin="0,0,0,8"/>
+                        <!-- 进度条已上移到非配置区：运行中仍可见/可用，不随配置锁定。 -->
                     </StackPanel>
                     <!-- Phase 2: Step list (left) + Property panel (right) -->
                     <Grid>
@@ -707,6 +717,7 @@
                             </StackPanel><!-- end of outer StackPanel -->
                         </ScrollViewer>
                     </Grid>
+                    </DockPanel><!-- end of config area (locked while flashing) -->
                 </DockPanel>
             </TabItem>
 
