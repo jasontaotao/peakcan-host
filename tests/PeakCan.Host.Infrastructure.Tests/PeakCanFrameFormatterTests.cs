@@ -108,11 +108,12 @@ public class PeakCanFrameFormatterTests
     }
 
     private static CanFrame FdFrame(byte payloadBytes, bool extended = false,
-        FrameFlags flags = FrameFlags.Fd)
+        FrameFlags flags = FrameFlags.Fd, byte fill = 0)
     {
         var raw = extended ? 0x18FF50E5u : 0x3A1u;
         var id = new CanId(raw, extended ? FrameFormat.Extended : FrameFormat.Standard);
-        return new CanFrame(id, new byte[payloadBytes], flags, ChannelId.None, default);
+        var data = Enumerable.Repeat(fill, payloadBytes).ToArray();
+        return new CanFrame(id, data, flags, ChannelId.None, default);
     }
 
     [Theory]
@@ -151,9 +152,23 @@ public class PeakCanFrameFormatterTests
     [Fact]
     public void BuildFdMessage_Pads_Payload_With_Zeros()
     {
-        var msg = PeakCanFrameFormatter.BuildFdMessage(FdFrame(12));
+        // 非零 payload：12 个 0xAA 必须原样拷进前 12 字节，
+        // 后面 52 字节补零 —— 只断言"全零缓冲区"会漏掉拷贝逻辑。
+        var msg = PeakCanFrameFormatter.BuildFdMessage(FdFrame(12, fill: 0xAA));
 
-        msg.DATA.Take(12).Should().AllBeEquivalentTo((byte)0);
-        msg.DATA.Skip(12).Should().AllBeEquivalentTo((byte)0);
+        msg.DATA.Take(12).Should().Equal(Enumerable.Repeat((byte)0xAA, 12));
+        msg.DATA.Skip(12).Should().Equal(new byte[52]);
+    }
+
+    [Fact]
+    public void BuildFdMessage_Plain_Standard_Fd_Frame_Has_No_Brs_Esi_Or_Extended_Bits()
+    {
+        var msg = PeakCanFrameFormatter.BuildFdMessage(FdFrame(8));
+
+        msg.MSGTYPE.Should().HaveFlag(TPCANMessageType.PCAN_MESSAGE_FD);
+        msg.MSGTYPE.Should().HaveFlag(TPCANMessageType.PCAN_MESSAGE_STANDARD);
+        msg.MSGTYPE.Should().NotHaveFlag(TPCANMessageType.PCAN_MESSAGE_BRS);
+        msg.MSGTYPE.Should().NotHaveFlag(TPCANMessageType.PCAN_MESSAGE_ESI);
+        msg.MSGTYPE.Should().NotHaveFlag(TPCANMessageType.PCAN_MESSAGE_EXTENDED);
     }
 }
