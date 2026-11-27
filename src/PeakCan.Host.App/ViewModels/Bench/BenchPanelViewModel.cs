@@ -73,6 +73,12 @@ public sealed partial class BenchPanelViewModel : ObservableObject
     /// <summary>「全部停发」是用户动作：轮询不得把它改写成通用的「已停止」，直到再次启动。</summary>
     private bool _stoppedAllByUser;
 
+    /// <summary>
+    /// DBC 重载代号：确认框开着时发生重载，用户确认的清单已过期，
+    /// 不能再把那份旧计划交给调度器（否则按旧定义发帧）。
+    /// </summary>
+    private int _reloadGeneration;
+
     private BenchPanelLayout _layout = BenchPanelLayout.Empty;
 
     public BenchPanelViewModel(
@@ -93,6 +99,9 @@ public sealed partial class BenchPanelViewModel : ObservableObject
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _prompt = prompt;
         _now = nowTickCount64 ?? (() => Environment.TickCount64);
+        // DbcLoaded 在 worker 线程触发：处理器只投递，重绑逻辑一律在 UI 线程跑。
+        // 订阅不退订：本 VM 是 DI 单例（与 DbcViewModel 同款生命周期，Task 18）。
+        _dbc.DbcLoaded += OnDbcLoaded;
         LoadLayout();
     }
 
@@ -144,15 +153,18 @@ public sealed partial class BenchPanelViewModel : ObservableObject
             }
 
             var group = Groups.FirstOrDefault(g => g.MessageName == message.Name);
+            // 重复判定要两路都查：已物化的卡，和只存在于存档槽位的卡（归档时 DBC 缺报文）。
+            // 后者若漏判，下次保存会写出同名同信号的两张卡。
+            if (group?.Cards.Any(c => c.SignalName == signalName) == true
+                || HasUnmatchedSlot(message.Name, signalName))
+            {
+                skipped.Add(new AddSignalSkip(canId, signalName, AddSignalSkipReason.Duplicate));
+                continue;
+            }
             if (group is null)
             {
                 group = CreateGroup(message);
                 Groups.Add(group);
-            }
-            if (group.Cards.Any(c => c.SignalName == signalName))
-            {
-                skipped.Add(new AddSignalSkip(canId, signalName, AddSignalSkipReason.Duplicate));
-                continue;
             }
 
             var card = new BenchCardViewModel(
@@ -311,6 +323,7 @@ public sealed partial class BenchPanelViewModel : ObservableObject
             // 计划是唯一权威：失配卡不计入武装，空计划启动只会在总线上空转。
             RefreshPlan();
             var plan = Volatile.Read(ref _latestPlan);
+            var reloadGeneration = Volatile.Read(ref _reloadGeneration);
             if (_sendService.ActiveChannel is null)
             {
                 StatusText = "无活动通道";
@@ -324,14 +337,29 @@ public sealed partial class BenchPanelViewModel : ObservableObject
 
             var lines = string.Join(Environment.NewLine, plan.Targets.Select(t =>
                 $"  {t.Message.Name} 0x{t.Message.Id & 0x1FFFFFFF:X} · {t.ArmedValues.Count} 张武装卡"));
+            // 重载后信号定义变过（或 mux 分支被迫回退）的报文必须让用户在确认清单里看见。
+            var changed = Groups
+                .Where(g => g.DefinitionChanged && plan.Targets.Any(t => ReferenceEquals(t.Message, g.Message)))
+                .Select(g => g.MessageName)
+                .ToArray();
+            var changedLine = changed.Length == 0
+                ? string.Empty
+                : $"{Environment.NewLine}信号定义已变更：{string.Join("、", changed)}";
             var message =
-                $"将以 {PeriodMs} ms 周期发送：{Environment.NewLine}{lines}{Environment.NewLine}" +
+                $"将以 {PeriodMs} ms 周期发送：{Environment.NewLine}{lines}{changedLine}{Environment.NewLine}" +
                 "未武装的信号将由最近一帧 ECU 数据回填；没有基线帧的报文会被跳过并标红。";
 
             if (_prompt is not null)
             {
                 var answer = await _prompt.ShowAsync("启动周期发送", message, owner).ConfigureAwait(true);
                 if (answer != MessageBoxResult.Yes) return false;
+            }
+
+            // 确认期间 DBC 重载：清单里的信号定义已经过期，启动必须重来（重新确认）。
+            if (Volatile.Read(ref _reloadGeneration) != reloadGeneration)
+            {
+                StatusText = "DBC 已重载，请重新启动";
+                return false;
             }
 
             // 确认期间面板被模态框挡住；把用户确认的这份快照原样交给调度器。
@@ -349,6 +377,149 @@ public sealed partial class BenchPanelViewModel : ObservableObject
     }
 
     public void Stop(BenchStopReason reason) => _scheduler.Stop(reason);
+
+    /// <summary>
+    /// DBC 重载（UI 线程）：停表 → 按名字重绑卡片 → 重算定义变更 → 刷新计划 → 重订阅。
+    /// 布局不落盘（重载不是用户编辑）；武装保留，但周期必须重新启动并再次确认（spec §10）。
+    /// </summary>
+    public void HandleDbcLoaded(DbcDocument doc)
+    {
+        ArgumentNullException.ThrowIfNull(doc);
+
+        Interlocked.Increment(ref _reloadGeneration);
+        _scheduler.Stop(BenchStopReason.DbReload);
+
+        // 重绑期间换报文/回退分支都不是用户动作：抑制逐组落盘与计划重建。
+        _suppressGroupSync = true;
+        try
+        {
+            MaterializeUnmatchedSlots(doc);
+
+            foreach (var group in Groups.ToList())
+            {
+                var message = doc.Messages.FirstOrDefault(m => m.Name == group.MessageName);
+                if (message is null)
+                {
+                    // 报文消失：组和卡都保留，整组灰显（spec §10：不删除）。
+                    foreach (var card in group.Cards)
+                        card.SetMismatch($"报文在 DBC 中已不存在（原 0x{group.Message.Id & 0x1FFFFFFF:X}）");
+                    group.DefinitionChanged = false;
+                    continue;
+                }
+
+                var changed = false;
+                foreach (var card in group.Cards)
+                {
+                    var signal = message.Signals.FirstOrDefault(s => s.Name == card.SignalName);
+                    if (signal is null)
+                    {
+                        card.SetMismatch($"信号在 DBC 中已不存在（原 0x{message.Id & 0x1FFFFFFF:X}）");
+                        continue;
+                    }
+                    if (card.Signal is { } old && IsSignalDefinitionChanged(old, signal)) changed = true;
+                    card.Rebind(signal, doc.ValueTables, mismatchNote: null);
+                }
+
+                // 先落信号差异，再重绑报文：分支回退会在 RebindMessage 里把标记再置 true。
+                group.DefinitionChanged = changed;
+                group.RebindMessage(message);
+            }
+        }
+        finally
+        {
+            _suppressGroupSync = false;
+        }
+
+        RefreshPlan();
+        Resubscribe();
+    }
+
+    private void OnDbcLoaded(DbcDocument doc) => new Action(() => HandleDbcLoaded(doc)).RunOnUiPost();
+
+    /// <summary>
+    /// 面板先起来、DBC 后加载时，存档卡还没有物化成组/卡：补建现在能匹配的槽位。
+    /// 已存在的组/卡片保持原对象，武装、值、反馈都不丢。
+    /// </summary>
+    private void MaterializeUnmatchedSlots(DbcDocument doc)
+    {
+        EnsureSlotsSeeded();
+        if (!_slots.Any(s => s.Card is null)) return;
+
+        // 没有任何组（启动时没有 DBC）：按存档顺序整体重建，等同于首次加载。
+        if (Groups.Count == 0)
+        {
+            RebuildFromLayout(doc);
+            return;
+        }
+
+        for (var i = 0; i < _slots.Count; i++)
+        {
+            var slot = _slots[i];
+            if (slot.Card is not null) continue;
+
+            var message = doc.Messages.FirstOrDefault(m => m.Name == slot.Saved.MessageName);
+            if (message is null) continue;
+
+            var group = Groups.FirstOrDefault(g => g.MessageName == message.Name);
+            if (group is null)
+            {
+                group = CreateGroup(message);
+                group.IsStopped = _layout.StoppedGroups.Contains(group.MessageName);
+                group.IsCollapsed = _layout.CollapsedGroups.Contains(group.MessageName);
+                Groups.Insert(GroupInsertIndexForSlot(i), group);
+            }
+
+            var signal = message.Signals.FirstOrDefault(s => s.Name == slot.Saved.SignalName);
+            var card = new BenchCardViewModel(
+                slot.Saved.Role, message.Name, slot.Saved.SignalName, signal, doc.ValueTables, feedback: null);
+            card.ValueOrArmChanged += (_, _) => OnCardChanged(group);
+            group.Cards.Add(card);
+            _slots[i] = slot with { Card = card };
+        }
+    }
+
+    /// <summary>新组按布局顺序插到「前一张已物化卡所属组」之后。</summary>
+    private int GroupInsertIndexForSlot(int slotIndex)
+    {
+        for (var i = slotIndex - 1; i >= 0; i--)
+        {
+            if (_slots[i].Card is { } previous && GroupOf(previous) is { } group)
+                return Groups.IndexOf(group) + 1;
+        }
+        return 0;
+    }
+
+    /// <summary>
+    /// 重载后必须重算订阅集：报文 ID 可能变，hub 不做自动重订阅（spec §9.1）。
+    /// 无活动通道也要显式 <c>SetSubscriptions(空)</c>：只 <c>Clear()</c> 清的是快照，
+    /// 旧订阅集还在，hub 会继续为旧键缓存帧。
+    /// </summary>
+    private void Resubscribe()
+    {
+        _hub.Clear();
+        var channel = _sendService.ActiveChannel?.Id;
+        if (channel is null)
+        {
+            _hub.SetSubscriptions(Array.Empty<BenchFrameKey>());
+            return;
+        }
+
+        var keys = Groups
+            .Select(g => BenchCyclicScheduler.FrameKeyOf(g.Message, channel.Value))
+            .Distinct()
+            .ToArray();
+        _hub.SetSubscriptions(keys);
+    }
+
+    /// <summary>
+    /// 面板窗口关闭（View 调用）：停表并落一次布局。VM 单例保留卡片、值、武装；
+    /// 重新开窗后周期仍是停止态（spec §10）。
+    /// </summary>
+    public void OnWindowClosed()
+    {
+        _scheduler.Stop(BenchStopReason.Manual);
+        SaveLayout();
+    }
 
     public void StopAllGroups()
     {
@@ -525,7 +696,7 @@ public sealed partial class BenchPanelViewModel : ObservableObject
         try
         {
             PeriodMs = _layout.PeriodMs;
-            if (_dbc.Current is not null) RebuildFromLayout();
+            if (_dbc.Current is not null) RebuildFromLayout(_dbc.Current);
         }
         finally
         {
@@ -534,14 +705,13 @@ public sealed partial class BenchPanelViewModel : ObservableObject
     }
 
     /// <summary>
-    /// 按持久化顺序重建；DBC 还没加载时留空（加载后由 Task 17 重绑）。
+    /// 按持久化顺序重建；DBC 还没加载时留空（加载后由 DBC 重载路径物化）。
     /// 每个存档项都必须占一个槽：消息不在 DBC 也保留原项，保存时原样写回。
     /// </summary>
-    private void RebuildFromLayout()
+    private void RebuildFromLayout(DbcDocument doc)
     {
         Groups.Clear();
         _slots.Clear();
-        var doc = _dbc.Current!;
         foreach (var saved in _layout.Cards)
         {
             var message = doc.Messages.FirstOrDefault(m => m.Name == saved.MessageName);
@@ -567,6 +737,8 @@ public sealed partial class BenchPanelViewModel : ObservableObject
         }
 
         // 还原布局不是用户动作：逐组赋值不得触发落盘/计划重建。
+        // 保存/恢复而非直接置 false：重载路径会在外层已经抑制时调用本方法。
+        var wasSuppressed = _suppressGroupSync;
         _suppressGroupSync = true;
         try
         {
@@ -578,10 +750,22 @@ public sealed partial class BenchPanelViewModel : ObservableObject
         }
         finally
         {
-            _suppressGroupSync = false;
+            _suppressGroupSync = wasSuppressed;
         }
         _slotsSeeded = true;
     }
+
+    /// <summary>存档里是否有同报文同信号的未物化槽位（只按名字，不看原始 ID）。</summary>
+    private bool HasUnmatchedSlot(string messageName, string signalName)
+        => _slots.Any(s => s.Card is null
+            && string.Equals(s.Saved.MessageName, messageName, StringComparison.Ordinal)
+            && string.Equals(s.Saved.SignalName, signalName, StringComparison.Ordinal));
+
+    /// <summary>重载前后信号定义是否变过（spec §10 列出的 8 个字段）。</summary>
+    private static bool IsSignalDefinitionChanged(Signal a, Signal b)
+        => a.Factor != b.Factor || a.Offset != b.Offset || a.Min != b.Min || a.Max != b.Max
+           || a.StartBit != b.StartBit || a.Length != b.Length || a.Order != b.Order
+           || a.ValueType != b.ValueType;
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Bench panel: DBC message 0x{CanId:X} not found")]
     private partial void LogMessageMissing(uint canId);

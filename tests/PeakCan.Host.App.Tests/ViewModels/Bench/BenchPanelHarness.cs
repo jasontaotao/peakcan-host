@@ -22,12 +22,16 @@ internal sealed class BenchPanelHarness : IDisposable
     private readonly string _layoutFile;
     private long _offsetMs;
 
-    public BenchPanelHarness(DbcDocument? doc = null)
+    /// <param name="layoutPath">预置布局文件路径；null 表示用临时文件（Dispose 删除）。</param>
+    /// <param name="attachDbc">false = 模拟「面板先起来、DBC 后加载」。</param>
+    public BenchPanelHarness(
+        DbcDocument? doc = null, string? layoutPath = null, bool attachDbc = true)
     {
-        _layoutFile = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".json");
+        _layoutFile = layoutPath
+            ?? Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".json");
 
         Dbc = new DbcService(NullLogger<DbcService>.Instance);
-        Dbc.SetCurrentForTests(doc ?? Doc(StatusMessage(), MuxMessage()));
+        if (attachDbc) Dbc.SetCurrentForTests(doc ?? Doc(StatusMessage(), MuxMessage()));
 
         SendService.ActiveChannel = new StubChannel(Channel);
         Scheduler = new BenchCyclicScheduler(
@@ -56,6 +60,12 @@ internal sealed class BenchPanelHarness : IDisposable
     public ChannelId Channel { get; } = new(0x51);
 
     public string LayoutPath => _layoutFile;
+
+    /// <summary>换当前 DBC 文档。刻意不触发 <see cref="DbcService.DbcLoaded"/>：重载由用例显式调 VM。</summary>
+    public void SetDbc(DbcDocument doc) => Dbc.SetCurrentForTests(doc);
+
+    /// <summary>hub 当前订阅集（重载后必须按新帧键重订阅）。</summary>
+    public IReadOnlyList<BenchFrameKey> HubSubscription => Hub.Subscriptions;
 
     /// <summary>当前注入时钟（本机 TickCount64 + 测试推进量）。</summary>
     public long Now => Environment.TickCount64 + _offsetMs;

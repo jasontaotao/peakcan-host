@@ -10,26 +10,51 @@ namespace PeakCan.Host.App.ViewModels.Bench;
 /// <summary>组头：一个 DBC 报文一张卡组。分支选择器是报文级唯一 muxor 入口。</summary>
 public sealed partial class BenchGroupViewModel : ObservableObject
 {
+    private Message _message;
+
     public BenchGroupViewModel(Message message, ushort? branch)
     {
-        Message = message;
+        _message = message;
         // 分支缺省取 DBC 里最小的 mux 值；持久化值由面板传入（重载后仍按布局恢复）。
         Branch = branch ?? FirstBranchOf(message);
-        BranchOptions = message.Signals
-            .Where(s => s.IsMultiplexed && s.MultiplexValue is not null)
-            .Select(s => s.MultiplexValue!.Value)
-            .Distinct().OrderBy(v => v).ToArray();
+        BranchOptions = BranchOptionsOf(message);
 
         // ArmedCount 是派生值：卡片增删与逐卡武装都要通知绑定方（否则组头计数停在旧值）。
         Cards.CollectionChanged += OnCardsChanged;
     }
 
-    public Message Message { get; }
+    /// <summary>
+    /// 当前报文。DBC 重载时原地替换（组对象、卡片、武装状态都不重建）；
+    /// 派生属性全部走消息通知，绑定方无需重建组。
+    /// </summary>
+    public Message Message
+    {
+        get => _message;
+        set
+        {
+            if (ReferenceEquals(_message, value)) return;
+            _message = value;
+            OnPropertyChanged(nameof(Message));
+            OnPropertyChanged(nameof(MessageName));
+            OnPropertyChanged(nameof(MessageId));
+            OnPropertyChanged(nameof(Dlc));
+            OnPropertyChanged(nameof(HasMux));
+
+            // 分支选项由报文定义派生：换报文即重算，避免组头选择器指向已不存在的分支。
+            var options = BranchOptionsOf(value);
+            if (!options.SequenceEqual(BranchOptions))
+            {
+                BranchOptions = options;
+                OnPropertyChanged(nameof(BranchOptions));
+            }
+        }
+    }
+
     public string MessageName => Message.Name;
     public uint MessageId => Message.Id;
     public byte Dlc => Message.Dlc;
     public bool HasMux => Message.IsMultiplexed;
-    public IReadOnlyList<ushort> BranchOptions { get; }
+    public IReadOnlyList<ushort> BranchOptions { get; private set; } = Array.Empty<ushort>();
 
     public ObservableCollection<BenchCardViewModel> Cards { get; } = new();
 
@@ -39,7 +64,32 @@ public sealed partial class BenchGroupViewModel : ObservableObject
     [ObservableProperty] private string _statusText = "未启动";
     [ObservableProperty] private string? _error;
 
+    /// <summary>
+    /// 最近一次重载里该组信号定义（Factor/Offset/Min/Max/StartBit/Length/Order/ValueType）
+    /// 变过，或 mux 分支失效被迫回退。启动确认清单据此加一行「信号定义已变更」。
+    /// 只描述「上一次重载相对当时定义」的差异：下一次重载按新旧定义重新计算。
+    /// </summary>
+    [ObservableProperty] private bool _definitionChanged;
+
     public int ArmedCount => Cards.Count(c => c.Role == BenchCardRole.Ctrl && c.IsArmed);
+
+    /// <summary>
+    /// DBC 重载重绑：换报文并重算分支选项。旧分支在新报文里不存在时退回第一个分支，
+    /// 同时标 <see cref="DefinitionChanged"/>（分支变了，同样要提醒用户重新确认）。
+    /// 调用方负责在重载批处理期间抑制落盘。
+    /// </summary>
+    internal void RebindMessage(Message message)
+    {
+        // 换报文（setter 里已重算 BranchOptions）。
+        Message = message;
+
+        if (message.IsMultiplexed && BranchOptions.Count > 0
+            && (Branch is null || !BranchOptions.Contains(Branch.Value)))
+        {
+            Branch = BranchOptions[0];
+            DefinitionChanged = true;
+        }
+    }
 
     private void OnCardsChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
@@ -65,4 +115,10 @@ public sealed partial class BenchGroupViewModel : ObservableObject
     private static ushort? FirstBranchOf(Message message)
         => message.Signals.Where(s => s.IsMultiplexed && s.MultiplexValue is not null)
             .Select(s => s.MultiplexValue!.Value).Distinct().OrderBy(v => v).Cast<ushort?>().FirstOrDefault();
+
+    private static IReadOnlyList<ushort> BranchOptionsOf(Message message)
+        => message.Signals
+            .Where(s => s.IsMultiplexed && s.MultiplexValue is not null)
+            .Select(s => s.MultiplexValue!.Value)
+            .Distinct().OrderBy(v => v).ToArray();
 }

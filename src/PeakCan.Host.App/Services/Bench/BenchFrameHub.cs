@@ -84,6 +84,9 @@ public sealed class BenchFrameHub : IFrameSink
         lock (_gate) { return _snapshots.TryGetValue(key, out snapshot); }
     }
 
+    /// <summary>测试观察点：当前订阅集（重载后重订阅的断言用，防止实现偷偷不换键）。</summary>
+    internal BenchFrameKey[] Subscriptions => Volatile.Read(ref _subscriptions);
+
     /// <summary>DBC 重载 / 通道切换时清空全部快照。</summary>
     public void Clear()
     {
