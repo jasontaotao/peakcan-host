@@ -1254,12 +1254,65 @@ public sealed class FlashPanelViewModelTests
                 .FirmwarePath = tmp;
 
             await ctx.Vm.StartAsync();
+            // await 返回的瞬间终态必须已复位（生产环境用 Send 同步投递，不靠后续 Post）。
+            ctx.Vm.IsFlashing.Should().BeFalse("await 返回时 IsFlashing 必须已复位");
+            ctx.Vm.StartCommand.CanExecute(null).Should().BeTrue("await 返回时 Start 必须已可再次执行");
             await ctx.Vm.StartAsync();
 
             ctx.Factory.Calls.Should().HaveCount(2, "第一次的完成顺序必须让第二次 Start 真正执行");
             ctx.Vm.Status.Should().Be(FlashStatus.Success);
         }
         finally { File.Delete(tmp); }
+    }
+
+    [Fact]
+    public async Task Terminal_State_Uses_Synchronous_Send_Before_The_Run_Task_Completes()
+    {
+        // 生产环境（WPF）下 PostOrExecute 是异步 Post：终态必须走 Send，否则 await 返回时
+        // IsFlashing 可能仍为 true。这里用一个可观测的 SynchronizationContext 覆盖 Send 分支。
+        var sync = new RecordingSyncContext();
+        var original = SynchronizationContext.Current;
+        var ctx = Create();
+        var tmp = Path.Combine(Path.GetTempPath(), $"send_{Guid.NewGuid():N}.bin");
+        File.WriteAllBytes(tmp, new byte[] { 1, 2, 3, 4 });  // 同步写，避免 await 重置上下文
+        try
+        {
+            ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.DownloadTransfer)
+                .FirmwarePath = tmp;
+
+            // 紧贴 StartAsync 设置：RunFlashOnceAsync 在方法入口同步捕获 Current，
+            // 中间不能有 await（xUnit 会在 await 恢复时注入自己的上下文）。
+            SynchronizationContext.SetSynchronizationContext(sync);
+            await ctx.Vm.StartAsync();
+
+            sync.Sends.Should().BeGreaterThan(0, "终态块必须经同步 Send 投递");
+            ctx.Vm.IsFlashing.Should().BeFalse("Send 返回时终态必须已复位");
+            ctx.Vm.StartCommand.CanExecute(null).Should().BeTrue();
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(original);
+            File.Delete(tmp);
+        }
+    }
+
+    /// <summary>记录 Send/Post 调用的 SynchronizationContext；两者都在当前线程内联执行。</summary>
+    private sealed class RecordingSyncContext : SynchronizationContext
+    {
+        public int Sends { get; private set; }
+        public int Posts { get; private set; }
+
+        public override void Post(SendOrPostCallback d, object? state)
+        {
+            Posts++;
+            d(state);
+        }
+
+        public override void Send(SendOrPostCallback d, object? state)
+        {
+            Sends++;
+            base.Send(d, state);
+        }
     }
 
     [Fact]

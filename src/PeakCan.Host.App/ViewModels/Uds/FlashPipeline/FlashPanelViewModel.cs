@@ -520,9 +520,13 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
     /// so the outer catch/finally blocks run on a thread-pool thread as well.
     /// <c>[ObservableProperty]</c> setters fire PropertyChanged, which WPF binding handles
     /// on the same thread — that would crash with InvalidOperationException (cross-thread UI
-    /// access). We marshal all property writes back to the captured UI SynchronizationContext
-    /// via <c>_uiContext.Post</c>. The teardown calls (DetachFromRouter/Dispose) are not
-    /// UI-bound and run inline on the thread-pool thread.
+    /// access). Progress writes are marshalled with an asynchronous <c>Post</c>; the
+    /// <b>terminal</b> block (IsFlashing / CurrentRunTask / tcs settle) is dispatched
+    /// <b>synchronously</b> with <c>Send</c> so this method's task cannot complete before the
+    /// UI state is reset — otherwise <c>await StartAsync()</c> could return while
+    /// <see cref="IsFlashing"/> is still true, and an immediate second Start would be
+    /// silently discarded. The teardown calls (DetachFromRouter/Dispose) are not UI-bound
+    /// and run inline on the thread-pool thread.
     /// </para>
     /// </summary>
     private async Task RunFlashOnceAsync(
@@ -534,9 +538,9 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
         // Capture the UI SynchronizationContext BEFORE the first ConfigureAwait(false) —
         // the method's catch/finally blocks need to marshal [ObservableProperty] writes
         // back to the UI thread to avoid WPF cross-thread InvalidOperationException.
-        // When null (e.g. test environment with no WPF Dispatcher), PostOrInline falls
-        // back to direct synchronous execution — safe for tests because there's no UI
-        // binding thread to protect.
+        // When null (e.g. test environment with no WPF Dispatcher), the helpers fall back
+        // to direct synchronous execution — safe for tests because there's no UI binding
+        // thread to protect.
         var uiContext = SynchronizationContext.Current;
         // 意外异常时才让 CurrentRunTask 失败；步骤失败/取消都已是正常终态（不 fault）。
         Exception? terminalException = null;
@@ -623,23 +627,55 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
             // teardown 包 try/catch：失败只记录到 LastTeardown（Task 8 报告用），
             // 不改写主 Status —— teardown 与主结果/自动复位是平级的。
             LastTeardown = TeardownStack(stack);
-            // 先释放启动占位，再在 UI 回调里复位状态并 settle tcs：CurrentRunTask 的完成
-            // 必须晚于副栈清理、IsFlashing=false、_startGate=0，App.OnExit / 下一次 Start
-            // 都不会看到「已完成但门禁未释放」的中间态。
+            // 先释放启动占位（同步执行体，不依赖 UI 回调），再同步复位终态并 settle tcs：
+            // CurrentRunTask 的完成必须晚于副栈清理、IsFlashing=false、_startGate=0。
             Interlocked.Exchange(ref _startGate, 0);
             var fault = terminalException;
-            // UI-bound state writes must go through the captured SynchronizationContext.
-            PostOrExecute(uiContext, () =>
+            // 终态块用同步调度（Send），保证本方法返回时状态已复位；进度更新仍用异步 Post。
+            RunTerminalOnUiThread(uiContext, () =>
             {
                 IsFlashing = false;
                 NotifyCommandCanExecute();
                 // MEDIUM-1: clear the in-flight task now that the run (and its finally) has
                 // completed — App.OnExit's await has observed the terminal state.
                 CurrentRunTask = null;
-                // 与 UI 终态在同一回调里结算：两者对观察者同时生效。
+                // 与 UI 终态在同一块里结算：两者对观察者同时生效。
                 if (fault is null) tcs.TrySetResult(null);
                 else tcs.TrySetException(fault);
             });
+        }
+    }
+
+    /// <summary>
+    /// 同步执行 UI 终态块。有 UI SynchronizationContext 时用 <c>Send</c>（等到 UI 线程执行完
+    /// 再返回），从而保证 <c>await StartAsync()</c> 返回时 <see cref="IsFlashing"/> /
+    /// <see cref="CurrentRunTask"/> 已复位，紧接着的第二次 Start 不会撞上旧状态被静默吞掉。
+    /// <see cref="SynchronizationContext.Send(SendOrPostCallback, object?)"/> 抛异常（context
+    /// 已失效）或本就无 context 时内联执行 —— 终态块绝不能因为调度失败而不生效。
+    /// </summary>
+    private static void RunTerminalOnUiThread(SynchronizationContext? ctx, Action action)
+    {
+        if (ctx is null)
+        {
+            action();
+            return;
+        }
+
+        bool executed = false;
+        void Wrapped()
+        {
+            executed = true;
+            action();
+        }
+
+        try
+        {
+            ctx.Send(static s => ((Action)s!).Invoke(), (Action)Wrapped);
+        }
+        catch
+        {
+            // UI context 已失效：内联兜底。executed 防止 action 在 UI 线程已跑过又被重复执行。
+            if (!executed) action();
         }
     }
 
