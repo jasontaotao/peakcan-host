@@ -241,4 +241,54 @@ public sealed class UdsWindowLayoutTests
                                     && t.Contains("独立于诊断", StringComparison.Ordinal),
             "刷写页 CAN-ID 行必须标明是编程寻址、与诊断寻址独立");
     }
+
+    /// <summary>
+    /// <b>刷写配置锁定边界（Task 5）。</b>
+    /// <para>
+    /// 配置锁定只靠一个容器的 <c>IsEnabled="{Binding Flash.IsConfigEditable}"</c>：
+    /// 它必须包住所有配置控件（CAN ID、保存/加载、步骤列表……），同时
+    /// <b>不能</b>包住启动/停止、状态文本、进度条——否则刷写期间没法停止、也看不到进度。
+    /// 若有人图省事把整个刷写页塞进这个容器，下面「不得是后代」的断言会立刻变红。
+    /// </para>
+    /// </summary>
+    [Fact]
+    public void Flash_config_lock_container_scopes_only_the_editable_controls()
+    {
+        var tab = UdsWindow().Descendants(P + "TabItem")
+            .Single(t => (string?)t.Attribute("Header") == "刷写");
+
+        var lockContainer = tab.Descendants()
+            .SingleOrDefault(e => (string?)e.Attribute("IsEnabled") == "{Binding Flash.IsConfigEditable}");
+        lockContainer.Should().NotBeNull(
+            "刷写页必须有且只有一个 IsEnabled 绑定到 Flash.IsConfigEditable 的配置容器");
+
+        // 非配置控件：运行中必须继续可用/可见 → 不得是锁定容器的后代。
+        lockContainer!.Descendants(P + "Button")
+            .Should().NotContain(b => (string?)b.Attribute("Content") == "启动",
+                "启动按钮必须留在锁定容器外");
+        lockContainer.Descendants(P + "Button")
+            .Should().NotContain(b => (string?)b.Attribute("Content") == "停止",
+                "停止按钮必须留在锁定容器外，否则刷写中无法停止");
+        lockContainer.Descendants(P + "Run")
+            .Should().NotContain(r => (string?)r.Attribute("Text") == "状态：",
+                "状态文本必须留在锁定容器外，运行中要能看到进展");
+        lockContainer.Descendants(P + "ProgressBar")
+            .Should().BeEmpty("进度条不能随配置一起被禁用");
+
+        // 配置控件：必须在锁定容器内。
+        lockContainer.Descendants(P + "Button")
+            .Should().Contain(b => (string?)b.Attribute("Content") == "保存配置",
+                "保存配置属于配置操作，必须在锁定范围内");
+        lockContainer.Descendants(P + "Button")
+            .Should().Contain(b => (string?)b.Attribute("Content") == "加载配置",
+                "加载配置属于配置操作，必须在锁定范围内");
+        lockContainer.Descendants(P + "TextBox")
+            .Should().Contain(t => (((string?)t.Attribute("Text")) ?? string.Empty)
+                    .Contains("ProgrammingCanId.RequestId", StringComparison.Ordinal),
+                "CAN ID 区必须在锁定范围内");
+        lockContainer.Descendants(P + "ListBox")
+            .Should().Contain(l => (((string?)l.Attribute("ItemsSource")) ?? string.Empty)
+                    .Contains("CurrentProfile.Steps", StringComparison.Ordinal),
+                "步骤列表必须在锁定范围内");
+    }
 }

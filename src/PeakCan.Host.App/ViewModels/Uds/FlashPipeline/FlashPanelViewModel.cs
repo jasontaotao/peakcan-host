@@ -465,7 +465,6 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
                 StatusMessage = "刷写中…";
                 TotalSteps = context.Steps.Count;
                 CurrentStepIndex = 0;
-                NotifyCommandCanExecute();
 
                 // MEDIUM-1: capture the in-flight run so App.OnExit can await the finally (which
                 // releases the native OEM-DLL handle) BEFORE _host.Dispose(). We can't reference
@@ -496,7 +495,6 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
             if (CurrentRunTask is null)
             {
                 IsFlashing = false;
-                NotifyCommandCanExecute();
                 Interlocked.Exchange(ref _startGate, 0);
             }
         }
@@ -638,7 +636,6 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
                             StatusMessage = statusMessage ?? StatusMessage;
                         });
                     }
-                    RunTerminalGuarded(NotifyCommandCanExecute);
                 }
                 finally
                 {
