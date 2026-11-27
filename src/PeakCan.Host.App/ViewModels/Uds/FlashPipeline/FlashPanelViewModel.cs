@@ -315,15 +315,6 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
         Enum.GetValues<PeakCan.Host.Core.Uds.CommunicationSubFunction>();
 
     /// <summary>
-    /// DtcControlSubFunction values for the 0x14 step ComboBox.
-    /// </summary>
-    public IReadOnlyList<PeakCan.Host.Core.Uds.DtcControlSubFunction> DtcControlSubFunctions { get; } =
-        // 0x14 在枚举里有两个同值成员（0x19 的 ReportDTCFaultDetectionCounter 与
-        // 0x14 服务的 ClearDTCInformation）。Distinct 按底层值去重，避免下拉框
-        // 出现两个显示完全相同的选项。
-        Enum.GetValues<PeakCan.Host.Core.Uds.DtcControlSubFunction>().Distinct().ToArray();
-
-    /// <summary>
     /// Kinds the operator can add via the "Add Step" dropdown. Excludes
     /// <see cref="FlashStepKind.SessionControl"/> (no configurable parameters, always runs).
     /// </summary>
@@ -927,7 +918,7 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
             v.SegmentIndex) : null,
         EcuReset = step.EcuReset is { } er ? new EcuResetSnapshot(er.ResetType) : null,
         CommunicationControl = step.CommunicationControl is { } cc ? new CommunicationControlSnapshot(cc.SubFunction) : null,
-        DtcControl = step.DtcControl is { } dc ? new DtcControlSnapshot((byte)dc.SubFunction, dc.DtcGroup) : null,
+        DtcControl = step.DtcControl is { } dc ? new DtcControlSnapshot(dc.DtcGroup) : null,
         DependencyCheck = step.DependencyCheck is { } dc2 ? new DependencyCheckSnapshot(dc2.RoutineId) : null,
         FlashDriverDownload = step.FlashDriverDownload is { } ? new FlashDriverDownloadSnapshot() : null,
 

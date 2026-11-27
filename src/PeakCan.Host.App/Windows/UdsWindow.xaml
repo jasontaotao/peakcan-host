@@ -624,29 +624,19 @@
                                     </Grid>
                                 </StackPanel>
 
-                                <!-- DTCControl (0x14) properties -->
+                                <!-- DTCControl (0x14) properties: 只做清除 -->
                                 <StackPanel Visibility="{Binding Flash.SelectedStep.DtcControl, Converter={StaticResource NullToVisibilityConverter}}">
-                                    <TextBlock Text="DTC 控制（DTCControl 0x14）" FontWeight="SemiBold" Margin="0,8,0,4"/>
+                                    <TextBlock Text="清除 DTC（DTCControl 0x14）" FontWeight="SemiBold" Margin="0,8,0,4"/>
                                     <Grid>
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="100"/>
                                             <ColumnDefinition Width="*"/>
                                         </Grid.ColumnDefinitions>
                                         <Grid.RowDefinitions>
-                                            <RowDefinition/><RowDefinition/>
+                                            <RowDefinition/>
                                         </Grid.RowDefinitions>
-                                        <TextBlock Grid.Row="0" Grid.Column="0" Text="子功能：" VerticalAlignment="Center"/>
-                                        <ComboBox Grid.Row="0" Grid.Column="1"
-                                                  ItemsSource="{Binding Flash.DtcControlSubFunctions}"
-                                                  SelectedItem="{Binding Flash.SelectedStep.DtcControl.SubFunction}">
-                                            <ComboBox.ItemTemplate>
-                                                <DataTemplate>
-                                                    <TextBlock Text="{Binding Converter={StaticResource UdsEnumDisplay}}"/>
-                                                </DataTemplate>
-                                            </ComboBox.ItemTemplate>
-                                        </ComboBox>
-                                        <TextBlock Grid.Row="1" Grid.Column="0" Text="DTC 组：" VerticalAlignment="Center"/>
-                                        <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding Flash.SelectedStep.DtcControl.DtcGroup, Converter={StaticResource HexConverter}, ConverterParameter=6, UpdateSourceTrigger=PropertyChanged}"/>
+                                        <TextBlock Grid.Row="0" Grid.Column="0" Text="DTC 组：" VerticalAlignment="Center"/>
+                                        <TextBox Grid.Row="0" Grid.Column="1" Text="{Binding Flash.SelectedStep.DtcControl.DtcGroup, Converter={StaticResource HexConverter}, ConverterParameter=6, UpdateSourceTrigger=PropertyChanged}"/>
                                     </Grid>
                                 </StackPanel>
 

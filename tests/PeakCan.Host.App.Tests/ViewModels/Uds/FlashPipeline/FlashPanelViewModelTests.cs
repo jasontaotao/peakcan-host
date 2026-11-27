@@ -315,15 +315,6 @@ public sealed class FlashPanelViewModelTests
     }
 
     [Fact]
-    public void DtcControlSubFunctions_Contains_No_Duplicate_Values()
-    {
-        // 枚举里 ReportDTCFaultDetectionCounter 与 ClearDTCInformation 都是 0x14；
-        // 下拉框必须去重，否则出现两个显示相同的选项。
-        var ctx = Create();
-        ctx.Vm.DtcControlSubFunctions.Select(s => (byte)s).Should().OnlyHaveUniqueItems();
-    }
-
-    [Fact]
     public async Task Start_With_Auto_Security_Mode_Refuses_With_Operator_Message_Before_Building_Stack()
     {
         // C4 review #2: Auto mode is a configuration choice, so refusing it at run time must

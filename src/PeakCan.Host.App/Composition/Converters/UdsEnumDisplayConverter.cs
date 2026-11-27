@@ -26,7 +26,6 @@ public sealed class UdsEnumDisplayConverter : IValueConverter
             SecurityAccessMode mode         => UdsDisplayText.SecurityMode(mode),
             EcuResetType type               => UdsDisplayText.ResetType(type),
             CommunicationSubFunction sub    => UdsDisplayText.CommSubFunction(sub),
-            DtcControlSubFunction sub       => UdsDisplayText.DtcSubFunction(sub),
             ChecksumAlgorithm algorithm     => UdsDisplayText.Checksum(algorithm),
             _                               => value?.ToString() ?? string.Empty,
         };

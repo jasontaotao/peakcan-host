@@ -23,7 +23,7 @@ public sealed class UdsDisplayTextTests
     [InlineData(FlashStepKind.DependencyCheck, "编程依赖性检查（DependencyCheck）")]
     [InlineData(FlashStepKind.FlashDriverDownload, "刷写驱动下载（FlashDriverDownload）")]
     [InlineData(FlashStepKind.CommunicationControl, "通信控制（CommunicationControl 0x28）")]
-    [InlineData(FlashStepKind.DtcControl, "DTC 控制（DTCControl 0x14）")]
+    [InlineData(FlashStepKind.DtcControl, "清除 DTC（DTCControl 0x14）")]
     public void StepKind_Is_Chinese_With_Protocol_Name(FlashStepKind kind, string expected)
     {
         UdsDisplayText.StepKind(kind).Should().Be(expected);
@@ -72,14 +72,5 @@ public sealed class UdsDisplayTextTests
     public void FirmwareFormat_Is_Chinese(FirmwareFormat format, string expected)
     {
         UdsDisplayText.FirmwareFormatText(format).Should().Be(expected);
-    }
-
-    [Theory]
-    [InlineData(DtcControlSubFunction.ReportDTCByStatusMask, "按状态掩码报告 DTC（0x01）")]
-    [InlineData(DtcControlSubFunction.ClearDTCInformation, "清除 DTC 信息（0x14）")]
-    [InlineData(DtcControlSubFunction.ReportDTCWithPermanentStatus, "报告永久状态 DTC（0x15）")]
-    public void DtcControlSubFunction_Is_Chinese(DtcControlSubFunction sub, string expected)
-    {
-        UdsDisplayText.DtcSubFunction(sub).Should().Be(expected);
     }
 }
