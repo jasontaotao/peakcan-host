@@ -46,11 +46,12 @@ public partial class UdsWindow : Window
         InitializeComponent();
         DataContextChanged += OnDataContextChanged;
         Closing += OnClosing;
-        Unloaded += (_, _) => OnWindowUnloaded();
+        Unloaded += (_, _) => OnWindowUnloaded();   // 只解绑日志
+        Closed += (_, _) => OnWindowClosed();       // 只在这里停止在途工作
     }
 
     /// <summary>
-    /// P1 防事故：刷写中关窗 = 取消刷写（<see cref="OnWindowUnloaded"/> 会
+    /// P1 防事故：刷写中关窗 = 取消刷写（<see cref="OnWindowClosed"/> 会
     /// <c>Flash.StopForWindowClose()</c>）。必须让用户先确认，否则一个误点 ✕
     /// 就把擦写中的 ECU 扔在编程会话里。
     /// </summary>
@@ -88,49 +89,35 @@ public partial class UdsWindow : Window
     }
 
     /// <summary>
-    /// Window-level halt extracted from the <see cref="Unloaded"/> handler body so tests
-    /// can drive it directly (WPF's RoutedEventArgs plumbing cannot be fired cleanly from
-    /// a non-interactive STA test). v3.49.x PATCH (plan-uds-window-lifecycle T3): the
-    /// panel VMs are DI singletons, so this must NOT Dispose them. It calls
-    /// <c>StopForWindowClose</c> on Session + Flash — a window-scoped halt that stops any
-    /// in-flight work (TesterPresent loop / flash run) and leaves the singleton reusable
-    /// for the next window instance that binds it.
-    /// <para>
-    /// Before this PATCH Unloaded called <c>Session.Dispose()</c> + <c>Flash.Dispose()</c>,
-    /// and Flash's one-shot <c>_disposed</c> gate froze the panel permanently after the
-    /// first close (the reopened window bound the same disposed singleton →
-    /// ObjectDisposedException on Start + a perpetually-greyed Start button).
-    /// </para>
-    /// <para><b>MEDIUM-1 (native-handle governance) — RESOLVED:</b>
-    /// StopForWindowClose only SIGNALS cancellation of an in-flight flash run; the real
-    /// secondary-stack teardown (Detach→Client→IsoTp→DllKey, which calls
-    /// <c>NativeLibrary.Free</c> on the OEM DLL) runs asynchronously in the run's
-    /// <c>finally</c>. The original race — user closes the UDS window and immediately exits
-    /// the app, so App.OnExit's <c>_host.Dispose()</c> beat the finally — is closed by the
-    /// concurrency-governance PATCH: <c>FlashPanelViewModel</c> links the run's CT to
-    /// <c>IHostApplicationLifetime.ApplicationStopping</c> and exposes
-    /// <c>CurrentRunTask</c>, and App.OnExit awaits that task (5s cap) AFTER
-    /// <c>_host.StopAsync</c> and BEFORE <c>_host.Dispose()</c>.
-    /// </para>
-    /// <para><b>Event semantics note (reviewer LOW-2):</b> WPF <c>Unloaded</c> also fires
-    /// on theme changes / re-templating, not only Close. StopForWindowClose is reversible
-    /// and idempotent, so a spurious Unloaded may cancel an in-flight run (the user sees a
-    /// transient Cancelled status) but leaves the VM fully reusable — no data risk, only a
-    /// user-visible flash that needs a manual re-Start. Wiring <c>Closed</c> instead would couple to
-    /// real window close; left as LOW cosmetic for a future PATCH since the existing surface
-    /// already used Unloaded.
-    /// </para>
+    /// Unloaded 只负责解绑日志。它不是关窗语义——主题/资源导致的
+    /// 可视树重建也可能触发它，绝不能在这里停止在途工作。
     /// </summary>
     internal void OnWindowUnloaded()
     {
         DetachLog();
+    }
+
+    /// <summary>
+    /// 真正关窗后停止四类工作。保留现有 StopForWindowClose 的
+    /// 可逆、幂等语义：VM 是 DI 单例，关窗后仍可被下一个窗口复用。
+    /// <para>
+    /// <b>MEDIUM-1 (native-handle governance):</b>
+    /// StopForWindowClose only SIGNALS cancellation of an in-flight flash run; the real
+    /// secondary-stack teardown (Detach→Client→IsoTp→DllKey, which calls
+    /// <c>NativeLibrary.Free</c> on the OEM DLL) runs asynchronously in the run's
+    /// <c>finally</c>. App.OnExit awaits <c>Flash.CurrentRunTask</c> (5s cap) before
+    /// <c>_host.Dispose()</c>, so closing the window and immediately exiting cannot free
+    /// the DLL out from under the run. Process-level teardown still calls the real
+    /// <c>Dispose</c> on these singletons — native handles release there, not here.
+    /// </para>
+    /// </summary>
+    internal void OnWindowClosed()
+    {
         if (DataContext is not UdsViewModel udsVm) return;
 
         // Stop the singleton panels' in-flight work for THIS window's lifetime, but keep
         // the VMs reusable. Session: stop TesterPresent. Flash: stop any in-flight run
         // (its finally tears the secondary stack down in Detach→Client→IsoTp→DllKey order).
-        // Process-level teardown (App.OnExit DI cascade, App.xaml.cs:190) still calls the
-        // real Dispose on these singletons — native OEM-DLL handles release there, not here.
         udsVm.Session.StopForWindowClose();
         udsVm.Flash.StopForWindowClose();
         // spec §11.3：关窗即取消离线分析并丢弃报告；重开为新空态。
