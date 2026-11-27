@@ -35,20 +35,22 @@ public sealed class BenchPanelViewModelCollectionTests : IDisposable
         => NewVm(Doc(StatusMsg(), CellVoltMsg(), MuxMsg()), tmpFile ?? TempFile());
 
     private static BenchPanelViewModel NewVm(DbcDocument doc, string file)
+        => NewVm(dbc: NewServiceWith(doc), file);
+
+    private static BenchPanelViewModel NewVm(DbcService dbc, string file)
+        => new(dbc, new BenchPanelStore(NullLogger<BenchPanelStore>.Instance, file),
+            NullLogger<BenchPanelViewModel>.Instance);
+
+    private static DbcService NewServiceWith(DbcDocument doc)
     {
         var dbc = new DbcService(NullLogger<DbcService>.Instance);
         dbc.SetCurrentForTests(doc);
-        var store = new BenchPanelStore(NullLogger<BenchPanelStore>.Instance, file);
-        return new BenchPanelViewModel(dbc, store, NullLogger<BenchPanelViewModel>.Instance);
+        return dbc;
     }
 
     private static BenchPanelViewModel NewVmWithoutDbc(string file)
-    {
         // 不调用 SetCurrentForTests：模拟「面板先起来、DBC 后加载」。
-        var dbc = new DbcService(NullLogger<DbcService>.Instance);
-        var store = new BenchPanelStore(NullLogger<BenchPanelStore>.Instance, file);
-        return new BenchPanelViewModel(dbc, store, NullLogger<BenchPanelViewModel>.Instance);
-    }
+        => NewVm(dbc: new DbcService(NullLogger<DbcService>.Instance), file);
 
     private static DbcDocument Doc(params Message[] messages)
         => new(
@@ -266,6 +268,41 @@ public sealed class BenchPanelViewModelCollectionTests : IDisposable
         reloaded.Groups.SelectMany(g => g.Cards).Select(c => c.SignalName)
             .Should().Equal("SOC", "Fault");
         reloaded.PeriodMs.Should().Be(250);
+    }
+
+    [Fact]
+    public void Late_Dbc_AddSignal_Keeps_Saved_Card_And_New_Card()
+    {
+        var file = TempFile();
+        var first = NewVm(file);
+        first.AddSignals(new[] { (0x3A1u, "SOC") }, BenchCardRole.Ctrl);
+
+        // 先起面板（无 DBC），DBC 之后才加载：已有存档卡 + 新加卡都必须落盘。
+        var dbc = new DbcService(NullLogger<DbcService>.Instance);
+        var late = NewVm(dbc, file);
+        late.Groups.Should().BeEmpty("构造时还没有 DBC");
+        dbc.SetCurrentForTests(Doc(StatusMsg(), CellVoltMsg(), MuxMsg()));
+        late.AddSignals(new[] { (0x3A2u, "CellVolt") }, BenchCardRole.Mon);
+
+        var reloaded = NewVm(file);
+
+        reloaded.Groups.SelectMany(g => g.Cards).Select(c => c.SignalName)
+            .Should().Equal("SOC", "CellVolt");
+    }
+
+    [Fact]
+    public void Deleting_Stopped_Group_Does_Not_Keep_Dead_State()
+    {
+        var file = TempFile();
+        var vm = NewVm(file);
+        vm.AddSignals(new[] { (0x3A1u, "SOC") }, BenchCardRole.Ctrl);
+        vm.Groups[0].IsStopped = true;
+        vm.SaveLayout();
+
+        vm.Remove(vm.Groups[0].Cards[0]);
+
+        // 组已删除、没有槽位承载它：停止状态不得作为死状态继续写进布局。
+        File.ReadAllText(file).Should().NotContain("BMS_Status");
     }
 
     [Fact]

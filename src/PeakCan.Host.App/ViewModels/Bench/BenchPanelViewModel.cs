@@ -46,8 +46,8 @@ public sealed partial class BenchPanelViewModel : ObservableObject
     private readonly ILogger<BenchPanelViewModel> _logger;
     private readonly List<Slot> _slots = new();
 
-    /// <summary>是否已按 DBC 重建过。未重建时布局原样透传，绝不能用空组覆盖存档。</summary>
-    private bool _rebuilt;
+    /// <summary>槽位是否已从存档播种/重建。只做一次：否则删掉最后一张卡后又被 _layout 种回来。</summary>
+    private bool _slotsSeeded;
     private bool _loadingLayout;
     private BenchPanelLayout _layout = BenchPanelLayout.Empty;
 
@@ -79,6 +79,9 @@ public sealed partial class BenchPanelViewModel : ObservableObject
     {
         var doc = _dbc.Current;
         if (doc is null || picked.Count == 0) return AddSignalsResult.Empty;
+
+        // 无 DBC 启动时组没建、槽也没建；不先播种，这次新增就会成为唯一被保存的卡。
+        EnsureSlotsSeeded();
 
         var skipped = new List<AddSignalSkip>();
         foreach (var (canId, signalName) in picked)
@@ -128,6 +131,7 @@ public sealed partial class BenchPanelViewModel : ObservableObject
 
     public void MoveUp(BenchCardViewModel card)
     {
+        EnsureSlotsSeeded();
         var group = GroupOf(card);
         if (group is null) return;
         var index = group.Cards.IndexOf(card);
@@ -139,6 +143,7 @@ public sealed partial class BenchPanelViewModel : ObservableObject
 
     public void MoveDown(BenchCardViewModel card)
     {
+        EnsureSlotsSeeded();
         var group = GroupOf(card);
         if (group is null) return;
         var index = group.Cards.IndexOf(card);
@@ -150,6 +155,7 @@ public sealed partial class BenchPanelViewModel : ObservableObject
 
     public void Remove(BenchCardViewModel card)
     {
+        EnsureSlotsSeeded();
         var group = GroupOf(card);
         if (group is null) return;
         group.Cards.Remove(card);
@@ -193,24 +199,38 @@ public sealed partial class BenchPanelViewModel : ObservableObject
     }
 
     /// <summary>
-    /// 以槽位为唯一顺序来源。未按 DBC 重建时原样返回启动布局——绝不能用
-    /// 空 <see cref="Groups"/> 覆盖已存卡片（无 DBC 启动 + 改周期即触发）。
+    /// 无 DBC 启动时组建不出来，但存档里的卡片仍必须占位：任何变更/捕获前用
+    /// 存档项播种（<c>Card = null</c>），否则后续保存会把旧卡片整段丢掉。
+    /// 只播种一次；重建（有 DBC）走 <see cref="RebuildFromLayout"/>，那里会重建槽位。
+    /// </summary>
+    private void EnsureSlotsSeeded()
+    {
+        if (_slotsSeeded) return;
+        foreach (var saved in _layout.Cards) _slots.Add(new Slot(saved, Card: null));
+        _slotsSeeded = true;
+    }
+
+    /// <summary>
+    /// 以槽位为唯一顺序来源。未物化的存档项原样写回，所以「没有 DBC」和
+    /// 「DBC 里缺报文」都不会被这次保存抹掉。
     /// </summary>
     private BenchPanelLayout CaptureLayout()
     {
-        var cards = _rebuilt
-            ? _slots.Select(s => s.Card is { } c
-                ? new BenchPanelCard(c.Role, c.MessageName, c.SignalName, s.Saved.OriginalMessageId)
-                : s.Saved).ToArray()
-            : _layout.Cards.ToArray();
+        EnsureSlotsSeeded();
 
-        // 未物化的组（消息已不在 DBC）保留其组级状态，避免同一次保存丢两类数据。
+        var cards = _slots.Select(s => s.Card is { } c
+            ? new BenchPanelCard(c.Role, c.MessageName, c.SignalName, s.Saved.OriginalMessageId)
+            : s.Saved).ToArray();
+
+        // 组级状态只为「有槽位承载」的组保留：没有任何卡片的死组名删掉后不得复活。
         var liveGroups = Groups.Select(g => g.MessageName).ToHashSet(StringComparer.Ordinal);
+        var slotGroups = _slots.Select(s => s.Saved.MessageName).ToHashSet(StringComparer.Ordinal);
+        var carried = slotGroups.Where(n => !liveGroups.Contains(n)).ToHashSet(StringComparer.Ordinal);
 
         var branches = new Dictionary<string, ushort>();
         foreach (var (name, branch) in _layout.MuxBranches)
         {
-            if (!liveGroups.Contains(name)) branches[name] = branch;
+            if (carried.Contains(name)) branches[name] = branch;
         }
         foreach (var group in Groups.Where(g => g.HasMux))
         {
@@ -222,14 +242,14 @@ public sealed partial class BenchPanelViewModel : ObservableObject
             Cards: cards,
             MuxBranches: branches,
             StoppedGroups: MergeGroupState(
-                Groups.Where(g => g.IsStopped).Select(g => g.MessageName), liveGroups, _layout.StoppedGroups),
+                Groups.Where(g => g.IsStopped).Select(g => g.MessageName), carried, _layout.StoppedGroups),
             CollapsedGroups: MergeGroupState(
-                Groups.Where(g => g.IsCollapsed).Select(g => g.MessageName), liveGroups, _layout.CollapsedGroups));
+                Groups.Where(g => g.IsCollapsed).Select(g => g.MessageName), carried, _layout.CollapsedGroups));
     }
 
     private static IReadOnlyList<string> MergeGroupState(
-        IEnumerable<string> live, HashSet<string> liveGroups, IReadOnlyList<string> saved)
-        => live.Concat(saved.Where(n => !liveGroups.Contains(n))).Distinct().ToArray();
+        IEnumerable<string> live, HashSet<string> carried, IReadOnlyList<string> saved)
+        => live.Concat(saved.Where(carried.Contains)).Distinct().ToArray();
 
     private void LoadLayout()
     {
@@ -279,7 +299,7 @@ public sealed partial class BenchPanelViewModel : ObservableObject
             group.IsStopped = _layout.StoppedGroups.Contains(group.MessageName);
             group.IsCollapsed = _layout.CollapsedGroups.Contains(group.MessageName);
         }
-        _rebuilt = true;
+        _slotsSeeded = true;
     }
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Bench panel: DBC message 0x{CanId:X} not found")]
