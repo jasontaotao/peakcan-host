@@ -696,6 +696,9 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
                         FailedStepIndex = finalFailedStepIndex;
                         FailedStepName = finalFailedStepName;
                         FailureDetailText = finalFailureDetail;
+                        // 成功终态不再有"当前步骤"；失败/取消保留最后执行到的步骤名，
+                        // 让操作者能定位停在哪一步。
+                        if (status == FlashStatus.Success) CurrentStepName = string.Empty;
                     });
                 }
                 finally

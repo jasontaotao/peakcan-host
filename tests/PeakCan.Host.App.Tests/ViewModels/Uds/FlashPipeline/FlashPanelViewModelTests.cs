@@ -77,6 +77,25 @@ public sealed class FlashPanelViewModelTests
             => Task.FromException(failure);
     }
 
+    /// <summary>
+    /// 在 DownloadTransfer 的 TransferData 上挂起、放行后抛指定异常的客户端。进度回调是
+    /// 异步 Post，"当前步骤名"只能在一个确定的时刻断言（步骤已在执行、运行尚未结束），
+    /// 不能等运行结束后再猜 Post 有没有被处理。
+    /// </summary>
+    private sealed class GatedFailingTransferUdsClient(Exception failure) : FastPositiveUdsClient
+    {
+        public readonly TaskCompletionSource<bool> Gate =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public volatile bool Reached;
+
+        public override async Task TransferDataAsync(byte blockSequenceCounter, byte[] data, CancellationToken ct = default)
+        {
+            Reached = true;
+            await Gate.Task.ConfigureAwait(false);
+            throw failure;
+        }
+    }
+
     /// <summary>EcuReset 抛 <see cref="UdsTimeoutException"/> 的客户端——验证 Timeout 归入 Failed。</summary>
     private sealed class TimeoutOnEcuResetUdsClient(string message) : FastPositiveUdsClient
     {
@@ -1478,8 +1497,9 @@ public sealed class FlashPanelViewModelTests
             dl.MemoryAddress = 0x0800_0000;
             // 真实路径：执行器把 TransferData 序列失配包成 FlashStepException，带 0x36 /
             // 精确地址 / 线缆块计数器 / 原始响应。VM 只读这些结构化字段，不解析消息文本。
+            // Raw 是 SendRequestAsync 剥离 SID 之后的响应体，所以只有块计数器字节本身。
             ctx.Factory.ClientOverride = new FailingTransferUdsClient(
-                new UdsTransferDataSequenceException(1, 0x99, new byte[] { 0x76, 0x99 }));
+                new UdsTransferDataSequenceException(1, 0x99, new byte[] { 0x99 }));
 
             await ctx.Vm.StartAsync();
 
@@ -1496,11 +1516,13 @@ public sealed class FlashPanelViewModelTests
             ctx.Vm.LastFailure.Address.Should().Be(0x0800_0000u);
             ctx.Vm.LastFailure.BlockIndex.Should().Be(1);
             ctx.Vm.LastFailure.Nrc.Should().BeNull("块序号失配不是否定响应，没有 NRC");
+            ctx.Vm.LastFailure.RawResponse.Should().BeEquivalentTo(new byte[] { 0x99 },
+                "线缆响应已剥离 SID，只剩块计数器");
 
             // 结构化明细：地址/块号来自字段；序列失配没有 NRC，改用原始响应兜底（0x99 是 ECU
             // 回显的实际块计数器）。
             ctx.Vm.FailureDetailText.Should()
-                .Contain("0x36").And.Contain("0x08000000").And.Contain("块 1").And.Contain("0x99");
+                .Contain("0x36").And.Contain("0x08000000").And.Contain("块 1").And.Contain("响应 0x99");
 
             // Task 8 的报告要复用本轮 summary。
             ctx.Vm.LastSummary.Should().NotBeNull();
@@ -1536,6 +1558,44 @@ public sealed class FlashPanelViewModelTests
             ctx.Vm.LastFailure.Should().BeNull();
             ctx.Vm.FailedStepName.Should().BeEmpty();
             ctx.Vm.FailureDetailText.Should().BeEmpty();
+            ctx.Vm.CurrentStepName.Should().BeEmpty("成功终态不再有「当前步骤」");
+        }
+        finally { File.Delete(tmp); }
+    }
+
+    [Fact]
+    public async Task Next_Run_Preflight_Failure_Clears_Previous_Failure_Fields()
+    {
+        // 起点清空块的回归：上一轮失败后，下一轮在预检就被拦下（根本没进执行器、没有 summary），
+        // 界面不能还挂着上一轮的失败位置与明细。
+        var ctx = Create();
+        var tmp = Path.Combine(Path.GetTempPath(), $"clear_{Guid.NewGuid():N}.bin");
+        await File.WriteAllBytesAsync(tmp, new byte[] { 1, 2, 3, 4 });
+        try
+        {
+            ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.DownloadTransfer)
+                .FirmwarePath = tmp;
+
+            // 第一轮：执行期失败，字段全部落值。
+            ctx.Factory.ClientOverride = new FailingTransferUdsClient(new InvalidOperationException("boom"));
+            await ctx.Vm.StartAsync();
+            ctx.Vm.LastFailure.Should().NotBeNull("前置条件：第一轮必须真的失败");
+            ctx.Vm.FailedStepIndex.Should().BeGreaterThanOrEqualTo(0);
+            ctx.Vm.FailureDetailText.Should().NotBeEmpty();
+
+            // 第二轮：清空 SecurityAccess 的手动密钥 → 预检阻断，不建栈、不产生 summary。
+            ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.SecurityAccess)
+                .SecurityAccess!.ManualKeyHex = string.Empty;
+            var stacksBefore = ctx.Factory.Calls.Count;
+            await ctx.Vm.StartAsync();
+
+            ctx.Vm.Status.Should().Be(FlashStatus.Failed);
+            ctx.Factory.Calls.Should().HaveCount(stacksBefore, "预检失败不得建栈");
+            ctx.Vm.LastFailure.Should().BeNull("新一轮启动即清空上一轮的失败上下文");
+            ctx.Vm.FailedStepIndex.Should().Be(-1);
+            ctx.Vm.FailedStepName.Should().BeEmpty();
+            ctx.Vm.FailureDetailText.Should().BeEmpty();
+            ctx.Vm.LastSummary.Should().BeNull("预检阻断没有执行器摘要，不能留着上一轮的");
         }
         finally { File.Delete(tmp); }
     }
@@ -1562,10 +1622,11 @@ public sealed class FlashPanelViewModelTests
     public void FailureDetailText_Falls_Back_To_Raw_Response_When_There_Is_No_Nrc()
     {
         // 0x36 块序号失配没有 NRC；此时把 ECU 的原始响应按字节列出，运维才能看到实际回显。
+        // Raw 是剥离 SID 之后的响应体：单字节时就是那一个块计数器字节。
         var mismatch = new FlashFailureInfo(2, FlashStepKind.DownloadTransfer,
-            0x36, 0x0800_0000u, 1, null, new byte[] { 0x76, 0x99 }, "mismatch");
+            0x36, 0x0800_0000u, 1, null, new byte[] { 0x99 }, "mismatch");
         FlashPanelViewModel.FormatFailureDetail(mismatch)
-            .Should().Be("服务 0x36，地址 0x08000000，块 1，响应 0x76 0x99");
+            .Should().Be("服务 0x36，地址 0x08000000，块 1，响应 0x99");
     }
 
     [Fact]
@@ -1614,6 +1675,42 @@ public sealed class FlashPanelViewModelTests
 
             client.Gate.TrySetResult(true);
             await run;
+        }
+        finally
+        {
+            client.Gate.TrySetResult(true);
+            File.Delete(tmp);
+        }
+    }
+
+    [Fact]
+    public async Task Failure_Keeps_CurrentStepName_At_The_Failed_Step()
+    {
+        var ctx = Create();
+        var tmp = Path.Combine(Path.GetTempPath(), $"keepstep_{Guid.NewGuid():N}.bin");
+        await File.WriteAllBytesAsync(tmp, new byte[] { 1, 2, 3, 4 });
+        var client = new GatedFailingTransferUdsClient(
+            new UdsTransferDataSequenceException(1, 0x99, new byte[] { 0x99 }));
+        try
+        {
+            var dl = ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.DownloadTransfer);
+            dl.FirmwarePath = tmp;
+            dl.MemoryAddress = 0x0800_0000;
+            ctx.Factory.ClientOverride = client;
+
+            var run = ctx.Vm.StartAsync();
+            await WaitFor(() => client.Reached, millisecondsTimeout: 2000);
+            // 步骤正在执行、运行尚未结束时等待进度落地——此刻的步骤名必须是 DownloadTransfer。
+            await WaitFor(
+                () => ctx.Vm.CurrentStepName == UdsDisplayText.StepKindText(FlashStepKind.DownloadTransfer),
+                millisecondsTimeout: 2000);
+
+            client.Gate.TrySetResult(true);
+            await run;
+
+            ctx.Vm.Status.Should().Be(FlashStatus.Failed);
+            ctx.Vm.CurrentStepName.Should().Be(UdsDisplayText.StepKindText(FlashStepKind.DownloadTransfer),
+                "失败不覆盖当前步骤名——界面要停在出事的那一步");
         }
         finally
         {
@@ -1798,6 +1895,10 @@ public sealed class FlashPanelViewModelTests
             vm.IsFlashing.Should().BeTrue("the run must be genuinely in-flight before the window closes");
             factory.LastStack.CallOrder.Should().Contain("attach",
                 "the secondary stack was built + attached before the executor parked");
+            // 运行停在 DownloadTransfer：取消后"当前步骤"应保留在这个名字上（Task 7）。
+            await WaitFor(
+                () => vm.CurrentStepName == UdsDisplayText.StepKindText(FlashStepKind.DownloadTransfer),
+                millisecondsTimeout: 2000);
 
             // Window-level halt (UdsWindow.Unloaded path): cancel in-flight.
             vm.StopForWindowClose();
@@ -1815,6 +1916,8 @@ public sealed class FlashPanelViewModelTests
             vm.IsFlashing.Should().BeFalse();
             vm.Status.Should().Be(FlashStatus.Cancelled, "the run observed OperationCanceledException");
             vm.StatusMessage.Should().Be("已取消。", "取消终态必须给运营者中文反馈");
+            vm.CurrentStepName.Should().Be(UdsDisplayText.StepKindText(FlashStepKind.DownloadTransfer),
+                "取消保留最后执行到的步骤名，方便定位停在哪里");
             // Reuse invariant: the (singleton) VM stays startable for the next window.
             vm.StartCommand.CanExecute(null).Should().BeTrue();
         }
