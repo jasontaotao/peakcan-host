@@ -1,5 +1,4 @@
 using Microsoft.Extensions.Logging;
-using PeakCan.HIL.Core;
 using PeakCan.HIL.Core.Dbc;
 
 namespace PeakCan.Host.App.Services;
@@ -108,15 +107,10 @@ public sealed partial class CyclicDbcSendService
             return;
         }
 
-        // Mirror DbcSendViewModel.SendAsync: DBC messages use the PEAK
-        // convention bit 31 set ⇒ Extended, clear ⇒ Standard. The CanId
-        // ctor validates bit-width, so route the right format to avoid
-        // ArgumentOutOfRangeException on 11-bit IDs.
-        var id = snapshot.message.Id;
-        var isExtended = (id & 0x80000000u) != 0u;
-        var raw = isExtended ? (id & 0x1FFFFFFFu) : (id & 0x7FFu);
-        var canId = new CanId(raw, isExtended ? FrameFormat.Extended : FrameFormat.Standard);
-        var frame = new CanFrame(canId, payload, FrameFlags.None, ChannelId.None, default);
+        // 与 DbcSendViewModel 共用同一个构造点（bit31 扩展帧 / FD 判定都在
+        // DbcFrameFactory 内），周期发送不再单独维护一份转换逻辑。
+        // 不指定通道 = ChannelId.None，语义与改动前一致。
+        var frame = DbcFrameFactory.Create(snapshot.message, payload);
 
         // v1.6.1 PATCH Item 1: defensive _isRunning re-check after
         // encode and before send. Closes the second race window

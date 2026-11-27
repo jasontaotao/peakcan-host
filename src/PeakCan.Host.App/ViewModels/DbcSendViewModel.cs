@@ -184,15 +184,9 @@ public sealed partial class DbcSendViewModel : ObservableObject
                 if (row.Value.HasValue) values[row.Signal.Name] = row.Value.Value;
             }
             var payload = _encoder.Encode(SelectedDbcMessage, values);
-            // DBC messages use the PEAK convention: bit 31 set ⇒ Extended
-            // (29-bit ID), clear ⇒ Standard (11-bit ID). The CanId ctor
-            // validates the bit-width, so we must route the right format
-            // to avoid ArgumentOutOfRangeException on 11-bit IDs.
-            var id = SelectedDbcMessage.Id;
-            var isExtended = (id & 0x80000000u) != 0u;
-            var raw = isExtended ? (id & 0x1FFFFFFFu) : (id & 0x7FFu);
-            var canId = new CanId(raw, isExtended ? FrameFormat.Extended : FrameFormat.Standard);
-            var frame = new CanFrame(canId, payload, FrameFlags.None, ChannelId.None, default);
+            // DBC 报文的 bit31 扩展帧判定与 FD 标志统一由 DbcFrameFactory 处理，
+            // 避免每个发送入口各写一份转换逻辑而逐渐走样。
+            var frame = DbcFrameFactory.Create(SelectedDbcMessage, payload);
             await _sendService.SendAsync(frame).ConfigureAwait(true);
         }
         catch (DbcSignalEncodeException ex)
