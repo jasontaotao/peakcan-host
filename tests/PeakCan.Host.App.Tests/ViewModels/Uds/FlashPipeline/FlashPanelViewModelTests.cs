@@ -1316,6 +1316,41 @@ public sealed class FlashPanelViewModelTests
     }
 
     [Fact]
+    public async Task Terminal_Settles_When_PropertyChanged_Handler_Throws()
+    {
+        // 终态块里的 IsFlashing/通知若抛异常，finally 仍必须清 CurrentRunTask 并结算 tcs，
+        // 否则 App 退出时 await CurrentRunTask 会挂起。这里用抛异常的 PropertyChanged handler
+        // 模拟绑定异常（handler 只在 IsFlashing 变 false 时抛，避免启动阶段就炸）。
+        var ctx = Create();
+        var tmp = Path.Combine(Path.GetTempPath(), $"notify_{Guid.NewGuid():N}.bin");
+        await File.WriteAllBytesAsync(tmp, new byte[] { 1, 2, 3, 4 });
+        try
+        {
+            ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.DownloadTransfer)
+                .FirmwarePath = tmp;
+
+            var handlerThrew = false;
+            ((System.ComponentModel.INotifyPropertyChanged)ctx.Vm).PropertyChanged += (_, e) =>
+            {
+                if (e.PropertyName == nameof(FlashPanelViewModel.IsFlashing) && !ctx.Vm.IsFlashing)
+                {
+                    handlerThrew = true;
+                    throw new InvalidOperationException("property handler boom");
+                }
+            };
+
+            var act = async () => await ctx.Vm.StartAsync();
+            await act.Should().NotThrowAsync(
+                "终态结算必须先于通知异常落地，通知错误不得让运行任务挂起或炸出");
+
+            handlerThrew.Should().BeTrue("用例必须真正触发终态通知异常");
+            ctx.Vm.CurrentRunTask.Should().BeNull("通知抛异常时 CurrentRunTask 仍必须清空");
+            ctx.Vm.IsFlashing.Should().BeFalse("IsFlashing 落字段先于通知，终态仍须为 false");
+        }
+        finally { File.Delete(tmp); }
+    }
+
+    [Fact]
     public async Task Failure_StatusMessage_Comes_From_Summary_Exception_Message()
     {
         var ctx = Create();

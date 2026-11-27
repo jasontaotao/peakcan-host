@@ -544,6 +544,10 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
         var uiContext = SynchronizationContext.Current;
         // 意外异常时才让 CurrentRunTask 失败；步骤失败/取消都已是正常终态（不 fault）。
         Exception? terminalException = null;
+        // 终态 Status 不在这里异步 Post：与 IsFlashing/tcs 一并在 finally 的同步终态块里落地，
+        // 保证 await StartAsync() 返回时 Status 已是终值（不会先看到 Running 再变）。
+        FlashStatus? finalStatus = null;
+        string? finalStatusMessage = null;
         try
         {
             // 段地址解析走冻结的扁平段列表（与 ToSnapshot 的 SegmentIndex 同一顺序）。
@@ -566,55 +570,38 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
             switch (summary.Outcome)
             {
                 case FlashRunOutcome.Success:
-                    PostOrExecute(uiContext, () =>
-                    {
-                        Status = FlashStatus.Success;
-                        StatusMessage = MapProgressMessage(FlashStatus.Success, null, StatusMessage);
-                    });
+                    finalStatus = FlashStatus.Success;
+                    finalStatusMessage = MapProgressMessage(FlashStatus.Success, null, StatusMessage);
                     break;
 
                 case FlashRunOutcome.Cancelled:
-                    PostOrExecute(uiContext, () =>
-                    {
-                        Status = FlashStatus.Cancelled;
-                        StatusMessage = MapProgressMessage(FlashStatus.Cancelled, null, StatusMessage);
-                    });
+                    finalStatus = FlashStatus.Cancelled;
+                    finalStatusMessage = MapProgressMessage(FlashStatus.Cancelled, null, StatusMessage);
                     break;
 
                 // Timeout has no dedicated FlashStatus — it is a failure for the operator.
                 case FlashRunOutcome.Timeout:
                 case FlashRunOutcome.Failed:
                 default:
-                    var failureMessage = summary.Exception?.Message ?? "刷写失败。";
                     if (summary.Exception is { } failure)
                         _logger.LogError(failure, "Flash run failed.");
-                    PostOrExecute(uiContext, () =>
-                    {
-                        Status = FlashStatus.Failed;
-                        StatusMessage = failureMessage;
-                    });
+                    finalStatus = FlashStatus.Failed;
+                    finalStatusMessage = summary.Exception?.Message ?? "刷写失败。";
                     break;
             }
         }
         catch (OperationCanceledException)
         {
             // 防御：ExecuteDetailedAsync 已把取消收进 summary；这里兜住执行器之外的取消。
-            PostOrExecute(uiContext, () =>
-            {
-                Status = FlashStatus.Cancelled;
-                StatusMessage = MapProgressMessage(FlashStatus.Cancelled, null, StatusMessage);
-            });
+            finalStatus = FlashStatus.Cancelled;
+            finalStatusMessage = MapProgressMessage(FlashStatus.Cancelled, null, StatusMessage);
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Flash run failed.");
             terminalException = ex;
-            var msg = ex.Message;
-            PostOrExecute(uiContext, () =>
-            {
-                Status = FlashStatus.Failed;
-                StatusMessage = msg;
-            });
+            finalStatus = FlashStatus.Failed;
+            finalStatusMessage = ex.Message;
         }
         finally
         {
@@ -628,20 +615,35 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
             // 不改写主 Status —— teardown 与主结果/自动复位是平级的。
             LastTeardown = TeardownStack(stack);
             // 先释放启动占位（同步执行体，不依赖 UI 回调），再同步复位终态并 settle tcs：
-            // CurrentRunTask 的完成必须晚于副栈清理、IsFlashing=false、_startGate=0。
+            // CurrentRunTask 的完成必须晚于副栈清理、Status/IsFlashing、_startGate=0。
             Interlocked.Exchange(ref _startGate, 0);
             var fault = terminalException;
+            var status = finalStatus;
+            var statusMessage = finalStatusMessage;
             // 终态块用同步调度（Send），保证本方法返回时状态已复位；进度更新仍用异步 Post。
+            // 状态更新若抛异常（绑定/通知），finally 仍会清 CurrentRunTask 并结算 tcs，
+            // 避免 App 退出时 await CurrentRunTask 长时间挂起。
             RunTerminalOnUiThread(uiContext, () =>
             {
-                IsFlashing = false;
-                NotifyCommandCanExecute();
-                // MEDIUM-1: clear the in-flight task now that the run (and its finally) has
-                // completed — App.OnExit's await has observed the terminal state.
-                CurrentRunTask = null;
-                // 与 UI 终态在同一块里结算：两者对观察者同时生效。
-                if (fault is null) tcs.TrySetResult(null);
-                else tcs.TrySetException(fault);
+                try
+                {
+                    if (status is { } s)
+                    {
+                        Status = s;
+                        StatusMessage = statusMessage ?? StatusMessage;
+                    }
+                    IsFlashing = false;
+                    NotifyCommandCanExecute();
+                }
+                finally
+                {
+                    // MEDIUM-1: clear the in-flight task now that the run (and its finally) has
+                    // completed — App.OnExit's await has observed the terminal state.
+                    CurrentRunTask = null;
+                    // 与 UI 终态在同一块里结算：两者对观察者同时生效。
+                    if (fault is null) tcs.TrySetResult(null);
+                    else tcs.TrySetException(fault);
+                }
             });
         }
     }
@@ -650,14 +652,18 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
     /// 同步执行 UI 终态块。有 UI SynchronizationContext 时用 <c>Send</c>（等到 UI 线程执行完
     /// 再返回），从而保证 <c>await StartAsync()</c> 返回时 <see cref="IsFlashing"/> /
     /// <see cref="CurrentRunTask"/> 已复位，紧接着的第二次 Start 不会撞上旧状态被静默吞掉。
+    /// <para>
     /// <see cref="SynchronizationContext.Send(SendOrPostCallback, object?)"/> 抛异常（context
-    /// 已失效）或本就无 context 时内联执行 —— 终态块绝不能因为调度失败而不生效。
+    /// 已失效、action 未执行）时内联兜底执行一次（<c>executed</c> 防重复）；action 已经执行
+    /// 但状态通知抛异常时只记录日志——终态结算已在 action 的 finally 完成，通知错误不得
+    /// 反噬运行任务的完成或 App 的退出等待。
+    /// </para>
     /// </summary>
-    private static void RunTerminalOnUiThread(SynchronizationContext? ctx, Action action)
+    private void RunTerminalOnUiThread(SynchronizationContext? ctx, Action action)
     {
         if (ctx is null)
         {
-            action();
+            RunTerminalGuarded(action);
             return;
         }
 
@@ -672,10 +678,33 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
         {
             ctx.Send(static s => ((Action)s!).Invoke(), (Action)Wrapped);
         }
-        catch
+        catch (Exception ex)
         {
-            // UI context 已失效：内联兜底。executed 防止 action 在 UI 线程已跑过又被重复执行。
-            if (!executed) action();
+            if (!executed)
+            {
+                // UI context 已失效（action 根本没跑）：内联兜底，终态必须生效。
+                RunTerminalGuarded(action);
+            }
+            else
+            {
+                _logger.LogWarning(ex, "Flash terminal UI update threw after settlement.");
+            }
+        }
+    }
+
+    /// <summary>
+    /// 内联执行终态块并吞下状态通知异常（记录 Warning）。终态块自身的 finally 已保证
+    /// <see cref="CurrentRunTask"/> 清空与 tcs 结算，这里只防止绑定异常穿出运行任务。
+    /// </summary>
+    private void RunTerminalGuarded(Action action)
+    {
+        try
+        {
+            action();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Flash terminal UI update threw after settlement.");
         }
     }
 
@@ -984,6 +1013,9 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
 
     private void OnProgress(FlashProgress p)
     {
+        // 运行已结束（终态块已把 IsFlashing 复位）时，UI 队列里迟到的进度 Post 不得
+        // 把终态 Status 覆盖回 Running。运行中 IsFlashing 一直为 true。
+        if (!IsFlashing) return;
         Status = p.Status;
         CurrentStepIndex = p.CurrentStepIndex;
         TotalSteps = p.TotalSteps;
@@ -1185,36 +1217,6 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
     /// <see cref="StartAsync"/> never sees ApplicationStopping fire and the run behaves exactly
     /// like the pre-MEDIUM-1 design (only StopForWindowClose can cancel it). Singleton — stateless.
     /// </summary>
-    /// <summary>
-    /// Handle the nullable SynchronizationContext in catch/finally blocks.
-    /// When a UI SynchronizationContext is present (production WPF app), post the action
-    /// via <c>Post</c> so <c>[ObservableProperty]</c> writes are marshalled to the UI
-    /// thread and don't crash WPF binding with an <c>InvalidOperationException</c>.
-    /// When null (test environment, no WPF Dispatcher), execute inline — there is no UI
-    /// binding thread to protect.
-    /// </summary>
-    private static void PostOrExecute(SynchronizationContext? ctx, Action action)
-    {
-        if (ctx is not null)
-            ctx.Post(_ => action(), null);
-        else
-            action();
-    }
-
-    /// <summary>
-    /// Handle the nullable SynchronizationContext in catch/finally blocks.
-    /// Overload taking a state parameter to avoid closure allocation on the hot path.
-    /// When null ctx, <paramref name="action"/> is called with <paramref name="state"/>
-    /// directly.
-    /// </summary>
-    private static void PostOrExecute<TState>(SynchronizationContext? ctx, Action<TState> action, TState state)
-    {
-        if (ctx is not null)
-            ctx.Post(s => action((TState)s!), state);
-        else
-            action(state);
-    }
-
     private sealed class NullLifetime : IHostApplicationLifetime
     {
         public static NullLifetime Instance { get; } = new();
