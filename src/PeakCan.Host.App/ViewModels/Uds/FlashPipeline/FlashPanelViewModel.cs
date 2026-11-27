@@ -381,15 +381,12 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
     [RelayCommand(CanExecute = nameof(CanStart))]
     internal Task StartAsync()
     {
+        // 防御：已在刷写时直接返回。检查放在取门禁之前，避免"取了门禁又立刻释放"的路径。
+        if (IsFlashing) return Task.CompletedTask;
         // 同步占位：第二个 StartAsync 立即返回，不建第二个栈。
         if (Interlocked.Exchange(ref _startGate, 1) == 1) return Task.CompletedTask;
         try
         {
-            if (IsFlashing)
-            {
-                Interlocked.Exchange(ref _startGate, 0);
-                return Task.CompletedTask;
-            }
             IsFlashing = true;                 // 建栈前即进入不可编辑状态
 
             var runId = Guid.NewGuid();
@@ -421,61 +418,77 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
                     string.Join("；", warnings.Select(w => w.Message)));
             }
 
-            // 冻结执行上下文：此后 RunFlashOnceAsync 只读 context，不再触碰可变 profile。
-            var context = FlashRunContext.Create(
-                runId,
-                enabled.Select(ToSnapshot).ToList(),
-                CurrentProfile.FirmwareFiles.Select(f => new FirmwareImageFile(f.Path,
-                    f.Segments.Select(s => new FirmwareImageSegment(s.StartAddress,
-                        ImmutableArray.Create(s.Data))).ToList())).ToList(),
-                CurrentProfile.FlashDriver is { } drv
-                    ? new FlashDriverImage(drv.Path, ImmutableArray.Create(drv.Data),
-                        drv.Segments.Select(s => new FirmwareImageSegment(s.StartAddress,
-                            ImmutableArray.Create(s.Data))).ToList())
-                    : null,
-                preflight.FirmwareByStep,
-                CurrentProfile.ProgrammingCanId,
-                CurrentProfile.AutoResetOnFailure);
-            RunContext = context;
+            // 建栈之后的每一步（AttachToRouter / _activeStack 发布 / CTS 创建）都可能抛异常。
+            // 这些异常必须在这里统一收拾：拆栈、清发布、记 teardown、报 Failed，而不是让
+            // 异常穿出 [RelayCommand] 或把已 attached 的副栈留在路由器上。
+            ISecondaryFlashStack? stack = null;
+            try
+            {
+                // 冻结执行上下文：此后 RunFlashOnceAsync 只读 context，不再触碰可变 profile。
+                var context = FlashRunContext.Create(
+                    runId,
+                    enabled.Select(ToSnapshot).ToList(),
+                    CurrentProfile.FirmwareFiles.Select(f => new FirmwareImageFile(f.Path,
+                        f.Segments.Select(s => new FirmwareImageSegment(s.StartAddress,
+                            ImmutableArray.Create(s.Data))).ToList())).ToList(),
+                    CurrentProfile.FlashDriver is { } drv
+                        ? new FlashDriverImage(drv.Path, ImmutableArray.Create(drv.Data),
+                            drv.Segments.Select(s => new FirmwareImageSegment(s.StartAddress,
+                                ImmutableArray.Create(s.Data))).ToList())
+                        : null,
+                    preflight.FirmwareByStep,
+                    CurrentProfile.ProgrammingCanId,
+                    CurrentProfile.AutoResetOnFailure);
+                RunContext = context;
 
-            var secStep = context.Steps.FirstOrDefault(s => s.Kind == FlashStepKind.SecurityAccess);
-            ISecondaryFlashStack? stack = secStep is not null
-                ? _stackFactory.Build(secStep, context.ProgrammingCanId) : null;
+                var secStep = context.Steps.FirstOrDefault(s => s.Kind == FlashStepKind.SecurityAccess);
+                stack = secStep is not null
+                    ? _stackFactory.Build(secStep, context.ProgrammingCanId) : null;
 
-            stack?.AttachToRouter();
-            // Expose the run's stack to the transport-params panel (Volatile write — the panel
-            // polls from the UI thread while the run continues on thread-pool threads). Cleared
-            // in RunFlashOnceAsync's finally BEFORE teardown so a disposed stack is never visible.
-            Volatile.Write(ref _activeStack, stack);
+                stack?.AttachToRouter();
+                // Expose the run's stack to the transport-params panel (Volatile write — the panel
+                // polls from the UI thread while the run continues on thread-pool threads). Cleared
+                // in RunFlashOnceAsync's finally BEFORE teardown so a disposed stack is never visible.
+                Volatile.Write(ref _activeStack, stack);
 
-            _runCts?.Dispose();
-            _runCts = new CancellationTokenSource();
-            // MEDIUM-1: link the run's CT to ApplicationStopping so App.OnExit's host.StopAsync
-            // cascade cancels an in-flight flash (not just StopForWindowClose). The linked CTS
-            // ties the two without the run seeing StopForWindowClose's CT as the trigger.
-            _linkedLifetimeCts?.Dispose();
-            _linkedLifetimeCts = CancellationTokenSource.CreateLinkedTokenSource(
-                _runCts.Token, _lifetime.ApplicationStopping);
-            var ct = _linkedLifetimeCts.Token;
+                _runCts?.Dispose();
+                _runCts = new CancellationTokenSource();
+                // MEDIUM-1: link the run's CT to ApplicationStopping so App.OnExit's host.StopAsync
+                // cascade cancels an in-flight flash (not just StopForWindowClose). The linked CTS
+                // ties the two without the run seeing StopForWindowClose's CT as the trigger.
+                _linkedLifetimeCts?.Dispose();
+                _linkedLifetimeCts = CancellationTokenSource.CreateLinkedTokenSource(
+                    _runCts.Token, _lifetime.ApplicationStopping);
+                var ct = _linkedLifetimeCts.Token;
 
-            Status = FlashStatus.Running;
-            StatusMessage = "刷写中…";
-            TotalSteps = context.Steps.Count;
-            CurrentStepIndex = 0;
-            NotifyCommandCanExecute();
+                Status = FlashStatus.Running;
+                StatusMessage = "刷写中…";
+                TotalSteps = context.Steps.Count;
+                CurrentStepIndex = 0;
+                NotifyCommandCanExecute();
 
-            // MEDIUM-1: capture the in-flight run so App.OnExit can await the finally (which
-            // releases the native OEM-DLL handle) BEFORE _host.Dispose(). We can't reference
-            // StartAsync's own Task from inside its own body, so we wrap the real work in a
-            // TaskCompletionSource, assign its task to CurrentRunTask SYNCHRONOUSLY (before
-            // StartAsync yields), and return the inner async method's Task directly so the
-            // caller's await observes the TRUE terminal state (including the finally). The TCS
-            // task and the inner task settle in lockstep — when the inner finally runs, it clears
-            // CurrentRunTask AND we settle the TCS, so both the captured reference and the caller
-            // see the same completion.
-            var tcs = new TaskCompletionSource<object?>();
-            CurrentRunTask = tcs.Task;
-            return RunFlashOnceAsync(tcs, context, stack, ct);
+                // MEDIUM-1: capture the in-flight run so App.OnExit can await the finally (which
+                // releases the native OEM-DLL handle) BEFORE _host.Dispose(). We can't reference
+                // StartAsync's own Task from inside its own body, so we wrap the real work in a
+                // TaskCompletionSource, assign its task to CurrentRunTask SYNCHRONOUSLY (before
+                // StartAsync yields), and return the inner async method's Task directly so the
+                // caller's await observes the TRUE terminal state (including the finally). The TCS
+                // task settles in that finally AFTER teardown and the gate/UI reset.
+                var tcs = new TaskCompletionSource<object?>();
+                CurrentRunTask = tcs.Task;
+                return RunFlashOnceAsync(tcs, context, stack, ct);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Flash startup failed after preflight.");
+                Volatile.Write(ref _activeStack, null);
+                var cleanup = TeardownStack(stack);
+                // 启动失败即视为一次失败的清理：报告里必须看到错误原因，而不是"干净收尾"。
+                LastTeardown = new FlashTeardownResult(false, cleanup.Error ?? ex.Message);
+                Status = FlashStatus.Failed;
+                StatusMessage = ex.Message;
+                return Task.CompletedTask;
+            }
         }
         finally
         {
@@ -525,6 +538,8 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
         // back to direct synchronous execution — safe for tests because there's no UI
         // binding thread to protect.
         var uiContext = SynchronizationContext.Current;
+        // 意外异常时才让 CurrentRunTask 失败；步骤失败/取消都已是正常终态（不 fault）。
+        Exception? terminalException = null;
         try
         {
             // 段地址解析走冻结的扁平段列表（与 ToSnapshot 的 SegmentIndex 同一顺序）。
@@ -576,8 +591,6 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
                     });
                     break;
             }
-
-            tcs.SetResult(null);
         }
         catch (OperationCanceledException)
         {
@@ -587,18 +600,17 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
                 Status = FlashStatus.Cancelled;
                 StatusMessage = MapProgressMessage(FlashStatus.Cancelled, null, StatusMessage);
             });
-            tcs.SetResult(null); // cancellation is a terminal state, not a fault
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Flash run failed.");
+            terminalException = ex;
             var msg = ex.Message;
             PostOrExecute(uiContext, () =>
             {
                 Status = FlashStatus.Failed;
                 StatusMessage = msg;
             });
-            tcs.SetException(ex);
         }
         finally
         {
@@ -611,6 +623,11 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
             // teardown 包 try/catch：失败只记录到 LastTeardown（Task 8 报告用），
             // 不改写主 Status —— teardown 与主结果/自动复位是平级的。
             LastTeardown = TeardownStack(stack);
+            // 先释放启动占位，再在 UI 回调里复位状态并 settle tcs：CurrentRunTask 的完成
+            // 必须晚于副栈清理、IsFlashing=false、_startGate=0，App.OnExit / 下一次 Start
+            // 都不会看到「已完成但门禁未释放」的中间态。
+            Interlocked.Exchange(ref _startGate, 0);
+            var fault = terminalException;
             // UI-bound state writes must go through the captured SynchronizationContext.
             PostOrExecute(uiContext, () =>
             {
@@ -619,9 +636,10 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
                 // MEDIUM-1: clear the in-flight task now that the run (and its finally) has
                 // completed — App.OnExit's await has observed the terminal state.
                 CurrentRunTask = null;
+                // 与 UI 终态在同一回调里结算：两者对观察者同时生效。
+                if (fault is null) tcs.TrySetResult(null);
+                else tcs.TrySetException(fault);
             });
-            // 正常路径释放启动占位（预检/建栈前失败的位置在 StartAsync 的 finally）。
-            Interlocked.Exchange(ref _startGate, 0);
         }
     }
 
@@ -649,16 +667,6 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
             }
             return new FlashTeardownResult(false, ex.Message);
         }
-    }
-
-    private async Task<FirmwareImage> LoadFirmwareOrThrowAsync(FlashStep dlStep)
-    {
-        if (string.IsNullOrWhiteSpace(dlStep.FirmwarePath))
-        {
-            throw new InvalidOperationException("DownloadTransfer step has no firmware path.");
-        }
-        var bytes = await File.ReadAllBytesAsync(dlStep.FirmwarePath).ConfigureAwait(false);
-        return FirmwareFileParser.Parse(bytes);
     }
 
     private bool CanStart() => !IsFlashing;

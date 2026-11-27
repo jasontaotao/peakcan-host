@@ -37,7 +37,7 @@ public sealed class FlashPanelViewModelTests
     /// this client so a full success-path run completes synchronously and the teardown
     /// order (attach → detach → dispose) can be asserted.
     /// </summary>
-    private sealed class FastPositiveUdsClient : UdsClient
+    private class FastPositiveUdsClient : UdsClient
     {
         public FastPositiveUdsClient() : base(
             new IsoTpLayer(new CanIdConfig { RequestId = 0x7E0, ResponseId = 0x7E8 }, _ => { }),
@@ -70,14 +70,54 @@ public sealed class FlashPanelViewModelTests
             => Task.FromResult((byte)0);
     }
 
+    /// <summary>TransferData 抛指定异常的客户端——验证失败文案直接取自 summary.Exception.Message。</summary>
+    private sealed class FailingTransferUdsClient(Exception failure) : FastPositiveUdsClient
+    {
+        public override Task TransferDataAsync(byte blockSequenceCounter, byte[] data, CancellationToken ct = default)
+            => Task.FromException(failure);
+    }
+
+    /// <summary>EcuReset 抛 <see cref="UdsTimeoutException"/> 的客户端——验证 Timeout 归入 Failed。</summary>
+    private sealed class TimeoutOnEcuResetUdsClient(string message) : FastPositiveUdsClient
+    {
+        public override Task<byte> EcuResetAsync(byte resetType, CancellationToken ct = default)
+            => Task.FromException<byte>(new UdsTimeoutException(message));
+    }
+
+    /// <summary>
+    /// 在第一步 SessionControl 挂起、直到测试放行的客户端。用来让 StartAsync 返回时运行
+    /// 仍停在第一步，从而能在中途清空 profile，证明后续步骤读的是冻结上下文。
+    /// 同时记录 RequestDownload 地址，供"driver 已下载"断言。
+    /// </summary>
+    private sealed class GatedFirstStepUdsClient : FastPositiveUdsClient
+    {
+        public readonly TaskCompletionSource<bool> Gate =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly List<uint> RequestDownloadAddresses = new();
+        public volatile bool Started;
+
+        public override async Task<DiagnosticSessionResponse> DiagnosticSessionControlAsync(
+            byte sessionType, CancellationToken ct = default)
+        {
+            Started = true;
+            await Gate.Task.ConfigureAwait(false);
+            return await base.DiagnosticSessionControlAsync(sessionType, ct).ConfigureAwait(false);
+        }
+
+        public override Task<int> RequestDownloadAsync(uint address, uint length, CancellationToken ct = default)
+        {
+            RequestDownloadAddresses.Add(address);
+            return base.RequestDownloadAsync(address, length, ct);
+        }
+    }
+
     /// <summary>
     /// v3.49.x PATCH (plan-uds-window-lifecycle T3/MEDIUM-2): a UdsClient whose
     /// <see cref="TransferDataAsync"/> BLOCKS until cancellation. Lets a test hold a
     /// flash run genuinely in-flight inside <see cref="PipelineExecutor"/>, then drive
     /// <see cref="FlashPanelViewModel.StopForWindowClose"/> and observe the real stack
     /// teardown order (detach→dispose) that the run's finally performs. Mirrors
-    /// <see cref="FastPositiveUdsClient"/>; only the download-transfer path differs
-    /// (cannot subclass — FastPositiveUdsClient is sealed).
+    /// <see cref="FastPositiveUdsClient"/>; only the download-transfer path differs.
     /// </summary>
     private sealed class StallingTransferUdsClient : UdsClient
     {
@@ -145,10 +185,26 @@ public sealed class FlashPanelViewModelTests
         public UdsClient Client { get; }
         public IsoTpLayer Transport { get; } = new(new CanIdConfig { RequestId = 0x7E2, ResponseId = 0x7EA }, _ => { });
 
+        /// <summary>建栈后早期失败用例用：Attach 抛异常以验证统一清理。</summary>
+        public bool ThrowOnAttach { get; set; }
+
+        /// <summary>teardown 失败用例用：Detach 抛异常以验证不改写主 Status。</summary>
+        public bool ThrowOnDetach { get; set; }
+
         public RecordingFlashStack(UdsClient? client = null) => Client = client ?? new FastPositiveUdsClient();
 
-        public void AttachToRouter() => CallOrder.Add("attach");
-        public void DetachFromRouter() => CallOrder.Add("detach");
+        public void AttachToRouter()
+        {
+            CallOrder.Add("attach");
+            if (ThrowOnAttach) throw new InvalidOperationException("attach failed");
+        }
+
+        public void DetachFromRouter()
+        {
+            CallOrder.Add("detach");
+            if (ThrowOnDetach) throw new InvalidOperationException("detach failed");
+        }
+
         public void Dispose() => CallOrder.Add("dispose");
     }
 
@@ -163,11 +219,21 @@ public sealed class FlashPanelViewModelTests
         /// <summary>替换 RecordingFlashStack.Client，供失败/取消场景注入专用客户端（Task 7 复用）。</summary>
         public UdsClient? ClientOverride { get; set; }
 
+        /// <summary>下一次（及以后）Build 出的栈在 Attach 时抛异常。</summary>
+        public bool NextStackThrowsOnAttach { get; set; }
+
+        /// <summary>下一次（及以后）Build 出的栈在 Detach 时抛异常。</summary>
+        public bool NextStackThrowsOnDetach { get; set; }
+
         public ISecondaryFlashStack Build(FlashStepSnapshot securityStep, CanIdConfig programmingCanId)
         {
             OnBuild?.Invoke();
             Calls.Add((securityStep, programmingCanId));
-            LastStack = new RecordingFlashStack(ClientOverride);
+            LastStack = new RecordingFlashStack(ClientOverride)
+            {
+                ThrowOnAttach = NextStackThrowsOnAttach,
+                ThrowOnDetach = NextStackThrowsOnDetach,
+            };
             return LastStack;
         }
     }
@@ -1140,6 +1206,165 @@ public sealed class FlashPanelViewModelTests
             ctx.Vm.IsFlashing.Should().BeFalse("运行结束后必须释放启动占位");
         }
         finally { File.Delete(tmp); }
+    }
+
+    [Fact]
+    public async Task Attach_Failure_Tears_Down_Releases_Gate_And_Reports_Failed()
+    {
+        // I1: Build 成功后 AttachToRouter 抛异常 —— 已建好的副栈必须拆掉（detach+dispose）、
+        // 从 _activeStack 摘除、记录失败的 teardown，并且启动门禁复位，第二次 Start 能再建栈。
+        var ctx = Create();
+        var tmp = Path.Combine(Path.GetTempPath(), $"attach_{Guid.NewGuid():N}.bin");
+        await File.WriteAllBytesAsync(tmp, new byte[] { 1, 2, 3, 4 });
+        try
+        {
+            ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.DownloadTransfer)
+                .FirmwarePath = tmp;
+            ctx.Factory.NextStackThrowsOnAttach = true;
+
+            await ctx.Vm.StartAsync();
+
+            ctx.Vm.Status.Should().Be(FlashStatus.Failed);
+            ctx.Vm.StatusMessage.Should().Contain("attach failed");
+            ctx.Vm.IsFlashing.Should().BeFalse();
+            ctx.Vm.PeekActiveStack().Should().BeNull("早期失败必须把已发布的副栈从面板摘除");
+            ctx.Factory.LastStack.CallOrder.Should().Contain("dispose",
+                "Attach 失败也必须 Dispose 副栈，避免 native/CAN 泄漏");
+            ctx.Vm.LastTeardown.Should().NotBeNull();
+            ctx.Vm.LastTeardown!.Succeeded.Should().BeFalse("启动期失败的清理要如实记为失败");
+
+            // 门禁已释放：第二次 Start 必须再次走到 Build（不是被静默吞掉）。
+            await ctx.Vm.StartAsync();
+            ctx.Factory.Calls.Should().HaveCount(2);
+        }
+        finally { File.Delete(tmp); }
+    }
+
+    [Fact]
+    public async Task Await_Then_Second_Start_Builds_Again()
+    {
+        // I2: await StartAsync() 返回时，teardown、IsFlashing=false、_startGate=0 都必须已生效，
+        // 否则紧接着的第二次 Start 会被门禁静默吞掉（Calls 不增加）。
+        var ctx = Create();
+        var tmp = Path.Combine(Path.GetTempPath(), $"resettle_{Guid.NewGuid():N}.bin");
+        await File.WriteAllBytesAsync(tmp, new byte[] { 1, 2, 3, 4 });
+        try
+        {
+            ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.DownloadTransfer)
+                .FirmwarePath = tmp;
+
+            await ctx.Vm.StartAsync();
+            await ctx.Vm.StartAsync();
+
+            ctx.Factory.Calls.Should().HaveCount(2, "第一次的完成顺序必须让第二次 Start 真正执行");
+            ctx.Vm.Status.Should().Be(FlashStatus.Success);
+        }
+        finally { File.Delete(tmp); }
+    }
+
+    [Fact]
+    public async Task Failure_StatusMessage_Comes_From_Summary_Exception_Message()
+    {
+        var ctx = Create();
+        var tmp = Path.Combine(Path.GetTempPath(), $"failmsg_{Guid.NewGuid():N}.bin");
+        await File.WriteAllBytesAsync(tmp, new byte[] { 1, 2, 3, 4 });
+        try
+        {
+            ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.DownloadTransfer)
+                .FirmwarePath = tmp;
+            ctx.Factory.ClientOverride = new FailingTransferUdsClient(new InvalidOperationException("boom"));
+
+            await ctx.Vm.StartAsync();
+
+            ctx.Vm.Status.Should().Be(FlashStatus.Failed);
+            ctx.Vm.StatusMessage.Should().Be("boom", "失败文案必须来自 summary.Exception.Message，不另行拼字");
+        }
+        finally { File.Delete(tmp); }
+    }
+
+    [Fact]
+    public async Task Timeout_Outcome_Maps_To_Failed_With_Exception_Message()
+    {
+        var ctx = Create();
+        var tmp = Path.Combine(Path.GetTempPath(), $"timeout_{Guid.NewGuid():N}.bin");
+        await File.WriteAllBytesAsync(tmp, new byte[] { 1, 2, 3, 4 });
+        try
+        {
+            ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.DownloadTransfer)
+                .FirmwarePath = tmp;
+            ctx.Factory.ClientOverride = new TimeoutOnEcuResetUdsClient("ecu timeout");
+
+            await ctx.Vm.StartAsync();
+
+            // FlashStatus 没有 Timeout 值：超时对运营者就是失败，但文案保留原始消息。
+            ctx.Vm.Status.Should().Be(FlashStatus.Failed);
+            ctx.Vm.StatusMessage.Should().Be("ecu timeout");
+        }
+        finally { File.Delete(tmp); }
+    }
+
+    [Fact]
+    public async Task Teardown_Failure_Does_Not_Override_Main_Status()
+    {
+        var ctx = Create();
+        var tmp = Path.Combine(Path.GetTempPath(), $"teardown_{Guid.NewGuid():N}.bin");
+        await File.WriteAllBytesAsync(tmp, new byte[] { 1, 2, 3, 4 });
+        try
+        {
+            ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.DownloadTransfer)
+                .FirmwarePath = tmp;
+            ctx.Factory.NextStackThrowsOnDetach = true;
+
+            await ctx.Vm.StartAsync();
+
+            ctx.Vm.Status.Should().Be(FlashStatus.Success, "teardown 失败不得改写主结果");
+            ctx.Vm.LastTeardown.Should().NotBeNull();
+            ctx.Vm.LastTeardown!.Succeeded.Should().BeFalse();
+            ctx.Vm.LastTeardown.Error.Should().Contain("detach failed");
+            ctx.Factory.LastStack.CallOrder.Should().Contain("dispose",
+                "Detach 抛异常后仍要尽力 Dispose");
+        }
+        finally { File.Delete(tmp); }
+    }
+
+    [Fact]
+    public async Task Run_Uses_Frozen_Driver_Not_Live_Profile()
+    {
+        // 运行开始后清空 profile 的 FlashDriver：若执行期读的是冻结上下文，FlashDriverDownload
+        // 仍会用冻结的 driver 跑到 RAM（RequestDownload 地址 = driver 段地址）并成功。
+        var ctx = Create();
+        var tmp = Path.Combine(Path.GetTempPath(), $"frozendrv_{Guid.NewGuid():N}.bin");
+        await File.WriteAllBytesAsync(tmp, new byte[] { 1, 2, 3, 4 });
+        var client = new GatedFirstStepUdsClient();
+        try
+        {
+            ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.DownloadTransfer)
+                .FirmwarePath = tmp;
+            var driverBytes = new byte[] { 0x90, 0x91 };
+            ctx.Vm.CurrentProfile.FlashDriver = new FlashDriver("driver.bin", driverBytes)
+            {
+                Segments = new[] { new Segment(0x2000_0000u, driverBytes) },
+            };
+            ctx.Factory.ClientOverride = client;
+
+            var run = ctx.Vm.StartAsync();
+            await WaitFor(() => client.Started, millisecondsTimeout: 2000);
+
+            // 运行已停在第一步：清空可变 profile 里的 driver，然后放行。
+            ctx.Vm.CurrentProfile.FlashDriver = null;
+            client.Gate.TrySetResult(true);
+            await run;
+
+            ctx.Vm.Status.Should().Be(FlashStatus.Success);
+            ctx.Vm.RunContext!.FlashDriver.Should().NotBeNull("上下文冻结时 driver 已存在");
+            client.RequestDownloadAddresses.Should().Contain(0x2000_0000u,
+                "冻结的 driver 段必须真的下载到 RAM —— 清空 live profile 不应影响本轮");
+        }
+        finally
+        {
+            client.Gate.TrySetResult(true);  // 断言提前失败时也让后台运行收尾
+            File.Delete(tmp);
+        }
     }
 
     // ---- window/singleton lifecycle (v3.49.x PATCH: decouple VM lifetime from window instances) ----
