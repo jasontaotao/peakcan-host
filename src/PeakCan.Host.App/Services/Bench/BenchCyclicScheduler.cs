@@ -41,6 +41,13 @@ public sealed partial class BenchCyclicScheduler : IDisposable
     /// <summary>连续「有发送且至少一次失败」的 tick 数；无实际发送的 tick 不改它。</summary>
     private int _consecutiveFailureTicks;
     private readonly Dictionary<string, string> _groupErrors = new(StringComparer.Ordinal);
+    private readonly Dictionary<BenchSignalKey, string> _signalErrors = new();
+
+    /// <summary>
+    /// 拍级在飞闸门：极小周期下 <see cref="System.Threading.Timer"/> 回调可能重叠。
+    /// 0 = 空闲，1 = 有拍在跑；重叠的拍直接丢弃（controller 定案：丢弃，不排队）。
+    /// </summary>
+    private int _tickInFlight;
 
     public BenchCyclicScheduler(
         ITimerFactory timerFactory,
@@ -67,7 +74,8 @@ public sealed partial class BenchCyclicScheduler : IDisposable
                 return new BenchCyclicStatus(
                     _isRunning, _stopReason, _successCount, _failureCount,
                     _lastSendTick,
-                    new Dictionary<string, string>(_groupErrors, StringComparer.Ordinal));
+                    new Dictionary<string, string>(_groupErrors, StringComparer.Ordinal),
+                    new Dictionary<BenchSignalKey, string>(_signalErrors));
             }
         }
     }
@@ -108,6 +116,23 @@ public sealed partial class BenchCyclicScheduler : IDisposable
     public void Stop(BenchStopReason reason)
     {
         lock (_gate) { StopInner(reason); }
+    }
+
+    /// <summary>
+    /// 运行中改周期：在 <see cref="_gate"/> 下直接 <c>Timer.Change</c>，不重建 timer、
+    /// 不重新武装（重启会清计数并让用户以为又起了一轮）。停止态是 no-op。
+    /// 越界值仍按 <see cref="Start"/> 的 1..60000 ms 口径拒绝。
+    /// </summary>
+    public void ChangePeriod(TimeSpan period)
+    {
+        if (period < TimeSpan.FromMilliseconds(1) || period > TimeSpan.FromSeconds(60))
+            throw new ArgumentOutOfRangeException(nameof(period), period, "周期必须在 1..60000 ms。");
+
+        lock (_gate)
+        {
+            if (!_isRunning || _timer is null) return;
+            _timer.Change(period, period);
+        }
     }
 
     /// <summary>
@@ -193,6 +218,10 @@ public sealed partial class BenchCyclicScheduler : IDisposable
             }
         }
 
+        // 计划里一个可发目标都没有（零武装 / 全被跳过）：不是发送失败，也不是成功。
+        if (sent == 0 && errors.Count == 0)
+            return new BenchSendOnceResult(false, "没有可发送的报文", EmptyErrors);
+
         return new BenchSendOnceResult(
             sent > 0 && errors.Count == 0,
             errors.Count == 0 ? null : "部分报文未发送",
@@ -221,6 +250,10 @@ public sealed partial class BenchCyclicScheduler : IDisposable
     /// <summary>timer 线程。捕获一切异常：定时器回调里冒泡会杀进程。</summary>
     private void OnTick(Func<BenchSendPlan?> planProvider, long gen)
     {
+        // 极小周期下回调可能重叠：上一拍还在跑就丢弃本拍（不排队，避免把总线拖进补拍风暴）。
+        // 闸门必须在任何等待之前落下，并由 finally 释放，Stop 才能在拍内正常取 _gate。
+        if (Interlocked.CompareExchange(ref _tickInFlight, 1, 0) != 0) return;
+
         try
         {
             lock (_gate)
@@ -255,6 +288,10 @@ public sealed partial class BenchCyclicScheduler : IDisposable
         catch (Exception ex)
         {
             LogTickThrew(_logger, ex);
+        }
+        finally
+        {
+            Volatile.Write(ref _tickInFlight, 0);
         }
     }
 
@@ -357,7 +394,10 @@ public sealed partial class BenchCyclicScheduler : IDisposable
         catch (DbcSignalEncodeException ex)
         {
             // 编码失败：标红、跳过、不停表、不计发送失败（spec §7.5）。
+            // 只有派生异常带 SignalName；同时标到该卡（spec §5.3 / §7.5），组头保留整条原因。
             RecordGroupError(target.Message.Name, ex.Message, gen);
+            if (SignalNameOf(ex) is { Length: > 0 } signalName)
+                RecordSignalError(new BenchSignalKey(target.Message.Name, signalName), ex.Message, gen);
             return SendOutcome.Skipped;
         }
         catch (Exception ex)
@@ -367,6 +407,18 @@ public sealed partial class BenchCyclicScheduler : IDisposable
             return SendOutcome.Skipped;
         }
     }
+
+    /// <summary>
+    /// 编码异常 → 归属信号名。基类 <see cref="DbcSignalEncodeException"/> 只带报文名，
+    /// 信号名在三个派生异常上（值越界 / 配置非法 / 信号缺失）。
+    /// </summary>
+    internal static string? SignalNameOf(DbcSignalEncodeException ex) => ex switch
+    {
+        DbcSignalValueOutOfRangeException e => e.SignalName,
+        DbcSignalConfigurationException e => e.SignalName,
+        DbcSignalNotFoundException e => e.SignalName,
+        _ => null,
+    };
 
     /// <summary>
     /// 单帧构建的唯一入口：回填基线 → 武装值覆盖 → 编码 → 用基线逐位保留
@@ -554,7 +606,12 @@ public sealed partial class BenchCyclicScheduler : IDisposable
     /// <summary>VM 在用户改值 / 恢复该组时调用：组错误是粘性的，只能由用户动作清除。</summary>
     public void ClearGroupError(string messageName)
     {
-        lock (_gate) { _groupErrors.Remove(messageName); }
+        lock (_gate)
+        {
+            _groupErrors.Remove(messageName);
+            foreach (var key in _signalErrors.Keys.Where(k => k.MessageName == messageName).ToList())
+                _signalErrors.Remove(key);
+        }
     }
 
     /// <summary>
@@ -567,6 +624,16 @@ public sealed partial class BenchCyclicScheduler : IDisposable
         {
             if (!_isRunning || gen != _generation) return;
             _groupErrors[messageName] = error;
+        }
+    }
+
+    /// <summary>卡片级错误：编号口径与组错误相同（粘性 + 只接受当前代号）。</summary>
+    internal void RecordSignalError(BenchSignalKey key, string error, long gen)
+    {
+        lock (_gate)
+        {
+            if (!_isRunning || gen != _generation) return;
+            _signalErrors[key] = error;
         }
     }
 

@@ -20,13 +20,17 @@ public sealed record BenchSendTarget(
 
 public enum BenchStopReason { Manual, NoChannel, ChannelChanged, SendFailures, DbReload, AppShutdown }
 
+/// <summary>卡片级错误归属键：报文名 + 信号名（同一信号名可在不同报文重复）。</summary>
+public readonly record struct BenchSignalKey(string MessageName, string SignalName);
+
 public sealed record BenchCyclicStatus(
     bool IsRunning,
     BenchStopReason? StopReason,
     long SuccessCount,
     long FailureCount,
     long LastSendTickCount64,
-    IReadOnlyDictionary<string, string> GroupErrors);
+    IReadOnlyDictionary<string, string> GroupErrors,
+    IReadOnlyDictionary<BenchSignalKey, string> SignalErrors);
 
 public sealed record BenchSendOnceResult(
     bool IsSuccess,

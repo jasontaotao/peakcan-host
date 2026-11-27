@@ -149,7 +149,7 @@ public sealed class FakeCyclicTimer : ICyclicTimer
 {
     private readonly Action<object?> _tickCallback;
     private readonly object? _state;
-    private readonly TimeSpan _period;
+    private TimeSpan _period;
     private int _disposed;
 
     public FakeCyclicTimer(Action<object?> tickCallback, object? state, TimeSpan period)
@@ -159,8 +159,14 @@ public sealed class FakeCyclicTimer : ICyclicTimer
         _period = period;
     }
 
-    /// <summary>Period passed to <see cref="FakeTimerFactory.CreateCyclicTimer"/>.</summary>
+    /// <summary>Period passed to <see cref="FakeTimerFactory.CreateCyclicTimer"/> (or last <see cref="Change"/>).</summary>
     public TimeSpan Period => _period;
+
+    /// <summary>Number of <see cref="Change"/> calls received (production: re-armed timer).</summary>
+    public int ChangeCount { get; private set; }
+
+    /// <summary>Due time passed to the last <see cref="Change"/> call; null when never called.</summary>
+    public TimeSpan? LastChangeDueTime { get; private set; }
 
     /// <summary>Callback registered at construction time (production equivalent: the ctor-arg callback on <see cref="System.Threading.Timer"/>).</summary>
     public Action<object?> TickCallback => _tickCallback;
@@ -198,15 +204,15 @@ public sealed class FakeCyclicTimer : ICyclicTimer
     }
 
     /// <summary>
-    /// v3.5.4 PATCH: cadence reconfiguration. The fake ignores the new
-    /// values because tests own timing entirely — calling
-    /// <see cref="Change"/> here is a no-op so the production-side
-    /// <c>Timer.Change</c> substitution is exercised by the unit tests
-    /// without leaking fake-state.
+    /// v3.5.4 PATCH: cadence reconfiguration. The fake does not fire on its
+    /// own, so <see cref="Change"/> only records the new period/due time
+    /// for assertions (production-side <c>Timer.Change</c> substitution).
     /// </summary>
     public void Change(TimeSpan dueTime, TimeSpan period)
     {
-        // Intentionally empty — the fake doesn't consult cadence.
+        ChangeCount++;
+        LastChangeDueTime = dueTime;
+        _period = period;
     }
 
     /// <inheritdoc />
