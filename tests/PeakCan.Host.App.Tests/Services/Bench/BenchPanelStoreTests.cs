@@ -95,6 +95,24 @@ public sealed class BenchPanelStoreTests : IDisposable
         store.WasReset.Should().BeTrue();
     }
 
+    /// <summary>
+    /// MUST-FIX：显式 null 集合必须折叠成空集合，不能让 BranchFor/CaptureLayout 拿到 null。
+    /// 语义选择：JSON 合法、版本正确，只是集合缺失 → 按空集合恢复，不算「损坏重置」
+    /// （WasReset = false），因此不会触发「布局文件损坏，已重置」提示。
+    /// </summary>
+    [Fact]
+    public void Explicit_Null_Collections_Load_As_Empty_Without_Reset()
+    {
+        File.WriteAllText(PathFor("nulls.json"),
+            """{"version":1,"cards":[],"muxBranches":null,"stoppedGroups":null,"collapsedGroups":null}""");
+
+        var store = NewStore("nulls.json");
+        var layout = store.Load();
+
+        layout.Should().BeEquivalentTo(BenchPanelLayout.Empty);
+        store.WasReset.Should().BeFalse("显式 null 是合法 JSON，不是损坏文件");
+    }
+
     [Fact]
     public void Save_Uses_Atomic_Move_And_Leaves_No_Tmp()
     {

@@ -71,15 +71,17 @@ public sealed partial class BenchPanelStore
                 return BenchPanelLayout.Empty;
             }
 
+            // STJ 会把显式的 "cards": null 赋成 null（初始化器挡不住），这里统一折叠成空集合。
+            // 语义选择：语法合法、版本正确的文件不算损坏——保留能读到的字段，WasReset 保持 false。
             return new BenchPanelLayout(
                 PeriodMs: NormalizePeriodMs(file.PeriodMs),
-                Cards: file.Cards
+                Cards: (file.Cards ?? new List<CardFile>())
                     .Where(c => !string.IsNullOrWhiteSpace(c.MessageName) && !string.IsNullOrWhiteSpace(c.SignalName))
                     .Select(c => new BenchPanelCard(c.Role, c.MessageName, c.SignalName, c.OriginalMessageId))
                     .ToArray(),
-                MuxBranches: file.MuxBranches,
-                StoppedGroups: file.StoppedGroups.ToArray(),
-                CollapsedGroups: file.CollapsedGroups.ToArray());
+                MuxBranches: file.MuxBranches ?? new Dictionary<string, ushort>(),
+                StoppedGroups: (file.StoppedGroups ?? new List<string>()).ToArray(),
+                CollapsedGroups: (file.CollapsedGroups ?? new List<string>()).ToArray());
         }
         catch (Exception ex)
         {
@@ -136,10 +138,11 @@ public sealed partial class BenchPanelStore
     {
         [JsonPropertyName("version")] public int Version { get; set; }
         [JsonPropertyName("periodMs")] public int PeriodMs { get; set; } = DefaultPeriodMs;
-        [JsonPropertyName("cards")] public List<CardFile> Cards { get; set; } = new();
-        [JsonPropertyName("muxBranches")] public Dictionary<string, ushort> MuxBranches { get; set; } = new();
-        [JsonPropertyName("stoppedGroups")] public List<string> StoppedGroups { get; set; } = new();
-        [JsonPropertyName("collapsedGroups")] public List<string> CollapsedGroups { get; set; } = new();
+        // 可空：显式 JSON null 会覆盖初始化器，Load 侧统一折叠成空集合。
+        [JsonPropertyName("cards")] public List<CardFile>? Cards { get; set; } = new();
+        [JsonPropertyName("muxBranches")] public Dictionary<string, ushort>? MuxBranches { get; set; } = new();
+        [JsonPropertyName("stoppedGroups")] public List<string>? StoppedGroups { get; set; } = new();
+        [JsonPropertyName("collapsedGroups")] public List<string>? CollapsedGroups { get; set; } = new();
     }
 
     private sealed class CardFile
