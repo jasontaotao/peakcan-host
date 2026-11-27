@@ -24,7 +24,11 @@ public static class BenchControlKindResolver
             return BenchControlKind.Enum;
         }
 
-        if (signal.Factor != Math.Truncate(signal.Factor)) return BenchControlKind.Slider;
+        if (signal.Factor != Math.Truncate(signal.Factor))
+        {
+            // spec §6：Min == Max（范围退化成常量）时 Slider 无意义，退化为 Numeric。
+            return signal.Min == signal.Max ? BenchControlKind.Numeric : BenchControlKind.Slider;
+        }
 
         return BenchControlKind.Numeric;
     }
@@ -52,14 +56,19 @@ public static class BenchControlKindResolver
     /// <summary>
     /// 新卡初值：反馈值（夹到范围）→ 无反馈时 Enum 取 0 条目 / 最小 key、
     /// Toggle 取 0、Slider/Numeric 取 DBC 下限。
+    /// DBC 可能写出 <c>Min &gt; Max</c> 的反向范围（<c>ParseSignalFlow</c> 不校验顺序），
+    /// 这里先归一化上下界，避免 <see cref="Math.Clamp(double, double, double)"/> 抛异常。
     /// </summary>
     public static double InitialValue(
         Signal signal, BenchControlKind kind, double? feedback,
         IReadOnlyDictionary<string, ValueTable>? tables)
     {
+        var lo = Math.Min(signal.Min, signal.Max);
+        var hi = Math.Max(signal.Min, signal.Max);
+
         if (feedback is { } value && !double.IsNaN(value))
         {
-            return Math.Clamp(value, signal.Min, signal.Max);
+            return Math.Clamp(value, lo, hi);
         }
 
         if (kind == BenchControlKind.Enum
@@ -74,6 +83,7 @@ public static class BenchControlKindResolver
 
         if (kind == BenchControlKind.Toggle) return 0;
 
-        return Math.Clamp(signal.Min, signal.Min, signal.Max);
+        // 无反馈时按 spec §6 取 DBC 声明的下限；即使 Min > Max 也不夹取、不抛异常。
+        return signal.Min;
     }
 }

@@ -43,6 +43,23 @@ public class BenchControlKindTests
         => BenchControlKindResolver.Resolve(Sig(factor: 1), null).Should().Be(BenchControlKind.Numeric);
 
     [Fact]
+    public void Fractional_Factor_With_Constant_Range_Degrades_To_Numeric()
+        => BenchControlKindResolver.Resolve(Sig(factor: 0.1, min: 5, max: 5), null)
+            .Should().Be(BenchControlKind.Numeric);
+
+    [Fact]
+    public void Value_Table_Name_Without_Tables_Is_Numeric()
+        => BenchControlKindResolver.Resolve(Sig(table: "T"), null).Should().Be(BenchControlKind.Numeric);
+
+    [Fact]
+    public void Empty_Value_Table_Is_Enum_And_InitialValue_Seeds_Min()
+    {
+        BenchControlKindResolver.Resolve(Sig(table: "T"), Tables(0)).Should().Be(BenchControlKind.Enum);
+        BenchControlKindResolver.InitialValue(Sig(table: "T", min: 7, max: 9), BenchControlKind.Enum, null, Tables(0))
+            .Should().Be(7);
+    }
+
+    [Fact]
     public void One_Bit_Wins_Over_Value_Table()
         => BenchControlKindResolver.Resolve(Sig(length: 1, table: "T"), Tables(4)).Should().Be(BenchControlKind.Toggle);
 
@@ -72,6 +89,16 @@ public class BenchControlKindTests
         BenchControlKindResolver.InitialValue(Sig(min: 0, max: 100), BenchControlKind.Numeric, 999, null)
             .Should().Be(100);
     }
+
+    [Fact]
+    public void InitialValue_Inverted_Range_Feedback_Clamps_Without_Throwing()
+        => BenchControlKindResolver.InitialValue(Sig(min: 100, max: 0), BenchControlKind.Numeric, 50, null)
+            .Should().Be(50);
+
+    [Fact]
+    public void InitialValue_Inverted_Range_Without_Feedback_Uses_Lower_Bound()
+        => BenchControlKindResolver.InitialValue(Sig(min: 100, max: 0), BenchControlKind.Numeric, null, null)
+            .Should().Be(100);
 
     [Fact]
     public void InitialValue_Without_Feedback_Uses_Lower_Bound()
