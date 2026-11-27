@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Hosting;
 using PeakCan.Host.App.Services;
+using PeakCan.Host.App.Services.Bench;
 using PeakCan.Host.Infrastructure.Channel;
 using PeakCan.Host.Infrastructure.Statistics;
 
@@ -14,8 +15,8 @@ namespace PeakCan.Host.App.Composition;
 /// attached.
 /// <para>
 /// Implemented as an <see cref="IHostedService"/> so it runs during
-/// <c>IHost.StartAsync</c>: by then the DI container has resolved all
-/// three (now four) singletons and the router is ready to accept sinks.
+/// <c>IHost.StartAsync</c>: by then the DI container has resolved every
+/// sink singleton and the router is ready to accept sinks.
 /// A <c>PostConfigureServices</c> approach would not work because the
 /// router and sinks are not yet instantiated at registration time; a
 /// direct <c>BuildServiceProvider().GetService(...)</c> from
@@ -36,12 +37,14 @@ internal sealed class SinkWiringService : IHostedService
     private readonly RecordService _record;
     private readonly IsoTpSinkAdapter _isoTpAdapter;
     private readonly J1939TpSinkAdapter _j1939Adapter;
+    private readonly BenchFrameHub _benchHub;
 
     /// <summary>
-    /// All seven dependencies are resolved by DI. The router and the
-    /// four sinks + the ISO-TP adapter + the J1939 TP adapter are
-    /// registered as singletons in <c>AppHostBuilder.Build</c>, so this
-    /// service is the only place that ever wires them together.
+    /// All eight dependencies are resolved by DI. The router, the five
+    /// plain sinks (trace / stats / DBC decode / record / bench panel hub)
+    /// plus the ISO-TP and J1939-TP adapters are registered as singletons
+    /// in <c>AppHostBuilder.Build</c>, so this service is the only place
+    /// that ever wires them together.
     /// <para>
     /// P0 (flashing feature 2026-07-21): the <see cref="IsoTpSinkAdapter"/>
     /// closes the long-standing receive-wiring gap — the production UDS
@@ -66,7 +69,8 @@ internal sealed class SinkWiringService : IHostedService
         DbcDecodeBackgroundService dbcDecode,
         RecordService record,
         IsoTpSinkAdapter isoTpAdapter,
-        J1939TpSinkAdapter j1939Adapter)
+        J1939TpSinkAdapter j1939Adapter,
+        BenchFrameHub benchHub)
     {
         _router = router ?? throw new ArgumentNullException(nameof(router));
         _trace = trace ?? throw new ArgumentNullException(nameof(trace));
@@ -75,6 +79,7 @@ internal sealed class SinkWiringService : IHostedService
         _record = record ?? throw new ArgumentNullException(nameof(record));
         _isoTpAdapter = isoTpAdapter ?? throw new ArgumentNullException(nameof(isoTpAdapter));
         _j1939Adapter = j1939Adapter ?? throw new ArgumentNullException(nameof(j1939Adapter));
+        _benchHub = benchHub ?? throw new ArgumentNullException(nameof(benchHub));
     }
 
     /// <summary>
@@ -84,8 +89,10 @@ internal sealed class SinkWiringService : IHostedService
     /// the router is fanned out to all consumers; the DBC decode service
     /// runs the dictionary lookup + signal decode on its own worker, off
     /// the SDK read thread, the ISO-TP adapter feeds ECU responses
-    /// into the UDS stack via <c>ProcessFrame</c>, and the J1939 TP
-    /// adapter feeds TP.CM/TP.DT frames into the J1939 transport layer.
+    /// into the UDS stack via <c>ProcessFrame</c>, the J1939 TP
+    /// adapter feeds TP.CM/TP.DT frames into the J1939 transport layer,
+    /// and the bench panel hub keeps the latest frame per subscribed key
+    /// for the bench panel's feedback/backfill.
     /// </summary>
     public Task StartAsync(CancellationToken cancellationToken)
     {
@@ -95,6 +102,8 @@ internal sealed class SinkWiringService : IHostedService
         _router.AttachSink(_record);
         _router.AttachSink(_isoTpAdapter);
         _router.AttachSink(_j1939Adapter);
+        // 台架面板读回：hub 只缓存自己订阅的帧（未订阅时零拷贝直接返回）。
+        _router.AttachSink(_benchHub);
         return Task.CompletedTask;
     }
 

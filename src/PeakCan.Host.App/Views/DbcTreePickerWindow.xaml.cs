@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using PeakCan.Host.App.Models.Bench;
 using PeakCan.Host.App.ViewModels;
 
 namespace PeakCan.Host.App.Views;
@@ -15,6 +16,9 @@ public partial class DbcTreePickerWindow : Window
 {
     public IReadOnlyList<(uint CanId, string SignalName)> SelectedSignals { get; private set; }
         = Array.Empty<(uint, string)>();
+
+    /// <summary>整批添加的角色；面板调用时读取。TraceViewer 不读，行为不变。</summary>
+    public BenchCardRole SelectedRole { get; private set; } = BenchCardRole.Ctrl;
 
     /// <summary>v3.62.0 MINOR: index of the last signal node clicked (without
     /// Shift). Used as the anchor for Shift+Click range selection. -1 means
@@ -169,6 +173,7 @@ public partial class DbcTreePickerWindow : Window
 
     private void OnOkClick(object sender, RoutedEventArgs e)
     {
+        SelectedRole = MonRoleRadio.IsChecked == true ? BenchCardRole.Mon : BenchCardRole.Ctrl;
         if (DataContext is DbcTreePickerViewModel vm)
             SelectedSignals = vm.GetSelectedTuples();
         DialogResult = true;

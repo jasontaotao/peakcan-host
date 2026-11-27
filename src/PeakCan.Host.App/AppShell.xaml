@@ -94,6 +94,7 @@
                 <MenuItem Header="统计(_A)" Command="{Binding ShowStatsCommand}" InputGestureText="Ctrl+Shift+3" />
                 <MenuItem Header="UDS 诊断(_U)" Command="{Binding ShowUdsCommand}" />
                 <MenuItem Header="HIL 测试(_I)" Command="{Binding ShowHilCommand}" />
+                <MenuItem Header="台架面板(_B)" Command="{Binding ShowBenchPanelCommand}" />
                 <MenuItem Header="回放(_P)" Command="{Binding ShowReplayCommand}" InputGestureText="Ctrl+3" />
                 <!-- 脚本与 XCP 此前只能点标签页，菜单里没有任何入口。 -->
                 <MenuItem Header="脚本(_C)" Command="{Binding ShowScriptCommand}" InputGestureText="Ctrl+4" />

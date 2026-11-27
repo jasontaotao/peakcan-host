@@ -18,6 +18,7 @@ using PeakCan.Host.App.Services.Ui;
 using PeakCan.Host.App.Views;
 using PeakCan.Host.App.Views.HIL;
 using PeakCan.Host.App.ViewModels.HIL;
+using PeakCan.Host.App.ViewModels.Bench;
 using PeakCan.Host.App.ViewModels.Uds;
 using PeakCan.Host.App.ViewModels.Xcp;
 using PeakCan.Host.App.Windows;
@@ -189,6 +190,9 @@ public sealed partial class AppShellViewModel : ObservableObject, IConnectSettin
     // per-VM window cache fields remain.
     private readonly WindowHostService _windowHost;
     private readonly IEnumerable<ICanDeviceProvider> _deviceProviders;
+    // Task 18：台架面板 VM（DI singleton——卡片/武装/布局跨窗口开关保持）。
+    // 可选注入：既有测试构造不传即 null，ShowBenchPanelCommand 安全空转。
+    private readonly BenchPanelViewModel? _benchPanelViewModel;
 
     // Task 18: Nodes tab VM（DI singleton——运行状态跨 tab 切换保持）。可选注入：
     // 既有测试构造（AppShellViewModelTests 等）不传即 null，MainTabs 不追加"节点" tab。
@@ -408,7 +412,10 @@ public sealed partial class AppShellViewModel : ObservableObject, IConnectSettin
         PeakCan.Host.App.Services.SecOc.SecOcBadgeJoiner? secOcBadgeJoiner = null,
         // S3-T8（D1）：XCP 主 tab VM。可选注入沿 Nodes tab 先例——既有测试构造
         // 不传即 null，MainTabs 不追加 "XCP" tab（AppShellViewModelTests 既有断言零回归）。
-        XcpViewModel? xcpViewModel = null)
+        XcpViewModel? xcpViewModel = null,
+        // Task 18：台架面板 VM（独立窗口，DI singleton）。可选注入保持既有测试
+        // 构造点零改动；null 时菜单命令安全空转。
+        BenchPanelViewModel? benchPanelViewModel = null)
     {
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _traceViewModel = traceViewModel ?? throw new ArgumentNullException(nameof(traceViewModel));
@@ -482,6 +489,7 @@ public sealed partial class AppShellViewModel : ObservableObject, IConnectSettin
         _windowHost = windowHost ?? new WindowHostService();
         // P1-2: device providers for the connection-settings panel.
         _deviceProviders = deviceProviders ?? Array.Empty<ICanDeviceProvider>();
+        _benchPanelViewModel = benchPanelViewModel;
         // Task 18: Nodes tab VM（null 安全——测试构造不传即不追加 tab）。
         // v1.5.0 MINOR: persist SelectedHandle across app restarts.
         // Configuration is optional for backwards compatibility with

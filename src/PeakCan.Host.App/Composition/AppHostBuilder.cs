@@ -143,6 +143,9 @@ public partial class AppHostBuilder
         // === Flow E: ViewModels batch 2 (Range A: TraceViewer section) extracted to AppHostBuilder/ViewModelsBatch2Flow.cs (W11 Task 5) ===
         RegisterViewModelsBatch2(builder.Services);
 
+        // === Flow H: 台架面板服务族 + VM（Task 18） ===
+        RegisterBenchPanel(builder.Services);
+
         // v0.7.0: file dialog abstraction for testability.
         builder.Services.AddSingleton<PeakCan.HIL.Core.IFileDialogService,
                                        PeakCan.Host.App.Services.WpfFileDialogService>();
@@ -683,7 +686,9 @@ public partial class AppHostBuilder
             secOcPduProvider: sp.GetRequiredService<Func<ushort, IReadOnlyDictionary<uint, PeakCan.Host.Infrastructure.Channel.SecOc.SecOcPduConfig>?>>(),
             secOcBadgeJoiner: sp.GetRequiredService<PeakCan.Host.App.Services.SecOc.SecOcBadgeJoiner>(),
             // S3-T8（D1）：XCP 主 tab VM——显式工厂必须显式转发可选参（见上注）。
-            xcpViewModel: sp.GetRequiredService<PeakCan.Host.App.ViewModels.Xcp.XcpViewModel>()));
+            xcpViewModel: sp.GetRequiredService<PeakCan.Host.App.ViewModels.Xcp.XcpViewModel>(),
+            // Task 18：台架面板 VM（独立窗口；显式工厂转发可选参）。
+            benchPanelViewModel: sp.GetRequiredService<PeakCan.Host.App.ViewModels.Bench.BenchPanelViewModel>()));
 
         // === Flow G: Window + hosted services extracted to AppHostBuilder/WindowAndHostedServicesFlow.cs (W11 Task 6 — LAST extraction) ===
         RegisterWindowAndHostedServices(builder.Services);

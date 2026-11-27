@@ -19,6 +19,7 @@ public enum WindowKey
     EcuScriptEditor,
     MultiFrame,
     Hil,
+    BenchPanel,
 }
 
 /// <summary>

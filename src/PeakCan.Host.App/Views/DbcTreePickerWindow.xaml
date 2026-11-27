@@ -36,6 +36,13 @@
                     HorizontalAlignment="Right" Margin="0,4,0,0">
             <TextBlock x:Name="SelectedCountText" VerticalAlignment="Center"
                        Margin="0,0,16,0" Foreground="{StaticResource TextSecondary}" />
+            <!-- 台架面板整批添加的角色（spec §5.4）。TraceViewer 不读，行为不变。 -->
+            <StackPanel Orientation="Horizontal" Margin="8,0,16,0" VerticalAlignment="Center">
+                <RadioButton x:Name="CtrlRoleRadio" Content="控制" IsChecked="True"
+                             GroupName="PickerRole" Margin="0,0,8,0" VerticalAlignment="Center" />
+                <RadioButton x:Name="MonRoleRadio" Content="监视"
+                             GroupName="PickerRole" VerticalAlignment="Center" />
+            </StackPanel>
             <Button Content="OK" Width="80" Margin="0,0,8,0" IsDefault="True"
                     Click="OnOkClick" />
             <Button Content="Cancel" Width="80" IsCancel="True" />

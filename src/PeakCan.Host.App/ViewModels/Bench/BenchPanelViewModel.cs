@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Windows;
 using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
 using Microsoft.Extensions.Logging;
 using PeakCan.HIL.Core;
 using PeakCan.HIL.Core.Dbc;
@@ -9,6 +10,7 @@ using PeakCan.Host.App.Models.Bench;
 using PeakCan.Host.App.Services;
 using PeakCan.Host.App.Services.Bench;
 using PeakCan.Host.App.Services.Trace;
+using PeakCan.Host.App.Views;
 
 namespace PeakCan.Host.App.ViewModels.Bench;
 
@@ -103,6 +105,9 @@ public sealed partial class BenchPanelViewModel : ObservableObject
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _prompt = prompt;
         _now = nowTickCount64 ?? (() => Environment.TickCount64);
+        // 公开方法 StopAllGroups 已被既有测试直接调用，命令属性必须仍叫
+        // StopAllGroupsCommand（[RelayCommand] 不支持自定义命令名），故显式构造。
+        StopAllGroupsCommand = new RelayCommand(StopAllGroups);
         // DbcLoaded 在 worker 线程触发：处理器只投递，重绑逻辑一律在 UI 线程跑。
         // 订阅不退订：本 VM 是 DI 单例（与 DbcViewModel 同款生命周期，Task 18）。
         _dbc.DbcLoaded += OnDbcLoaded;
@@ -110,6 +115,15 @@ public sealed partial class BenchPanelViewModel : ObservableObject
     }
 
     public ObservableCollection<BenchGroupViewModel> Groups { get; } = new();
+
+    /// <summary>
+    /// 面板窗口提供者（视图层在 Loaded 时赋值）。模态选择器与启动确认框
+    /// 需要 owner 才能正确居中/置顶；测试与未挂视图时不弹窗口（null 安全）。
+    /// </summary>
+    public Func<Window?>? OwnerProvider { get; set; }
+
+    /// <summary>「全部停发」命令（显式构造原因见 ctor 注释）。</summary>
+    public IRelayCommand StopAllGroupsCommand { get; }
 
     [ObservableProperty] private int _periodMs = 100;
     [ObservableProperty] private bool _isRunning;
@@ -309,6 +323,124 @@ public sealed partial class BenchPanelViewModel : ObservableObject
     /// <summary>重新发布计划快照（武装/值/分支/停发恢复都必须走这里）。</summary>
     public void RefreshPlan()
         => Volatile.Write(ref _latestPlan, BuildPlan());
+
+    // ---- 工具条命令（Task 18）。业务逻辑仍在下方公开方法里，命令只做入口包装。 ----
+
+    /// <summary>
+    /// 添加信号：复用 DBC 信号选择器，整批按单选角色加入。跳过项（重复 /
+    /// muxor / 报文或信号缺失）汇总进 StatusText，不静默吞掉。
+    /// </summary>
+    [RelayCommand]
+    private void AddSignals()
+    {
+        var doc = _dbc.Current;
+        if (doc is null)
+        {
+            StatusText = "先打开一个 DBC";
+            return;
+        }
+
+        var pickerVm = new DbcTreePickerViewModel(doc);
+        var dialog = new DbcTreePickerWindow(pickerVm);
+        if (OwnerProvider?.Invoke() is { } owner) dialog.Owner = owner;
+        if (dialog.ShowDialog() != true) return;
+
+        var picked = dialog.SelectedSignals;
+        if (picked.Count == 0) return;
+
+        var result = AddSignals(RemapPickerIds(picked, doc), dialog.SelectedRole);
+        var added = picked.Count - result.Skipped.Count;
+        StatusText = FormatAddResult(added, result.Skipped);
+    }
+
+    /// <summary>
+    /// 选择器为了显示把 CAN ID 掩成 31 位（<c>DbcTreeNode</c> 的既有约定），
+    /// 而 <c>MessagesById</c> 的键保留扩展帧的 bit31。这里把裸 29 位 ID 补回
+    /// bit31 后再交给 <see cref="AddSignals"/>，否则扩展报文会被误判「报文不在 DBC」。
+    /// </summary>
+    private static IReadOnlyList<(uint CanId, string SignalName)> RemapPickerIds(
+        IReadOnlyList<(uint CanId, string SignalName)> picked, DbcDocument doc)
+    {
+        var remapped = new List<(uint, string)>(picked.Count);
+        foreach (var (canId, signalName) in picked)
+        {
+            var id = canId;
+            if (!doc.MessagesById.ContainsKey(id)
+                && doc.MessagesById.ContainsKey(id | 0x80000000u))
+            {
+                id |= 0x80000000u;
+            }
+            remapped.Add((id, signalName));
+        }
+        return remapped;
+    }
+
+    /// <summary>单次发送：对当前计划执行一拍；周期运行中拒绝（避免叠加帧）。</summary>
+    [RelayCommand]
+    private async Task SendOnce()
+    {
+        if (IsRunning)
+        {
+            StatusText = "周期发送中";
+            return;
+        }
+
+        RefreshPlan();
+        var result = await _scheduler.SendOnceAsync(ReadPlan).ConfigureAwait(true);
+        if (result.IsSuccess)
+        {
+            StatusText = "已发送一次";
+            return;
+        }
+
+        var detail = result.GroupErrors.Count == 0
+            ? string.Empty
+            : $"：{string.Join("；", result.GroupErrors.Select(e => $"{e.Key} {e.Value}"))}";
+        StatusText = $"{result.Error ?? "发送失败"}{detail}";
+    }
+
+    /// <summary>启动周期发送（确认框 owner 由视图注入的 <see cref="OwnerProvider"/> 提供）。</summary>
+    [RelayCommand]
+    private async Task Start()
+    {
+        // 工具条周期框可自由键入：越界值会让调度器抛 ArgumentOutOfRangeException
+        // 直接打断 UI 线程，先在这里挡掉并给出可读原因。
+        if (PeriodMs is < 1 or > 60000)
+        {
+            StatusText = "周期必须在 1..60000 ms";
+            return;
+        }
+        await StartAsync(OwnerProvider?.Invoke()).ConfigureAwait(true);
+    }
+
+    /// <summary>停止周期发送（用户动作）。</summary>
+    [RelayCommand]
+    private void Stop()
+    {
+        Stop(BenchStopReason.Manual);
+        IsRunning = false;
+        StatusText = "已停止";
+    }
+
+    private static string FormatAddResult(int added, IReadOnlyList<AddSignalSkip> skipped)
+    {
+        var text = added > 0 ? $"已添加 {added} 个信号" : "没有新增信号";
+        if (skipped.Count == 0) return text;
+
+        var byReason = skipped
+            .GroupBy(s => s.Reason)
+            .Select(g => $"{SkipReasonText(g.Key)} {g.Count()} 个");
+        return $"{text}；跳过 {skipped.Count} 个（{string.Join("，", byReason)}）";
+    }
+
+    private static string SkipReasonText(AddSignalSkipReason reason) => reason switch
+    {
+        AddSignalSkipReason.Duplicate => "已在面板中",
+        AddSignalSkipReason.Multiplexor => "muxor 由组头分支控制",
+        AddSignalSkipReason.SignalNotFound => "信号不在 DBC",
+        AddSignalSkipReason.MessageNotFound => "报文不在 DBC",
+        _ => reason.ToString(),
+    };
 
     /// <summary>调度器 planProvider：无锁读最新快照，不触碰 VM 的 Observable 集合。</summary>
     private BenchSendPlan? ReadPlan() => Volatile.Read(ref _latestPlan);
@@ -569,7 +701,13 @@ public sealed partial class BenchPanelViewModel : ObservableObject
     /// 面板窗口关闭（View 调用）：只停表，不写布局（spec §9.4：每次变更已落盘，关窗不额外写）。
     /// VM 单例保留卡片、值、武装；重新开窗后周期仍是停止态（spec §10）。
     /// </summary>
-    public void OnWindowClosed() => _scheduler.Stop(BenchStopReason.Manual);
+    public void OnWindowClosed()
+    {
+        _scheduler.Stop(BenchStopReason.Manual);
+        // 同步会话态：重新开窗时工具条直接显示停止态，不必等第一拍轮询。
+        IsRunning = false;
+        StatusText = "已停止";
+    }
 
     public void StopAllGroups()
     {
