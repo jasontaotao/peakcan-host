@@ -1,10 +1,13 @@
 using System.IO;
 using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
+using PeakCan.HIL.Core;
 using PeakCan.HIL.Core.Dbc;
 using PeakCan.Host.App.Models.Bench;
 using PeakCan.Host.App.Services;
 using PeakCan.Host.App.Services.Bench;
+using PeakCan.Host.App.Tests.Services;
+using PeakCan.Host.App.Tests.Services.Bench;
 using PeakCan.Host.App.ViewModels.Bench;
 using Xunit;
 // ImplicitUsings 带进 System.ValueType，与 DBC 的 ValueType 同名冲突（仓库既有约定用别名）。
@@ -38,8 +41,23 @@ public sealed class BenchPanelViewModelCollectionTests : IDisposable
         => NewVm(dbc: NewServiceWith(doc), file);
 
     private static BenchPanelViewModel NewVm(DbcService dbc, string file)
-        => new(dbc, new BenchPanelStore(NullLogger<BenchPanelStore>.Instance, file),
+    {
+        // Task 16 起 VM 需要 scheduler / hub / send service：与 BenchPanelHarness 同构，
+        // 但每个用例自带 DBC 文档（集合测试要控制报文形状）。
+        var timers = new FakeTimerFactory();
+        var sender = new FakeSendService { ActiveChannel = new StubChannel(new ChannelId(0x51)) };
+        var hub = new BenchFrameHub();
+        var scheduler = new BenchCyclicScheduler(
+            timers, new DbcEncodeService(), sender, hub,
+            NullLogger<BenchCyclicScheduler>.Instance);
+        return new BenchPanelViewModel(
+            dbc,
+            new BenchPanelStore(NullLogger<BenchPanelStore>.Instance, file),
+            scheduler,
+            hub,
+            sender,
             NullLogger<BenchPanelViewModel>.Instance);
+    }
 
     private static DbcService NewServiceWith(DbcDocument doc)
     {

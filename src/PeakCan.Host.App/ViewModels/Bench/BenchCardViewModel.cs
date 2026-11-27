@@ -16,6 +16,14 @@ public sealed partial class BenchCardViewModel : ObservableObject
     private bool _feedbackStale;
     private bool _suppressChange;
 
+    // 33ms 视图 tick：值、分支、停更态、时延（0.1s 粒度）都没变时文本必然相同。
+    // 缓存这些输入避免每拍重新插值分配字符串（热路径，见 RefreshFeedback）。
+    private bool _textCacheValid;
+    private double? _renderedFeedback;
+    private long _renderedAgeBucket;
+    private bool _renderedActive;
+    private bool _renderedStale;
+
     public BenchCardViewModel(
         BenchCardRole role, string messageName, string signalName, Signal? signal,
         IReadOnlyDictionary<string, ValueTable>? tables, double? feedback)
@@ -147,7 +155,8 @@ public sealed partial class BenchCardViewModel : ObservableObject
             _suppressChange = false;
         }
 
-        RebuildFeedbackText();
+        // 信号/单位/VAL_ 表可能已换：缓存键不包含它们，必须强制重建。
+        RebuildFeedbackText(force: true);
     }
 
     private static BenchControlKind ResolveControlKind(
@@ -173,8 +182,25 @@ public sealed partial class BenchCardViewModel : ObservableObject
     private static string? BranchTagOf(Signal? signal)
         => signal is { IsMultiplexed: true, MultiplexValue: { } mux } ? $"m{mux}" : null;
 
-    private void RebuildFeedbackText()
+    private void RebuildFeedbackText(bool force = false)
     {
+        // 停更时文案带时延；用 0.1s 桶做缓存键（显示精度就是 0.1s）。
+        // 分支未激活/无反馈时文案不含时延，桶固定为 0，避免空转重建。
+        var ageBucket = _feedbackStale && IsBranchActive && _feedbackAgeMs is { } age ? age / 100 : 0L;
+        if (!force && _textCacheValid
+            && _renderedFeedback == _feedback
+            && _renderedAgeBucket == ageBucket
+            && _renderedActive == IsBranchActive
+            && _renderedStale == _feedbackStale)
+        {
+            return;
+        }
+        _textCacheValid = true;
+        _renderedFeedback = _feedback;
+        _renderedAgeBucket = ageBucket;
+        _renderedActive = IsBranchActive;
+        _renderedStale = _feedbackStale;
+
         if (_feedback is null) { FeedbackText = "—"; return; }
         if (!IsBranchActive) { FeedbackText = "— · 当前分支未激活"; return; }
 

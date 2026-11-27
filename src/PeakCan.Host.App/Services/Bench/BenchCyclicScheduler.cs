@@ -527,7 +527,7 @@ public sealed partial class BenchCyclicScheduler : IDisposable
     }
 
     /// <summary>与 DbcViewModel.LiveFlow.CanDecode 同口径：全部位必须落在原始载荷内。</summary>
-    private static bool CanDecode(Signal signal, ReadOnlySpan<byte> payload)
+    internal static bool CanDecode(Signal signal, ReadOnlySpan<byte> payload)
     {
         if (signal.Length == 0 || signal.Length > 64) return false;
         var lastBit = signal.StartBit + signal.Length - 1;

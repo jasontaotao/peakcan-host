@@ -1,10 +1,13 @@
 using System.Collections.ObjectModel;
+using System.ComponentModel;
+using System.Windows;
 using CommunityToolkit.Mvvm.ComponentModel;
 using Microsoft.Extensions.Logging;
 using PeakCan.HIL.Core.Dbc;
 using PeakCan.Host.App.Models.Bench;
 using PeakCan.Host.App.Services;
 using PeakCan.Host.App.Services.Bench;
+using PeakCan.Host.App.Services.Trace;
 
 namespace PeakCan.Host.App.ViewModels.Bench;
 
@@ -43,27 +46,58 @@ public sealed partial class BenchPanelViewModel : ObservableObject
 
     private readonly DbcService _dbc;
     private readonly BenchPanelStore _store;
+    private readonly BenchCyclicScheduler _scheduler;
+    private readonly BenchFrameHub _hub;
+    private readonly SendService _sendService;
+    private readonly IMessageBoxPrompt? _prompt;
+    private readonly Func<long> _now;
     private readonly ILogger<BenchPanelViewModel> _logger;
     private readonly List<Slot> _slots = new();
 
     /// <summary>槽位是否已从存档播种/重建。只做一次：否则删掉最后一张卡后又被 _layout 种回来。</summary>
     private bool _slotsSeeded;
     private bool _loadingLayout;
+
+    /// <summary>批量改组状态（重建 / 全部停发）时抑制逐组落盘与计划刷新。</summary>
+    private bool _suppressGroupSync;
+
+    /// <summary>
+    /// 最新不可变发送计划。UI 线程写、timer 线程读：只用 <see cref="Volatile"/> 发布引用，
+    /// 调度器不得回调进 VM 的 Observable 集合（spec §9.2）。
+    /// </summary>
+    private BenchSendPlan? _latestPlan;
+
+    /// <summary>确认框是异步的：并发点击时用 0/1 闸门保证只起一块 timer。</summary>
+    private int _startInFlight;
+
     private BenchPanelLayout _layout = BenchPanelLayout.Empty;
 
-    // 本任务先用 3 参构造；Task 16 会追加 scheduler / hub / sendService / prompt，
-    // 并同步改造本任务测试里的 NewVm 辅助（届时必须重跑本任务测试确认仍全绿）。
-    public BenchPanelViewModel(DbcService dbc, BenchPanelStore store, ILogger<BenchPanelViewModel> logger)
+    public BenchPanelViewModel(
+        DbcService dbc,
+        BenchPanelStore store,
+        BenchCyclicScheduler scheduler,
+        BenchFrameHub hub,
+        SendService sendService,
+        ILogger<BenchPanelViewModel> logger,
+        IMessageBoxPrompt? prompt = null,
+        Func<long>? nowTickCount64 = null)
     {
         _dbc = dbc ?? throw new ArgumentNullException(nameof(dbc));
         _store = store ?? throw new ArgumentNullException(nameof(store));
+        _scheduler = scheduler ?? throw new ArgumentNullException(nameof(scheduler));
+        _hub = hub ?? throw new ArgumentNullException(nameof(hub));
+        _sendService = sendService ?? throw new ArgumentNullException(nameof(sendService));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        _prompt = prompt;
+        _now = nowTickCount64 ?? (() => Environment.TickCount64);
         LoadLayout();
     }
 
     public ObservableCollection<BenchGroupViewModel> Groups { get; } = new();
 
     [ObservableProperty] private int _periodMs = 100;
+    [ObservableProperty] private bool _isRunning;
+    [ObservableProperty] private string _statusText = "未启动";
 
     // 周期是布局的一部分：改值即落盘，否则重启后回到默认（round-trip 测试钉住这点）。
     // 加载布局期间禁止回写：否则 ctor 里的还原会立刻再保存一次（且可能写回半成品）。
@@ -168,7 +202,34 @@ public sealed partial class BenchPanelViewModel : ObservableObject
         => Groups.FirstOrDefault(g => g.Cards.Contains(card));
 
     private BenchGroupViewModel CreateGroup(Message message)
-        => new(message, BranchFor(message.Name));
+    {
+        var group = new BenchGroupViewModel(message, BranchFor(message.Name));
+        // 分支/停发/折叠都是布局的一部分（spec §9.4 写时机），且分支与停发会改变计划。
+        group.PropertyChanged += OnGroupPropertyChanged;
+        return group;
+    }
+
+    private void OnGroupPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (_suppressGroupSync || sender is not BenchGroupViewModel group) return;
+
+        switch (e.PropertyName)
+        {
+            case nameof(BenchGroupViewModel.Branch):
+                SaveLayout();
+                RefreshPlan();
+                break;
+            case nameof(BenchGroupViewModel.IsStopped):
+                // 停发/恢复都是用户动作：粘性错误只能由用户动作清除（spec §9.2）。
+                _scheduler.ClearGroupError(group.MessageName);
+                SaveLayout();
+                RefreshPlan();
+                break;
+            case nameof(BenchGroupViewModel.IsCollapsed):
+                SaveLayout();
+                break;
+        }
+    }
 
     private ushort? BranchFor(string messageName)
         => _layout.MuxBranches.TryGetValue(messageName, out var b) ? b : null;
@@ -184,11 +245,207 @@ public sealed partial class BenchPanelViewModel : ObservableObject
 
     private void OnCardChanged(BenchGroupViewModel group)
     {
+        // 改值/武装是用户动作：清掉该组的粘性错误并立即重发计划快照。
+        _scheduler.ClearGroupError(group.MessageName);
+        RefreshPlan();
         ArmChanged?.Invoke(this, group);
     }
 
     /// <summary>武装或值变化：VM 用它重新发布计划快照并清该组错误。</summary>
     public event EventHandler<BenchGroupViewModel>? ArmChanged;
+
+    /// <summary>
+    /// UI 线程构建不可变快照；调度器只读 <see cref="ReadPlan"/> 返回的引用。
+    /// 无活动通道 → null（别让调度器把帧发到外来通道）；无武装卡 → Targets 为空。
+    /// </summary>
+    public BenchSendPlan? BuildPlan()
+    {
+        var channel = _sendService.ActiveChannel?.Id;
+        if (channel is null) return null;
+
+        var targets = new List<BenchSendTarget>(Groups.Count);
+        foreach (var group in Groups)
+        {
+            if (group.IsStopped) continue;
+
+            Dictionary<string, double>? armed = null;
+            foreach (var card in group.Cards)
+            {
+                if (card.Role != BenchCardRole.Ctrl || !card.IsArmed || card.IsMismatched) continue;
+                armed ??= new Dictionary<string, double>(StringComparer.Ordinal);
+                armed[card.SignalName] = card.Value;
+            }
+            if (armed is null) continue;
+
+            targets.Add(new BenchSendTarget(group.Message, group.HasMux ? group.Branch : null, armed));
+        }
+        return new BenchSendPlan(channel.Value, targets);
+    }
+
+    /// <summary>重新发布计划快照（武装/值/分支/停发恢复都必须走这里）。</summary>
+    public void RefreshPlan()
+        => Volatile.Write(ref _latestPlan, BuildPlan());
+
+    /// <summary>调度器 planProvider：无锁读最新快照，不触碰 VM 的 Observable 集合。</summary>
+    private BenchSendPlan? ReadPlan() => Volatile.Read(ref _latestPlan);
+
+    /// <summary>测试观察点：调度器实际会读到的快照。</summary>
+    internal BenchSendPlan? PlanSnapshot => Volatile.Read(ref _latestPlan);
+
+    public async Task<bool> StartAsync(Window? owner)
+    {
+        // 确认框是异步的：两次并发点击会各起一块 timer，这里必须挡掉后一次。
+        if (Interlocked.CompareExchange(ref _startInFlight, 1, 0) != 0)
+        {
+            StatusText = "正在确认启动…";
+            return false;
+        }
+
+        try
+        {
+            var armedGroups = Groups.Where(g => !g.IsStopped && g.ArmedCount > 0).ToList();
+            if (armedGroups.Count == 0)
+            {
+                StatusText = "没有已武装的控制卡";
+                return false;
+            }
+            if (_sendService.ActiveChannel is null)
+            {
+                StatusText = "无活动通道";
+                return false;
+            }
+
+            var lines = string.Join(Environment.NewLine, armedGroups.Select(g =>
+                $"  {g.MessageName} 0x{g.Message.Id & 0x1FFFFFFF:X} · {g.ArmedCount} 张武装卡"));
+            var message =
+                $"将以 {PeriodMs} ms 周期发送：{Environment.NewLine}{lines}{Environment.NewLine}" +
+                "未武装的信号将由最近一帧 ECU 数据回填；没有基线帧的报文会被跳过并标红。";
+
+            if (_prompt is not null)
+            {
+                var answer = await _prompt.ShowAsync("启动周期发送", message, owner).ConfigureAwait(true);
+                if (answer != MessageBoxResult.Yes) return false;
+            }
+
+            RefreshPlan();
+            _scheduler.Start(ReadPlan, TimeSpan.FromMilliseconds(PeriodMs));
+            StatusText = $"{armedGroups.Count} 组周期中";
+            IsRunning = true;
+            return true;
+        }
+        finally
+        {
+            Volatile.Write(ref _startInFlight, 0);
+        }
+    }
+
+    public void Stop(BenchStopReason reason) => _scheduler.Stop(reason);
+
+    public void StopAllGroups()
+    {
+        _scheduler.Stop(BenchStopReason.Manual);
+        // 逐组改状态会各自触发一次落盘；批量操作只需最终写一次。
+        _suppressGroupSync = true;
+        try
+        {
+            foreach (var group in Groups) group.IsStopped = true;
+        }
+        finally
+        {
+            _suppressGroupSync = false;
+        }
+        StatusText = "已全部停发";
+        IsRunning = false;
+        SaveLayout();
+        RefreshPlan();
+    }
+
+    /// <summary>视图定时器轮询（200ms）：把调度器的不可变状态映射到组头。</summary>
+    public void PollSchedulerStatus()
+    {
+        var status = _scheduler.Status;
+        foreach (var group in Groups)
+        {
+            group.Error = !group.IsStopped
+                && status.GroupErrors.TryGetValue(group.MessageName, out var err) ? err : null;
+            group.StatusText = group.IsStopped ? "已停发"
+                : group.Error is not null ? "编码失败"
+                : group.ArmedCount == 0 ? "无武装卡"
+                : status.IsRunning ? "周期中" : "未启动";
+        }
+
+        if (!status.IsRunning && status.StopReason is { } reason)
+        {
+            StatusText = reason switch
+            {
+                BenchStopReason.NoChannel => "已停止（无通道）",
+                BenchStopReason.ChannelChanged => "已停止（通道已切换）",
+                BenchStopReason.SendFailures => "已停止（发送失败）",
+                BenchStopReason.DbReload => "已停止（DBC 已重载）",
+                _ => "已停止",
+            };
+            IsRunning = false;
+        }
+        else
+        {
+            IsRunning = status.IsRunning;
+        }
+    }
+
+    /// <summary>
+    /// 视图定时器（33ms）刷新反馈：解码 hub 最近一帧、按分支激活、按
+    /// max(3×周期, 150ms) 标停更。保持无 LINQ、无字符串拼接的热路径。
+    /// </summary>
+    public void RefreshFeedback()
+    {
+        var doc = _dbc.Current;
+        if (doc is null) return;
+
+        var channel = _sendService.ActiveChannel?.Id;
+        if (channel is null)
+        {
+            foreach (var group in Groups)
+                foreach (var card in group.Cards) card.MarkStale();
+            return;
+        }
+
+        foreach (var group in Groups)
+        {
+            var key = BenchCyclicScheduler.FrameKeyOf(group.Message, channel.Value);
+            if (!_hub.TryRead(key, out var snap))
+            {
+                foreach (var card in group.Cards) card.MarkStale();
+                continue;
+            }
+
+            var span = snap.Data.Span;
+            var muxRaw = -1;
+            if (group.HasMux && group.Message.MultiplexorSignalIndex is { } idx
+                && idx < group.Message.Signals.Count)
+            {
+                var muxor = group.Message.Signals[idx];
+                if (BenchCyclicScheduler.CanDecode(muxor, span))
+                    muxRaw = (int)SignalDecoder.DecodeRaw(span, muxor);
+            }
+
+            var ageMs = _now() - snap.ReceivedAtTickCount64;
+            var cycle = group.Message.GenMsgCycleTimeMs ?? 1000u;
+            var stale = ageMs > Math.Max(3L * cycle, 150L);
+
+            foreach (var card in group.Cards)
+            {
+                var signal = card.Signal;
+                // 分支未激活的卡不暴露别的分支的数据（卡片自己会把 FeedbackValue 置 null）。
+                var active = signal is not { IsMultiplexed: true } || signal.MultiplexValue == muxRaw;
+                card.SetBranchActive(active);
+                if (!active || signal is null) { card.MarkStale(); continue; }
+                if (!BenchCyclicScheduler.CanDecode(signal, span)) { card.MarkStale(); continue; }
+
+                card.ApplyFeedback(SignalDecoder.Decode(span, signal), ageMs);
+                if (stale) card.MarkStale();
+            }
+        }
+    }
 
     public void SaveLayout()
     {
@@ -255,10 +512,15 @@ public sealed partial class BenchPanelViewModel : ObservableObject
     {
         _layout = _store.Load();
         _loadingLayout = true;
-        try { PeriodMs = _layout.PeriodMs; }
-        finally { _loadingLayout = false; }
-        if (_dbc.Current is null) return;
-        RebuildFromLayout();
+        try
+        {
+            PeriodMs = _layout.PeriodMs;
+            if (_dbc.Current is not null) RebuildFromLayout();
+        }
+        finally
+        {
+            _loadingLayout = false;
+        }
     }
 
     /// <summary>
@@ -294,10 +556,19 @@ public sealed partial class BenchPanelViewModel : ObservableObject
             _slots.Add(new Slot(saved, card));
         }
 
-        foreach (var group in Groups)
+        // 还原布局不是用户动作：逐组赋值不得触发落盘/计划重建。
+        _suppressGroupSync = true;
+        try
         {
-            group.IsStopped = _layout.StoppedGroups.Contains(group.MessageName);
-            group.IsCollapsed = _layout.CollapsedGroups.Contains(group.MessageName);
+            foreach (var group in Groups)
+            {
+                group.IsStopped = _layout.StoppedGroups.Contains(group.MessageName);
+                group.IsCollapsed = _layout.CollapsedGroups.Contains(group.MessageName);
+            }
+        }
+        finally
+        {
+            _suppressGroupSync = false;
         }
         _slotsSeeded = true;
     }
