@@ -92,9 +92,8 @@ public class BenchFrameHubTests
         hub.SetSubscriptions(new[] { Key(0x3A2) });
         hub.OnFrame(Frame(0x3A1, false, new byte[] { 2 }, Ch51));
 
-        hub.TryRead(Key(0x3A1), out var snap).Should().BeTrue();
-        snap.Data.ToArray().Should().Equal(new byte[] { 1 }, "旧键不再接收新帧");
-        hub.TryRead(Key(0x3A2), out _).Should().BeFalse();
+        hub.TryRead(Key(0x3A1), out _).Should().BeFalse("替换后旧键不再命中");
+        hub.TryRead(Key(0x3A2), out _).Should().BeFalse("新键还没收到帧");
     }
 
     [Fact]

@@ -15,9 +15,10 @@ public readonly record struct BenchFrameSnapshot(
     long ReceivedAtTickCount64);
 
 /// <summary>
-/// 台架面板的读回 sink：只保留「订阅集里的帧」的最新载荷。不做 DBC 查表——
-/// 查表与解码在 UI tick 里用 <c>DbcService.Current</c> 做，避免与
-/// <c>DbcDecodeBackgroundService</c> 的裸键回退口径分裂。
+/// 台架面板的读回 sink：只保留「订阅集里的帧」的最新载荷。替换订阅集会丢弃
+/// 掉出集合的键的快照（旧键不再命中），<see cref="Clear"/> 才清空全部快照。
+/// 不做 DBC 查表——查表与解码在 UI tick 里用 <c>DbcService.Current</c> 做，
+/// 避免与 <c>DbcDecodeBackgroundService</c> 的裸键回退口径分裂。
 /// </summary>
 public sealed class BenchFrameHub : IFrameSink
 {
@@ -40,13 +41,19 @@ public sealed class BenchFrameHub : IFrameSink
             if (Array.IndexOf(subs, key) < 0) return;
 
             var data = frame.Data.ToArray();
-            var snap = new BenchFrameSnapshot(data, Interlocked.Increment(ref _sequence), Environment.TickCount64);
-            lock (_gate) { _snapshots[key] = snap; }
+            lock (_gate)
+            {
+                // 二次确认：首查之后订阅集可能已被替换，掉出集合的键不得再落快照。
+                if (Array.IndexOf(Volatile.Read(ref _subscriptions), key) < 0) return;
+                // Sequence 在锁内递增，保证同键快照的序号与写入顺序一致。
+                _snapshots[key] = new BenchFrameSnapshot(
+                    data, Interlocked.Increment(ref _sequence), Environment.TickCount64);
+            }
         }
         catch (Exception ex)
         {
             // IFrameSink.OnFrame 不得抛：router 在 SDK 读线程上跑它。
-            _logger.LogDebug(ex, "BenchFrameHub dropped a frame due to an unexpected error.");
+            _logger.LogWarning(ex, "BenchFrameHub dropped a frame due to an unexpected error.");
         }
     }
 
@@ -55,16 +62,21 @@ public sealed class BenchFrameHub : IFrameSink
         => _logger.LogWarning(ex, "BenchFrameHub: a sibling sink threw in the router fan-out.");
 
     /// <summary>
-    /// UI 线程替换订阅集（帧级键）；幂等。用不可变数组 + <see cref="Volatile.Write"/>
-    /// 发布（同 <c>ChannelRouter.AttachSink</c> 的零分配快照约定），不碰快照表。
-    /// 掉出订阅集的旧键保留最后一帧、不再更新，直到 <see cref="Clear"/>——
-    /// 调用方在 DBC 重载 / 通道切换时必须先 Clear，否则会读到陈旧基线。
+    /// UI 线程替换订阅集（帧级键）；幂等。掉出集合的旧键快照在同一个锁内裁剪，
+    /// 并发布新订阅集——替换后旧键不再命中；<see cref="Clear"/> 才清空全部。
     /// </summary>
     public void SetSubscriptions(IReadOnlyCollection<BenchFrameKey> keys)
     {
         ArgumentNullException.ThrowIfNull(keys);
         var next = keys.Distinct().ToArray();
-        Volatile.Write(ref _subscriptions, next);
+        lock (_gate)
+        {
+            // 掉出订阅集的旧快照一并丢弃，避免通道/报文变化后读到陈旧基线。
+            foreach (var stale in _snapshots.Keys.Where(k => Array.IndexOf(next, k) < 0).ToList())
+                _snapshots.Remove(stale);
+            // 与裁剪同一把锁发布，OnFrame 的锁内二次确认才能保证旧键不再落快照。
+            Volatile.Write(ref _subscriptions, next);
+        }
     }
 
     public bool TryRead(BenchFrameKey key, out BenchFrameSnapshot snapshot)
