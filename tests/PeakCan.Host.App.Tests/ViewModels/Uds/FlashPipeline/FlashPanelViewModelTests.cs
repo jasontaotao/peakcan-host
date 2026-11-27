@@ -2217,6 +2217,32 @@ public sealed class FlashPanelViewModelTests
     }
 
     [Fact]
+    public async Task IsFlashing_Change_Refreshes_ExportReportCommand()
+    {
+        var ctx = Create();
+        var firmwarePath = await PrepareSuccessfulRun(ctx.Vm);
+        try
+        {
+            await ctx.Vm.StartCommand.ExecuteAsync(null);
+            ctx.Vm.ExportReportCommand.CanExecute(null).Should().BeTrue();
+
+            var raised = 0;
+            ctx.Vm.ExportReportCommand.CanExecuteChanged += (_, _) => raised++;
+            ctx.Vm.IsFlashing = true;
+            raised.Should().BeGreaterThan(0,
+                "IsFlashing 的 NotifyCanExecuteChangedFor 特性必须刷新导出命令");
+            ctx.Vm.ExportReportCommand.CanExecute(null).Should().BeFalse("刷写中不可导出");
+
+            ctx.Vm.IsFlashing = false;
+            ctx.Vm.ExportReportCommand.CanExecute(null).Should().BeTrue("结束后报告仍可导出");
+        }
+        finally
+        {
+            if (File.Exists(firmwarePath)) File.Delete(firmwarePath);
+        }
+    }
+
+    [Fact]
     public async Task Report_Records_Teardown_Failure_Without_Changing_Main_Outcome()
     {
         var ctx = Create();

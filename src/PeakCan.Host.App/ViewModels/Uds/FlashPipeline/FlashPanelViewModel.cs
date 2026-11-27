@@ -1159,9 +1159,6 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
         OnPropertyChanged(nameof(StopCommand));
         StartCommand.NotifyCanExecuteChanged();
         StopCommand.NotifyCanExecuteChanged();
-        // IsFlashing 不在 ExportReportCommand 的 NotifyCanExecuteChangedFor 列表里（那个特性是手维护
-        // 的一长串），这里与 Start/Stop 一起显式刷新；LastReport 的变更由自身特性触发。
-        ExportReportCommand.NotifyCanExecuteChanged();
     }
 
     private void OnProgress(FlashProgress p)
