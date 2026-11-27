@@ -73,6 +73,13 @@ public sealed partial class BenchGroupViewModel : ObservableObject
     [ObservableProperty] private string? _error;
 
     /// <summary>
+    /// spec §6 L164：报文级不可发送原因（含未声明范围/Factor=0 信号且基线值非 0）。
+    /// 由 <c>BenchPanelViewModel.BuildPlan</c> 在计划快照重建时计算一次，
+    /// 组头直接展示；这类组被排除出计划，因此不会每拍重试。
+    /// </summary>
+    [ObservableProperty] private string? _blockedReason;
+
+    /// <summary>
     /// 最近一次重载里该组信号定义（Factor/Offset/Min/Max/StartBit/Length/Order/ValueType）
     /// 变过，或 mux 分支失效被迫回退。启动确认清单据此加一行「信号定义已变更」。
     /// 只描述「上一次重载相对当时定义」的差异：下一次重载按新旧定义重新计算。

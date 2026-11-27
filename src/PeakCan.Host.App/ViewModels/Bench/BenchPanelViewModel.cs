@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.Globalization;
 using System.Windows;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -186,8 +187,14 @@ public sealed partial class BenchPanelViewModel : ObservableObject
         && StatusText.Length > 0
         && _now() - _statusTextAt <= StatusMessageTtlMs;
 
-    /// <summary>启动按钮是否可用（spec §5.1）：有活动通道 + 至少一张已武装控制卡。</summary>
+    /// <summary>启动按钮是否可用（spec §5.1）：有活动通道 + 至少一张已武装且可发送的控制卡。</summary>
     public bool CanStart => StartDisabledReason is null;
+
+    /// <summary>「发送一次」是否可用（spec §5.1 / §7.3）：周期运行中禁用，避免叠加帧。</summary>
+    public bool CanSendOnce => !IsRunning;
+
+    /// <summary>「发送一次」Tooltip（禁用时说明原因）。</summary>
+    public string SendOnceTooltip => IsRunning ? "周期发送中" : "对当前计划发送一次";
 
     /// <summary>不可启动的原因（Tooltip 原文）；可启动时为 null。</summary>
     public string? StartDisabledReason
@@ -208,7 +215,7 @@ public sealed partial class BenchPanelViewModel : ObservableObject
     public bool HasDbc => _dbc.Current is not null;
 
     private bool HasArmedCtrlCard => Groups.Any(g => !g.IsStopped
-        && g.Cards.Any(c => c.Role == BenchCardRole.Ctrl && c.IsArmed && !c.IsMismatched));
+        && g.Cards.Any(c => c.Role == BenchCardRole.Ctrl && c.IsArmed && !c.IsMismatched && c.IsSendable));
 
     partial void OnSelectedCardChanged(BenchCardViewModel? oldValue, BenchCardViewModel? newValue)
     {
@@ -220,6 +227,9 @@ public sealed partial class BenchPanelViewModel : ObservableObject
     {
         RefreshStatusDisplay();
         RefreshStartCommand();
+        OnPropertyChanged(nameof(CanSendOnce));
+        OnPropertyChanged(nameof(SendOnceTooltip));
+        SendOnceCommand.NotifyCanExecuteChanged();
     }
 
     partial void OnStatusTextChanged(string value)
@@ -237,9 +247,13 @@ public sealed partial class BenchPanelViewModel : ObservableObject
 
     // 周期是布局的一部分：改值即落盘，否则重启后回到默认（round-trip 测试钉住这点）。
     // 加载布局期间禁止回写：否则 ctor 里的还原会立刻再保存一次（且可能写回半成品）。
+    // 运行中还要把新周期交给 scheduler（只 re-arm 现有 timer，不重启）。
     partial void OnPeriodMsChanged(int value)
     {
-        if (!_loadingLayout) SaveLayout();
+        if (_loadingLayout) return;
+        SaveLayout();
+        if (value is >= 1 and <= 60000)
+            _scheduler.ChangePeriod(TimeSpan.FromMilliseconds(value));
     }
 
     private IReadOnlyDictionary<string, ValueTable>? Tables => _dbc.Current?.ValueTables;
@@ -295,7 +309,8 @@ public sealed partial class BenchPanelViewModel : ObservableObject
             }
 
             var card = new BenchCardViewModel(
-                role, message.Name, signal.Name, signal, Tables, feedback: null);
+                role, message.Name, signal.Name, signal, Tables,
+                feedback: LatestFeedbackValue(message, signal, group.HasMux ? group.Branch : null));
             card.ValueOrArmChanged += (_, _) => OnCardChanged(group);
             group.Cards.Add(card);
             _slots.Add(new Slot(
@@ -354,6 +369,14 @@ public sealed partial class BenchPanelViewModel : ObservableObject
     private BenchGroupViewModel CreateGroup(Message message)
     {
         var group = new BenchGroupViewModel(message, BranchFor(message.Name));
+        // 存档分支可能来自旧 DBC（分支已不存在）：与 DBC 重载同口径回退到第一个分支，
+        // 并打「信号定义已变更」标，启动确认时提醒用户。否则计划会带着非法分支每拍失败。
+        if (message.IsMultiplexed && group.BranchOptions.Count > 0
+            && (group.Branch is null || !group.BranchOptions.Contains(group.Branch.Value)))
+        {
+            group.Branch = group.BranchOptions[0];
+            group.DefinitionChanged = true;
+        }
         // 分支/停发/折叠都是布局的一部分（spec §9.4 写时机），且分支与停发会改变计划。
         group.PropertyChanged += OnGroupPropertyChanged;
         return group;
@@ -418,12 +441,23 @@ public sealed partial class BenchPanelViewModel : ObservableObject
         var targets = new List<BenchSendTarget>(Groups.Count);
         foreach (var group in Groups)
         {
-            if (group.IsStopped) continue;
+            if (group.IsStopped)
+            {
+                group.BlockedReason = null;
+                continue;
+            }
+
+            // spec §6：报文里存在不可发送信号且基线值非 0 → 整个报文不可发送。
+            // 在当前计划快照里算一次并排除出计划，tick 不会每拍重试。
+            group.BlockedReason = BlockedReasonFor(group, channel.Value);
+            if (group.BlockedReason is not null) continue;
 
             Dictionary<string, double>? armed = null;
             foreach (var card in group.Cards)
             {
-                if (card.Role != BenchCardRole.Ctrl || !card.IsArmed || card.IsMismatched) continue;
+                // 武装后又被重载变成不可发送的卡不得进入计划：否则整组每拍编码失败。
+                if (card.Role != BenchCardRole.Ctrl || !card.IsArmed || card.IsMismatched || !card.IsSendable)
+                    continue;
                 armed ??= new Dictionary<string, double>(StringComparer.Ordinal);
                 armed[card.SignalName] = card.Value;
             }
@@ -432,6 +466,54 @@ public sealed partial class BenchPanelViewModel : ObservableObject
             targets.Add(new BenchSendTarget(group.Message, group.HasMux ? group.Branch : null, armed));
         }
         return new BenchSendPlan(channel.Value, targets);
+    }
+
+    /// <summary>
+    /// spec §5.4：新卡初值取该信号最近一帧反馈（与 <see cref="RefreshFeedback"/>
+    /// 同一套帧键/分支/可解码判定）。没有反馈时返回 null，由卡片按 DBC 口径取初值。
+    /// </summary>
+    private double? LatestFeedbackValue(Message message, Signal? signal, ushort? branch)
+    {
+        if (signal is null) return null;
+        var channel = _sendService.ActiveChannel?.Id;
+        if (channel is null) return null;
+        if (!_hub.TryRead(BenchCyclicScheduler.FrameKeyOf(message, channel.Value), out var snapshot))
+            return null;
+        if (signal.IsMultiplexed && signal.MultiplexValue != branch) return null;
+
+        var span = snapshot.Data.Span;
+        if (!BenchCyclicScheduler.CanDecode(signal, span)) return null;
+        return SignalDecoder.Decode(span, signal);
+    }
+
+    /// <summary>
+    /// spec §6 L164：报文级不可发送预检。只处理点名的两类（[0|0] 与 Factor=0），
+    /// 且只在基线值非 0 时判整报文不可发送；基线 0 仍走常规编码路径。
+    /// 该判定按计划快照计算（<see cref="BuildPlan"/>），不在每拍重复。
+    /// </summary>
+    private string? BlockedReasonFor(BenchGroupViewModel group, ChannelId channel)
+    {
+        var message = group.Message;
+        if (!_hub.TryRead(BenchCyclicScheduler.FrameKeyOf(message, channel), out var snapshot))
+            return null;
+
+        var span = snapshot.Data.Span;
+        var branch = group.HasMux ? group.Branch : null;
+        foreach (var signal in message.Signals)
+        {
+            // muxor 由组头分支覆盖；非当前分支的信号不会被编码。
+            if (signal.IsMultiplexor) continue;
+            if (signal.IsMultiplexed && signal.MultiplexValue != branch) continue;
+
+            var unencodable = (signal.Min == 0 && signal.Max == 0) || signal.Factor == 0;
+            if (!unencodable || !BenchCyclicScheduler.CanDecode(signal, span)) continue;
+
+            var value = SignalDecoder.Decode(span, signal);
+            if (value == 0) continue;
+            var text = value.ToString("0.###", CultureInfo.InvariantCulture);
+            return $"报文含未声明范围信号 {signal.Name}（基线值 {text}≠0），本面板无法发送";
+        }
+        return null;
     }
 
     /// <summary>重新发布计划快照（武装/值/分支/停发恢复都必须走这里）。</summary>
@@ -492,7 +574,7 @@ public sealed partial class BenchPanelViewModel : ObservableObject
     }
 
     /// <summary>单次发送：对当前计划执行一拍；周期运行中拒绝（避免叠加帧）。</summary>
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanSendOnce))]
     private async Task SendOnce()
     {
         if (IsRunning)
@@ -502,6 +584,14 @@ public sealed partial class BenchPanelViewModel : ObservableObject
         }
 
         RefreshPlan();
+        // 空计划不是「发送失败」：调度器不会碰总线，必须给出可区分的原因。
+        if (PlanSnapshot is { Targets.Count: 0 })
+        {
+            StatusText = "没有可发送的报文";
+            SetStatusError(true);
+            return;
+        }
+
         var result = await _scheduler.SendOnceAsync(ReadPlan).ConfigureAwait(true);
         if (result.IsSuccess)
         {
@@ -671,6 +761,13 @@ public sealed partial class BenchPanelViewModel : ObservableObject
                 return false;
             }
 
+            // 确认期间通道切换/断开：计划是旧通道的，起表只会把帧盖到外来通道上。
+            if (_sendService.ActiveChannel?.Id != plan.ChannelId)
+            {
+                StatusText = "活动通道已变化，请重试";
+                return false;
+            }
+
             // 确认期间面板被模态框挡住；把用户确认的这份快照原样交给调度器。
             Volatile.Write(ref _latestPlan, plan);
             _scheduler.Start(ReadPlan, TimeSpan.FromMilliseconds(PeriodMs));
@@ -796,7 +893,8 @@ public sealed partial class BenchPanelViewModel : ObservableObject
 
             var signal = message.Signals.FirstOrDefault(s => s.Name == slot.Saved.SignalName);
             var card = new BenchCardViewModel(
-                slot.Saved.Role, message.Name, slot.Saved.SignalName, signal, doc.ValueTables, feedback: null);
+                slot.Saved.Role, message.Name, slot.Saved.SignalName, signal, doc.ValueTables,
+                feedback: LatestFeedbackValue(message, signal, group.HasMux ? group.Branch : null));
             card.ValueOrArmChanged += (_, _) => OnCardChanged(group);
             group.Cards.Add(card);
             _slots[i] = slot with { Card = card };
@@ -881,8 +979,10 @@ public sealed partial class BenchPanelViewModel : ObservableObject
     }
 
     /// <summary>
-    /// 面板窗口关闭（View 调用）：只停表，不写布局（spec §9.4：每次变更已落盘，关窗不额外写）。
-    /// VM 单例保留卡片、值、武装；重新开窗后周期仍是停止态（spec §10）。
+    /// 面板窗口关闭（View 调用）：停表 + 清空所有卡的武装，不写布局
+    /// （spec §9.4：每次变更已落盘，关窗不额外写）。
+    /// controller 定案：武装不跨窗口会话——重开面板必须重新武装并再次确认
+    /// （spec §13 step 8 的读法；§10 的「会话内保留」让位于更安全的语义）。
     /// </summary>
     public void OnWindowClosed()
     {
@@ -893,6 +993,13 @@ public sealed partial class BenchPanelViewModel : ObservableObject
         SetStatusError(false);
         SetErrorStop(false);
         _lastReportedStopReason = null;
+
+        // 武装是会话级（spec §7.1），但关窗即结束本次会话：重开必须重新武装/确认。
+        foreach (var group in Groups)
+            foreach (var card in group.Cards)
+                card.IsArmed = false;
+        RefreshPlan();
+        RefreshStartCommand();
     }
 
     public void StopAllGroups()
@@ -930,6 +1037,15 @@ public sealed partial class BenchPanelViewModel : ObservableObject
         {
             group.Error = !group.IsStopped
                 && status.GroupErrors.TryGetValue(group.MessageName, out var err) ? err : null;
+            foreach (var card in group.Cards)
+            {
+                // spec §5.3 / §7.5：异常带信号名时红条落到该卡；组头仍保留整条原因。
+                card.Error = !group.IsStopped
+                    && status.SignalErrors.TryGetValue(
+                        new BenchSignalKey(group.MessageName, card.SignalName), out var cardError)
+                        ? cardError
+                        : null;
+            }
             group.StatusText = group.IsStopped ? "已停发"
                 : group.Error is not null ? "编码失败"
                 : group.ArmedCount == 0 ? "无武装卡"
@@ -1043,7 +1159,8 @@ public sealed partial class BenchPanelViewModel : ObservableObject
                 var active = signal is not { IsMultiplexed: true } || signal.MultiplexValue == muxRaw;
                 card.SetBranchActive(active);
                 if (!active || signal is null) { card.MarkStale(); continue; }
-                if (!BenchCyclicScheduler.CanDecode(signal, span)) { card.MarkStale(); continue; }
+                // spec §8 L273：解码越界显示「—」，不得把上一帧的旧值灰着留在屏幕上。
+                if (!BenchCyclicScheduler.CanDecode(signal, span)) { card.MarkUndecodable(); continue; }
 
                 card.ApplyFeedback(SignalDecoder.Decode(span, signal), ageMs, stale);
             }
@@ -1114,6 +1231,8 @@ public sealed partial class BenchPanelViewModel : ObservableObject
     private void LoadLayout()
     {
         _layout = _store.Load();
+        // spec §9.4 L399：损坏/超限重置后状态栏说明一次（不弹窗、不抛）。
+        if (_store.WasReset) StatusText = "布局文件损坏，已重置";
         _loadingLayout = true;
         try
         {
@@ -1152,7 +1271,8 @@ public sealed partial class BenchPanelViewModel : ObservableObject
             }
             // 信号缺失也建卡：ctor 已标失配（「DBC 中已不存在」）并保留持久化名，重载后可重绑。
             var card = new BenchCardViewModel(
-                saved.Role, message.Name, saved.SignalName, signal, Tables, feedback: null);
+                saved.Role, message.Name, saved.SignalName, signal, Tables,
+                feedback: LatestFeedbackValue(message, signal, group.HasMux ? group.Branch : null));
             card.ValueOrArmChanged += (_, _) => OnCardChanged(group);
             group.Cards.Add(card);
             _slots.Add(new Slot(saved, card));

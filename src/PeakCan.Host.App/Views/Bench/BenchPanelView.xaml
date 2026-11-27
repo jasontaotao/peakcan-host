@@ -80,6 +80,8 @@
                 <Slider Minimum="{Binding Signal.Min, FallbackValue=0}"
                         Maximum="{Binding Signal.Max, FallbackValue=1}"
                         Value="{Binding Value, Mode=TwoWay}"
+                        TickFrequency="{Binding SliderTickFrequency}"
+                        IsSnapToTickEnabled="{Binding IsSliderSnapToTick}"
                         IsEnabled="{Binding IsSendable}" Margin="0,4,0,0" />
                 <DockPanel Margin="0,1,0,0">
                     <TextBlock Text="{Binding Signal.Min, FallbackValue=0, StringFormat={}{0:0.###}}"
@@ -169,8 +171,7 @@
                     <!-- 卡头：信号名 + 发送（武装）开关 / 监视角标 -->
                     <DockPanel>
                         <CheckBox DockPanel.Dock="Right" Content="发送" VerticalAlignment="Center"
-                                  IsChecked="{Binding IsArmed, Mode=TwoWay}"
-                                  IsEnabled="{Binding IsSendable}">
+                                  IsChecked="{Binding IsArmed, Mode=TwoWay}">
                             <CheckBox.Style>
                                 <Style TargetType="CheckBox">
                                     <Style.Triggers>
@@ -410,6 +411,10 @@
                             <TextBlock Text="{Binding Error}" Margin="8,0,0,0" FontSize="11"
                                        VerticalAlignment="Center" Foreground="{StaticResource Error}"
                                        Visibility="{Binding Error, Converter={StaticResource TextToVis}}" />
+                            <!-- spec §6 L164：报文级不可发送原因（基线含未声明范围信号）。 -->
+                            <TextBlock Text="{Binding BlockedReason}" Margin="8,0,0,0" FontSize="11"
+                                       VerticalAlignment="Center" Foreground="{StaticResource Error}"
+                                       Visibility="{Binding BlockedReason, Converter={StaticResource TextToVis}}" />
                         </StackPanel>
                     </DockPanel>
                 </Border>
@@ -440,7 +445,9 @@
         <ToolBarTray DockPanel.Dock="Top" IsLocked="True">
             <ToolBar>
                 <Button Content="＋ 添加信号" Command="{Binding AddSignalsCommand}" Padding="8,2" />
-                <Button Content="发送一次" Command="{Binding SendOnceCommand}" Padding="8,2" Margin="4,0,0,0" />
+                <Button Content="发送一次" Command="{Binding SendOnceCommand}" Padding="8,2" Margin="4,0,0,0"
+                        ToolTip="{Binding SendOnceTooltip}"
+                        ToolTipService.ShowOnDisabled="True" />
                 <Button Content="全部停发" Command="{Binding StopAllGroupsCommand}" Padding="8,2"
                         Margin="4,0,0,0" Background="{StaticResource ErrorBg}"
                         Foreground="{StaticResource Error}" BorderBrush="{StaticResource Error}" />

@@ -19,6 +19,13 @@ public sealed partial class BenchCardViewModel : ObservableObject
     private double? _feedback;
     private long? _feedbackAgeMs;
     private bool _feedbackStale;
+
+    /// <summary>
+    /// spec §8 L273：信号位超出载荷 → 无法解码。此时整卡反馈显示「—」，
+    /// 不得把上一帧的旧值灰着留在屏幕上。
+    /// </summary>
+    private bool _feedbackUndecodable;
+
     private bool _suppressChange;
 
     /// <summary>编辑开始时的值（Esc 回滚到它，spec §5.3）。</summary>
@@ -39,6 +46,7 @@ public sealed partial class BenchCardViewModel : ObservableObject
     private long _renderedAgeBucket;
     private bool _renderedActive;
     private bool _renderedStale;
+    private bool _renderedUndecodable;
 
     public BenchCardViewModel(
         BenchCardRole role, string messageName, string signalName, Signal? signal,
@@ -123,6 +131,15 @@ public sealed partial class BenchCardViewModel : ObservableObject
     public double Step => Signal is { } s && s.Factor != 0 ? Math.Abs(s.Factor) : 1;
 
     /// <summary>
+    /// Slider 步进 = |Factor|（spec §6）。只在 Factor &gt; 0 时启用：负步长无法
+    /// 传给 WPF Slider，0 会让 SnapToTick 卡死在原值。
+    /// </summary>
+    public double SliderTickFrequency => Signal is { Factor: > 0 } s ? s.Factor : 0;
+
+    /// <summary>Slider 是否吸附到 <see cref="SliderTickFrequency"/>（仅 Factor &gt; 0）。</summary>
+    public bool IsSliderSnapToTick => Signal is { Factor: > 0 };
+
+    /// <summary>
     /// 数值框显示文本。getter：hex 模式显示 raw，否则显示物理值；setter 直接提交
     /// （XAML 用 Explicit 触发，Enter/失焦才调用，spec §5.3）。
     /// </summary>
@@ -161,9 +178,12 @@ public sealed partial class BenchCardViewModel : ObservableObject
         OnPropertyChanged(nameof(DisplayValueText));
     }
 
-    // 分支未激活时不暴露任何反馈值/时延：消费者（差值、图表）读不到别的分支的数据。
-    public double? FeedbackValue => IsBranchActive ? _feedback : null;
-    public long? FeedbackAgeMs => IsBranchActive ? _feedbackAgeMs : null;
+    /// <summary>反馈是否无法解码（XAML/测试用来确认显示的是「—」而不是旧值）。</summary>
+    public bool FeedbackIsUndecodable => _feedbackUndecodable;
+
+    // 分支未激活或无法解码时都不暴露任何反馈值/时延：消费者（差值、图表）读不到不可信数据。
+    public double? FeedbackValue => IsBranchActive && !_feedbackUndecodable ? _feedback : null;
+    public long? FeedbackAgeMs => IsBranchActive && !_feedbackUndecodable ? _feedbackAgeMs : null;
 
     [ObservableProperty] private string _feedbackText = "—";
 
@@ -205,20 +225,39 @@ public sealed partial class BenchCardViewModel : ObservableObject
     {
         var previousValue = _feedback;
         var previousAge = _feedbackAgeMs;
+        var wasUndecodable = _feedbackUndecodable;
         _feedback = value;
         _feedbackAgeMs = value is null ? null : ageMs;
         _feedbackStale = stale;
+        _feedbackUndecodable = false;
         // 值/时延没变就不通知：33ms 一拍里绝大多数卡的值是稳定的。
-        if (!Nullable.Equals(previousValue, _feedback))
+        // 从「无法解码」恢复时即使值恰好相同也必须通知（派生值从 null 变回数字）。
+        if (!Nullable.Equals(previousValue, _feedback) || wasUndecodable)
             OnPropertyChanged(nameof(FeedbackValue));
-        if (previousAge != _feedbackAgeMs)
+        if (previousAge != _feedbackAgeMs || wasUndecodable)
             OnPropertyChanged(nameof(FeedbackAgeMs));
+        if (wasUndecodable) OnPropertyChanged(nameof(FeedbackIsUndecodable));
         RebuildFeedbackText();
     }
 
     public void MarkStale()
     {
         _feedbackStale = true;
+        RebuildFeedbackText();
+    }
+
+    /// <summary>
+    /// spec §8 L273：信号位超出载荷，无法解码。清空反馈展示（「—」），
+    /// 直到下一帧能解码为止；旧值不得继续以停更态显示。
+    /// </summary>
+    public void MarkUndecodable()
+    {
+        if (_feedbackUndecodable) return;
+        _feedbackUndecodable = true;
+        _feedbackStale = false;
+        OnPropertyChanged(nameof(FeedbackIsUndecodable));
+        OnPropertyChanged(nameof(FeedbackValue));
+        OnPropertyChanged(nameof(FeedbackAgeMs));
         RebuildFeedbackText();
     }
 
@@ -255,6 +294,8 @@ public sealed partial class BenchCardViewModel : ObservableObject
             OnPropertyChanged(nameof(DisplayValueText));
             OnPropertyChanged(nameof(CanToggleHex));
             OnPropertyChanged(nameof(Step));
+            OnPropertyChanged(nameof(SliderTickFrequency));
+            OnPropertyChanged(nameof(IsSliderSnapToTick));
             if (effective is not null && effectiveNote is null)
             {
                 (IsSendable, SendableReason) = ResolveSendability(effective);
@@ -460,7 +501,8 @@ public sealed partial class BenchCardViewModel : ObservableObject
             && _renderedFeedback == _feedback
             && _renderedAgeBucket == ageBucket
             && _renderedActive == IsBranchActive
-            && _renderedStale == _feedbackStale)
+            && _renderedStale == _feedbackStale
+            && _renderedUndecodable == _feedbackUndecodable)
         {
             return;
         }
@@ -469,7 +511,15 @@ public sealed partial class BenchCardViewModel : ObservableObject
         _renderedAgeBucket = ageBucket;
         _renderedActive = IsBranchActive;
         _renderedStale = _feedbackStale;
+        _renderedUndecodable = _feedbackUndecodable;
 
+        // 无法解码：显示「—」，不保留上一帧的旧值（spec §8 L273）。
+        if (_feedbackUndecodable)
+        {
+            SetFeedbackParts("—", string.Empty, null);
+            FeedbackText = "—";
+            return;
+        }
         if (_feedback is null)
         {
             SetFeedbackParts("—", string.Empty, null);

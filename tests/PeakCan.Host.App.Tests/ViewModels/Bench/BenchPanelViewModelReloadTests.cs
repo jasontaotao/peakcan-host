@@ -216,7 +216,7 @@ public sealed class BenchPanelViewModelReloadTests
     }
 
     [Fact]
-    public async Task WindowClosed_Stops_Cyclic_But_Keeps_Cards_And_Arm()
+    public async Task WindowClosed_Stops_Cyclic_Keeps_Cards_But_Clears_Arm()
     {
         using var h = new BenchPanelHarness();
         h.Vm.AddSignals(new[] { (0x3A1u, "SOC") }, BenchCardRole.Ctrl);
@@ -227,8 +227,9 @@ public sealed class BenchPanelViewModelReloadTests
 
         h.Scheduler.Status.IsRunning.Should().BeFalse();
         h.Scheduler.Status.StopReason.Should().Be(BenchStopReason.Manual);
-        h.Vm.Groups[0].Cards[0].IsArmed.Should().BeTrue();
-        h.Vm.Groups.Should().HaveCount(1);
+        // controller 定案：关窗结束会话，重开必须重新武装并再次确认（spec §13 step 8）。
+        h.Vm.Groups[0].Cards[0].IsArmed.Should().BeFalse();
+        h.Vm.Groups.Should().HaveCount(1, "卡片本身保留，只是武装被清");
     }
 
     private static string TempLayoutPath()

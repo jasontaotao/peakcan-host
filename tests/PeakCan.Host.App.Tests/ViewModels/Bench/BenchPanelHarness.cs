@@ -24,8 +24,10 @@ internal sealed class BenchPanelHarness : IDisposable
 
     /// <param name="layoutPath">预置布局文件路径；null 表示用临时文件（Dispose 删除）。</param>
     /// <param name="attachDbc">false = 模拟「面板先起来、DBC 后加载」。</param>
+    /// <param name="encoder">可替换编码器（默认真实实现），用于制造编码异常。</param>
     public BenchPanelHarness(
-        DbcDocument? doc = null, string? layoutPath = null, bool attachDbc = true)
+        DbcDocument? doc = null, string? layoutPath = null, bool attachDbc = true,
+        DbcEncodeService? encoder = null)
     {
         _layoutFile = layoutPath
             ?? Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".json");
@@ -35,7 +37,7 @@ internal sealed class BenchPanelHarness : IDisposable
 
         SendService.ActiveChannel = new StubChannel(Channel);
         Scheduler = new BenchCyclicScheduler(
-            Timers, new DbcEncodeService(), SendService, Hub,
+            Timers, encoder ?? new DbcEncodeService(), SendService, Hub,
             NullLogger<BenchCyclicScheduler>.Instance, () => Now);
 
         Vm = new BenchPanelViewModel(
