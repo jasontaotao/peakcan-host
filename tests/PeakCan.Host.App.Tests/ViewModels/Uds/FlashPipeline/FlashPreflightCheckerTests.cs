@@ -174,4 +174,28 @@ public class FlashPreflightCheckerTests
             File.Delete(path);
         }
     }
+
+    [Fact]
+    public void MalformedIntelHexFirmwarePath_IsBlocker_NotThrow()
+    {
+        // byteCount=1 却没有数据字节的 Intel HEX 记录，同样必须变成“固件解析失败”阻断。
+        var path = Path.Combine(Path.GetTempPath(), $"badhex_{Guid.NewGuid():N}.hex");
+        File.WriteAllText(path, ":01000000FF\n");
+        try
+        {
+            var dl = Step(FlashStepKind.DownloadTransfer);
+            dl.FirmwarePath = path;  // SegmentIndex 保持 -1，走 FirmwarePath 兼容路径
+
+            var result = FlashPreflightChecker.Check(ProfileWith(),
+                new[] { dl, ValidManualSecurityAccess() }, 0x7E8, _ => true);
+
+            result.Issues.Should().Contain(i => i.Severity == PreflightSeverity.Blocker
+                && i.Message.Contains("固件解析失败"));
+            result.FirmwareByStep.Should().BeEmpty();
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
 }

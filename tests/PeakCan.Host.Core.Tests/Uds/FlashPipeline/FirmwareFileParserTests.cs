@@ -195,6 +195,104 @@ public sealed class FirmwareFileParserTests
         }
     }
 
+    // ---- Malformed Intel HEX lines: FormatException with line number, never an indexing crash ----
+
+    [Fact]
+    public void ParseIntelHex_ValidRecord_ParsesSegment()
+    {
+        // Guard against over-strict validation: a complete data record + EOF must parse.
+        var path = WriteTempHex(":04000000DEADBEEFC4\n:00000001FF\n");
+        try
+        {
+            var file = FirmwareFileParser.ParseFile(path);
+
+            file.Segments.Should().ContainSingle();
+            file.Segments[0].StartAddress.Should().Be(0u);
+            file.Segments[0].Data.Should().Equal(0xDE, 0xAD, 0xBE, 0xEF);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void ParseIntelHex_ByteCountExceedsRecord_ThrowsFormatWithLineNumber()
+    {
+        // byteCount=1 but the record carries no data bytes (only a valid checksum).
+        var path = WriteTempHex(":01000000FF\n");
+        try
+        {
+            var act = () => FirmwareFileParser.ParseFile(path);
+
+            var ex = act.Should().Throw<FormatException>().Which;
+            ex.Message.Should().Contain("line 1").And.Contain(":01000000FF");
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void ParseIntelHex_NonHexCharacter_ThrowsFormatWithLineNumber()
+    {
+        var path = WriteTempHex(":ZZ000001F\n");
+        try
+        {
+            var act = () => FirmwareFileParser.ParseFile(path);
+
+            var ex = act.Should().Throw<FormatException>().Which;
+            ex.Message.Should().Contain("line 1").And.Contain(":ZZ000001F");
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void ParseIntelHex_TooShortAfterColon_ThrowsFormatWithLineNumber()
+    {
+        var path = WriteTempHex(":\n");
+        try
+        {
+            var act = () => FirmwareFileParser.ParseFile(path);
+
+            var ex = act.Should().Throw<FormatException>().Which;
+            ex.Message.Should().Contain("line 1").And.Contain("':'");
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void ParseIntelHex_NonColonLine_ThrowsFormatWithLineNumber()
+    {
+        var path = WriteTempHex("garbage\n");
+        try
+        {
+            var act = () => FirmwareFileParser.ParseFile(path);
+
+            var ex = act.Should().Throw<FormatException>().Which;
+            ex.Message.Should().Contain("line 1").And.Contain("garbage");
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    private static string WriteTempHex(string content)
+    {
+        var path = System.IO.Path.Combine(
+            System.IO.Path.GetTempPath(), $"hex_{Guid.NewGuid():N}.hex");
+        System.IO.File.WriteAllText(path, content);
+        return path;
+    }
+
     private static string WriteTempS19(string content)
     {
         var path = System.IO.Path.Combine(

@@ -244,26 +244,48 @@ public static class FirmwareFileParser
         uint? currentAddr = null;
         var currentData = new List<byte>();
 
-        foreach (var line in lines)
+        for (int lineIndex = 0; lineIndex < lines.Length; lineIndex++)
         {
-            if (string.IsNullOrWhiteSpace(line) || line[0] != ':')
+            var line = lines[lineIndex];
+            if (string.IsNullOrWhiteSpace(line))
                 continue;
 
-            // Phase 2 S1: Validate checksum before parsing (Intel HEX: two's complement of sum).
-            ValidateIntelHexChecksum(line);
+            var lineNumber = lineIndex + 1;
 
-            var byteCount = ParseHexByte(line, 1);
-            var address = (uint)(ParseHexByte(line, 3) << 8 | ParseHexByte(line, 5));
-            var recordType = ParseHexByte(line, 7);
+            // 行级防御：与 S-record 同一模式。任何畸形记录在索引前转为 FormatException，
+            // 消息携带行号与原始行，避免 ArgumentOutOfRangeException 逃逸预检变成崩溃。
+            if (line[0] != ':')
+                throw new FormatException(
+                    $"Invalid Intel HEX at line {lineNumber}: '{line}' (record must start with ':').");
+
+            // Phase 2 S1: Validate checksum before parsing (Intel HEX: two's complement of sum).
+            ValidateIntelHexChecksum(line, lineNumber);
+
+            var byteCount = ParseHexByte(line, 1, lineNumber, "Intel HEX");
+
+            // :LLAAAATT[DD...]CC → 1 + LL(2) + AAAA(4) + TT(2) + data(2*LL) + CC(2)
+            var expectedLength = 11 + byteCount * 2;
+            if (line.Length != expectedLength)
+                throw new FormatException(
+                    $"Invalid Intel HEX at line {lineNumber}: '{line}' " +
+                    $"(length {line.Length} does not match byte count {byteCount}).");
+
+            var address = (uint)(ParseHexByte(line, 3, lineNumber, "Intel HEX") << 8
+                                 | ParseHexByte(line, 5, lineNumber, "Intel HEX"));
+            var recordType = ParseHexByte(line, 7, lineNumber, "Intel HEX");
 
             if (recordType == 0x01)  // EOF
                 break;
 
             if (recordType == 0x02)  // extended segment address — IAR/Keil 常用.
             {
+                if (byteCount != 2)
+                    throw new FormatException(
+                        $"Invalid Intel HEX at line {lineNumber}: '{line}' (type 02 requires 2 address bytes).");
                 // Type 02: 段基址 = (HH << 8 | LL) << 4, 地址 = segmentBase + recordAddress.
                 // 与 type 04 一样不 flush, 由下一条数据记录的连续性检查决定是否拆段.
-                var newBase = (uint)(ParseHexByte(line, 9) << 8 | ParseHexByte(line, 11)) << 4;
+                var newBase = (uint)(ParseHexByte(line, 9, lineNumber, "Intel HEX") << 8
+                                     | ParseHexByte(line, 11, lineNumber, "Intel HEX")) << 4;
                 if (newBase != baseAddress)
                     baseAddress = newBase;
                 continue;
@@ -271,7 +293,11 @@ public static class FirmwareFileParser
 
             if (recordType == 0x04)  // extended linear address — GCC/ARMCC 常用.
             {
-                var newBase = (uint)(ParseHexByte(line, 9) << 8 | ParseHexByte(line, 11)) << 16;
+                if (byteCount != 2)
+                    throw new FormatException(
+                        $"Invalid Intel HEX at line {lineNumber}: '{line}' (type 04 requires 2 address bytes).");
+                var newBase = (uint)(ParseHexByte(line, 9, lineNumber, "Intel HEX") << 8
+                                     | ParseHexByte(line, 11, lineNumber, "Intel HEX")) << 16;
                 if (newBase != baseAddress)
                 {
                     // Base address changed. Do NOT flush — just update the base and let the
@@ -315,7 +341,7 @@ public static class FirmwareFileParser
                 currentAddr = absAddr;
 
             for (int i = 0; i < byteCount; i++)
-                currentData.Add(ParseHexByte(line, 9 + i * 2));
+                currentData.Add(ParseHexByte(line, 9 + i * 2, lineNumber, "Intel HEX"));
         }
 
         FlushSegment(segments, currentAddr, currentData);
@@ -422,6 +448,13 @@ public static class FirmwareFileParser
     /// preflight can surface a blocker instead of letting an indexing exception escape.
     /// </summary>
     private static byte ParseHexByte(string line, int start, int lineNumber)
+        => ParseHexByte(line, start, lineNumber, "S-record");
+
+    /// <summary>
+    /// Format-aware variant used by both S-record and Intel HEX parsing: invalid hex or a
+    /// truncated span becomes a <see cref="FormatException"/> with line number + raw line.
+    /// </summary>
+    private static byte ParseHexByte(string line, int start, int lineNumber, string formatName)
     {
         try
         {
@@ -430,7 +463,7 @@ public static class FirmwareFileParser
         catch (Exception ex) when (ex is FormatException or OverflowException or ArgumentOutOfRangeException)
         {
             throw new FormatException(
-                $"Invalid hex in S-record at line {lineNumber}: '{line}'.", ex);
+                $"Invalid hex in {formatName} at line {lineNumber}: '{line}'.", ex);
         }
     }
 
@@ -439,19 +472,21 @@ public static class FirmwareFileParser
     /// complement of the sum of all bytes (byte count + address + type + data + checksum).
     /// A valid record sums to 0 (mod 256).
     /// </summary>
-    private static void ValidateIntelHexChecksum(string line)
+    private static void ValidateIntelHexChecksum(string line, int lineNumber)
     {
         // Format: :LLAAAATT[DD...]CC — colon + 2 hex chars per byte
         // L-3: minimum valid Intel HEX record is ":00000001FF" (11 chars: colon + byteCount + addr + type + checksum).
         if (line.Length < 11 || (line.Length - 1) % 2 != 0)
-            throw new FormatException($"Invalid Intel HEX line length: {line}");
+            throw new FormatException(
+                $"Invalid Intel HEX at line {lineNumber}: '{line}' (line length does not form a complete record).");
 
         byte sum = 0;
         for (int i = 1; i < line.Length; i += 2)
-            sum += ParseHexByte(line, i);
+            sum += ParseHexByte(line, i, lineNumber, "Intel HEX");
 
         if (sum != 0)
-            throw new FormatException($"Intel HEX checksum mismatch in line: {line}");
+            throw new FormatException(
+                $"Intel HEX checksum mismatch at line {lineNumber}: '{line}'.");
     }
 
     /// <summary>
