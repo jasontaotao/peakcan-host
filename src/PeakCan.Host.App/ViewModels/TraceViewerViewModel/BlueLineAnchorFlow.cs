@@ -83,7 +83,7 @@ public sealed partial class TraceViewerViewModel
 
     private void UpdateAllBlueLines()
     {
-        foreach (var (signalKey, plot) in _activePlots)
+        foreach (var (effectiveKey, plot) in _activePlots)
         {
             if (plot is null) continue;
 
@@ -103,7 +103,7 @@ public sealed partial class TraceViewerViewModel
             vline.IsVisible = _isBlueLineVisible;
 
             // 标签：值 单位 @ 时刻（顶部，白色背景，偏移 20px 避免被裁切）
-            var row = FindRowBySignalKey(signalKey);
+            var row = FindRowForEffectiveKey(effectiveKey);
             if (row != null && !double.IsNaN(row.BlueLatestValue))
             {
                 var unit = string.IsNullOrEmpty(row.Unit) ? "" : $" {row.Unit}";

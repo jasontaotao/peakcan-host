@@ -190,9 +190,9 @@ public class TraceChartViewModelTests
     }
 
     // v3.3.2 PATCH Task 1: cross-source Y-axis auto-scale coordination.
-    // SyncYAxes groups subplots by SignalKey (logical, not EffectiveKey)
-    // and sets each group's Y axis to the union min/max of all sources'
-    // Y data with 5% padding for visual breathing room.
+    // SyncYAxes groups subplots by (MessageName, SignalKey) — 不含 SourceId，
+    // 多 trace 的同名信号共享量程；但含 MessageName，标准/扩展同数值同名
+    // 信号互不拉伸。每组取 union min/max + 5% padding。
 
     [Fact]
     public void SyncYAxes_SingleSource_SetsSubplotYAxisToDataRange_WithPadding()
@@ -222,17 +222,22 @@ public class TraceChartViewModelTests
         // v3.62.0: both series resolve to the SAME Plot via PlotResolver
         // (grouped by SignalKey), so the shared plot gets the union range.
         var sut = new TraceChartViewModel();
-        var plot = new Plot();
-        sut.PlotResolver = key => plot;
-        var sA = MakeSeries("A", (0, 10), (1, 20));
-        var sB = MakeSeries("A", (0, 5), (1, 50));
+        var plotA = new Plot();
+        var plotB = new Plot();
+        // 真实生产是两个源各自的 Plot；给不同 key 返回不同 Plot，才能证明
+        // 两个子图都拿到 union 量程（而不是同一个 Plot 被顺序覆盖）。
+        sut.PlotResolver = key => key.StartsWith("srcA.", StringComparison.Ordinal) ? plotA : plotB;
+        var sA = MakeSeries("A", (0, 10), (1, 20)) with { SourceId = "srcA" };
+        var sB = MakeSeries("A", (0, 5), (1, 50)) with { SourceId = "srcB" };
         sut.AddSeries(sA);
         sut.AddSeries(sB);
 
         sut.SyncYAxes();
 
-        plot.Axes.Left.Min.Should().BeApproximately(2.75, 0.001);
-        plot.Axes.Left.Max.Should().BeApproximately(52.25, 0.001);
+        plotA.Axes.Left.Min.Should().BeApproximately(2.75, 0.001);
+        plotA.Axes.Left.Max.Should().BeApproximately(52.25, 0.001);
+        plotB.Axes.Left.Min.Should().BeApproximately(2.75, 0.001);
+        plotB.Axes.Left.Max.Should().BeApproximately(52.25, 0.001);
     }
 
     [Fact]
@@ -377,6 +382,15 @@ public class TraceChartViewModelTests
         // RecomputeHeights 会用 with 表达式换新实例，因此比较身份键而不是引用。
         sut.RemoveSeries(ext);
         sut.Series.Should().ContainSingle().Which.EffectiveKey.Should().Be(std.EffectiveKey);
+    }
+
+    [Fact]
+    public void EffectiveKey_MatchesBuildHelper_ForSourceAndMessage()
+    {
+        var s = MakeSeries("0x100.S", (0, 1)) with { SourceId = "src", MessageName = "Msg" };
+        s.EffectiveKey.Should().Be(
+            TraceChartSeries.BuildEffectiveKey("src", "Msg", "0x100.S"),
+            "填充引擎在 series 构造前用静态 helper 拼键，必须与实例属性逐字符一致");
     }
 
     [Fact]

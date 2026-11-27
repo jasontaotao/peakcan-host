@@ -55,7 +55,7 @@ public sealed partial class TraceViewerViewModel
     /// </summary>
     private void UpdateAllGreenLines()
     {
-        foreach (var (signalKey, plot) in _activePlots)
+        foreach (var (effectiveKey, plot) in _activePlots)
         {
             if (plot is null) continue;
 
@@ -76,7 +76,7 @@ public sealed partial class TraceViewerViewModel
                 LinePattern.Solid);
 
             // 标签：值 单位 @ 时刻（顶部，白色背景，偏移 20px 避免被裁切）
-            var row = FindRowBySignalKey(signalKey);
+            var row = FindRowForEffectiveKey(effectiveKey);
             if (row != null && !double.IsNaN(row.GreenAnchorValue))
             {
                 var unit = string.IsNullOrEmpty(row.Unit) ? "" : $" {row.Unit}";
@@ -101,17 +101,21 @@ public sealed partial class TraceViewerViewModel
             chart.RefreshCallback?.Invoke();
     }
 
-    /// <summary>根据 chart 的 signalKey 找到匹配的 WatchedSignalRow（忽略 sourceId 后缀）。</summary>
-    private WatchedSignalRow? FindRowBySignalKey(string signalKey)
+    /// <summary>
+    /// 按图表的 <see cref="TraceChartSeries.EffectiveKey"/> 找行：先定位 series，
+    /// 再用它的 SignalKey + MessageName 匹配。不能反解 key 字符串——它带
+    /// SourceId 与 "MessageName|" 前缀，格式与行键不同。
+    /// </summary>
+    private WatchedSignalRow? FindRowForEffectiveKey(string effectiveKey)
     {
-        var (idHex, sigName, _) = ParseSignalKey(signalKey);
-        if (idHex is null || sigName is null) return null;
+        var series = ChartViewModel.Series.FirstOrDefault(
+            s => string.Equals(s.EffectiveKey, effectiveKey, StringComparison.Ordinal));
+        if (series is null) return null;
         return WatchedSignals.FirstOrDefault(row =>
-        {
-            var (rIdHex, rSigName, _) = ParseSignalKey(row.SignalKey);
-            return string.Equals(rIdHex, idHex, StringComparison.OrdinalIgnoreCase)
-                && string.Equals(rSigName, sigName, StringComparison.Ordinal);
-        });
+            !row.IsPlaceholder
+            && KeysMatch(series.SignalKey, row.SignalKey)
+            && (string.IsNullOrEmpty(series.MessageName)
+                || string.Equals(row.MessageName, series.MessageName, StringComparison.Ordinal)));
     }
 
     private void RecomputeAllLatestAtAnchor()

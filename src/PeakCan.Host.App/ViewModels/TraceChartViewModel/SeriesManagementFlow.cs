@@ -34,10 +34,8 @@ public sealed partial class TraceChartViewModel
 
     public void RemoveSeries(TraceChartSeries s)
     {
-        // v3.2.0 MINOR: match by EffectiveKey (SourceId.SignalKey) so the
-        // lookup is unambiguous when two traces share a SignalKey. When
-        // SourceId is empty (single-trace callers), EffectiveKey falls
-        // back to SignalKey — preserves v3.0 test fixture expectations.
+        // 按 EffectiveKey（[SourceId.][MessageName|]SignalKey）匹配：多 trace
+        // 与标准/扩展同数值都能区分；两个前缀都为空时退化为 SignalKey。
         for (int i = 0; i < Series.Count; i++)
         {
             if (Series[i].EffectiveKey == s.EffectiveKey)

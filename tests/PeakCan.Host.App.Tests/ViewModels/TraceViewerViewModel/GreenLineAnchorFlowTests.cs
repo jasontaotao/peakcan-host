@@ -211,6 +211,60 @@ public class GreenLineAnchorFlowTests
     }
 
     [Fact]
+    public void RefreshAtAnchor_Label_ResolvesRowWhenEffectiveKeyDiffersFromSignalKey()
+    {
+        // 生产 series 的 key 是 "<guid>.MessageName|0x100.Sig"，行键是
+        // "0x100.Sig"。标签查找必须按 EffectiveKey 定位 series 再比行，
+        // 不能反解 key 字符串（旧实现会解析失败，标签退化成只有时刻）。
+        var signal = new Signal(
+            Name: "EngineRPM", StartBit: 0, Length: 8,
+            Order: ByteOrder.BigEndian, ValueType: ValueType.Unsigned,
+            Factor: 1, Offset: 0, Min: 0, Max: 255, Unit: "rpm",
+            Receivers: Array.Empty<string>());
+        var frames = new[]
+        {
+            new ReplayFrame(5.0, 0x100, 1, new byte[] { 42 }, FrameFlags.None),
+        };
+        var vm = NewVm(out var registry, out _);
+        registry.Sources.Returns(new List<TraceSource>
+        {
+            new("src-A", "src-A", "/tmp/a.asc", Colors.Blue, new LineStyle()),
+        });
+        vm.MasterSourceId = "src-A";
+        registry.GetFrames("src-A").Returns(frames);
+
+        var plot = new Plot();
+        var series = new TraceChartSeries(
+            SignalKey: "0x100.EngineRPM",
+            DisplayName: "src-A.0x100.EngineRPM",
+            Unit: "rpm",
+            Color: Colors.Red,
+            Plot: plot,
+            XValues: new List<double> { 5.0 },
+            YValues: new List<double> { 42.0 },
+            MinValue: 42, MaxValue: 42,
+            IsFocused: false, IsCollapsed: false,
+            SourceId: "src-A",
+            MessageName: "Msg");
+        vm.ChartViewModel.AddSeries(series);
+        vm.RegisterPlot(series.EffectiveKey, plot);
+
+        var row = new WatchedSignalRow(
+            canIdHex: "0x100", messageName: "Msg",
+            signalName: "EngineRPM", unit: "rpm", sourceId: "src-A");
+        row.Signal = signal;
+        vm.WatchedSignals.Add(row);
+
+        vm.RefreshAtAnchor(5.0);
+
+        var vline = plot.GetPlottables()
+            .OfType<ScottPlot.Plottables.VerticalLine>()
+            .Single(v => v.LineColor == Colors.Green);
+        vline.LabelText.Should().Contain("42",
+            "label must resolve the row through EffectiveKey -> series -> SignalKey");
+    }
+
+    [Fact]
     public void RefreshAtAnchor_UpdatesAllWatchedLatestAtT()
     {
         // Arrange: 5 frames at t = 0, 2.5, 5.2, 7.5, 10.0

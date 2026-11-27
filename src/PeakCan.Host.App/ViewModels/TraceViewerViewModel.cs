@@ -56,7 +56,8 @@ public sealed partial class TraceViewerViewModel : ObservableObject, IDisposable
     // v3.62.0 MINOR: progressive chart fill engine (background decode + incremental render)
     private readonly ChartFillEngine _fillEngine = new();
     private readonly Dictionary<string, FillRequest> _activeFillRequests = new();
-    // v3.62.0: View-owned WpfPlot.Plot references, keyed by signalKey. VM adds anchor lines here.
+    // v3.62.0: View-owned WpfPlot.Plot references, keyed by TraceChartSeries.EffectiveKey
+    // （[SourceId.][MessageName|]SignalKey）。VM 在这里加锚线。
     private readonly Dictionary<string, Plot> _activePlots = new();
 
     /// <summary>v3.62.0 MINOR: lookup active fill request for View to wire RefreshCallback</summary>

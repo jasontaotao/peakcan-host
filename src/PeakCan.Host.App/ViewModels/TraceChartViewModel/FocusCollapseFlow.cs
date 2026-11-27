@@ -11,10 +11,9 @@ public sealed partial class TraceChartViewModel
 
     public void ToggleCollapse(TraceChartSeries s)
     {
-        // v3.2.0 MINOR: look up by EffectiveKey (SourceId.SignalKey) so the
-        // lookup is unambiguous when two traces share a SignalKey. When
-        // SourceId is empty (single-trace callers), EffectiveKey falls
-        // back to SignalKey — preserves v3.0 test fixture expectations.
+        // 按 EffectiveKey（[SourceId.][MessageName|]SignalKey）匹配：既区分
+        // 多 trace 的同名信号，也区分标准/扩展同数值的同名信号；两个前缀都
+        // 为空时退化为 SignalKey（兼容 v3.0 测试）。
         for (int i = 0; i < Series.Count; i++)
         {
             if (Series[i].EffectiveKey == s.EffectiveKey)
@@ -29,9 +28,8 @@ public sealed partial class TraceChartViewModel
 
     public void SetFocus(TraceChartSeries s)
     {
-        // v3.2.0 MINOR: focus targets one (source, signal) pair — use
-        // EffectiveKey so two traces' same-SignalKey series do not both
-        // receive focus when only one was clicked.
+        // 聚焦目标是一 (source, 报文, 信号) 组合：用 EffectiveKey，
+        // 同名的其它 trace / 其它格式 series 不会被一起点亮。
         var changed = false;
         for (int i = 0; i < Series.Count; i++)
         {

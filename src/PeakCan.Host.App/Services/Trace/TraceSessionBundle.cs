@@ -244,8 +244,10 @@ public sealed class LoopRegionDto
 }
 
 /// <summary>Per-series chart viewport (X-axis range + focus/collapse).
-/// Keyed by <see cref="EffectiveKey"/> (SourceId.SignalKey) to disambiguate
-/// multi-trace sessions.</summary>
+/// 键为 <c>TraceChartSeries.EffectiveKey</c>
+/// （<c>[SourceId.][MessageName|]SignalKey</c>），用于区分多 trace 与
+/// 标准/扩展同数值系列。注意：当前采集/恢复链路尚未启用（bundle 恒写空表），
+/// 将来接上时需要为旧键（无 MessageName 段）保留回退。</summary>
 public sealed class BundleViewportDto
 {
     [JsonPropertyName("effectiveKey")]

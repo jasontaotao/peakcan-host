@@ -330,6 +330,13 @@ public sealed partial class TraceViewerViewModel
             // their pinned source; cross-source watches (SourceId null)
             // plot all sources.
             if (row.SourceId is not null && source.SourceId != row.SourceId) continue;
+
+            // 幂等：重复勾选已在 watch 列表的行会再次走绘图路径；已有同身份
+            // series 就跳过，否则两条相同 EffectiveKey 会让 CSV 导出字典重复键。
+            var seriesKey = TraceChartSeries.BuildEffectiveKey(
+                source.SourceId, msg.Name, row.CanIdHex + "." + row.SignalName);
+            if (ChartViewModel.Series.Any(s => s.EffectiveKey == seriesKey)) continue;
+
             var built = BuildOneChartSeriesForSource(
                 source, sig, lookupId, row.CanIdHex, row.SignalName, isExtended, msg.Name);
             if (built is null) continue;  // no frames in this source
@@ -393,8 +400,7 @@ public sealed partial class TraceViewerViewModel
         // 另一条格式的曲线。
         var matches = ChartViewModel.Series
             .Where(s => MessageMatches(s.MessageName, row.MessageName)
-                        && (s.SignalKey == key
-                            || s.SignalKey.EndsWith("." + key, StringComparison.Ordinal)))
+                        && KeysMatch(s.SignalKey, key))
             .ToList();
         foreach (var s in matches)
             ChartViewModel.RemoveSeries(s);
@@ -407,6 +413,16 @@ public sealed partial class TraceViewerViewModel
     private static bool MessageMatches(string? seriesMessageName, string? rowMessageName)
         => string.IsNullOrEmpty(rowMessageName)
            || string.Equals(seriesMessageName, rowMessageName, StringComparison.Ordinal);
+
+    /// <summary>
+    /// 行键与 series 键匹配。行键在绑定了源时形如
+    /// <c>{idHex}.{signal}.{sourceId}</c>，而 series 的 SignalKey 只有
+    /// <c>{idHex}.{signal}</c>；兼容带前缀的历史写法。
+    /// </summary>
+    private static bool KeysMatch(string seriesKey, string rowKey)
+        => string.Equals(seriesKey, rowKey, StringComparison.Ordinal)
+           || rowKey.StartsWith(seriesKey + ".", StringComparison.Ordinal)
+           || seriesKey.EndsWith("." + rowKey, StringComparison.Ordinal);
 
     /// <summary>
     /// 按 CAN ID 找报文。入参可能是带 IDE 位的合并 ID（DBC 树选择器 / 测试），
@@ -453,9 +469,6 @@ public sealed partial class TraceViewerViewModel
     /// <summary>v3.62.0: match a chart series against a row's SignalKey
     /// (same logic as UnplotSignalFromTableRow).</summary>
     private static bool SeriesKeyMatches(TraceChartSeries series, WatchedSignalRow row)
-    {
-        return MessageMatches(series.MessageName, row.MessageName)
-            && (series.SignalKey == row.SignalKey
-                || series.SignalKey.EndsWith("." + row.SignalKey, StringComparison.Ordinal));
-    }
+        => MessageMatches(series.MessageName, row.MessageName)
+           && KeysMatch(series.SignalKey, row.SignalKey);
 }
