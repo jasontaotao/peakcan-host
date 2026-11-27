@@ -91,6 +91,25 @@ public sealed class FlashProfile
     /// <exception cref="ArgumentNullException"><paramref name="json"/> is null.</exception>
     /// <exception cref="JsonException">The string is empty or malformed.</exception>
     public static FlashProfile FromJson(string json)
+        => FromJson(json, out _);
+
+    /// <summary>
+    /// Deserialize from a JSON string produced by <see cref="ToJson"/>, additionally
+    /// reporting legacy-format migrations found in the source text.
+    /// <para>
+    /// Task 5 removed <c>SubFunction</c> from <see cref="DtcControlParams"/>: the DTC
+    /// step is now clear-only (0x14). A legacy profile's read-style step
+    /// (0x19, <c>SubFunction</c> 0x01/0x02/0x03) silently loses that property on
+    /// deserialize, so the caller is told the step was coerced to clear. This method
+    /// never rewrites the file; re-serializing via <see cref="ToJson"/> naturally
+    /// omits the now-unknown property.
+    /// </para>
+    /// </summary>
+    /// <param name="json">The JSON text. Must not be null/empty.</param>
+    /// <param name="migrationWarnings">Human-readable migration notices (empty when none).</param>
+    /// <exception cref="ArgumentNullException"><paramref name="json"/> is null.</exception>
+    /// <exception cref="JsonException">The string is empty or malformed.</exception>
+    public static FlashProfile FromJson(string json, out IReadOnlyList<string> migrationWarnings)
     {
         ArgumentNullException.ThrowIfNull(json);
         // JsonSerializer.Deserialize on an empty/whitespace string throws JsonException
@@ -99,8 +118,41 @@ public sealed class FlashProfile
         {
             throw new JsonException("FlashProfile JSON is empty.");
         }
-        return JsonSerializer.Deserialize<FlashProfile>(json, JsonOptions)
-               ?? throw new JsonException("FlashProfile deserialized to null.");
+
+        // Pre-scan the raw text: the removed SubFunction is unknown to the typed model,
+        // so only JsonDocument can still see it.
+        var warnings = new List<string>();
+        using (var doc = JsonDocument.Parse(json))
+        {
+            if (doc.RootElement.TryGetProperty(nameof(Steps), out var steps) &&
+                steps.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var step in steps.EnumerateArray())
+                {
+                    if (step.ValueKind != JsonValueKind.Object) continue;
+                    // Only DTC steps carried SubFunction; Kind is serialized numerically.
+                    if (!step.TryGetProperty("Kind", out var kind) ||
+                        kind.ValueKind != JsonValueKind.Number ||
+                        kind.GetInt32() != (int)FlashStepKind.DtcControl)
+                        continue;
+
+                    if (step.TryGetProperty("DtcControl", out var dc) &&
+                        dc.ValueKind == JsonValueKind.Object &&
+                        dc.TryGetProperty("SubFunction", out var sub) &&
+                        sub.ValueKind == JsonValueKind.Number &&
+                        sub.GetInt32() != 0x14)
+                    {
+                        warnings.Add(
+                            $"旧 profile 的读取型 DTC 步骤已改为清除，原 SubFunction=0x{sub.GetInt32():X2} 已忽略。");
+                    }
+                }
+            }
+        }
+
+        var profile = JsonSerializer.Deserialize<FlashProfile>(json, JsonOptions)
+                      ?? throw new JsonException("FlashProfile deserialized to null.");
+        migrationWarnings = warnings;
+        return profile;
     }
 
     /// <summary>

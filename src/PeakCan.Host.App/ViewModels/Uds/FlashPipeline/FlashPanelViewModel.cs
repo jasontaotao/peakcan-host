@@ -829,13 +829,19 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
             // auto-null it AFTER the swap (which would leave EraseSegmentIndex stale
             // and the Erase Segment ComboBox showing the wrong selection).
             SelectedStep = null;
-            CurrentProfile = FlashProfile.FromJson(json);
+            CurrentProfile = FlashProfile.FromJson(json, out var migrationWarnings);
+            // 旧 profile 的读取型 DTC 步骤已被强制改为清除（SubFunction 被丢弃），
+            // 逐条输出以便操作员核对——文件本身不重写。
+            foreach (var warning in migrationWarnings)
+                _logger.LogWarning("{Warning}", warning);
             // RefreshAllSegments runs via OnCurrentProfileChanged; EraseSegmentIndex is
             // now -1 (cleared by OnSelectedStepChanged above) and will re-sync when the
             // operator selects the Erase step again.
             // Phase 2 (spec §8): after profile load, apply ODX defaults to steps still at factory values.
             ApplyOdxDefaultsIfUnset();
             StatusMessage = $"配置已从 {path} 加载";
+            if (migrationWarnings.Count > 0)
+                StatusMessage += $"（{migrationWarnings.Count} 条迁移提示，见日志）";
         }
         catch (JsonException ex)
         {
