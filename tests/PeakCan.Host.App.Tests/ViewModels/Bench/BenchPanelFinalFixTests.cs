@@ -212,6 +212,35 @@ public sealed class BenchPanelFinalFixTests
         h.Vm.Groups[0].BlockedReason.Should().BeNull();
     }
 
+    [Fact]
+    public async Task Late_NonZero_Baseline_Blocks_The_Message_Without_Per_Tick_Retries()
+    {
+        using var h = new BenchPanelHarness(BenchPanelHarness.Doc(
+            Msg("BMS_Status", Sig("Good", 0, 8), Sig("Bad", 8, 8, min: 0, max: 0))));
+        h.Vm.AddSignals(new[] { (0x3A1u, "Good"), (0x3A1u, "Bad") }, BenchCardRole.Ctrl);
+        h.Vm.Groups[0].Cards.Single(c => c.SignalName == "Good").IsArmed = true;
+        (await h.Vm.StartAsync(null)).Should().BeTrue();
+
+        // 启动时没有基线：本拍因缺基线被拒绝（不是阻塞判定），组错误可预期。
+        h.Timers.CreatedCyclicTimers.Single().Fire();
+        h.SendService.Sent.Should().BeEmpty();
+        h.Vm.Groups[0].BlockedReason.Should().BeNull("没有基线时不能预判报文不可发送");
+
+        // 基线晚到且 Bad=5：200ms 轮询必须发现并重建计划。
+        h.PushBaseline(new byte[] { 0, 5, 0, 0, 0, 0, 0, 0 });
+        h.Vm.PollSchedulerStatus();
+
+        h.Vm.Groups[0].BlockedReason.Should().Contain("未声明范围信号 Bad");
+        h.Vm.PlanSnapshot!.Targets.Should().BeEmpty("阻塞组必须从计划快照移除");
+
+        // 清掉旧错误：阻塞后再拍一次不得发送，也不得重新写入组错误。
+        h.Scheduler.ClearGroupError("BMS_Status");
+        h.Timers.CreatedCyclicTimers.Single().Fire();
+        h.SendService.Sent.Should().BeEmpty();
+        h.Vm.PollSchedulerStatus();
+        h.Vm.Groups[0].Error.Should().BeNull("阻塞后 tick 不再重试");
+    }
+
     // ---- 3e 周期中禁用发送一次 ----
 
     [Fact]

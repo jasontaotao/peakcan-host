@@ -516,6 +516,27 @@ public sealed partial class BenchPanelViewModel : ObservableObject
         return null;
     }
 
+    /// <summary>
+    /// 200ms 轮询时同步报文级阻塞原因。只在原因出现/消失时重建计划：
+    /// 覆盖「基线帧晚于启动到达」和「ECU 后来把不可编码信号写回 0」两种情况，
+    /// 又不至于每拍生成新计划快照。
+    /// </summary>
+    private void SyncBlockedReasons()
+    {
+        var channel = _sendService.ActiveChannel?.Id;
+        var changed = false;
+        foreach (var group in Groups)
+        {
+            var reason = group.IsStopped || channel is null
+                ? null
+                : BlockedReasonFor(group, channel.Value);
+            if (string.Equals(group.BlockedReason, reason, StringComparison.Ordinal)) continue;
+            group.BlockedReason = reason;
+            changed = true;
+        }
+        if (changed) RefreshPlan();
+    }
+
     /// <summary>重新发布计划快照（武装/值/分支/停发恢复都必须走这里）。</summary>
     public void RefreshPlan()
         => Volatile.Write(ref _latestPlan, BuildPlan());
@@ -1026,11 +1047,16 @@ public sealed partial class BenchPanelViewModel : ObservableObject
         RefreshStartCommand();
     }
 
-    /// <summary>视图定时器轮询（200ms）：把调度器的不可变状态映射到组头。</summary>
+    /// <summary>
+    /// 视图定时器轮询（200ms）：把调度器的不可变状态映射到组头。
+    /// </summary>
     public void PollSchedulerStatus()
     {
         // 没人别的任务负责通道切换后的重订阅，轮询是 UI 线程上最自然的检查点。
         EnsureChannelSubscriptions();
+        // spec §6：基线帧可能在启动后才到达（或从非 0 变回 0），阻塞判定必须跟着重算。
+        // 只在原因出现/消失时重建计划，避免每 200ms 发新快照、更不在每拍重试。
+        SyncBlockedReasons();
 
         var status = _scheduler.Status;
         foreach (var group in Groups)
