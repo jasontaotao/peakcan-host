@@ -129,6 +129,15 @@ public sealed class PipelineExecutorTests
         // Configurable: failure of the auto-reset safety net (every EcuReset call after the first).
         public Exception? ThrowOnAutoReset { get; set; }
 
+        // Optional: runs while the step's EcuReset call is in flight, so a test can cancel mid-step.
+        public Action? OnEcuResetCall { get; set; }
+
+        // Optional: artificial latency on the auto-reset call, so tests can order timestamps.
+        public TimeSpan AutoResetDelay { get; set; }
+
+        // When the auto-reset safety net started (used to prove step timing was sampled before it).
+        public DateTimeOffset? FirstAutoResetAt { get; private set; }
+
         // Auto-reset safety-net attempts (EcuReset calls after the first). The fake cannot see
         // why the executor calls it, so "not the first EcuReset of this run" is the proxy for
         // "this is the safety-net reset".
@@ -136,9 +145,12 @@ public sealed class PipelineExecutorTests
 
         private int _ecuResetCalls;
 
-        public override Task<byte> EcuResetAsync(byte resetType, CancellationToken ct = default)
+        public override async Task<byte> EcuResetAsync(byte resetType, CancellationToken ct = default)
         {
             Calls.Add(new Call(Op.EcuReset, resetType));
+            OnEcuResetCall?.Invoke();
+            ct.ThrowIfCancellationRequested();
+
             if (++_ecuResetCalls == 1)
             {
                 if (ThrowOnEcuReset is { } stepEx) throw stepEx;
@@ -146,10 +158,13 @@ public sealed class PipelineExecutorTests
             else
             {
                 AutoResetAttempts++;
+                FirstAutoResetAt ??= DateTimeOffset.UtcNow;
+                if (AutoResetDelay > TimeSpan.Zero)
+                    await Task.Delay(AutoResetDelay, ct).ConfigureAwait(false);
                 if (ThrowOnAutoReset is { } autoEx) throw autoEx;
             }
             MaybeThrow();
-            return Task.FromResult((byte)0);
+            return 0;
         }
 
         // Phase 2: TesterPresent with suppress support (keep-alive loop).
@@ -764,5 +779,61 @@ public sealed class PipelineExecutorTests
         summary.Exception.Should().BeOfType<FlashStepException>()
             .Which.InnerException.Should().BeOfType<InvalidOperationException>()
             .Which.Message.Should().Be("step boom");
+    }
+
+    [Fact]
+    public async Task ExecuteDetailed_Cancelled_Mid_Step_Returns_Cancelled_Summary()
+    {
+        var client = new RecordingUdsClient();
+        using var cts = new CancellationTokenSource();
+        client.OnEcuResetCall = cts.Cancel;  // cancel while the step body is running
+        var steps = new[] { Step(FlashStepKind.EcuReset) };
+
+        var summary = await PipelineExecutor.ExecuteDetailedAsync(client, steps,
+            (_, _) => null, null, progress: null, ct: cts.Token);
+
+        summary.Outcome.Should().Be(FlashRunOutcome.Cancelled);
+        summary.Steps.Should().ContainSingle().Which.Outcome.Should().Be(FlashRunOutcome.Cancelled);
+        summary.AutoReset.Attempted.Should().BeFalse("cancellation is operator intent, not a failure");
+        summary.Exception.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task ExecuteDetailed_PreCancelled_Token_Returns_Cancelled_Summary_Without_Steps()
+    {
+        var client = new RecordingUdsClient();
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        var steps = new[] { Step(FlashStepKind.SessionControl) };
+
+        var summary = await PipelineExecutor.ExecuteDetailedAsync(client, steps,
+            (_, _) => null, null, progress: null, ct: cts.Token);
+
+        summary.Outcome.Should().Be(FlashRunOutcome.Cancelled);
+        summary.Steps.Should().BeEmpty("the first step never started");
+        summary.AutoReset.Attempted.Should().BeFalse();
+        summary.Exception.Should().BeNull();
+        client.Calls.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task ExecuteDetailed_Failed_Step_EndedAt_Is_Sampled_Before_AutoReset()
+    {
+        // A slow safety-net reset must not inflate the failed step's measured duration.
+        var client = new RecordingUdsClient
+        {
+            ThrowOnEcuReset = new InvalidOperationException("step boom"),
+            AutoResetDelay = TimeSpan.FromMilliseconds(25),
+        };
+        var steps = new[] { Step(FlashStepKind.EcuReset) };
+
+        var summary = await PipelineExecutor.ExecuteDetailedAsync(client, steps,
+            (_, _) => null, null, progress: null, ct: default);
+
+        var failed = summary.Steps.Single();
+        failed.Outcome.Should().Be(FlashRunOutcome.Failed);
+        client.FirstAutoResetAt.Should().NotBeNull();
+        failed.EndedAt.Should().BeOnOrBefore(client.FirstAutoResetAt!.Value,
+            "EndedAt must be sampled when the exception surfaced, before the safety-net reset");
     }
 }

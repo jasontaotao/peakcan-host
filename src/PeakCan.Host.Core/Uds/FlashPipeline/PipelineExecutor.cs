@@ -206,6 +206,9 @@ public static partial class PipelineExecutor
                     }
                     catch (Exception ex)
                     {
+                        // Sample the failure time HERE: a slow auto-reset below must not be
+                        // counted as part of the failed step's duration.
+                        var failedAt = DateTimeOffset.UtcNow;
                         var service = ServiceFor(step.Kind);
                         var stepFailure = ex as FlashStepException
                             ?? new FlashStepException(
@@ -236,7 +239,7 @@ public static partial class PipelineExecutor
 
                         progress?.Report(MakeProgress(i, total, step.Kind, FlashStatus.Failed, message: ex.Message));
                         results.Add(new FlashStepResult(
-                            i + 1, step.Kind, started, DateTimeOffset.UtcNow, stepOutcome,
+                            i + 1, step.Kind, started, failedAt, stepOutcome,
                             stepFailure.Service, stepFailure.Address, stepFailure.BlockIndex,
                             new FlashFailureInfo(
                                 stepFailure.StepIndex, stepFailure.Kind, stepFailure.Service,
