@@ -78,19 +78,20 @@ public sealed class FlashPanelViewModelTests
     }
 
     /// <summary>
-    /// 在 DownloadTransfer 的 TransferData 上挂起、放行后抛指定异常的客户端。进度回调是
-    /// 异步 Post，"当前步骤名"只能在一个确定的时刻断言（步骤已在执行、运行尚未结束），
-    /// 不能等运行结束后再猜 Post 有没有被处理。
+    /// 在 DownloadTransfer 的 TransferData 上挂起、放行后抛指定异常的客户端。
+    /// <see cref="Entered"/> 在进入 TransferData 时置位：测试 await 这个信号而不是轮询
+    /// "运行中"状态（固定超时轮询在机器负载高时会假红）。
     /// </summary>
     private sealed class GatedFailingTransferUdsClient(Exception failure) : FastPositiveUdsClient
     {
+        public readonly TaskCompletionSource<bool> Entered =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
         public readonly TaskCompletionSource<bool> Gate =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public volatile bool Reached;
 
         public override async Task TransferDataAsync(byte blockSequenceCounter, byte[] data, CancellationToken ct = default)
         {
-            Reached = true;
+            Entered.TrySetResult(true);
             await Gate.Task.ConfigureAwait(false);
             throw failure;
         }
@@ -140,6 +141,13 @@ public sealed class FlashPanelViewModelTests
     /// </summary>
     private sealed class StallingTransferUdsClient : UdsClient
     {
+        /// <summary>
+        /// 进入 TransferDataAsync 时置位。测试 await 这个信号来确认"运行已停在下载传输中"，
+        /// 取代对 IsFlashing 的固定超时轮询（高负载下轮询会假红）。
+        /// </summary>
+        public readonly TaskCompletionSource<bool> Entered =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
         public StallingTransferUdsClient() : base(
             new IsoTpLayer(new CanIdConfig { RequestId = 0x7E0, ResponseId = 0x7E8 }, _ => { }),
             new UdsTimer())
@@ -158,6 +166,7 @@ public sealed class FlashPanelViewModelTests
             => Task.FromResult(16);
         public override async Task TransferDataAsync(byte blockSequenceCounter, byte[] data, CancellationToken ct = default)
         {
+            Entered.TrySetResult(true);
             // Hold the executor on the first TransferData block until the token cancels.
             // StopForWindowClose cancels FlashPanelViewModel._runCts; that token is the
             // one PipelineExecutor passes here, so this await resumes with cancellation
@@ -177,7 +186,9 @@ public sealed class FlashPanelViewModelTests
     private sealed class StallingFlashStack : ISecondaryFlashStack
     {
         public readonly List<string> CallOrder = new();
-        public UdsClient Client { get; } = new StallingTransferUdsClient();
+        // 暴露具体类型，测试才能 await TransferClient.Entered（进入 TransferData 的信号）。
+        public StallingTransferUdsClient TransferClient { get; } = new();
+        public UdsClient Client => TransferClient;
         public IsoTpLayer Transport { get; } = new(new CanIdConfig { RequestId = 0x7E2, ResponseId = 0x7EA }, _ => { });
         public void AttachToRouter() => CallOrder.Add("attach");
         public void DetachFromRouter() => CallOrder.Add("detach");
@@ -1691,6 +1702,7 @@ public sealed class FlashPanelViewModelTests
         await File.WriteAllBytesAsync(tmp, new byte[] { 1, 2, 3, 4 });
         var client = new GatedFailingTransferUdsClient(
             new UdsTransferDataSequenceException(1, 0x99, new byte[] { 0x99 }));
+        var originalContext = SynchronizationContext.Current;
         try
         {
             var dl = ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.DownloadTransfer);
@@ -1698,12 +1710,14 @@ public sealed class FlashPanelViewModelTests
             dl.MemoryAddress = 0x0800_0000;
             ctx.Factory.ClientOverride = client;
 
+            // 进度回调走 Progress<T> 的 Post。用内联 Post 的上下文：Report 返回时 OnProgress
+            // 已执行完，因此 fake 的 Entered 信号到达时步骤名必然已落值——事件驱动，不轮询。
+            SynchronizationContext.SetSynchronizationContext(new RecordingSyncContext());
             var run = ctx.Vm.StartAsync();
-            await WaitFor(() => client.Reached, millisecondsTimeout: 2000);
-            // 步骤正在执行、运行尚未结束时等待进度落地——此刻的步骤名必须是 DownloadTransfer。
-            await WaitFor(
-                () => ctx.Vm.CurrentStepName == UdsDisplayText.StepKindText(FlashStepKind.DownloadTransfer),
-                millisecondsTimeout: 2000);
+            await client.Entered.Task;  // 运行确实停在 DownloadTransfer
+
+            ctx.Vm.CurrentStepName.Should().Be(UdsDisplayText.StepKindText(FlashStepKind.DownloadTransfer),
+                "fake 已进入该步骤的 TransferData，当前步骤名必须已指向它");
 
             client.Gate.TrySetResult(true);
             await run;
@@ -1714,6 +1728,7 @@ public sealed class FlashPanelViewModelTests
         }
         finally
         {
+            SynchronizationContext.SetSynchronizationContext(originalContext);
             client.Gate.TrySetResult(true);
             File.Delete(tmp);
         }
@@ -1886,19 +1901,25 @@ public sealed class FlashPanelViewModelTests
         await File.WriteAllBytesAsync(dl.FirmwarePath, new byte[] { 1, 2, 3, 4 });
         dl.MemoryAddress = 0x0800_0000u;
         vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.SecurityAccess).SecurityAccess!.ManualKeyHex = "AABBCCDD";
+        var originalContext = SynchronizationContext.Current;
         try
         {
+            // 进度回调走 Progress<T> 的 Post；内联 Post 让 Report 返回时步骤名已落值，
+            // 于是下方 Entered 信号到达即可直接断言，取代对 IsFlashing/CurrentStepName 的轮询。
+            SynchronizationContext.SetSynchronizationContext(new RecordingSyncContext());
+
             // Kick the run off; it parks inside PipelineExecutor on the first TransferData
             // (StallingTransferUdsClient blocks until the run's ct cancels).
             var run = vm.StartCommand.ExecuteAsync(null);
-            await WaitFor(() => vm.IsFlashing, millisecondsTimeout: 2000);
+            // Build 是 StartAsync 同步前缀的一部分，返回时副栈已经建好。
+            var stalling = factory.LastStack.TransferClient;
+            await stalling.Entered.Task;
+
             vm.IsFlashing.Should().BeTrue("the run must be genuinely in-flight before the window closes");
             factory.LastStack.CallOrder.Should().Contain("attach",
                 "the secondary stack was built + attached before the executor parked");
-            // 运行停在 DownloadTransfer：取消后"当前步骤"应保留在这个名字上（Task 7）。
-            await WaitFor(
-                () => vm.CurrentStepName == UdsDisplayText.StepKindText(FlashStepKind.DownloadTransfer),
-                millisecondsTimeout: 2000);
+            vm.CurrentStepName.Should().Be(UdsDisplayText.StepKindText(FlashStepKind.DownloadTransfer),
+                "运行停在 DownloadTransfer");
 
             // Window-level halt (UdsWindow.Unloaded path): cancel in-flight.
             vm.StopForWindowClose();
@@ -1923,6 +1944,7 @@ public sealed class FlashPanelViewModelTests
         }
         finally
         {
+            SynchronizationContext.SetSynchronizationContext(originalContext);
             if (File.Exists(dl.FirmwarePath)) File.Delete(dl.FirmwarePath);
         }
     }
