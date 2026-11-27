@@ -365,6 +365,15 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
             return Task.CompletedTask;
         }
 
+        // 警告不阻断，但必须有落点：写日志供事后定位（UI 仍正常启动刷写）。
+        var warnings = preflight.Issues
+            .Where(i => i.Severity == PreflightSeverity.Warning).ToList();
+        if (warnings.Count > 0)
+        {
+            _logger.LogWarning("Flash preflight warnings: {Warnings}",
+                string.Join("；", warnings.Select(w => w.Message)));
+        }
+
         var secStep = enabled.FirstOrDefault(s => s.Kind == FlashStepKind.SecurityAccess);
 
         var snapshots = enabled.Select(ToSnapshot).ToList();

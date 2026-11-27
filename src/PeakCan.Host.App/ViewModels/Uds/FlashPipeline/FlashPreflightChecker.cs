@@ -1,3 +1,5 @@
+using System.Collections.ObjectModel;
+using System.IO;
 using PeakCan.Host.Core.Uds.FlashPipeline;
 
 namespace PeakCan.Host.App.ViewModels.Uds.FlashPipeline;
@@ -129,6 +131,9 @@ public static class FlashPreflightChecker
         }
 
         // ---- 4. Erase / Verify：段索引越界 ----
+        // Verify 未配置时执行器会静默跳过（ExecuteVerifyAsync 的 isConfigured 分支），
+        // 这里有意改为阻断：配置了 Verify 却引用不存在的段属于操作员配置错误，
+        // 不应以“静默跳过”收场（可信闭环要消灭的就是这种降级）。
         for (int i = 0; i < enabled.Count; i++)
         {
             var step = enabled[i];
@@ -148,6 +153,8 @@ public static class FlashPreflightChecker
         // ---- 5. 固件一次性解析（仅无阻断项时） ----
         if (blockers.Count == 0)
         {
+            // 同一 FirmwarePath 被多个 DownloadTransfer 引用时只读盘/解析一次。
+            var firmwareByPath = new Dictionary<string, FirmwareImage>(StringComparer.Ordinal);
             for (int i = 0; i < enabled.Count; i++)
             {
                 var step = enabled[i];
@@ -155,11 +162,15 @@ public static class FlashPreflightChecker
 
                 try
                 {
-                    var image = ResolveFirmware(step, segments);
+                    var image = ResolveFirmware(step, segments, firmwareByPath);
                     if (image is not null)
                         firmwareByStep[i] = image;
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (ex is IOException
+                                               or FormatException
+                                               or ArgumentException
+                                               or InvalidOperationException
+                                               or UnauthorizedAccessException)
                 {
                     Blocker(i, step.Kind.ToString(), $"固件解析失败：{ex.Message}");
                 }
@@ -184,7 +195,9 @@ public static class FlashPreflightChecker
         var issues = new List<PreflightIssue>(blockers.Count + warnings.Count);
         issues.AddRange(blockers);
         issues.AddRange(warnings);
-        return new PreflightResult(issues, firmwareByStep);
+        return new PreflightResult(
+            issues,
+            new ReadOnlyDictionary<int, FirmwareImage>(firmwareByStep));
     }
 
     private static void CheckSecurityAccess(
@@ -246,7 +259,10 @@ public static class FlashPreflightChecker
         }
     }
 
-    private static FirmwareImage? ResolveFirmware(FlashStep step, List<Segment> segments)
+    private static FirmwareImage? ResolveFirmware(
+        FlashStep step,
+        List<Segment> segments,
+        Dictionary<string, FirmwareImage> firmwareByPath)
     {
         // Phase 2 主路径：FirmwareFiles + SegmentIndex（与 LoadAllFirmwareAsync 一致）。
         if (step.Download is { SegmentIndex: >= 0 } download)
@@ -256,11 +272,16 @@ public static class FlashPreflightChecker
         }
 
         // Phase 1.1 兼容路径：按 FirmwarePath 读盘并摊平所有段。
+        // 同一路径被多个步骤引用时复用首次解析结果，避免重复读盘。
         if (string.IsNullOrWhiteSpace(step.FirmwarePath))
             return null;
+        if (firmwareByPath.TryGetValue(step.FirmwarePath, out var cached))
+            return cached;
 
         var file = FirmwareFileParser.ParseFile(step.FirmwarePath);
         var allBytes = file.Segments.SelectMany(s => s.Data).ToArray();
-        return FirmwareFileParser.Parse(allBytes);
+        var parsed = FirmwareFileParser.Parse(allBytes);
+        firmwareByPath[step.FirmwarePath] = parsed;
+        return parsed;
     }
 }

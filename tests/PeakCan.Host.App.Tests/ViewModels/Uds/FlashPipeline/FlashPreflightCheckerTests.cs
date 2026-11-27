@@ -16,13 +16,22 @@ public class FlashPreflightCheckerTests
 
     private static FlashStep Step(FlashStepKind kind) => new(kind) { IsEnabled = true };
 
+    private static FlashStep ValidManualSecurityAccess()
+    {
+        var sec = Step(FlashStepKind.SecurityAccess);
+        sec.SecurityAccess!.Mode = SecurityAccessMode.Manual;
+        sec.SecurityAccess.ManualKeyHex = "AABB";
+        return sec;
+    }
+
     [Fact]
     public void NoEnabledSteps_IsBlocker()
     {
         var disabled = new FlashStep(FlashStepKind.EcuReset) { IsEnabled = false };
         var result = FlashPreflightChecker.Check(ProfileWith(disabled),
             Array.Empty<FlashStep>(), 0x7E8, _ => true);
-        result.Issues.Should().Contain(i => i.Severity == PreflightSeverity.Blocker);
+        result.Issues.Should().Contain(i => i.Severity == PreflightSeverity.Blocker
+            && i.Message.Contains("没有已启用的步骤"));
     }
 
     [Fact]
@@ -81,8 +90,62 @@ public class FlashPreflightCheckerTests
     {
         var dl = Step(FlashStepKind.DownloadTransfer);
         dl.Download!.SegmentIndex = 5;
-        var result = FlashPreflightChecker.Check(ProfileWith(), new[] { dl }, 0x7E8, _ => true);
-        result.Issues.Should().Contain(i => i.Severity == PreflightSeverity.Blocker);
+        var result = FlashPreflightChecker.Check(ProfileWith(),
+            new[] { ValidManualSecurityAccess(), dl }, 0x7E8, _ => true);
+        result.Issues.Should().Contain(i => i.Severity == PreflightSeverity.Blocker
+            && i.Message.Contains("SegmentIndex"));
         result.FirmwareByStep.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void VerifyWithoutSegments_IsBlocker()
+    {
+        // Verify 的默认 SegmentIndex 是 0；没有任何 FirmwareFiles 时引用必然越界。
+        // 执行器会静默跳过未配置的 Verify，这里有意改为阻断（配置错误不应静默收场）。
+        var verify = Step(FlashStepKind.Verify);
+
+        var result = FlashPreflightChecker.Check(ProfileWith(),
+            new[] { ValidManualSecurityAccess(), verify }, 0x7E8, _ => true);
+
+        result.Issues.Should().Contain(i => i.Severity == PreflightSeverity.Blocker
+            && i.Message.Contains("Verify")
+            && i.Message.Contains("SegmentIndex"));
+    }
+
+    [Fact]
+    public void EraseSegmentIndexOutOfRange_IsBlocker()
+    {
+        var erase = Step(FlashStepKind.Erase);
+        erase.RoutineControl!.SegmentIndex = 3;
+
+        var result = FlashPreflightChecker.Check(ProfileWith(),
+            new[] { ValidManualSecurityAccess(), erase }, 0x7E8, _ => true);
+
+        result.Issues.Should().Contain(i => i.Severity == PreflightSeverity.Blocker
+            && i.Message.Contains("Erase")
+            && i.Message.Contains("SegmentIndex 3"));
+    }
+
+    [Fact]
+    public void FirmwareByStep_ContainsOnlyDownloadIndex_WithParsedBytes()
+    {
+        var segmentData = new byte[] { 0xDE, 0xAD, 0xBE, 0xEF };
+        var profile = ProfileWith();
+        profile.FirmwareFiles.Add(new FirmwareFile("app.bin", FirmwareFormat.RawBinary,
+            new[] { new Segment(0x0800_0000u, segmentData) }));
+
+        var dl = Step(FlashStepKind.DownloadTransfer);
+        dl.Download!.SegmentIndex = 0;
+        var reset = Step(FlashStepKind.EcuReset);
+
+        // SecurityAccess 追加在末尾：预检要求它存在，同时保持 DownloadTransfer 的索引为 1。
+        var result = FlashPreflightChecker.Check(profile,
+            new[] { reset, dl, ValidManualSecurityAccess() }, 0x7E8, _ => true);
+
+        result.FirmwareByStep.Should().ContainSingle();
+        result.FirmwareByStep.Should().ContainKey(1,
+            "key 是 DownloadTransfer 在已启用列表中的 0 基索引");
+        result.FirmwareByStep[1].Data.Should().Equal(segmentData);
+        result.FirmwareByStep[1].Length.Should().Be((uint)segmentData.Length);
     }
 }
