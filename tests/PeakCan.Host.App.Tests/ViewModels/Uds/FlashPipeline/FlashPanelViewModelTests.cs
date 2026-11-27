@@ -2065,4 +2065,139 @@ public sealed class FlashPanelViewModelTests
             if (File.Exists(dl.FirmwarePath)) File.Delete(dl.FirmwarePath);
         }
     }
+
+    // ---- Task 8: 报告组装与导出 ----
+
+    /// <summary>同一套成功路径准备：禁用可选步骤、给 Download 一个真实临时固件。</summary>
+    private static async Task<string> PrepareSuccessfulRun(FlashPanelViewModel vm)
+    {
+        foreach (var step in vm.CurrentProfile.Steps.Where(s =>
+                     s.Kind is FlashStepKind.FlashDriverDownload or FlashStepKind.DependencyCheck))
+            step.IsEnabled = false;
+        var dl = vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.DownloadTransfer);
+        dl.FirmwarePath = Path.Combine(Path.GetTempPath(), $"report_{Guid.NewGuid():N}.bin");
+        await File.WriteAllBytesAsync(dl.FirmwarePath, new byte[] { 1, 2, 3, 4 });
+        // Phase 2 主路径：段引用让冻结上下文带上 FirmwareFiles（报告固件条目的来源）。
+        vm.CurrentProfile.FirmwareFiles.Add(FirmwareFileParser.ParseFile(dl.FirmwarePath));
+        dl.Download!.SegmentIndex = 0;
+        dl.MemoryAddress = 0x0800_0000u;
+        vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.SecurityAccess)
+            .SecurityAccess!.ManualKeyHex = "AABBCCDD";
+        return dl.FirmwarePath;
+    }
+
+    [Fact]
+    public void ExportReportCommand_Is_Disabled_Before_Any_Run()
+    {
+        var ctx = Create();
+        ctx.Vm.LastReport.Should().BeNull("没跑过就没有可导出的报告");
+        ctx.Vm.ExportReportCommand.CanExecute(null).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Successful_Run_Builds_Report_And_Exports_Json_And_Markdown()
+    {
+        var jsonPath = Path.Combine(Path.GetTempPath(), $"flashreport_{Guid.NewGuid():N}.json");
+        var mdPath = Path.ChangeExtension(jsonPath, ".md");
+        var dialog = new FakeFileDialogService();
+        var ctx = Create(fileDialog: dialog);
+        var firmwarePath = await PrepareSuccessfulRun(ctx.Vm);
+        try
+        {
+            await ctx.Vm.StartCommand.ExecuteAsync(null);
+
+            ctx.Vm.LastReport.Should().NotBeNull("成功跑完必须留下可导出的报告");
+            ctx.Vm.LastReport!.RunId.Should().Be(ctx.Vm.RunContext!.RunId);
+            ctx.Vm.LastReport.Outcome.Should().Be("成功");
+            ctx.Vm.LastReport.Firmware.Single().Path.Should().Be(firmwarePath);
+            ctx.Vm.ExportReportCommand.CanExecute(null).Should().BeTrue("空闲且已有报告时可导出");
+
+            dialog.NextSaveResult = jsonPath;
+            await ctx.Vm.ExportReportCommand.ExecuteAsync(null);
+            File.Exists(jsonPath).Should().BeTrue("选 .json 必须写 JSON");
+            var json = await File.ReadAllTextAsync(jsonPath);
+            json.Should().Contain(ctx.Vm.LastReport.RunId.ToString()).And.NotContain("AABBCCDD");
+
+            dialog.NextSaveResult = mdPath;
+            await ctx.Vm.ExportReportCommand.ExecuteAsync(null);
+            File.Exists(mdPath).Should().BeTrue("选 .md 必须写 Markdown");
+            var md = await File.ReadAllTextAsync(mdPath);
+            md.Should().Contain("刷写报告").And.Contain(ctx.Vm.LastReport.RunId.ToString())
+                .And.NotContain("AABBCCDD");
+        }
+        finally
+        {
+            if (File.Exists(firmwarePath)) File.Delete(firmwarePath);
+            if (File.Exists(jsonPath)) File.Delete(jsonPath);
+            if (File.Exists(mdPath)) File.Delete(mdPath);
+        }
+    }
+
+    [Fact]
+    public async Task Export_Report_Cancel_Is_NoOp()
+    {
+        var dialog = new FakeFileDialogService { NextSaveResult = null };
+        var ctx = Create(fileDialog: dialog);
+        var firmwarePath = await PrepareSuccessfulRun(ctx.Vm);
+        try
+        {
+            await ctx.Vm.StartCommand.ExecuteAsync(null);
+            var runId = ctx.Vm.LastReport!.RunId;
+
+            await ctx.Vm.ExportReportCommand.ExecuteAsync(null);
+
+            ctx.Vm.LastReport.RunId.Should().Be(runId, "取消保存不得改动报告");
+            ctx.Vm.StatusMessage.Should().NotContain("报告已保存", "取消不是失败，也不该谎报成功");
+        }
+        finally
+        {
+            if (File.Exists(firmwarePath)) File.Delete(firmwarePath);
+        }
+    }
+
+    [Fact]
+    public async Task Report_Records_Teardown_Failure_Without_Changing_Main_Outcome()
+    {
+        var ctx = Create();
+        var firmwarePath = await PrepareSuccessfulRun(ctx.Vm);
+        ctx.Factory.NextStackThrowsOnDetach = true;
+        try
+        {
+            await ctx.Vm.StartCommand.ExecuteAsync(null);
+
+            ctx.Vm.Status.Should().Be(FlashStatus.Success, "teardown 与主结果是平级的");
+            ctx.Vm.LastReport.Should().NotBeNull();
+            ctx.Vm.LastReport!.Outcome.Should().Be("成功", "teardown 失败不得改写报告主结果");
+            ctx.Vm.LastReport.Teardown.Should().Contain("detach failed",
+                "报告必须如实记录收尾失败");
+        }
+        finally
+        {
+            if (File.Exists(firmwarePath)) File.Delete(firmwarePath);
+        }
+    }
+
+    [Fact]
+    public async Task Preflight_Failure_Clears_Previous_Report()
+    {
+        var ctx = Create();
+        var firmwarePath = await PrepareSuccessfulRun(ctx.Vm);
+        try
+        {
+            await ctx.Vm.StartCommand.ExecuteAsync(null);
+            ctx.Vm.LastReport.Should().NotBeNull();
+
+            // 第二轮预检阻断（Manual 模式空密钥），不得让上一轮报告继续可导出。
+            ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.SecurityAccess)
+                .SecurityAccess!.ManualKeyHex = string.Empty;
+            await ctx.Vm.StartCommand.ExecuteAsync(null);
+
+            ctx.Vm.LastReport.Should().BeNull("新一轮开始即清空旧报告，预检失败也不能留着");
+            ctx.Vm.ExportReportCommand.CanExecute(null).Should().BeFalse();
+        }
+        finally
+        {
+            if (File.Exists(firmwarePath)) File.Delete(firmwarePath);
+        }
+    }
 }

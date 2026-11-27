@@ -202,6 +202,8 @@
                     <DockPanel.Resources>
                         <!-- Local copies so tests don't depend on App.xaml initialization -->
                         <conv:NullToVisibilityConverter x:Key="NullToVisibilityConverter"/>
+                        <!-- Task 8: 「当前步骤」行按名称非空显示；本页本地注册，测试不加载 App.xaml。 -->
+                        <conv:NonEmptyStringToVisibilityConverter x:Key="NonEmptyStringToVisibilityConverter"/>
                         <conv:InverseNullToVisibilityConverter x:Key="InverseNullToVisibilityConverter"/>
                         <conv:NullToBooleanConverter x:Key="NullToBooleanConverter"/>
                         <conv:InverseNullToBooleanConverter x:Key="InverseNullToBooleanConverter"/>
@@ -215,13 +217,16 @@
                         <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
                             <Button Content="启动"  Command="{Binding Flash.StartCommand}" Padding="8,3" MinWidth="72" Margin="0,0,8,0"/>
                             <Button Content="停止"   Command="{Binding Flash.StopCommand}"  Padding="8,3" MinWidth="72" Margin="0,0,8,0"/>
+                            <Button Content="导出报告" Command="{Binding Flash.ExportReportCommand}" Padding="8,3" MinWidth="80" Margin="0,0,8,0"
+                                    ToolTip="把最近一次运行的报告保存为 JSON 或 Markdown（不含密钥/seed）"/>
                             <TextBlock VerticalAlignment="Center" FontFamily="Consolas">
                                 <Run Text="状态："/><Run Text="{Binding Flash.StatusMessage, Mode=OneWay}"/>
                             </TextBlock>
                         </StackPanel>
                         <!-- Task 7: 当前步骤（x/y + 中文名）在状态行下方持续可见；
                              失败时下面一行显示结构化位置（服务/地址/块/NRC），无失败明细时整行收起。 -->
-                        <TextBlock Margin="0,0,0,4" FontFamily="Consolas">
+                        <TextBlock Margin="0,0,0,4" FontFamily="Consolas"
+                                   Visibility="{Binding Flash.CurrentStepName, Converter={StaticResource NonEmptyStringToVisibilityConverter}}">
                             <Run Text="当前步骤 "/><Run Text="{Binding Flash.CurrentStepIndex, Mode=OneWay}"/><Run Text="/"/><Run Text="{Binding Flash.TotalSteps, Mode=OneWay}"/><Run Text="："/><Run Text="{Binding Flash.CurrentStepName, Mode=OneWay}"/>
                         </TextBlock>
                         <TextBlock Margin="0,0,0,8" TextWrapping="Wrap" Foreground="{StaticResource Error}"

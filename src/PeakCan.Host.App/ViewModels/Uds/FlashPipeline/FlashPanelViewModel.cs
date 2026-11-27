@@ -118,6 +118,14 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
     /// 只由 <see cref="FlashFailureInfo"/> 的结构化字段拼装，空字段省略。
     /// </summary>
     [ObservableProperty] private string _failureDetailText = string.Empty;
+
+    /// <summary>
+    /// 最近一次运行生成的可导出报告（Task 8）。每轮启动清空；运行结束在 UI 线程写入。
+    /// 预检/建栈阶段直接失败时保持 null——没有执行器结果，不伪造报告。
+    /// </summary>
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(ExportReportCommand))]
+    private FlashReport? _lastReport;
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(RemoveStepCommand))]
     [NotifyCanExecuteChangedFor(nameof(SelectDllCommand))]
@@ -418,6 +426,7 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
             // Task 7: 每轮开始清掉上一轮的步骤/失败位置/明细与 summary。否则上一轮的失败
             // 会跟着新一轮展示，报告也会拿到过期摘要（预检失败路径不会写入新的 summary）。
             LastSummary = null;
+            LastReport = null;
             LastFailure = null;
             FailedStepIndex = -1;
             FailedStepName = string.Empty;
@@ -587,6 +596,9 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
         int finalFailedStepIndex = -1;
         string finalFailedStepName = string.Empty;
         string finalFailureDetail = string.Empty;
+        // Task 8: 主结果的真实 outcome。不能用 FlashStatus 反推——Timeout 在 UI 里被压成 Failed，
+        // 报告必须保留超时语义。执行器摘要优先，异常/取消路径在这里兜底。
+        FlashRunOutcome? finalOutcome = null;
         try
         {
             // 段地址解析走冻结的扁平段列表（与 ToSnapshot 的 SegmentIndex 同一顺序）。
@@ -608,6 +620,7 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
 
             // Task 8 的报告要复用本轮摘要；同时从中取失败步骤的结构化位置。
             LastSummary = summary;
+            finalOutcome = summary.Outcome;
             var failedStep = summary.Steps.FirstOrDefault(s => s.Failure is not null);
             if (failedStep is not null)
             {
@@ -643,6 +656,7 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
         catch (OperationCanceledException)
         {
             // 防御：ExecuteDetailedAsync 已把取消收进 summary；这里兜住执行器之外的取消。
+            finalOutcome = FlashRunOutcome.Cancelled;
             finalStatus = FlashStatus.Cancelled;
             finalStatusMessage = MapProgressMessage(FlashStatus.Cancelled, null, StatusMessage);
         }
@@ -650,6 +664,7 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
         {
             _logger.LogError(ex, "Flash run failed.");
             terminalException = ex;
+            finalOutcome = FlashRunOutcome.Failed;
             finalStatus = FlashStatus.Failed;
             finalStatusMessage = ex.Message;
         }
@@ -664,6 +679,26 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
             // teardown 包 try/catch：失败只记录到 LastTeardown（Task 8 报告用），
             // 不改写主 Status —— teardown 与主结果/自动复位是平级的。
             LastTeardown = TeardownStack(stack);
+            // Task 8: 组装主结果。主 outcome / auto-reset / teardown 是平级的三个结果，
+            // teardown 失败只体现在 Teardown 字段，不改写主 outcome。
+            var summary = LastSummary;
+            var runResult = new FlashRunResult(
+                context.RunId,
+                summary?.Outcome ?? finalOutcome ?? FlashRunOutcome.Failed,
+                summary?.Steps ?? Array.Empty<FlashStepResult>(),
+                summary?.AutoReset ?? new FlashAutoResetResult(false, false, null),
+                LastTeardown ?? new FlashTeardownResult(true, null));
+            // 报告构造可能扫整个固件算 SHA-256，放在线程池侧；赋值再回 UI 线程（会发 PropertyChanged）。
+            // 构造失败不能让终态结算失败——报告缺席时导出命令保持禁用。
+            FlashReport? report = null;
+            try
+            {
+                report = FlashReportFactory.Create(context, runResult);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to build the flash report; export stays disabled.");
+            }
             // 先释放启动占位（同步执行体，不依赖 UI 回调），再同步复位终态并 settle tcs：
             // CurrentRunTask 的完成必须晚于副栈清理、Status/IsFlashing、_startGate=0。
             Interlocked.Exchange(ref _startGate, 0);
@@ -700,6 +735,8 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
                         // 让操作者能定位停在哪一步。
                         if (status == FlashStatus.Success) CurrentStepName = string.Empty;
                     });
+                    // Task 8: LastReport 同样只能从 UI 线程写（绑定属性）；构造已在后台完成。
+                    RunTerminalGuarded(() => LastReport = report);
                 }
                 finally
                 {
@@ -1075,6 +1112,40 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
     }
 
     /// <summary>
+    /// 导出最近一次运行的报告（Task 8）。按保存对话框返回的扩展名选择 JSON 或 Markdown；
+    /// 报告本身只有白名单字段，不写密钥/seed。写文件失败走 StatusMessage，不穿出 RelayCommand。
+    /// </summary>
+    [RelayCommand(CanExecute = nameof(CanExportReport))]
+    private async Task ExportReportAsync()
+    {
+        var report = LastReport;
+        if (report is null) return;
+
+        var path = _fileDialog.ShowSaveDialog(
+            "刷写报告 (*.json)|*.json|Markdown (*.md)|*.md", ".json", null);
+        if (path is null) return;  // user cancelled
+
+        try
+        {
+            var content = IOPath.GetExtension(path).Equals(".md", StringComparison.OrdinalIgnoreCase)
+                ? FlashReportWriter.ToMarkdown(report)
+                : FlashReportWriter.ToJson(report);
+            // 不 ConfigureAwait(false)：延续要回到 UI 线程写 StatusMessage（绑定属性）。
+            await File.WriteAllTextAsync(path, content);
+            StatusMessage = $"报告已保存到 {path}";
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to export the flash report to {Path}", path);
+            Status = FlashStatus.Failed;
+            StatusMessage = $"报告导出失败：{ex.Message}";
+        }
+    }
+
+    /// <summary>仅当有空闲且存在最近一次报告时可导出。</summary>
+    private bool CanExportReport() => LastReport is not null && !IsFlashing;
+
+    /// <summary>
     /// Guard for profile persistence operations (Save/Load). True when idle — loading a profile
     /// mid-flash would race the in-flight run's step iteration. Logically equivalent to
     /// CanAddStep but semantically named for the persistence use case.
@@ -1087,6 +1158,9 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
         OnPropertyChanged(nameof(StopCommand));
         StartCommand.NotifyCanExecuteChanged();
         StopCommand.NotifyCanExecuteChanged();
+        // IsFlashing 不在 ExportReportCommand 的 NotifyCanExecuteChangedFor 列表里（那个特性是手维护
+        // 的一长串），这里与 Start/Stop 一起显式刷新；LastReport 的变更由自身特性触发。
+        ExportReportCommand.NotifyCanExecuteChanged();
     }
 
     private void OnProgress(FlashProgress p)

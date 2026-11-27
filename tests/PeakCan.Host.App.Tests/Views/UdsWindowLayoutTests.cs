@@ -331,4 +331,52 @@ public sealed class UdsWindowLayoutTests
                     .Contains("CurrentProfile.Steps", StringComparison.Ordinal),
                 "步骤列表必须在锁定范围内");
     }
+
+    /// <summary>
+    /// <b>报告导出按钮（Task 8）。</b>它属于运行后的动作，不是配置：必须在启动/停止旁、
+    /// 配置锁容器之外，否则刷写中被禁用就无法导出刚跑完那轮的报告。
+    /// </summary>
+    [Fact]
+    public void Flash_Exposes_Report_Export_Outside_The_Config_Lock()
+    {
+        var tab = UdsWindow().Descendants(P + "TabItem")
+            .Single(t => (string?)t.Attribute("Header") == "刷写");
+
+        var export = tab.Descendants(P + "Button")
+            .SingleOrDefault(b => (string?)b.Attribute("Content") == "导出报告");
+        export.Should().NotBeNull("结束后必须能导出报告");
+        ((string?)export!.Attribute("Command")).Should().Be("{Binding Flash.ExportReportCommand}",
+            "绑定名写错时 WPF 静默失败，按钮点了没反应");
+
+        export.Ancestors()
+            .Should().NotContain(e => (string?)e.Attribute("IsEnabled") == "{Binding Flash.IsConfigEditable}",
+                "导出报告不是配置操作，不能随配置一起锁住");
+    }
+
+    /// <summary>
+    /// <b>「当前步骤」行（Task 8 修复 Task 7 遗留）。</b>成功后 <c>CurrentStepName</c> 被清空，
+    /// 但 x/y 仍在，原实现会留一行「当前步骤 5/5：」。可见性必须由名称非空驱动，
+    /// 且转换器要在本页本地注册（测试不加载 App.xaml）。
+    /// </summary>
+    [Fact]
+    public void Flash_Current_Step_Row_Hides_When_Name_Is_Empty()
+    {
+        var tab = UdsWindow().Descendants(P + "TabItem")
+            .Single(t => (string?)t.Attribute("Header") == "刷写");
+
+        var nameRun = tab.Descendants(P + "Run")
+            .SingleOrDefault(r => ((string?)r.Attribute("Text"))?
+                .Contains("Flash.CurrentStepName", StringComparison.Ordinal) == true);
+        nameRun.Should().NotBeNull("当前步骤行必须显示名称");
+
+        var row = nameRun!.Ancestors(P + "TextBlock").FirstOrDefault();
+        row.Should().NotBeNull();
+        ((string?)row!.Attribute("Visibility")).Should()
+            .Contain("NonEmptyStringToVisibilityConverter",
+                "名称为空（成功终态）时整行必须收起");
+
+        tab.Descendants()
+            .Should().Contain(e => (string?)e.Attribute(X + "Key") == "NonEmptyStringToVisibilityConverter",
+                "转换器必须在刷写页本地注册，否则 XAML 解析即失败");
+    }
 }
