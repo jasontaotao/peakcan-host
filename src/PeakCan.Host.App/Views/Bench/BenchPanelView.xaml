@@ -164,7 +164,8 @@
                                          DisplayState="{Binding DisplayState}"
                                          GridBrush="{StaticResource TextDisabled}"
                                          LineBrush="{StaticResource Accent}"
-                                         StaleLineBrush="{StaticResource TextDisabled}" />
+                                         StaleLineBrush="{StaticResource TextDisabled}"
+                                         FontSize="9" />
             </StackPanel>
         </DataTemplate>
 
