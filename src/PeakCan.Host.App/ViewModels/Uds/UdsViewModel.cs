@@ -132,8 +132,11 @@ public sealed partial class UdsViewModel : ObservableObject
         OnPropertyChanged(nameof(IsDiagnosticsEnabled));
         if (Flash.IsFlashing)
         {
-            // 按钮禁用挡不住已经在跑的保活循环，必须真停（见 SuspendForFlash 的说明）。
+            // 副栈刷写会改 ECU 会话/安全状态：四项必须一起做（spec 3.6/3.5）。
+            Dtc.InvalidateForFlash();
+            Session.InvalidateSecurityAccess();
             Session.SuspendForFlash();
+            // SuspendForFlash 内部已调用 UdsClient.Security.Reset()，此处不重复。
         }
     }
 

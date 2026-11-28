@@ -43,6 +43,16 @@ public sealed partial class SessionPanelViewModel : ObservableObject, IUdsPanel,
     /// </summary>
     [ObservableProperty] private byte? _grantedSecurityLevel;
 
+    /// <summary>
+    /// 安全状态备注：非默认会话之间切换时无法确认 ECU 是否保留了安全访问，
+    /// 用「未验证，需重新确认」提示操作者复核。空串表示没有模糊态。
+    /// <para>
+    /// 刻意不并入 <see cref="SecurityLevelText"/>：徽章语义是「ECU 是否已授权」，
+    /// 未授权就显示「未解锁」，不能拿「未验证」冒充一个确定结论。
+    /// </para>
+    /// </summary>
+    [ObservableProperty] private string _securityStateNote = string.Empty;
+
     /// <summary>安全等级展示文案（主窗口徽章与 UDS 窗口头部共用）。</summary>
     public string SecurityLevelText => GrantedSecurityLevel is { } level ? $"等级 {level}" : "未解锁";
 
@@ -180,6 +190,7 @@ public sealed partial class SessionPanelViewModel : ObservableObject, IUdsPanel,
             if (generation != _securityGeneration) return;   // 已失效会话：不得回写授权
             SecurityLevel = level;
             GrantedSecurityLevel = level;
+            SecurityStateNote = string.Empty;                // 已确认等级，撤下模糊态
             AppendLog("Info", $"SecurityAccess 0x{level:X2} 成功");
         }
         catch (OperationCanceledException)
@@ -237,12 +248,36 @@ public sealed partial class SessionPanelViewModel : ObservableObject, IUdsPanel,
     {
         try
         {
+            var previousWasDefault = CurrentSession == UdsDisplayText.Session(0x01);
             // v2.0.6 PATCH Bug-3: no ConfigureAwait(false) — AppendLog writes to
             // the shared ObservableCollection on this continuation path.
             await _udsClient.DiagnosticSessionControlAsync(subFunction);
             CurrentSession = label;
-            // ISO 14229：任何会话切换都会终止已授予的安全访问。
-            GrantedSecurityLevel = null;
+            // 会话切换后，上一会话在途的 0x27 握手不得把成功写进新会话。
+            InvalidateSecurityAccess();
+            if (subFunction == 0x01)
+            {
+                // 回到默认会话：ECU 已清除认证（锁止保留），主栈同步清掉。
+                _udsClient.Security.Reset();
+                GrantedSecurityLevel = null;
+                SecurityStateNote = string.Empty;
+            }
+            else
+            {
+                // 非默认会话之间切换：ECU 可能保留也可能清除安全等级，
+                // 本地不替它下结论——UI 清空已授予等级，但明确提示需重新确认。
+                GrantedSecurityLevel = null;
+                if (previousWasDefault)
+                {
+                    // 离开默认会话时本就没有认证，不存在模糊态。
+                    SecurityStateNote = string.Empty;
+                }
+                else
+                {
+                    SecurityStateNote = "未验证，需重新确认";
+                    AppendLog("Info", "已切换会话：安全等级需重新确认");
+                }
+            }
             AppendLog("Info", $"会话 → {label}");
         }
         catch (Exception ex)
@@ -284,6 +319,8 @@ public sealed partial class SessionPanelViewModel : ObservableObject, IUdsPanel,
         // 刷写走副栈，会把 ECU 切到编程会话 → 诊断侧已授予的安全等级失效。
         InvalidateSecurityAccess();
         GrantedSecurityLevel = null;
+        // 副栈刷写会改 ECU 的会话/安全状态：主栈不得继续宣称已授权。
+        _udsClient.Security.Reset();
         if (!TesterPresentActive) return;
         StopTesterPresentLoop();
         AppendLog("Warn", "TesterPresent 已因刷写暂停（刷写结束后不会自动恢复，需要时请重新开启）");
@@ -333,6 +370,10 @@ public sealed partial class SessionPanelViewModel : ObservableObject, IUdsPanel,
 
     public void StopForWindowClose()
     {
+        // 关窗时在途的 0x27 握手必须失效：晚到成功不得在窗口已关闭后
+        // 把「已解锁」写回共享单例的徽章状态。
+        InvalidateSecurityAccess();
+
         // Reset the public flag BEFORE cancelling the CTS so observers see
         // TesterPresentActive flip to false before the background loop
         // observes cancellation. Without this, callers that read the flag
