@@ -13,12 +13,30 @@ namespace PeakCan.Host.App.ViewModels.Uds;
 /// <see cref="Dtcs"/> 是 ECU 本次读取的实际故障（<see cref="UdsClient.ReadDtcInformationAsync"/>），
 /// <see cref="SupportedDtcs"/> 是 ODX 导入的支持目录。
 /// 二者互不覆盖；描述字段仍优先取 ODX 文本，无条目时回退到 ISO 14294 分类。
+/// <para>
+/// 并发契约：读取与清除共用单一 <see cref="IsBusy"/> 门禁，忙碌期间直接重入也直接返回；
+/// 生命周期失效（断连/刷写/关窗）递增代际并取消在途操作，晚到的旧代际响应不得写 UI（spec 3.7）。
+/// </para>
 /// </summary>
+[System.Diagnostics.CodeAnalysis.SuppressMessage(
+    "Design", "CA1001:Types that own disposable fields should be disposable",
+    Justification = "CTS 是按操作创建的短生命周期对象，由 EndOperation 在同一操作内释放；VM 不持有需要 Dispose 的长生命周期资源。")]
 public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
 {
     private readonly UdsClient _udsClient;
     private readonly DtcDatabase _dtcDatabase;
     private ObservableCollection<UdsLogLine>? _log;
+
+    // busy 占位、代际号与在途 CTS 由 _gate 串行化。锁内绝不触发 PropertyChanged：
+    // [ObservableProperty] 的 setter 会同步回调 UI 处理器，持锁发事件有死锁风险。
+    private readonly object _gate = new();
+    private bool _busy;
+    private int _generation;
+    private int _currentOperationId;
+    private CancellationTokenSource? _operationCts;
+
+    /// <summary>发起读取时的状态掩码快照；读取中改掩码只影响下一次（spec 3.2/3.7）。Task 4 接入输入框。</summary>
+    private byte _lastRequestedMask = 0xFF;
 
     /// <summary>ECU 本次读取的 DTC。ODX 导入不再写入这里。</summary>
     public ObservableCollection<DtcRow> Dtcs { get; } = new();
@@ -37,6 +55,10 @@ public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
     /// </summary>
     [ObservableProperty]
     private byte? _availabilityMask;
+
+    /// <summary>读取、清除等 DTC 操作共用的忙碌门禁。</summary>
+    [ObservableProperty]
+    private bool _isBusy;
 
     public DtcPanelViewModel(UdsClient udsClient, DtcDatabase dtcDatabase)
     {
@@ -59,22 +81,113 @@ public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
         _log = log;
     }
 
+    /// <summary>
+    /// 同步占位：成功才递增代际、建 CTS、快照参数。未占位的调用直接返回，
+    /// 不清除也不取消在途操作（spec 3.7）。
+    /// </summary>
+    private bool TryBeginOperation(out int operationId, out int generation, out CancellationToken ct)
+    {
+        lock (_gate)
+        {
+            if (_busy)
+            {
+                operationId = 0;
+                generation = 0;
+                ct = default;
+                return false;
+            }
+
+            _busy = true;
+            operationId = ++_currentOperationId;
+            generation = ++_generation;
+            _operationCts = new CancellationTokenSource();
+            ct = _operationCts.Token;
+        }
+
+        // 锁外发通知：PropertyChanged 处理器可能同步回调回 VM。
+        IsBusy = true;
+        return true;
+    }
+
+    /// <summary>只有当前 operation 的 finally 能释放 busy/CTS，旧操作不得清掉新操作的。</summary>
+    private void EndOperation(int operationId)
+    {
+        lock (_gate)
+        {
+            if (operationId != _currentOperationId) return;
+            _operationCts?.Dispose();
+            _operationCts = null;
+            _busy = false;
+        }
+
+        // 锁外发通知（同上）。
+        IsBusy = false;
+    }
+
+    /// <summary>代际检查：生命周期失效后，任何晚到的响应都不得写 UI。</summary>
+    private bool IsCurrent(int generation)
+    {
+        lock (_gate) return generation == _generation;
+    }
+
+    /// <summary>
+    /// 上下文失效（断连/换 ECU/刷写开始）：递增代际、取消在途、按失效矩阵清空。
+    /// Core 授权由 Session 侧负责，这里不碰。
+    /// </summary>
+    public void InvalidateForConnectionChange()
+    {
+        CancellationTokenSource? cts;
+        lock (_gate)
+        {
+            _generation++;
+            cts = _operationCts;
+        }
+
+        // Cancel 会同步触发登记的回调，放到锁外执行，避免持锁时运行外部代码。
+        try { cts?.Cancel(); } catch (ObjectDisposedException) { }
+
+        SelectedEcuDtc = null;
+        Dtcs.Clear();
+        AvailabilityMask = null;
+    }
+
+    /// <summary>刷写开始：与断连同样清空 DTC 侧状态（Core 授权由 Session 侧负责）。</summary>
+    public void InvalidateForFlash() => InvalidateForConnectionChange();
+
+    /// <summary>关窗：只取消在途、保留数据供重开查看。</summary>
+    public void StopForWindowClose()
+    {
+        CancellationTokenSource? cts;
+        lock (_gate)
+        {
+            _generation++;
+            cts = _operationCts;
+        }
+
+        try { cts?.Cancel(); } catch (ObjectDisposedException) { }
+    }
+
     [RelayCommand]
     private async Task ReadDtcsAsync()
     {
-        // 新一轮读取开始就先作废旧选中，避免选中项指向即将被替换的行。
+        if (!TryBeginOperation(out var opId, out var gen, out var ct)) return;
+
+        // 只有成功占位才清选中：被 busy 拒绝的重入不得改动任何状态（spec 3.5）。
         SelectedEcuDtc = null;
         try
         {
-            AppendLog("Info", "正在读取 DTC（reportByStatusMask=0xFF）…");
-            // v2.0.6 PATCH Bug-3: no ConfigureAwait(false) — the catch / no-NRC
+            // 本次请求使用发起时的掩码快照，读取中编辑只影响下一次（spec 3.2/3.7）。
+            var mask = _lastRequestedMask;
+            AppendLog("Info", $"正在读取 DTC（reportByStatusMask=0x{mask:X2}）…");
+            // v2.0.6 PATCH Bug-3: no ConfigureAwait(false) — the catch / success
             // branch mutates the bound ObservableCollection<DtcRow>.
-            var data = await _udsClient.ReadDtcInformationAsync(0x02, 0xFF);
+            var data = await _udsClient.ReadDtcInformationAsync(0x02, mask, ct);
+            if (!IsCurrent(gen)) return;
 
             // 响应去掉 SID 后为 [0x02, availabilityMask, DTC(3B), status, ...]，
             // 必须从下标 2 开始按 4 字节切分。
             var result = DtcResponseParser.ParseReportDtcByStatusMask(data);
-            AvailabilityMask = result.AvailabilityMask;
+            SelectedEcuDtc = null;
             Dtcs.Clear();
             foreach (var record in result.Records)
             {
@@ -86,45 +199,84 @@ public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
                 });
             }
 
+            AvailabilityMask = result.AvailabilityMask;
             AppendLog("Info", $"共读取 {Dtcs.Count} 个 DTC");
         }
-        catch (UdsProtocolException ex)
+        catch (OperationCanceledException)
         {
-            AppendLog("Error", $"读取 DTC 响应格式错误：{ex.Message}");
-            Dtcs.Clear();
+            // 取消不是错误：关窗/断连/刷写导致的取消只记 Info（spec 3.7）。
+            AppendLog("Info", "DTC 读取已取消");
+        }
+        catch (UdsTimeoutException ex)
+        {
+            if (!IsCurrent(gen)) return;
+            AppendLog("Error", $"读取 DTC 无响应/超时：{ex.Message}");
+            ClearEcuDtcState();
         }
         catch (UdsNegativeResponseException ex)
         {
-            AppendLog("Warn", $"读取 DTC 失败：NRC 0x{(byte)ex.ResponseCode:X2}");
+            if (!IsCurrent(gen)) return;
+            AppendLog("Warn", $"读取 DTC 失败：{UdsDisplayText.NegativeResponseCodeText((byte)ex.ResponseCode)}");
+            ClearEcuDtcState();
+        }
+        catch (UdsProtocolException ex)
+        {
+            if (!IsCurrent(gen)) return;
+            AppendLog("Error", $"读取 DTC 响应格式错误：{ex.Message}");
+            ClearEcuDtcState();
         }
         catch (Exception ex)
         {
+            if (!IsCurrent(gen)) return;
             AppendLog("Error", $"读取 DTC 出错：{ex.Message}");
+            ClearEcuDtcState();
+        }
+        finally
+        {
+            EndOperation(opId);
         }
     }
 
     [RelayCommand]
     private async Task ClearDtcsAsync()
     {
+        if (!TryBeginOperation(out var opId, out _, out var ct)) return;
+
         try
         {
             AppendLog("Info", "正在清除全部 DTC…");
             // v2.0.6 PATCH Bug-3: no ConfigureAwait(false) — clears the bound
-            // ObservableCollection in the catch-free path.
-            await _udsClient.ClearDiagnosticInformationAsync();
+            // ObservableCollection in the success path.
+            await _udsClient.ClearDiagnosticInformationAsync(ct: ct);
             Dtcs.Clear();
             // 清空列表后选中项不能再指向已删除的行。
             SelectedEcuDtc = null;
             AppendLog("Info", "DTC 已全部清除");
         }
+        catch (OperationCanceledException)
+        {
+            AppendLog("Info", "清除 DTC 已取消");
+        }
         catch (UdsNegativeResponseException ex)
         {
-            AppendLog("Warn", $"清除 DTC 失败：NRC 0x{(byte)ex.ResponseCode:X2}");
+            AppendLog("Warn", $"清除 DTC 失败：{UdsDisplayText.NegativeResponseCodeText((byte)ex.ResponseCode)}");
         }
         catch (Exception ex)
         {
             AppendLog("Error", $"清除 DTC 出错：{ex.Message}");
         }
+        finally
+        {
+            EndOperation(opId);
+        }
+    }
+
+    /// <summary>按 spec 3.5 失效矩阵清空 ECU 侧结果：列表、选中项与 availability。</summary>
+    private void ClearEcuDtcState()
+    {
+        Dtcs.Clear();
+        SelectedEcuDtc = null;
+        AvailabilityMask = null;
     }
 
     /// <summary>

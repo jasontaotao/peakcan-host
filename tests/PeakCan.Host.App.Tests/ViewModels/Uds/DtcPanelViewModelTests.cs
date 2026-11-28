@@ -12,8 +12,9 @@ namespace PeakCan.Host.App.Tests.ViewModels.Uds;
 /// <summary>
 /// Tests for DtcPanelViewModel. Covers 4-byte DTC chunk parsing after the
 /// 0x02/availability-mask header (3-byte code + 1-byte status),
-/// protocol-error clearing, NRC leaving pre-existing DTCs intact, and Clear
-/// invoking ClearDiagnosticInformation + emptying the collection.
+/// protocol-error clearing, NRC clearing stale ECU results (spec 3.5
+/// invalidation matrix), and Clear invoking ClearDiagnosticInformation +
+/// emptying the collection.
 /// </summary>
 public sealed class DtcPanelViewModelTests
 {
@@ -83,19 +84,21 @@ public sealed class DtcPanelViewModelTests
     }
 
     [Fact]
-    public async Task ReadDtcsCommand_With_UdsNegativeResponse_Logs_Warn_And_Leaves_Dtcs_Unchanged()
+    public async Task ReadDtcsCommand_With_UdsNegativeResponse_Logs_Warn_And_Clears_Dtcs()
     {
         var fake = new RecordingUdsClient { ThrowNrc = true };
         var vm = new DtcPanelViewModel(fake);
         var log = new ObservableCollection<UdsLogLine>();
         vm.AttachLog(log);
-        var preExisting = new DtcRow { Code = 0x999999, Status = 0x01, Description = "pre" };
-        vm.Dtcs.Add(preExisting);
+        // 预置一条"旧"结果与 availability mask，验证非取消失败会按 spec 3.5 失效矩阵清空。
+        vm.Dtcs.Add(new DtcRow { Code = 0x999999, Status = 0x01, Description = "pre" });
+        vm.AvailabilityMask = 0xAB;
 
         await vm.ReadDtcsCommand.ExecuteAsync(null);
 
         log.Should().Contain(l => l.Level == "Warn" && l.Message.Contains("NRC"));
-        vm.Dtcs.Should().ContainSingle().Which.Should().Be(preExisting);
+        vm.Dtcs.Should().BeEmpty();
+        vm.AvailabilityMask.Should().BeNull();
     }
 
     [Fact]
