@@ -266,6 +266,25 @@ public sealed class ManualUnlockTests
         client.Frames.Should().BeEmpty();
     }
 
+    [Theory]
+    [InlineData((byte)0x00)]
+    [InlineData((byte)0x02)]
+    [InlineData((byte)0x7F)]
+    [InlineData((byte)0x80)]
+    [InlineData((byte)0xFF)]
+    public async Task Legacy_ThreeArg_Overload_Also_Rejects_Invalid_Level_Before_Any_Frame(byte level)
+    {
+        // Task 9 review 欠账：三参数重载此前没有 SecurityLevelRange 校验，
+        // 非法 level 仍可能把一帧发上线。补上入口校验后必须零帧。
+        var client = new TwoFrameClient { Responder = SeedResponder };
+
+        await FluentActions.Awaiting(
+                () => client.SecurityAccessAsync(level, key: null, CancellationToken.None))
+            .Should().ThrowAsync<ArgumentException>();
+
+        client.Frames.Should().BeEmpty("非法 level 必须在任何报文发出前被本地拒绝");
+    }
+
     /// <summary>
     /// 锁定必须由真实机制驱动：成功解锁会 ResetLockout，所以「连成功三次」永远锁不上。
     /// 这里让 SendKey 腿连吃三次 NRC 0x35，第三次 RecordFailedAttempt 达到默认阈值 3。

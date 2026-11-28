@@ -335,7 +335,19 @@ public partial class AppHostBuilder
         // each panel VM is registered as a singleton below and DI auto-resolves
         // the new UdsViewModel ctor (SessionPanelViewModel, DidPanelViewModel,
         // RoutinePanelViewModel, DtcPanelViewModel).
-        builder.Services.AddSingleton<PeakCan.Host.App.ViewModels.Uds.SessionPanelViewModel>();
+        // 主诊断的 Manual 解锁复用「操作者当前正在编辑的刷写 profile」：
+        // 注入 SecurityAccessKeyResolver + 一个实时读取 FlashPanelViewModel.CurrentProfile 的
+        // 委托（命令开始时才取值，执行期间再编辑不影响本次解锁）。
+        // FlashPanelViewModel 的注册在本块之后——工厂 lambda 是惰性的，Build() 时所有注册
+        // 都已就位，解析顺序不构成依赖。
+        builder.Services.AddSingleton<PeakCan.Host.App.Services.SecurityAccessKeyResolver>();
+        builder.Services.AddSingleton<PeakCan.Host.App.ViewModels.Uds.SessionPanelViewModel>(sp =>
+            new PeakCan.Host.App.ViewModels.Uds.SessionPanelViewModel(
+                sp.GetRequiredService<PeakCan.Host.Core.Uds.UdsClient>(),
+                sp.GetRequiredService<ILogger<PeakCan.Host.App.ViewModels.Uds.SessionPanelViewModel>>(),
+                sp.GetRequiredService<PeakCan.Host.App.Services.SecurityAccessKeyResolver>(),
+                () => sp.GetRequiredService<PeakCan.Host.App.ViewModels.Uds.FlashPipeline.FlashPanelViewModel>()
+                        .CurrentProfile));
         builder.Services.AddSingleton<PeakCan.Host.App.ViewModels.Uds.DidPanelViewModel>();
         builder.Services.AddSingleton<PeakCan.Host.App.ViewModels.Uds.RoutinePanelViewModel>();
         builder.Services.AddSingleton<PeakCan.Host.App.ViewModels.Uds.DtcPanelViewModel>();

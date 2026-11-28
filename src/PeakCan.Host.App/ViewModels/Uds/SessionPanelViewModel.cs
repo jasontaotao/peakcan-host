@@ -2,6 +2,8 @@ using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Microsoft.Extensions.Logging;
+using PeakCan.Host.App.Services;
+using PeakCan.Host.App.ViewModels.Uds.FlashPipeline;
 using PeakCan.Host.Core.Uds;
 
 namespace PeakCan.Host.App.ViewModels.Uds;
@@ -15,9 +17,17 @@ public sealed partial class SessionPanelViewModel : ObservableObject, IUdsPanel,
 {
     private readonly UdsClient _udsClient;
     private readonly ILogger<SessionPanelViewModel> _logger;
+    private readonly SecurityAccessKeyResolver _keyResolver;
+    private readonly Func<FlashProfile?>? _currentProfile;
     private readonly SynchronizationContext? _syncContext;
     private CancellationTokenSource? _testerPresentCts;
     private ObservableCollection<UdsLogLine>? _log;
+
+    // SecurityAccess 命令的忙闸 + 代际 + 取消源：同一时刻只允许一次 0x27 握手，
+    // 断连/刷写可以让在途握手失效（晚到的成功不得把授权写回去）。
+    private bool _securityBusy;
+    private int _securityGeneration;
+    private CancellationTokenSource? _securityCts;
 
     [ObservableProperty] private string _currentSession     = UdsDisplayText.Session(0x01);
     [ObservableProperty] private byte?  _securityLevel;
@@ -39,12 +49,26 @@ public sealed partial class SessionPanelViewModel : ObservableObject, IUdsPanel,
     partial void OnGrantedSecurityLevelChanged(byte? value)
         => OnPropertyChanged(nameof(SecurityLevelText));
 
-    public SessionPanelViewModel(UdsClient udsClient, ILogger<SessionPanelViewModel> logger)
+    /// <summary>
+    /// 构造会话面板。
+    /// <para>
+    /// <paramref name="keyResolver"/> / <paramref name="currentProfile"/> 都是可选依赖：
+    /// 既有测试与无 DI 场景传两个参数即可编译；生产 DI 会注入「当前刷写 profile」的
+    /// 实时提供者，让主诊断复用操作者正在编辑的 Manual key。
+    /// </para>
+    /// </summary>
+    public SessionPanelViewModel(
+        UdsClient udsClient,
+        ILogger<SessionPanelViewModel> logger,
+        SecurityAccessKeyResolver? keyResolver = null,
+        Func<FlashProfile?>? currentProfile = null)
     {
         ArgumentNullException.ThrowIfNull(udsClient);
         ArgumentNullException.ThrowIfNull(logger);
         _udsClient = udsClient;
         _logger    = logger;
+        _keyResolver = keyResolver ?? new SecurityAccessKeyResolver();
+        _currentProfile = currentProfile ?? (() => null);
         // v3.8.7 PATCH H3: capture the WPF SynchronizationContext at
         // construction so the TesterPresent background loop's catch arm
         // can marshal UI mutations (AppendLog mutation of bound
@@ -124,49 +148,89 @@ public sealed partial class SessionPanelViewModel : ObservableObject, IUdsPanel,
         }, ct);
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanRunSecurityAccess))]
     private async Task SecurityAccessAsync()
     {
+        if (_securityBusy) return;
+        _securityBusy = true;
+        NotifySecurityCommand();
+        var generation = ++_securityGeneration;
+        _securityCts?.Dispose();
+        _securityCts = new CancellationTokenSource();
+        var ct = _securityCts.Token;
+
         try
         {
-            AppendLog("Info", $"请求 SecurityAccess（等级 0x{SecurityLevel:X2}）…");
-            // v2.0.6 PATCH Bug-3: no ConfigureAwait(false) — catch handlers set
-            // SecurityLevel and call AppendLog, both of which need the UI
-            // dispatcher.
-            // Phase 2: level is now operator-configurable via SecurityLevel property.
             var level = SecurityLevel ?? 0x01;
-            var response = await _udsClient.SecurityAccessAsync(level, CancellationToken.None);
-            SecurityLevel = level;  // reflect the level that was actually used
-            GrantedSecurityLevel = level;   // 只有这里写"已授予"
-            AppendLog("Info", $"SecurityAccess 0x{level:X2} 成功（{response.Length} 字节）。");
+            SecurityLevelRange.ValidateRequestSeedLevel(level);
+
+            // spec 3.6：命令开始时一次性匹配并冻结。先取本地快照，
+            // 执行期间操作者再编辑 profile 也不影响本次解锁。
+            var resolution = _keyResolver.Resolve(_currentProfile?.Invoke(), level);
+            if (!resolution.Ok)
+            {
+                _logger.LogDebug("SecurityAccess key resolution failed: {Reason}", resolution.Error);
+                AppendLog("Warn", resolution.Error!);
+                return;
+            }
+
+            AppendLog("Info", $"请求 SecurityAccess（等级 0x{level:X2}，来源：刷写 profile 的 Manual key）…");
+            await _udsClient.UnlockWithManualKeyAsync(level, resolution.Key!, ct);
+
+            if (generation != _securityGeneration) return;   // 已失效会话：不得回写授权
+            SecurityLevel = level;
+            GrantedSecurityLevel = level;
+            AppendLog("Info", $"SecurityAccess 0x{level:X2} 成功");
         }
-        catch (KeyAlgorithmNotConfiguredException ex)
+        catch (OperationCanceledException)
         {
-            LogKeyAlgorithmNotConfigured(_logger, ex, ex.SecurityLevel);
+            AppendLog("Info", "SecurityAccess 已取消");
+        }
+        catch (UdsSecurityLockedException ex)
+        {
+            if (generation != _securityGeneration) return;
+            AppendLog("Warn",
+                $"等级 0x{ex.SecurityLevel:X2} 已锁止，剩余 {(int)Math.Ceiling(ex.RemainingDelay.TotalSeconds)} 秒");
+            GrantedSecurityLevel = null;
+        }
+        catch (ArgumentException ex)
+        {
             AppendLog("Warn", ex.Message);
-            AppendLog("Info", "提示：调用 SecurityAccess 前需在 DI 中注册 IKeyDerivationAlgorithm 实现。");
-            SecurityLevel = null;
+        }
+        catch (UdsProtocolException ex)
+        {
+            if (generation != _securityGeneration) return;
+            AppendLog("Error", $"SecurityAccess 响应格式错误：{ex.Message}");
             GrantedSecurityLevel = null;
         }
         catch (UdsNegativeResponseException ex)
         {
-            AppendLog("Warn", $"SecurityAccess 失败：NRC 0x{(byte)ex.ResponseCode:X2}");
-            SecurityLevel = null;
-            GrantedSecurityLevel = null;
-        }
-        catch (InvalidOperationException ex)
-        {
-            AppendLog("Warn", ex.Message);
-            AppendLog("Info", "提示：调用 SecurityAccess 前需在 DI 中注册 IKeyDerivationAlgorithm 实现。");
-            SecurityLevel = null;
+            if (generation != _securityGeneration) return;
+            AppendLog("Warn", $"SecurityAccess 失败：{UdsDisplayText.NegativeResponseCodeText((byte)ex.ResponseCode)}");
             GrantedSecurityLevel = null;
         }
         catch (Exception ex)
         {
+            if (generation != _securityGeneration) return;
             AppendLog("Error", $"SecurityAccess 出错：{ex.Message}");
-            SecurityLevel = null;
             GrantedSecurityLevel = null;
         }
+        finally
+        {
+            _securityBusy = false;
+            NotifySecurityCommand();
+        }
+    }
+
+    private bool CanRunSecurityAccess() => !_securityBusy;
+
+    private void NotifySecurityCommand() => SecurityAccessCommand.NotifyCanExecuteChanged();
+
+    /// <summary>生命周期失效：递增代际、取消在途握手（晚到成功不得回写授权）。</summary>
+    public void InvalidateSecurityAccess()
+    {
+        _securityGeneration++;
+        try { _securityCts?.Cancel(); } catch (ObjectDisposedException) { }
     }
 
     private async Task SetSessionAsync(byte subFunction, string label)
@@ -218,15 +282,12 @@ public sealed partial class SessionPanelViewModel : ObservableObject, IUdsPanel,
     public void SuspendForFlash()
     {
         // 刷写走副栈，会把 ECU 切到编程会话 → 诊断侧已授予的安全等级失效。
+        InvalidateSecurityAccess();
         GrantedSecurityLevel = null;
         if (!TesterPresentActive) return;
         StopTesterPresentLoop();
         AppendLog("Warn", "TesterPresent 已因刷写暂停（刷写结束后不会自动恢复，需要时请重新开启）");
     }
-
-    [LoggerMessage(EventId = 1000, Level = LogLevel.Warning,
-        Message = "SecurityAccess key algorithm not configured for level 0x{Level:X2}")]
-    private static partial void LogKeyAlgorithmNotConfigured(ILogger logger, Exception ex, byte level);
 
     /// <summary>
     /// Window-level halt (v3.49.x PATCH plan T2): called by
@@ -257,6 +318,10 @@ public sealed partial class SessionPanelViewModel : ObservableObject, IUdsPanel,
     {
         if (TesterPresentActive)
             StopTesterPresentLoop();
+
+        // 在途的 0x27 握手必须失效：旧 ECU 的 seed 对不上新连接，
+        // 晚到的成功更不能写成「已解锁」。
+        InvalidateSecurityAccess();
 
         _udsClient.ResetDiagnosticState();
 

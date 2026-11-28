@@ -18,6 +18,10 @@ public partial class UdsClient
     /// <returns>Seed bytes (for RequestSeed) or success (for SendKey).</returns>
     public virtual async Task<byte[]> SecurityAccessAsync(byte level, byte[]? key = null, CancellationToken ct = default)
     {
+        // 非法 level（偶数/0x00/≥0x80）必须在任何报文发出前本地拒绝：
+        // SendKey 是 level+1，0x7F+1 会置 suppress 位、0xFF+1 回绕成 0x00。
+        SecurityLevelRange.ValidateRequestSeedLevel(level);
+
         // v1.3.0 MINOR Item 1: lockout check before wire emit.
         // Lockout state is independent of session state - even if a session
         // reset was attempted, the lockout window persists (D8).
