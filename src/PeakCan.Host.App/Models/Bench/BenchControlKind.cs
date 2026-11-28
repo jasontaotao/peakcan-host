@@ -4,7 +4,8 @@ namespace PeakCan.Host.App.Models.Bench;
 
 /// <summary>
 /// 控件形态。前四值可写（控制卡）；后三值只读（监视卡）。
-/// 默认由 DBC 推导，用户可在卡片右键菜单改为角色允许的任意形态（spec §3）。
+/// 控制卡默认由 DBC 推导；监视卡默认不渲染图形控件（用大号读回值）。
+/// 用户可在卡片右键菜单改为角色允许的任意形态（spec §3）。
 /// </summary>
 public enum BenchControlKind { Toggle, Enum, Slider, Numeric, Gauge, Bar, Trend }
 
@@ -20,8 +21,12 @@ public static class BenchControlKindResolver
         => kind is BenchControlKind.Gauge or BenchControlKind.Bar or BenchControlKind.Trend;
 
     /// <summary>形态与角色是否相容。控制卡要可写，监视卡要只读图形。</summary>
-    public static bool IsCompatible(BenchCardRole role, BenchControlKind kind)
-        => role == BenchCardRole.Ctrl ? IsWritable(kind) : IsGraphical(kind);
+    public static bool IsCompatible(BenchCardRole role, BenchControlKind kind) => role switch
+    {
+        BenchCardRole.Ctrl => IsWritable(kind),
+        BenchCardRole.Mon => IsGraphical(kind),
+        _ => false,
+    };
 
     /// <summary>
     /// 图形控件需要可用量程。<c>[0|0]</c>、反向范围、非有限值都画不出正确仪表。
@@ -47,12 +52,36 @@ public static class BenchControlKindResolver
     {
         // 必须在内部短路：Resolve 收非空 Signal，传 null 会 NRE。
         if (signal is null)
-            return role == BenchCardRole.Ctrl ? BenchControlKind.Numeric : null;
+        {
+            return role switch
+            {
+                BenchCardRole.Ctrl => BenchControlKind.Numeric,
+                _ => null,
+            };
+        }
 
         if (userChoice is { } choice && IsCompatible(role, choice))
             return choice;
 
-        return role == BenchCardRole.Ctrl ? Resolve(signal, tables) : null;
+        return role switch
+        {
+            BenchCardRole.Ctrl => ResolveUsable(signal, tables),
+            _ => null,
+        };
+    }
+
+    /// <summary>
+    /// 控制卡的推导形态。反向范围（Min &gt; Max）只影响 Slider：WPF Slider 不允许
+    /// Minimum &gt; Maximum。Toggle/Enum 不依赖上下限顺序，保留原形态；
+    /// 可发送性由 <see cref="IsSendable"/> 统一拒绝，不在这里判。
+    /// </summary>
+    private static BenchControlKind ResolveUsable(
+        Signal signal, IReadOnlyDictionary<string, ValueTable>? tables)
+    {
+        var kind = Resolve(signal, tables);
+        return signal.Min > signal.Max && kind == BenchControlKind.Slider
+            ? BenchControlKind.Numeric
+            : kind;
     }
 
     /// <summary>

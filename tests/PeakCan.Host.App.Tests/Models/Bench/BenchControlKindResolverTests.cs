@@ -36,6 +36,9 @@ public class BenchControlKindResolverTests
         BenchControlKindResolver.IsGraphical(BenchControlKind.Bar).Should().BeTrue();
         BenchControlKindResolver.IsGraphical(BenchControlKind.Trend).Should().BeTrue();
         BenchControlKindResolver.IsGraphical(BenchControlKind.Slider).Should().BeFalse();
+        BenchControlKindResolver.IsGraphical(BenchControlKind.Toggle).Should().BeFalse();
+        BenchControlKindResolver.IsGraphical(BenchControlKind.Enum).Should().BeFalse();
+        BenchControlKindResolver.IsGraphical(BenchControlKind.Numeric).Should().BeFalse();
     }
 
     [Theory]
@@ -63,6 +66,14 @@ public class BenchControlKindResolverTests
         BenchControlKindResolver.HasUsableRange(null).Should().BeFalse();
         BenchControlKindResolver.HasUsableRange(NewSignal(min: double.NaN, max: 100)).Should().BeFalse();
         BenchControlKindResolver.HasUsableRange(NewSignal(min: 0, max: double.PositiveInfinity)).Should().BeFalse();
+    }
+
+    [Fact]
+    public void HasUsableRange_Ignores_Factor()
+    {
+        // 范围可用性与「能否发送」是两个口径：Factor=0 只是编码器发不出去，
+        // 仪表照样画得出来。这条测试守住两者不串。
+        BenchControlKindResolver.HasUsableRange(NewSignal(factor: 0)).Should().BeTrue();
     }
 
     [Fact]
@@ -100,6 +111,36 @@ public class BenchControlKindResolverTests
         BenchControlKindResolver
             .ResolveForCard(BenchCardRole.Mon, NewSignal(), null, null)
             .Should().BeNull();
+    }
+
+    [Fact]
+    public void ResolveForCard_Ctrl_Without_Choice_Uses_Derived_Kind()
+    {
+        // 无用户选择时走 DBC 推导：Factor 含小数 → Slider。
+        var signal = NewSignal(factor: 0.5);
+        BenchControlKindResolver
+            .ResolveForCard(BenchCardRole.Ctrl, signal, null, null)
+            .Should().Be(BenchControlKind.Slider);
+    }
+
+    [Fact]
+    public void ResolveForCard_Ctrl_Downgrades_Slider_On_Reversed_Range()
+    {
+        // Min > Max 时 WPF Slider 无法工作，必须降级为 Numeric。
+        var signal = NewSignal(min: 100, max: 0, factor: 0.5);
+        BenchControlKindResolver
+            .ResolveForCard(BenchCardRole.Ctrl, signal, null, null)
+            .Should().Be(BenchControlKind.Numeric);
+    }
+
+    [Fact]
+    public void ResolveForCard_Ctrl_Keeps_Toggle_On_Reversed_Range()
+    {
+        // Toggle 不依赖上下限顺序，不该被连带降级。
+        var signal = NewSignal(length: 1, min: 1, max: 0);
+        BenchControlKindResolver
+            .ResolveForCard(BenchCardRole.Ctrl, signal, null, null)
+            .Should().Be(BenchControlKind.Toggle);
     }
 
     [Fact]
