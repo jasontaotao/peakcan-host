@@ -281,4 +281,74 @@ public sealed class BenchPanelStoreTests : IDisposable
 
         store.UnrecognizedControlKinds.Should().BeEmpty("每次 Load 重新收集，不累积");
     }
+
+    [Theory]
+    [InlineData("4")]
+    [InlineData("true")]
+    [InlineData("{}")]
+    [InlineData("[]")]
+    public void Non_String_ControlKind_Degrades_Only_That_Card(string rawToken)
+    {
+        // 手改文件写成枚举序号/布尔/对象/数组时，STJ 默认会抛 JsonException，
+        // 被 Load 的 catch 吞成整盘重置。必须只降级该卡。
+        var (store, path) = NewIsolatedStore();
+        File.WriteAllText(path, $$"""
+            { "version": 2, "periodMs": 250,
+              "cards": [
+                { "role": "Mon", "messageName": "M", "signalName": "A", "originalMessageId": 1, "controlKind": {{rawToken}} },
+                { "role": "Mon", "messageName": "M", "signalName": "B", "originalMessageId": 1, "controlKind": "Gauge" }
+              ],
+              "muxBranches": {}, "stoppedGroups": ["M"], "collapsedGroups": ["M"] }
+            """);
+
+        var layout = store.Load();
+
+        store.WasReset.Should().BeFalse("非字符串 controlKind 不得重置整盘");
+        layout.Cards.Should().HaveCount(2);
+        layout.PeriodMs.Should().Be(250);
+        layout.StoppedGroups.Should().ContainSingle("M");
+        layout.Cards[0].ControlKind.Should().BeNull();
+        layout.Cards[1].ControlKind.Should().Be(BenchControlKind.Gauge, "同文件里的合法卡必须保住");
+        store.UnrecognizedControlKinds.Should().ContainSingle().Which.Should().Be(("M", "A"));
+    }
+
+    [Theory]
+    [InlineData("Enum,Gauge")]
+    [InlineData("Slider,Gauge")]
+    [InlineData("Toggle,Enum")]
+    public void Comma_Joined_ControlKind_Is_Rejected(string raw)
+    {
+        // Enum.TryParse 对 "A,B" 按位或：Enum|Gauge = 5 = Bar，IsDefined 挡不住。
+        var (store, path) = NewIsolatedStore();
+        File.WriteAllText(path, $$"""
+            { "version": 2, "periodMs": 100,
+              "cards": [ { "role": "Mon", "messageName": "M", "signalName": "A", "originalMessageId": 1, "controlKind": "{{raw}}" } ],
+              "muxBranches": {}, "stoppedGroups": [], "collapsedGroups": [] }
+            """);
+
+        var layout = store.Load();
+
+        layout.Cards[0].ControlKind.Should().BeNull("含逗号的形态串必须拒绝，不得按位或成别的形态");
+        store.UnrecognizedControlKinds.Should().ContainSingle();
+    }
+
+    [Fact]
+    public void Save_Writes_CurrentVersion_And_V1_Upgrades_On_Save()
+    {
+        var (store, path) = NewIsolatedStore();
+        // 写一个 v1 文件，读入后保存，落盘必须是 v2。
+        File.WriteAllText(path, """
+            { "version": 1, "periodMs": 100,
+              "cards": [ { "role": "Ctrl", "messageName": "M", "signalName": "S", "originalMessageId": 1 } ],
+              "muxBranches": {}, "stoppedGroups": [], "collapsedGroups": [] }
+            """);
+
+        var layout = store.Load();
+        store.WasReset.Should().BeFalse("v1 仍受支持，不得重置");
+        store.Save(layout);
+
+        var json = File.ReadAllText(path);
+        using var doc = System.Text.Json.JsonDocument.Parse(json);
+        doc.RootElement.GetProperty("version").GetInt32().Should().Be(2, "保存必须写回当前版本");
+    }
 }

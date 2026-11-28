@@ -20,6 +20,13 @@ public sealed partial class BenchPanelStore
     private const int MinPeriodMs = 1;
     private const int MaxPeriodMs = 60000;
 
+    /// <summary>
+    /// <see cref="LenientStringConverter"/> 遇到非字符串 JSON token 时返回的内部哨兵值。
+    /// 与「字段缺失/显式 null」区分开：缺失是用户没选，非字符串是文件被写坏，后者要进
+    /// <see cref="UnrecognizedControlKinds"/> 告警。NUL 前缀保证不会与真实枚举名冲突。
+    /// </summary>
+    private const string MalformedControlKindToken = "\u0000malformed-control-kind";
+
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
         WriteIndented = true,
@@ -101,6 +108,8 @@ public sealed partial class BenchPanelStore
         {
             LogCorrupt(_logger, _path, ex);
             WasReset = true;
+            // 「已重置」与「无未识别卡」两个信号保持一致。
+            UnrecognizedControlKinds = Array.Empty<(string, string)>();
             return BenchPanelLayout.Empty;
         }
     }
@@ -117,8 +126,23 @@ public sealed partial class BenchPanelStore
     {
         if (string.IsNullOrWhiteSpace(card.ControlKind)) return null;
 
+        // 非字符串 token（数字/布尔/对象/数组）由转换器标记，必须告警而非当作「未选择」。
+        if (card.ControlKind == MalformedControlKindToken)
+        {
+            unrecognized.Add((card.MessageName, card.SignalName));
+            return null;
+        }
+
         var raw = card.ControlKind.Trim();
         if (char.IsDigit(raw[0]) || raw[0] == '-' || raw[0] == '+')
+        {
+            unrecognized.Add((card.MessageName, card.SignalName));
+            return null;
+        }
+
+        // Enum.TryParse 对 "A,B" 会按位或：例如 "Enum,Gauge" → 1|4 = 5 → Bar，
+        // 而 IsDefined 挡不住（枚举连续）。含逗号一律判为无法识别。
+        if (raw.Contains(',', StringComparison.Ordinal))
         {
             unrecognized.Add((card.MessageName, card.SignalName));
             return null;
@@ -195,8 +219,50 @@ public sealed partial class BenchPanelStore
         [JsonPropertyName("messageName")] public string MessageName { get; set; } = "";
         [JsonPropertyName("signalName")] public string SignalName { get; set; } = "";
         [JsonPropertyName("originalMessageId")] public uint OriginalMessageId { get; set; }
-        // 按字符串读：未知值不能让整个文档反序列化失败。
-        [JsonPropertyName("controlKind")] public string? ControlKind { get; set; }
+        // 按字符串读：未知值不能让整个文档反序列化失败；非字符串 token 由转换器标记为无法识别。
+        [JsonPropertyName("controlKind")]
+        [JsonConverter(typeof(LenientStringConverter))]
+        public string? ControlKind { get; set; }
+    }
+
+    /// <summary>
+    /// 只接受 JSON 字符串或 null 的 string 转换器。
+    /// <para>
+    /// 默认的 string 反序列化遇到裸数字/布尔/对象/数组会抛 <see cref="JsonException"/>，
+    /// 被 <see cref="Load"/> 外层 catch 吞成「整盘损坏」——手改文件时把 controlKind 写成
+    /// 枚举序号（<c>"controlKind": 4</c>）就会连带丢掉其它卡与组状态。
+    /// 这里一律回落为 <see cref="MalformedControlKindToken"/>，让逐卡容错逻辑接管并告警
+    /// （spec §6.3）。
+    /// </para>
+    /// </summary>
+    private sealed class LenientStringConverter : JsonConverter<string?>
+    {
+        public override string? Read(
+            ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+        {
+            switch (reader.TokenType)
+            {
+                case JsonTokenType.String:
+                    return reader.GetString();
+                case JsonTokenType.StartObject:
+                case JsonTokenType.StartArray:
+                    // 复合值必须整段消费，否则外层读取位置错位；Skip 停在 End 标记上，
+                    // 由序列化器自行前进到下一个属性。
+                    reader.Skip();
+                    return MalformedControlKindToken;
+                default:
+                    // 数字/布尔等标量：返回哨兵让逐卡容错逻辑记录告警；
+                    // 序列化器读完当前 token 后会自行前进。
+                    return MalformedControlKindToken;
+            }
+        }
+
+        public override void Write(
+            Utf8JsonWriter writer, string? value, JsonSerializerOptions options)
+        {
+            if (value is null) writer.WriteNullValue();
+            else writer.WriteStringValue(value);
+        }
     }
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Bench panel layout corrupt or unreadable: {Path}")]
