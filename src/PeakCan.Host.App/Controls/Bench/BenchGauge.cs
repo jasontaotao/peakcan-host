@@ -137,10 +137,10 @@ public sealed class BenchGauge : FrameworkElement
     internal int RenderCount { get; private set; }
 
     /// <summary>
-    /// 量程端点文字的短格式：大数压成科学计数（-1000000 → -1E+06），
-    /// 其余保留最多 3 位小数。spec §4.3 要求「按 0.###G 短格式压缩」，
-    /// 但 .NET 的 "0.###G" 是自定义格式串，G 会被当成字面字符输出，
-    /// 必须用标准格式说明符 "G4"。
+    /// 量程端点文字的短格式：4 位有效数字，大数自动转科学计数（-1000000 → -1E+06）。
+    /// spec §4.3 要求「按 0.###G 短格式压缩」，但 .NET 的 "0.###G" 是<b>自定义</b>格式串，
+    /// 以 0 开头时 G 被当成字面字符输出（实测 100 → "100G"），必须用标准格式说明符 "G4"。
+    /// 注意 G4 是 4 位有效数字而非 4 位小数：0.1234 原样保留，12.34567 → 12.35。
     /// </summary>
     internal static string FormatRangeLabel(double value)
         => value.ToString("G4", CultureInfo.CurrentCulture);
