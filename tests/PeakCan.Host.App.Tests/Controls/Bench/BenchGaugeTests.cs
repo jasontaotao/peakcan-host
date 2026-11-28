@@ -76,6 +76,36 @@ public class BenchGaugeTests
     }
 
     [Fact]
+    public void Range_Labels_Go_Through_The_Text_Cache()
+    {
+        // spec §9.3：静态层文字必须缓存。只测 BenchTextCache 本身证明不了
+        // DrawRangeLabel 真的走了它——把缓存换成 new FormattedText 时本测试必须变红。
+        RunSta(() =>
+        {
+            var gauge = new BenchGauge { Width = 188, Height = 64, Minimum = 0, Maximum = 100, Value = 10 };
+            var (window, _) = Host(gauge);
+            Pump();
+            var afterFirst = gauge.LabelLayoutCountForTests;
+
+            // 关键前置：首次渲染必须真的做过 2 次文本布局（最小值 + 最大值）。
+            // 少了这一条，把缓存换成 new FormattedText 时计数器恒为 0，
+            // 下面那条 0 == 0 会假绿——这正是本测试第一版的实际缺陷。
+            afterFirst.Should().Be(2, "首次渲染要为两端量程各做一次文本布局");
+
+            // 值变化只影响指针（数据层），量程端点文字不变 → 不得再做文本布局。
+            var rendersBefore = gauge.RenderCount;
+            gauge.Value = 60;
+            Pump();
+
+            gauge.RenderCount.Should().BeGreaterThan(rendersBefore,
+                "前置条件：改值必须真的触发第二次绘制，否则下面的缓存断言是空转");
+            gauge.LabelLayoutCountForTests.Should().Be(afterFirst,
+                "量程与字号都没变，量程端点文字必须命中缓存（spec §9.3）");
+            window.Close();
+        });
+    }
+
+    [Fact]
     public void Invalid_Range_Renders_Nothing()
     {
         RunSta(() =>
@@ -346,6 +376,22 @@ public class BenchGaugeTests
         {
             var gauge = new BenchGauge { Minimum = 0, Maximum = 100, Value = 5 };
             gauge.BuildGaugePlan(40, 64).Should().BeNull("左右各留 30px 后直径 ≤ 0");
+        });
+    }
+
+    [Fact]
+    public void Diameter_Is_Capped_At_128_Regardless_Of_Available_Size()
+    {
+        // spec §4.3：半圆直径上限 128px。卡片宽 188 时 min(188-60, 64*2)=128 恰好命中，
+        // 但那是尺寸巧合——容器变宽（如未来加宽卡）时必须仍然停在 128，否则表盘被拉扁。
+        RunSta(() =>
+        {
+            var gauge = new BenchGauge { Minimum = 0, Maximum = 100, Value = 5 };
+            // 高度 200 时 2×高 = 400、可用宽 540，两者都远超 128——只有显式上限能拦住。
+            var plan = gauge.BuildGaugePlan(600, 200);
+
+            plan.Should().NotBeNull();
+            plan!.Value.Radius.Should().Be(64, "直径上限 128px → 半径 64px");
         });
     }
 

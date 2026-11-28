@@ -228,4 +228,107 @@ public class BenchPanelViewRenderingTests
             finally { window.Close(); }
         });
     }
+
+    [Fact]
+    public void Control_Card_Renders_No_Graphical_Control()
+    {
+        // spec §11 第 9 条：五种卡逐张检查绘图区唯一可见。
+        //
+        // 守的是端到端行为（控制卡永远不出现仪表），不是 XAML 的 Role 判断本身：
+        // 实测把图形区块的 Role==Mon 条件删掉，这条测试仍绿——因为 VM 的 CanShowGraphical
+        // 在控制卡上恒 false，兜住了。两个判据任一失效都会红，所以行为契约仍然守住；
+        // 但想单独钉住 XAML 那一行，得另写一条绕开 VM 的断言。
+        RunSta(() =>
+        {
+            using var harness = new BenchPanelHarness();
+            var card = harness.AddControlCard();
+
+            var window = ShowPanel(harness.Vm, out _);
+            try
+            {
+                card.Role.Should().Be(BenchCardRole.Ctrl, "前置条件");
+                card.CanShowGraphical.Should().BeFalse("控制卡在 VM 层也不可画图形");
+                FindAllDescendants<BenchGauge>(window).Should().BeEmpty("控制卡不渲染表盘");
+                FindAllDescendants<BenchBar>(window).Should().BeEmpty("控制卡不渲染填充条");
+                FindAllDescendants<BenchTrendPlot>(window).Should().BeEmpty("控制卡不渲染趋势");
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    // ---- spec §4.2 / §4.4：ToolTip 与停更转灰必须有视图级回归 ----
+
+    [Fact]
+    public void Graphical_Control_Carries_ToolTip_From_ViewModel()
+    {
+        RunSta(() =>
+        {
+            using var harness = new BenchPanelHarness();
+            var card = harness.AddMonitorCard(BenchControlKind.Gauge);
+            card.ApplyFeedback(42.5, ageMs: 100, stale: false);
+
+            var window = ShowPanel(harness.Vm, out _);
+            try
+            {
+                // ToolTip 绑在承载控件的 StackPanel 上：子元素继承 DataContext，
+                // 断 DataContext 是否指向该卡即可确认绑定生效。
+                var tip = FindAllDescendants<FrameworkElement>(window)
+                    .Where(e => ReferenceEquals(e.DataContext, card))
+                    .Select(e => e.ToolTip as string)
+                    .FirstOrDefault(t => t is not null);
+
+                // 不断言完整文案（单位随 DBC 变），只钉住「绑定真的接到了 VM」+ 内容含信号名与值。
+                // harness 的 Sig 没有单位，所以这里是 "SOC 42.5" 而非 "SOC 42.5 %"。
+                tip.Should().Be(card.GraphicalToolTip,
+                    "spec §4.2：ToolTip 必须来自 VM 的同一份文案，不能在 XAML 里另拼一份");
+                tip.Should().Contain("SOC").And.Contain("42.5");
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Fact]
+    public void Monitor_Readout_Turns_Gray_When_Stale()
+    {
+        RunSta(() =>
+        {
+            using var harness = new BenchPanelHarness();
+            var card = harness.AddMonitorCard(BenchControlKind.Gauge);
+            card.ApplyFeedback(42.5, ageMs: 1800, stale: true);
+
+            var window = ShowPanel(harness.Vm, out _);
+            try
+            {
+                var readout = FindAllDescendants<TextBlock>(window)
+                    .First(t => t.FontSize == 20 && ReferenceEquals(t.DataContext, card));
+
+                var disabled = (Brush)window.FindResource("TextDisabled");
+                readout.Foreground.Should().Be(disabled,
+                    "spec §4.4 第 3 行：停更时保留最后读数但整体转灰");
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Fact]
+    public void Monitor_Readout_Stays_Normal_Color_When_Fresh()
+    {
+        RunSta(() =>
+        {
+            using var harness = new BenchPanelHarness();
+            var card = harness.AddMonitorCard(BenchControlKind.Gauge);
+            card.ApplyFeedback(42.5, ageMs: 100, stale: false);
+
+            var window = ShowPanel(harness.Vm, out _);
+            try
+            {
+                var readout = FindAllDescendants<TextBlock>(window)
+                    .First(t => t.FontSize == 20 && ReferenceEquals(t.DataContext, card));
+
+                var disabled = (Brush)window.FindResource("TextDisabled");
+                readout.Foreground.Should().NotBe(disabled, "新鲜数据不得灰显");
+            }
+            finally { window.Close(); }
+        });
+    }
 }

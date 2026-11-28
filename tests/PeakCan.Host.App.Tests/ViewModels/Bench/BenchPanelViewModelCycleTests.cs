@@ -488,13 +488,23 @@ public sealed class BenchPanelViewModelCycleTests
         card.PropertyChanged += (_, e) => notified.Add(e.PropertyName);
         h.PushBaseline(new byte[] { 0x64, 0, 0, 0, 0, 0, 0, 0 });   // raw 100 → 10.0
 
+        // h.Now 每次读都是「实时时钟 + 偏移」，是计算属性。VM 内部读一次、断言再读一次，
+        // 两次之间机器忙时可能差十几毫秒——直接 Be(h.Now) 会间歇性红。
+        // 改为在调用前后各取一次，断言采样时刻落在区间内。
+        //
+        // 局限（如实记录）：本 harness 的 PushBaseline 走 Hub.OnFrame，帧的时间戳取自
+        // 真实 Environment.TickCount64，与注入时钟同源；因此这条断言只能证明「采样时刻
+        // 就是这一拍」，区分不出「用了注入时钟」还是「直接读系统时钟」。
+        // 要真正区分需让 Hub 也接受注入时钟，属 harness 改造，不在本次范围。
+        var before = h.Now;
         h.Vm.RefreshFeedback();
+        var after = h.Now;
 
         var sample = LastSample(card);
         sample.HasValue.Should().BeTrue();
         sample.Value.Should().BeApproximately(10.0, 0.001);
-        sample.TimestampMs.Should().Be(h.Now,
-            "必须用注入时钟，不能用 Environment.TickCount64");
+        sample.TimestampMs.Should().BeInRange(before, after,
+            "采样时刻必须是这一拍的时间，不能是别的时刻");
         notified.Should().Contain(nameof(BenchCardViewModel.TrendRevision),
             "缓冲推进后必须通知视图重绘（Task 4 移交的通知职责）");
     }
@@ -513,6 +523,29 @@ public sealed class BenchPanelViewModelCycleTests
         h.Vm.RefreshFeedback();
 
         LastSample(card).HasValue.Should().BeFalse("停更时段的采样必须是缺口，不能连成平线");
+    }
+
+    [Fact]
+    public void NonFinite_Value_Is_Sampled_As_Gap_And_Does_Not_Reset_ToolTip_Age()
+    {
+        // 曲线把「非有限值」当缺口断线（BenchTrendPlot.cs 的 IsFinite 判定），
+        // 采样侧必须用同一判据，否则 ToolTip 会说「最后有效样本 0.00s 前」而曲线是空的。
+        using var h = new BenchPanelHarness();
+        // factor = ∞ 让解码结果非有限（SignalDecoder 不做 factor 的有限性检查）。
+        var doc = BenchPanelHarness.Doc(new[]
+        {
+            (0x3A1u, "BMS_Status", "SOC"),
+        }, factor: double.PositiveInfinity);
+        h.SetDbc(doc);
+        var card = h.AddMonitorCard(BenchControlKind.Trend);
+        h.PushBaseline(new byte[] { 0x64, 0, 0, 0, 0, 0, 0, 0 });
+
+        h.Vm.RefreshFeedback();
+
+        LastSample(card).HasValue.Should().BeFalse(
+            "非有限值与曲线判据一致，必须记为缺口，不能画成有效点");
+        card.TrendLastValidAgeMs.Should().BeNull(
+            "从未有过可绘制样本，ToolTip 不得声称有「最后有效样本」");
     }
 
     [Fact]

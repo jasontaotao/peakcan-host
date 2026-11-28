@@ -76,6 +76,31 @@ public class BenchBarTests
     }
 
     [Fact]
+    public void Range_Labels_Go_Through_The_Text_Cache()
+    {
+        // spec §9.3：静态层文字必须缓存。前置断言「首次确实做了 2 次布局」不可省——
+        // 少了它，绕过缓存时计数器恒 0，0 == 0 会假绿。
+        RunSta(() =>
+        {
+            var bar = new BenchBar { Width = 188, Height = 28, Minimum = 0, Maximum = 100, Value = 10 };
+            var (window, _) = Host(bar);
+            Pump();
+            var afterFirst = bar.LabelLayoutCountForTests;
+            afterFirst.Should().Be(2, "首次渲染要为两端量程各做一次文本布局");
+
+            var rendersBefore = bar.RenderCount;
+            bar.Value = 60;
+            Pump();
+
+            bar.RenderCount.Should().BeGreaterThan(rendersBefore,
+                "前置条件：改值必须真的触发第二次绘制，否则下面的缓存断言是空转");
+            bar.LabelLayoutCountForTests.Should().Be(afterFirst,
+                "量程与字号都没变，两端刻度必须命中缓存（spec §9.3）");
+            window.Close();
+        });
+    }
+
+    [Fact]
     public void Invalid_Range_Renders_Nothing()
     {
         RunSta(() =>

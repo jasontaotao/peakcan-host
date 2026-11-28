@@ -40,6 +40,9 @@ public sealed partial class BenchCardViewModel : ObservableObject
     /// <summary>量程无效时的说明（仅监视卡），供 XAML 与测试读取。</summary>
     private string? _rangeInvalidNote;
 
+    /// <summary>最近一次「有值」趋势样本的时刻；null = 从未有过有效样本。</summary>
+    private long? _trendLastValidAtMs;
+
     /// <summary>编辑开始时的值（Esc 回滚到它，spec §5.3）。</summary>
     private double _editBaseline;
 
@@ -152,6 +155,76 @@ public sealed partial class BenchCardViewModel : ObservableObject
 
     /// <summary>趋势缓冲推进后通知视图重绘（<see cref="TrendRevision"/> 是计算属性）。</summary>
     internal void NotifyTrendRevision() => OnPropertyChanged(nameof(TrendRevision));
+
+    /// <summary>
+    /// 最后有效趋势样本距「采样时刻」的毫秒数；从未有过有效样本时为 null。
+    /// 供趋势卡 ToolTip 用（spec §4.2 最低要求：必须能看出断在哪、断了多久）。
+    /// </summary>
+    public long? TrendLastValidAgeMs { get; private set; }
+
+    /// <summary>
+    /// 采样时记录趋势样本的可绘制性。必须在 <see cref="TrendBuffer"/>.Append 的同一处调用，
+    /// 否则 ToolTip 的「最后有效样本」与曲线实际画出的点会不一致。
+    /// <para>
+    /// 缺口样本也要记 <paramref name="nowMs"/>：时延按「最近一次采样时刻」算，
+    /// 而不是按最后有效样本算，否则停更后年龄会永远停在 0。
+    /// </para>
+    /// </summary>
+    internal void NoteTrendSample(bool hasValue, long nowMs)
+    {
+        if (hasValue) _trendLastValidAtMs = nowMs;
+        TrendLastValidAgeMs = _trendLastValidAtMs is { } last ? nowMs - last : null;
+        OnPropertyChanged(nameof(TrendLastValidAgeMs));
+        OnPropertyChanged(nameof(GraphicalToolTip));
+    }
+
+    /// <summary>
+    /// 图形控件的 ToolTip 文案（spec §4.2 三态表）。
+    /// <para>
+    /// 放在 VM 而非控件：文案需要信号名、单位、时延与四态，这些只有 VM 持有；
+    /// 控件只看得到 <see cref="Value"/> 与 <see cref="DisplayState"/>。
+    /// </para>
+    /// <para>
+    /// 趋势卡额外追加最后有效样本时延——用户看到断线才知道断在哪。
+    /// </para>
+    /// </summary>
+    public string GraphicalToolTip
+    {
+        get
+        {
+            var name = SignalName;
+            var unit = Signal?.Unit ?? string.Empty;
+            var unitSuffix = string.IsNullOrWhiteSpace(unit) ? string.Empty : $" {unit}";
+
+            string text;
+            if (DisplayState == BenchDisplayState.Undecodable)
+            {
+                text = $"{name}（暂无数据）";
+            }
+            else if (FeedbackValue is not { } value || double.IsNaN(value))
+            {
+                text = $"{name}（暂无数据）";
+            }
+            else if (_feedbackStale)
+            {
+                text = $"{name} {value:0.###}{unitSuffix}（{FormatAge(_feedbackAgeMs)} 前未收到）";
+            }
+            else
+            {
+                text = $"{name} {value:0.###}{unitSuffix}";
+            }
+
+            // 趋势卡：断线时用户必须知道最后有效样本是多久以前。
+            if (EffectiveControlKind == BenchControlKind.Trend)
+            {
+                text += TrendLastValidAgeMs is { } age
+                    ? $" · 最后有效样本 {FormatAge(age)} 前"
+                    : " · 暂无有效样本";
+            }
+
+            return text;
+        }
+    }
 
     /// <summary>
     /// 当前反馈数值形式；无值 <c>NaN</c>。停更时保留最后值。
@@ -445,14 +518,22 @@ public sealed partial class BenchCardViewModel : ObservableObject
                || old.Order != newSignal.Order || old.ValueType != newSignal.ValueType);
 
     /// <summary>
-    /// DBC 重载导致值域不可比时清空趋势。必须同时推进 Revision，
-    /// 否则清空后到下一拍 Append 之前（≤33 ms）视图仍显示旧曲线。
+    /// 清空趋势缓冲。<b>唯一入口</b>：缓冲本体与「最后有效样本时刻」必须同时归零，
+    /// 否则 ToolTip 会报一个早已不存在的样本年龄（曲线已空、文案却说 37s 前）。
+    /// 同时推进 Revision，让视图在下一拍 Append 之前（≤33 ms）就重绘成空曲线。
     /// </summary>
-    private void ClearTrendForRebind()
+    public void ClearTrend()
     {
         TrendBuffer.Clear();
+        _trendLastValidAtMs = null;
+        TrendLastValidAgeMs = null;
         OnPropertyChanged(nameof(TrendRevision));
+        OnPropertyChanged(nameof(TrendLastValidAgeMs));
+        OnPropertyChanged(nameof(GraphicalToolTip));
     }
+
+    /// <summary>DBC 重载导致值域不可比时清空趋势（spec §5.4 第 1/2/3 条）。</summary>
+    private void ClearTrendForRebind() => ClearTrend();
 
     /// <summary>
     /// 重算生效形态与可渲染性。构造、<see cref="UserControlKind"/> 变化、
@@ -480,7 +561,12 @@ public sealed partial class BenchCardViewModel : ObservableObject
                 : null;
 
         if (previous != _effectiveControlKind)
+        {
             OnPropertyChanged(nameof(EffectiveControlKind));
+            // ToolTip 文案里的「最后有效样本」后缀只在趋势形态下出现，
+            // 形态变了必须重发，否则切走后仍带着旧后缀。
+            OnPropertyChanged(nameof(GraphicalToolTip));
+        }
         if (previousGraphical != _canShowGraphical)
             OnPropertyChanged(nameof(CanShowGraphical));
         if (previousNote != _rangeInvalidNote)
@@ -686,6 +772,9 @@ public sealed partial class BenchCardViewModel : ObservableObject
         // 挂在文本重建上会让「缓冲没变」也触发重绘，且会掩盖漏调通知的 bug。
         OnPropertyChanged(nameof(DisplayState));
         OnPropertyChanged(nameof(FeedbackNumeric));
+        // ToolTip 文案由同一批输入（四态 + 值 + 时延）决定，必须与它们同时刷新，
+        // 否则停更时 ToolTip 仍显示「正常」文案。
+        OnPropertyChanged(nameof(GraphicalToolTip));
 
         // 无法解码：显示「—」，不保留上一帧的旧值（spec §8 L273）。
         if (_feedbackUndecodable)

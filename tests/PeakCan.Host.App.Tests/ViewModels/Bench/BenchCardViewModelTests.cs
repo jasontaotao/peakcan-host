@@ -565,6 +565,120 @@ public class BenchCardViewModelTests
         raised.Should().Be(1, "setter 同值早退，不得重复触发落盘");
     }
 
+    // ---- spec §4.2 ToolTip 契约 ----
+
+    [Fact]
+    public void GraphicalToolTip_Shows_Name_Value_And_Unit_When_Normal()
+    {
+        var card = new BenchCardViewModel(
+            BenchCardRole.Mon, "M", "SOC", Sig(), null, feedback: null,
+            userControlKind: BenchControlKind.Gauge);
+
+        card.ApplyFeedback(42.5, ageMs: 100, stale: false);
+
+        card.GraphicalToolTip.Should().Be("SOC 42.5 %");
+    }
+
+    [Fact]
+    public void GraphicalToolTip_Keeps_Last_Value_And_Adds_Age_When_Stale()
+    {
+        var card = new BenchCardViewModel(
+            BenchCardRole.Mon, "M", "SOC", Sig(), null, feedback: null,
+            userControlKind: BenchControlKind.Bar);
+
+        card.ApplyFeedback(42.5, ageMs: 1800, stale: true);
+
+        card.GraphicalToolTip.Should().Be("SOC 42.5 %（1.8s 前未收到）");
+    }
+
+    [Theory]
+    [InlineData(false)]  // 从未有值
+    [InlineData(true)]   // 不可解码
+    public void GraphicalToolTip_Says_No_Data_Without_Trustworthy_Value(bool undecodable)
+    {
+        var card = new BenchCardViewModel(
+            BenchCardRole.Mon, "M", "SOC", Sig(), null, feedback: null,
+            userControlKind: BenchControlKind.Gauge);
+
+        if (undecodable) card.MarkUndecodable();
+
+        card.GraphicalToolTip.Should().Be("SOC（暂无数据）",
+            "不可解码与从未有值都不得暴露旧值（spec §4.2 第三行）");
+    }
+
+    [Fact]
+    public void GraphicalToolTip_For_Trend_Appends_Last_Valid_Sample_Age()
+    {
+        var card = new BenchCardViewModel(
+            BenchCardRole.Mon, "M", "SOC", Sig(), null, feedback: null,
+            userControlKind: BenchControlKind.Trend);
+
+        // 先有有效样本，之后连续两个缺口样本 —— 最后有效样本停在 t=1000。
+        card.NoteTrendSample(hasValue: true, nowMs: 1000);
+        card.NoteTrendSample(hasValue: false, nowMs: 2000);
+        card.NoteTrendSample(hasValue: false, nowMs: 3500);
+
+        card.TrendLastValidAgeMs.Should().Be(2500, "最后有效样本在 1000ms，now 是 3500ms");
+        card.GraphicalToolTip.Should().Contain("最后有效样本 2.5s 前",
+            "spec §4.2：趋势 ToolTip 必须含最后有效样本时延，否则用户不知道断在哪");
+    }
+
+    [Fact]
+    public void TrendLastValidAgeMs_Is_Null_When_No_Valid_Sample_Ever()
+    {
+        var card = new BenchCardViewModel(
+            BenchCardRole.Mon, "M", "SOC", Sig(), null, feedback: null,
+            userControlKind: BenchControlKind.Trend);
+
+        card.NoteTrendSample(hasValue: false, nowMs: 1000);
+
+        card.TrendLastValidAgeMs.Should().BeNull();
+        card.GraphicalToolTip.Should().Contain("暂无有效样本");
+    }
+
+    [Fact]
+    public void GraphicalToolTip_Drops_Trend_Suffix_When_Switching_Away_From_Trend()
+    {
+        // 趋势后缀由 EffectiveControlKind 决定，但它是在 RefreshEffectiveControlKind 里算的，
+        // 与 RebuildFeedbackText 是两条路径——漏发通知时切走形态后 ToolTip 仍带旧后缀。
+        var card = new BenchCardViewModel(
+            BenchCardRole.Mon, "M", "SOC", Sig(), null, feedback: null,
+            userControlKind: BenchControlKind.Trend);
+        card.ApplyFeedback(42.5, ageMs: 100, stale: false);
+        card.NoteTrendSample(hasValue: true, nowMs: 1000);
+        card.NoteTrendSample(hasValue: false, nowMs: 2000);
+        card.GraphicalToolTip.Should().Contain("最后有效样本", "前置条件：趋势卡带后缀");
+
+        var notified = new List<string?>();
+        card.PropertyChanged += (_, e) => notified.Add(e.PropertyName);
+        card.UserControlKind = BenchControlKind.Gauge;
+
+        notified.Should().Contain(nameof(BenchCardViewModel.GraphicalToolTip),
+            "形态切换会改变 ToolTip 文案（趋势后缀的有无），必须发通知");
+        card.GraphicalToolTip.Should().NotContain("最后有效样本",
+            "切到表盘后不该再提最后有效样本");
+    }
+
+    [Fact]
+    public void Clearing_Trend_Resets_Last_Valid_Sample_Age()
+    {
+        // 清缓冲不清时间戳，切换通道后 ToolTip 会报「最后有效样本 37s 前」，
+        // 而曲线其实已经空了——两者必须同时归零。
+        var card = new BenchCardViewModel(
+            BenchCardRole.Mon, "M", "SOC", Sig(), null, feedback: null,
+            userControlKind: BenchControlKind.Trend);
+
+        card.NoteTrendSample(hasValue: true, nowMs: 1000);
+        card.NoteTrendSample(hasValue: false, nowMs: 5000);
+        card.TrendLastValidAgeMs.Should().Be(4000, "前置条件：缺口样本推进了年龄");
+
+        card.ClearTrend();
+
+        card.TrendLastValidAgeMs.Should().BeNull("清空趋势后不得再报告旧样本的年龄");
+        card.GraphicalToolTip.Should().Contain("暂无有效样本");
+        card.TrendBuffer.Count.Should().Be(0);
+    }
+
     [Fact]
     public void Rebind_Recomputes_Effective_Kind_And_Graphical_Flag()
     {

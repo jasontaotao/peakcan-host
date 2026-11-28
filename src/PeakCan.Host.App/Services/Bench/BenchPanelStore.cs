@@ -96,6 +96,12 @@ public sealed partial class BenchPanelStore
                     ParseControlKind(c, unrecognized)))
                 .ToArray();
             UnrecognizedControlKinds = unrecognized;
+            // spec §6.3：日志必须点名具体是哪张卡被降级，否则用户不知道去改哪一行。
+            if (unrecognized.Count > 0)
+            {
+                LogUnrecognizedControlKinds(_logger, _path,
+                    string.Join(", ", unrecognized.Select(u => $"{u.Item1}.{u.Item2}")));
+            }
 
             return new BenchPanelLayout(
                 PeriodMs: NormalizePeriodMs(file.PeriodMs),
@@ -276,4 +282,9 @@ public sealed partial class BenchPanelStore
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Bench panel layout save failed: {Path}")]
     private static partial void LogSaveFailed(ILogger logger, Exception ex, string path);
+
+    [LoggerMessage(Level = LogLevel.Warning,
+        Message = "Bench panel layout has unrecognized controlKind on: {Cards} ({Path})")]
+    private static partial void LogUnrecognizedControlKinds(
+        ILogger logger, string path, string cards);
 }

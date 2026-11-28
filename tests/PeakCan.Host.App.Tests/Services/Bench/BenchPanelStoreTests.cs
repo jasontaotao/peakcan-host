@@ -1,5 +1,6 @@
 using System.IO;
 using FluentAssertions;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using PeakCan.Host.App.Models.Bench;
 using PeakCan.Host.App.Services.Bench;
@@ -154,6 +155,65 @@ public sealed class BenchPanelStoreTests : IDisposable
     {
         var path = PathFor("v2-" + Guid.NewGuid().ToString("N") + ".json");
         return (new BenchPanelStore(NullLogger<BenchPanelStore>.Instance, path), path);
+    }
+
+    private (BenchPanelStore Store, string Path) NewIsolatedStore(ILogger<BenchPanelStore> logger)
+    {
+        var path = PathFor("v2-" + Guid.NewGuid().ToString("N") + ".json");
+        return (new BenchPanelStore(logger, path), path);
+    }
+
+    /// <summary>最小日志捕获：只收 Warning 及以上的格式化消息。</summary>
+    private sealed class CapturingLogger : ILogger<BenchPanelStore>
+    {
+        public List<(LogLevel Level, string Message)> Entries { get; } = new();
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state,
+            Exception? exception, Func<TState, Exception?, string> formatter)
+            => Entries.Add((logLevel, formatter(state, exception)));
+    }
+
+    [Fact]
+    public void Unknown_ControlKind_Is_Logged_With_Message_And_Signal_Name()
+    {
+        // spec §6.3：日志记录同样列出 (messageName, signalName) 清单。
+        var logger = new CapturingLogger();
+        var (store, path) = NewIsolatedStore(logger);
+        File.WriteAllText(path, """
+            { "version": 2, "periodMs": 100,
+              "cards": [
+                { "role": "Mon", "messageName": "BMS_Status", "signalName": "PackVoltage", "originalMessageId": 1, "controlKind": "bogus" },
+                { "role": "Mon", "messageName": "BMS_Status", "signalName": "PackCurrent", "originalMessageId": 1, "controlKind": "Gauge" }
+              ],
+              "muxBranches": {}, "stoppedGroups": [], "collapsedGroups": [] }
+            """);
+
+        store.Load();
+
+        var warning = logger.Entries.Should().ContainSingle(e => e.Level == LogLevel.Warning).Which;
+        warning.Message.Should().Contain("BMS_Status.PackVoltage",
+            "诊断日志必须点名具体是哪张卡被降级");
+        warning.Message.Should().NotContain("PackCurrent", "能识别的卡不应出现在告警清单里");
+    }
+
+    [Fact]
+    public void No_Unknown_ControlKind_Logs_Nothing()
+    {
+        var logger = new CapturingLogger();
+        var (store, path) = NewIsolatedStore(logger);
+        File.WriteAllText(path, """
+            { "version": 2, "periodMs": 100,
+              "cards": [ { "role": "Mon", "messageName": "M", "signalName": "A", "originalMessageId": 1, "controlKind": "Gauge" } ],
+              "muxBranches": {}, "stoppedGroups": [], "collapsedGroups": [] }
+            """);
+
+        store.Load();
+
+        logger.Entries.Should().BeEmpty("全部识别成功时不应产生任何告警噪音");
     }
 
     [Fact]

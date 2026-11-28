@@ -1086,11 +1086,9 @@ public sealed partial class BenchPanelViewModel : ObservableObject
     /// </summary>
     private static void ClearTrendBuffers(BenchGroupViewModel group)
     {
-        foreach (var card in group.Cards)
-        {
-            card.TrendBuffer.Clear();
-            card.NotifyTrendRevision();
-        }
+        // 走 card.ClearTrend() 而非直接清缓冲：后者会留下「最后有效样本时刻」，
+        // 通道/分支切换后 ToolTip 仍报旧样本年龄。
+        foreach (var card in group.Cards) card.ClearTrend();
     }
 
     /// <summary>
@@ -1374,7 +1372,13 @@ public sealed partial class BenchPanelViewModel : ObservableObject
         // 失配卡保留旧 Signal 仅供显示；用它解码新载荷会写出看似有效、实则用错定义的点
         // （控件此时因 CanShowGraphical == false 被隐藏，切回来才暴露）。一律记缺口。
         var usable = hasValue && !card.IsMismatched;
-        card.TrendBuffer.Append(nowMs, usable ? value : double.NaN, usable);
+        // 曲线的「可绘制」判据还额外要求值有限（BenchTrendPlot 的 IsFinite 检查）。
+        // 采样侧必须用同一判据，否则非有限值会被记为有效样本：曲线断线，
+        // 而 ToolTip 每拍把「最后有效样本」重置为当前时刻，两者自相矛盾。
+        var drawable = usable && double.IsFinite(value);
+        card.TrendBuffer.Append(nowMs, drawable ? value : double.NaN, drawable);
+        // ToolTip 的「最后有效样本时延」与曲线必须同源：同一次采样里一起更新。
+        card.NoteTrendSample(drawable, nowMs);
         card.NotifyTrendRevision();
     }
 

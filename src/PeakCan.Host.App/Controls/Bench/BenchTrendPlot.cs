@@ -57,6 +57,10 @@ public sealed class BenchTrendPlot : FrameworkElement
     // 10 张卡约 5–7 MB/s Gen0），违反「零逐拍分配」约束。
     private BenchTrendSample[] _reused = new BenchTrendSample[256];
 
+    // 量程上下限虚线属静态层：网格色不变时逐帧相同（spec §9.3）。
+    private Pen? _rangePen;
+    private Brush? _rangePenBrush;
+
     public static readonly DependencyProperty BufferProperty = DependencyProperty.Register(
         nameof(Buffer), typeof(BenchTrendBuffer), typeof(BenchTrendPlot),
         new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender));
@@ -291,8 +295,8 @@ public sealed class BenchTrendPlot : FrameworkElement
         var plan = BuildTrendPlan(ActualWidth, ActualHeight);
         if (plan is not { } p) return;
 
-        // 量程上下限虚线：四态都画，颜色走 GridBrush。
-        var rangePen = new Pen(GridBrush, 1) { DashStyle = DashStyles.Dot };
+        // 量程上下限虚线：四态都画，颜色走 GridBrush；Pen 复用，避免每帧分配（spec §9.3）。
+        var rangePen = RangePen();
         drawingContext.DrawLine(rangePen, new Point(0, 0), new Point(ActualWidth, 0));
         drawingContext.DrawLine(rangePen, new Point(0, ActualHeight),
             new Point(ActualWidth, ActualHeight));
@@ -305,5 +309,18 @@ public sealed class BenchTrendPlot : FrameworkElement
         LastSegmentCount = p.Segments.Count;
         LastPointCount = p.TotalPointCount;
         RenderCount++;
+    }
+
+    /// <summary>量程虚线 Pen：画刷未变时复用上一帧的实例；可冻结则冻结。</summary>
+    private Pen RangePen()
+    {
+        var brush = GridBrush;
+        if (_rangePen is not null && ReferenceEquals(_rangePenBrush, brush)) return _rangePen;
+
+        var pen = new Pen(brush, 1) { DashStyle = DashStyles.Dot };
+        if (pen.CanFreeze) pen.Freeze();
+        _rangePen = pen;
+        _rangePenBrush = brush;
+        return pen;
     }
 }

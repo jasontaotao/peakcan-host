@@ -15,6 +15,10 @@ public sealed class BenchBar : FrameworkElement
     private const double TrackHeight = 8;
     private const double LabelHeight = 12;
 
+    // 两端刻度文字属静态层：量程/字号/DPI/主题不变时逐帧相同（spec §9.3）。
+    private readonly BenchTextCache _labelCache = new();
+    private static readonly Typeface LabelTypeface = new("Segoe UI");
+
     public static readonly DependencyProperty ValueProperty = DependencyProperty.Register(
         nameof(Value), typeof(double), typeof(BenchBar),
         new FrameworkPropertyMetadata(double.NaN, FrameworkPropertyMetadataOptions.AffectsRender));
@@ -123,6 +127,9 @@ public sealed class BenchBar : FrameworkElement
     /// <summary>测试钩子：完成一次实际绘制后自增。</summary>
     internal int RenderCount { get; private set; }
 
+    /// <summary>测试钩子：累计文本布局次数，用于断言静态层确实命中缓存（spec §9.3）。</summary>
+    internal int LabelLayoutCountForTests => _labelCache.LayoutCount;
+
     /// <summary>
     /// 量程端点文字的短格式：4 位有效数字，大数自动转科学计数（-1000000 → -1E+06）。
     /// .NET 的 "0.###G" 是<b>自定义</b>格式串，以 0 开头时 G 被当成字面字符输出
@@ -226,16 +233,10 @@ public sealed class BenchBar : FrameworkElement
     private void DrawLabel(DrawingContext dc, double value, Point origin,
         double width, bool alignRight, Brush brush)
     {
-        var text = FormatRangeLabel(value);
-        var formatted = new FormattedText(text, CultureInfo.CurrentCulture,
-            FlowDirection.LeftToRight,
-            new Typeface("Segoe UI"), FontSize,
-            brush, VisualTreeHelper.GetDpi(this).PixelsPerDip)
-        {
-            MaxTextWidth = width / 2,
-            MaxLineCount = 1,
-            Trimming = TextTrimming.CharacterEllipsis,
-        };
+        // 文本布局走缓存：量程/字号/DPI/主题不变时直接复用上一帧的 FormattedText（spec §9.3）。
+        var formatted = _labelCache.Get(
+            FormatRangeLabel(value), FontSize, VisualTreeHelper.GetDpi(this).PixelsPerDip,
+            maxWidth: width / 2, brush, LabelTypeface, CultureInfo.CurrentCulture);
         var x = alignRight ? origin.X + width - formatted.Width : origin.X;
         dc.DrawText(formatted, new Point(x, origin.Y));
     }

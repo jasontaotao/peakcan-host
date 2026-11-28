@@ -15,9 +15,16 @@ public sealed class BenchGauge : FrameworkElement
     private const int TickCount = 6;
     private const double TickLength = 6;
 
+    /// <summary>半圆直径硬上限（spec §4.3：64px 高内直径上限 128px，即半径 64px）。</summary>
+    private const double MaxDiameter = 128;
+
     // 刻度 Pen 每帧复用；画刷令牌换了才重建。其余 Pen 每帧各一条，开销可忽略。
     private Pen? _tickPen;
     private Brush? _tickPenBrush;
+
+    // 量程端点文字属静态层：量程/字号/DPI/主题不变时逐帧相同（spec §9.3）。
+    private readonly BenchTextCache _labelCache = new();
+    private static readonly Typeface LabelTypeface = new("Segoe UI");
 
     public static readonly DependencyProperty ValueProperty = DependencyProperty.Register(
         nameof(Value), typeof(double), typeof(BenchGauge),
@@ -136,6 +143,9 @@ public sealed class BenchGauge : FrameworkElement
     /// <summary>测试钩子：完成一次实际绘制后自增。</summary>
     internal int RenderCount { get; private set; }
 
+    /// <summary>测试钩子：累计文本布局次数，用于断言静态层确实命中缓存（spec §9.3）。</summary>
+    internal int LabelLayoutCountForTests => _labelCache.LayoutCount;
+
     /// <summary>
     /// 量程端点文字的短格式：4 位有效数字，大数自动转科学计数（-1000000 → -1E+06）。
     /// spec §4.3 要求「按 0.###G 短格式压缩」，但 .NET 的 "0.###G" 是<b>自定义</b>格式串，
@@ -196,9 +206,11 @@ public sealed class BenchGauge : FrameworkElement
         if (!double.IsFinite(Minimum) || !double.IsFinite(Maximum) || !(Maximum > Minimum))
             return null;
 
-        // 半圆直径受宽度与高度双重约束：直径 ≤ min(可用宽, 2 × 高)。
+        // 半圆直径受三重约束（spec §4.3）：≤ 可用宽、≤ 2 × 高、且不超过硬上限 128px。
+        // 上限不能省：卡片 188×64 时 min(128, 128) 恰好命中，但那是尺寸巧合；
+        // 容器一旦变宽变高，表盘会被拉成一个大半圆，与「64px 高绘图区」的视觉口径不符。
         var available = width - 60;   // 左右各留 30px 放量程端点文字
-        var diameter = Math.Min(available, height * 2);
+        var diameter = Math.Min(Math.Min(available, height * 2), MaxDiameter);
         if (!(diameter > 0)) return null;
         var radius = diameter / 2;
         var center = new Point(width / 2, height);
@@ -277,16 +289,10 @@ public sealed class BenchGauge : FrameworkElement
     private void DrawRangeLabel(DrawingContext dc, double value, Point origin, Brush brush)
     {
         // G4 短格式：把 -1000000 压成 -1E+06，避免撑破 30px。
-        var text = FormatRangeLabel(value);
-        var formatted = new FormattedText(text, CultureInfo.CurrentCulture,
-            FlowDirection.LeftToRight,
-            new Typeface("Segoe UI"), FontSize,
-            brush, VisualTreeHelper.GetDpi(this).PixelsPerDip)
-        {
-            MaxTextWidth = 30,
-            MaxLineCount = 1,
-            Trimming = TextTrimming.CharacterEllipsis,
-        };
+        // 文本布局走缓存：量程/字号/DPI/主题不变时直接复用上一帧的 FormattedText（spec §9.3）。
+        var formatted = _labelCache.Get(
+            FormatRangeLabel(value), FontSize, VisualTreeHelper.GetDpi(this).PixelsPerDip,
+            maxWidth: 30, brush, LabelTypeface, CultureInfo.CurrentCulture);
         dc.DrawText(formatted, origin);
     }
 }

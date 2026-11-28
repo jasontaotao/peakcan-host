@@ -123,7 +123,7 @@
              注意：Bar / TrendPlot 的 AxisBrush 注册了但不参与绘制，故不绑定；
              TextBrush 默认 Brushes.Black，深色主题下必须显式绑令牌。 -->
         <DataTemplate x:Key="GaugeCardBody">
-            <StackPanel>
+            <StackPanel ToolTip="{Binding GraphicalToolTip}">
                 <benchctl:BenchGauge Width="188" Height="64"
                                      Value="{Binding FeedbackNumeric}"
                                      Minimum="{Binding Signal.Min, FallbackValue=0}"
@@ -140,7 +140,7 @@
         </DataTemplate>
 
         <DataTemplate x:Key="BarCardBody">
-            <StackPanel>
+            <StackPanel ToolTip="{Binding GraphicalToolTip}">
                 <benchctl:BenchBar Width="188" Height="28"
                                    Value="{Binding FeedbackNumeric}"
                                    Minimum="{Binding Signal.Min, FallbackValue=0}"
@@ -155,7 +155,7 @@
         </DataTemplate>
 
         <DataTemplate x:Key="TrendCardBody">
-            <StackPanel>
+            <StackPanel ToolTip="{Binding GraphicalToolTip}">
                 <benchctl:BenchTrendPlot Width="188" Height="56"
                                          Buffer="{Binding TrendBuffer}"
                                          Revision="{Binding TrendRevision}"
@@ -374,8 +374,21 @@
                                 </Style.Triggers>
                             </Style>
                         </StackPanel.Style>
+                        <!-- spec §4.4 第 3 行：停更时保留最后读数但整体转灰。
+                             与下方控制卡反馈行（FeedbackIsStale → TextDisabled）同一口径。 -->
                         <TextBlock Text="{Binding FeedbackValueText}" FontSize="20"
-                                   FontWeight="SemiBold" TextWrapping="Wrap" />
+                                   FontWeight="SemiBold" TextWrapping="Wrap">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="Foreground" Value="{StaticResource TextPrimary}" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding FeedbackIsStale}" Value="True">
+                                            <Setter Property="Foreground" Value="{StaticResource TextDisabled}" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
                         <TextBlock Text="{Binding FeedbackAgeText}" FontSize="10"
                                    Visibility="{Binding FeedbackAgeText, Converter={StaticResource TextToVis}}">
                             <TextBlock.Style>
