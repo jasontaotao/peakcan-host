@@ -92,7 +92,8 @@ public sealed partial class SessionPanelViewModel : ObservableObject, IUdsPanel,
                     // 传 ct：断连复位时 StopTesterPresentLoop 只 Cancel/Dispose 不等待，
                     // 若这条请求不响应取消，它会继续持有 UdsClient._requestLock，
                     // 导致 ResetDiagnosticState 拿不到锁、跳过 ISO-TP 复位。
-                    await _udsClient.TesterPresentAsync(ct: ct).ConfigureAwait(false);
+                    // 事务持有期间返回 false：跳过本 tick，不排队。
+                    await _udsClient.TrySendTesterPresentAsync(ct, suppressPosResponse: false).ConfigureAwait(false);
                     // 与 UdsSession.StartS3KeepAlive 共用同一个间隔常量。此前这里写死
                     // 2 秒，比 S3（5 秒）保守得多，白白浪费总线带宽。
                     await Task.Delay(UdsSession.KeepAliveInterval, ct).ConfigureAwait(false);

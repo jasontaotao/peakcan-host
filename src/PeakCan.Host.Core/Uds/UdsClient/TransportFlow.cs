@@ -64,7 +64,15 @@ public partial class UdsClient
         }
     }
 
-    /// <summary>在事务锁内执行任意多帧序列（如 0x27 握手）。</summary>
+    /// <summary>
+    /// 在事务锁内执行任意多帧序列（如 0x27 握手）。
+    /// <para>
+    /// <b>禁止重入同一把锁：</b>SemaphoreSlim 不可重入，<paramref name="body"/>
+    /// 内只能调 <see cref="SendRequestInTransactionAsync"/>，<b>绝不能</b>调公开的
+    /// <see cref="SendRequestAsync"/> / <c>SecurityAccessAsync</c> 等会再次取事务锁的
+    /// 入口——那会自死锁。
+    /// </para>
+    /// </summary>
     internal virtual async Task<T> RunInTransactionAsync<T>(
         Func<CancellationToken, Task<T>> body, CancellationToken ct)
     {
@@ -108,12 +116,16 @@ public partial class UdsClient
     /// 实际仍在用上一台 ECU 的协商值」——比不复位更糟，因为界面在说谎。
     /// </para>
     /// <para>
-    /// <b>顺序与仲裁：</b>先用 <c>_requestLock.Wait(0)</c> 判定有没有在途请求。
+    /// <b>顺序与仲裁：</b>先看外层事务锁，再在**持有**事务锁的前提下用
+    /// <c>_requestLock.Wait(0)</c> 判定有没有在途请求。
     /// <list type="bullet">
-    /// <item>拿得到 → 没有在途请求 → 在**持锁期间**复位 ISO-TP 与会话/时序状态。</item>
-    /// <item>拿不到 → 有在途请求 → 取消它（让等待方立刻收到超时）但**跳过 ISO-TP 复位**。
-    /// 此时清 <c>_txWaitingForFc</c> 会让正在等 Flow Control 的多帧发送把「不在等待」
-    /// 误判成「FC 到了」，继续往 ECU 灌 CF。</item>
+    /// <item>事务锁拿得到 + 请求锁也拿得到 → 没有在途请求 → 在**持锁期间**复位
+    /// ISO-TP 与会话/时序状态。</item>
+    /// <item>事务锁拿得到 + 请求锁拿不到 → 有在途请求（不经事务锁的旧路径）→
+    /// 取消它（让等待方立刻收到超时）但**跳过 ISO-TP 复位**。</item>
+    /// <item>事务锁拿不到 → 有诊断事务在跑（0x27 握手的**两帧之间**请求锁是空闲的）
+    /// → 同样跳过 ISO-TP 复位：此时清 <c>_txWaitingForFc</c> 会让正在等 Flow Control
+    /// 的多帧发送把「不在等待」误判成「FC 到了」，继续往 ECU 灌 CF；换寻址同理。</item>
     /// </list>
     /// 判定必须发生在取消之前：取消后请求会异步解开并释放锁，先取消再判定会得到
     /// 不确定的结果。
@@ -143,62 +155,103 @@ public partial class UdsClient
         // 保活循环必须先停：否则复位后它还会继续向旧 ECU 发 3E 00。
         Session.StopS3KeepAlive();
 
-        var lockHeld = false;
+        // 先探外层事务锁（非阻塞，UI 线程不能等）。事务的两帧之间 _requestLock
+        // 是空闲的，只探它会让复位插进事务中间。
+        var transactionHeld = false;
         try
         {
-            lockHeld = _requestLock.Wait(0);
+            transactionHeld = _transactionLock.Wait(0);
         }
         catch (ObjectDisposedException)
         {
-            // 客户端已 Dispose（窗口关闭/进程退出与断连竞态）。此时没有活着的
-            // 传输要保护，也不再持有可用的锁——直接走状态复位即可。
-            lockHeld = false;
+            // 客户端已 Dispose（窗口关闭/进程退出与断连竞态）。按「无事务」处理，
+            // 后面探测 _requestLock 也会走 ObjectDisposedException 分支。
+            transactionHeld = false;
         }
 
-        if (lockHeld)
+        try
         {
+            if (!transactionHeld)
+            {
+                // 事务持有期间不得复位 ISO-TP / 寻址状态（见 XML 注释）。
+                // 尽力取消在途请求让事务尽快失败，但传输层留给事务自己收尾。
+                CancelInFlightResponseBestEffort();
+                ResetNegotiatedState();
+                return;
+            }
+
+            var lockHeld = false;
             try
             {
-                _isoTp.Reset();
-                ResetNegotiatedState();
+                lockHeld = _requestLock.Wait(0);
             }
             catch (ObjectDisposedException)
             {
-                // _isoTp 已 Dispose（与 Dispose 竞态）。状态复位本身不依赖
-                // ISO-TP，照常执行。
-                ResetNegotiatedState();
+                // 客户端已 Dispose。此时没有活着的传输要保护，也不再持有可用的锁——
+                // 直接走状态复位即可。
+                lockHeld = false;
             }
-            finally
+
+            if (lockHeld)
             {
-                try { _requestLock.Release(); }
+                try
+                {
+                    _isoTp.Reset();
+                    ResetNegotiatedState();
+                }
+                catch (ObjectDisposedException)
+                {
+                    // _isoTp 已 Dispose（与 Dispose 竞态）。状态复位本身不依赖
+                    // ISO-TP，照常执行。
+                    ResetNegotiatedState();
+                }
+                finally
+                {
+                    try { _requestLock.Release(); }
+                    catch (ObjectDisposedException) { /* 与 Dispose 竞态，锁已不存在 */ }
+                }
+                return;
+            }
+
+            // 有在途请求：尽力取消，让等待方收到超时而不是继续等满 P2。
+            CancelInFlightResponseBestEffort();
+            ResetNegotiatedState();
+        }
+        finally
+        {
+            if (transactionHeld)
+            {
+                try { _transactionLock.Release(); }
                 catch (ObjectDisposedException) { /* 与 Dispose 竞态，锁已不存在 */ }
             }
-            return;
         }
+    }
 
-        // 有在途请求：尽力取消，让等待方收到超时而不是继续等满 P2。
-        // 不 Dispose——由 SendRequestInternalAsync 的 finally 负责释放。
-        // 读两次以缩小「两次 Volatile.Write 之间读到 null」的窗口（见
-        // SendRequestInternalAsync 的发布顺序）。
+    /// <summary>
+    /// 尽力取消在途响应，让等待方收到超时而不是继续等满 P2。
+    /// 不 Dispose——由 <c>SendRequestInternalAsync</c> 的 finally 负责释放。
+    /// 读两次以缩小「两次 Volatile.Write 之间读到 null」的窗口（见
+    /// <c>SendRequestInternalAsync</c> 的发布顺序）。
+    /// </summary>
+    private void CancelInFlightResponseBestEffort()
+    {
         try
         {
             (Volatile.Read(ref _responseCts) ?? Volatile.Read(ref _responseCts))?.Cancel();
         }
         catch (ObjectDisposedException) { /* 请求已在收尾，无需处理 */ }
-
-        ResetNegotiatedState();
     }
 
     /// <summary>
-    /// 应用新的 CAN ID 配置，带仲裁：有在途 UDS 请求时**拒绝**而不是排队。
+    /// 应用新的 CAN ID 配置，带仲裁：有诊断事务或在途 UDS 请求时**拒绝**而不是排队。
     /// <para>
-    /// 用 <see cref="_requestLock"/> 而非 <c>IsoTpLayer._sendGate</c> 做门控：前者同时
-    /// 保证「没有在途 UDS 请求」，比后者（只保护多帧发送）更严格，且与
-    /// <c>SendRequestAsync</c> 用同一把锁，不引入第二套并发模型。
+    /// 先探外层事务锁、再探 <see cref="_requestLock"/>，两把锁都拿得到才重配。
+    /// 只探后者不够：0x27 握手的两帧之间请求锁是空闲的，重配置会成功，第二帧
+    /// 就发到新地址上了（spec 3.6：不得在事务持有期间改动寻址配置）。
     /// </para>
     /// <para>
-    /// 拿不到锁说明有请求在跑——此时换 ID 会让「请求已发到旧地址、响应在新地址上
-    /// 等」永久失配。返回 <c>false</c> 让 UI 提示「稍后再试」，不要阻塞 UI 线程。
+    /// 两把锁都用 <c>Wait(0)</c> 非阻塞探测——本方法在 UI 线程调用，不能挂起。
+    /// 拿不到就返回 <c>false</c> 让 UI 提示「稍后再试」。
     /// </para>
     /// </summary>
     /// <param name="config">新配置。</param>
@@ -209,10 +262,10 @@ public partial class UdsClient
         ArgumentNullException.ThrowIfNull(config);
         error = null;
 
-        bool lockHeld;
+        bool transactionHeld;
         try
         {
-            lockHeld = _requestLock.Wait(0);
+            transactionHeld = _transactionLock.Wait(0);
         }
         catch (ObjectDisposedException)
         {
@@ -220,34 +273,59 @@ public partial class UdsClient
             return false;
         }
 
-        if (!lockHeld)
+        if (!transactionHeld)
         {
-            error = "当前有诊断请求正在进行，请等请求结束后再修改通讯参数。";
+            error = "当前有诊断事务正在进行，请等事务结束后再修改通讯参数。";
             return false;
         }
 
         try
         {
-            // 同步重配：这里持有 _requestLock，必须同步完成。IsoTpLayer 提供了
-            // 同步的 TryReconfigure，避免 sync-over-async 在 UI 线程上冻结。
-            _isoTp.TryReconfigure(config);
-            // 换了寻址，上一台 ECU 的会话/时序/安全状态全部作废。
-            ResetNegotiatedState();
-            return true;
-        }
-        catch (ArgumentOutOfRangeException ex)
-        {
-            error = $"CAN ID 超出所选帧格式范围：{ex.Message}";
-            return false;
-        }
-        catch (InvalidOperationException ex)
-        {
-            error = ex.Message;
-            return false;
+            bool lockHeld;
+            try
+            {
+                lockHeld = _requestLock.Wait(0);
+            }
+            catch (ObjectDisposedException)
+            {
+                error = "诊断客户端已释放，无法修改通讯参数。";
+                return false;
+            }
+
+            if (!lockHeld)
+            {
+                error = "当前有诊断请求正在进行，请等请求结束后再修改通讯参数。";
+                return false;
+            }
+
+            try
+            {
+                // 同步重配：这里持有事务锁 + _requestLock，必须同步完成。IsoTpLayer
+                // 提供了同步的 TryReconfigure，避免 sync-over-async 在 UI 线程上冻结。
+                _isoTp.TryReconfigure(config);
+                // 换了寻址，上一台 ECU 的会话/时序/安全状态全部作废。
+                ResetNegotiatedState();
+                return true;
+            }
+            catch (ArgumentOutOfRangeException ex)
+            {
+                error = $"CAN ID 超出所选帧格式范围：{ex.Message}";
+                return false;
+            }
+            catch (InvalidOperationException ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+            finally
+            {
+                try { _requestLock.Release(); }
+                catch (ObjectDisposedException) { /* 与 Dispose 竞态 */ }
+            }
         }
         finally
         {
-            try { _requestLock.Release(); }
+            try { _transactionLock.Release(); }
             catch (ObjectDisposedException) { /* 与 Dispose 竞态 */ }
         }
     }

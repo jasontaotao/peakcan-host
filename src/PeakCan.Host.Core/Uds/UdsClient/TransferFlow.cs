@@ -41,10 +41,16 @@ public partial class UdsClient
     /// 立即开始，此时本方法会正常排队——但绝不会插进已开始的事务中间。
     /// </para>
     /// </summary>
-    internal virtual async Task<bool> TrySendTesterPresentAsync(CancellationToken ct)
+    /// <param name="ct">Cancellation token.</param>
+    /// <param name="suppressPosResponse">
+    /// true 发 0x3E 80（抑制响应），false 发 0x3E 00。各调用点保留自己的线上语义，
+    /// 「跳过」只在真正发送之前生效。
+    /// </param>
+    internal virtual async Task<bool> TrySendTesterPresentAsync(
+        CancellationToken ct, bool suppressPosResponse = true)
     {
         if (IsTransactionHeld) return false;
-        await TesterPresentAsync(suppressPosResponse: true, ct).ConfigureAwait(false);
+        await TesterPresentAsync(suppressPosResponse, ct).ConfigureAwait(false);
         return true;
     }
 
