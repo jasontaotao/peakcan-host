@@ -50,7 +50,8 @@ public sealed class BenchTrendPlot : FrameworkElement
         IReadOnlyList<TrendSegment> Segments,
         int TotalPointCount);
 
-    // 复用数组一次预分配到 Buffer.Capacity（默认 1024），此后不再分配。
+    // 复用数组一次预分配到 Buffer.Capacity（默认 1024）。稳态下不再分配；
+    // 只有换绑到容量更大的 Buffer 时才会再分配一次。
     // 不能按 Count 增长：Buffer 每拍 Append 会让 Count 从 0 涨到 Capacity，
     // 按 Count 分配等于在预热期逐帧重分配 + 整表拷贝（峰值约 24 KB/帧，
     // 10 张卡约 5–7 MB/s Gen0），违反「零逐拍分配」约束。

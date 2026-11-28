@@ -509,7 +509,7 @@ public class BenchTrendPlotTests
         RunSta(() =>
         {
             var buffer = new BenchTrendBuffer(1024);
-            // 只放 300 个（超过初始 256），若按 Count 分配，数组会是 301
+            // 只放 300 个（超过初始 256）；若按 Count 分配，数组会是 300，断言 1024 必红
             for (var i = 0; i < 300; i++) buffer.Append(1000 + i, i % 100, true);
 
             var plot = new BenchTrendPlot
