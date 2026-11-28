@@ -164,22 +164,25 @@ public sealed class BenchGauge : FrameworkElement
         => value is double size && double.IsFinite(size) && size > 0;
 
     /// <summary>
-    /// 一次绘制所需的全部决策结果。把「画不画指针、用什么色、几何在哪」从绘制动作里
-    /// 剥离出来，让测试能直接断言决策，而不必做像素比对（spec §8.4 禁止像素比对）。
+    /// 一次绘制所需的全部决策结果。把「要不要画、用什么色、画在哪」从绘制动作里
+    /// 剥离出来，让测试能直接断言决策（spec §8.4 禁止像素比对，只能这样守契约）。
     /// <para>
     /// <see cref="DrawNeedle"/> 为 false 时 <see cref="NeedleBrush"/> 必为 null，
-    /// 两者由 <see cref="BuildGaugePlan"/> 单一来源保持一致。
+    /// 两者由 <see cref="BuildGaugePlan"/> 单一来源保持一致。指针起点恒为
+    /// <see cref="Center"/>，故不单独存起点。
     /// </para>
     /// </summary>
     internal readonly record struct GaugeRenderPlan(
         StreamGeometry Arc,
         Brush ArcBrush,
         bool DrawNeedle,
-        Point NeedleStart,
         Point NeedleEnd,
         Brush? NeedleBrush,
         Point Center,
-        double Radius);
+        double Radius,
+        Point MinLabelOrigin,
+        Point MaxLabelOrigin,
+        Brush LabelBrush);
 
     /// <summary>
     /// 由尺寸与四态算出渲染计划。尺寸非正、半圆直径非正或量程无效时返回 null
@@ -221,8 +224,12 @@ public sealed class BenchGauge : FrameworkElement
             needleBrush = NeedleBrushFor(DisplayState);
         }
 
-        return new GaugeRenderPlan(arc, ArcBrushFor(DisplayState), drawNeedle,
-            center, needleEnd, needleBrush, center, radius);
+        return new GaugeRenderPlan(
+            arc, ArcBrushFor(DisplayState), drawNeedle, needleEnd, needleBrush,
+            center, radius,
+            MinLabelOrigin: new Point(center.X - radius - 30, center.Y - 10),
+            MaxLabelOrigin: new Point(center.X + radius, center.Y - 10),
+            LabelBrush: TextBrush);
     }
 
     protected override void OnRender(DrawingContext drawingContext)
@@ -243,15 +250,13 @@ public sealed class BenchGauge : FrameworkElement
             drawingContext.DrawLine(tickPen, outer, inner);
         }
 
-        // 3. 指针：是否绘制与颜色全部来自 plan
+        // 3. 指针：是否绘制与颜色全部来自 plan；起点恒为圆心
         if (p.DrawNeedle && p.NeedleBrush is { } needleBrush)
-            drawingContext.DrawLine(new Pen(needleBrush, 2), p.NeedleStart, p.NeedleEnd);
+            drawingContext.DrawLine(new Pen(needleBrush, 2), p.Center, p.NeedleEnd);
 
-        // 4. 量程端点文字（9px，最多 30px 宽，超长压缩；左右各占 30px 留白）
-        DrawRangeLabel(drawingContext, Minimum,
-            new Point(p.Center.X - p.Radius - 30, p.Center.Y - 10));
-        DrawRangeLabel(drawingContext, Maximum,
-            new Point(p.Center.X + p.Radius, p.Center.Y - 10));
+        // 4. 量程端点文字（9px，最多 30px 宽，超长压缩；位置与颜色全部来自 plan）
+        DrawRangeLabel(drawingContext, Minimum, p.MinLabelOrigin, p.LabelBrush);
+        DrawRangeLabel(drawingContext, Maximum, p.MaxLabelOrigin, p.LabelBrush);
 
         RenderCount++;
     }
@@ -269,14 +274,14 @@ public sealed class BenchGauge : FrameworkElement
         return pen;
     }
 
-    private void DrawRangeLabel(DrawingContext dc, double value, Point origin)
+    private void DrawRangeLabel(DrawingContext dc, double value, Point origin, Brush brush)
     {
         // G4 短格式：把 -1000000 压成 -1E+06，避免撑破 30px。
         var text = FormatRangeLabel(value);
         var formatted = new FormattedText(text, CultureInfo.CurrentCulture,
             FlowDirection.LeftToRight,
             new Typeface("Segoe UI"), FontSize,
-            TextBrush, VisualTreeHelper.GetDpi(this).PixelsPerDip)
+            brush, VisualTreeHelper.GetDpi(this).PixelsPerDip)
         {
             MaxTextWidth = 30,
             MaxLineCount = 1,

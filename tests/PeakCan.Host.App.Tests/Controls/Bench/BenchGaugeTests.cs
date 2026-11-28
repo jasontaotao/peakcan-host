@@ -348,4 +348,39 @@ public class BenchGaugeTests
             gauge.BuildGaugePlan(40, 64).Should().BeNull("左右各留 30px 后直径 ≤ 0");
         });
     }
+
+    [Fact]
+    public void Plan_Carries_TextBrush_For_Labels()
+    {
+        RunSta(() =>
+        {
+            var gauge = new BenchGauge
+            {
+                Width = 188, Height = 64,
+                Minimum = 0, Maximum = 100, Value = 50,
+                TextBrush = Brushes.Orange, GridBrush = Brushes.Purple,
+            };
+
+            var plan = gauge.BuildGaugePlan(188, 64);
+
+            plan.Should().NotBeNull();
+            plan!.Value.LabelBrush.Should().Be(Brushes.Orange,
+                "标签必须用 TextBrush；退回 GridBrush 会让这条红");
+        });
+    }
+
+    [Fact]
+    public void Plan_Carries_Label_Origins_Aligned_With_Arc_Endpoints()
+    {
+        RunSta(() =>
+        {
+            var gauge = new BenchGauge { Minimum = 0, Maximum = 100, Value = 50 };
+            var plan = gauge.BuildGaugePlan(188, 64)!.Value;
+
+            // 188 宽 → radius = min(188-60, 128)/2 = 64；center = (94, 64)
+            plan.MinLabelOrigin.X.Should().BeApproximately(plan.Center.X - plan.Radius - 30, 0.01);
+            plan.MaxLabelOrigin.X.Should().BeApproximately(plan.Center.X + plan.Radius, 0.01);
+            plan.MinLabelOrigin.Y.Should().BeApproximately(plan.Center.Y - 10, 0.01);
+        });
+    }
 }
