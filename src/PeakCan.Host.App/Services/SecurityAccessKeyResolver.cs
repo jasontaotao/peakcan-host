@@ -77,7 +77,7 @@ public sealed class SecurityAccessKeyResolver
         var first = decoded[0];
         if (decoded.Any(d => !d.Key.AsSpan().SequenceEqual(first.Key)))
             return SecurityKeyResolution.Fail(
-                $"同一 level 0x{level:X2} 存在 key 冲突：步骤 {string.Join("、", decoded.Select(d => d.Number))}");
+                $"同一 level 0x{level:X2} 存在 key 冲突：步骤 {Describe(candidates)}");
 
         return SecurityKeyResolution.Success(first.Key);
     }

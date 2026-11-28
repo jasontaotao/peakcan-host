@@ -41,6 +41,20 @@ public sealed class SecurityKeyResolverTests
     }
 
     [Fact]
+    public void Foreign_Level_Invalid_Key_Is_Ignored_Not_Decoded()
+    {
+        // 固定判定顺序：先 Kind+IsEnabled，再 level。若先解码后过滤，
+        // 外等级上的 "ZZ" 会被当成非法 key 报错，本次合法解锁反而被拦下。
+        var profile = ProfileWith(
+            (0x01, SecurityAccessMode.Manual, "AABB"),
+            (0x03, SecurityAccessMode.Manual, "ZZ"));
+        var r = new SecurityAccessKeyResolver().Resolve(profile, 0x01);
+        r.Ok.Should().BeTrue();
+        r.Key.Should().Equal(new byte[] { 0xAA, 0xBB });
+        r.Error.Should().BeNull();
+    }
+
+    [Fact]
     public void Same_Level_Same_Key_Is_Equivalent()
     {
         var profile = ProfileWith((0x01, SecurityAccessMode.Manual, "AABB"), (0x01, SecurityAccessMode.Manual, "aa bb"));
@@ -53,7 +67,10 @@ public sealed class SecurityKeyResolverTests
         var profile = ProfileWith((0x01, SecurityAccessMode.Manual, "AABB"), (0x01, SecurityAccessMode.Manual, "CCDD"));
         var r = new SecurityAccessKeyResolver().Resolve(profile, 0x01);
         r.Ok.Should().BeFalse();
-        r.Error.Should().Contain("冲突").And.NotContain("AABB").And.NotContain("CCDD");
+        r.Error.Should().Contain("冲突")
+            .And.Contain("1「").And.Contain("2「")   // 两个步骤号都要点名
+            .And.Contain("安全访问")                  // 步骤种类名
+            .And.NotContain("AABB").And.NotContain("CCDD");
     }
 
     [Fact]
