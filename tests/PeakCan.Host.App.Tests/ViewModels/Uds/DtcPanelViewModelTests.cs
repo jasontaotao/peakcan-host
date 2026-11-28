@@ -23,6 +23,7 @@ public sealed class DtcPanelViewModelTests
         public byte[] NextReadResult { get; set; } = Array.Empty<byte>();
         public bool ClearCalled { get; set; }
         public bool ThrowNrc { get; set; }
+        public List<byte> Masks { get; } = new();
 
         public RecordingUdsClient() : base(
             new IsoTpLayer(new CanIdConfig { RequestId = 0x7E0, ResponseId = 0x7E8 }, _ => { }),
@@ -31,6 +32,7 @@ public sealed class DtcPanelViewModelTests
 
         public override Task<byte[]> ReadDtcInformationAsync(byte subFunction, byte statusMask, CancellationToken ct = default)
         {
+            Masks.Add(statusMask);
             if (ThrowNrc) throw new UdsNegativeResponseException(0x19, UdsNegativeResponseCode.RequestOutOfRange);
             return Task.FromResult(NextReadResult);
         }
@@ -102,18 +104,18 @@ public sealed class DtcPanelViewModelTests
     }
 
     [Fact]
-    public async Task ClearDtcsCommand_Invokes_ClearDiagnosticInformation_And_Clears_Collection()
+    public async Task ClearDtcsCommand_Invokes_Clear_And_Refreshes_Collection_From_Reread()
     {
-        var fake = new RecordingUdsClient();
+        // 清除成功后自动重读：重读返回空列表，集合必须反映重读结果而非仅被清空。
+        var fake = new RecordingUdsClient { NextReadResult = [0x02, 0xFF] };
         var vm = new DtcPanelViewModel(fake);
         vm.Dtcs.Add(new DtcRow { Code = 0x123456, Status = 0x01, Description = "x" });
-        var log = new ObservableCollection<UdsLogLine>();
-        vm.AttachLog(log);
 
         await vm.ClearDtcsCommand.ExecuteAsync(null);
 
         fake.ClearCalled.Should().BeTrue();
+        fake.Masks.Should().Equal((byte)0xFF);   // 清除后用默认掩码 FF 重读了一次
         vm.Dtcs.Should().BeEmpty();
-        log.Should().Contain(l => l.Level == "Info" && l.Message.Contains("已全部清除", StringComparison.OrdinalIgnoreCase));
+        vm.ClearStatusText.Should().Be("已清除");
     }
 }

@@ -192,6 +192,13 @@ public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
     [ObservableProperty]
     private byte? _availabilityMask;
 
+    /// <summary>
+    /// 最近一次清除的结局文案：清除成功后重读中 / 已清除 / 已清除但刷新失败。
+    /// 空串表示还没有发生过清除。
+    /// </summary>
+    [ObservableProperty]
+    private string _clearStatusText = "";
+
     private bool _isBusy;
 
     /// <summary>
@@ -357,37 +364,7 @@ public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
 
             // 本次请求使用发起时的掩码快照，读取中编辑只影响下一次（spec 3.2/3.7）。
             AppendLog("Info", $"正在读取 DTC（reportByStatusMask=0x{requestedMask:X2}）…");
-            // v2.0.6 PATCH Bug-3: no ConfigureAwait(false) — the catch / success
-            // branch mutates the bound ObservableCollection<DtcRow>.
-            var data = await _udsClient.ReadDtcInformationAsync(0x02, requestedMask, ct);
-            // 代际守卫依赖 UI 线程亲和：本路径不 ConfigureAwait(false)，命令续体与
-            // 失效入口（关窗/断连/刷写）都在 UI 线程，检查与写入之间不会被并发失效插入。
-            if (!IsCurrent(gen)) return;
-
-            // 响应去掉 SID 后为 [0x02, availabilityMask, DTC(3B), status, ...]，
-            // 必须从下标 2 开始按 4 字节切分。
-            var result = DtcResponseParser.ParseReportDtcByStatusMask(data);
-            SelectedEcuDtc = null;
-            Dtcs.Clear();
-            foreach (var record in result.Records)
-            {
-                Dtcs.Add(new DtcRow
-                {
-                    Code = record.Code,
-                    Status = record.Status,
-                    Description = LookupDescription(record.Code),
-                });
-            }
-
-            // 只有成功读取才更新「最近一次使用的掩码」；失败/取消/失效代际不写回。
-            var availabilityChanged = AvailabilityMask != result.AvailabilityMask;
-            _lastRequestedMask = requestedMask;
-            AvailabilityMask = result.AvailabilityMask;
-            // availability 变化时 OnAvailabilityMaskChanged 已发过 MaskDisplay 通知；
-            // 未变化时（同一 ECU 连续读取）钩子不触发，这里补发一次，保证每次只发一次。
-            if (!availabilityChanged)
-                OnPropertyChanged(nameof(MaskDisplay));
-            AppendLog("Info", $"共读取 {Dtcs.Count} 个 DTC");
+            await ReadCoreAsync(requestedMask, gen, ct);
         }
         catch (OperationCanceledException)
         {
@@ -424,33 +401,121 @@ public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
         }
     }
 
+    /// <summary>
+    /// 读取 + 解析的共用主体。调用方必须已持有 busy 与代际，并负责命令级异常分类。
+    /// <para>
+    /// 清除成功后的内部重读直接调用本方法而不是 public 的 <see cref="ReadDtcsCommand"/>：
+    /// 清除已占住 busy 门禁，再走命令会被 <see cref="TryBeginOperation"/> 拒绝（自锁）。
+    /// </para>
+    /// </summary>
+    private async Task ReadCoreAsync(byte mask, int generation, CancellationToken ct)
+    {
+        // v2.0.6 PATCH Bug-3: no ConfigureAwait(false) — the success branch mutates
+        // the bound ObservableCollection<DtcRow>.
+        var data = await _udsClient.ReadDtcInformationAsync(0x02, mask, ct);
+        // 代际守卫依赖 UI 线程亲和：本路径不 ConfigureAwait(false)，命令续体与
+        // 失效入口（关窗/断连/刷写）都在 UI 线程，检查与写入之间不会被并发失效插入。
+        if (!IsCurrent(generation)) return;
+
+        // 响应去掉 SID 后为 [0x02, availabilityMask, DTC(3B), status, ...]，
+        // 必须从下标 2 开始按 4 字节切分。
+        var result = DtcResponseParser.ParseReportDtcByStatusMask(data);
+        SelectedEcuDtc = null;
+        Dtcs.Clear();
+        foreach (var record in result.Records)
+        {
+            Dtcs.Add(new DtcRow
+            {
+                Code = record.Code,
+                Status = record.Status,
+                Description = LookupDescription(record.Code),
+            });
+        }
+
+        // 只有成功读取才更新「最近一次使用的掩码」；失败/取消/失效代际不写回。
+        var availabilityChanged = AvailabilityMask != result.AvailabilityMask;
+        _lastRequestedMask = mask;
+        AvailabilityMask = result.AvailabilityMask;
+        // availability 变化时 OnAvailabilityMaskChanged 已发过 MaskDisplay 通知；
+        // 未变化时（同一 ECU 连续读取）钩子不触发，这里补发一次，保证每次只发一次。
+        if (!availabilityChanged)
+            OnPropertyChanged(nameof(MaskDisplay));
+        AppendLog("Info", $"共读取 {Dtcs.Count} 个 DTC");
+    }
+
     [RelayCommand(CanExecute = nameof(CanReadOrClear))]
     private async Task ClearDtcsAsync()
     {
-        if (!TryBeginOperation(out var opId, out _, out var ct)) return;
+        // 掩码在清除开始时快照一次：清除在途期间用户改掩码只影响下一次手动读取，
+        // 不影响清除后的自动重读（否则重读会在与清除不同的掩码下进行）。
+        if (!TryParseMask(MaskText, out var mask, out var maskError))
+        {
+            MaskError = maskError;
+            return;
+        }
+
+        if (!TryBeginOperation(out var opId, out var gen, out var ct)) return;
 
         try
         {
+            // 只有真正执行清除才清掉上一次的掩码错误；被 busy 拒绝的重入不得改动任何状态。
+            MaskError = null;
             AppendLog("Info", "正在清除全部 DTC…");
-            // v2.0.6 PATCH Bug-3: no ConfigureAwait(false) — clears the bound
-            // ObservableCollection in the success path.
+            // v2.0.6 PATCH Bug-3: no ConfigureAwait(false) — the success branch
+            // mutates the bound ObservableCollection.
             await _udsClient.ClearDiagnosticInformationAsync(ct: ct);
-            Dtcs.Clear();
-            // 清空列表后选中项不能再指向已删除的行；详情结果随选中项一并清空（spec 3.4）。
+            if (!IsCurrent(gen)) return;
+
+            // 清除成功：按失效矩阵清空，再在同一 busy 作用域内重读
+            //（不走 public 命令，避免 busy 自锁；掩码用清除开始时的快照）。
             SelectedEcuDtc = null;
+            Dtcs.Clear();
             ClearDetailResults();
-            AppendLog("Info", "DTC 已全部清除");
+            AvailabilityMask = null;
+            ClearStatusText = "已清除，重读中";
+
+            try
+            {
+                await ReadCoreAsync(mask, gen, ct);
+                if (!IsCurrent(gen)) return;
+                ClearStatusText = "已清除";
+            }
+            catch (OperationCanceledException)
+            {
+                // 取消由外层统一记录；已清除的结论已经落盘，不再改写。
+                throw;
+            }
+            catch (Exception ex)
+            {
+                // 清除成功但刷新失败：保留「已清除」的结论，只报告刷新失败；
+                // 列表/选中/详情已在重读前清空，availability 保持 null。
+                if (!IsCurrent(gen)) return;
+                ClearStatusText = $"已清除，但刷新失败：{ex.Message}";
+                AppendLog("Warn", $"DTC 已清除，但刷新失败：{ex.Message}");
+            }
         }
         catch (OperationCanceledException)
         {
             AppendLog("Info", "清除 DTC 已取消");
         }
+        catch (UdsTimeoutException ex)
+        {
+            if (!IsCurrent(gen)) return;
+            AppendLog("Error", $"清除 DTC 无响应/超时：{ex.Message}");
+        }
         catch (UdsNegativeResponseException ex)
         {
+            if (!IsCurrent(gen)) return;
             AppendLog("Warn", $"清除 DTC 失败：{UdsDisplayText.NegativeResponseCodeText((byte)ex.ResponseCode)}");
+        }
+        catch (UdsProtocolException ex)
+        {
+            if (!IsCurrent(gen)) return;
+            AppendLog("Error", $"清除 DTC 响应格式错误：{ex.Message}");
         }
         catch (Exception ex)
         {
+            if (!IsCurrent(gen)) return;
             AppendLog("Error", $"清除 DTC 出错：{ex.Message}");
         }
         finally

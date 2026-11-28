@@ -185,6 +185,7 @@
                                  Width="56" Padding="2,1" FontFamily="Consolas"/>
                         <TextBlock Text="{Binding Dtc.MaskError}" Foreground="{StaticResource Error}" VerticalAlignment="Center" Margin="8,0,0,0"/>
                         <TextBlock Text="{Binding Dtc.MaskDisplay}" VerticalAlignment="Center" Margin="12,0,0,0"/>
+                        <TextBlock Text="{Binding Dtc.ClearStatusText}" VerticalAlignment="Center" Margin="12,0,0,0"/>
                     </StackPanel>
                     <!-- 记录号输入与快照/扩展数据入口：命令 CanExecute 由 VM 统一门禁 -->
                     <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="8,0,8,8">
