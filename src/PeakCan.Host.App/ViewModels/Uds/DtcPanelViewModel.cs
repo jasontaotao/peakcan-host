@@ -35,8 +35,49 @@ public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
     private int _currentOperationId;
     private CancellationTokenSource? _operationCts;
 
-    /// <summary>发起读取时的状态掩码快照；读取中改掩码只影响下一次（spec 3.2/3.7）。Task 4 接入输入框。</summary>
+    /// <summary>最近一次成功读取使用的状态掩码；读取中改掩码只影响下一次（spec 3.2/3.7）。</summary>
     private byte _lastRequestedMask = 0xFF;
+
+    /// <summary>状态掩码输入（hex，默认 FF）。空/非法一律拦截，不发报文。</summary>
+    [ObservableProperty]
+    private string _maskText = "FF";
+
+    /// <summary>掩码输入错误提示；null 表示当前输入可用。</summary>
+    [ObservableProperty]
+    private string? _maskError;
+
+    /// <summary>请求掩码 / ECU 支持掩码的展示文本。</summary>
+    public string MaskDisplay => AvailabilityMask is { } avail
+        ? $"请求掩码 0x{_lastRequestedMask:X2} / ECU 支持 0x{avail:X2}"
+        : $"请求掩码 0x{_lastRequestedMask:X2} / ECU 支持 未知";
+
+    partial void OnAvailabilityMaskChanged(byte? value) => OnPropertyChanged(nameof(MaskDisplay));
+
+    /// <summary>
+    /// 严格解析：去空白、允许可选 0x 前缀、最多 2 位 hex。
+    /// 非法输入返回 false 并给出固定文案（不发报文）。
+    /// </summary>
+    public static bool TryParseMask(string? text, out byte mask, out string? error)
+    {
+        mask = 0;
+        var trimmed = (text ?? "").Trim();
+        if (trimmed.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+            trimmed = trimmed[2..];
+
+        // 先查长度再解析：byte.Parse 对 "100" 只会报溢出，语义上仍应统一走长度文案。
+        if (trimmed.Length is 0 or > 2 || !trimmed.All(Uri.IsHexDigit))
+        {
+            error = "掩码必须是最多 2 位十六进制（00-FF）";
+            return false;
+        }
+
+        mask = byte.Parse(
+            trimmed,
+            System.Globalization.NumberStyles.HexNumber,
+            System.Globalization.CultureInfo.InvariantCulture);
+        error = null;
+        return true;
+    }
 
     /// <summary>ECU 本次读取的 DTC。ODX 导入不再写入这里。</summary>
     public ObservableCollection<DtcRow> Dtcs { get; } = new();
@@ -189,6 +230,14 @@ public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
     [RelayCommand]
     private async Task ReadDtcsAsync()
     {
+        // 校验在占位之前：非法输入直接拦截，不占用 busy 门禁、不发报文。
+        if (!TryParseMask(MaskText, out var requestedMask, out var maskError))
+        {
+            MaskError = maskError;
+            return;
+        }
+        MaskError = null;
+
         if (!TryBeginOperation(out var opId, out var gen, out var ct)) return;
 
         try
@@ -198,11 +247,10 @@ public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
             SelectedEcuDtc = null;
 
             // 本次请求使用发起时的掩码快照，读取中编辑只影响下一次（spec 3.2/3.7）。
-            var mask = _lastRequestedMask;
-            AppendLog("Info", $"正在读取 DTC（reportByStatusMask=0x{mask:X2}）…");
+            AppendLog("Info", $"正在读取 DTC（reportByStatusMask=0x{requestedMask:X2}）…");
             // v2.0.6 PATCH Bug-3: no ConfigureAwait(false) — the catch / success
             // branch mutates the bound ObservableCollection<DtcRow>.
-            var data = await _udsClient.ReadDtcInformationAsync(0x02, mask, ct);
+            var data = await _udsClient.ReadDtcInformationAsync(0x02, requestedMask, ct);
             // 代际守卫依赖 UI 线程亲和：本路径不 ConfigureAwait(false)，命令续体与
             // 失效入口（关窗/断连/刷写）都在 UI 线程，检查与写入之间不会被并发失效插入。
             if (!IsCurrent(gen)) return;
@@ -222,7 +270,11 @@ public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
                 });
             }
 
+            // 只有成功读取才更新「最近一次使用的掩码」；失败/取消/失效代际不写回。
+            _lastRequestedMask = requestedMask;
             AvailabilityMask = result.AvailabilityMask;
+            // availability 未变化时 OnAvailabilityMaskChanged 不会触发，故显式再发一次。
+            OnPropertyChanged(nameof(MaskDisplay));
             AppendLog("Info", $"共读取 {Dtcs.Count} 个 DTC");
         }
         catch (OperationCanceledException)
