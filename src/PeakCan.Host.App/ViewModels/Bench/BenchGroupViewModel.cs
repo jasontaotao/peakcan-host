@@ -103,6 +103,12 @@ public sealed partial class BenchGroupViewModel : ObservableObject
     public int ArmedCount => Cards.Count(c => c.IsInPlan);
 
     /// <summary>
+    /// 组内是否有控制卡。纯监视组没有可发送的东西：组头不渲染「停发/恢复」，
+    /// 状态胶囊显示「仅监视」而不是「无武装卡」（后者对纯监视组是废话）。
+    /// </summary>
+    public bool HasCtrlCards => Cards.Any(c => c.Role == BenchCardRole.Ctrl);
+
+    /// <summary>
     /// DBC 重载重绑：换报文并重算分支选项。旧分支在新报文里不存在时退回第一个分支，
     /// 同时标 <see cref="DefinitionChanged"/>（分支变了，同样要提醒用户重新确认）。
     /// 调用方负责在重载批处理期间抑制落盘。
@@ -131,6 +137,8 @@ public sealed partial class BenchGroupViewModel : ObservableObject
             foreach (BenchCardViewModel card in e.NewItems) card.PropertyChanged += OnCardPropertyChanged;
         }
         OnPropertyChanged(nameof(ArmedCount));
+        // 卡片的增删会改变「组里有没有控制卡」（组头停发按钮的显示条件）。
+        OnPropertyChanged(nameof(HasCtrlCards));
     }
 
     private void OnCardPropertyChanged(object? sender, PropertyChangedEventArgs e)

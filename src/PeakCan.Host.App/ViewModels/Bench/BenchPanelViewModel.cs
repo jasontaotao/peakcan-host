@@ -1125,7 +1125,9 @@ public sealed partial class BenchPanelViewModel : ObservableObject
             }
             // 报文级阻塞的组被排除出计划：不能再说「周期中」（spec §5.2 没有这个态，
             // 但它与「编码失败」同类——组里发不出去，必须如实标出来）。
-            group.StatusText = group.IsStopped ? "已停发"
+            // 纯监视组没有可发送的东西：停发态无意义、也无从恢复，直接显示「仅监视」。
+            group.StatusText = !group.HasCtrlCards ? "仅监视"
+                : group.IsStopped ? "已停发"
                 : group.Error is not null ? "编码失败"
                 : group.BlockedReason is not null ? "不可发送"
                 : group.ArmedCount == 0 ? "无武装卡"

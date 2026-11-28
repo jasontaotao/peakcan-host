@@ -365,8 +365,9 @@
                             </ToggleButton.Style>
                         </ToggleButton>
 
-                        <!-- 停发 / 恢复 -->
+                        <!-- 停发 / 恢复（纯监视组没有可发送的东西，不渲染这个按钮） -->
                         <Button DockPanel.Dock="Right" Padding="8,1" Margin="8,0,0,0"
+                                Visibility="{Binding HasCtrlCards, Converter={StaticResource BoolToVis}}"
                                 Click="OnToggleGroupStoppedClick">
                             <Button.Style>
                                 <Style TargetType="Button">

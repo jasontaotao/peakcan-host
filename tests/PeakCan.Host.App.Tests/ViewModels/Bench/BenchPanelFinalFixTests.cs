@@ -485,6 +485,51 @@ public sealed class BenchPanelFinalFixTests
     }
 
     [Fact]
+    public void Monitor_Only_Group_Shows_Monitor_Pill_Regardless_Of_Stopped_State()
+    {
+        using var h = new BenchPanelHarness();
+        h.Vm.AddSignals(new[] { (0x3A1u, "SOC") }, BenchCardRole.Mon);
+        var group = h.Vm.Groups[0];
+
+        group.HasCtrlCards.Should().BeFalse();
+        h.Vm.PollSchedulerStatus();
+        group.StatusText.Should().Be("仅监视");
+
+        // 持久化的停发态不得把纯监视组变成「已停发」——组头没有按钮可以恢复它。
+        group.IsStopped = true;
+        h.Vm.PollSchedulerStatus();
+        group.StatusText.Should().Be("仅监视");
+    }
+
+    [Fact]
+    public void Control_Group_With_No_Armed_Cards_Still_Shows_No_Armed_Card_Pill()
+    {
+        using var h = new BenchPanelHarness();
+        h.Vm.AddSignals(new[] { (0x3A1u, "SOC") }, BenchCardRole.Ctrl);
+        var group = h.Vm.Groups[0];
+
+        group.HasCtrlCards.Should().BeTrue();
+        h.Vm.PollSchedulerStatus();
+
+        group.StatusText.Should().Be("无武装卡");
+    }
+
+    [Fact]
+    public void HasCtrlCards_Notifies_When_A_Control_Card_Is_Added()
+    {
+        using var h = new BenchPanelHarness();
+        h.Vm.AddSignals(new[] { (0x3A1u, "SOC") }, BenchCardRole.Mon);
+        var group = h.Vm.Groups[0];
+        var raised = new List<string?>();
+        group.PropertyChanged += (_, e) => raised.Add(e.PropertyName);
+
+        h.Vm.AddSignals(new[] { (0x3A1u, "Fault") }, BenchCardRole.Ctrl);
+
+        group.HasCtrlCards.Should().BeTrue();
+        raised.Should().Contain(nameof(BenchGroupViewModel.HasCtrlCards));
+    }
+
+    [Fact]
     public void Muxed_Group_Exposes_The_Controlled_Signal_Name()
     {
         using var h = new BenchPanelHarness();
