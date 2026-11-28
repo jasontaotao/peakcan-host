@@ -29,6 +29,10 @@ public sealed partial class SessionPanelViewModel : ObservableObject, IUdsPanel,
     private int _securityGeneration;
     private CancellationTokenSource? _securityCts;
 
+    /// <summary>当前会话子功能（与 <see cref="CurrentSession"/> 文案同步），
+    /// 用于识别「重复请求同一会话」——那种情况不该凭空提示需重新确认。</summary>
+    private byte _currentSessionType = 0x01;
+
     [ObservableProperty] private string _currentSession     = UdsDisplayText.Session(0x01);
     [ObservableProperty] private byte?  _securityLevel;
     [ObservableProperty] private bool   _testerPresentActive;
@@ -248,11 +252,13 @@ public sealed partial class SessionPanelViewModel : ObservableObject, IUdsPanel,
     {
         try
         {
-            var previousWasDefault = CurrentSession == UdsDisplayText.Session(0x01);
+            var isSameSession = subFunction == _currentSessionType;
+            var previousWasDefault = _currentSessionType == 0x01;
             // v2.0.6 PATCH Bug-3: no ConfigureAwait(false) — AppendLog writes to
             // the shared ObservableCollection on this continuation path.
             await _udsClient.DiagnosticSessionControlAsync(subFunction);
             CurrentSession = label;
+            _currentSessionType = subFunction;
             // 会话切换后，上一会话在途的 0x27 握手不得把成功写进新会话。
             InvalidateSecurityAccess();
             if (subFunction == 0x01)
@@ -267,16 +273,20 @@ public sealed partial class SessionPanelViewModel : ObservableObject, IUdsPanel,
                 // 非默认会话之间切换：ECU 可能保留也可能清除安全等级，
                 // 本地不替它下结论——UI 清空已授予等级，但明确提示需重新确认。
                 GrantedSecurityLevel = null;
-                if (previousWasDefault)
+                if (!isSameSession)
                 {
-                    // 离开默认会话时本就没有认证，不存在模糊态。
-                    SecurityStateNote = string.Empty;
+                    if (previousWasDefault)
+                    {
+                        // 离开默认会话时本就没有认证，不存在模糊态。
+                        SecurityStateNote = string.Empty;
+                    }
+                    else
+                    {
+                        SecurityStateNote = "未验证，需重新确认";
+                        AppendLog("Info", "已切换会话：安全等级需重新确认");
+                    }
                 }
-                else
-                {
-                    SecurityStateNote = "未验证，需重新确认";
-                    AppendLog("Info", "已切换会话：安全等级需重新确认");
-                }
+                // 重复请求同一会话：ECU 状态没有可观察的变化，保留现有备注。
             }
             AppendLog("Info", $"会话 → {label}");
         }
@@ -363,9 +373,12 @@ public sealed partial class SessionPanelViewModel : ObservableObject, IUdsPanel,
         _udsClient.ResetDiagnosticState();
 
         CurrentSession = UdsDisplayText.Session(0x01);
+        _currentSessionType = 0x01;
         // 通道断开后 ECU 侧状态不可知，安全等级按「未解锁」处理：
         // 错报已解锁会误导后续写操作，错报未解锁只是让用户多点一次解锁。
         GrantedSecurityLevel = null;
+        // 旧的「需重新确认」属于上一台 ECU，不能挂到新连接上。
+        SecurityStateNote = string.Empty;
     }
 
     public void StopForWindowClose()

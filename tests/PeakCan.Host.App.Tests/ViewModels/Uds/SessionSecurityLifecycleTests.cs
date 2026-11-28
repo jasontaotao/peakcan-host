@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using PeakCan.Host.App.Services;
@@ -56,7 +57,9 @@ public sealed class SessionSecurityLifecycleTests
         {
             Started.TrySetResult();
             if (UnlockGate is not null)
-                return await UnlockGate.Task.ConfigureAwait(false);
+                // 观察在途操作必须尊重取消令牌：只靠代际号吞掉晚到成功，
+                // 删掉 InvalidateSecurityAccess 里的 Cancel 也照样绿。
+                return await UnlockGate.Task.WaitAsync(ct).ConfigureAwait(false);
             return Array.Empty<byte>();
         }
     }
@@ -149,6 +152,36 @@ public sealed class SessionSecurityLifecycleTests
     }
 
     [Fact]
+    public async Task Repeating_Same_NonDefault_Session_Does_Not_Raise_Unverified_Note()
+    {
+        var client = new SessionClient();
+        var vm = NewVm(client);
+
+        await vm.SetExtendedSessionCommand.ExecuteAsync(null);
+        vm.SecurityStateNote.Should().BeEmpty("前置条件：从默认进入扩展无模糊态");
+
+        vm.GrantedSecurityLevel = 0x01;
+        await vm.SetExtendedSessionCommand.ExecuteAsync(null);
+
+        vm.SecurityStateNote.Should().BeEmpty(
+            "重复请求同一会话没有可观察的状态变化，不能凭空提示「需重新确认」");
+        vm.GrantedSecurityLevel.Should().BeNull("即使同一会话重发，保守起见仍不宣称已授权");
+    }
+
+    [Fact]
+    public void SecurityStateNote_Raises_PropertyChanged()
+    {
+        var vm = NewVm(new SessionClient());
+        var raised = new List<string?>();
+        vm.PropertyChanged += (_, e) => raised.Add(e.PropertyName);
+
+        vm.SecurityStateNote = "未验证，需重新确认";
+
+        raised.Should().Contain(nameof(SessionPanelViewModel.SecurityStateNote),
+            "界面绑定靠 PropertyChanged 接收备注；不通知则提示永远不出现");
+    }
+
+    [Fact]
     public async Task SuspendForFlash_Resets_Core_Authentication_And_UI()
     {
         var client = new SessionClient();
@@ -182,6 +215,8 @@ public sealed class SessionSecurityLifecycleTests
     {
         var client = new SessionClient();
         var vm = NewVm(client, ProfileWithKey(0x01, "AABB"));
+        var log = new ObservableCollection<UdsLogLine>();
+        vm.AttachLog(log);
         client.UnlockGate = new TaskCompletionSource<byte[]>(
             TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -189,11 +224,13 @@ public sealed class SessionSecurityLifecycleTests
         await client.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         vm.StopForWindowClose();
-        client.UnlockGate.SetResult(Array.Empty<byte>());
+        client.UnlockGate.TrySetResult(Array.Empty<byte>());
         await run;
 
         vm.GrantedSecurityLevel.Should().BeNull(
             "关窗后在途握手晚到的成功不得把「已解锁」写回徽章");
+        log.Should().Contain(l => l.Message == "SecurityAccess 已取消",
+            "取消必须真的送达在途握手（CTS.Cancel），不能只靠代际号吞掉晚到成功");
     }
 
     [Fact]

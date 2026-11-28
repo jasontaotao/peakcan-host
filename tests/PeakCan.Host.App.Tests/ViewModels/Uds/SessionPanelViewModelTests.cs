@@ -398,12 +398,15 @@ public sealed class SessionPanelViewModelTests
 
         await vm.SetProgrammingSessionCommand.ExecuteAsync(null);
         vm.CurrentSession.Should().Be("编程", "前置条件：已切到编程会话");
+        vm.SecurityStateNote = "未验证，需重新确认";
 
         vm.ResetForConnectionChange();
 
         vm.CurrentSession.Should().Be("默认",
             "断连后窗口顶部不能继续显示旧会话，否则用户以为 ECU 还在编程会话里");
         vm.GrantedSecurityLevel.Should().BeNull();
+        vm.SecurityStateNote.Should().BeEmpty(
+            "断连后安全状态不可知，旧的「需重新确认」备注必须撤下，不能挂到新 ECU 上");
     }
 
     [Fact]

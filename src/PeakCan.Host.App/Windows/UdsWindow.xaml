@@ -23,6 +23,8 @@
         <conv:BooleanToVisibilityConverter x:Key="BoolToVis"/>
         <!-- 刷写步骤/协议枚举的中文显示；绑定值仍是原枚举，JSON profile 契约不变。 -->
         <conv:UdsEnumDisplayConverter x:Key="UdsEnumDisplay"/>
+        <!-- 安全状态备注非空才显示；测试不加载 App.xaml，必须在本窗口注册。 -->
+        <conv:NonEmptyStringToVisibilityConverter x:Key="SecurityNoteToVis"/>
     </Window.Resources>
 
     <DockPanel>
@@ -61,6 +63,12 @@
                 <!-- 与主窗口徽章同一个口径：显示**已授予**的等级，不是输入框里的请求值。 -->
                 <TextBlock Text="{Binding Session.SecurityLevelText, StringFormat='安全：{0}'}"
                            VerticalAlignment="Center"/>
+                <!-- 非默认会话间切换后 ECU 是否保留安全等级未知：显式提示需复核，
+                     备注为空时由转换器收起，不留空行。 -->
+                <TextBlock Text="{Binding Session.SecurityStateNote, StringFormat='（{0}）'}"
+                           Foreground="{StaticResource WarnText}"
+                           Visibility="{Binding Session.SecurityStateNote, Converter={StaticResource SecurityNoteToVis}}"
+                           VerticalAlignment="Center" Margin="8,0,0,0"/>
             </StackPanel>
         </Border>
 
