@@ -186,6 +186,12 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
     private int _startGate;
 
     /// <summary>
+    /// 跨 host 的诊断总线租约（spec 3.7）。刷写与 HIL 各用自己的 UdsClient，
+    /// Core 事务锁跨不过去，所以互斥靠这只 App 层门禁。生产 DI 注入与 HilViewModel 相同的单例。
+    /// </summary>
+    private readonly DiagnosticOperationGate _operationGate;
+
+    /// <summary>
     /// 终态块投递到 UI 线程后最多等待多久。超时则在后台内联执行终态块并记 Warning。
     /// 测试可缩短该值以覆盖超时兜底路径。
     /// </summary>
@@ -235,18 +241,24 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
     /// 读诊断栈当前 ResponseId 的回调（可选）。同寻址守卫用它判断「编程寻址是否与诊断
     /// 寻址撞车」。不传时回落到历史默认 0x7E8。
     /// </param>
+    /// <param name="operationGate">
+    /// 跨 host 的刷写/HIL 启动门禁（可选）。生产 DI 必须注入与 HilViewModel 相同的单例；
+    /// 默认新建一只仅供单个 VM 的实例，仅为让既有测试/调用点继续编译。
+    /// </param>
     internal FlashPanelViewModel(
         ISecondaryFlashStackFactory stackFactory,
         ILogger<FlashPanelViewModel> logger,
         IFileDialogService? fileDialog = null,
         IHostApplicationLifetime? lifetime = null,
         FlashConfigurationService? flashConfig = null,
-        Func<uint>? diagnosticResponseIdProvider = null)
+        Func<uint>? diagnosticResponseIdProvider = null,
+        DiagnosticOperationGate? operationGate = null)
     {
         ArgumentNullException.ThrowIfNull(stackFactory);
         ArgumentNullException.ThrowIfNull(logger);
         _stackFactory = stackFactory;
         _logger = logger;
+        _operationGate = operationGate ?? new DiagnosticOperationGate();
         _diagnosticResponseIdProvider = diagnosticResponseIdProvider
             ?? (static () => DefaultDiagnosticResponseId);
         // Phase 1.1: fileDialog is defaulted for back-compat with pre-existing tests that
@@ -450,6 +462,15 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
         if (IsFlashing) return Task.CompletedTask;
         // 同步占位：第二个 StartAsync 立即返回，不建第二个栈。
         if (Interlocked.Exchange(ref _startGate, 1) == 1) return Task.CompletedTask;
+        // Task 12: 取跨 host 的刷写/HIL 租约。必须在任何 await / 文件读取 / 建栈之前
+        // （预检本身要读固件）。被 HIL 占用时立即复位占位并返回，不进入运行态。
+        if (!_operationGate.TryAcquire(DiagnosticOperationOwner.Flash, out var lease))
+        {
+            Status = FlashStatus.Failed;
+            StatusMessage = "HIL 正在运行或试运行，请先停止后再开始刷写。";
+            Interlocked.Exchange(ref _startGate, 0);
+            return Task.CompletedTask;
+        }
         try
         {
             IsFlashing = true;                 // 建栈前即进入不可编辑状态
@@ -551,7 +572,7 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
                 // task settles in that finally AFTER teardown and the gate/UI reset.
                 var tcs = new TaskCompletionSource<object?>();
                 CurrentRunTask = tcs.Task;
-                return RunFlashOnceAsync(tcs, context, stack, ct);
+                return RunFlashOnceAsync(tcs, context, stack, lease, ct);
             }
             catch (Exception ex)
             {
@@ -573,6 +594,8 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
             {
                 IsFlashing = false;
                 Interlocked.Exchange(ref _startGate, 0);
+                // 早退路径（预检阻断 / 建栈前异常）在同一处释放刷写租约。
+                lease.Dispose();
             }
         }
     }
@@ -610,6 +633,7 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
         TaskCompletionSource<object?> tcs,
         FlashRunContext context,
         ISecondaryFlashStack? stack,
+        IDisposable lease,
         CancellationToken ct)
     {
         // Capture the UI SynchronizationContext BEFORE the first ConfigureAwait(false) —
@@ -750,6 +774,8 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
             // 先释放启动占位（同步执行体，不依赖 UI 回调），再异步等待终态块落到 UI。
             // CurrentRunTask 的完成必须晚于副栈清理、Status/IsFlashing、_startGate=0。
             Interlocked.Exchange(ref _startGate, 0);
+            // 副栈已 teardown，总线已归还；释放跨 host 租约让 HIL 可以启动。
+            lease.Dispose();
             var fault = terminalException;
             var status = finalStatus;
             var statusMessage = finalStatusMessage;
