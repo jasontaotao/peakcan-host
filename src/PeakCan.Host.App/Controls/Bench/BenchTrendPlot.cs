@@ -25,9 +25,17 @@ public sealed class BenchTrendPlot : FrameworkElement
 {
     /// <summary>
     /// 折线的一段。缺口（<c>HasValue == false</c>）会把折线切成多段，每段一条
-    /// <see cref="StreamGeometry"/>。
+    /// <see cref="StreamGeometry"/>，并记录该段的点数与 x 区间。
+    /// <para>
+    /// <see cref="MinX"/>/<see cref="MaxX"/> 用于测试断言「缺口两侧的段不重叠」——
+    /// 只数段数无法区分「真的断开」与「段数对但点跨了缺口」。
+    /// </para>
     /// </summary>
-    internal readonly record struct TrendSegment(StreamGeometry Geometry);
+    internal readonly record struct TrendSegment(
+        StreamGeometry Geometry,
+        int PointCount,
+        double MinX,
+        double MaxX);
 
     /// <summary>
     /// 一次绘制所需的全部决策结果。把「画几段、用什么色」从绘制动作里剥离，
@@ -42,9 +50,10 @@ public sealed class BenchTrendPlot : FrameworkElement
         IReadOnlyList<TrendSegment> Segments,
         int TotalPointCount);
 
-    // 复用数组按需增长，上限是 Buffer.Capacity（默认 1024）。不在每帧重新分配——
-    // 30Hz × 多卡场景下每次 new 1024 元素的数组会造成明显 Gen0 压力。
-    // 只有换成容量更大的 buffer 时才会再次分配，因此不会无限增长。
+    // 复用数组一次预分配到 Buffer.Capacity（默认 1024），此后不再分配。
+    // 不能按 Count 增长：Buffer 每拍 Append 会让 Count 从 0 涨到 Capacity，
+    // 按 Count 分配等于在预热期逐帧重分配 + 整表拷贝（峰值约 24 KB/帧，
+    // 10 张卡约 5–7 MB/s Gen0），违反「零逐拍分配」约束。
     private BenchTrendSample[] _reused = new BenchTrendSample[256];
 
     public static readonly DependencyProperty BufferProperty = DependencyProperty.Register(
@@ -173,6 +182,9 @@ public sealed class BenchTrendPlot : FrameworkElement
     /// <summary>测试钩子：最近一次绘制实际画出的点数。</summary>
     internal int LastPointCount { get; private set; }
 
+    /// <summary>测试钩子：复用数组的当前容量（验证按 Capacity 而非 Count 分配）。</summary>
+    internal int ReusedArrayLengthForTests => _reused.Length;
+
     /// <summary>
     /// 折线画刷：只有正常态用强调色；停更、无数据、不可解码一律转灰。
     /// 与 Gauge/Bar 不同，趋势显示的是历史，非正常态不隐藏已有曲线，只换色。
@@ -201,11 +213,14 @@ public sealed class BenchTrendPlot : FrameworkElement
             return new TrendRenderPlan(lineBrush, Array.Empty<TrendSegment>(), 0);
 
         if (_reused.Length < buffer.Count)
-            _reused = new BenchTrendSample[buffer.Count];
+            _reused = new BenchTrendSample[buffer.Capacity];
         var span = _reused.AsSpan(0, buffer.Count);
         buffer.CopyTo(span);
 
-        // 时间窗：以最新样本（缓冲最旧在前，故最后一个）为右端，向前 WindowMs。
+        // 时间窗右端取「最新样本的时间戳」而非当前时间。这依赖 Task 10 的采样契约：
+        // RefreshFeedback 必须在每一拍（含无 DBC / 无通道 / 快照缺失三条提前返回路径）
+        // 都 Append 一个缺口样本，使 latest ≈ now。若漏采样，停更期间 latest 会停在旧值，
+        // 重开面板后旧曲线会被完整画出，违反 spec §5.4「>30 s 重开为空」。
         var latest = span[^1].TimestampMs;
         var windowStart = latest - WindowMs;
         var windowSpan = (double)WindowMs;
@@ -219,6 +234,16 @@ public sealed class BenchTrendPlot : FrameworkElement
         {
             if (points.Count == 0) return;
 
+            // 段的 x 区间在清空 points 之前统计，供测试断言缺口两侧互不重叠。
+            var minX = points[0].X;
+            var maxX = points[0].X;
+            for (var k = 1; k < points.Count; k++)
+            {
+                var px = points[k].X;
+                if (px < minX) minX = px;
+                if (px > maxX) maxX = px;
+            }
+
             var geometry = new StreamGeometry();
             using (var ctx = geometry.Open())
             {
@@ -227,7 +252,7 @@ public sealed class BenchTrendPlot : FrameworkElement
                     ctx.LineTo(points[k], isStroked: true, isSmoothJoin: false);
             }
             geometry.Freeze();
-            segments.Add(new TrendSegment(geometry));
+            segments.Add(new TrendSegment(geometry, points.Count, minX, maxX));
             points.Clear();
         }
 
@@ -243,6 +268,9 @@ public sealed class BenchTrendPlot : FrameworkElement
                 continue;
             }
 
+            // x 夹取是最后防线：正常契约下 Buffer 按时间顺序追加，被窗包含的样本
+            // 必满足 ts >= windowStart，x 天然落在 [0, width]。只有时间戳乱序
+            // （不在契约内）才会触发下界。fraction 的 clamp 则是 spec 明确要求。
             var x = Math.Clamp((sample.TimestampMs - windowStart) / windowSpan * width, 0, width);
             var fraction = Math.Clamp((sample.Value - Minimum) / (Maximum - Minimum), 0, 1);
             var y = height - fraction * height;

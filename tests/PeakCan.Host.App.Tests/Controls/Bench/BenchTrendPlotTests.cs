@@ -416,4 +416,124 @@ public class BenchTrendPlotTests
             }
         });
     }
+
+    [Fact]
+    public void Gap_Segments_Do_Not_Overlap_Across_The_Gap()
+    {
+        RunSta(() =>
+        {
+            var buffer = new BenchTrendBuffer(16);
+            buffer.Append(1000, 10, true);
+            buffer.Append(1033, 20, true);
+            buffer.Append(1066, double.NaN, false);   // 缺口
+            buffer.Append(1099, 40, true);
+            buffer.Append(1132, 50, true);
+
+            var plot = new BenchTrendPlot
+            {
+                Minimum = 0, Maximum = 100, WindowMs = 30_000, Buffer = buffer,
+            };
+
+            var plan = plot.BuildTrendPlan(188, 56);
+
+            plan.Should().NotBeNull();
+            plan!.Value.Segments.Should().HaveCount(2);
+
+            var first = plan.Value.Segments[0];
+            var second = plan.Value.Segments[1];
+
+            first.PointCount.Should().Be(2, "缺口前的两个有效点");
+            second.PointCount.Should().Be(2, "缺口后的两个有效点");
+            second.MinX.Should().BeGreaterThanOrEqualTo(first.MaxX,
+                "第二段必须从缺口之后重新开始；若 points 未清空，第一段会含 p1→p4 的连线，MinX 会小于 first.MaxX");
+        });
+    }
+
+    [Theory]
+    [InlineData(true)]   // 缺口在开头
+    [InlineData(false)]  // 缺口在结尾
+    public void Leading_Or_Trailing_Gap_Produces_Single_Segment(bool gapFirst)
+    {
+        RunSta(() =>
+        {
+            var buffer = new BenchTrendBuffer(16);
+            if (gapFirst)
+            {
+                buffer.Append(1000, double.NaN, false);
+                buffer.Append(1033, 20, true);
+                buffer.Append(1066, 30, true);
+            }
+            else
+            {
+                buffer.Append(1000, 10, true);
+                buffer.Append(1033, 20, true);
+                buffer.Append(1066, double.NaN, false);
+            }
+
+            var plot = new BenchTrendPlot
+            {
+                Minimum = 0, Maximum = 100, WindowMs = 30_000, Buffer = buffer,
+            };
+
+            var plan = plot.BuildTrendPlan(188, 56);
+
+            plan!.Value.Segments.Should().ContainSingle("首/尾缺口不产生空段");
+            plan.Value.Segments[0].PointCount.Should().Be(2);
+        });
+    }
+
+    [Fact]
+    public void All_Gap_Samples_Produce_No_Segments_But_Plan_Is_Not_Null()
+    {
+        RunSta(() =>
+        {
+            var buffer = new BenchTrendBuffer(16);
+            buffer.Append(1000, double.NaN, false);
+            buffer.Append(1033, double.NaN, false);
+
+            var plot = new BenchTrendPlot
+            {
+                Minimum = 0, Maximum = 100, WindowMs = 30_000, Buffer = buffer,
+            };
+
+            var plan = plot.BuildTrendPlan(188, 56);
+
+            plan.Should().NotBeNull("量程虚线仍要画");
+            plan!.Value.Segments.Should().BeEmpty();
+        });
+    }
+
+    [Fact]
+    public void Reused_Array_Grows_To_Capacity_Not_Count()
+    {
+        RunSta(() =>
+        {
+            var buffer = new BenchTrendBuffer(1024);
+            // 只放 300 个（超过初始 256），若按 Count 分配，数组会是 301
+            for (var i = 0; i < 300; i++) buffer.Append(1000 + i, i % 100, true);
+
+            var plot = new BenchTrendPlot
+            {
+                Minimum = 0, Maximum = 100, WindowMs = 30_000, Buffer = buffer,
+            };
+            plot.BuildTrendPlan(188, 56);
+
+            plot.ReusedArrayLengthForTests.Should().Be(1024,
+                "按 Capacity 预分配，不按 Count 逐帧增长");
+        });
+    }
+
+    [Fact]
+    public void Invalid_Range_Does_Not_Count_Render()
+    {
+        RunSta(() =>
+        {
+            var plot = new BenchTrendPlot { Minimum = 0, Maximum = 0, Width = 188, Height = 56 };
+            var (window, _) = Host(plot);
+            Pump();
+
+            plot.RenderCount.Should().Be(0, "量程无效时 BuildTrendPlan 返回 null，不绘制也不计数");
+            window.Close();
+        });
+    }
 }
