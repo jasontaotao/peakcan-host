@@ -1,0 +1,210 @@
+using System.Windows;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Threading;
+using FluentAssertions;
+using PeakCan.Host.App.Controls.Bench;
+using PeakCan.Host.App.Models.Bench;
+using PeakCan.Host.App.Tests.Collections;
+
+namespace PeakCan.Host.App.Tests.Controls.Bench;
+
+[Collection(WpfAppTestCollection.Name)]
+public class BenchBarTests
+{
+    private static void RunSta(Action body)
+    {
+        Exception? caught = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                LeakedApplicationReset.CleanupLeakedApplication();
+                _ = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+                body();
+            }
+            catch (Exception ex) { caught = ex; }
+            finally
+            {
+                try { Application.Current?.Shutdown(); } catch { }
+                LeakedApplicationReset.CleanupLeakedApplication();
+            }
+        }) { IsBackground = true };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join(TimeSpan.FromSeconds(30)).Should().BeTrue();
+        if (caught is not null) throw caught;
+    }
+
+    private static void Pump()
+    {
+        var frame = new DispatcherFrame();
+        Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.Render,
+            new Action(() => frame.Continue = false));
+        Dispatcher.PushFrame(frame);
+    }
+
+    private static (Window Window, BenchBar Bar) Host(BenchBar bar)
+    {
+        var window = new Window
+        {
+            Content = bar, Width = 200, Height = 60,
+            WindowStyle = WindowStyle.None, ShowInTaskbar = false,
+            Left = -2000, Top = -2000,
+        };
+        window.Show();
+        bar.UpdateLayout();
+        return (window, bar);
+    }
+
+    [Fact]
+    public void Value_Change_Triggers_Rerender()
+    {
+        RunSta(() =>
+        {
+            var bar = new BenchBar { Width = 188, Height = 28, Minimum = 0, Maximum = 100, Value = 10 };
+            var (window, _) = Host(bar);
+            Pump();
+            var before = bar.RenderCount;
+
+            bar.Value = 60;
+            Pump();
+
+            bar.RenderCount.Should().BeGreaterThan(before);
+            window.Close();
+        });
+    }
+
+    [Fact]
+    public void Invalid_Range_Renders_Nothing()
+    {
+        RunSta(() =>
+        {
+            var bar = new BenchBar { Width = 188, Height = 28, Minimum = 5, Maximum = 5, Value = 5 };
+            var (window, _) = Host(bar);
+            Pump();
+
+            bar.RenderCount.Should().Be(0);
+            window.Close();
+        });
+    }
+
+    [Fact]
+    public void Mouse_Input_Does_Not_Change_Value()
+    {
+        RunSta(() =>
+        {
+            var bar = new BenchBar { Width = 188, Height = 28, Minimum = 0, Maximum = 100, Value = 25 };
+            var (window, _) = Host(bar);
+            Pump();
+
+            bar.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+            { RoutedEvent = UIElement.MouseLeftButtonDownEvent });
+            bar.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, 0)
+            { RoutedEvent = UIElement.MouseMoveEvent });
+            Pump();
+
+            bar.Value.Should().Be(25);
+            window.Close();
+        });
+    }
+
+    [Fact]
+    public void Stale_State_Keeps_Fill_Length()
+    {
+        RunSta(() =>
+        {
+            var bar = new BenchBar
+            {
+                Width = 188, Height = 28, Minimum = 0, Maximum = 100,
+                Value = 42.5, DisplayState = BenchDisplayState.Stale,
+            };
+            var (window, _) = Host(bar);
+            Pump();
+
+            bar.RenderCount.Should().BeGreaterThan(0, "停更仍要画填充条（转灰），不是空白");
+            window.Close();
+        });
+    }
+
+    [Theory]
+    [InlineData(BenchDisplayState.Normal)]
+    [InlineData(BenchDisplayState.Stale)]
+    [InlineData(BenchDisplayState.NoData)]
+    [InlineData(BenchDisplayState.Undecodable)]
+    public void All_Four_Display_States_Render_Without_Throwing(BenchDisplayState state)
+    {
+        RunSta(() =>
+        {
+            var bar = new BenchBar
+            {
+                Width = 188, Height = 28, Minimum = 0, Maximum = 100,
+                Value = state == BenchDisplayState.NoData ? double.NaN : 42.5,
+                DisplayState = state,
+            };
+            var (window, _) = Host(bar);
+            Pump();
+
+            bar.RenderCount.Should().BeGreaterThan(0);
+            window.Close();
+        });
+    }
+
+    [Theory]
+    [InlineData(0.0, "0")]
+    [InlineData(100.0, "100")]
+    [InlineData(42.0, "42")]
+    [InlineData(100.5, "100.5")]
+    [InlineData(-1000000.0, "-1E+06")]
+    public void FormatRangeLabel_Produces_Short_Form(double value, string expected)
+    {
+        // "0.###G" 是自定义格式串，G 会当字面量输出（实测 "100G"）。必须用标准 "G4"。
+        BenchBar.FormatRangeLabel(value).Should().Be(expected);
+    }
+
+    [Fact]
+    public void FormatRangeLabel_Never_Emits_Literal_G()
+    {
+        foreach (var v in new[] { 0.0, 1.0, 42.5, -1000000.0, 1e9 })
+            BenchBar.FormatRangeLabel(v).Should().NotContain("G");
+    }
+
+    [Theory]
+    [InlineData(BenchDisplayState.Normal, 42.0, true)]
+    [InlineData(BenchDisplayState.Stale, 42.0, true)]       // 停更保留最后填充长度
+    [InlineData(BenchDisplayState.NoData, double.NaN, false)]
+    [InlineData(BenchDisplayState.NoData, 42.0, false)]     // 即使值有限也不画（四态契约）
+    [InlineData(BenchDisplayState.Undecodable, 42.0, false)]
+    [InlineData(BenchDisplayState.Normal, double.NaN, false)]
+    public void ShouldDrawFill_Only_For_Normal_And_Stale(
+        BenchDisplayState state, double value, bool expected)
+    {
+        BenchBar.ShouldDrawFill(state, value).Should().Be(expected);
+    }
+
+    [Fact]
+    public void Fill_Brush_Is_Gray_Only_When_Stale()
+    {
+        RunSta(() =>
+        {
+            var bar = new BenchBar
+            {
+                FillBrush = Brushes.Orange,
+                StaleFillBrush = Brushes.Purple,
+            };
+            bar.FillBrushFor(BenchDisplayState.Normal).Should().Be(Brushes.Orange);
+            bar.FillBrushFor(BenchDisplayState.Stale).Should().Be(Brushes.Purple);
+        });
+    }
+
+    [Fact]
+    public void FontSize_Rejects_Non_Positive_Values()
+    {
+        RunSta(() =>
+        {
+            var bar = new BenchBar { FontSize = 9 };
+            Action act = () => bar.FontSize = 0;
+            act.Should().Throw<ArgumentException>("0 号字会让 FormattedText 在 OnRender 里抛异常");
+        });
+    }
+}
