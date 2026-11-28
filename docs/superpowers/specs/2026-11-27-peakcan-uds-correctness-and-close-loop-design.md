@@ -460,7 +460,7 @@
 
 **设计（Manual key，直接实现）**：
 
-- 抽出一个共享 `SecurityAccessKeySource` 描述（Manual key / OEM DLL），放在 Core；profile 的选择与应用生命周期留在 App 层。
+- 交付实现为 App 层 `SecurityAccessKeyResolver`（`src/PeakCan.Host.App/Services/SecurityAccessKeyResolver.cs`）：从当前刷写 profile 匹配 Manual key。本轮只支持 Manual key，OEM DLL 复用不在本轮范围（见下方 DLL 子项）。原设计中的 Core 层 `SecurityAccessKeySource` 未交付，以本节为准；profile 的选择与应用生命周期留在 App 层。
 - **来源**：主诊断读取 `FlashPanelViewModel.CurrentProfile`——界面上正在编辑的那份（含未保存修改），不读磁盘、不读执行快照。命令开始时一次性匹配并冻结；执行期间的编辑不影响本次解锁。
 - **匹配规则**：
   - 目标 level = 主诊断当前的 `SecurityLevel`（未填写时沿用现有默认 `0x01`）。
@@ -472,23 +472,24 @@
   - 候选包含多种 mode（Manual+Dll、Manual+Auto、Dll+Auto 等）或全部为 Dll/Auto → 错误"同一 level 配置来源冲突 / 主诊断暂不支持"，列出相关步骤；**不回落占位算法、不发报文**（DLL 复用见下方子项）。
   - 判定顺序固定：按 level 过滤 → 校验 mode 组合 → 逐个解码并校验全部候选 key → 比较解码后的 key → 发送。任何候选 key 为空/非法都报该步骤的错误（沿用 `ManualKeyHex.TryDecode` 的固定文案），不进入比较、不发报文；冲突消息只列步骤序号与标题，不列 key。
 - **解锁流程（Manual 与刷写共用一个 Core 方法）**：
-  - 新增 Core `UnlockWithManualKeyAsync(byte level, byte[] key, CancellationToken)`：整段持有一次 `_transactionLock`，内部依次发 RequestSeed（`27 <level>`）与 SendKey（`27 <level+1> <key>`），两帧都调 `SendRequestInternalAsync`（见下方锁层次），**不**回调 public `SecurityAccessAsync`。
+  - 新增 Core `UnlockWithManualKeyAsync(byte level, byte[] key, CancellationToken)`：整段持有一次 `_transactionLock`，内部依次发 RequestSeed（`27 <level>`）与 SendKey（`27 <level+1> <key>`），两帧都调 `SendRequestInTransactionAsync`（见下方锁层次），**不**回调 public `SecurityAccessAsync`。
   - RequestSeed 正响应必须至少含 1 字节 level 回显且等于请求 level，否则抛 `UdsProtocolException`（当前实现直接 `response[1..]`，空响应会抛 `ArgumentOutOfRangeException`，必须改为协议错误）。
   - 剥 SID 后响应为空 `[]`（连 level 回显都没有）或只有 `[level]`（零长度 seed）→ `UdsProtocolException`，Core/UI 都不置授权。
   - 调用顺序固定：合法非空 seed 先 `SetSeed(level, seed)`；seed 全 0 时不发 SendKey，随后 `SetAuthenticated(level)` + `ResetLockout(level)`。`UdsSecurity` 的这两个 API 对从未观测过的 level 是静默无操作，所以必须先有 `SetSeed` 建立 level 条目——不得省略。
   - seed 长度 ≥1 且全 0：按 ISO 14229-1 视为 ECU 已解锁，**不发 SendKey**，按成功结束，并同步 Core 授权状态（`SetAuthenticated(level)` + `ResetLockout(level)`），UI 与 Core 不得分叉；seed 非全 0 才发送 SendKey。
   - SendKey 正响应必须恰为 `[level + 1]`（子功能回显、无额外字节）；空响应、回显不符、多余字节都抛 `UdsProtocolException`。
-  - 上述 seed/回显校验对两条路径一致：`UnlockWithManualKeyAsync` 与算法（DLL）二参数握手都在 Core 内执行同一校验；刷写 DLL 路径同样遵守。二参数握手改造后同样整段持锁、两帧走 `SendRequestInternalAsync`，public 签名不变。
+  - 上述 seed/回显校验对两条路径一致：`UnlockWithManualKeyAsync` 与算法（DLL）二参数握手都在 Core 内执行同一校验；刷写 DLL 路径同样遵守。二参数握手改造后同样整段持锁、两帧走 `SendRequestInTransactionAsync`（各自取请求锁），public 签名不变。
   - 诊断事务互斥（Core，仅覆盖**同一个 client 实例**）：
     - 保留现有单请求锁 `_requestLock`；新增外层 `_transactionLock`，并加入 `Dispose` 释放（现有 `Dispose` 只释放 `_requestLock`）。
-    - 锁层次固定为三层，职责不得混用：
-      1. public `SendRequestAsync`（virtual，保持现有签名与 `_requestLock` 语义）= 兼容包装 + 测试记录点；
-      2. `SendRequestInternalAsync`（不取 `_transactionLock`）= 真实发送，供已持有事务锁的调用方使用；
-      3. `SendRequestInTransactionAsync`（取 `_transactionLock` 后调 internal）= 所有需要事务域的公开入口统一走它。
-    - 0x27 握手整段只取一次 `_transactionLock`，两帧调 `SendRequestInternalAsync`；**不得**在持有事务锁时再调 public `SendRequestAsync` 或 public `SecurityAccessAsync`（`SemaphoreSlim` 不可重入，会自死锁）。
-    - 0x10 会话切换、DTC 请求、同一 client 上的 HIL 适配器调用都走 `SendRequestInTransactionAsync`，不留旁路。
+    - 锁层次按**实际交付**固定为三层（`src/PeakCan.Host.Core/Uds/UdsClient/TransportFlow.cs`），职责不得混用：
+      1. public `SendRequestAsync`（virtual）= **所有服务的统一入口**；先取 `_transactionLock`，再调用 `SendRequestInTransactionAsync`，由后者取 `_requestLock`。
+      2. `SendRequestInTransactionAsync`（internal virtual）= 供**已持有** `_transactionLock` 的调用方使用；只取 `_requestLock`；**不得**再取事务锁。
+      3. `SendRequestInternalAsync`（private）= 真实发送。
+    - 为什么不能写反（public 只做兼容包装、由 in-transaction 入口取事务锁）：`SemaphoreSlim` **不可重入**。已持有事务锁的路径（`RunInTransactionAsync` 的 body、或未来的事务内调用）若经 public 入口再次 `WaitAsync(_transactionLock)` 会永久自死锁；反过来让 public 入口统一取锁、事务内入口只取请求锁，才能同时满足「外部调用排他」与「事务内可继续发下一帧」。
+    - 0x27 握手整段由 `RunInTransactionAsync` 取一次 `_transactionLock`，两帧调 `SendRequestInTransactionAsync`；**不得**在持有事务锁时再调 public `SendRequestAsync` 或 public `SecurityAccessAsync`（会重复取事务锁而自死锁）。
+    - 0x10 会话切换、DTC 请求、同一 client 上的 HIL 适配器调用都通过 public `SendRequestAsync` 进入、由它取得事务锁，不留旁路。只有 0x27 握手使用 `RunInTransactionAsync` + `SendRequestInTransactionAsync`。
     - `ResetDiagnosticState`、CAN ID 重配与握手的竞态：重配必须先取消在途事务并等待其释放，不得在事务持有期间改动寻址配置。
-    - TesterPresent 在事务期间"跳过本 tick"（`WaitAsync(0)`），不排队等待；主诊断循环（`SessionPanelViewModel`）与刷写副栈循环（`PipelineExecutor`）都走 Core 提供的同一 keepalive 发送语义，不在 App 层各自判断。
+    - TesterPresent 在事务期间「跳过本 tick」是**非原子的 check-then-send**（`TransferFlow.cs` 的 `TrySendTesterPresentAsync`：先读 `IsTransactionHeld`，再调 public `TesterPresentAsync`）。它不排队等待；判定后事务可能立即开始，此时该 tick 会正常排队，但**不会插进已开始的事务中间**——因为 public 发送入口本身要取事务锁。主诊断循环（`SessionPanelViewModel`）与刷写副栈循环（`PipelineExecutor`）都走 Core 提供的同一 keepalive 发送语义，不在 App 层各自判断。
     - 事务锁不跨 client/host：HIL 每次运行会新建自己的 `UdsClient`，主诊断事务锁覆盖不到它；跨 host 的互斥由 App 层门禁负责（见 3.7）。
   - `UdsSecurityLockedException`（RequestSeed 前本地拒绝）：**不发任何报文**；UI 显示等级与剩余秒数，不归入"其他异常"。
   - 主诊断 `SessionPanelViewModel.SecurityAccessAsync` 与刷写 `PipelineExecutor.ExecuteSecurityAccessAsync` 的 Manual 分支都改用该方法。主诊断的 `CancellationToken` 由 Session 面板自己的 CTS 提供（当前写死 `CancellationToken.None`），并复用 3.7 的生命周期入口（关窗、断连、切换 session、刷写开始）取消在途握手；只有当前代际的成功结果才能写 `GrantedSecurityLevel`，晚到的旧成功不得把已失效会话标成"已解锁"。
@@ -543,8 +544,8 @@
 - DTC 面板单一 `IsBusy`：读取、清除、快照、扩展数据四个命令共用；忙碌期间 CanExecute 均为 false，且**直接重入调用也直接返回**（不只靠按钮禁用），不清除、不取消在途操作。
 - 开始顺序固定：同步 `TryEnterBusy` → 创建 CTS → 代际 +1 → 快照参数 → 发报文；未获得 busy 占位的调用不递增代际、不取消在途操作。
 - 代际号与操作参数快照：只有代际号仍是当前值的响应才能写 UI，晚到的旧响应一律丢弃。
-- 刷写与 HIL 并发不支持，由 App 层单例 `IDiagnosticOperationGate` 统一裁决（HIL 每次运行会新建自己的 `UdsClient`，Core 事务锁跨不过去）：
-  - 接口：`bool TryAcquire(DiagnosticOperationOwner owner, out IDisposable lease)`；同一时刻只允许一个 owner（Flash / HilRun / HilTrial）。
+- 刷写与 HIL 并发不支持，由 App 层单例 `DiagnosticOperationGate`（`src/PeakCan.Host.App/Services/DiagnosticOperationGate.cs`，具体类，无接口）统一裁决（HIL 每次运行会新建自己的 `UdsClient`，Core 事务锁跨不过去）：
+  - 方法：`bool TryAcquire(DiagnosticOperationOwner owner, out IDisposable lease)`；同一时刻只允许一个 owner（Flash / HilRun / HilTrial）。
   - Flash、HilViewModel 由构造器注入**同一个实例**。
   - 三个入口（`FlashPanelViewModel.StartAsync`、`HilViewModel.RunAsync`、`HilViewModel.TrialRunEnvironmentAsync`）在任何 `await`、文件读取、通道枚举之前 `TryAcquire`；获取失败立即返回并提示对方在运行。
   - 所有早退路径（null service、零通道、预检失败、异常）由 `finally` 释放 lease，不得永久锁死。

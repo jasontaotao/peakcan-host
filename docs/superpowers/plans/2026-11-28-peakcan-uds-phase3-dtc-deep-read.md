@@ -4,7 +4,7 @@
 
 **Goal:** 让 DTC 面板能读懂、能筛、能深挖：状态位中文解释、状态掩码筛选、0x19 0x04/0x06 类型化读取、清除后自动重读、ECU 结果与 ODX 目录分离，并让主诊断复用刷写 profile 里的 Manual key；同时把 DTC/安全访问的并发、取消、陈旧结果收口。
 
-**Architecture:** Core 新增三个纯函数解析器（`DtcStatusDecoder`、`DtcRecordParser`）与两个类型化读取方法；`UdsClient` 增加外层事务锁 `_transactionLock`（只覆盖同一 client 实例），0x27 握手整段持锁；App 侧 `DtcPanelViewModel` 引入 `IsBusy` + 代际号 + CTS，列表拆成 `Dtcs`（ECU 结果）与 `SupportedDtcs`（ODX 目录），并由 `IDiagnosticOperationGate` 统一裁决刷写与 HIL 的启动互斥。
+**Architecture:** Core 新增三个纯函数解析器（`DtcStatusDecoder`、`DtcRecordParser`）与两个类型化读取方法；`UdsClient` 增加外层事务锁 `_transactionLock`（只覆盖同一 client 实例），0x27 握手整段持锁；App 侧 `DtcPanelViewModel` 引入 `IsBusy` + 代际号 + CTS，列表拆成 `Dtcs`（ECU 结果）与 `SupportedDtcs`（ODX 目录），并由 `DiagnosticOperationGate` 统一裁决刷写与 HIL 的启动互斥。
 
 **Tech Stack:** .NET 10 / C#、WPF、CommunityToolkit.Mvvm、System.Text.Json、xUnit + FluentAssertions + NSubstitute。
 
@@ -3506,7 +3506,7 @@ git commit -m "feat(uds): gate flash and HIL starts behind one diagnostic lease"
 **Files:**
 - Modify: `src/PeakCan.Host.App/Windows/UdsWindow.xaml.cs:114-127`
 - Modify: `src/PeakCan.Host.App/ViewModels/AppShellViewModel/ChannelFlow.cs:253-285`
-- Test: `tests/PeakCan.Host.App.Tests/ViewModels/Uds/DtcLifecycleWiringTests.cs`
+- Test: `tests/PeakCan.Host.App.Tests/ViewModels/Uds/DtcLifecycleSemanticsTests.cs`
 
 **Interfaces:**
 - Consumes: Task 3 的 `InvalidateForConnectionChange` / `StopForWindowClose` / `InvalidateForFlash`
@@ -3514,7 +3514,7 @@ git commit -m "feat(uds): gate flash and HIL starts behind one diagnostic lease"
 
 - [ ] **Step 1: 写失败测试**
 
-`tests/PeakCan.Host.App.Tests/ViewModels/Uds/DtcLifecycleWiringTests.cs`：
+`tests/PeakCan.Host.App.Tests/ViewModels/Uds/DtcLifecycleSemanticsTests.cs`：
 
 ```csharp
 using FluentAssertions;
@@ -3525,7 +3525,7 @@ using Xunit;
 
 namespace PeakCan.Host.App.Tests.ViewModels.Uds;
 
-public sealed class DtcLifecycleWiringTests
+public sealed class DtcLifecycleSemanticsTests
 {
     private sealed class SlowClient : UdsClient
     {
@@ -3582,7 +3582,7 @@ public sealed class DtcLifecycleWiringTests
 
 - [ ] **Step 2: 跑测试确认失败（或确认现状已满足部分）**
 
-Run: `dotnet test tests/PeakCan.Host.App.Tests/PeakCan.Host.App.Tests.csproj --filter "FullyQualifiedName~DtcLifecycleWiringTests" --nologo -v q`
+Run: `dotnet test tests/PeakCan.Host.App.Tests/PeakCan.Host.App.Tests.csproj --filter "FullyQualifiedName~DtcLifecycleSemanticsTests" --nologo -v q`
 Expected: PASS（Task 3 已提供方法）。本任务的价值在下一步的**接线**，所以必须再做 Step 3 的接线并补一条"接线存在"的测试。
 
 - [ ] **Step 3: 接线三处**
@@ -3626,7 +3626,7 @@ public void Window_Closed_Calls_Dtc_StopForWindowClose()
 
 - [ ] **Step 5: 跑接线测试确认通过**
 
-Run: `dotnet test tests/PeakCan.Host.App.Tests/PeakCan.Host.App.Tests.csproj --filter "FullyQualifiedName~UdsWindowTests|FullyQualifiedName~DtcLifecycleWiringTests|FullyQualifiedName~AppShellViewModelTests" --nologo -v q`
+Run: `dotnet test tests/PeakCan.Host.App.Tests/PeakCan.Host.App.Tests.csproj --filter "FullyQualifiedName~UdsWindowTests|FullyQualifiedName~DtcLifecycleSemanticsTests|FullyQualifiedName~AppShellViewModelTests" --nologo -v q`
 Expected: PASS。
 
 - [ ] **Step 6: 提交**
@@ -3636,7 +3636,7 @@ git add src/PeakCan.Host.App/Windows/UdsWindow.xaml.cs \
         src/PeakCan.Host.App/ViewModels/AppShellViewModel/ChannelFlow.cs \
         src/PeakCan.Host.App/ViewModels/Uds/DtcPanelViewModel.cs \
         tests/PeakCan.Host.App.Tests/Windows/UdsWindowTests.cs \
-        tests/PeakCan.Host.App.Tests/ViewModels/Uds/DtcLifecycleWiringTests.cs
+        tests/PeakCan.Host.App.Tests/ViewModels/Uds/DtcLifecycleSemanticsTests.cs
 git commit -m "feat(uds): wire DTC cancellation into close, disconnect and flash"
 ```
 
