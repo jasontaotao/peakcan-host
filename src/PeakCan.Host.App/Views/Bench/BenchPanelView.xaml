@@ -2,6 +2,7 @@
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:bench="clr-namespace:PeakCan.Host.App.Views.Bench"
+             xmlns:benchctl="clr-namespace:PeakCan.Host.App.Controls.Bench"
              xmlns:conv="clr-namespace:PeakCan.Host.App.Composition.Converters"
              Background="{StaticResource CanvasBg}">
     <!-- 台架操作面板（spec 2026-11-27 §5）。结构照 docs/bench-panel-mockup.html，
@@ -114,6 +115,56 @@
                           MinWidth="120" IsEnabled="{Binding IsSendable}" />
                 <TextBlock Text="{Binding Signal.Unit}" Margin="6,0,0,0"
                            VerticalAlignment="Center" Foreground="{StaticResource TextSecondary}" />
+            </StackPanel>
+        </DataTemplate>
+
+        <!-- ========== 监视卡图形控件（spec §7.1 三选一；由模板选择器按有效形态挑一个） ==========
+             尺寸照 spec §4.3：内容宽 188，表盘 64 高、填充条 28 高、趋势 56 高。
+             注意：Bar / TrendPlot 的 AxisBrush 注册了但不参与绘制，故不绑定；
+             TextBrush 默认 Brushes.Black，深色主题下必须显式绑令牌。 -->
+        <DataTemplate x:Key="GaugeCardBody">
+            <StackPanel>
+                <benchctl:BenchGauge Width="188" Height="64"
+                                     Value="{Binding FeedbackNumeric}"
+                                     Minimum="{Binding Signal.Min, FallbackValue=0}"
+                                     Maximum="{Binding Signal.Max, FallbackValue=1}"
+                                     DisplayState="{Binding DisplayState}"
+                                     AxisBrush="{StaticResource TextSecondary}"
+                                     GridBrush="{StaticResource TextDisabled}"
+                                     TextBrush="{StaticResource TextSecondary}"
+                                     NeedleBrush="{StaticResource Accent}"
+                                     StaleArcBrush="{StaticResource Border}"
+                                     StaleNeedleBrush="{StaticResource TextDisabled}"
+                                     FontSize="9" />
+            </StackPanel>
+        </DataTemplate>
+
+        <DataTemplate x:Key="BarCardBody">
+            <StackPanel>
+                <benchctl:BenchBar Width="188" Height="28"
+                                   Value="{Binding FeedbackNumeric}"
+                                   Minimum="{Binding Signal.Min, FallbackValue=0}"
+                                   Maximum="{Binding Signal.Max, FallbackValue=1}"
+                                   DisplayState="{Binding DisplayState}"
+                                   GridBrush="{StaticResource TextDisabled}"
+                                   TextBrush="{StaticResource TextSecondary}"
+                                   FillBrush="{StaticResource Accent}"
+                                   StaleFillBrush="{StaticResource TextDisabled}"
+                                   FontSize="9" />
+            </StackPanel>
+        </DataTemplate>
+
+        <DataTemplate x:Key="TrendCardBody">
+            <StackPanel>
+                <benchctl:BenchTrendPlot Width="188" Height="56"
+                                         Buffer="{Binding TrendBuffer}"
+                                         Revision="{Binding TrendRevision}"
+                                         Minimum="{Binding Signal.Min, FallbackValue=0}"
+                                         Maximum="{Binding Signal.Max, FallbackValue=1}"
+                                         DisplayState="{Binding DisplayState}"
+                                         GridBrush="{StaticResource TextDisabled}"
+                                         LineBrush="{StaticResource Accent}"
+                                         StaleLineBrush="{StaticResource TextDisabled}" />
             </StackPanel>
         </DataTemplate>
 
@@ -253,6 +304,47 @@
                         </ContentControl.Style>
                     </ContentControl>
 
+                    <!-- 图形控件区块：监视卡 + 量程有效 + 确实选中了图形形态（spec §7.1 三选一）
+                         位置在读数行之上：§4.3 规定「表盘/填充条/趋势绘图区 → 值读数行 → 时延行」，
+                         图形只替换绘图区，读数与时延两行对监视卡恒显示（见下方读回值块）。
+                         注意必须再判 EffectiveControlKind 非 null：CanShowGraphical 只表示
+                         「能不能画」，用户未选形态时它为 true 但 EffectiveControlKind 为 null，
+                         少了这一条会出现「区块可见但选择器返回 null」的空洞。 -->
+                    <ContentControl Content="{Binding}" Focusable="False" Margin="0,2,0,0">
+                        <ContentControl.Style>
+                            <Style TargetType="ContentControl">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                                <Style.Triggers>
+                                    <!-- 顺序有语义：多个触发器同时命中时，集合中靠后的 setter 胜出。
+                                         所以「未选形态 → 收起」必须放在「可画 → 显示」之后。 -->
+                                    <MultiDataTrigger>
+                                        <MultiDataTrigger.Conditions>
+                                            <Condition Binding="{Binding Role}" Value="Mon" />
+                                            <Condition Binding="{Binding IsMismatched}" Value="False" />
+                                            <Condition Binding="{Binding CanShowGraphical}" Value="True" />
+                                        </MultiDataTrigger.Conditions>
+                                        <Setter Property="Visibility" Value="Visible" />
+                                    </MultiDataTrigger>
+                                    <MultiDataTrigger>
+                                        <MultiDataTrigger.Conditions>
+                                            <Condition Binding="{Binding Role}" Value="Mon" />
+                                            <Condition Binding="{Binding IsMismatched}" Value="False" />
+                                            <Condition Binding="{Binding CanShowGraphical}" Value="True" />
+                                            <Condition Binding="{Binding EffectiveControlKind}" Value="{x:Null}" />
+                                        </MultiDataTrigger.Conditions>
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                    </MultiDataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </ContentControl.Style>
+                        <ContentControl.ContentTemplateSelector>
+                            <bench:BenchGraphicalTemplateSelector
+                                Gauge="{StaticResource GaugeCardBody}"
+                                Bar="{StaticResource BarCardBody}"
+                                Trend="{StaticResource TrendCardBody}" />
+                        </ContentControl.ContentTemplateSelector>
+                    </ContentControl>
+
                     <!-- 监视卡的大号读回值（mockup §5.3 mon card：值 + 下方时延） -->
                     <StackPanel Margin="0,4,0,0">
                         <StackPanel.Style>
@@ -275,6 +367,10 @@
                                 </Style>
                             </TextBlock.Style>
                         </TextBlock>
+                        <!-- 图形控件需要可用量程；[0|0]、反向范围、非有限值画不出正确仪表（spec §3.3）。 -->
+                        <TextBlock Text="{Binding RangeInvalidNote}" FontSize="10" Margin="0,2,0,0"
+                                   Foreground="{StaticResource TextDisabled}" TextWrapping="Wrap"
+                                   Visibility="{Binding RangeInvalidNote, Converter={StaticResource TextToVis}}" />
                     </StackPanel>
 
                     <!-- 反馈行（控制卡） -->

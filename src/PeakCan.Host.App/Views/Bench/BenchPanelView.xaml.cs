@@ -4,6 +4,7 @@ using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Threading;
+using PeakCan.Host.App.Models.Bench;
 using PeakCan.Host.App.ViewModels.Bench;
 
 namespace PeakCan.Host.App.Views.Bench;
@@ -200,4 +201,27 @@ public sealed class DoubleToBoolConverter : IValueConverter
 
     public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture)
         => value is true ? 1d : 0d;
+}
+
+/// <summary>
+/// 按 <see cref="BenchCardViewModel.EffectiveControlKind"/> 选图形模板。
+/// 用 <see cref="DataTemplateSelector"/> 而非 DataTrigger，因为 ContentControl
+/// 的 ContentTemplate 无法用触发器按枚举多值切换。
+/// </summary>
+public sealed class BenchGraphicalTemplateSelector : DataTemplateSelector
+{
+    public DataTemplate? Gauge { get; set; }
+    public DataTemplate? Bar { get; set; }
+    public DataTemplate? Trend { get; set; }
+
+    public override DataTemplate? SelectTemplate(object item, DependencyObject container)
+        => item is BenchCardViewModel card
+            ? card.EffectiveControlKind switch
+            {
+                BenchControlKind.Gauge => Gauge,
+                BenchControlKind.Bar => Bar,
+                BenchControlKind.Trend => Trend,
+                _ => null,
+            }
+            : null;
 }
