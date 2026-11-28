@@ -352,16 +352,19 @@ var cards = _slots.Select(s => s.Card is { } c
 
 | 显示内容 | 条件（XAML 可绑定形式） |
 |---|---|
-| 控制值控件（四个 `DataTemplate`） | `Role==Ctrl && !IsMismatched` |
-| 图形控件（Gauge / Bar / Trend） | `Role==Mon && !IsMismatched && CanShowGraphical && EffectiveControlKind ∈ {Gauge, Bar, Trend}` |
-| 大号读回值 | `Role==Mon && !IsMismatched && (!CanShowGraphical \|\| EffectiveControlKind == null)` |
+| 绘图区：控制值控件（四个 `DataTemplate`） | `Role==Ctrl && !IsMismatched` |
+| 绘图区：图形控件（Gauge / Bar / Trend） | `Role==Mon && !IsMismatched && CanShowGraphical && EffectiveControlKind ∈ {Gauge, Bar, Trend}` |
+| 绘图区：空（不渲染任何控件） | `Role==Mon && !IsMismatched && (!CanShowGraphical \|\| EffectiveControlKind == null)` |
+| 读数行 + 时延行 | `Role==Mon`（**恒显示**，与绘图区形态无关） |
+
+三行「绘图区」互斥且穷尽；读数行与时延行**不参与**该互斥——§4.3 要求它们在图形下方固定保留。原表述把「大号读回值」当成与图形互斥的第三种内容，与 §4.3 冲突，本次订正为「绘图区」与「读数行」两个独立维度。
 
 `HasUsableRange` 是静态谓词，**XAML 不能直接绑定**；一律通过 VM 的 `CanShowGraphical` 布尔属性判断，不得在 XAML 里拼静态方法调用。
 
 实现要求：
 
 1. 现有 `ContentControl` 的 `Role==Mon` 触发器**保留**（控制值控件仍然只给控制卡）。
-2. 大号读回值的触发器**从「只判 `Role==Mon`」改为「判 `Role==Mon` 且无图形形态」**。
+2. 大号读回值（读数行）的触发器**保持「只判 `Role==Mon`」不变**——读数行与绘图区互不影响。
 3. 图形控件是新增的第三个区块，不与前两者共享 `ContentControl`。
 
 **值读数行与时延行独立于形态**：图形控件下方固定跟「大号读数 + 单位」和「时延」两行（§4.3）。图形只替换**绘图区**，不替换读数与时延——否则换成表盘后用户就看不到「X.Xs 前未收到」了。
