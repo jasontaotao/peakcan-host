@@ -147,53 +147,90 @@ public sealed class BenchBar : FrameworkElement
     private static bool IsValidFontSize(object value)
         => value is double size && double.IsFinite(size) && size > 0;
 
-    protected override void OnRender(DrawingContext drawingContext)
-    {
-        var width = ActualWidth;
-        var height = ActualHeight;
-        if (!(width > 0) || !(height > 0)) return;
+    /// <summary>
+    /// 一次绘制所需的全部决策结果。把「要不要画、用什么色、画多宽」从绘制动作里
+    /// 剥离出来，让测试能直接断言决策，而不必做像素比对（spec §8.4 禁止像素比对）。
+    /// <para>
+    /// <see cref="FillWidth"/> 为 0 或 <see cref="FillBrush"/> 为 null 都表示不画填充，
+    /// 两者由 <see cref="BuildRenderPlan"/> 单一来源保持一致。
+    /// </para>
+    /// </summary>
+    internal readonly record struct BarRenderPlan(
+        Rect Track,
+        double FillWidth,
+        Brush? FillBrush,
+        double LabelTop,
+        Brush LabelBrush);
 
-        // 量程无效：不绘制任何图形（spec §3.3）。
-        if (!double.IsFinite(Minimum) || !double.IsFinite(Maximum) || !(Maximum > Minimum)) return;
+    /// <summary>
+    /// 由尺寸与四态算出渲染计划。量程无效或尺寸非正时返回 null（不绘制任何图形）。
+    /// </summary>
+    internal BarRenderPlan? BuildRenderPlan(double width, double height)
+    {
+        if (!(width > 0) || !(height > 0)) return null;
+        if (!double.IsFinite(Minimum) || !double.IsFinite(Maximum) || !(Maximum > Minimum))
+            return null;
 
         // 轨道贴在文字行上方；控件太矮时至少保留轨道本身。
         var trackTop = Math.Max(0, height - LabelHeight - TrackHeight);
         var track = new Rect(0, trackTop, width, TrackHeight);
 
-        // 1. 轨道底色（四态共用 GridBrush）
-        drawingContext.DrawRoundedRectangle(GridBrush, null, track,
-            TrackHeight / 2, TrackHeight / 2);
-
-        // 2. 填充：正常/停更态按比例画；停更保留最后长度但转灰（spec §4.4）
+        var fillWidth = 0.0;
+        Brush? fillBrush = null;
         if (ShouldDrawFill(DisplayState, Value))
         {
             var fraction = Math.Clamp((Value - Minimum) / (Maximum - Minimum), 0, 1);
-            var fillWidth = width * fraction;
-            if (fillWidth > 0)
+            fillWidth = width * fraction;
+            if (fillWidth > 0) fillBrush = FillBrushFor(DisplayState);
+        }
+
+        return new BarRenderPlan(track, fillWidth, fillBrush,
+            height - LabelHeight, TextBrush);
+    }
+
+    protected override void OnRender(DrawingContext drawingContext)
+    {
+        var plan = BuildRenderPlan(ActualWidth, ActualHeight);
+        if (plan is not { } p) return;
+
+        // 1. 轨道底色（四态共用 GridBrush）
+        drawingContext.DrawRoundedRectangle(GridBrush, null, p.Track,
+            TrackHeight / 2, TrackHeight / 2);
+
+        // 2. 填充：决策全部来自 plan，此处只执行
+        if (p.FillBrush is { } brush && p.FillWidth > 0)
+        {
+            // 裁剪到轨道形状：填充宽度小于轨道圆角直径时，填充的圆角半径会小于轨道，
+            // 近最小值处会露出轨道轮廓外的像素。裁到轨道上即可闭合。
+            drawingContext.PushClip(new RectangleGeometry(p.Track, TrackHeight / 2, TrackHeight / 2));
+            try
             {
-                var fill = new Rect(0, trackTop, fillWidth, TrackHeight);
-                var radius = Math.Min(TrackHeight / 2, fillWidth / 2);
-                drawingContext.DrawRoundedRectangle(FillBrushFor(DisplayState), null, fill,
-                    radius, radius);
+                var fill = new Rect(0, p.Track.Top, p.FillWidth, TrackHeight);
+                drawingContext.DrawRoundedRectangle(brush, null, fill,
+                    TrackHeight / 2, TrackHeight / 2);
+            }
+            finally
+            {
+                drawingContext.Pop();
             }
         }
 
         // 3. 两端刻度标签：最小值靠左，最大值靠右
-        var labelTop = height - LabelHeight;
-        DrawLabel(drawingContext, Minimum, new Point(0, labelTop), width, alignRight: false);
-        DrawLabel(drawingContext, Maximum, new Point(0, labelTop), width, alignRight: true);
+        var labelOrigin = new Point(0, p.LabelTop);
+        DrawLabel(drawingContext, Minimum, labelOrigin, ActualWidth, alignRight: false, p.LabelBrush);
+        DrawLabel(drawingContext, Maximum, labelOrigin, ActualWidth, alignRight: true, p.LabelBrush);
 
         RenderCount++;
     }
 
     private void DrawLabel(DrawingContext dc, double value, Point origin,
-        double width, bool alignRight)
+        double width, bool alignRight, Brush brush)
     {
         var text = FormatRangeLabel(value);
         var formatted = new FormattedText(text, CultureInfo.CurrentCulture,
             FlowDirection.LeftToRight,
             new Typeface("Segoe UI"), FontSize,
-            TextBrush, VisualTreeHelper.GetDpi(this).PixelsPerDip)
+            brush, VisualTreeHelper.GetDpi(this).PixelsPerDip)
         {
             MaxTextWidth = width / 2,
             MaxLineCount = 1,

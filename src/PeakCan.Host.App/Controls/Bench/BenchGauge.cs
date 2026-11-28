@@ -163,26 +163,44 @@ public sealed class BenchGauge : FrameworkElement
     private static bool IsValidFontSize(object value)
         => value is double size && double.IsFinite(size) && size > 0;
 
-    protected override void OnRender(DrawingContext drawingContext)
+    /// <summary>
+    /// 一次绘制所需的全部决策结果。把「画不画指针、用什么色、几何在哪」从绘制动作里
+    /// 剥离出来，让测试能直接断言决策，而不必做像素比对（spec §8.4 禁止像素比对）。
+    /// <para>
+    /// <see cref="DrawNeedle"/> 为 false 时 <see cref="NeedleBrush"/> 必为 null，
+    /// 两者由 <see cref="BuildGaugePlan"/> 单一来源保持一致。
+    /// </para>
+    /// </summary>
+    internal readonly record struct GaugeRenderPlan(
+        StreamGeometry Arc,
+        Brush ArcBrush,
+        bool DrawNeedle,
+        Point NeedleStart,
+        Point NeedleEnd,
+        Brush? NeedleBrush,
+        Point Center,
+        double Radius);
+
+    /// <summary>
+    /// 由尺寸与四态算出渲染计划。尺寸非正、半圆直径非正或量程无效时返回 null
+    /// （不绘制任何图形）。
+    /// </summary>
+    internal GaugeRenderPlan? BuildGaugePlan(double width, double height)
     {
-        var width = ActualWidth;
-        var height = ActualHeight;
-        if (!(width > 0) || !(height > 0)) return;
+        if (!(width > 0) || !(height > 0)) return null;
 
         // 量程无效：不绘制任何图形（spec §3.3）。
-        if (!double.IsFinite(Minimum) || !double.IsFinite(Maximum) || !(Maximum > Minimum)) return;
+        if (!double.IsFinite(Minimum) || !double.IsFinite(Maximum) || !(Maximum > Minimum))
+            return null;
 
         // 半圆直径受宽度与高度双重约束：直径 ≤ min(可用宽, 2 × 高)。
         var available = width - 60;   // 左右各留 30px 放量程端点文字
         var diameter = Math.Min(available, height * 2);
-        if (!(diameter > 0)) return;
+        if (!(diameter > 0)) return null;
         var radius = diameter / 2;
         var center = new Point(width / 2, height);
 
-        // 停更 / 无数据 / 不可解码都用淡色轨道；只有正常态用 AxisBrush。
-        var arcBrush = ArcBrushFor(DisplayState);
-
-        // 1. 半圆弧（从左端扫到右端）
+        // 半圆弧（从左端扫到右端），冻结后交给绘制层直接使用。
         var arc = new StreamGeometry();
         using (var ctx = arc.Open())
         {
@@ -191,31 +209,49 @@ public sealed class BenchGauge : FrameworkElement
                 0, false, SweepDirection.Clockwise, true, false);
         }
         arc.Freeze();
-        drawingContext.DrawGeometry(null, new Pen(arcBrush, 1), arc);
+
+        // 指针：只有正常 / 停更态且值有限才画。无数据与不可解码一律空轨道（spec §4.4）。
+        var drawNeedle = ShouldDrawNeedle(DisplayState, Value);
+        var needleEnd = center;
+        Brush? needleBrush = null;
+        if (drawNeedle)
+        {
+            var angle = BenchPlotGeometry.AngleFor(Value, Minimum, Maximum);
+            needleEnd = BenchPlotGeometry.PointOnArc(center, radius * 0.8, angle);
+            needleBrush = NeedleBrushFor(DisplayState);
+        }
+
+        return new GaugeRenderPlan(arc, ArcBrushFor(DisplayState), drawNeedle,
+            center, needleEnd, needleBrush, center, radius);
+    }
+
+    protected override void OnRender(DrawingContext drawingContext)
+    {
+        var plan = BuildGaugePlan(ActualWidth, ActualHeight);
+        if (plan is not { } p) return;
+
+        // 1. 半圆弧（决策来自 plan，此处只执行）
+        drawingContext.DrawGeometry(null, new Pen(p.ArcBrush, 1), p.Arc);
 
         // 2. 刻度线（Pen 复用，避免每帧 7 次分配）
         var tickPen = TickPen();
         for (var i = 0; i <= TickCount; i++)
         {
             var angle = 180 - i * 180.0 / TickCount;
-            var outer = BenchPlotGeometry.PointOnArc(center, radius, angle);
-            var inner = BenchPlotGeometry.PointOnArc(center, radius - TickLength, angle);
+            var outer = BenchPlotGeometry.PointOnArc(p.Center, p.Radius, angle);
+            var inner = BenchPlotGeometry.PointOnArc(p.Center, p.Radius - TickLength, angle);
             drawingContext.DrawLine(tickPen, outer, inner);
         }
 
-        // 3. 指针：只有正常 / 停更态且值有限才画。无数据与不可解码一律空轨道（spec §4.4）。
-        if (ShouldDrawNeedle(DisplayState, Value))
-        {
-            var angle = BenchPlotGeometry.AngleFor(Value, Minimum, Maximum);
-            var tip = BenchPlotGeometry.PointOnArc(center, radius * 0.8, angle);
-            drawingContext.DrawLine(new Pen(NeedleBrushFor(DisplayState), 2), center, tip);
-        }
+        // 3. 指针：是否绘制与颜色全部来自 plan
+        if (p.DrawNeedle && p.NeedleBrush is { } needleBrush)
+            drawingContext.DrawLine(new Pen(needleBrush, 2), p.NeedleStart, p.NeedleEnd);
 
         // 4. 量程端点文字（9px，最多 30px 宽，超长压缩；左右各占 30px 留白）
         DrawRangeLabel(drawingContext, Minimum,
-            new Point(center.X - radius - 30, center.Y - 10));
+            new Point(p.Center.X - p.Radius - 30, p.Center.Y - 10));
         DrawRangeLabel(drawingContext, Maximum,
-            new Point(center.X + radius, center.Y - 10));
+            new Point(p.Center.X + p.Radius, p.Center.Y - 10));
 
         RenderCount++;
     }

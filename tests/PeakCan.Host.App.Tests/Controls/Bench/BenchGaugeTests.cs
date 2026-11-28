@@ -252,4 +252,100 @@ public class BenchGaugeTests
         point.X.Should().BeApproximately(100, 0.001);
         point.Y.Should().BeApproximately(0, 0.001, "Y 轴向下，半圆顶端在 center.Y - radius");
     }
+
+    [Fact]
+    public void Normal_Plan_Uses_Axis_And_Needle_Brushes()
+    {
+        RunSta(() =>
+        {
+            var gauge = new BenchGauge
+            {
+                Minimum = 0, Maximum = 100, Value = 50,
+                DisplayState = BenchDisplayState.Normal,
+                AxisBrush = Brushes.Orange, NeedleBrush = Brushes.Purple,
+            };
+
+            var plan = gauge.BuildGaugePlan(188, 64);
+
+            plan.Should().NotBeNull();
+            plan!.Value.DrawNeedle.Should().BeTrue();
+            plan.Value.ArcBrush.Should().Be(Brushes.Orange);
+            plan.Value.NeedleBrush.Should().Be(Brushes.Purple);
+        });
+    }
+
+    [Fact]
+    public void Stale_Plan_Draws_Needle_With_Stale_Brushes()
+    {
+        RunSta(() =>
+        {
+            var gauge = new BenchGauge
+            {
+                Minimum = 0, Maximum = 100, Value = 42.5,
+                DisplayState = BenchDisplayState.Stale,
+                AxisBrush = Brushes.Orange, NeedleBrush = Brushes.Purple,
+                StaleArcBrush = Brushes.Gray, StaleNeedleBrush = Brushes.DarkGray,
+            };
+
+            var plan = gauge.BuildGaugePlan(188, 64);
+
+            plan.Should().NotBeNull();
+            plan!.Value.DrawNeedle.Should().BeTrue("停更保留最后指针位置");
+            plan.Value.ArcBrush.Should().Be(Brushes.Gray);
+            plan.Value.NeedleBrush.Should().Be(Brushes.DarkGray);
+        });
+    }
+
+    [Theory]
+    [InlineData(BenchDisplayState.NoData)]
+    [InlineData(BenchDisplayState.Undecodable)]
+    public void Unusable_States_Plan_No_Needle(BenchDisplayState state)
+    {
+        RunSta(() =>
+        {
+            var gauge = new BenchGauge
+            {
+                Minimum = 0, Maximum = 100,
+                Value = 42.5,   // 即使值有限也不画针（四态契约）
+                DisplayState = state,
+            };
+
+            var plan = gauge.BuildGaugePlan(188, 64);
+
+            plan.Should().NotBeNull("空轨道与刻度照常画");
+            plan!.Value.DrawNeedle.Should().BeFalse();
+            plan.Value.NeedleBrush.Should().BeNull();
+        });
+    }
+
+    [Fact]
+    public void Plan_Is_Null_For_Invalid_Range()
+    {
+        RunSta(() =>
+        {
+            var gauge = new BenchGauge { Minimum = 5, Maximum = 5, Value = 5 };
+            gauge.BuildGaugePlan(188, 64).Should().BeNull();
+        });
+    }
+
+    [Fact]
+    public void Plan_Is_Null_For_Zero_Size()
+    {
+        RunSta(() =>
+        {
+            var gauge = new BenchGauge { Minimum = 0, Maximum = 100, Value = 5 };
+            gauge.BuildGaugePlan(0, 64).Should().BeNull();
+            gauge.BuildGaugePlan(188, 0).Should().BeNull();
+        });
+    }
+
+    [Fact]
+    public void Plan_Is_Null_When_Width_Leaves_No_Diameter()
+    {
+        RunSta(() =>
+        {
+            var gauge = new BenchGauge { Minimum = 0, Maximum = 100, Value = 5 };
+            gauge.BuildGaugePlan(40, 64).Should().BeNull("左右各留 30px 后直径 ≤ 0");
+        });
+    }
 }

@@ -207,4 +207,87 @@ public class BenchBarTests
             act.Should().Throw<ArgumentException>("0 号字会让 FormattedText 在 OnRender 里抛异常");
         });
     }
+
+    [Fact]
+    public void Stale_Plan_Preserves_Fill_Width_And_Uses_Stale_Brush()
+    {
+        RunSta(() =>
+        {
+            var bar = new BenchBar
+            {
+                Minimum = 0, Maximum = 100, Value = 50,
+                FillBrush = Brushes.Orange, StaleFillBrush = Brushes.Purple,
+            };
+
+            bar.DisplayState = BenchDisplayState.Normal;
+            var normal = bar.BuildRenderPlan(188, 28);
+
+            bar.DisplayState = BenchDisplayState.Stale;
+            var stale = bar.BuildRenderPlan(188, 28);
+
+            stale.Should().NotBeNull();
+            stale!.Value.FillWidth.Should().Be(normal!.Value.FillWidth,
+                "停更保留最后填充长度（spec §4.4）");
+            stale.Value.FillBrush.Should().Be(Brushes.Purple, "停更转灰");
+            normal.Value.FillBrush.Should().Be(Brushes.Orange);
+        });
+    }
+
+    [Theory]
+    [InlineData(BenchDisplayState.NoData, 50.0)]
+    [InlineData(BenchDisplayState.Undecodable, 50.0)]
+    [InlineData(BenchDisplayState.NoData, double.NaN)]
+    [InlineData(BenchDisplayState.Stale, double.NaN)]
+    public void Plan_Draws_No_Fill_For_Unusable_States(BenchDisplayState state, double value)
+    {
+        RunSta(() =>
+        {
+            var bar = new BenchBar { Minimum = 0, Maximum = 100, Value = value, DisplayState = state };
+
+            var plan = bar.BuildRenderPlan(188, 28);
+
+            plan.Should().NotBeNull("轨道照常画");
+            plan!.Value.FillBrush.Should().BeNull("这些状态不画填充");
+            plan.Value.FillWidth.Should().Be(0);
+        });
+    }
+
+    [Fact]
+    public void Plan_Is_Null_For_Invalid_Range()
+    {
+        RunSta(() =>
+        {
+            var bar = new BenchBar { Minimum = 0, Maximum = 0, Value = 5 };
+            bar.BuildRenderPlan(188, 28).Should().BeNull();
+        });
+    }
+
+    [Fact]
+    public void Plan_Is_Null_For_Zero_Size()
+    {
+        RunSta(() =>
+        {
+            var bar = new BenchBar { Minimum = 0, Maximum = 100, Value = 5 };
+            bar.BuildRenderPlan(0, 28).Should().BeNull();
+            bar.BuildRenderPlan(188, 0).Should().BeNull();
+        });
+    }
+
+    [Fact]
+    public void Plan_Carries_TextBrush_For_Labels()
+    {
+        RunSta(() =>
+        {
+            var bar = new BenchBar
+            {
+                Minimum = 0, Maximum = 100, Value = 50,
+                TextBrush = Brushes.Orange, GridBrush = Brushes.Purple,
+            };
+            var plan = bar.BuildRenderPlan(188, 28);
+
+            plan.Should().NotBeNull();
+            plan!.Value.LabelBrush.Should().Be(Brushes.Orange,
+                "标签文字必须用 TextBrush，不能退回 GridBrush");
+        });
+    }
 }
