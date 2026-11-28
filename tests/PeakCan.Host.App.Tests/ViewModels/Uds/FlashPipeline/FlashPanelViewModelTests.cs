@@ -55,6 +55,10 @@ public sealed class FlashPanelViewModelTests
         public override Task<byte[]> SecurityAccessAsync(byte requestLevel, CancellationToken ct = default)
             => Task.FromResult(Array.Empty<byte>());
 
+        // Task 9: Manual 模式现在走统一的两帧握手入口；替身照旧返回正响应即可。
+        public override Task<byte[]> UnlockWithManualKeyAsync(byte level, byte[] key, CancellationToken ct = default)
+            => Task.FromResult(Array.Empty<byte>());
+
         public override Task<byte[]> RoutineControlAsync(byte routineControlType, ushort routineId, byte[]? data = null, CancellationToken ct = default)
             => Task.FromResult(Array.Empty<byte>());
 
@@ -160,6 +164,9 @@ public sealed class FlashPanelViewModelTests
         public override Task<byte[]> SecurityAccessAsync(byte level, byte[]? key = null, CancellationToken ct = default)
             => Task.FromResult(Array.Empty<byte>());
         public override Task<byte[]> SecurityAccessAsync(byte requestLevel, CancellationToken ct = default)
+            => Task.FromResult(Array.Empty<byte>());
+        // Task 9: Manual 模式现在走统一的两帧握手入口。
+        public override Task<byte[]> UnlockWithManualKeyAsync(byte level, byte[] key, CancellationToken ct = default)
             => Task.FromResult(Array.Empty<byte>());
         public override Task<byte[]> RoutineControlAsync(byte routineControlType, ushort routineId, byte[]? data = null, CancellationToken ct = default)
             => Task.FromResult(Array.Empty<byte>());

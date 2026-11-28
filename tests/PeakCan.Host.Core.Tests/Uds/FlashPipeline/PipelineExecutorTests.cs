@@ -91,6 +91,18 @@ public sealed class PipelineExecutorTests
             return Task.FromResult(Array.Empty<byte>());
         }
 
+        /// <summary>Task 9: Manual 统一入口调用次数。</summary>
+        public int UnlockWithManualKeyCalls { get; private set; }
+
+        public override Task<byte[]> UnlockWithManualKeyAsync(byte level, byte[] key, CancellationToken ct = default)
+        {
+            // Manual 统一入口：记录 level + key，证明执行器走的是新的两帧握手路径。
+            UnlockWithManualKeyCalls++;
+            Calls.Add(new Call(Op.SecurityAccess3Arg, level, key));
+            MaybeThrow();
+            return Task.FromResult(Array.Empty<byte>());
+        }
+
         public override Task<byte[]> RoutineControlAsync(byte routineControlType, ushort routineId, byte[]? data = null, CancellationToken ct = default)
         {
             // RoutineControlAsync (Erase / Verify dispatch). TransferFlow.cs declares this
@@ -234,7 +246,7 @@ public sealed class PipelineExecutorTests
     }
 
     [Fact]
-    public async Task SecurityAccess_Manual_Decodes_Hex_And_Calls_3Arg_Overload()
+    public async Task SecurityAccess_Manual_Decodes_Hex_And_Unlocks_With_Seed_Then_Key()
     {
         var client = new RecordingUdsClient();
         var step = Step(FlashStepKind.SecurityAccess) with
@@ -249,6 +261,26 @@ public sealed class PipelineExecutorTests
         var secCall = client.Calls.Should().ContainSingle(c => c.Op == RecordingUdsClient.Op.SecurityAccess3Arg).Subject;
         (secCall.Arg1 as byte?).Should().Be(0x01);
         (secCall.Arg2 as byte[]).Should().Equal(new byte[] { 0xDE, 0xAD, 0xBE, 0xEF });
+    }
+
+    [Fact]
+    public async Task SecurityAccess_Manual_Goes_Through_UnlockWithManualKeyAsync()
+    {
+        // Task 9: Manual 不再是「只发 SendKey」——必须走统一的两帧握手入口。
+        var client = new RecordingUdsClient();
+        var step = Step(FlashStepKind.SecurityAccess) with
+        {
+            SecurityMode = SecurityAccessMode.Manual,
+            SecurityLevel = 0x03,
+            ManualKeyHex = "AABB",
+        };
+
+        await PipelineExecutor.ExecuteAsync(client, new[] { step }, firmware: null, progress: null, ct: default);
+
+        client.UnlockWithManualKeyCalls.Should().Be(1,
+            "Manual 必须走 UnlockWithManualKeyAsync（RequestSeed → SendKey）");
+        client.Calls.Should().NotContain(c => c.Op == RecordingUdsClient.Op.SecurityAccess2Arg,
+            "Manual 不得走需要注入算法的二参数重载");
     }
 
     [Fact]
@@ -300,6 +332,8 @@ public sealed class PipelineExecutorTests
             "the operator's key must never appear in exception text: it reaches logs and reports");
         client.Calls.Should().NotContain(c => c.Op == RecordingUdsClient.Op.SecurityAccess3Arg,
             "no wire call may escape when the hex is rejected locally");
+        client.UnlockWithManualKeyCalls.Should().Be(0,
+            "invalid hex must be rejected before the unified unlock entry is reached");
     }
 
     [Fact]

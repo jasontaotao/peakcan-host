@@ -492,8 +492,10 @@ public static partial class PipelineExecutor
         switch (mode)
         {
             case SecurityAccessMode.Manual:
+                // Task 9: Manual key 也必须走真正的 ISO 14229 握手（RequestSeed → SendKey，
+                // 同一事务）。只发 SendKey 会被真实 ECU 以 NRC 0x24 拒绝。
                 var key = DecodeManualKeyHex(manualKey);
-                await client.SecurityAccessAsync(level, key, ct).ConfigureAwait(false);
+                await client.UnlockWithManualKeyAsync(level, key, ct).ConfigureAwait(false);
                 break;
 
             case SecurityAccessMode.Dll:
