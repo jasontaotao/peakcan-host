@@ -184,7 +184,38 @@
                     <DataGrid ItemsSource="{Binding Dtc.Dtcs}" AutoGenerateColumns="False" IsReadOnly="True">
                         <DataGrid.Columns>
                             <DataGridTextColumn Header="故障码"        Binding="{Binding CodeDisplay}"/>
-                            <DataGridTextColumn Header="状态"      Binding="{Binding StatusDisplay}"/>
+                            <DataGridTemplateColumn Header="状态" Width="Auto">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Text="{Binding StatusText}">
+                                            <TextBlock.ToolTip>
+                                                <!-- 逐位明细：置位以 ● 标注，未置位以 ○ 标注 -->
+                                                <ItemsControl ItemsSource="{Binding StatusBits}">
+                                                    <ItemsControl.ItemTemplate>
+                                                        <DataTemplate>
+                                                            <StackPanel Orientation="Horizontal">
+                                                                <TextBlock FontFamily="Consolas">
+                                                                    <TextBlock.Style>
+                                                                        <Style TargetType="TextBlock">
+                                                                            <Setter Property="Text" Value="○"/>
+                                                                            <Style.Triggers>
+                                                                                <DataTrigger Binding="{Binding IsSet}" Value="True">
+                                                                                    <Setter Property="Text" Value="●"/>
+                                                                                </DataTrigger>
+                                                                            </Style.Triggers>
+                                                                        </Style>
+                                                                    </TextBlock.Style>
+                                                                </TextBlock>
+                                                                <TextBlock Text="{Binding ChineseName}" Margin="4,0,0,0"/>
+                                                            </StackPanel>
+                                                        </DataTemplate>
+                                                    </ItemsControl.ItemTemplate>
+                                                </ItemsControl>
+                                            </TextBlock.ToolTip>
+                                        </TextBlock>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
                             <DataGridTextColumn Header="描述" Binding="{Binding Description}" Width="*"/>
                         </DataGrid.Columns>
                     </DataGrid>
