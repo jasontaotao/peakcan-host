@@ -15,6 +15,10 @@ public sealed class BenchGauge : FrameworkElement
     private const int TickCount = 6;
     private const double TickLength = 6;
 
+    // 刻度 Pen 每帧复用；画刷令牌换了才重建。其余 Pen 每帧各一条，开销可忽略。
+    private Pen? _tickPen;
+    private Brush? _tickPenBrush;
+
     public static readonly DependencyProperty ValueProperty = DependencyProperty.Register(
         nameof(Value), typeof(double), typeof(BenchGauge),
         new FrameworkPropertyMetadata(double.NaN, FrameworkPropertyMetadataOptions.AffectsRender));
@@ -42,7 +46,13 @@ public sealed class BenchGauge : FrameworkElement
 
     public static readonly DependencyProperty FontSizeProperty = DependencyProperty.Register(
         nameof(FontSize), typeof(double), typeof(BenchGauge),
-        new FrameworkPropertyMetadata(9.0, FrameworkPropertyMetadataOptions.AffectsRender));
+        new FrameworkPropertyMetadata(9.0, FrameworkPropertyMetadataOptions.AffectsRender),
+        IsValidFontSize);
+
+    // 量程端点文字专用画刷。与刻度色分开：刻度可以很淡，但读数文字要能看清。
+    public static readonly DependencyProperty TextBrushProperty = DependencyProperty.Register(
+        nameof(TextBrush), typeof(Brush), typeof(BenchGauge),
+        new FrameworkPropertyMetadata(Brushes.Black, FrameworkPropertyMetadataOptions.AffectsRender));
 
     // 指针与停更弧色也必须是 DP：Global Constraints 要求颜色一律走 Themes/Colors.xaml 令牌。
     public static readonly DependencyProperty NeedleBrushProperty = DependencyProperty.Register(
@@ -117,8 +127,41 @@ public sealed class BenchGauge : FrameworkElement
         set => SetValue(FontSizeProperty, value);
     }
 
+    public Brush TextBrush
+    {
+        get => (Brush)GetValue(TextBrushProperty);
+        set => SetValue(TextBrushProperty, value);
+    }
+
     /// <summary>测试钩子：完成一次实际绘制后自增。</summary>
     internal int RenderCount { get; private set; }
+
+    /// <summary>
+    /// 量程端点文字的短格式：大数压成科学计数（-1000000 → -1E+06），
+    /// 其余保留最多 3 位小数。spec §4.3 要求「按 0.###G 短格式压缩」，
+    /// 但 .NET 的 "0.###G" 是自定义格式串，G 会被当成字面字符输出，
+    /// 必须用标准格式说明符 "G4"。
+    /// </summary>
+    internal static string FormatRangeLabel(double value)
+        => value.ToString("G4", CultureInfo.CurrentCulture);
+
+    /// <summary>
+    /// 指针是否绘制。只有正常/停更态且有有限值才画——无数据与不可解码一律空轨道
+    /// （spec §4.4：不可解码不保留旧值；NoData 态 Value 为 NaN）。
+    /// </summary>
+    internal static bool ShouldDrawNeedle(BenchDisplayState state, double value)
+        => (state is BenchDisplayState.Normal or BenchDisplayState.Stale) && double.IsFinite(value);
+
+    /// <summary>弧/轨道的画刷：只有正常态用强调色，其余三态转灰（spec §4.4「整体转灰」）。</summary>
+    internal Brush ArcBrushFor(BenchDisplayState state)
+        => state == BenchDisplayState.Normal ? AxisBrush : StaleArcBrush;
+
+    /// <summary>指针画刷：停更态转灰，正常态用强调色。</summary>
+    internal Brush NeedleBrushFor(BenchDisplayState state)
+        => state == BenchDisplayState.Stale ? StaleNeedleBrush : NeedleBrush;
+
+    private static bool IsValidFontSize(object value)
+        => value is double size && double.IsFinite(size) && size > 0;
 
     protected override void OnRender(DrawingContext drawingContext)
     {
@@ -137,10 +180,7 @@ public sealed class BenchGauge : FrameworkElement
         var center = new Point(width / 2, height);
 
         // 停更 / 无数据 / 不可解码都用淡色轨道；只有正常态用 AxisBrush。
-        var stale = DisplayState is BenchDisplayState.Stale
-            or BenchDisplayState.NoData
-            or BenchDisplayState.Undecodable;
-        var arcBrush = stale ? StaleArcBrush : AxisBrush;
+        var arcBrush = ArcBrushFor(DisplayState);
 
         // 1. 半圆弧（从左端扫到右端）
         var arc = new StreamGeometry();
@@ -153,41 +193,54 @@ public sealed class BenchGauge : FrameworkElement
         arc.Freeze();
         drawingContext.DrawGeometry(null, new Pen(arcBrush, 1), arc);
 
-        // 2. 刻度线
+        // 2. 刻度线（Pen 复用，避免每帧 7 次分配）
+        var tickPen = TickPen();
         for (var i = 0; i <= TickCount; i++)
         {
             var angle = 180 - i * 180.0 / TickCount;
             var outer = BenchPlotGeometry.PointOnArc(center, radius, angle);
             var inner = BenchPlotGeometry.PointOnArc(center, radius - TickLength, angle);
-            drawingContext.DrawLine(new Pen(GridBrush, 1), outer, inner);
+            drawingContext.DrawLine(tickPen, outer, inner);
         }
 
         // 3. 指针：只有正常 / 停更态且值有限才画。无数据与不可解码一律空轨道（spec §4.4）。
-        if ((DisplayState is BenchDisplayState.Normal or BenchDisplayState.Stale) && double.IsFinite(Value))
+        if (ShouldDrawNeedle(DisplayState, Value))
         {
             var angle = BenchPlotGeometry.AngleFor(Value, Minimum, Maximum);
             var tip = BenchPlotGeometry.PointOnArc(center, radius * 0.8, angle);
-            var needleBrush = DisplayState == BenchDisplayState.Stale ? StaleNeedleBrush : NeedleBrush;
-            drawingContext.DrawLine(new Pen(needleBrush, 2), center, tip);
+            drawingContext.DrawLine(new Pen(NeedleBrushFor(DisplayState), 2), center, tip);
         }
 
-        // 4. 量程端点文字（9px，最多 30px 宽，超长压缩）
+        // 4. 量程端点文字（9px，最多 30px 宽，超长压缩；左右各占 30px 留白）
         DrawRangeLabel(drawingContext, Minimum,
-            new Point(center.X - radius - 28, center.Y - 10));
+            new Point(center.X - radius - 30, center.Y - 10));
         DrawRangeLabel(drawingContext, Maximum,
-            new Point(center.X + radius + 2, center.Y - 10));
+            new Point(center.X + radius, center.Y - 10));
 
         RenderCount++;
     }
 
+    /// <summary>刻度 Pen：画刷未变时复用上一帧的实例；可冻结则冻结。</summary>
+    private Pen TickPen()
+    {
+        var brush = GridBrush;
+        if (_tickPen is not null && ReferenceEquals(_tickPenBrush, brush)) return _tickPen;
+
+        var pen = new Pen(brush, 1);
+        if (pen.CanFreeze) pen.Freeze();
+        _tickPen = pen;
+        _tickPenBrush = brush;
+        return pen;
+    }
+
     private void DrawRangeLabel(DrawingContext dc, double value, Point origin)
     {
-        // 0.###G 短格式：把 -1000000 压成 -1E+06，避免撑破 30px。
-        var text = value.ToString("0.###G", CultureInfo.CurrentCulture);
+        // G4 短格式：把 -1000000 压成 -1E+06，避免撑破 30px。
+        var text = FormatRangeLabel(value);
         var formatted = new FormattedText(text, CultureInfo.CurrentCulture,
             FlowDirection.LeftToRight,
             new Typeface("Segoe UI"), FontSize,
-            GridBrush, VisualTreeHelper.GetDpi(this).PixelsPerDip)
+            TextBrush, VisualTreeHelper.GetDpi(this).PixelsPerDip)
         {
             MaxTextWidth = 30,
             MaxLineCount = 1,

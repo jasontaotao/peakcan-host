@@ -148,6 +148,92 @@ public class BenchGaugeTests
     }
 
     [Fact]
+    public void AngleFor_Returns_180_For_Degenerate_Range()
+        => BenchPlotGeometry.AngleFor(5, 10, 10).Should().Be(180);
+
+    [Fact]
+    public void AngleFor_Returns_180_For_Reversed_Range()
+        => BenchPlotGeometry.AngleFor(5, 100, 0).Should().Be(180);
+
+    [Fact]
+    public void AngleFor_Propagates_NaN()
+        => double.IsNaN(BenchPlotGeometry.AngleFor(double.NaN, 0, 100)).Should().BeTrue();
+
+    [Theory]
+    [InlineData(0.0, "0")]
+    [InlineData(100.0, "100")]
+    [InlineData(42.0, "42")]
+    [InlineData(100.5, "100.5")]
+    [InlineData(-1000000.0, "-1E+06")]
+    public void FormatRangeLabel_Produces_Short_Form(double value, string expected)
+    {
+        // "0.###G" 是自定义格式串，G 会当字面量输出（实测 "100G"）。必须用标准 "G4"。
+        BenchGauge.FormatRangeLabel(value).Should().Be(expected);
+    }
+
+    [Fact]
+    public void FormatRangeLabel_Never_Emits_Literal_G()
+    {
+        foreach (var v in new[] { 0.0, 1.0, 42.5, -1000000.0, 1e9 })
+            BenchGauge.FormatRangeLabel(v).Should().NotContain("G");
+    }
+
+    [Theory]
+    [InlineData(BenchDisplayState.Normal, 42.0, true)]
+    [InlineData(BenchDisplayState.Stale, 42.0, true)]      // 停更保留最后指针位置
+    [InlineData(BenchDisplayState.NoData, double.NaN, false)]
+    [InlineData(BenchDisplayState.NoData, 42.0, false)]    // 即使值有限也不画（防御性）
+    [InlineData(BenchDisplayState.Undecodable, 42.0, false)]
+    public void ShouldDrawNeedle_Only_For_Normal_And_Stale(
+        BenchDisplayState state, double value, bool expected)
+    {
+        BenchGauge.ShouldDrawNeedle(state, value).Should().Be(expected);
+    }
+
+    [Fact]
+    public void Needle_Brush_Is_Gray_Only_When_Stale()
+    {
+        RunSta(() =>
+        {
+            var gauge = new BenchGauge
+            {
+                NeedleBrush = Brushes.Red,
+                StaleNeedleBrush = Brushes.Blue,
+            };
+            gauge.NeedleBrushFor(BenchDisplayState.Normal).Should().Be(Brushes.Red);
+            gauge.NeedleBrushFor(BenchDisplayState.Stale).Should().Be(Brushes.Blue);
+        });
+    }
+
+    [Fact]
+    public void Arc_Brush_Is_Gray_For_All_Non_Normal_States()
+    {
+        RunSta(() =>
+        {
+            var gauge = new BenchGauge
+            {
+                AxisBrush = Brushes.Red,
+                StaleArcBrush = Brushes.Blue,
+            };
+            gauge.ArcBrushFor(BenchDisplayState.Normal).Should().Be(Brushes.Red);
+            gauge.ArcBrushFor(BenchDisplayState.Stale).Should().Be(Brushes.Blue);
+            gauge.ArcBrushFor(BenchDisplayState.NoData).Should().Be(Brushes.Blue);
+            gauge.ArcBrushFor(BenchDisplayState.Undecodable).Should().Be(Brushes.Blue);
+        });
+    }
+
+    [Fact]
+    public void FontSize_Rejects_Non_Positive_Values()
+    {
+        RunSta(() =>
+        {
+            var gauge = new BenchGauge { FontSize = 9 };
+            Action act = () => gauge.FontSize = 0;
+            act.Should().Throw<ArgumentException>("0 号字会让 FormattedText 在 OnRender 里抛异常");
+        });
+    }
+
+    [Fact]
     public void PointOnArc_Left_End_Is_Left_Of_Center()
     {
         var center = new Point(100, 64);

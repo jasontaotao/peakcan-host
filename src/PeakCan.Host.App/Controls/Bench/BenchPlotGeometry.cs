@@ -9,7 +9,11 @@ namespace PeakCan.Host.App.Controls.Bench;
 /// </summary>
 public static class BenchPlotGeometry
 {
-    /// <summary>把值映射到半圆角度：最小值 → 180°，最大值 → 0°。超范围夹取。</summary>
+    /// <summary>
+    /// 把值映射到半圆角度：最小值 → 180°，最大值 → 0°。超范围夹取。
+    /// 量程无效（<paramref name="max"/> ≤ <paramref name="min"/>）时返回 180°；
+    /// <paramref name="value"/> 为 NaN 时结果也为 NaN（由调用方决定是否绘制）。
+    /// </summary>
     public static double AngleFor(double value, double min, double max)
     {
         if (!(max > min)) return 180;
