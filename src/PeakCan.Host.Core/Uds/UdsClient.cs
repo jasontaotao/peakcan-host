@@ -18,6 +18,12 @@ public partial class UdsClient : IDisposable
     private readonly UdsTimer _timer;
     private readonly SemaphoreSlim _requestLock = new(1, 1);
 
+    /// <summary>
+    /// 外层事务锁：覆盖「一次诊断事务」（0x27 握手整段、单次 0x10/DTC/通用请求）。
+    /// 只保证**同一 client 实例**内不交叉；跨 host（HIL）靠 App 层门禁。
+    /// </summary>
+    private readonly SemaphoreSlim _transactionLock = new(1, 1);
+
     // Response correlation. v1.2.12 Item 14: all accesses go through
     // Volatile.Read / Volatile.Write so the OnMessageReceived callback
     // thread always observes the most recent value written by the

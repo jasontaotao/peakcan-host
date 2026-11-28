@@ -30,18 +30,27 @@ public partial class UdsClient
     /// </remarks>
     public virtual async Task<byte[]> SendRequestAsync(byte serviceId, byte[]? data = null, CancellationToken ct = default)
     {
-        // Build request: SID + data
-        byte[] request;
-        if (data is null)
+        // 外层事务锁：一次诊断事务（含单帧请求）不可被另一条请求交叉。
+        await _transactionLock.WaitAsync(ct).ConfigureAwait(false);
+        try
         {
-            request = [serviceId];
+            // 经虚方法分发：测试替身只 override 事务内发送即可拦截整条公开路径。
+            return await SendRequestInTransactionAsync(serviceId, data, ct).ConfigureAwait(false);
         }
-        else
+        finally
         {
-            request = new byte[1 + data.Length];
-            request[0] = serviceId;
-            Array.Copy(data, 0, request, 1, data.Length);
+            _transactionLock.Release();
         }
+    }
+
+    /// <summary>
+    /// 单帧发送，调用方**已持有** <c>_transactionLock</c>。不得在此方法内再取事务锁
+    /// （SemaphoreSlim 不可重入，会自死锁）。
+    /// </summary>
+    internal virtual async Task<byte[]> SendRequestInTransactionAsync(
+        byte serviceId, byte[]? data, CancellationToken ct)
+    {
+        var request = BuildRequest(serviceId, data);
 
         // Serialize requests to prevent overlapping
         await _requestLock.WaitAsync(ct).ConfigureAwait(false);
@@ -53,6 +62,39 @@ public partial class UdsClient
         {
             _requestLock.Release();
         }
+    }
+
+    /// <summary>在事务锁内执行任意多帧序列（如 0x27 握手）。</summary>
+    internal virtual async Task<T> RunInTransactionAsync<T>(
+        Func<CancellationToken, Task<T>> body, CancellationToken ct)
+    {
+        await _transactionLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            return await body(ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            _transactionLock.Release();
+        }
+    }
+
+    /// <summary>
+    /// 当前是否有事务在持锁。仅供 TesterPresent 跳过本 tick 使用——这是
+    /// **尽力而为的提示**，不是同步原语：读完之后锁可能立刻易主。
+    /// </summary>
+    internal bool IsTransactionHeld => _transactionLock.CurrentCount == 0;
+
+    private static byte[] BuildRequest(byte serviceId, byte[]? data)
+    {
+        // Build request: SID + data
+        if (data is null)
+            return [serviceId];
+
+        var request = new byte[1 + data.Length];
+        request[0] = serviceId;
+        Array.Copy(data, 0, request, 1, data.Length);
+        return request;
     }
 
     /// <summary>
@@ -279,6 +321,7 @@ public partial class UdsClient
     {
         _isoTp.MessageReceived -= OnMessageReceived;
         _requestLock.Dispose();
+        _transactionLock.Dispose();
         Volatile.Read(ref _responseCts)?.Dispose();
         Session.Dispose();
         GC.SuppressFinalize(this);
