@@ -15,10 +15,17 @@ public sealed partial class BenchPanelStore
     /// <summary>与 HilPanelStateStore 一致的上限：超过即视为损坏，空面板 + 提示。</summary>
     public const long MaxLoadFileBytes = 1 * 1024 * 1024;
 
-    private const int CurrentVersion = 1;
+    private const int CurrentVersion = 2;
     private const int DefaultPeriodMs = 100;
     private const int MinPeriodMs = 1;
     private const int MaxPeriodMs = 60000;
+
+    /// <summary>
+    /// <see cref="LenientStringConverter"/> 遇到非字符串 JSON token 时返回的内部哨兵值。
+    /// 与「字段缺失/显式 null」区分开：缺失是用户没选，非字符串是文件被写坏，后者要进
+    /// <see cref="UnrecognizedControlKinds"/> 告警。NUL 前缀保证不会与真实枚举名冲突。
+    /// </summary>
+    private const string MalformedControlKindToken = "\u0000malformed-control-kind";
 
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
@@ -47,9 +54,17 @@ public sealed partial class BenchPanelStore
     /// <summary>最近一次 <see cref="Load"/> 是否因损坏/超限/版本不符而重置。</summary>
     public bool WasReset { get; private set; }
 
+    /// <summary>
+    /// 本次 <see cref="Load"/> 中控件形态无法识别、已回落默认值的卡片。
+    /// 每次 Load 重新收集，不累积。供面板顶部提示与诊断日志使用。
+    /// </summary>
+    public IReadOnlyList<(string MessageName, string SignalName)> UnrecognizedControlKinds { get; private set; }
+        = Array.Empty<(string, string)>();
+
     public BenchPanelLayout Load()
     {
         WasReset = false;
+        UnrecognizedControlKinds = Array.Empty<(string, string)>();
         try
         {
             if (!File.Exists(_path)) return BenchPanelLayout.Empty;
@@ -64,21 +79,33 @@ public sealed partial class BenchPanelStore
 
             var json = File.ReadAllText(_path);
             var file = JsonSerializer.Deserialize<LayoutFile>(json, JsonOpts);
-            if (file is null || file.Version != CurrentVersion)
+            // 缺失 version 时 STJ 给 0，按不支持版本重置（手写/损坏文件不猜测）。
+            if (file is null || file.Version < 1 || file.Version > CurrentVersion)
             {
                 LogVersionRejected(_logger, _path, file?.Version ?? 0);
                 WasReset = true;
                 return BenchPanelLayout.Empty;
             }
 
-            // STJ 会把显式的 "cards": null 赋成 null（初始化器挡不住），这里统一折叠成空集合。
-            // 语义选择：语法合法、版本正确的文件不算损坏——保留能读到的字段，WasReset 保持 false。
+            var unrecognized = new List<(string, string)>();
+            var cards = (file.Cards ?? new List<CardFile>())
+                .Where(c => !string.IsNullOrWhiteSpace(c.MessageName)
+                         && !string.IsNullOrWhiteSpace(c.SignalName))
+                .Select(c => new BenchPanelCard(
+                    c.Role, c.MessageName, c.SignalName, c.OriginalMessageId,
+                    ParseControlKind(c, unrecognized)))
+                .ToArray();
+            UnrecognizedControlKinds = unrecognized;
+            // spec §6.3：日志必须点名具体是哪张卡被降级，否则用户不知道去改哪一行。
+            if (unrecognized.Count > 0)
+            {
+                LogUnrecognizedControlKinds(_logger, _path,
+                    string.Join(", ", unrecognized.Select(u => $"{u.Item1}.{u.Item2}")));
+            }
+
             return new BenchPanelLayout(
                 PeriodMs: NormalizePeriodMs(file.PeriodMs),
-                Cards: (file.Cards ?? new List<CardFile>())
-                    .Where(c => !string.IsNullOrWhiteSpace(c.MessageName) && !string.IsNullOrWhiteSpace(c.SignalName))
-                    .Select(c => new BenchPanelCard(c.Role, c.MessageName, c.SignalName, c.OriginalMessageId))
-                    .ToArray(),
+                Cards: cards,
                 MuxBranches: file.MuxBranches ?? new Dictionary<string, ushort>(),
                 StoppedGroups: (file.StoppedGroups ?? new List<string>()).ToArray(),
                 CollapsedGroups: (file.CollapsedGroups ?? new List<string>()).ToArray());
@@ -87,8 +114,54 @@ public sealed partial class BenchPanelStore
         {
             LogCorrupt(_logger, _path, ex);
             WasReset = true;
+            // 「已重置」与「无未识别卡」两个信号保持一致。
+            UnrecognizedControlKinds = Array.Empty<(string, string)>();
             return BenchPanelLayout.Empty;
         }
+    }
+
+    /// <summary>
+    /// 逐卡解析形态字符串。未知值只让该卡回落（返回 null），不重置整个面板。
+    /// <para>
+    /// 必须显式挡掉纯数字：<c>Enum.TryParse</c> 会把 "4" 解析成枚举序号（Gauge），
+    /// 这是静默的错误映射。
+    /// </para>
+    /// </summary>
+    private static BenchControlKind? ParseControlKind(
+        CardFile card, List<(string, string)> unrecognized)
+    {
+        if (string.IsNullOrWhiteSpace(card.ControlKind)) return null;
+
+        // 非字符串 token（数字/布尔/对象/数组）由转换器标记，必须告警而非当作「未选择」。
+        if (card.ControlKind == MalformedControlKindToken)
+        {
+            unrecognized.Add((card.MessageName, card.SignalName));
+            return null;
+        }
+
+        var raw = card.ControlKind.Trim();
+        if (char.IsDigit(raw[0]) || raw[0] == '-' || raw[0] == '+')
+        {
+            unrecognized.Add((card.MessageName, card.SignalName));
+            return null;
+        }
+
+        // Enum.TryParse 对 "A,B" 会按位或：例如 "Enum,Gauge" → 1|4 = 5 → Bar，
+        // 而 IsDefined 挡不住（枚举连续）。含逗号一律判为无法识别。
+        if (raw.Contains(',', StringComparison.Ordinal))
+        {
+            unrecognized.Add((card.MessageName, card.SignalName));
+            return null;
+        }
+
+        if (Enum.TryParse<BenchControlKind>(raw, ignoreCase: true, out var kind)
+            && Enum.IsDefined(kind))
+        {
+            return kind;
+        }
+
+        unrecognized.Add((card.MessageName, card.SignalName));
+        return null;
     }
 
     public void Save(BenchPanelLayout layout)
@@ -107,6 +180,7 @@ public sealed partial class BenchPanelStore
                     MessageName = c.MessageName,
                     SignalName = c.SignalName,
                     OriginalMessageId = c.OriginalMessageId,
+                    ControlKind = c.ControlKind?.ToString(),
                 }).ToList(),
                 MuxBranches = new Dictionary<string, ushort>(layout.MuxBranches),
                 StoppedGroups = layout.StoppedGroups.ToList(),
@@ -151,6 +225,50 @@ public sealed partial class BenchPanelStore
         [JsonPropertyName("messageName")] public string MessageName { get; set; } = "";
         [JsonPropertyName("signalName")] public string SignalName { get; set; } = "";
         [JsonPropertyName("originalMessageId")] public uint OriginalMessageId { get; set; }
+        // 按字符串读：未知值不能让整个文档反序列化失败；非字符串 token 由转换器标记为无法识别。
+        [JsonPropertyName("controlKind")]
+        [JsonConverter(typeof(LenientStringConverter))]
+        public string? ControlKind { get; set; }
+    }
+
+    /// <summary>
+    /// 只接受 JSON 字符串或 null 的 string 转换器。
+    /// <para>
+    /// 默认的 string 反序列化遇到裸数字/布尔/对象/数组会抛 <see cref="JsonException"/>，
+    /// 被 <see cref="Load"/> 外层 catch 吞成「整盘损坏」——手改文件时把 controlKind 写成
+    /// 枚举序号（<c>"controlKind": 4</c>）就会连带丢掉其它卡与组状态。
+    /// 这里一律回落为 <see cref="MalformedControlKindToken"/>，让逐卡容错逻辑接管并告警
+    /// （spec §6.3）。
+    /// </para>
+    /// </summary>
+    private sealed class LenientStringConverter : JsonConverter<string?>
+    {
+        public override string? Read(
+            ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+        {
+            switch (reader.TokenType)
+            {
+                case JsonTokenType.String:
+                    return reader.GetString();
+                case JsonTokenType.StartObject:
+                case JsonTokenType.StartArray:
+                    // 复合值必须整段消费，否则外层读取位置错位；Skip 停在 End 标记上，
+                    // 由序列化器自行前进到下一个属性。
+                    reader.Skip();
+                    return MalformedControlKindToken;
+                default:
+                    // 数字/布尔等标量：返回哨兵让逐卡容错逻辑记录告警；
+                    // 序列化器读完当前 token 后会自行前进。
+                    return MalformedControlKindToken;
+            }
+        }
+
+        public override void Write(
+            Utf8JsonWriter writer, string? value, JsonSerializerOptions options)
+        {
+            if (value is null) writer.WriteNullValue();
+            else writer.WriteStringValue(value);
+        }
     }
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Bench panel layout corrupt or unreadable: {Path}")]
@@ -164,4 +282,9 @@ public sealed partial class BenchPanelStore
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Bench panel layout save failed: {Path}")]
     private static partial void LogSaveFailed(ILogger logger, Exception ex, string path);
+
+    [LoggerMessage(Level = LogLevel.Warning,
+        Message = "Bench panel layout has unrecognized controlKind on: {Cards} ({Path})")]
+    private static partial void LogUnrecognizedControlKinds(
+        ILogger logger, string path, string cards);
 }

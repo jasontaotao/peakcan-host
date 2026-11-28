@@ -2,6 +2,7 @@ using System.IO;
 using Microsoft.Extensions.Logging.Abstractions;
 using PeakCan.HIL.Core;
 using PeakCan.HIL.Core.Dbc;
+using PeakCan.Host.App.Models.Bench;
 using PeakCan.Host.App.Services;
 using PeakCan.Host.App.Services.Bench;
 using PeakCan.Host.App.Services.Trace;
@@ -40,9 +41,11 @@ internal sealed class BenchPanelHarness : IDisposable
             Timers, encoder ?? new DbcEncodeService(), SendService, Hub,
             NullLogger<BenchCyclicScheduler>.Instance, () => Now);
 
+        // VM 与用例必须读写同一个 store 实例，否则断言落盘内容会读到另一份缓存/文件状态。
+        Store = new BenchPanelStore(NullLogger<BenchPanelStore>.Instance, _layoutFile);
         Vm = new BenchPanelViewModel(
             Dbc,
-            new BenchPanelStore(NullLogger<BenchPanelStore>.Instance, _layoutFile),
+            Store,
             Scheduler,
             Hub,
             SendService,
@@ -62,6 +65,9 @@ internal sealed class BenchPanelHarness : IDisposable
     public ChannelId Channel { get; } = new(0x51);
 
     public string LayoutPath => _layoutFile;
+
+    /// <summary>VM 用的同一个 store 实例（断言落盘内容时复用，避免读到不同文件）。</summary>
+    public BenchPanelStore Store { get; }
 
     /// <summary>换当前 DBC 文档。刻意不触发 <see cref="DbcService.DbcLoaded"/>：重载由用例显式调 VM。</summary>
     public void SetDbc(DbcDocument doc) => Dbc.SetCurrentForTests(doc);
@@ -118,7 +124,7 @@ internal sealed class BenchPanelHarness : IDisposable
         return Doc(messages);
     }
 
-    private static Signal Sig(
+    internal static Signal Sig(
         string name, ushort startBit, byte length,
         double factor = 1, double min = 0, double max = 255,
         bool isMuxor = false, bool isMuxed = false, ushort? muxValue = null)
@@ -139,6 +145,64 @@ internal sealed class BenchPanelHarness : IDisposable
         Hub.OnFrame(new CanFrame(
             new CanId(key.RawId, key.IsExtended ? FrameFormat.Extended : FrameFormat.Standard),
             data, FrameFlags.None, Channel, default));
+    }
+
+    /// <summary>
+    /// 添加一张指定形态的监视卡并物化。走 VM 的公开添加路径，保证订阅与落盘接线一致。
+    /// 默认报文 BMS_Status 的 SOC 信号（0|16，factor 0.1，range 0..6553.5）。
+    /// </summary>
+    public BenchCardViewModel AddMonitorCard(BenchControlKind? kind = null)
+    {
+        Vm.AddSignals(new[] { (0x3A1u, "SOC") }, BenchCardRole.Mon);
+        var card = Vm.Groups.SelectMany(g => g.Cards).Last(c => c.SignalName == "SOC");
+        if (kind is { } k) card.UserControlKind = k;
+        return card;
+    }
+
+    /// <summary>
+    /// 添加一张指定形态的控制卡并物化。默认 BMS_Status 的 Fault（长度 8、factor 1），
+    /// 控制卡默认推导为 Numeric——这样「用户选了图形形态」与「生效形态落回可写控件」
+    /// 可以区分开。SOC 的 factor 是 0.1，默认推导为 Slider，不适合做这条断言。
+    /// </summary>
+    public BenchCardViewModel AddControlCard(BenchControlKind? kind = null)
+    {
+        Vm.AddSignals(new[] { (0x3A1u, "Fault") }, BenchCardRole.Ctrl);
+        var card = Vm.Groups.SelectMany(g => g.Cards).Last(c => c.SignalName == "Fault");
+        if (kind is { } k) card.UserControlKind = k;
+        return card;
+    }
+
+    /// <summary>
+    /// 用同一条报文、同一信号名，但换量程重新灌 DBC 并触发重绑。
+    /// <see cref="BenchPanelViewModel.HandleDbcLoaded(DbcDocument)"/> 是既有 public 入口，
+    /// 生产路径由 <c>DbcService.DbcLoaded</c> 经 UI 投递调用它。
+    /// </summary>
+    public void ReloadDbcWithRange(double min, double max)
+    {
+        var message = StatusMessage() with
+        {
+            Signals = new[]
+            {
+                Sig("SOC", 0, 16, factor: 0.1, min: min, max: max),
+                Sig("Fault", 16, 8),
+            },
+        };
+        var doc = Doc(message);
+        SetDbc(doc);
+        Vm.HandleDbcLoaded(doc);
+    }
+
+    /// <summary>移除 hub 中全部快照，模拟「报文还没到」。</summary>
+    public void DropFrameSnapshot() => Hub.Clear();
+
+    /// <summary>
+    /// 切到另一个通道并驱动检测。通道变化只在
+    /// <see cref="BenchPanelViewModel.PollSchedulerStatus"/> 里被 <c>EnsureChannelSubscriptions</c> 发现。
+    /// </summary>
+    public void SwitchChannel()
+    {
+        SendService.ActiveChannel = new StubChannel(new ChannelId(0x52));
+        Vm.PollSchedulerStatus();
     }
 
     public void Dispose()

@@ -7,8 +7,9 @@ using Xunit;
 namespace PeakCan.Host.App.Tests.Themes;
 
 /// <summary>
-/// §9 验收强制：16 个 XAML 无裸 hex/命名色（§5 保留的数据色除外）。
+/// §9 验收强制：<see cref="TokenizedFiles"/> 里的全部 XAML 无裸 hex/命名色（§5 保留的数据色除外）。
 /// 扫描前剥离 XML 注释。hex 覆盖 3/6/8 位；命名色覆盖 WPF Colors 全集。
+/// 文件数量不写死——加一个文件不必同步改这句注释。
 /// </summary>
 public class NoRawColorGuardTests
 {
@@ -19,6 +20,8 @@ public class NoRawColorGuardTests
         "Views/HilView.xaml", "Views/RecordView.xaml", "Views/ReplayView.xaml",
         "Views/ScriptView.xaml", "Views/SendView.xaml", "Views/SignalView.xaml",
         "Views/TraceView.xaml", "Views/TraceViewerView.xaml",
+        // 台架面板的仪表控件全部走令牌（含 ToolTip/停更转灰），纳入守卫防止回退成裸色。
+        "Views/Bench/BenchPanelView.xaml",
         "Views/TraceViewerViewChatPanel.xaml",
         "Windows/ConnectionSettingsWindow.xaml",
         "Windows/EcuScriptEditorWindow.xaml",

@@ -255,6 +255,12 @@ public sealed partial class BenchPanelViewModel : ObservableObject
     [ObservableProperty] private bool _isRunning;
     [ObservableProperty] private string _statusText = "未启动";
 
+    /// <summary>
+    /// 本次加载中控件形态无法识别、已回落默认值的卡片数。
+    /// 顶部提示绑这个数（spec §6.3）；0 表示无需提示。
+    /// </summary>
+    [ObservableProperty] private int _unrecognizedControlKindCount;
+
     // 周期是布局的一部分：改值即落盘，否则重启后回到默认（round-trip 测试钉住这点）。
     // 加载布局期间禁止回写：否则 ctor 里的还原会立刻再保存一次（且可能写回半成品）。
     // 运行中还要把新周期交给 scheduler（只 re-arm 现有 timer，不重启）。
@@ -320,8 +326,16 @@ public sealed partial class BenchPanelViewModel : ObservableObject
 
             var card = new BenchCardViewModel(
                 role, message.Name, signal.Name, signal, Tables,
-                feedback: LatestFeedbackValue(message, signal, group.HasMux ? group.Branch : null));
+                feedback: LatestFeedbackValue(message, signal, group.HasMux ? group.Branch : null),
+                userControlKind: null);
             card.ValueOrArmChanged += (_, _) => OnCardChanged(group);
+            // 加载/重建期间不落盘：_loadingLayout 挡 LoadLayout 的还原路径，
+            // _suppressGroupSync 挡 DBC 重载重绑（HandleDbcLoaded → MaterializeUnmatchedSlots
+            // → RebuildFromLayout 这条链由它保护）。双闸门是防御性写法，覆盖两条路径的交叉情形。
+            card.ControlKindChanged += (_, _) =>
+            {
+                if (!_loadingLayout && !_suppressGroupSync) SaveLayout();
+            };
             group.Cards.Add(card);
             _slots.Add(new Slot(
                 new BenchPanelCard(role, message.Name, signal.Name, message.Id), card));
@@ -399,6 +413,9 @@ public sealed partial class BenchPanelViewModel : ObservableObject
         switch (e.PropertyName)
         {
             case nameof(BenchGroupViewModel.Branch):
+                // spec §5.4 第 4 条：mux 分支切换后旧分支的样本与新分支值域不可比。
+                // 只清该组：其它报文的分支没变，趋势不该被波及。
+                ClearTrendBuffers(group);
                 SaveLayout();
                 RefreshPlan();
                 break;
@@ -913,7 +930,13 @@ public sealed partial class BenchPanelViewModel : ObservableObject
 
                 // 先落信号差异，再重绑报文：分支回退会在 RebindMessage 里把标记再置 true。
                 group.DefinitionChanged = changed;
+                // spec §5.4 第 4 条：DBC 重载把存档分支删了，回退到首分支时旧分支样本不可比。
+                // 这里在 _suppressGroupSync 内，OnGroupPropertyChanged 的守卫会挡掉，
+                // 必须显式清一次。RebindMessage 是组自己的方法，回退不经过本 VM 的属性
+                // 变化处理；用重绑前后的分支值判断是否真的发生了回退。
+                var branchBeforeRebind = group.Branch;
                 group.RebindMessage(message);
+                if (group.Branch != branchBeforeRebind) ClearTrendBuffers(group);
             }
         }
         finally
@@ -966,8 +989,16 @@ public sealed partial class BenchPanelViewModel : ObservableObject
             var signal = message.Signals.FirstOrDefault(s => s.Name == slot.Saved.SignalName);
             var card = new BenchCardViewModel(
                 slot.Saved.Role, message.Name, slot.Saved.SignalName, signal, doc.ValueTables,
-                feedback: LatestFeedbackValue(message, signal, group.HasMux ? group.Branch : null));
+                feedback: LatestFeedbackValue(message, signal, group.HasMux ? group.Branch : null),
+                userControlKind: slot.Saved.ControlKind);
             card.ValueOrArmChanged += (_, _) => OnCardChanged(group);
+            // 加载/重建期间不落盘：_loadingLayout 挡 LoadLayout 的还原路径，
+            // _suppressGroupSync 挡 DBC 重载重绑（HandleDbcLoaded → MaterializeUnmatchedSlots
+            // → RebuildFromLayout 这条链由它保护）。双闸门是防御性写法，覆盖两条路径的交叉情形。
+            card.ControlKindChanged += (_, _) =>
+            {
+                if (!_loadingLayout && !_suppressGroupSync) SaveLayout();
+            };
             group.Cards.Add(card);
             _slots[i] = slot with { Card = card };
         }
@@ -995,13 +1026,8 @@ public sealed partial class BenchPanelViewModel : ObservableObject
     {
         _hub.Clear();
         var channel = _sendService.ActiveChannel?.Id;
-        _lastSubscribedChannel = channel;
-        if (channel is null)
-        {
-            _hub.SetSubscriptions(Array.Empty<BenchFrameKey>());
-            return;
-        }
-        _hub.SetSubscriptions(BuildSubscriptionKeys(channel.Value));
+        SyncSubscribedChannel(channel);
+        EnsureSubscriptionsCore(channel);
     }
 
     /// <summary>
@@ -1011,13 +1037,8 @@ public sealed partial class BenchPanelViewModel : ObservableObject
     private void EnsureSubscriptions()
     {
         var channel = _sendService.ActiveChannel?.Id;
-        _lastSubscribedChannel = channel;
-        if (channel is null)
-        {
-            _hub.SetSubscriptions(Array.Empty<BenchFrameKey>());
-            return;
-        }
-        _hub.SetSubscriptions(BuildSubscriptionKeys(channel.Value));
+        SyncSubscribedChannel(channel);
+        EnsureSubscriptionsCore(channel);
     }
 
     /// <summary>
@@ -1031,7 +1052,53 @@ public sealed partial class BenchPanelViewModel : ObservableObject
 
         // 通道切换/断开：旧通道的快照不得再参与反馈/回填（先清快照再换订阅集）。
         _hub.Clear();
-        EnsureSubscriptions();
+        SyncSubscribedChannel(channel);
+        EnsureSubscriptionsCore(channel);
+    }
+
+    /// <summary>
+    /// 通道变化的唯一写入口。三个订阅方法都会改 <see cref="_lastSubscribedChannel"/>，
+    /// 任一处改之前都必须过这里；否则某条路径（如面板关着时的 DBC 重载）先改掉它，
+    /// <see cref="EnsureChannelSubscriptions"/> 就再也看不到变化，旧总线样本会与新样本
+    /// 混画（spec §5.4 第 5 条）。
+    /// </summary>
+    private void SyncSubscribedChannel(ChannelId? channel)
+    {
+        if (channel == _lastSubscribedChannel) return;
+        _lastSubscribedChannel = channel;
+        ClearTrendBuffers();
+    }
+
+    /// <summary>只设订阅集，不碰 <see cref="_lastSubscribedChannel"/>（由调用方先同步通道）。</summary>
+    private void EnsureSubscriptionsCore(ChannelId? channel)
+    {
+        if (channel is null)
+        {
+            _hub.SetSubscriptions(Array.Empty<BenchFrameKey>());
+            return;
+        }
+        _hub.SetSubscriptions(BuildSubscriptionKeys(channel.Value));
+    }
+
+    /// <summary>
+    /// 清空指定组的趋势缓冲。mux 分支切换只影响该报文的值域，不应波及其它组
+    /// （spec §5.4 第 4 条针对的是「被切分支的那条报文」）。
+    /// </summary>
+    private static void ClearTrendBuffers(BenchGroupViewModel group)
+    {
+        // 走 card.ClearTrend() 而非直接清缓冲：后者会留下「最后有效样本时刻」，
+        // 通道/分支切换后 ToolTip 仍报旧样本年龄。
+        foreach (var card in group.Cards) card.ClearTrend();
+    }
+
+    /// <summary>
+    /// 通道切换时清空全部趋势缓冲。不按当前形态过滤：卡可能刚从趋势切走，
+    /// 缓冲里仍留着旧总线的样本，切回趋势时必须从空开始（spec §5.4 第 5 条）。
+    /// </summary>
+    private void ClearTrendBuffers()
+    {
+        foreach (var group in Groups)
+            ClearTrendBuffers(group);
     }
 
     /// <summary>
@@ -1197,17 +1264,27 @@ public sealed partial class BenchPanelViewModel : ObservableObject
     /// </summary>
     public void RefreshFeedback()
     {
+        // 反馈与采样共用同一个 nowMs，避免同一拍内两次取值不一致。
+        var nowMs = _now();
+
         // 状态区「最后发送 X.XXs 前」按 33ms 节拍刷新；只在文案变化时发通知。
         UpdateLastSendAgeText();
 
         var doc = _dbc.Current;
-        if (doc is null) return;
+        if (doc is null)
+        {
+            // 出口 1：无 DBC。仍要记录缺口，否则趋势画不出停更时段（spec §5.1）。
+            SampleTrends(Groups, hasValue: false, value: 0, nowMs: nowMs);
+            return;
+        }
 
         var channel = _sendService.ActiveChannel?.Id;
         if (channel is null)
         {
+            // 出口 2：无活动通道。
             foreach (var group in Groups)
                 foreach (var card in group.Cards) card.MarkStale();
+            SampleTrends(Groups, hasValue: false, value: 0, nowMs: nowMs);
             return;
         }
 
@@ -1216,7 +1293,9 @@ public sealed partial class BenchPanelViewModel : ObservableObject
             var key = BenchCyclicScheduler.FrameKeyOf(group.Message, channel.Value);
             if (!_hub.TryRead(key, out var snap))
             {
+                // 出口 3：该报文没有快照。
                 foreach (var card in group.Cards) card.MarkStale();
+                SampleTrendsForGroup(group, hasValue: false, value: 0, nowMs);
                 continue;
             }
 
@@ -1230,7 +1309,7 @@ public sealed partial class BenchPanelViewModel : ObservableObject
                     muxRaw = (int)SignalDecoder.DecodeRaw(span, muxor);
             }
 
-            var ageMs = _now() - snap.ReceivedAtTickCount64;
+            var ageMs = nowMs - snap.ReceivedAtTickCount64;
             var cycle = group.Message.GenMsgCycleTimeMs ?? 1000u;
             var stale = ageMs > Math.Max(3L * cycle, 150L);
 
@@ -1240,13 +1319,69 @@ public sealed partial class BenchPanelViewModel : ObservableObject
                 // 分支未激活的卡不暴露别的分支的数据（卡片自己会把 FeedbackValue 置 null）。
                 var active = signal is not { IsMultiplexed: true } || signal.MultiplexValue == muxRaw;
                 card.SetBranchActive(active);
-                if (!active || signal is null) { card.MarkStale(); continue; }
+                if (!active || signal is null)
+                {
+                    // 出口 4：分支未激活——该卡此刻没有可信数据。
+                    card.MarkStale();
+                    SampleTrend(card, hasValue: false, value: 0, nowMs);
+                    continue;
+                }
                 // spec §8 L273：解码越界显示「—」，不得把上一帧的旧值灰着留在屏幕上。
-                if (!BenchCyclicScheduler.CanDecode(signal, span)) { card.MarkUndecodable(); continue; }
+                if (!BenchCyclicScheduler.CanDecode(signal, span))
+                {
+                    // 出口 5：位越界，解码不可信。
+                    card.MarkUndecodable();
+                    SampleTrend(card, hasValue: false, value: 0, nowMs);
+                    continue;
+                }
 
-                card.ApplyFeedback(SignalDecoder.Decode(span, signal), ageMs, stale);
+                // 只解码一次：同一拍的反馈值与趋势样本必须来自同一次解码。
+                var decoded = SignalDecoder.Decode(span, signal);
+                card.ApplyFeedback(decoded, ageMs, stale);
+                // spec §5.1：停更（stale）同样属于「没有可信数据」，曲线必须在此断开，
+                // 否则老值会被当成一段有效的平线画出来。
+                SampleTrend(card, hasValue: !stale, value: decoded, nowMs);
             }
         }
+    }
+
+    /// <summary>
+    /// 为所有趋势卡记录一个采样。必须在 <see cref="RefreshFeedback"/> 的
+    /// <b>每一条</b>提前返回路径上调用，否则停更时段不会留下缺口样本，
+    /// 曲线会把停更前后的有效点连成一条假线（spec §5.1）。
+    /// </summary>
+    private static void SampleTrends(
+        IEnumerable<BenchGroupViewModel> groups, bool hasValue, double value, long nowMs)
+    {
+        foreach (var group in groups)
+            foreach (var card in group.Cards)
+                SampleTrend(card, hasValue, value, nowMs);
+    }
+
+    /// <summary>单组采样（快照缺失时用）。</summary>
+    private static void SampleTrendsForGroup(
+        BenchGroupViewModel group, bool hasValue, double value, long nowMs)
+    {
+        foreach (var card in group.Cards)
+            SampleTrend(card, hasValue, value, nowMs);
+    }
+
+    /// <summary>单卡采样：非趋势卡跳过；失配卡写缺口（旧定义解码的样本不可信）。</summary>
+    private static void SampleTrend(
+        BenchCardViewModel card, bool hasValue, double value, long nowMs)
+    {
+        if (card.EffectiveControlKind != BenchControlKind.Trend) return;
+        // 失配卡保留旧 Signal 仅供显示；用它解码新载荷会写出看似有效、实则用错定义的点
+        // （控件此时因 CanShowGraphical == false 被隐藏，切回来才暴露）。一律记缺口。
+        var usable = hasValue && !card.IsMismatched;
+        // 曲线的「可绘制」判据还额外要求值有限（BenchTrendPlot 的 IsFinite 检查）。
+        // 采样侧必须用同一判据，否则非有限值会被记为有效样本：曲线断线，
+        // 而 ToolTip 每拍把「最后有效样本」重置为当前时刻，两者自相矛盾。
+        var drawable = usable && double.IsFinite(value);
+        card.TrendBuffer.Append(nowMs, drawable ? value : double.NaN, drawable);
+        // ToolTip 的「最后有效样本时延」与曲线必须同源：同一次采样里一起更新。
+        card.NoteTrendSample(drawable, nowMs);
+        card.NotifyTrendRevision();
     }
 
     public void SaveLayout()
@@ -1278,7 +1413,8 @@ public sealed partial class BenchPanelViewModel : ObservableObject
         EnsureSlotsSeeded();
 
         var cards = _slots.Select(s => s.Card is { } c
-            ? new BenchPanelCard(c.Role, c.MessageName, c.SignalName, s.Saved.OriginalMessageId)
+            ? new BenchPanelCard(c.Role, c.MessageName, c.SignalName,
+                                 s.Saved.OriginalMessageId, c.UserControlKind)
             : s.Saved).ToArray();
 
         // 组级状态只为「有槽位承载」的组保留：没有任何卡片的死组名删掉后不得复活。
@@ -1313,6 +1449,8 @@ public sealed partial class BenchPanelViewModel : ObservableObject
     private void LoadLayout()
     {
         _layout = _store.Load();
+        // spec §6.3：未知形态只降级对应卡片，这里把数量透出去给顶部提示。
+        UnrecognizedControlKindCount = _store.UnrecognizedControlKinds.Count;
         // spec §9.4 L399：损坏/超限重置后状态栏说明一次（不弹窗、不抛）。
         if (_store.WasReset) StatusText = "布局文件损坏，已重置";
         _loadingLayout = true;
@@ -1354,8 +1492,16 @@ public sealed partial class BenchPanelViewModel : ObservableObject
             // 信号缺失也建卡：ctor 已标失配（「DBC 中已不存在」）并保留持久化名，重载后可重绑。
             var card = new BenchCardViewModel(
                 saved.Role, message.Name, saved.SignalName, signal, Tables,
-                feedback: LatestFeedbackValue(message, signal, group.HasMux ? group.Branch : null));
+                feedback: LatestFeedbackValue(message, signal, group.HasMux ? group.Branch : null),
+                userControlKind: saved.ControlKind);
             card.ValueOrArmChanged += (_, _) => OnCardChanged(group);
+            // 加载/重建期间不落盘：_loadingLayout 挡 LoadLayout 的还原路径，
+            // _suppressGroupSync 挡 DBC 重载重绑（HandleDbcLoaded → MaterializeUnmatchedSlots
+            // → RebuildFromLayout 这条链由它保护）。双闸门是防御性写法，覆盖两条路径的交叉情形。
+            card.ControlKindChanged += (_, _) =>
+            {
+                if (!_loadingLayout && !_suppressGroupSync) SaveLayout();
+            };
             group.Cards.Add(card);
             _slots.Add(new Slot(saved, card));
         }
@@ -1391,9 +1537,7 @@ public sealed partial class BenchPanelViewModel : ObservableObject
 
     /// <summary>重载前后信号定义是否变过（spec §10 列出的 8 个字段）。</summary>
     private static bool IsSignalDefinitionChanged(Signal a, Signal b)
-        => a.Factor != b.Factor || a.Offset != b.Offset || a.Min != b.Min || a.Max != b.Max
-           || a.StartBit != b.StartBit || a.Length != b.Length || a.Order != b.Order
-           || a.ValueType != b.ValueType;
+        => BenchCardViewModel.IsDefinitionChanged(a, b);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Bench panel: DBC message 0x{CanId:X} not found")]
     private partial void LogMessageMissing(uint canId);

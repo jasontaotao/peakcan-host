@@ -385,4 +385,371 @@ public class BenchCardViewModelTests
 
         card.FeedbackText.Should().Be("Run (1 %)");
     }
+
+    // ---- Task 4：用户形态选择 / 生效形态 / 四态显示 / 趋势缓冲 ----
+
+    // 复用既有 Sig() helper，它已按位置构造 Signal。
+    // 例：Sig(min: 0, max: 0) 表示量程无效；Sig() 表示 [0|100]。
+
+    [Fact]
+    public void Mon_Card_Without_User_Choice_Has_Null_Effective_Kind()
+    {
+        var card = new BenchCardViewModel(
+            BenchCardRole.Mon, "M", "SOC", Sig(), null, feedback: 42.0);
+
+        card.UserControlKind.Should().BeNull();
+        card.EffectiveControlKind.Should().BeNull();
+        card.CanShowGraphical.Should().BeTrue("量程有效且是监视卡");
+    }
+
+    [Fact]
+    public void Mon_Card_With_Gauge_Choice_Reports_Effective_Gauge()
+    {
+        var card = new BenchCardViewModel(
+            BenchCardRole.Mon, "M", "SOC", Sig(), null, feedback: 42.0,
+            userControlKind: BenchControlKind.Gauge);
+
+        card.EffectiveControlKind.Should().Be(BenchControlKind.Gauge);
+    }
+
+    [Fact]
+    public void Initial_Value_Follows_User_Chosen_Form_Not_Derived_Kind()
+    {
+        // Ctrl + 用户选 Toggle：DBC 推导是 Numeric（Factor=1、无 VAL_ 表）。
+        // 旧实现按 ControlKind 取初值 → DBC 下限 5；生效形态是 Toggle，初值必须是 0。
+        // 重开面板时用户看到的初值必须与所选形态一致（spec §7.1 有效形态口径）。
+        var card = new BenchCardViewModel(
+            BenchCardRole.Ctrl, "M", "SOC", Sig(min: 5, max: 100), null, feedback: null,
+            userControlKind: BenchControlKind.Toggle);
+
+        card.EffectiveControlKind.Should().Be(BenchControlKind.Toggle, "前置条件");
+        card.Value.Should().Be(0, "初值必须按生效形态（Toggle）取，而不是 DBC 推导的 Numeric 下限");
+    }
+
+    [Fact]
+    public void Ctrl_Card_With_Gauge_Choice_Falls_Back_And_Cannot_Show_Graphical()
+    {
+        var card = new BenchCardViewModel(
+            BenchCardRole.Ctrl, "M", "SOC", Sig(), null, feedback: 42.0,
+            userControlKind: BenchControlKind.Gauge);
+
+        card.EffectiveControlKind.Should().Be(BenchControlKind.Numeric);
+        card.CanShowGraphical.Should().BeFalse();
+    }
+
+    [Fact]
+    public void CanShowGraphical_False_When_Range_Invalid_And_Note_Is_Set()
+    {
+        var card = new BenchCardViewModel(
+            BenchCardRole.Mon, "M", "SOC", Sig(min: 0, max: 0), null, feedback: 0,
+            userControlKind: BenchControlKind.Gauge);
+
+        card.CanShowGraphical.Should().BeFalse();
+        card.RangeInvalidNote.Should().Be("量程无效，无法显示仪表");
+    }
+
+    [Theory]
+    [InlineData(42.0, false, false, BenchDisplayState.Normal)]
+    [InlineData(42.0, true, false, BenchDisplayState.Stale)]
+    [InlineData(null, false, false, BenchDisplayState.NoData)]
+    [InlineData(null, true, false, BenchDisplayState.NoData)]      // 停更但从未有值
+    [InlineData(42.0, false, true, BenchDisplayState.Undecodable)]
+    public void DisplayState_Follows_Four_State_Priority(
+        double? feedback, bool stale, bool undecodable, BenchDisplayState expected)
+    {
+        var card = new BenchCardViewModel(
+            BenchCardRole.Mon, "M", "SOC", Sig(), null, feedback: feedback);
+
+        card.ApplyFeedback(feedback ?? double.NaN, ageMs: 120, stale: stale);
+        if (undecodable) card.MarkUndecodable();
+
+        card.DisplayState.Should().Be(expected);
+    }
+
+    [Fact]
+    public void FeedbackNumeric_Keeps_Last_Value_When_Stale()
+    {
+        var card = new BenchCardViewModel(
+            BenchCardRole.Mon, "M", "SOC", Sig(), null, feedback: null);
+
+        card.ApplyFeedback(42.5, ageMs: 100, stale: false);
+        card.FeedbackNumeric.Should().Be(42.5);
+
+        card.ApplyFeedback(42.5, ageMs: 1800, stale: true);
+        card.FeedbackNumeric.Should().Be(42.5, "停更时保留最后值，与现有大号读回值一致");
+        card.DisplayState.Should().Be(BenchDisplayState.Stale);
+    }
+
+    [Fact]
+    public void FeedbackNumeric_Is_NaN_Without_Data()
+    {
+        var card = new BenchCardViewModel(
+            BenchCardRole.Mon, "M", "SOC", Sig(), null, feedback: null);
+        card.FeedbackNumeric.Should().Be(double.NaN);
+    }
+
+    [Fact]
+    public void FeedbackNumeric_Is_NaN_When_Branch_Inactive()
+    {
+        // spec §7.1：FeedbackNumeric 从 FeedbackValue 派生。分支未激活时 FeedbackValue 为 null，
+        // 直接读 _feedback 会让未激活的卡画出别的分支的值。
+        var card = new BenchCardViewModel(
+            BenchCardRole.Mon, "M", "SOC", Sig(), null, feedback: 42.0);
+        card.ApplyFeedback(42.0, ageMs: 100, stale: false);
+
+        card.SetBranchActive(false);
+
+        card.FeedbackValue.Should().BeNull();
+        card.FeedbackNumeric.Should().Be(double.NaN);
+    }
+
+    [Fact]
+    public void Setting_UserControlKind_Raises_ControlKindChanged()
+    {
+        var card = new BenchCardViewModel(
+            BenchCardRole.Mon, "M", "SOC", Sig(), null, feedback: 1.0);
+        var raised = 0;
+        card.ControlKindChanged += (_, _) => raised++;
+
+        card.UserControlKind = BenchControlKind.Bar;
+
+        raised.Should().Be(1);
+        card.EffectiveControlKind.Should().Be(BenchControlKind.Bar);
+    }
+
+    [Fact]
+    public void TrendBuffer_Is_Created_Once_And_Revision_Tracks_Appends()
+    {
+        var card = new BenchCardViewModel(
+            BenchCardRole.Mon, "M", "SOC", Sig(), null, feedback: null);
+        var buffer = card.TrendBuffer;
+        var revisionBefore = card.TrendRevision;
+
+        buffer.Append(1000, 1.0, true);
+
+        card.TrendBuffer.Should().BeSameAs(buffer, "缓冲引用恒定，不逐拍更换");
+        card.TrendRevision.Should().BeGreaterThan(revisionBefore);
+    }
+
+    // ---- Task 4 审查修复：状态/值自洽与绑定约束 ----
+
+    [Theory]
+    [InlineData(true)]   // 停更 + 分支未激活
+    [InlineData(false)]  // 正常 + 分支未激活
+    public void DisplayState_Is_NoData_When_Branch_Inactive(bool stale)
+    {
+        // 分支未激活时 FeedbackValue 为 null → FeedbackNumeric 为 NaN，
+        // DisplayState 必须同源判为 NoData，不能报 Stale/Normal 却给出 NaN。
+        var card = new BenchCardViewModel(
+            BenchCardRole.Mon, "M", "SOC", Sig(), null, feedback: 42.0);
+        card.ApplyFeedback(42.0, ageMs: 100, stale: stale);
+
+        card.SetBranchActive(false);
+
+        card.FeedbackNumeric.Should().Be(double.NaN);
+        card.DisplayState.Should().Be(BenchDisplayState.NoData,
+            "状态与值必须自洽：值为 NaN 时不能报 Stale/Normal");
+    }
+
+    [Fact]
+    public void Setting_Same_UserControlKind_Twice_Raises_Event_Once()
+    {
+        var card = new BenchCardViewModel(
+            BenchCardRole.Mon, "M", "SOC", Sig(), null, feedback: 1.0);
+        var raised = 0;
+        card.ControlKindChanged += (_, _) => raised++;
+
+        card.UserControlKind = BenchControlKind.Bar;
+        card.UserControlKind = BenchControlKind.Bar;   // 同值，必须幂等
+
+        raised.Should().Be(1, "setter 同值早退，不得重复触发落盘");
+    }
+
+    // ---- spec §4.2 ToolTip 契约 ----
+
+    [Fact]
+    public void GraphicalToolTip_Shows_Name_Value_And_Unit_When_Normal()
+    {
+        var card = new BenchCardViewModel(
+            BenchCardRole.Mon, "M", "SOC", Sig(), null, feedback: null,
+            userControlKind: BenchControlKind.Gauge);
+
+        card.ApplyFeedback(42.5, ageMs: 100, stale: false);
+
+        card.GraphicalToolTip.Should().Be("SOC 42.5 %");
+    }
+
+    [Fact]
+    public void GraphicalToolTip_Keeps_Last_Value_And_Adds_Age_When_Stale()
+    {
+        var card = new BenchCardViewModel(
+            BenchCardRole.Mon, "M", "SOC", Sig(), null, feedback: null,
+            userControlKind: BenchControlKind.Bar);
+
+        card.ApplyFeedback(42.5, ageMs: 1800, stale: true);
+
+        card.GraphicalToolTip.Should().Be("SOC 42.5 %（1.8s 前未收到）");
+    }
+
+    [Theory]
+    [InlineData(false)]  // 从未有值
+    [InlineData(true)]   // 不可解码
+    public void GraphicalToolTip_Says_No_Data_Without_Trustworthy_Value(bool undecodable)
+    {
+        var card = new BenchCardViewModel(
+            BenchCardRole.Mon, "M", "SOC", Sig(), null, feedback: null,
+            userControlKind: BenchControlKind.Gauge);
+
+        if (undecodable) card.MarkUndecodable();
+
+        card.GraphicalToolTip.Should().Be("SOC（暂无数据）",
+            "不可解码与从未有值都不得暴露旧值（spec §4.2 第三行）");
+    }
+
+    [Fact]
+    public void GraphicalToolTip_For_Trend_Appends_Last_Valid_Sample_Age()
+    {
+        var card = new BenchCardViewModel(
+            BenchCardRole.Mon, "M", "SOC", Sig(), null, feedback: null,
+            userControlKind: BenchControlKind.Trend);
+
+        // 先有有效样本，之后连续两个缺口样本 —— 最后有效样本停在 t=1000。
+        card.NoteTrendSample(hasValue: true, nowMs: 1000);
+        card.NoteTrendSample(hasValue: false, nowMs: 2000);
+        card.NoteTrendSample(hasValue: false, nowMs: 3500);
+
+        card.TrendLastValidAgeMs.Should().Be(2500, "最后有效样本在 1000ms，now 是 3500ms");
+        card.GraphicalToolTip.Should().Contain("最后有效样本 2.5s 前",
+            "spec §4.2：趋势 ToolTip 必须含最后有效样本时延，否则用户不知道断在哪");
+    }
+
+    [Fact]
+    public void TrendLastValidAgeMs_Is_Null_When_No_Valid_Sample_Ever()
+    {
+        var card = new BenchCardViewModel(
+            BenchCardRole.Mon, "M", "SOC", Sig(), null, feedback: null,
+            userControlKind: BenchControlKind.Trend);
+
+        card.NoteTrendSample(hasValue: false, nowMs: 1000);
+
+        card.TrendLastValidAgeMs.Should().BeNull();
+        card.GraphicalToolTip.Should().Contain("暂无有效样本");
+    }
+
+    [Fact]
+    public void GraphicalToolTip_Drops_Trend_Suffix_When_Switching_Away_From_Trend()
+    {
+        // 趋势后缀由 EffectiveControlKind 决定，但它是在 RefreshEffectiveControlKind 里算的，
+        // 与 RebuildFeedbackText 是两条路径——漏发通知时切走形态后 ToolTip 仍带旧后缀。
+        var card = new BenchCardViewModel(
+            BenchCardRole.Mon, "M", "SOC", Sig(), null, feedback: null,
+            userControlKind: BenchControlKind.Trend);
+        card.ApplyFeedback(42.5, ageMs: 100, stale: false);
+        card.NoteTrendSample(hasValue: true, nowMs: 1000);
+        card.NoteTrendSample(hasValue: false, nowMs: 2000);
+        card.GraphicalToolTip.Should().Contain("最后有效样本", "前置条件：趋势卡带后缀");
+
+        var notified = new List<string?>();
+        card.PropertyChanged += (_, e) => notified.Add(e.PropertyName);
+        card.UserControlKind = BenchControlKind.Gauge;
+
+        notified.Should().Contain(nameof(BenchCardViewModel.GraphicalToolTip),
+            "形态切换会改变 ToolTip 文案（趋势后缀的有无），必须发通知");
+        card.GraphicalToolTip.Should().NotContain("最后有效样本",
+            "切到表盘后不该再提最后有效样本");
+    }
+
+    [Fact]
+    public void Clearing_Trend_Resets_Last_Valid_Sample_Age()
+    {
+        // 清缓冲不清时间戳，切换通道后 ToolTip 会报「最后有效样本 37s 前」，
+        // 而曲线其实已经空了——两者必须同时归零。
+        var card = new BenchCardViewModel(
+            BenchCardRole.Mon, "M", "SOC", Sig(), null, feedback: null,
+            userControlKind: BenchControlKind.Trend);
+
+        card.NoteTrendSample(hasValue: true, nowMs: 1000);
+        card.NoteTrendSample(hasValue: false, nowMs: 5000);
+        card.TrendLastValidAgeMs.Should().Be(4000, "前置条件：缺口样本推进了年龄");
+
+        card.ClearTrend();
+
+        card.TrendLastValidAgeMs.Should().BeNull("清空趋势后不得再报告旧样本的年龄");
+        card.GraphicalToolTip.Should().Contain("暂无有效样本");
+        card.TrendBuffer.Count.Should().Be(0);
+    }
+
+    [Fact]
+    public void Rebind_Recomputes_Effective_Kind_And_Graphical_Flag()
+    {
+        // 这条约束是「漏 Rebind 会导致 DBC 重载后形态不更新」的回归锁。
+        var card = new BenchCardViewModel(
+            BenchCardRole.Mon, "M", "SOC", Sig(), null, feedback: 42.0,
+            userControlKind: BenchControlKind.Gauge);
+        card.CanShowGraphical.Should().BeTrue();
+
+        // 重载：同名信号但量程变成 [0|0]
+        card.Rebind(Sig(min: 0, max: 0), null, mismatchNote: null);
+
+        card.CanShowGraphical.Should().BeFalse("量程变无效，必须落回大号读回值");
+        card.RangeInvalidNote.Should().NotBeNull();
+    }
+
+    [Fact]
+    public void Rebind_On_Mismatch_Recovery_Clears_Trend_Even_When_Definition_Unchanged()
+    {
+        // spec §5.4 第 3 条：失配恢复时旧值域与新值域不可比，即使定义完全相同也要清。
+        var card = new BenchCardViewModel(
+            BenchCardRole.Mon, "M", "SOC", Sig(), null, feedback: 42.0,
+            userControlKind: BenchControlKind.Trend);
+        card.TrendBuffer.Append(1000, 42.0, hasValue: true);
+        card.TrendBuffer.Count.Should().Be(1, "前置：有样本");
+
+        // 失配（signal 为 null）→ 清
+        card.Rebind(null, null, mismatchNote: "DBC 中已不存在");
+        card.IsMismatched.Should().BeTrue("前置：已失配");
+        card.TrendBuffer.Append(1033, double.NaN, hasValue: false);   // 失配期间累积缺口
+        card.TrendBuffer.Count.Should().Be(1, "前置：失配期间有新样本");
+
+        // 恢复：同一条信号、同一份定义
+        card.Rebind(Sig(), null, mismatchNote: null);
+
+        card.IsMismatched.Should().BeFalse("前置：已恢复");
+        card.TrendBuffer.Count.Should().Be(0,
+            "失配恢复必须清空（spec §5.4 第 3 条），即使定义未变");
+    }
+
+    [Fact]
+    public void ClearTrendForRebind_Raises_TrendRevision_Notification()
+    {
+        var card = new BenchCardViewModel(
+            BenchCardRole.Mon, "M", "SOC", Sig(), null, feedback: 42.0,
+            userControlKind: BenchControlKind.Trend);
+        card.TrendBuffer.Append(1000, 42.0, hasValue: true);
+
+        var raised = new List<string?>();
+        card.PropertyChanged += (_, e) => raised.Add(e.PropertyName);
+
+        card.Rebind(null, null, mismatchNote: "DBC 中已不存在");
+
+        raised.Should().Contain(nameof(BenchCardViewModel.TrendRevision),
+            "清空必须通知视图重绘，否则到下一拍 Append 之前仍显示旧曲线");
+    }
+
+    [Fact]
+    public void Undecodable_Wins_Over_Stale()
+    {
+        // 真实生产路径：某拍解码越界后 MarkUndecodable，下一拍快照缺失 → MarkStale。
+        // MarkStale 不清 _feedbackUndecodable，所以「undecodable && stale」是可达组合，
+        // Undecodable 必须置顶。
+        var card = new BenchCardViewModel(
+            BenchCardRole.Mon, "M", "SOC", Sig(), null, feedback: 42.0);
+        card.ApplyFeedback(42.0, ageMs: 100, stale: false);
+
+        card.MarkUndecodable();
+        card.MarkStale();
+
+        card.DisplayState.Should().Be(BenchDisplayState.Undecodable,
+            "不可解码必须压过停更，否则控件会把旧指针灰显出来");
+    }
 }

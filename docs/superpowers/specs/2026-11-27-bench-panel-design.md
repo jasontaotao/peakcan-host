@@ -27,7 +27,7 @@ v1 的核心链路（发送/周期/读回/持久化）成立，但有三处会�
 - ODX/UDS 侧操作面板（studio 已有 ODX→suite 生成，不重做）。
 - 脚本/AI 接口。
 - XCP 标定卡片的可自定义化（`XcpCardPanelViewModel` 定死布局是既定设计，不动）。
-- 图形绘制类控件（无曲线、无仪表盘）。
+- 自由摆放画布、仪表主题、趋势缩放（一期不做）。监视卡提供只读表盘/填充条/趋势，见 `2026-11-28-bench-instrument-controls-design.md`。
 - 卡片自由拖放画布（一期纵向分组流，不做任意摆位）。
 - 多面板文件切换（一期单面板）。
 - 用户自定义功能组（一期按 DBC 报文自动分组；跨报文的功能组留给二期多面板）。
@@ -59,7 +59,7 @@ v1 的核心链路（发送/周期/读回/持久化）成立，但有三处会�
 3. 每卡「发送」武装开关（默认关，会话级）。
 4. 基线回填发送：只覆盖武装信号，其余信号沿用最近一帧 ECU 数据。
 5. 单次发送 + 全局周期发送 + 每组停发 + 全部停发。
-6. 布局持久化（卡片引用/顺序/周期值/组停发与折叠/分支选择），不存武装、不存控件形态。
+6. 布局持久化（卡片引用/顺序/周期值/组停发与折叠/分支选择/用户选择的控件形态），不存武装。
 7. DBC 重载存活：按「报文名+信号名」重绑，失配卡保留灰显。
 8. 窗口几何持久化。
 9. 启动周期前的确认清单。
@@ -109,6 +109,7 @@ v1 的核心链路（发送/周期/读回/持久化）成立，但有三处会�
   - **Enum**：下拉，条目 `raw — 文本`；无文本条目显示 raw。反馈值不在表内时显示 `raw (未定义)`，武装后发送该 raw（ECU 当前值，合法），不回退表内首项。
   - **Toggle**：值控件用方形 CheckBox 或分段 `0/1` 按钮，**不得复用卡头「发送」开关的胶囊样式**；旁边显示状态文本（有值表时显示文本，否则 `0/1`）。
   - **Numeric**：输入框 + 步进按钮；无符号整型可切 hex 显示；Float/Double 不提供 hex。
+- 监视卡另有三种只读图形控件（表盘 / 填充条 / 趋势），形态可由用户在右键菜单选择。
 - 底部统一反馈行：`反馈 40.1 % · 0.12s 前 · 差 −2.4`。三种状态：
   - 正常：绿色时间。
   - 停更：值保留、整行灰、`1.8s 前未收到`。
@@ -149,7 +150,7 @@ DBC 重载后第一次启动时，重绑成功但信号定义（`Factor/Offset/M
 
 ## 6. 控件形态判定（K1）
 
-判定唯一权威 = 信号 record，用户不可改。按序：
+**默认**判定唯一权威 = 信号 record（下表按序）。用户可在卡片右键菜单覆盖为角色允许的任意形态，选择存入布局文件（schema v2 的 `controlKind`）；未选择时按本表推导。按序：
 
 | 序 | 条件 | 控件 |
 |---|---|---|
@@ -164,7 +165,8 @@ DBC 重载后第一次启动时，重绑成功但信号定义（`Factor/Offset/M
 - `Min == 0 && Max == 0` 或 `Factor == 0`：卡片可加，但**禁发**，卡头标注原因（`未声明范围` / `Factor=0`）。编码器会直接抛异常，App 层绕不过。
 - 若该报文里存在 `[0|0]` 信号、且基线帧中它的值非 0，则**整个报文在本面板中不可发送**：组头直接显示「报文含未声明范围信号 X（基线值 Y≠0），本面板无法发送」，不进入每拍重试。`Factor=0` **不看基线值**：编码器只要在值字典里看到该信号就抛异常（而回填必然把它放进去），所以一律判整报文不可发送（2026-11-28 实现裁决）。根治见 §14。
 - Float/Double 不提供 hex 输入。
-- 不提供任何「手动改控件形态」的入口。滑条卡始终可通过数值键入精确设值。
+- 默认由 DBC 推导；用户可在卡片右键菜单改为角色允许的任意形态，选择存入布局文件。控制卡只能选可写形态，监视卡只能选只读图形形态。
+- 布局文件 schema 升为 v2，新增可选 `controlKind` 字段；v1 文件按推导值升级，不重置。未知形态只降级对应卡片，不重置整个面板。
 
 ## 7. 发送语义（正确性核心）
 
@@ -386,7 +388,7 @@ public static byte BytesToDlc(byte byteCount) => byteCount switch
   "periodMs": 100,
   "cards": [
     { "role": "ctrl", "messageName": "BMS_Status", "signalName": "SOC", "originalMessageId": 929 },
-    { "role": "mon",  "messageName": "BMS_Status", "signalName": "PackVoltage", "originalMessageId": 929 }
+    { "role": "mon",  "messageName": "BMS_Status", "signalName": "PackVoltage", "originalMessageId": 929, "controlKind": "Gauge" }
   ],
   "muxBranches": { "BMS_CellVolt": 0 },
   "stoppedGroups": [ "BMS_CellVolt" ],
@@ -394,8 +396,9 @@ public static byte BytesToDlc(byte byteCount) => byteCount switch
 }
 ```
 
-- 存：卡片顺序、role、messageName、signalName、originalMessageId（仅失配诊断）、periodMs、muxBranches、stoppedGroups、collapsedGroups。
-- 不存：armed、periodicOn、控件形态、基线帧、窗口几何（几何走 `WindowStateStore`）。
+- 存：卡片顺序、role、messageName、signalName、originalMessageId（仅失配诊断）、controlKind（用户选择的控件形态，未选择时省略）、periodMs、muxBranches、stoppedGroups、collapsedGroups。
+  > 实现注：`Save` 使用 `DefaultIgnoreCondition.Never`，未选择形态时写出 `"controlKind": null` 而非省略该键；读取侧两者等价（都是 null）。上方示例按「省略」表述是为可读性。
+- 不存：armed、periodicOn、基线帧、窗口几何（几何走 `WindowStateStore`）。
 - 原子写：`File.Move(tmp, dst, overwrite: true)`；写失败 tmp 清理并上报。
 - corrupt / 超过 1 MiB → 空面板 + 状态栏「布局文件损坏，已重置」，不弹窗不抛。
 - 写时机：卡片增删排序、role 变化（一期无）、周期值、分支、组停发/折叠变化即写。关窗不额外写。

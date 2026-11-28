@@ -28,6 +28,21 @@ public sealed partial class BenchCardViewModel : ObservableObject
 
     private bool _suppressChange;
 
+    /// <summary>用户选择的形态（布局持久化用）。null = 未选择，按 DBC 推导。</summary>
+    private BenchControlKind? _userControlKind;
+
+    /// <summary>生效形态：用户选择与角色相容则取用户选择，否则按 DBC/角色推导。</summary>
+    private BenchControlKind? _effectiveControlKind;
+
+    /// <summary>监视卡且量程有效、未失配时可以渲染图形控件。</summary>
+    private bool _canShowGraphical;
+
+    /// <summary>量程无效时的说明（仅监视卡），供 XAML 与测试读取。</summary>
+    private string? _rangeInvalidNote;
+
+    /// <summary>最近一次「有值」趋势样本的时刻；null = 从未有过有效样本。</summary>
+    private long? _trendLastValidAtMs;
+
     /// <summary>编辑开始时的值（Esc 回滚到它，spec §5.3）。</summary>
     private double _editBaseline;
 
@@ -50,19 +65,28 @@ public sealed partial class BenchCardViewModel : ObservableObject
 
     public BenchCardViewModel(
         BenchCardRole role, string messageName, string signalName, Signal? signal,
-        IReadOnlyDictionary<string, ValueTable>? tables, double? feedback)
+        IReadOnlyDictionary<string, ValueTable>? tables, double? feedback,
+        BenchControlKind? userControlKind = null)
     {
         Role = role;
         MessageName = messageName;
         // 身份来自持久化名：signal 缺失时仍能按名字重绑（DBC 重载恢复）。
         _signalName = signalName;
         _tables = tables;
+        _userControlKind = userControlKind;
         Signal = signal;
         // 先定形态再取初值：反向范围时 Slider 会退化为 Numeric，初值必须按最终形态算。
         ControlKind = ResolveControlKind(signal, tables);
+        // 初值按「生效形态」取：用户选了 Enum 时，重开面板要按 VAL_ 表取初值，
+        // 而不是按 DBC 推导出的 Numeric 取 DBC 下限。
+        // 这里先算一次只是为了 InitialValue；_isMismatched 尚未定稿，不能在此时调
+        // RefreshEffectiveControlKind（它读 IsMismatched），ctor 末尾会再算一次覆盖。
+        _effectiveControlKind = BenchControlKindResolver.ResolveForCard(
+            role, signal, tables, userControlKind);
         _value = signal is null
             ? 0
-            : BenchControlKindResolver.InitialValue(signal, ControlKind, feedback, tables);
+            : BenchControlKindResolver.InitialValue(
+                signal, _effectiveControlKind ?? ControlKind, feedback, tables);
         (IsSendable, SendableReason) = ResolveSendability(signal);
         BranchTag = BranchTagOf(signal);
         _feedback = feedback;
@@ -72,6 +96,9 @@ public sealed partial class BenchCardViewModel : ObservableObject
         // 没有信号定义即失配（灰显），但卡片不被删除，重载匹配后由 Rebind 恢复。
         _isMismatched = signal is null;
         _mismatchNote = signal is null ? "DBC 中已不存在" : null;
+        TrendBuffer = new BenchTrendBuffer();
+        // 生效形态必须在 _isMismatched 定稿之后再算：RefreshEffectiveControlKind 读 IsMismatched 属性。
+        RefreshEffectiveControlKind();
         RebuildFeedbackText();
     }
 
@@ -90,6 +117,139 @@ public sealed partial class BenchCardViewModel : ObservableObject
     public bool IsInPlan => Role == BenchCardRole.Ctrl && IsArmed && IsSendable && !IsMismatched;
     public string? SendableReason { get; private set; }
     public string? BranchTag { get; private set; }
+
+    /// <summary>用户选择的形态（布局持久化用）。null = 未选择，按 DBC 推导。</summary>
+    public BenchControlKind? UserControlKind
+    {
+        get => _userControlKind;
+        set
+        {
+            if (_userControlKind == value) return;
+            _userControlKind = value;
+            RefreshEffectiveControlKind();
+            OnPropertyChanged();
+            ControlKindChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    /// <summary>生效形态。null = 不渲染图形控件，用大号读回值。</summary>
+    public BenchControlKind? EffectiveControlKind => _effectiveControlKind;
+
+    /// <summary>监视卡且量程有效、未失配时，可以渲染图形控件。</summary>
+    public bool CanShowGraphical => _canShowGraphical;
+
+    /// <summary>量程无效时的说明（仅监视卡）。不复用 <see cref="SendableReason"/>——它在监视卡上被 XAML 隐藏。</summary>
+    public string? RangeInvalidNote => _rangeInvalidNote;
+
+    /// <summary>
+    /// 用户改形态时触发（视图据此重绘与落盘）。
+    /// DBC 重载不触发此事件：<see cref="Rebind"/> 只通过属性通知刷新形态，避免每次重载都落盘。
+    /// </summary>
+    public event EventHandler? ControlKindChanged;
+
+    /// <summary>趋势曲线缓冲。引用恒定；视图绑 <see cref="TrendRevision"/> 触发重绘。</summary>
+    public BenchTrendBuffer TrendBuffer { get; }
+
+    /// <summary>缓冲版本透传，供控件判断是否需要重绘。</summary>
+    public int TrendRevision => TrendBuffer.Revision;
+
+    /// <summary>趋势缓冲推进后通知视图重绘（<see cref="TrendRevision"/> 是计算属性）。</summary>
+    internal void NotifyTrendRevision() => OnPropertyChanged(nameof(TrendRevision));
+
+    /// <summary>
+    /// 最后有效趋势样本距「采样时刻」的毫秒数；从未有过有效样本时为 null。
+    /// 供趋势卡 ToolTip 用（spec §4.2 最低要求：必须能看出断在哪、断了多久）。
+    /// </summary>
+    public long? TrendLastValidAgeMs { get; private set; }
+
+    /// <summary>
+    /// 采样时记录趋势样本的可绘制性。必须在 <see cref="TrendBuffer"/>.Append 的同一处调用，
+    /// 否则 ToolTip 的「最后有效样本」与曲线实际画出的点会不一致。
+    /// <para>
+    /// 缺口样本也要记 <paramref name="nowMs"/>：时延按「最近一次采样时刻」算，
+    /// 而不是按最后有效样本算，否则停更后年龄会永远停在 0。
+    /// </para>
+    /// </summary>
+    internal void NoteTrendSample(bool hasValue, long nowMs)
+    {
+        if (hasValue) _trendLastValidAtMs = nowMs;
+        TrendLastValidAgeMs = _trendLastValidAtMs is { } last ? nowMs - last : null;
+        OnPropertyChanged(nameof(TrendLastValidAgeMs));
+        OnPropertyChanged(nameof(GraphicalToolTip));
+    }
+
+    /// <summary>
+    /// 图形控件的 ToolTip 文案（spec §4.2 三态表）。
+    /// <para>
+    /// 放在 VM 而非控件：文案需要信号名、单位、时延与四态，这些只有 VM 持有；
+    /// 控件只看得到 <see cref="Value"/> 与 <see cref="DisplayState"/>。
+    /// </para>
+    /// <para>
+    /// 趋势卡额外追加最后有效样本时延——用户看到断线才知道断在哪。
+    /// </para>
+    /// </summary>
+    public string GraphicalToolTip
+    {
+        get
+        {
+            var name = SignalName;
+            var unit = Signal?.Unit ?? string.Empty;
+            var unitSuffix = string.IsNullOrWhiteSpace(unit) ? string.Empty : $" {unit}";
+
+            string text;
+            if (DisplayState == BenchDisplayState.Undecodable)
+            {
+                text = $"{name}（暂无数据）";
+            }
+            else if (FeedbackValue is not { } value || double.IsNaN(value))
+            {
+                text = $"{name}（暂无数据）";
+            }
+            else if (_feedbackStale)
+            {
+                text = $"{name} {value:0.###}{unitSuffix}（{FormatAge(_feedbackAgeMs)} 前未收到）";
+            }
+            else
+            {
+                text = $"{name} {value:0.###}{unitSuffix}";
+            }
+
+            // 趋势卡：断线时用户必须知道最后有效样本是多久以前。
+            if (EffectiveControlKind == BenchControlKind.Trend)
+            {
+                text += TrendLastValidAgeMs is { } age
+                    ? $" · 最后有效样本 {FormatAge(age)} 前"
+                    : " · 暂无有效样本";
+            }
+
+            return text;
+        }
+    }
+
+    /// <summary>
+    /// 当前反馈数值形式；无值 <c>NaN</c>。停更时保留最后值。
+    /// <para>
+    /// <b>必须从 <see cref="FeedbackValue"/> 派生</b>（spec §7.1）：它在分支未激活时返回 null，
+    /// 直接读 <c>_feedback</c> 会让未激活分支的卡显示别的分支的值。
+    /// </para>
+    /// </summary>
+    public double FeedbackNumeric => FeedbackValue ?? double.NaN;
+
+    /// <summary>
+    /// 显示状态，按 spec §4.4 优先级判定。控件只认这个枚举，不自行解释布尔组合。
+    /// </summary>
+    public BenchDisplayState DisplayState
+    {
+        get
+        {
+            if (_feedbackUndecodable) return BenchDisplayState.Undecodable;
+            // 用 FeedbackValue 而非 _feedback：它在分支未激活时返回 null，
+            // 与 FeedbackNumeric 同源。否则「停更 + 分支未激活」会报 Stale 却给出 NaN，
+            // 控件拿到自相矛盾的契约（spec §4.4 的 Value 即 FeedbackNumeric）。
+            if (FeedbackValue is not { } value || double.IsNaN(value)) return BenchDisplayState.NoData;
+            return _feedbackStale ? BenchDisplayState.Stale : BenchDisplayState.Normal;
+        }
+    }
 
     /// <summary>
     /// Enum 控件的可选项（`raw — text`，按 raw 升序）；当前值不在 VAL_ 表内时，
@@ -286,11 +446,27 @@ public sealed partial class BenchCardViewModel : ObservableObject
 
             if (signal is not null)
             {
+                // spec §5.4 第 3 条：失配恢复时旧值域与新值域不可比，一律清。
+                // IsMismatched 此刻还是上一次的值（本方法末尾才更新），能区分「恢复」与「普通重载」。
+                var wasMismatched = IsMismatched;
+                // spec §5.4 第 2 条：定义变化时值域不可比，旧样本会画出假信号。
+                // 逐字段比较而非「任何重载都清」——定义没变时趋势应当保留。
+                // 必须在 Signal = signal 之前算：之后旧定义就丢了。
+                var definitionChanged = IsDefinitionChanged(Signal, signal);
+
                 Signal = signal;
+                if (wasMismatched || definitionChanged) ClearTrendForRebind();
                 ControlKind = ResolveControlKind(signal, _tables);
                 BranchTag = BranchTagOf(signal);
                 OnPropertyChanged(nameof(ControlKind));
                 OnPropertyChanged(nameof(BranchTag));
+            }
+            else
+            {
+                // spec §5.4 第 1 条：失配后值域不再可信。
+                // 注意 Signal 保留失配前的旧值（SetMismatch 走本分支），
+                // 失配恢复时 IsDefinitionChanged 仍能拿旧定义与新定义比较。
+                ClearTrendForRebind();
             }
 
             // 清除失配时按现有信号重新判定可发送性，让重载后恢复匹配的卡片能重新武装。
@@ -318,6 +494,8 @@ public sealed partial class BenchCardViewModel : ObservableObject
 
             IsMismatched = effectiveNote is not null;
             MismatchNote = effectiveNote;
+            // 失配路径也要重算：形态与可渲染性都依赖 IsMismatched，必须在它更新之后。
+            RefreshEffectiveControlKind();
         }
         finally
         {
@@ -326,6 +504,73 @@ public sealed partial class BenchCardViewModel : ObservableObject
 
         // 信号/单位/VAL_ 表可能已换：缓存键不包含它们，必须强制重建。
         RebuildFeedbackText(force: true);
+    }
+
+    /// <summary>
+    /// DBC 重载前后信号定义是否变过（spec §10 列出的 8 个字段）。
+    /// 卡片重绑与本 VM 组的「定义已变更」提示共用同一口径，避免两处判断分叉。
+    /// </summary>
+    internal static bool IsDefinitionChanged(Signal? oldSignal, Signal newSignal)
+        => oldSignal is { } old
+           && (old.Factor != newSignal.Factor || old.Offset != newSignal.Offset
+               || old.Min != newSignal.Min || old.Max != newSignal.Max
+               || old.StartBit != newSignal.StartBit || old.Length != newSignal.Length
+               || old.Order != newSignal.Order || old.ValueType != newSignal.ValueType);
+
+    /// <summary>
+    /// 清空趋势缓冲。<b>唯一入口</b>：缓冲本体与「最后有效样本时刻」必须同时归零，
+    /// 否则 ToolTip 会报一个早已不存在的样本年龄（曲线已空、文案却说 37s 前）。
+    /// 同时推进 Revision，让视图在下一拍 Append 之前（≤33 ms）就重绘成空曲线。
+    /// </summary>
+    public void ClearTrend()
+    {
+        TrendBuffer.Clear();
+        _trendLastValidAtMs = null;
+        TrendLastValidAgeMs = null;
+        OnPropertyChanged(nameof(TrendRevision));
+        OnPropertyChanged(nameof(TrendLastValidAgeMs));
+        OnPropertyChanged(nameof(GraphicalToolTip));
+    }
+
+    /// <summary>DBC 重载导致值域不可比时清空趋势（spec §5.4 第 1/2/3 条）。</summary>
+    private void ClearTrendForRebind() => ClearTrend();
+
+    /// <summary>
+    /// 重算生效形态与可渲染性。构造、<see cref="UserControlKind"/> 变化、
+    /// <see cref="Rebind"/> 都要调用——漏掉 Rebind 会导致 DBC 重载后形态不更新。
+    /// </summary>
+    private void RefreshEffectiveControlKind()
+    {
+        var previous = _effectiveControlKind;
+        var previousGraphical = _canShowGraphical;
+        var previousNote = _rangeInvalidNote;
+
+        var signal = Signal;
+        var hasUsableRange = BenchControlKindResolver.HasUsableRange(signal);
+
+        _canShowGraphical = Role == BenchCardRole.Mon && !IsMismatched && hasUsableRange;
+
+        _effectiveControlKind = BenchControlKindResolver.ResolveForCard(
+            Role, signal, _tables, _userControlKind);
+
+        _rangeInvalidNote = Role == BenchCardRole.Mon
+            && signal is not null
+            && !IsMismatched
+            && !hasUsableRange
+                ? "量程无效，无法显示仪表"
+                : null;
+
+        if (previous != _effectiveControlKind)
+        {
+            OnPropertyChanged(nameof(EffectiveControlKind));
+            // ToolTip 文案里的「最后有效样本」后缀只在趋势形态下出现，
+            // 形态变了必须重发，否则切走后仍带着旧后缀。
+            OnPropertyChanged(nameof(GraphicalToolTip));
+        }
+        if (previousGraphical != _canShowGraphical)
+            OnPropertyChanged(nameof(CanShowGraphical));
+        if (previousNote != _rangeInvalidNote)
+            OnPropertyChanged(nameof(RangeInvalidNote));
     }
 
     private static BenchControlKind ResolveControlKind(
@@ -520,6 +765,16 @@ public sealed partial class BenchCardViewModel : ObservableObject
         _renderedActive = IsBranchActive;
         _renderedStale = _feedbackStale;
         _renderedUndecodable = _feedbackUndecodable;
+
+        // DisplayState / FeedbackNumeric 派生自上面这批缓存键输入；在分支早退之前统一通知，
+        // 否则「Normal → NoData」和分支未激活这类早退路径会漏发，UI 不重绘。
+        // 注意：TrendRevision 不在这里发——它由 Task 10 的 NotifyTrendRevision 在 Append/Clear 后发，
+        // 挂在文本重建上会让「缓冲没变」也触发重绘，且会掩盖漏调通知的 bug。
+        OnPropertyChanged(nameof(DisplayState));
+        OnPropertyChanged(nameof(FeedbackNumeric));
+        // ToolTip 文案由同一批输入（四态 + 值 + 时延）决定，必须与它们同时刷新，
+        // 否则停更时 ToolTip 仍显示「正常」文案。
+        OnPropertyChanged(nameof(GraphicalToolTip));
 
         // 无法解码：显示「—」，不保留上一帧的旧值（spec §8 L273）。
         if (_feedbackUndecodable)

@@ -2,11 +2,88 @@ using PeakCan.HIL.Core.Dbc;
 
 namespace PeakCan.Host.App.Models.Bench;
 
-/// <summary>控件形态。唯一权威是 DBC 信号定义，用户不可改（spec §6）。</summary>
-public enum BenchControlKind { Toggle, Enum, Slider, Numeric }
+/// <summary>
+/// 控件形态。前四值可写（控制卡）；后三值只读（监视卡）。
+/// 控制卡默认由 DBC 推导；监视卡默认不渲染图形控件（用大号读回值）。
+/// 用户可在卡片右键菜单改为角色允许的任意形态（spec §3）。
+/// </summary>
+public enum BenchControlKind { Toggle, Enum, Slider, Numeric, Gauge, Bar, Trend }
 
 public static class BenchControlKindResolver
 {
+    /// <summary>可写控件：只能用于控制卡。</summary>
+    public static bool IsWritable(BenchControlKind kind)
+        => kind is BenchControlKind.Toggle or BenchControlKind.Enum
+                or BenchControlKind.Slider or BenchControlKind.Numeric;
+
+    /// <summary>只读图形控件：只能用于监视卡。</summary>
+    public static bool IsGraphical(BenchControlKind kind)
+        => kind is BenchControlKind.Gauge or BenchControlKind.Bar or BenchControlKind.Trend;
+
+    /// <summary>形态与角色是否相容。控制卡要可写，监视卡要只读图形。</summary>
+    public static bool IsCompatible(BenchCardRole role, BenchControlKind kind) => role switch
+    {
+        BenchCardRole.Ctrl => IsWritable(kind),
+        BenchCardRole.Mon => IsGraphical(kind),
+        _ => false,
+    };
+
+    /// <summary>
+    /// 图形控件需要可用量程。<c>[0|0]</c>、反向范围、非有限值都画不出正确仪表。
+    /// 注意：这只关心范围；<see cref="IsSendable"/> 还看 Factor，两者口径不同，不可互换。
+    /// </summary>
+    public static bool HasUsableRange(Signal? signal)
+        => signal is not null
+           && double.IsFinite(signal.Min)
+           && double.IsFinite(signal.Max)
+           && signal.Min < signal.Max;
+
+    /// <summary>
+    /// 卡片的有效形态。判定自上而下短路（spec §3.2）：
+    /// 1. signal 为 null（失配卡）→ Ctrl 走 Numeric，Mon 走 null；
+    /// 2. 用户选择且角色相容 → 用户选择；
+    /// 3. 控制卡 → DBC 推导值；
+    /// 4. 监视卡 → null（大号读回值）。
+    /// 返回 null 表示「不渲染图形控件，用大号读回值」。
+    /// </summary>
+    public static BenchControlKind? ResolveForCard(
+        BenchCardRole role, Signal? signal,
+        IReadOnlyDictionary<string, ValueTable>? tables, BenchControlKind? userChoice)
+    {
+        // 必须在内部短路：Resolve 收非空 Signal，传 null 会 NRE。
+        if (signal is null)
+        {
+            return role switch
+            {
+                BenchCardRole.Ctrl => BenchControlKind.Numeric,
+                _ => null,
+            };
+        }
+
+        if (userChoice is { } choice && IsCompatible(role, choice))
+            return choice;
+
+        return role switch
+        {
+            BenchCardRole.Ctrl => ResolveUsable(signal, tables),
+            _ => null,
+        };
+    }
+
+    /// <summary>
+    /// 控制卡的推导形态。反向范围（Min &gt; Max）只影响 Slider：WPF Slider 不允许
+    /// Minimum &gt; Maximum。Toggle/Enum 不依赖上下限顺序，保留原形态；
+    /// 可发送性由 <see cref="IsSendable"/> 统一拒绝，不在这里判。
+    /// </summary>
+    private static BenchControlKind ResolveUsable(
+        Signal signal, IReadOnlyDictionary<string, ValueTable>? tables)
+    {
+        var kind = Resolve(signal, tables);
+        return signal.Min > signal.Max && kind == BenchControlKind.Slider
+            ? BenchControlKind.Numeric
+            : kind;
+    }
+
     /// <summary>
     /// 判定顺序固定：Length==1 → Toggle；VAL_ 表 ≤16 条 → Enum；
     /// Factor 含小数 → Slider；其余 Numeric。

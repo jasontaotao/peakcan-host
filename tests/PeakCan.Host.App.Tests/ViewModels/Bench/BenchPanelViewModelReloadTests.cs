@@ -232,6 +232,235 @@ public sealed class BenchPanelViewModelReloadTests
         h.Vm.Groups.Should().HaveCount(1, "卡片本身保留，只是武装被清");
     }
 
+    // ---- Task 11：用户形态选择持久化与重建 ----
+
+    [Fact]
+    public void New_Card_Has_No_User_Control_Choice()
+    {
+        using var harness = new BenchPanelHarness();
+        var card = harness.AddMonitorCard();
+
+        card.UserControlKind.Should().BeNull("新卡未选择形态，应走 DBC 推导");
+    }
+
+    [Fact]
+    public void Unrecognized_Control_Kind_Count_Surfaces_From_Store()
+    {
+        var layoutPath = TempLayoutPath();
+        try
+        {
+            File.WriteAllText(layoutPath, """
+                { "version": 2, "periodMs": 100,
+                  "cards": [ { "role": "Mon", "messageName": "BMS_Status", "signalName": "SOC", "originalMessageId": 929, "controlKind": "bogus" } ],
+                  "muxBranches": {}, "stoppedGroups": [], "collapsedGroups": [] }
+                """);
+
+            using var harness = new BenchPanelHarness(layoutPath: layoutPath);
+
+            harness.Vm.UnrecognizedControlKindCount.Should().Be(1,
+                "未知形态必须在面板顶部提示（spec §6.3）");
+        }
+        finally
+        {
+            try { File.Delete(layoutPath); } catch { /* best effort */ }
+        }
+    }
+
+    [Fact]
+    public void SaveLayout_Persists_User_Choice_Not_Effective_Form()
+    {
+        using var harness = new BenchPanelHarness();
+        var card = harness.AddControlCard();
+        card.UserControlKind = BenchControlKind.Gauge;   // 控制卡选了图形形态
+
+        harness.Vm.SaveLayout();
+
+        var saved = harness.Store.Load().Cards.Single();
+        saved.ControlKind.Should().Be(BenchControlKind.Gauge,
+            "存用户选择，不存生效形态——角色改变后选择应重新生效");
+        card.EffectiveControlKind.Should().Be(BenchControlKind.Numeric,
+            "控制卡的生效形态仍落回可写控件");
+    }
+
+    [Fact]
+    public void Unmaterialized_Slot_Keeps_ControlKind_When_Saved()
+    {
+        // 预置布局文件 → 构造 harness 时不加载 DBC，VM 的 LoadLayout 把卡播种成未物化槽位。
+        var layoutPath = TempLayoutPath();
+        new BenchPanelStore(NullLogger<BenchPanelStore>.Instance, layoutPath).Save(
+            new BenchPanelLayout(
+                PeriodMs: 100,
+                Cards: new[]
+                {
+                    new BenchPanelCard(BenchCardRole.Mon, "M", "SOC", 929, BenchControlKind.Gauge),
+                },
+                MuxBranches: new Dictionary<string, ushort>(),
+                StoppedGroups: Array.Empty<string>(),
+                CollapsedGroups: Array.Empty<string>()));
+
+        try
+        {
+            using var harness = new BenchPanelHarness(
+                layoutPath: layoutPath, attachDbc: false);
+
+            harness.Vm.PeriodMs = 200;      // 触发保存（OnPeriodMsChanged → SaveLayout）
+            harness.Vm.SaveLayout();
+
+            harness.Store.Load().Cards.Single().ControlKind.Should().Be(
+                BenchControlKind.Gauge, "未物化槽位必须原样透传，不得清零");
+        }
+        finally
+        {
+            try { File.Delete(layoutPath); } catch { /* best effort */ }
+        }
+    }
+
+    [Fact]
+    public void RebuildFromLayout_Restores_ControlKind()
+    {
+        // 预置布局文件（有形态）→ 构造 harness 时 DBC 已加载 → LoadLayout 走 RebuildFromLayout。
+        var layoutPath = TempLayoutPath();
+        new BenchPanelStore(NullLogger<BenchPanelStore>.Instance, layoutPath).Save(
+            new BenchPanelLayout(
+                PeriodMs: 100,
+                Cards: new[]
+                {
+                    new BenchPanelCard(BenchCardRole.Mon, "BMS_Status", "SOC", 0x3A1u, BenchControlKind.Trend),
+                },
+                MuxBranches: new Dictionary<string, ushort>(),
+                StoppedGroups: Array.Empty<string>(),
+                CollapsedGroups: Array.Empty<string>()));
+
+        try
+        {
+            using var harness = new BenchPanelHarness(layoutPath: layoutPath);
+
+            var card = harness.Vm.Groups.SelectMany(g => g.Cards).Single(c => c.SignalName == "SOC");
+            card.UserControlKind.Should().Be(BenchControlKind.Trend,
+                "RebuildFromLayout 必须回传 saved.ControlKind，否则重启后形态丢失");
+            card.EffectiveControlKind.Should().Be(BenchControlKind.Trend,
+                "监视卡 + 趋势形态相容，生效形态也必须是 Trend");
+        }
+        finally
+        {
+            try { File.Delete(layoutPath); } catch { /* best effort */ }
+        }
+    }
+
+    [Fact]
+    public void MaterializeUnmatchedSlots_Restores_ControlKind()
+    {
+        var layoutPath = TempLayoutPath();
+        new BenchPanelStore(NullLogger<BenchPanelStore>.Instance, layoutPath).Save(
+            new BenchPanelLayout(
+                PeriodMs: 100,
+                Cards: new[]
+                {
+                    new BenchPanelCard(BenchCardRole.Ctrl, "BMS_Status", "SOC", 0x3A1u),
+                    new BenchPanelCard(BenchCardRole.Mon, "BMS_CellVolt", "CellVolt", 0x3A2u, BenchControlKind.Bar),
+                },
+                MuxBranches: new Dictionary<string, ushort>(),
+                StoppedGroups: Array.Empty<string>(),
+                CollapsedGroups: Array.Empty<string>()));
+
+        try
+        {
+            // 初始 DBC 只含 BMS_Status：第二张卡先留作未物化槽位，组已存在（不触发整体重建）。
+            var partial = BenchPanelHarness.Doc(new[] { (0x3A1u, "BMS_Status", "SOC") });
+            using var harness = new BenchPanelHarness(doc: partial, layoutPath: layoutPath);
+
+            harness.Vm.Groups.SelectMany(g => g.Cards).Should().ContainSingle(
+                "只物化当前 DBC 里能匹配的卡");
+
+            // DBC 后到：补建 BMS_CellVolt 槽位，走 MaterializeUnmatchedSlots 的逐槽循环。
+            var full = BenchPanelHarness.Doc(new[]
+            {
+                (0x3A1u, "BMS_Status", "SOC"),
+                (0x3A2u, "BMS_CellVolt", "CellVolt"),
+            });
+            harness.SetDbc(full);
+            harness.Vm.HandleDbcLoaded(full);
+
+            var materialized = harness.Vm.Groups.SelectMany(g => g.Cards)
+                .Single(c => c.SignalName == "CellVolt");
+            materialized.UserControlKind.Should().Be(BenchControlKind.Bar,
+                "MaterializeUnmatchedSlots 必须回传 slot.Saved.ControlKind");
+        }
+        finally
+        {
+            try { File.Delete(layoutPath); } catch { /* best effort */ }
+        }
+    }
+
+    [Fact]
+    public void Rebind_Recomputes_Effective_Kind_When_Range_Becomes_Invalid()
+    {
+        using var harness = new BenchPanelHarness();
+        var card = harness.AddMonitorCard(BenchControlKind.Gauge);
+        card.CanShowGraphical.Should().BeTrue();
+
+        // DBC 重载：同一信号但量程变成 [0|0]
+        harness.ReloadDbcWithRange(0, 0);
+
+        card.CanShowGraphical.Should().BeFalse("量程变无效，必须落回大号读回值");
+        card.RangeInvalidNote.Should().NotBeNull();
+    }
+
+    // ---- Task 11 / spec §5.4：DBC 重载时趋势缓冲的三条清除时机 ----
+
+    [Fact]
+    public void Rebind_On_Mismatch_Clears_Trend()
+    {
+        using var harness = new BenchPanelHarness();
+        var card = harness.AddMonitorCard(BenchControlKind.Trend);
+        card.TrendBuffer.Append(1, 1.0, hasValue: true);
+        card.TrendBuffer.Count.Should().Be(1, "前置：已有样本");
+
+        // 同一报文里信号消失 → 失配，旧定义解码的样本不可信。
+        var doc = BenchPanelHarness.Doc(BenchPanelHarness.StatusMessage() with
+        {
+            Signals = new[] { BenchPanelHarness.Sig("Fault", 16, 8) },
+        });
+        harness.SetDbc(doc);
+        harness.Vm.HandleDbcLoaded(doc);
+
+        card.IsMismatched.Should().BeTrue();
+        card.TrendBuffer.Count.Should().Be(0, "失配后值域不再可信，必须清空趋势");
+    }
+
+    [Fact]
+    public void Rebind_On_Definition_Change_Clears_Trend()
+    {
+        using var harness = new BenchPanelHarness();
+        var card = harness.AddMonitorCard(BenchControlKind.Trend);
+        card.TrendBuffer.Append(1, 1.0, hasValue: true);
+        card.TrendBuffer.Count.Should().Be(1, "前置：已有样本");
+
+        // 同一信号但 factor 变了：值域不可比，旧样本会画出假信号。
+        var doc = BenchPanelHarness.Doc(
+            new[] { (0x3A1u, "BMS_Status", "SOC") }, factor: 0.5);
+        harness.SetDbc(doc);
+        harness.Vm.HandleDbcLoaded(doc);
+
+        card.IsMismatched.Should().BeFalse();
+        card.TrendBuffer.Count.Should().Be(0, "定义变化后旧样本不可比，必须清空趋势");
+    }
+
+    [Fact]
+    public void Rebind_With_Unchanged_Definition_Keeps_Trend()
+    {
+        using var harness = new BenchPanelHarness();
+        var card = harness.AddMonitorCard(BenchControlKind.Trend);
+        card.TrendBuffer.Append(1, 1.0, hasValue: true);
+        var revisionBefore = card.TrendRevision;
+
+        // 重载同一份 DBC：定义逐字段相同，趋势不得被「任何重载都清」误伤。
+        harness.Vm.HandleDbcLoaded(harness.Dbc.Current!);
+
+        card.TrendBuffer.Count.Should().Be(1, "定义没变时趋势应当保留");
+        card.TrendRevision.Should().Be(revisionBefore, "保留时不应推进 Revision");
+    }
+
     private static string TempLayoutPath()
         => Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".json");
 }
