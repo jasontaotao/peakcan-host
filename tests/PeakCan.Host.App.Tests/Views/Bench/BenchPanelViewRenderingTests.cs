@@ -185,4 +185,47 @@ public class BenchPanelViewRenderingTests
             finally { window.Close(); }
         });
     }
+
+    [Fact]
+    public void Monitor_Card_With_Trend_Choice_Renders_TrendPlot()
+    {
+        RunSta(() =>
+        {
+            using var harness = new BenchPanelHarness();
+            harness.AddMonitorCard(BenchControlKind.Trend);
+
+            var window = ShowPanel(harness.Vm, out _);
+            try
+            {
+                FindDescendant<BenchTrendPlot>(window).Should().NotBeNull(
+                    "选趋势必须渲染 BenchTrendPlot——删 selector 后这条映射不再有直接覆盖");
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Fact]
+    public void Monitor_Card_Without_User_Choice_Renders_No_Graphical_Control()
+    {
+        RunSta(() =>
+        {
+            using var harness = new BenchPanelHarness();
+            var card = harness.AddMonitorCard();
+            card.EffectiveControlKind.Should().BeNull("前置条件：未选形态 → 大号读回值");
+
+            var window = ShowPanel(harness.Vm, out _);
+            try
+            {
+                FindAllDescendants<BenchGauge>(window).Should().BeEmpty("未选形态不渲染表盘");
+                FindAllDescendants<BenchBar>(window).Should().BeEmpty("未选形态不渲染填充条");
+                FindAllDescendants<BenchTrendPlot>(window).Should().BeEmpty("未选形态不渲染趋势");
+
+                // 没有绘图区时，读数行必须承担全部显示职责（§4.3）。
+                FindAllDescendants<TextBlock>(window)
+                    .Any(t => t.FontSize == 20 && ReferenceEquals(t.DataContext, card))
+                    .Should().BeTrue("未选图形形态时必须显示大号读回值");
+            }
+            finally { window.Close(); }
+        });
+    }
 }

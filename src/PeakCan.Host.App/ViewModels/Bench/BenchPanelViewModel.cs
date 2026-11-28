@@ -414,7 +414,8 @@ public sealed partial class BenchPanelViewModel : ObservableObject
         {
             case nameof(BenchGroupViewModel.Branch):
                 // spec §5.4 第 4 条：mux 分支切换后旧分支的样本与新分支值域不可比。
-                ClearTrendBuffers();
+                // 只清该组：其它报文的分支没变，趋势不该被波及。
+                ClearTrendBuffers(group);
                 SaveLayout();
                 RefreshPlan();
                 break;
@@ -929,7 +930,13 @@ public sealed partial class BenchPanelViewModel : ObservableObject
 
                 // 先落信号差异，再重绑报文：分支回退会在 RebindMessage 里把标记再置 true。
                 group.DefinitionChanged = changed;
+                // spec §5.4 第 4 条：DBC 重载把存档分支删了，回退到首分支时旧分支样本不可比。
+                // 这里在 _suppressGroupSync 内，OnGroupPropertyChanged 的守卫会挡掉，
+                // 必须显式清一次。RebindMessage 是组自己的方法，回退不经过本 VM 的属性
+                // 变化处理；用重绑前后的分支值判断是否真的发生了回退。
+                var branchBeforeRebind = group.Branch;
                 group.RebindMessage(message);
+                if (group.Branch != branchBeforeRebind) ClearTrendBuffers(group);
             }
         }
         finally
@@ -1074,17 +1081,26 @@ public sealed partial class BenchPanelViewModel : ObservableObject
     }
 
     /// <summary>
+    /// 清空指定组的趋势缓冲。mux 分支切换只影响该报文的值域，不应波及其它组
+    /// （spec §5.4 第 4 条针对的是「被切分支的那条报文」）。
+    /// </summary>
+    private static void ClearTrendBuffers(BenchGroupViewModel group)
+    {
+        foreach (var card in group.Cards)
+        {
+            card.TrendBuffer.Clear();
+            card.NotifyTrendRevision();
+        }
+    }
+
+    /// <summary>
     /// 通道切换时清空全部趋势缓冲。不按当前形态过滤：卡可能刚从趋势切走，
     /// 缓冲里仍留着旧总线的样本，切回趋势时必须从空开始（spec §5.4 第 5 条）。
     /// </summary>
     private void ClearTrendBuffers()
     {
         foreach (var group in Groups)
-            foreach (var card in group.Cards)
-            {
-                card.TrendBuffer.Clear();
-                card.NotifyTrendRevision();
-            }
+            ClearTrendBuffers(group);
     }
 
     /// <summary>

@@ -19,7 +19,7 @@
         <conv:NonEmptyStringToVisibilityConverter x:Key="TextToVis" />
         <bench:DoubleToBoolConverter x:Key="DoubleToBool" />
 
-        <!-- ========== 卡片值控件（按 ControlKind 选择，spec §6） ========== -->
+        <!-- ========== 卡片值控件（按 EffectiveControlKind 选择，spec §7.1） ========== -->
 
         <DataTemplate x:Key="NumericCardBody">
             <StackPanel>

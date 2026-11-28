@@ -258,6 +258,59 @@ public sealed class BenchPanelViewModelCycleTests
     }
 
     [Fact]
+    public void Branch_Change_Clears_Only_The_Switched_Groups_Trends()
+    {
+        using var h = new BenchPanelHarness();
+        h.Vm.AddSignals(new[] { (0x3A3u, "MuxA") }, BenchCardRole.Mon);
+        h.Vm.AddSignals(new[] { (0x3A1u, "SOC") }, BenchCardRole.Mon);
+        var muxGroup = h.Vm.Groups.Single(g => g.MessageName == "BMS_Mux");
+        var otherGroup = h.Vm.Groups.Single(g => g.MessageName == "BMS_Status");
+        var muxCard = muxGroup.Cards.Single();
+        var otherCard = otherGroup.Cards.Single();
+        muxCard.TrendBuffer.Append(1000, 1.0, true);
+        otherCard.TrendBuffer.Append(1000, 2.0, true);
+        var otherRevision = otherCard.TrendRevision;
+
+        muxGroup.Branch = 3;
+
+        muxCard.TrendBuffer.Count.Should().Be(0, "被切分支的报文必须清空");
+        otherCard.TrendBuffer.Count.Should().Be(1,
+            "与分支切换无关的报文趋势不得被波及（整表清空会让用户看到无关曲线突然消失）");
+        otherCard.TrendRevision.Should().Be(otherRevision,
+            "无关报文的缓冲没有变化，Revision 不应推进");
+    }
+
+    [Fact]
+    public void Dbc_Reload_Branch_Fallback_Clears_That_Groups_Trend()
+    {
+        using var h = new BenchPanelHarness();
+        h.Vm.AddSignals(new[] { (0x3A3u, "MuxA") }, BenchCardRole.Mon);
+        var group = h.Vm.Groups.Single(g => g.MessageName == "BMS_Mux");
+        var card = group.Cards.Single(c => c.SignalName == "MuxA");
+        group.Branch = 3;
+        card.TrendBuffer.Append(1000, 1.0, true);
+        card.TrendBuffer.Count.Should().Be(1, "前置条件");
+        var revision = card.TrendRevision;
+
+        // 新 DBC 删掉了分支 3：RebindMessage 在 _suppressGroupSync 内回退到首分支，
+        // OnGroupPropertyChanged 的守卫会挡掉逐组清理，必须由重载路径显式清。
+        var baseMessage = BenchPanelHarness.MuxMessage();
+        var reduced = baseMessage with
+        {
+            Signals = baseMessage.Signals.Where(s => s.Name != "MuxB").ToArray(),
+        };
+        var doc = BenchPanelHarness.Doc(reduced);
+        h.SetDbc(doc);
+        h.Vm.HandleDbcLoaded(doc);
+
+        group.Branch.Should().Be((ushort)1, "前置条件：存档分支已不存在，回退首分支");
+        card.TrendBuffer.Count.Should().Be(0,
+            "spec §5.4 第 4 条：回退分支同样意味着值域不可比，必须清空");
+        card.TrendRevision.Should().BeGreaterThan(revision,
+            "清空必须推进 Revision，视图才知道要重绘成空曲线");
+    }
+
+    [Fact]
     public void Collapse_Change_Is_Persisted()
     {
         using var h = new BenchPanelHarness();
