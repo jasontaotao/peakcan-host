@@ -1,8 +1,10 @@
 using System.Windows;
 using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
+using PeakCan.HIL.Core;
 using PeakCan.Host.App.Models.Bench;
 using PeakCan.Host.App.Services.Bench;
+using PeakCan.Host.App.Tests.Services.Bench;
 using PeakCan.Host.App.ViewModels.Bench;
 using Xunit;
 
@@ -420,8 +422,8 @@ public sealed class BenchPanelViewModelCycleTests
         var sample = LastSample(card);
         sample.HasValue.Should().BeTrue();
         sample.Value.Should().BeApproximately(10.0, 0.001);
-        sample.TimestampMs.Should().BeLessThanOrEqualTo(h.Now,
-            "样本时间戳必须来自注入时钟，不得晚于当前时刻");
+        sample.TimestampMs.Should().Be(h.Now,
+            "必须用注入时钟，不能用 Environment.TickCount64");
         notified.Should().Contain(nameof(BenchCardViewModel.TrendRevision),
             "缓冲推进后必须通知视图重绘（Task 4 移交的通知职责）");
     }
@@ -443,15 +445,37 @@ public sealed class BenchPanelViewModelCycleTests
     }
 
     [Fact]
-    public void Numeric_Card_Does_Not_Sample_Trend_Buffer()
+    public void Mon_Card_Without_Trend_Choice_Does_Not_Sample()
     {
         using var h = new BenchPanelHarness();
-        var card = h.AddMonitorCard();                // 默认形态（大号读数）
+        var card = h.AddMonitorCard();                // Mon 默认：EffectiveControlKind == null
         h.PushBaseline(new byte[] { 0x64, 0, 0, 0, 0, 0, 0, 0 });
 
         h.Vm.RefreshFeedback();
 
         card.TrendBuffer.Count.Should().Be(0, "非趋势卡不得写入趋势缓冲");
+    }
+
+    [Fact]
+    public void Mismatched_Trend_Card_Samples_Gap_Not_Value()
+    {
+        using var h = new BenchPanelHarness();
+        var card = h.AddMonitorCard(BenchControlKind.Trend);
+        h.PushBaseline(new byte[8]);
+        h.Vm.RefreshFeedback();
+
+        // 让该卡失配（同名信号从 DBC 里消失）
+        var doc = BenchPanelHarness.Doc(BenchPanelHarness.StatusMessage() with
+        {
+            Signals = new[] { BenchPanelHarness.Sig("Fault", 16, 8) },
+        });
+        h.SetDbc(doc);
+        h.Vm.HandleDbcLoaded(doc);
+        h.PushBaseline(new byte[8]);
+        h.Vm.RefreshFeedback();
+
+        LastSample(card).HasValue.Should().BeFalse(
+            "失配卡用旧定义解码的样本不可信，必须记缺口");
     }
 
     [Fact]
@@ -486,6 +510,24 @@ public sealed class BenchPanelViewModelCycleTests
     }
 
     [Fact]
+    public void Dbc_Reload_On_New_Channel_Still_Clears_Trend_Buffers()
+    {
+        using var harness = new BenchPanelHarness();
+        var card = harness.AddMonitorCard(BenchControlKind.Trend);
+        harness.PushBaseline(new byte[8]);
+        harness.Vm.RefreshFeedback();
+        card.TrendBuffer.Count.Should().BeGreaterThan(0, "前置：已有样本");
+
+        // 模拟「面板关着时切了通道并重载 DBC」：
+        // Resubscribe 会把 _lastSubscribedChannel 改成新通道。
+        harness.SendService.ActiveChannel = new StubChannel(new ChannelId(0x52));
+        harness.Vm.HandleDbcLoaded(harness.Dbc.Current!);
+
+        card.TrendBuffer.Count.Should().Be(0,
+            "DBC 重载在另一条通道上，旧总线样本必须清掉（spec §5.4 第 5 条）");
+    }
+
+    [Fact]
     public void Sampling_Advances_Latest_Timestamp_Even_When_Stale()
     {
         using var h = new BenchPanelHarness();
@@ -506,6 +548,7 @@ public sealed class BenchPanelViewModelCycleTests
         var staleLatest = LatestTimestamp(card);
         staleLatest.Should().BeGreaterThan(secondLatest,
             "停更期间 latest 必须继续推进，否则趋势时间窗停在旧时刻");
+        LastSample(card).HasValue.Should().BeFalse("停更样本必须记缺口");
 
         h.DropFrameSnapshot();                        // 快照也没了
         h.Advance(1000);

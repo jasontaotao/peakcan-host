@@ -1009,13 +1009,8 @@ public sealed partial class BenchPanelViewModel : ObservableObject
     {
         _hub.Clear();
         var channel = _sendService.ActiveChannel?.Id;
-        _lastSubscribedChannel = channel;
-        if (channel is null)
-        {
-            _hub.SetSubscriptions(Array.Empty<BenchFrameKey>());
-            return;
-        }
-        _hub.SetSubscriptions(BuildSubscriptionKeys(channel.Value));
+        SyncSubscribedChannel(channel);
+        EnsureSubscriptionsCore(channel);
     }
 
     /// <summary>
@@ -1025,13 +1020,8 @@ public sealed partial class BenchPanelViewModel : ObservableObject
     private void EnsureSubscriptions()
     {
         var channel = _sendService.ActiveChannel?.Id;
-        _lastSubscribedChannel = channel;
-        if (channel is null)
-        {
-            _hub.SetSubscriptions(Array.Empty<BenchFrameKey>());
-            return;
-        }
-        _hub.SetSubscriptions(BuildSubscriptionKeys(channel.Value));
+        SyncSubscribedChannel(channel);
+        EnsureSubscriptionsCore(channel);
     }
 
     /// <summary>
@@ -1045,9 +1035,32 @@ public sealed partial class BenchPanelViewModel : ObservableObject
 
         // 通道切换/断开：旧通道的快照不得再参与反馈/回填（先清快照再换订阅集）。
         _hub.Clear();
-        // 趋势同理：新旧总线的同名报文数据混合会画出假信号（spec §5.4 第 5 条）。
+        SyncSubscribedChannel(channel);
+        EnsureSubscriptionsCore(channel);
+    }
+
+    /// <summary>
+    /// 通道变化的唯一写入口。三个订阅方法都会改 <see cref="_lastSubscribedChannel"/>，
+    /// 任一处改之前都必须过这里；否则某条路径（如面板关着时的 DBC 重载）先改掉它，
+    /// <see cref="EnsureChannelSubscriptions"/> 就再也看不到变化，旧总线样本会与新样本
+    /// 混画（spec §5.4 第 5 条）。
+    /// </summary>
+    private void SyncSubscribedChannel(ChannelId? channel)
+    {
+        if (channel == _lastSubscribedChannel) return;
+        _lastSubscribedChannel = channel;
         ClearTrendBuffers();
-        EnsureSubscriptions();
+    }
+
+    /// <summary>只设订阅集，不碰 <see cref="_lastSubscribedChannel"/>（由调用方先同步通道）。</summary>
+    private void EnsureSubscriptionsCore(ChannelId? channel)
+    {
+        if (channel is null)
+        {
+            _hub.SetSubscriptions(Array.Empty<BenchFrameKey>());
+            return;
+        }
+        _hub.SetSubscriptions(BuildSubscriptionKeys(channel.Value));
     }
 
     /// <summary>
@@ -1225,7 +1238,7 @@ public sealed partial class BenchPanelViewModel : ObservableObject
     /// </summary>
     public void RefreshFeedback()
     {
-        // 一拍只取一次时钟：反馈时延与趋势时间戳必须来自同一时刻。
+        // 反馈与采样共用同一个 nowMs，避免同一拍内两次取值不一致。
         var nowMs = _now();
 
         // 状态区「最后发送 X.XXs 前」按 33ms 节拍刷新；只在文案变化时发通知。
@@ -1235,7 +1248,7 @@ public sealed partial class BenchPanelViewModel : ObservableObject
         if (doc is null)
         {
             // 出口 1：无 DBC。仍要记录缺口，否则趋势画不出停更时段（spec §5.1）。
-            SampleTrends(hasValue: false, value: 0, nowMs);
+            SampleTrends(Groups, hasValue: false, value: 0, nowMs: nowMs);
             return;
         }
 
@@ -1245,7 +1258,7 @@ public sealed partial class BenchPanelViewModel : ObservableObject
             // 出口 2：无活动通道。
             foreach (var group in Groups)
                 foreach (var card in group.Cards) card.MarkStale();
-            SampleTrends(hasValue: false, value: 0, nowMs);
+            SampleTrends(Groups, hasValue: false, value: 0, nowMs: nowMs);
             return;
         }
 
@@ -1311,9 +1324,10 @@ public sealed partial class BenchPanelViewModel : ObservableObject
     /// <b>每一条</b>提前返回路径上调用，否则停更时段不会留下缺口样本，
     /// 曲线会把停更前后的有效点连成一条假线（spec §5.1）。
     /// </summary>
-    private void SampleTrends(bool hasValue, double value, long nowMs)
+    private static void SampleTrends(
+        IEnumerable<BenchGroupViewModel> groups, bool hasValue, double value, long nowMs)
     {
-        foreach (var group in Groups)
+        foreach (var group in groups)
             foreach (var card in group.Cards)
                 SampleTrend(card, hasValue, value, nowMs);
     }
@@ -1326,12 +1340,15 @@ public sealed partial class BenchPanelViewModel : ObservableObject
             SampleTrend(card, hasValue, value, nowMs);
     }
 
-    /// <summary>单卡采样：非趋势卡直接跳过。</summary>
+    /// <summary>单卡采样：非趋势卡跳过；失配卡写缺口（旧定义解码的样本不可信）。</summary>
     private static void SampleTrend(
         BenchCardViewModel card, bool hasValue, double value, long nowMs)
     {
         if (card.EffectiveControlKind != BenchControlKind.Trend) return;
-        card.TrendBuffer.Append(nowMs, hasValue ? value : double.NaN, hasValue);
+        // 失配卡保留旧 Signal 仅供显示；用它解码新载荷会写出看似有效、实则用错定义的点
+        // （控件此时因 CanShowGraphical == false 被隐藏，切回来才暴露）。一律记缺口。
+        var usable = hasValue && !card.IsMismatched;
+        card.TrendBuffer.Append(nowMs, usable ? value : double.NaN, usable);
         card.NotifyTrendRevision();
     }
 

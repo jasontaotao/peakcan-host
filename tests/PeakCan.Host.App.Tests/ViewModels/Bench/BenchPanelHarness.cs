@@ -119,7 +119,7 @@ internal sealed class BenchPanelHarness : IDisposable
         return Doc(messages);
     }
 
-    private static Signal Sig(
+    internal static Signal Sig(
         string name, ushort startBit, byte length,
         double factor = 1, double min = 0, double max = 255,
         bool isMuxor = false, bool isMuxed = false, ushort? muxValue = null)
