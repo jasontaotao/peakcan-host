@@ -35,6 +35,13 @@ public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
     private int _currentOperationId;
     private CancellationTokenSource? _operationCts;
 
+    /// <summary>
+    /// 详情读取独立代际：切换选中项/目录刷新时递增，让在途详情响应作废。
+    /// 不复用 <see cref="_generation"/>——<see cref="ReadDtcsAsync"/> 会在自身操作中途
+    /// 置空 <see cref="SelectedEcuDtc"/>，复用会把本次读取的响应也一并作废。
+    /// </summary>
+    private int _detailGeneration;
+
     /// <summary>最近一次成功读取使用的状态掩码；读取中改掩码只影响下一次（spec 3.2/3.7）。</summary>
     private byte _lastRequestedMask = 0xFF;
 
@@ -161,9 +168,9 @@ public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
 
     partial void OnSelectedEcuDtcChanged(DtcRow? value)
     {
-        // 切换 ECU 选中项时，旧 DTC 的快照/扩展结果不再成立。
-        SnapshotResult = null;
-        ExtendedDataResult = null;
+        // 选中项变了：在途详情读取作废（独立代际，避免与 _generation 的读取生命周期互相干扰）。
+        _detailGeneration++;
+        ClearDetailResults();
         NotifyDetailCommands();
     }
 
@@ -302,8 +309,7 @@ public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
 
         SelectedEcuDtc = null;
         Dtcs.Clear();
-        SnapshotResult = null;
-        ExtendedDataResult = null;
+        ClearDetailResults();
         AvailabilityMask = null;
     }
 
@@ -347,8 +353,7 @@ public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
             MaskError = null;
             SelectedEcuDtc = null;
             // 失效矩阵：开始读取即清空快照/扩展结果（3.5）。
-            SnapshotResult = null;
-            ExtendedDataResult = null;
+            ClearDetailResults();
 
             // 本次请求使用发起时的掩码快照，读取中编辑只影响下一次（spec 3.2/3.7）。
             AppendLog("Info", $"正在读取 DTC（reportByStatusMask=0x{requestedMask:X2}）…");
@@ -433,8 +438,7 @@ public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
             Dtcs.Clear();
             // 清空列表后选中项不能再指向已删除的行；详情结果随选中项一并清空（spec 3.4）。
             SelectedEcuDtc = null;
-            SnapshotResult = null;
-            ExtendedDataResult = null;
+            ClearDetailResults();
             AppendLog("Info", "DTC 已全部清除");
         }
         catch (OperationCanceledException)
@@ -453,6 +457,13 @@ public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
         {
             EndOperation(opId);
         }
+    }
+
+    /// <summary>清空快照/扩展结果（选中切换、失效矩阵各入口共用）。</summary>
+    private void ClearDetailResults()
+    {
+        SnapshotResult = null;
+        ExtendedDataResult = null;
     }
 
     private void NotifyDetailCommands()
@@ -488,6 +499,8 @@ public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
         RecordNumberError = null;
 
         if (!TryBeginOperation(out var opId, out var gen, out var ct)) return;
+        // 详情代际快照：await 期间若切换了选中项，晚到的响应不得写结果也不得写日志。
+        var detailGen = _detailGeneration;
         try
         {
             // 发起即清空旧结果：失败后不得残留上一次的值。
@@ -495,7 +508,7 @@ public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
             {
                 SnapshotResult = null;
                 var r = await _udsClient.ReadDtcSnapshotAsync(row.Code, record, ct);
-                if (!IsCurrent(gen)) return;
+                if (detailGen != _detailGeneration || !IsCurrent(gen)) return;
                 SnapshotResult = r;
                 AppendLog("Info", $"快照 0x{row.Code:X6} 记录 {record:X2}：{r.Data.Length} 字节数据");
             }
@@ -503,7 +516,7 @@ public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
             {
                 ExtendedDataResult = null;
                 var r = await _udsClient.ReadDtcExtendedDataAsync(row.Code, record, ct);
-                if (!IsCurrent(gen)) return;
+                if (detailGen != _detailGeneration || !IsCurrent(gen)) return;
                 ExtendedDataResult = r;
                 AppendLog("Info", $"扩展数据 0x{row.Code:X6} 记录 {record:X2}：{r.Data.Length} 字节数据");
             }
@@ -515,22 +528,22 @@ public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
         }
         catch (UdsTimeoutException ex)
         {
-            if (!IsCurrent(gen)) return;
+            if (detailGen != _detailGeneration || !IsCurrent(gen)) return;
             AppendLog("Error", $"读取{(snapshot ? "快照" : "扩展数据")}无响应/超时：{ex.Message}");
         }
         catch (UdsNegativeResponseException ex)
         {
-            if (!IsCurrent(gen)) return;
+            if (detailGen != _detailGeneration || !IsCurrent(gen)) return;
             AppendLog("Warn", $"读取{(snapshot ? "快照" : "扩展数据")}失败：{UdsDisplayText.NegativeResponseCodeText((byte)ex.ResponseCode)}");
         }
         catch (UdsProtocolException ex)
         {
-            if (!IsCurrent(gen)) return;
+            if (detailGen != _detailGeneration || !IsCurrent(gen)) return;
             AppendLog("Error", $"读取{(snapshot ? "快照" : "扩展数据")}响应格式错误：{ex.Message}");
         }
         catch (Exception ex)
         {
-            if (!IsCurrent(gen)) return;
+            if (detailGen != _detailGeneration || !IsCurrent(gen)) return;
             AppendLog("Error", $"读取{(snapshot ? "快照" : "扩展数据")}出错：{ex.Message}");
         }
         finally
@@ -544,8 +557,7 @@ public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
     {
         Dtcs.Clear();
         SelectedEcuDtc = null;
-        SnapshotResult = null;
-        ExtendedDataResult = null;
+        ClearDetailResults();
         AvailabilityMask = null;
     }
 
@@ -560,9 +572,9 @@ public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
     public void RefreshFromDatabase()
     {
         SelectedSupportedDtc = null;
-        // 目录刷新与 ECU 详情数据无共同生命周期；按 brief 一并清空详情结果。
-        SnapshotResult = null;
-        ExtendedDataResult = null;
+        // ODX 目录刷新只动目录侧，不碰 ECU 结果/选中项/详情结果（spec 3.5）。
+        // 但目录刷新是一道 UI 边界：在途详情读取不得在刷新后回填，故推进详情代际。
+        _detailGeneration++;
         SupportedDtcs.Clear();
         foreach (var d in _dtcDatabase.All)
         {
