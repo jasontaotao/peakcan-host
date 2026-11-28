@@ -2,6 +2,7 @@ using System.IO;
 using Microsoft.Extensions.Logging.Abstractions;
 using PeakCan.HIL.Core;
 using PeakCan.HIL.Core.Dbc;
+using PeakCan.Host.App.Models.Bench;
 using PeakCan.Host.App.Services;
 using PeakCan.Host.App.Services.Bench;
 using PeakCan.Host.App.Services.Trace;
@@ -139,6 +140,31 @@ internal sealed class BenchPanelHarness : IDisposable
         Hub.OnFrame(new CanFrame(
             new CanId(key.RawId, key.IsExtended ? FrameFormat.Extended : FrameFormat.Standard),
             data, FrameFlags.None, Channel, default));
+    }
+
+    /// <summary>
+    /// 添加一张指定形态的监视卡并物化。走 VM 的公开添加路径，保证订阅与落盘接线一致。
+    /// 默认报文 BMS_Status 的 SOC 信号（0|16，factor 0.1，range 0..6553.5）。
+    /// </summary>
+    public BenchCardViewModel AddMonitorCard(BenchControlKind? kind = null)
+    {
+        Vm.AddSignals(new[] { (0x3A1u, "SOC") }, BenchCardRole.Mon);
+        var card = Vm.Groups.SelectMany(g => g.Cards).Last(c => c.SignalName == "SOC");
+        if (kind is { } k) card.UserControlKind = k;
+        return card;
+    }
+
+    /// <summary>移除 hub 中全部快照，模拟「报文还没到」。</summary>
+    public void DropFrameSnapshot() => Hub.Clear();
+
+    /// <summary>
+    /// 切到另一个通道并驱动检测。通道变化只在
+    /// <see cref="BenchPanelViewModel.PollSchedulerStatus"/> 里被 <c>EnsureChannelSubscriptions</c> 发现。
+    /// </summary>
+    public void SwitchChannel()
+    {
+        SendService.ActiveChannel = new StubChannel(new ChannelId(0x52));
+        Vm.PollSchedulerStatus();
     }
 
     public void Dispose()

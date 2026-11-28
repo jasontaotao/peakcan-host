@@ -143,6 +143,9 @@ public sealed partial class BenchCardViewModel : ObservableObject
     /// <summary>缓冲版本透传，供控件判断是否需要重绘。</summary>
     public int TrendRevision => TrendBuffer.Revision;
 
+    /// <summary>趋势缓冲推进后通知视图重绘（<see cref="TrendRevision"/> 是计算属性）。</summary>
+    internal void NotifyTrendRevision() => OnPropertyChanged(nameof(TrendRevision));
+
     /// <summary>
     /// 当前反馈数值形式；无值 <c>NaN</c>。停更时保留最后值。
     /// <para>

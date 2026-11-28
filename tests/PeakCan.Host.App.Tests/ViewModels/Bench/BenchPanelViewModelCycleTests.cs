@@ -316,4 +316,215 @@ public sealed class BenchPanelViewModelCycleTests
 
         h.Vm.StatusText.Should().Be("已全部停发", "轮询不得把用户主动全部停发的文案覆盖成通用「已停止」");
     }
+
+    // ---- Task 10：趋势采样必须覆盖 RefreshFeedback 的全部出口 ----
+
+    [Fact]
+    public void No_Dbc_Still_Samples_Gap_For_Trend_Cards()
+    {
+        using var h = new BenchPanelHarness();
+        var card = h.AddMonitorCard(BenchControlKind.Trend);
+        h.PushBaseline(new byte[] { 0x64, 0, 0, 0, 0, 0, 0, 0 });
+        h.Vm.RefreshFeedback();                       // 先产生一个有效样本
+        var before = card.TrendBuffer.Count;
+
+        h.Dbc.SetCurrentForTests(null!);              // 出口 1：DBC 被卸载
+        h.Vm.RefreshFeedback();
+
+        card.TrendBuffer.Count.Should().Be(before + 1,
+            "无 DBC 也必须留下缺口样本，否则趋势画不出停更时段");
+        LastSample(card).HasValue.Should().BeFalse();
+    }
+
+    [Fact]
+    public void No_Active_Channel_Samples_Gap()
+    {
+        using var h = new BenchPanelHarness();
+        var card = h.AddMonitorCard(BenchControlKind.Trend);
+        h.PushBaseline(new byte[] { 0x64, 0, 0, 0, 0, 0, 0, 0 });
+        h.Vm.RefreshFeedback();
+        var before = card.TrendBuffer.Count;
+
+        h.SendService.ActiveChannel = null;           // 出口 2：通道断开
+        h.Vm.RefreshFeedback();
+
+        card.TrendBuffer.Count.Should().Be(before + 1);
+        LastSample(card).HasValue.Should().BeFalse("无活动通道时值不可信，必须记录缺口");
+    }
+
+    [Fact]
+    public void Missing_Snapshot_Samples_Gap_For_That_Group()
+    {
+        using var h = new BenchPanelHarness();
+        var card = h.AddMonitorCard(BenchControlKind.Trend);
+        h.PushBaseline(new byte[8]);                  // 先有快照，确保第一拍是有效样本
+        h.Vm.RefreshFeedback();
+        var before = card.TrendBuffer.Count;
+
+        h.DropFrameSnapshot();                        // 出口 3：报文快照消失
+        h.Vm.RefreshFeedback();
+
+        card.TrendBuffer.Count.Should().Be(before + 1);
+        LastSample(card).HasValue.Should().BeFalse("快照缺失时段必须记录为缺口");
+    }
+
+    [Fact]
+    public void Inactive_Mux_Branch_Samples_Gap()
+    {
+        // 出口 4：mux 分支未激活的卡此刻没有可信数据，必须留缺口样本。
+        // 不能只手动 SetBranchActive(false)——RefreshFeedback 会按帧里的 mux 值重新判定。
+        using var h = new BenchPanelHarness();
+        h.Vm.AddSignals(new[] { (0x3A3u, "MuxA") }, BenchCardRole.Mon);
+        var card = h.Vm.Groups.SelectMany(g => g.Cards).Single(c => c.SignalName == "MuxA");
+        card.UserControlKind = BenchControlKind.Trend;
+
+        h.PushBaseline("BMS_Mux", new byte[] { 1, 0, 0, 0, 0, 0, 0, 0 });  // Mode=1 → MuxA 激活
+        h.Vm.RefreshFeedback();
+        LastSample(card).HasValue.Should().BeTrue("前提：分支 1 激活时应有有效样本");
+        var before = card.TrendBuffer.Count;
+
+        h.PushBaseline("BMS_Mux", new byte[] { 3, 0, 0, 0, 0, 0, 0, 0 });  // Mode=3 → MuxA 未激活
+        h.Vm.RefreshFeedback();
+
+        card.TrendBuffer.Count.Should().Be(before + 1);
+        LastSample(card).HasValue.Should().BeFalse("分支未激活时段必须记录为缺口");
+    }
+
+    [Fact]
+    public void Undecodable_Signal_Samples_Gap()
+    {
+        // 出口 5：载荷只有 1 字节，SOC(0|16) 位越界，无法解码。
+        using var h = new BenchPanelHarness();
+        var card = h.AddMonitorCard(BenchControlKind.Trend);
+
+        h.PushBaseline(new byte[] { 0x64 });
+        h.Vm.RefreshFeedback();
+
+        card.FeedbackIsUndecodable.Should().BeTrue("前提：1 字节载荷装不下 SOC");
+        card.TrendBuffer.Count.Should().Be(1);
+        LastSample(card).HasValue.Should().BeFalse("不可解码时段必须记录为缺口");
+        double.IsNaN(LastSample(card).Value).Should().BeTrue();
+    }
+
+    [Fact]
+    public void Fresh_Decodable_Sample_Records_Value_And_Notifies_TrendRevision()
+    {
+        using var h = new BenchPanelHarness();
+        var card = h.AddMonitorCard(BenchControlKind.Trend);
+        var notified = new List<string?>();
+        card.PropertyChanged += (_, e) => notified.Add(e.PropertyName);
+        h.PushBaseline(new byte[] { 0x64, 0, 0, 0, 0, 0, 0, 0 });   // raw 100 → 10.0
+
+        h.Vm.RefreshFeedback();
+
+        var sample = LastSample(card);
+        sample.HasValue.Should().BeTrue();
+        sample.Value.Should().BeApproximately(10.0, 0.001);
+        sample.TimestampMs.Should().BeLessThanOrEqualTo(h.Now,
+            "样本时间戳必须来自注入时钟，不得晚于当前时刻");
+        notified.Should().Contain(nameof(BenchCardViewModel.TrendRevision),
+            "缓冲推进后必须通知视图重绘（Task 4 移交的通知职责）");
+    }
+
+    [Fact]
+    public void Stale_Frame_Samples_Gap_After_Timeout()
+    {
+        // spec §5.1：stale 也是「没有可信数据」，否则老值会画成一段有效平线。
+        using var h = new BenchPanelHarness();
+        var card = h.AddMonitorCard(BenchControlKind.Trend);
+        h.PushBaseline(new byte[] { 0x64, 0, 0, 0, 0, 0, 0, 0 });
+        h.Vm.RefreshFeedback();
+        LastSample(card).HasValue.Should().BeTrue("前提：新鲜帧应有有效样本");
+
+        h.Advance(5000);                              // 默认阈值 3×1000ms → 已停更
+        h.Vm.RefreshFeedback();
+
+        LastSample(card).HasValue.Should().BeFalse("停更时段的采样必须是缺口，不能连成平线");
+    }
+
+    [Fact]
+    public void Numeric_Card_Does_Not_Sample_Trend_Buffer()
+    {
+        using var h = new BenchPanelHarness();
+        var card = h.AddMonitorCard();                // 默认形态（大号读数）
+        h.PushBaseline(new byte[] { 0x64, 0, 0, 0, 0, 0, 0, 0 });
+
+        h.Vm.RefreshFeedback();
+
+        card.TrendBuffer.Count.Should().Be(0, "非趋势卡不得写入趋势缓冲");
+    }
+
+    [Fact]
+    public void Channel_Switch_Clears_Trend_Buffers()
+    {
+        using var h = new BenchPanelHarness();
+        var card = h.AddMonitorCard(BenchControlKind.Trend);
+        h.PushBaseline(new byte[8]);
+        h.Vm.RefreshFeedback();
+        card.TrendBuffer.Count.Should().BeGreaterThan(0);
+
+        h.SwitchChannel();
+
+        card.TrendBuffer.Count.Should().Be(0,
+            "通道切换后旧总线数据不可信，必须清空（spec §5.4）");
+    }
+
+    [Fact]
+    public void Channel_Switch_Clears_Buffer_Even_After_Card_Left_Trend_Kind()
+    {
+        // 卡从趋势切走时缓冲仍留着旧样本；切回趋势前若换了通道，旧总线数据不得复活。
+        using var h = new BenchPanelHarness();
+        var card = h.AddMonitorCard(BenchControlKind.Trend);
+        h.PushBaseline(new byte[8]);
+        h.Vm.RefreshFeedback();
+        card.UserControlKind = BenchControlKind.Gauge;
+        card.TrendBuffer.Count.Should().BeGreaterThan(0, "前提：切走形态不会立刻丢缓冲");
+
+        h.SwitchChannel();
+
+        card.TrendBuffer.Count.Should().Be(0, "通道切换必须清掉所有卡的旧总线样本");
+    }
+
+    [Fact]
+    public void Sampling_Advances_Latest_Timestamp_Even_When_Stale()
+    {
+        using var h = new BenchPanelHarness();
+        var card = h.AddMonitorCard(BenchControlKind.Trend);
+        h.PushBaseline(new byte[] { 0x64, 0, 0, 0, 0, 0, 0, 0 });
+
+        h.Vm.RefreshFeedback();
+        var firstLatest = LatestTimestamp(card);
+
+        h.Advance(1000);                              // 时间推进 1s，快照仍在
+        h.Vm.RefreshFeedback();
+        var secondLatest = LatestTimestamp(card);
+        secondLatest.Should().BeGreaterThan(firstLatest,
+            "每拍采样必须推进 latest，Task 7 的时间窗锚点依赖它");
+
+        h.Advance(5000);                              // 快照变 stale，仍无新帧
+        h.Vm.RefreshFeedback();
+        var staleLatest = LatestTimestamp(card);
+        staleLatest.Should().BeGreaterThan(secondLatest,
+            "停更期间 latest 必须继续推进，否则趋势时间窗停在旧时刻");
+
+        h.DropFrameSnapshot();                        // 快照也没了
+        h.Advance(1000);
+        h.Vm.RefreshFeedback();
+        LatestTimestamp(card).Should().BeGreaterThan(staleLatest,
+            "快照缺失期间 latest 同样必须推进");
+    }
+
+    private static BenchTrendSample LastSample(BenchCardViewModel card)
+    {
+        var samples = new BenchTrendSample[card.TrendBuffer.Count];
+        card.TrendBuffer.CopyTo(samples);
+        return samples[^1];
+    }
+
+    private static long LatestTimestamp(BenchCardViewModel card)
+    {
+        var samples = new BenchTrendSample[card.TrendBuffer.Count];
+        card.TrendBuffer.CopyTo(samples);
+        return samples[^1].TimestampMs;
+    }
 }

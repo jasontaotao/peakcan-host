@@ -1045,7 +1045,23 @@ public sealed partial class BenchPanelViewModel : ObservableObject
 
         // 通道切换/断开：旧通道的快照不得再参与反馈/回填（先清快照再换订阅集）。
         _hub.Clear();
+        // 趋势同理：新旧总线的同名报文数据混合会画出假信号（spec §5.4 第 5 条）。
+        ClearTrendBuffers();
         EnsureSubscriptions();
+    }
+
+    /// <summary>
+    /// 通道切换时清空全部趋势缓冲。不按当前形态过滤：卡可能刚从趋势切走，
+    /// 缓冲里仍留着旧总线的样本，切回趋势时必须从空开始（spec §5.4 第 5 条）。
+    /// </summary>
+    private void ClearTrendBuffers()
+    {
+        foreach (var group in Groups)
+            foreach (var card in group.Cards)
+            {
+                card.TrendBuffer.Clear();
+                card.NotifyTrendRevision();
+            }
     }
 
     /// <summary>
@@ -1209,17 +1225,27 @@ public sealed partial class BenchPanelViewModel : ObservableObject
     /// </summary>
     public void RefreshFeedback()
     {
+        // 一拍只取一次时钟：反馈时延与趋势时间戳必须来自同一时刻。
+        var nowMs = _now();
+
         // 状态区「最后发送 X.XXs 前」按 33ms 节拍刷新；只在文案变化时发通知。
         UpdateLastSendAgeText();
 
         var doc = _dbc.Current;
-        if (doc is null) return;
+        if (doc is null)
+        {
+            // 出口 1：无 DBC。仍要记录缺口，否则趋势画不出停更时段（spec §5.1）。
+            SampleTrends(hasValue: false, value: 0, nowMs);
+            return;
+        }
 
         var channel = _sendService.ActiveChannel?.Id;
         if (channel is null)
         {
+            // 出口 2：无活动通道。
             foreach (var group in Groups)
                 foreach (var card in group.Cards) card.MarkStale();
+            SampleTrends(hasValue: false, value: 0, nowMs);
             return;
         }
 
@@ -1228,7 +1254,9 @@ public sealed partial class BenchPanelViewModel : ObservableObject
             var key = BenchCyclicScheduler.FrameKeyOf(group.Message, channel.Value);
             if (!_hub.TryRead(key, out var snap))
             {
+                // 出口 3：该报文没有快照。
                 foreach (var card in group.Cards) card.MarkStale();
+                SampleTrendsForGroup(group, hasValue: false, value: 0, nowMs);
                 continue;
             }
 
@@ -1242,7 +1270,7 @@ public sealed partial class BenchPanelViewModel : ObservableObject
                     muxRaw = (int)SignalDecoder.DecodeRaw(span, muxor);
             }
 
-            var ageMs = _now() - snap.ReceivedAtTickCount64;
+            var ageMs = nowMs - snap.ReceivedAtTickCount64;
             var cycle = group.Message.GenMsgCycleTimeMs ?? 1000u;
             var stale = ageMs > Math.Max(3L * cycle, 150L);
 
@@ -1252,13 +1280,59 @@ public sealed partial class BenchPanelViewModel : ObservableObject
                 // 分支未激活的卡不暴露别的分支的数据（卡片自己会把 FeedbackValue 置 null）。
                 var active = signal is not { IsMultiplexed: true } || signal.MultiplexValue == muxRaw;
                 card.SetBranchActive(active);
-                if (!active || signal is null) { card.MarkStale(); continue; }
+                if (!active || signal is null)
+                {
+                    // 出口 4：分支未激活——该卡此刻没有可信数据。
+                    card.MarkStale();
+                    SampleTrend(card, hasValue: false, value: 0, nowMs);
+                    continue;
+                }
                 // spec §8 L273：解码越界显示「—」，不得把上一帧的旧值灰着留在屏幕上。
-                if (!BenchCyclicScheduler.CanDecode(signal, span)) { card.MarkUndecodable(); continue; }
+                if (!BenchCyclicScheduler.CanDecode(signal, span))
+                {
+                    // 出口 5：位越界，解码不可信。
+                    card.MarkUndecodable();
+                    SampleTrend(card, hasValue: false, value: 0, nowMs);
+                    continue;
+                }
 
-                card.ApplyFeedback(SignalDecoder.Decode(span, signal), ageMs, stale);
+                // 只解码一次：同一拍的反馈值与趋势样本必须来自同一次解码。
+                var decoded = SignalDecoder.Decode(span, signal);
+                card.ApplyFeedback(decoded, ageMs, stale);
+                // spec §5.1：停更（stale）同样属于「没有可信数据」，曲线必须在此断开，
+                // 否则老值会被当成一段有效的平线画出来。
+                SampleTrend(card, hasValue: !stale, value: decoded, nowMs);
             }
         }
+    }
+
+    /// <summary>
+    /// 为所有趋势卡记录一个采样。必须在 <see cref="RefreshFeedback"/> 的
+    /// <b>每一条</b>提前返回路径上调用，否则停更时段不会留下缺口样本，
+    /// 曲线会把停更前后的有效点连成一条假线（spec §5.1）。
+    /// </summary>
+    private void SampleTrends(bool hasValue, double value, long nowMs)
+    {
+        foreach (var group in Groups)
+            foreach (var card in group.Cards)
+                SampleTrend(card, hasValue, value, nowMs);
+    }
+
+    /// <summary>单组采样（快照缺失时用）。</summary>
+    private static void SampleTrendsForGroup(
+        BenchGroupViewModel group, bool hasValue, double value, long nowMs)
+    {
+        foreach (var card in group.Cards)
+            SampleTrend(card, hasValue, value, nowMs);
+    }
+
+    /// <summary>单卡采样：非趋势卡直接跳过。</summary>
+    private static void SampleTrend(
+        BenchCardViewModel card, bool hasValue, double value, long nowMs)
+    {
+        if (card.EffectiveControlKind != BenchControlKind.Trend) return;
+        card.TrendBuffer.Append(nowMs, hasValue ? value : double.NaN, hasValue);
+        card.NotifyTrendRevision();
     }
 
     public void SaveLayout()
