@@ -489,9 +489,10 @@ public class UdsWindowTests
     //
     // DtcPanelViewModel 是 sealed，不能 NSubstitute；用 VM 上的 internal 测试钩子
     // 证明 OnWindowClosed 真的调到了 StopForWindowClose。删掉那句接线 → 本用例变红。
+    // （关窗后的取消语义由 DtcLifecycleSemanticsTests 覆盖，本用例只钉「接线 + 保留数据」。）
 
     [Fact]
-    public void Window_Closed_Stops_InFlight_Dtc_Work_But_Keeps_Data()
+    public void Window_Closed_Invokes_Dtc_StopForWindowClose_And_Keeps_Data()
     {
         RunSta(() =>
         {
@@ -508,7 +509,7 @@ public class UdsWindowTests
             win!.OnWindowClosed();
 
             stopped.Should().BeTrue(
-                "UdsWindow.OnWindowClosed 必须取消在途 DTC 读取（spec 3.7）");
+                "UdsWindow.OnWindowClosed 必须调用 Dtc.StopForWindowClose（spec 3.7）");
             dtc.Dtcs.Should().ContainSingle(
                 "关窗只取消在途操作，不丢弃已显示数据，供重开查看");
         });

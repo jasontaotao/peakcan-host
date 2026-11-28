@@ -9,10 +9,10 @@ namespace PeakCan.Host.App.Tests.ViewModels.Uds;
 
 /// <summary>
 /// DTC 面板生命周期方法的**语义**：关窗只取消、保留数据；上下文失效（断连/刷写）
-/// 取消并清空。接线在哪一层（UdsWindow / AppShellViewModel）由
-/// <c>UdsWindowTests</c> 与 <c>AppShellViewModelTests</c> 的接线用例负责。
+/// 取消并清空。<b>接线在哪一层</b>（UdsWindow / AppShellViewModel 是否真的调到了这些
+/// 方法）由 <c>UdsWindowTests</c> 与 <c>AppShellViewModelTests</c> 的接线用例负责。
 /// </summary>
-public sealed class DtcLifecycleWiringTests
+public sealed class DtcLifecycleSemanticsTests
 {
     /// <summary>响应会等待闸门；取消令牌有效（用来模拟关窗/断连打断在途读取）。</summary>
     private sealed class SlowClient : UdsClient
@@ -39,7 +39,7 @@ public sealed class DtcLifecycleWiringTests
         var vm = new DtcPanelViewModel(client);
 
         var inflight = vm.ReadDtcsCommand.ExecuteAsync(null);
-        vm.StopForWindowClose();          // UdsWindow.OnWindowClosed 必须调用这一条
+        vm.StopForWindowClose();          // 关窗语义：取消在途，但不丢弃已显示数据
         client.Gate.SetResult([0x02, 0xFF]);
 
         await inflight;

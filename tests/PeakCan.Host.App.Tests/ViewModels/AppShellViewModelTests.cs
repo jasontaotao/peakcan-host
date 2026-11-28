@@ -700,30 +700,40 @@ public class AppShellViewModelTests
 
     // ---- Task 13: 断连顺序必须「先失效，再拆连」（spec 3.7）----
     //
-    // DtcPanelViewModel 是 sealed，不能 NSubstitute；用 VM 上的 internal 测试钩子
-    // 证明 DisconnectAsync 真的在拆连前调用了 InvalidateForConnectionChange。
-    // 安全握手的用例靠**拆连被阻塞**的时序窗口证明失效发生在拆连之前，而不是
-    // 只在 ResetForConnectionChange 里补做——删掉任一句接线都会让对应用例变红。
+    // 两条用例都让通道的 DisconnectAsync 阻塞：在「拆连进行中」的窗口里检查
+    // 可观察状态。若把 ChannelFlow 的失效调用挪到 await 之后，阻塞窗口内状态
+    // 仍未清空 → 用例变红。安全握手同理，晚到的成功会先把「已解锁」写回。
 
     [Fact]
     public async Task DisconnectCommand_Invalidates_Dtc_Panel_Before_Teardown()
     {
-        var factory = new FakeChannelFactory();
-        var vm = NewVmWithFactory(factory);
+        var disconnectGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var channel = new BlockingDisconnectCanChannel(new ChannelId(0x51), disconnectGate);
+        var vm = NewVmWithFactory(new SingleChannelFactory(channel));
         vm.SelectedChannel = new ChannelInfo(0x51, "USB1");
         await vm.ConnectCommand.ExecuteAsync(null);
         vm.IsConnected.Should().BeTrue();
 
         var dtc = vm.UdsViewModelField().Dtc;
-        dtc.Dtcs.Add(new DtcRow { Code = 0x123456, Status = 0x01, Description = "stale" });
-        var invalidated = false;
-        dtc.OnInvalidateForConnectionChangeForTest = () => invalidated = true;
+        var stale = new DtcRow { Code = 0x123456, Status = 0x01, Description = "stale" };
+        dtc.Dtcs.Add(stale);
+        dtc.SelectedEcuDtc = stale;
 
-        await vm.DisconnectCommand.ExecuteAsync(null);
+        var disconnect = vm.DisconnectCommand.ExecuteAsync(null);
+        try
+        {
+            await channel.DisconnectStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
-        invalidated.Should().BeTrue(
-            "DisconnectAsync 必须在拆连前失效 DTC 面板，否则拆连窗口内的响应仍属有效代际");
-        dtc.Dtcs.Should().BeEmpty("断连必须清空 DTC 结果");
+            // 拆连被卡在通道 DisconnectAsync 内：失效若在拆连前发生，状态此刻已清空。
+            dtc.Dtcs.Should().BeEmpty(
+                "DisconnectAsync 必须在拆连前失效 DTC 面板，否则拆连窗口内的响应仍属有效代际");
+            dtc.SelectedEcuDtc.Should().BeNull("断连必须清掉 DTC 选中项");
+        }
+        finally
+        {
+            disconnectGate.SetResult();
+            await disconnect;
+        }
     }
 
     [Fact]
@@ -742,18 +752,23 @@ public class AppShellViewModelTests
         await client.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         var disconnect = vm.DisconnectCommand.ExecuteAsync(null);
-        await channel.DisconnectStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        try
+        {
+            await channel.DisconnectStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
-        // 拆连被卡在通道 DisconnectAsync 内：若前置失效存在，握手此刻应已取消；
-        // 若只在拆连后（ResetForConnectionChange）补做，晚到的成功会先把「已解锁」写回。
-        client.UnlockGate.SetResult(Array.Empty<byte>());
-        await handshake;
+            // 拆连被卡在通道 DisconnectAsync 内：若前置失效存在，握手此刻应已取消；
+            // 若只在拆连后（ResetForConnectionChange）补做，晚到的成功会先把「已解锁」写回。
+            client.UnlockGate.SetResult(Array.Empty<byte>());
+            await handshake;
 
-        uds.Session.GrantedSecurityLevel.Should().BeNull(
-            "拆连前必须先失效在途 0x27 握手，否则拆连窗口内晚到的成功会写回「已解锁」");
-
-        disconnectGate.SetResult();
-        await disconnect;
+            uds.Session.GrantedSecurityLevel.Should().BeNull(
+                "拆连前必须先失效在途 0x27 握手，否则拆连窗口内晚到的成功会写回「已解锁」");
+        }
+        finally
+        {
+            disconnectGate.SetResult();
+            await disconnect;
+        }
     }
 
     /// <summary>0x27 握手阻塞在闸门上，用于制造「在途握手 + 拆连」的时序窗口。</summary>
