@@ -323,9 +323,8 @@ public sealed partial class BenchPanelViewModel : ObservableObject
                 feedback: LatestFeedbackValue(message, signal, group.HasMux ? group.Branch : null));
             card.ValueOrArmChanged += (_, _) => OnCardChanged(group);
             // 加载/重建期间不落盘：_loadingLayout 挡 LoadLayout 的还原路径，
-            // _suppressGroupSync 挡 DBC 重载重绑（RebuildFromLayout 的建卡循环在它
-            // 自己置位之前，实际由外层 LoadLayout 的 _loadingLayout 保护——双闸门是
-            // 防御性写法，覆盖两条路径的交叉情形）。
+            // _suppressGroupSync 挡 DBC 重载重绑（HandleDbcLoaded → MaterializeUnmatchedSlots
+            // → RebuildFromLayout 这条链由它保护）。双闸门是防御性写法，覆盖两条路径的交叉情形。
             card.ControlKindChanged += (_, _) =>
             {
                 if (!_loadingLayout && !_suppressGroupSync) SaveLayout();
@@ -977,9 +976,8 @@ public sealed partial class BenchPanelViewModel : ObservableObject
                 feedback: LatestFeedbackValue(message, signal, group.HasMux ? group.Branch : null));
             card.ValueOrArmChanged += (_, _) => OnCardChanged(group);
             // 加载/重建期间不落盘：_loadingLayout 挡 LoadLayout 的还原路径，
-            // _suppressGroupSync 挡 DBC 重载重绑（RebuildFromLayout 的建卡循环在它
-            // 自己置位之前，实际由外层 LoadLayout 的 _loadingLayout 保护——双闸门是
-            // 防御性写法，覆盖两条路径的交叉情形）。
+            // _suppressGroupSync 挡 DBC 重载重绑（HandleDbcLoaded → MaterializeUnmatchedSlots
+            // → RebuildFromLayout 这条链由它保护）。双闸门是防御性写法，覆盖两条路径的交叉情形。
             card.ControlKindChanged += (_, _) =>
             {
                 if (!_loadingLayout && !_suppressGroupSync) SaveLayout();
@@ -1371,9 +1369,8 @@ public sealed partial class BenchPanelViewModel : ObservableObject
                 feedback: LatestFeedbackValue(message, signal, group.HasMux ? group.Branch : null));
             card.ValueOrArmChanged += (_, _) => OnCardChanged(group);
             // 加载/重建期间不落盘：_loadingLayout 挡 LoadLayout 的还原路径，
-            // _suppressGroupSync 挡 DBC 重载重绑（RebuildFromLayout 的建卡循环在它
-            // 自己置位之前，实际由外层 LoadLayout 的 _loadingLayout 保护——双闸门是
-            // 防御性写法，覆盖两条路径的交叉情形）。
+            // _suppressGroupSync 挡 DBC 重载重绑（HandleDbcLoaded → MaterializeUnmatchedSlots
+            // → RebuildFromLayout 这条链由它保护）。双闸门是防御性写法，覆盖两条路径的交叉情形。
             card.ControlKindChanged += (_, _) =>
             {
                 if (!_loadingLayout && !_suppressGroupSync) SaveLayout();

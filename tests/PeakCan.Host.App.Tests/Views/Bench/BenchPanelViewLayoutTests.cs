@@ -248,6 +248,26 @@ public class BenchPanelViewLayoutTests
     }
 
     [Fact]
+    public void Monitor_Card_Checks_Default_Form_When_No_User_Choice()
+    {
+        RunSta(() =>
+        {
+            // 监视卡未选形态时生效形态是 null，「大数字」（kind 也是 null）必须勾上。
+            // 若把 IsChecked 改成 `EffectiveControlKind == kind && kind is not null`，
+            // 这条会红——监视卡就再也看不出当前形态了。
+            var card = new BenchCardViewModel(
+                BenchCardRole.Mon, "M", "SOC", RangeSignal(), null, feedback: 42.0);
+            card.EffectiveControlKind.Should().BeNull("前置条件");
+
+            var items = BenchPanelView.BuildShapeMenu(card).Items.OfType<MenuItem>().ToArray();
+
+            items.Single(i => (string)i.Header == "大数字").IsChecked.Should().BeTrue(
+                "监视卡未选形态时勾的应是「大数字」");
+            items.Single(i => (string)i.Header == "表盘").IsChecked.Should().BeFalse();
+        });
+    }
+
+    [Fact]
     public void Default_Item_Clears_User_Choice()
     {
         RunSta(() =>
