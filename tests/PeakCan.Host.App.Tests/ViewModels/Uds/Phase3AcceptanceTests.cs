@@ -96,12 +96,15 @@ public sealed class Phase3AcceptanceTests
         await vm.ReadDtcsCommand.ExecuteAsync(null);
         var ecuRows = vm.Dtcs.ToList();
         ecuRows.Should().ContainSingle().Which.Code.Should().Be(0x0100AB);
+        vm.AvailabilityMask.Should().Be(0xFF);
 
         // ODX 目录刷新只改 SupportedDtcs；ECU 读取结果原样保留。
         vm.RefreshFromDatabase();
 
         vm.SupportedDtcs.Should().ContainSingle().Which.Code.Should().Be(0x0200CD);
         vm.Dtcs.Should().Equal(ecuRows);
+        vm.AvailabilityMask.Should().Be(0xFF,
+            "目录刷新不得动 ECU 区域的 availability（spec 3.5 失效矩阵）");
     }
 
     // 验收：合法 level 仅 0x01..0x7D 奇数；SendKey 回显依赖 level+1，故 0x7F/0x80 等一律拒绝。

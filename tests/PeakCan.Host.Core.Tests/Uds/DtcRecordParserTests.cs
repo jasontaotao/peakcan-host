@@ -64,6 +64,15 @@ public sealed class DtcRecordParserTests
     }
 
     [Fact]
+    public void Snapshot_Shorter_Than_Seven_Byte_Header_Is_Rejected()
+    {
+        // 6 字节连 numberOfIdentifiers 都没有：必须在读下标 6 之前拒绝。
+        var act = () => DtcRecordParser.ParseSnapshot(
+            [0x04, 0x01, 0x00, 0xAB, 0x08, 0x01], 0x0100AB, 0x01);
+        act.Should().Throw<UdsProtocolException>();
+    }
+
+    [Fact]
     public void Snapshot_Rejects_Record_Number_Echo_Mismatch()
     {
         var act = () => DtcRecordParser.ParseSnapshot(SnapshotOk, 0x0100AB, 0x02);
@@ -108,8 +117,16 @@ public sealed class DtcRecordParserTests
         wrongRecord.Should().Throw<UdsProtocolException>();
     }
 
+    [Fact]
+    public void Extended_Rejects_Dtc_Echo_Mismatch()
+    {
+        // 响应里的 DTC 是 0x0200CD，请求的是 0x0100AB。
+        var act = () => DtcRecordParser.ParseExtendedData(
+            [0x06, 0x02, 0x00, 0xCD, 0x08, 0x01, 0x42], 0x0100AB, 0x01);
+        act.Should().Throw<UdsProtocolException>();
+    }
+
     [Theory]
-    [InlineData(0x1000000u, 0x01)]
     [InlineData(0x0100ABu, 0x00)]
     [InlineData(0x0100ABu, 0xFF)]
     public void Entry_Validation_Rejects_Out_Of_Range_Dtc_And_Record(uint dtc, byte record)

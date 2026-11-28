@@ -41,5 +41,9 @@ public sealed class DtcRowStatusTests
         vm.Dtcs[1].StatusText.Should().Be("无置位");
         vm.Dtcs[1].Description.Should().Be("车身");   // 现有 ISO 分类回退，不改成原始码
         vm.Dtcs[0].StatusBits.Should().HaveCount(8);
+        // 状态 0x09 = bit0(testFailed) + bit3(confirmedDTC)：断言真正的置位下标，
+        // 而不只是「解出 8 个位」——否则位序错乱也能通过。
+        vm.Dtcs[0].StatusBits.Where(b => b.IsSet).Select(b => b.Index).Should().Equal(0, 3);
+        vm.Dtcs[0].StatusBits.Where(b => b.IsSet).Select(b => b.Mask).Should().Equal(0x01, 0x08);
     }
 }
