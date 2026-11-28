@@ -327,4 +327,169 @@ public sealed class BenchPanelFinalFixTests
 
         (await h.Vm.StartAsync(owner: null)).Should().BeFalse("关窗后不得沿用旧武装直接启动");
     }
+
+    // ---- 5 交付前收紧：武装口径 / 空白红条 / Factor=0 预检 ----
+
+    [Fact]
+    public void ArmedCount_Counts_Only_Sendable_Non_Mismatched_Ctrl_Cards()
+    {
+        using var h = new BenchPanelHarness(BenchPanelHarness.Doc(
+            Msg("BMS_Status", Sig("Good", 0, 8), Sig("Bad", 8, 8, min: 0, max: 0))));
+        h.Vm.AddSignals(new[] { (0x3A1u, "Good"), (0x3A1u, "Bad") }, BenchCardRole.Ctrl);
+        var group = h.Vm.Groups[0];
+        var good = group.Cards.Single(c => c.SignalName == "Good");
+        var bad = group.Cards.Single(c => c.SignalName == "Bad");
+        good.IsArmed = true;
+        bad.IsArmed = true;
+
+        group.ArmedCount.Should().Be(1, "不进入计划的武装卡不能被算作「武装卡」");
+
+        good.SetMismatch("原 0x3A1");
+        group.ArmedCount.Should().Be(0, "失配卡同样不进入计划");
+    }
+
+    [Fact]
+    public async Task Group_Pill_Does_Not_Claim_Running_When_Armed_Cards_Become_Invalid()
+    {
+        using var h = new BenchPanelHarness();
+        h.Vm.AddSignals(new[] { (0x3A1u, "SOC") }, BenchCardRole.Ctrl);
+        var group = h.Vm.Groups[0];
+        var card = group.Cards[0];
+        card.IsArmed = true;
+        (await h.Vm.StartAsync(null)).Should().BeTrue();
+        h.Vm.PollSchedulerStatus();
+        group.StatusText.Should().Be("周期中");
+
+        // DBC 重载后信号消失：卡失配、离开计划，组头不得再声称自己在发。
+        card.SetMismatch("原 0x3A1");
+        h.Vm.RefreshPlan();
+        h.Vm.PollSchedulerStatus();
+
+        group.StatusText.Should().Be("无武装卡", "胶囊优先级：无武装卡 高于 周期中（spec §5.2）");
+    }
+
+    [Fact]
+    public void Zero_Armed_Group_Is_Not_Blocked_For_Unencodable_Signal()
+    {
+        using var h = new BenchPanelHarness(BenchPanelHarness.Doc(
+            Msg("BMS_Status", Sig("Good", 0, 8), Sig("Bad", 8, 8, min: 0, max: 0))));
+        h.Vm.AddSignals(new[] { (0x3A1u, "Good"), (0x3A1u, "Bad") }, BenchCardRole.Ctrl);
+        h.PushBaseline(new byte[] { 0, 5, 0, 0, 0, 0, 0, 0 });
+
+        h.Vm.BuildPlan();
+
+        h.Vm.Groups[0].BlockedReason.Should().BeNull(
+            "没有武装卡时还没到「报文不可发送」这一步，红字只会误导");
+    }
+
+    [Fact]
+    public void Factor_Zero_Signal_Blocks_The_Message_Even_With_Zero_Baseline()
+    {
+        using var h = new BenchPanelHarness(BenchPanelHarness.Doc(
+            Msg("BMS_Status", Sig("Good", 0, 8), Sig("Bad", 8, 8, factor: 0))));
+        h.Vm.AddSignals(new[] { (0x3A1u, "Good"), (0x3A1u, "Bad") }, BenchCardRole.Ctrl);
+        h.Vm.Groups[0].Cards.Single(c => c.SignalName == "Good").IsArmed = true;
+        h.PushBaseline(new byte[8]);
+
+        var plan = h.Vm.BuildPlan();
+
+        plan!.Targets.Should().BeEmpty(
+            "编码器只要在值字典里看到 Factor=0 信号就抛异常（回填必然把它放进去）");
+        h.Vm.Groups[0].BlockedReason.Should().Contain("Factor=0").And.Contain("Bad");
+    }
+
+    [Fact]
+    public async Task Start_With_A_Blocked_Message_Explains_Why()
+    {
+        using var h = new BenchPanelHarness(BenchPanelHarness.Doc(
+            Msg("BMS_Status", Sig("Good", 0, 8), Sig("Bad", 8, 8, min: 0, max: 0))));
+        h.Vm.AddSignals(new[] { (0x3A1u, "Good") }, BenchCardRole.Ctrl);
+        h.Vm.Groups[0].Cards.Single().IsArmed = true;
+        h.PushBaseline(new byte[] { 0, 5, 0, 0, 0, 0, 0, 0 });
+
+        (await h.Vm.StartAsync(null)).Should().BeFalse();
+
+        h.Vm.StatusText.Should().Contain("未声明范围信号 Bad",
+            "有武装卡却起不了表时，必须说明是报文级阻塞，而不是「没有已武装的控制卡」");
+        h.Timers.CreatedCyclicTimers.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void Start_Tooltip_Distinguishes_Armed_But_Unsendable_Cards()
+    {
+        using var h = new BenchPanelHarness(BenchPanelHarness.Doc(
+            Msg("BMS_Status", Sig("Bad", 8, 8, min: 0, max: 0))));
+        h.Vm.AddSignals(new[] { (0x3A1u, "Bad") }, BenchCardRole.Ctrl);
+        h.Vm.Groups[0].Cards.Single().IsArmed = true;
+
+        h.Vm.CanStart.Should().BeFalse();
+        h.Vm.StartTooltip.Should().Contain("均不可发送",
+            "卡是武装的、只是不可发送，不能说「没有已武装的控制卡」");
+    }
+
+    [Fact]
+    public async Task SendOnce_On_A_Blocked_Message_Explains_Why()
+    {
+        using var h = new BenchPanelHarness(BenchPanelHarness.Doc(
+            Msg("BMS_Status", Sig("Good", 0, 8), Sig("Bad", 8, 8, min: 0, max: 0))));
+        h.Vm.AddSignals(new[] { (0x3A1u, "Good") }, BenchCardRole.Ctrl);
+        h.Vm.Groups[0].Cards.Single().IsArmed = true;
+        h.PushBaseline(new byte[] { 0, 5, 0, 0, 0, 0, 0, 0 });
+
+        await h.Vm.SendOnceCommand.ExecuteAsync(null);
+
+        h.Vm.StatusText.Should().Contain("未声明范围信号 Bad",
+            "单次发送与启动必须给出同一套阻塞原因");
+        h.SendService.Sent.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Blocked_Group_Pill_Says_Not_Sendable_While_Running()
+    {
+        using var h = new BenchPanelHarness(BenchPanelHarness.Doc(
+            Msg("BMS_Status", Sig("Good", 0, 8), Sig("Bad", 8, 8, min: 0, max: 0)),
+            new Message(0x3A2u, "BMS_Fine", 8, "ECU", new[] { Sig("Val", 0, 8) }, false, null)));
+        h.Vm.AddSignals(new[] { (0x3A1u, "Good"), (0x3A2u, "Val") }, BenchCardRole.Ctrl);
+        var blocked = h.Vm.Groups.Single(g => g.MessageName == "BMS_Status");
+        var fine = h.Vm.Groups.Single(g => g.MessageName == "BMS_Fine");
+        foreach (var card in blocked.Cards.Concat(fine.Cards)) card.IsArmed = true;
+        h.PushBaseline("BMS_Status", new byte[] { 0, 5, 0, 0, 0, 0, 0, 0 });
+
+        (await h.Vm.StartAsync(null)).Should().BeTrue();
+        h.Vm.PollSchedulerStatus();
+
+        blocked.BlockedReason.Should().NotBeNull();
+        blocked.StatusText.Should().Be("不可发送", "被阻塞的组根本没在发，不得显示周期中");
+        fine.StatusText.Should().Be("周期中");
+    }
+
+    [Fact]
+    public void Muxor_With_Zero_Range_And_NonZero_Branch_Blocks_The_Message()
+    {
+        var mux = new Message(0x3A3u, "BMS_Mux", 8, "ECU", new[]
+        {
+            new Signal("Mode", 0, 8, ByteOrder.LittleEndian, ValueType.Unsigned,
+                       1, 0, 0, 0, "", Array.Empty<string>(), IsMultiplexor: true),
+            new Signal("MuxA", 8, 8, ByteOrder.LittleEndian, ValueType.Unsigned,
+                       1, 0, 0, 255, "", Array.Empty<string>(),
+                       IsMultiplexed: true, MultiplexValue: (ushort?)1),
+        }, true, 0);
+        using var h = new BenchPanelHarness(BenchPanelHarness.Doc(mux));
+        h.Vm.AddSignals(new[] { (0x3A3u, "MuxA") }, BenchCardRole.Ctrl);
+        h.Vm.Groups[0].Cards.Single().IsArmed = true;
+
+        var plan = h.Vm.BuildPlan();
+
+        plan!.Targets.Should().BeEmpty("muxor 每拍都被写入分支值 1，[0|0] 范围必然越界");
+        h.Vm.Groups[0].BlockedReason.Should().Contain("Mode").And.Contain("分支值 1");
+    }
+
+    [Fact]
+    public void Muxed_Group_Exposes_The_Controlled_Signal_Name()
+    {
+        using var h = new BenchPanelHarness();
+        h.Vm.AddSignals(new[] { (0x3A3u, "MuxA") }, BenchCardRole.Ctrl);
+
+        h.Vm.Groups.Single().MuxorName.Should().Be("Mode", "组头要显示 `分支 Mode = [1 ▼]`");
+    }
 }

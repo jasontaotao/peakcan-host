@@ -40,6 +40,7 @@ public sealed partial class BenchGroupViewModel : ObservableObject
             OnPropertyChanged(nameof(DisplayId));
             OnPropertyChanged(nameof(Dlc));
             OnPropertyChanged(nameof(HasMux));
+            OnPropertyChanged(nameof(MuxorName));
 
             // 分支选项由报文定义派生：换报文即重算，避免组头选择器指向已不存在的分支。
             var options = BranchOptionsOf(value);
@@ -62,6 +63,14 @@ public sealed partial class BenchGroupViewModel : ObservableObject
 
     public byte Dlc => Message.Dlc;
     public bool HasMux => Message.IsMultiplexed;
+
+    /// <summary>组头分支选择器要说明自己控制的是哪个信号（spec §5.2 `分支 Group = [0 ▼]`）。</summary>
+    public string? MuxorName
+        => Message.IsMultiplexed
+           && Message.MultiplexorSignalIndex is { } index
+           && index < Message.Signals.Count
+            ? Message.Signals[index].Name
+            : null;
     public IReadOnlyList<ushort> BranchOptions { get; private set; } = Array.Empty<ushort>();
 
     public ObservableCollection<BenchCardViewModel> Cards { get; } = new();
@@ -86,7 +95,12 @@ public sealed partial class BenchGroupViewModel : ObservableObject
     /// </summary>
     [ObservableProperty] private bool _definitionChanged;
 
-    public int ArmedCount => Cards.Count(c => c.Role == BenchCardRole.Ctrl && c.IsArmed);
+    /// <summary>
+    /// **可发送**的武装控制卡数。必须排除失配与不可发送（[0|0] / Factor=0 /
+    /// 范围写反）的卡：它们不进入计划，若仍计入，组头会在实际没发的情况下
+    /// 显示「周期中」（spec §5.2 胶囊优先级：无武装卡 优先于 周期中）。
+    /// </summary>
+    public int ArmedCount => Cards.Count(c => c.IsInPlan);
 
     /// <summary>
     /// DBC 重载重绑：换报文并重算分支选项。旧分支在新报文里不存在时退回第一个分支，
@@ -121,7 +135,10 @@ public sealed partial class BenchGroupViewModel : ObservableObject
 
     private void OnCardPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName == nameof(BenchCardViewModel.IsArmed))
+        // ArmedCount 现在同时取决于武装、可发送性与失配态：三者任一变化都要重算。
+        if (e.PropertyName is nameof(BenchCardViewModel.IsArmed)
+            or nameof(BenchCardViewModel.IsSendable)
+            or nameof(BenchCardViewModel.IsMismatched))
         {
             OnPropertyChanged(nameof(ArmedCount));
         }

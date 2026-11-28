@@ -59,9 +59,6 @@
                 <TextBlock Text="{Binding EditError}" FontSize="10" Margin="0,2,0,0"
                            Foreground="{StaticResource Error}" TextWrapping="Wrap"
                            Visibility="{Binding EditError, Converter={StaticResource TextToVis}}" />
-                <TextBlock Text="{Binding SendableReason}" FontSize="10" Margin="0,2,0,0"
-                           Foreground="{StaticResource WarnText}"
-                           Visibility="{Binding SendableReason, Converter={StaticResource TextToVis}}" />
             </StackPanel>
         </DataTemplate>
 
@@ -208,6 +205,27 @@
                     <TextBlock Text="{Binding BranchTag}" FontSize="9" Margin="0,2,0,0"
                                Foreground="{StaticResource TextSecondary}"
                                Visibility="{Binding BranchTag, Converter={StaticResource TextToVis}}" />
+
+                    <!-- spec §6：不可发送的卡（[0|0] / Factor=0 / 范围写反）在卡头标注原因。
+                         失配卡已有自己的红字说明，不重复显示「信号不在 DBC 中」。 -->
+                    <TextBlock Text="{Binding SendableReason}" FontSize="10" Margin="0,2,0,0"
+                               Foreground="{StaticResource WarnText}" TextWrapping="Wrap">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="Visibility"
+                                        Value="{Binding SendableReason, Converter={StaticResource TextToVis}}" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding IsMismatched}" Value="True">
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                    </DataTrigger>
+                                    <!-- 监视卡不发送，禁发原因对它没有意义。 -->
+                                    <DataTrigger Binding="{Binding Role}" Value="Mon">
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
 
                     <!-- 值控件（监视卡与失配卡隐藏） -->
                     <ContentControl Content="{Binding}" Focusable="False">
@@ -367,6 +385,13 @@
                                     Visibility="{Binding HasMux, Converter={StaticResource BoolToVis}}">
                             <TextBlock Text="分支" FontSize="11" VerticalAlignment="Center"
                                        Foreground="{StaticResource TextSecondary}" />
+                            <!-- spec §5.2：`分支 Group = [0 ▼]` —— 必须点明受控的 muxor 信号。 -->
+                            <TextBlock Text="{Binding MuxorName}" FontSize="11" Margin="3,0,0,0"
+                                       VerticalAlignment="Center"
+                                       Foreground="{StaticResource TextSecondary}" />
+                            <TextBlock Text="=" FontSize="11" Margin="3,0,0,0"
+                                       VerticalAlignment="Center"
+                                       Foreground="{StaticResource TextSecondary}" />
                             <ComboBox ItemsSource="{Binding BranchOptions}"
                                       SelectedItem="{Binding Branch, Mode=TwoWay}"
                                       Width="56" Margin="4,0,0,0" />
@@ -385,6 +410,11 @@
                                             <Setter Property="BorderBrush" Value="{StaticResource Ok}" />
                                         </DataTrigger>
                                         <DataTrigger Binding="{Binding StatusText}" Value="编码失败">
+                                            <Setter Property="Background" Value="{StaticResource ErrorBg}" />
+                                            <Setter Property="BorderBrush" Value="{StaticResource Error}" />
+                                        </DataTrigger>
+                                        <!-- 报文级阻塞（[0|0] / Factor=0 + 非零基线）：组发不出去。 -->
+                                        <DataTrigger Binding="{Binding StatusText}" Value="不可发送">
                                             <Setter Property="Background" Value="{StaticResource ErrorBg}" />
                                             <Setter Property="BorderBrush" Value="{StaticResource Error}" />
                                         </DataTrigger>

@@ -203,7 +203,10 @@ public sealed partial class BenchPanelViewModel : ObservableObject
         {
             if (IsRunning) return "周期发送中";
             if (_sendService.ActiveChannel is null) return "无活动通道";
-            if (!HasArmedCtrlCard) return "没有已武装的控制卡";
+            if (!HasArmedCtrlCard)
+                return HasAnyArmedCtrlCard
+                    ? "已武装的卡均不可发送（原因见卡片）"
+                    : "没有已武装的控制卡";
             return null;
         }
     }
@@ -214,8 +217,15 @@ public sealed partial class BenchPanelViewModel : ObservableObject
     /// <summary>空态判定：DBC 是否已加载（spec §5.1 两种空态）。</summary>
     public bool HasDbc => _dbc.Current is not null;
 
-    private bool HasArmedCtrlCard => Groups.Any(g => !g.IsStopped
-        && g.Cards.Any(c => c.Role == BenchCardRole.Ctrl && c.IsArmed && !c.IsMismatched && c.IsSendable));
+    /// <summary>与组头胶囊共用同一口径（<see cref="BenchGroupViewModel.ArmedCount"/>）：能进计划的武装卡才算。</summary>
+    private bool HasArmedCtrlCard => Groups.Any(g => !g.IsStopped && g.ArmedCount > 0);
+
+    /// <summary>
+    /// 用户有没有武装过任何控制卡（不管能不能发）。只用于把 Tooltip 的
+    /// 「没有已武装的控制卡」和「武装了但都不可发送」区分开（spec §5.1 写明原因）。
+    /// </summary>
+    private bool HasAnyArmedCtrlCard => Groups.Any(g => !g.IsStopped
+        && g.Cards.Any(c => c.Role == BenchCardRole.Ctrl && c.IsArmed));
 
     partial void OnSelectedCardChanged(BenchCardViewModel? oldValue, BenchCardViewModel? newValue)
     {
@@ -456,8 +466,7 @@ public sealed partial class BenchPanelViewModel : ObservableObject
             foreach (var card in group.Cards)
             {
                 // 武装后又被重载变成不可发送的卡不得进入计划：否则整组每拍编码失败。
-                if (card.Role != BenchCardRole.Ctrl || !card.IsArmed || card.IsMismatched || !card.IsSendable)
-                    continue;
+                if (!card.IsInPlan) continue;
                 armed ??= new Dictionary<string, double>(StringComparer.Ordinal);
                 armed[card.SignalName] = card.Value;
             }
@@ -493,20 +502,49 @@ public sealed partial class BenchPanelViewModel : ObservableObject
     /// </summary>
     private string? BlockedReasonFor(BenchGroupViewModel group, ChannelId channel)
     {
+        // 组里没有可发送的武装卡时它本就不会发：别把「本面板无法发送」的红字
+        // 打在空组头上（用户还没武装，红字只会误导）。
+        if (group.ArmedCount == 0) return null;
+
         var message = group.Message;
+        var branch = group.HasMux ? group.Branch : null;
+
+        // Factor=0 是无条件的：编码器只要在值字典里看到该信号就抛
+        // DbcSignalConfigurationException（见 hil-core PhysicalToRawBits），而回填
+        // 每条路径都会把它放进字典 —— 报文必然每拍失败。spec §6 原文写「基线值
+        // 非 0 时」，但那条前提对 Factor=0 不成立；按 §14 的目标（不可发送、不每拍
+        // 重试）在这里直接判死。muxor 不跳过：它每拍都被分支值写进字典。
+        foreach (var signal in message.Signals)
+        {
+            if (signal.IsMultiplexed && signal.MultiplexValue != branch) continue;
+            if (signal.Factor == 0)
+                return $"报文含 Factor=0 信号 {signal.Name}，本面板无法发送";
+        }
+
+        // muxor 不在回填集合里，但每拍都会被写入分支值：muxor 自身 [0|0] 且分支非 0
+        // 时编码必然越界（与 [0|0] 同一条规则，只是取值来自分支选择器）。
+        // 与基线无关，放在读 hub 之前。
+        if (message.IsMultiplexed
+            && message.MultiplexorSignalIndex is { } muxorIndex
+            && muxorIndex < message.Signals.Count)
+        {
+            var muxor = message.Signals[muxorIndex];
+            if (muxor.Min == 0 && muxor.Max == 0 && branch is { } selected && selected != 0)
+                return $"报文含未声明范围信号 {muxor.Name}（分支值 {selected}≠0），本面板无法发送";
+        }
+
         if (!_hub.TryRead(BenchCyclicScheduler.FrameKeyOf(message, channel), out var snapshot))
             return null;
 
         var span = snapshot.Data.Span;
-        var branch = group.HasMux ? group.Branch : null;
         foreach (var signal in message.Signals)
         {
             // muxor 由组头分支覆盖；非当前分支的信号不会被编码。
             if (signal.IsMultiplexor) continue;
             if (signal.IsMultiplexed && signal.MultiplexValue != branch) continue;
 
-            var unencodable = (signal.Min == 0 && signal.Max == 0) || signal.Factor == 0;
-            if (!unencodable || !BenchCyclicScheduler.CanDecode(signal, span)) continue;
+            if (signal.Min != 0 || signal.Max != 0) continue;
+            if (!BenchCyclicScheduler.CanDecode(signal, span)) continue;
 
             var value = SignalDecoder.Decode(span, signal);
             if (value == 0) continue;
@@ -535,6 +573,17 @@ public sealed partial class BenchPanelViewModel : ObservableObject
             changed = true;
         }
         if (changed) RefreshPlan();
+    }
+
+    /// <summary>所有组的报文级阻塞原因（去空去重）；没有阻塞时 null。启动与单次发送共用。</summary>
+    private string? BlockedReasonsOrNull()
+    {
+        var reasons = Groups
+            .Select(g => g.BlockedReason)
+            .Where(reason => reason is not null)
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+        return reasons.Length == 0 ? null : string.Join("；", reasons);
     }
 
     /// <summary>重新发布计划快照（武装/值/分支/停发恢复都必须走这里）。</summary>
@@ -606,9 +655,10 @@ public sealed partial class BenchPanelViewModel : ObservableObject
 
         RefreshPlan();
         // 空计划不是「发送失败」：调度器不会碰总线，必须给出可区分的原因。
+        // 与启动路径同口径：整报文被阻塞时说明阻塞原因，别只报「没有可发送的报文」。
         if (PlanSnapshot is { Targets.Count: 0 })
         {
-            StatusText = "没有可发送的报文";
+            StatusText = BlockedReasonsOrNull() ?? "没有可发送的报文";
             SetStatusError(true);
             return;
         }
@@ -751,7 +801,8 @@ public sealed partial class BenchPanelViewModel : ObservableObject
             }
             if (plan is null || plan.Targets.Count == 0)
             {
-                StatusText = "没有已武装的控制卡";
+                // 有武装卡但整报文被阻塞时，说「没有已武装的控制卡」会把人指向错误的修法。
+                StatusText = BlockedReasonsOrNull() ?? "没有已武装的控制卡";
                 return false;
             }
 
@@ -1072,8 +1123,11 @@ public sealed partial class BenchPanelViewModel : ObservableObject
                         ? cardError
                         : null;
             }
+            // 报文级阻塞的组被排除出计划：不能再说「周期中」（spec §5.2 没有这个态，
+            // 但它与「编码失败」同类——组里发不出去，必须如实标出来）。
             group.StatusText = group.IsStopped ? "已停发"
                 : group.Error is not null ? "编码失败"
+                : group.BlockedReason is not null ? "不可发送"
                 : group.ArmedCount == 0 ? "无武装卡"
                 : status.IsRunning ? "周期中" : "未启动";
         }

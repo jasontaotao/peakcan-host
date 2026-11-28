@@ -213,6 +213,35 @@ public sealed class WindowHostServiceTests : IDisposable
         });
     }
 
+    /// <summary>spec §12 第 8 条：新增的 <see cref="WindowKey.BenchPanel"/> 也要走
+    /// 与 UDS/HIL 相同的几何 round-trip（几何持久化是 §4 范围第 8 项）。</summary>
+    [Fact]
+    public void BenchPanel_Key_RoundTrips_Geometry()
+    {
+        RunSta(() =>
+        {
+            var store = new WindowStateStore(NullLogger<WindowStateStore>.Instance, TempPath());
+            var win1 = new Window { Width = 902, Height = 612, Left = 100, Top = 200 };
+
+            WindowHostService.SaveState(win1, WindowKey.BenchPanel, store);
+
+            // 位置断言打在持久化值上：ApplyStoredState 末尾的 ClampToVirtualScreen
+            // 会把 Top 夹到屏幕高度以内（CI 常见 1024×768），断言窗口位置会随环境变红。
+            var saved = store.Get(WindowKey.BenchPanel);
+            saved.Should().NotBeNull();
+            saved!.Width.Should().Be(902);
+            saved.Height.Should().Be(612);
+            saved.Left.Should().Be(100);
+            saved.Top.Should().Be(200);
+
+            var win2 = new Window();
+            WindowHostService.ApplyStoredState(win2, WindowKey.BenchPanel, store);
+
+            win2.Width.Should().Be(902);
+            win2.Height.Should().Be(612);
+        });
+    }
+
     [Fact]
     public void SaveState_ThenApplyStoredState_RoundTrips()
     {

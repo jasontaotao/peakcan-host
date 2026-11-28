@@ -80,6 +80,14 @@ public sealed partial class BenchCardViewModel : ObservableObject
     public string SignalName => _signalName;
     public BenchControlKind ControlKind { get; private set; }
     public bool IsSendable { get; private set; }
+
+    /// <summary>
+    /// 是否进入发送计划：控制卡 + 已武装 + 未失配 + 可发送。
+    /// 组头计数（<see cref="BenchGroupViewModel.ArmedCount"/>）与计划构建共用这一个谓词，
+    /// 避免两处各写一份条件后在维护时分叉。
+    /// 注意：这是无变更通知的计算属性，只供代码读取，不要直接绑定到 UI。
+    /// </summary>
+    public bool IsInPlan => Role == BenchCardRole.Ctrl && IsArmed && IsSendable && !IsMismatched;
     public string? SendableReason { get; private set; }
     public string? BranchTag { get; private set; }
 
