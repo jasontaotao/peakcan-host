@@ -322,8 +322,10 @@ public sealed partial class BenchPanelViewModel : ObservableObject
                 role, message.Name, signal.Name, signal, Tables,
                 feedback: LatestFeedbackValue(message, signal, group.HasMux ? group.Branch : null));
             card.ValueOrArmChanged += (_, _) => OnCardChanged(group);
-            // 加载/重建期间不落盘：_loadingLayout 挡布局还原，_suppressGroupSync 挡 DBC 重载重绑。
-            // 两个闸门都要判——RebuildFromLayout 只置后者，漏判会让重建中途写回半成品布局。
+            // 加载/重建期间不落盘：_loadingLayout 挡 LoadLayout 的还原路径，
+            // _suppressGroupSync 挡 DBC 重载重绑（RebuildFromLayout 的建卡循环在它
+            // 自己置位之前，实际由外层 LoadLayout 的 _loadingLayout 保护——双闸门是
+            // 防御性写法，覆盖两条路径的交叉情形）。
             card.ControlKindChanged += (_, _) =>
             {
                 if (!_loadingLayout && !_suppressGroupSync) SaveLayout();
@@ -974,8 +976,10 @@ public sealed partial class BenchPanelViewModel : ObservableObject
                 slot.Saved.Role, message.Name, slot.Saved.SignalName, signal, doc.ValueTables,
                 feedback: LatestFeedbackValue(message, signal, group.HasMux ? group.Branch : null));
             card.ValueOrArmChanged += (_, _) => OnCardChanged(group);
-            // 加载/重建期间不落盘：_loadingLayout 挡布局还原，_suppressGroupSync 挡 DBC 重载重绑。
-            // 两个闸门都要判——RebuildFromLayout 只置后者，漏判会让重建中途写回半成品布局。
+            // 加载/重建期间不落盘：_loadingLayout 挡 LoadLayout 的还原路径，
+            // _suppressGroupSync 挡 DBC 重载重绑（RebuildFromLayout 的建卡循环在它
+            // 自己置位之前，实际由外层 LoadLayout 的 _loadingLayout 保护——双闸门是
+            // 防御性写法，覆盖两条路径的交叉情形）。
             card.ControlKindChanged += (_, _) =>
             {
                 if (!_loadingLayout && !_suppressGroupSync) SaveLayout();
@@ -1366,8 +1370,10 @@ public sealed partial class BenchPanelViewModel : ObservableObject
                 saved.Role, message.Name, saved.SignalName, signal, Tables,
                 feedback: LatestFeedbackValue(message, signal, group.HasMux ? group.Branch : null));
             card.ValueOrArmChanged += (_, _) => OnCardChanged(group);
-            // 加载/重建期间不落盘：_loadingLayout 挡布局还原，_suppressGroupSync 挡 DBC 重载重绑。
-            // 两个闸门都要判——RebuildFromLayout 只置后者，漏判会让重建中途写回半成品布局。
+            // 加载/重建期间不落盘：_loadingLayout 挡 LoadLayout 的还原路径，
+            // _suppressGroupSync 挡 DBC 重载重绑（RebuildFromLayout 的建卡循环在它
+            // 自己置位之前，实际由外层 LoadLayout 的 _loadingLayout 保护——双闸门是
+            // 防御性写法，覆盖两条路径的交叉情形）。
             card.ControlKindChanged += (_, _) =>
             {
                 if (!_loadingLayout && !_suppressGroupSync) SaveLayout();

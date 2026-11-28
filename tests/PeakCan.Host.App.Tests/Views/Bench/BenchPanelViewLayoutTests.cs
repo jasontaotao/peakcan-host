@@ -122,9 +122,9 @@ public class BenchPanelViewLayoutTests
     }
 
     // Signal 是位置记录，不支持对象初始化器；Length 是 byte。
-    private static Signal RangeSignal(double min = 0, double max = 100)
+    private static Signal RangeSignal(double min = 0, double max = 100, double factor = 1)
         => new("SOC", 0, 8, ByteOrder.LittleEndian, ValueType.Unsigned,
-               1, 0, min, max, "", Array.Empty<string>());
+               factor, 0, min, max, "", Array.Empty<string>());
 
     private static string[] Headers(BenchCardViewModel card)
         => BenchPanelView.BuildShapeMenu(card).Items.OfType<MenuItem>()
@@ -196,6 +196,25 @@ public class BenchPanelViewLayoutTests
     }
 
     [Fact]
+    public void Slider_Item_Is_Enabled_For_Control_Card_With_Valid_Range()
+    {
+        RunSta(() =>
+        {
+            // 控制卡 + 有效量程：滑块必须可用。
+            // 这条是判据的回归锁——若有人把 HasUsableRange 换成 CanShowGraphical，
+            // 控制卡的 CanShowGraphical 恒为 false，滑块会被误禁用，这条会红。
+            var card = new BenchCardViewModel(
+                BenchCardRole.Ctrl, "M", "SOC", RangeSignal(min: 0, max: 100), null, feedback: 42.0);
+
+            var slider = BenchPanelView.BuildShapeMenu(card).Items.OfType<MenuItem>()
+                .Single(i => (string)i.Header == "滑块");
+
+            slider.IsEnabled.Should().BeTrue(
+                "控制卡 + 有效量程时滑块必须可用；CanShowGraphical 在控制卡上恒 false，不能用它判");
+        });
+    }
+
+    [Fact]
     public void Current_Form_Is_Checked()
     {
         RunSta(() =>
@@ -207,6 +226,24 @@ public class BenchPanelViewLayoutTests
 
             items.Single(i => (string)i.Header == "填充条").IsChecked.Should().BeTrue();
             items.Single(i => (string)i.Header == "表盘").IsChecked.Should().BeFalse();
+        });
+    }
+
+    [Fact]
+    public void Control_Card_Checks_Derived_Form_When_No_User_Choice()
+    {
+        RunSta(() =>
+        {
+            // factor 0.5 → Resolve 推导为 Slider
+            var card = new BenchCardViewModel(
+                BenchCardRole.Ctrl, "M", "SOC", RangeSignal(factor: 0.5), null, feedback: 42.0);
+            card.EffectiveControlKind.Should().Be(BenchControlKind.Slider, "前置条件");
+
+            var items = BenchPanelView.BuildShapeMenu(card).Items.OfType<MenuItem>().ToArray();
+
+            items.Single(i => (string)i.Header == "滑块").IsChecked.Should().BeTrue(
+                "控制卡未选形态时，勾的应是 DBC 推导出的生效形态");
+            items.Single(i => (string)i.Header == "数值框").IsChecked.Should().BeFalse();
         });
     }
 
@@ -224,6 +261,37 @@ public class BenchPanelViewLayoutTests
             defaultItem.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
 
             card.UserControlKind.Should().BeNull("「大数字」代表清除用户选择、回到 DBC 推导");
+        });
+    }
+
+    [Fact]
+    public void Clicking_Gauge_Item_Sets_User_Choice()
+    {
+        RunSta(() =>
+        {
+            var card = new BenchCardViewModel(
+                BenchCardRole.Mon, "M", "SOC", RangeSignal(), null, feedback: 42.0);
+            var gaugeItem = BenchPanelView.BuildShapeMenu(card).Items.OfType<MenuItem>()
+                .Single(i => (string)i.Header == "表盘");
+
+            gaugeItem.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+
+            card.UserControlKind.Should().Be(BenchControlKind.Gauge,
+                "点击必须写入形态，不能全写成 null");
+        });
+    }
+
+    [Fact]
+    public void Monitor_Menu_Has_Separator_After_Default_Item()
+    {
+        RunSta(() =>
+        {
+            var card = new BenchCardViewModel(
+                BenchCardRole.Mon, "M", "SOC", RangeSignal(), null, feedback: 42.0);
+            var items = BenchPanelView.BuildShapeMenu(card).Items.OfType<object>().ToArray();
+
+            items.Should().HaveCount(5, "大数字 + 分隔符 + 表盘 + 填充条 + 趋势");
+            items[1].Should().BeOfType<Separator>();
         });
     }
 }

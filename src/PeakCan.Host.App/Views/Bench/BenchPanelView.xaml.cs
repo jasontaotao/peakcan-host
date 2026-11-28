@@ -276,7 +276,10 @@ public partial class BenchPanelView
         {
             Header = header,
             IsCheckable = true,
-            IsChecked = card.UserControlKind == kind,
+            // 勾「当前生效项」而非「用户选择」：控制卡未选形态时生效形态是 DBC 推导值，
+            // 用 UserControlKind 会让四项全不勾，用户看不到现在是哪个形态（spec §7.2）。
+            // 监视卡未选时 EffectiveControlKind 为 null，「大数字」仍正确勾上。
+            IsChecked = card.EffectiveControlKind == kind,
         };
 
         // 表盘、填充条、滑块需要可用量程；其余项始终可用。
@@ -313,13 +316,20 @@ public partial class BenchPanelView
         }
 
         // 重建而非复用：卡片在两次打开之间可能换了角色相容性（DBC 重载改了量程）。
+        // 先加后删：Items.Clear() 会让 HasItems 瞬时为 false，MenuItem.UpdateRole 把角色
+        // 从 SubmenuHeader 打回 SubmenuItem，主题模板切到无 Popup 的模板（子菜单可能闪一下
+        // 或直接关掉）。先加入新项再移除旧项，HasItems 全程为 true。
         var built = BuildShapeMenu(card);
-        menuItem.Items.Clear();
+        var stale = menuItem.Items.OfType<object>().ToArray();
         foreach (var item in built.Items.OfType<object>().ToArray())
         {
             // 先摘离旧父级再挂到新菜单，否则会抛「元素已有父级」。
             built.Items.Remove(item);
             menuItem.Items.Add(item);
+        }
+        foreach (var item in stale)
+        {
+            menuItem.Items.Remove(item);
         }
     }
 }
