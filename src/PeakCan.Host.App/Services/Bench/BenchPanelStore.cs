@@ -15,7 +15,7 @@ public sealed partial class BenchPanelStore
     /// <summary>与 HilPanelStateStore 一致的上限：超过即视为损坏，空面板 + 提示。</summary>
     public const long MaxLoadFileBytes = 1 * 1024 * 1024;
 
-    private const int CurrentVersion = 1;
+    private const int CurrentVersion = 2;
     private const int DefaultPeriodMs = 100;
     private const int MinPeriodMs = 1;
     private const int MaxPeriodMs = 60000;
@@ -47,9 +47,17 @@ public sealed partial class BenchPanelStore
     /// <summary>最近一次 <see cref="Load"/> 是否因损坏/超限/版本不符而重置。</summary>
     public bool WasReset { get; private set; }
 
+    /// <summary>
+    /// 本次 <see cref="Load"/> 中控件形态无法识别、已回落默认值的卡片。
+    /// 每次 Load 重新收集，不累积。供面板顶部提示与诊断日志使用。
+    /// </summary>
+    public IReadOnlyList<(string MessageName, string SignalName)> UnrecognizedControlKinds { get; private set; }
+        = Array.Empty<(string, string)>();
+
     public BenchPanelLayout Load()
     {
         WasReset = false;
+        UnrecognizedControlKinds = Array.Empty<(string, string)>();
         try
         {
             if (!File.Exists(_path)) return BenchPanelLayout.Empty;
@@ -64,21 +72,27 @@ public sealed partial class BenchPanelStore
 
             var json = File.ReadAllText(_path);
             var file = JsonSerializer.Deserialize<LayoutFile>(json, JsonOpts);
-            if (file is null || file.Version != CurrentVersion)
+            // 缺失 version 时 STJ 给 0，按不支持版本重置（手写/损坏文件不猜测）。
+            if (file is null || file.Version < 1 || file.Version > CurrentVersion)
             {
                 LogVersionRejected(_logger, _path, file?.Version ?? 0);
                 WasReset = true;
                 return BenchPanelLayout.Empty;
             }
 
-            // STJ 会把显式的 "cards": null 赋成 null（初始化器挡不住），这里统一折叠成空集合。
-            // 语义选择：语法合法、版本正确的文件不算损坏——保留能读到的字段，WasReset 保持 false。
+            var unrecognized = new List<(string, string)>();
+            var cards = (file.Cards ?? new List<CardFile>())
+                .Where(c => !string.IsNullOrWhiteSpace(c.MessageName)
+                         && !string.IsNullOrWhiteSpace(c.SignalName))
+                .Select(c => new BenchPanelCard(
+                    c.Role, c.MessageName, c.SignalName, c.OriginalMessageId,
+                    ParseControlKind(c, unrecognized)))
+                .ToArray();
+            UnrecognizedControlKinds = unrecognized;
+
             return new BenchPanelLayout(
                 PeriodMs: NormalizePeriodMs(file.PeriodMs),
-                Cards: (file.Cards ?? new List<CardFile>())
-                    .Where(c => !string.IsNullOrWhiteSpace(c.MessageName) && !string.IsNullOrWhiteSpace(c.SignalName))
-                    .Select(c => new BenchPanelCard(c.Role, c.MessageName, c.SignalName, c.OriginalMessageId))
-                    .ToArray(),
+                Cards: cards,
                 MuxBranches: file.MuxBranches ?? new Dictionary<string, ushort>(),
                 StoppedGroups: (file.StoppedGroups ?? new List<string>()).ToArray(),
                 CollapsedGroups: (file.CollapsedGroups ?? new List<string>()).ToArray());
@@ -89,6 +103,35 @@ public sealed partial class BenchPanelStore
             WasReset = true;
             return BenchPanelLayout.Empty;
         }
+    }
+
+    /// <summary>
+    /// 逐卡解析形态字符串。未知值只让该卡回落（返回 null），不重置整个面板。
+    /// <para>
+    /// 必须显式挡掉纯数字：<c>Enum.TryParse</c> 会把 "4" 解析成枚举序号（Gauge），
+    /// 这是静默的错误映射。
+    /// </para>
+    /// </summary>
+    private static BenchControlKind? ParseControlKind(
+        CardFile card, List<(string, string)> unrecognized)
+    {
+        if (string.IsNullOrWhiteSpace(card.ControlKind)) return null;
+
+        var raw = card.ControlKind.Trim();
+        if (char.IsDigit(raw[0]) || raw[0] == '-' || raw[0] == '+')
+        {
+            unrecognized.Add((card.MessageName, card.SignalName));
+            return null;
+        }
+
+        if (Enum.TryParse<BenchControlKind>(raw, ignoreCase: true, out var kind)
+            && Enum.IsDefined(kind))
+        {
+            return kind;
+        }
+
+        unrecognized.Add((card.MessageName, card.SignalName));
+        return null;
     }
 
     public void Save(BenchPanelLayout layout)
@@ -107,6 +150,7 @@ public sealed partial class BenchPanelStore
                     MessageName = c.MessageName,
                     SignalName = c.SignalName,
                     OriginalMessageId = c.OriginalMessageId,
+                    ControlKind = c.ControlKind?.ToString(),
                 }).ToList(),
                 MuxBranches = new Dictionary<string, ushort>(layout.MuxBranches),
                 StoppedGroups = layout.StoppedGroups.ToList(),
@@ -151,6 +195,8 @@ public sealed partial class BenchPanelStore
         [JsonPropertyName("messageName")] public string MessageName { get; set; } = "";
         [JsonPropertyName("signalName")] public string SignalName { get; set; } = "";
         [JsonPropertyName("originalMessageId")] public uint OriginalMessageId { get; set; }
+        // 按字符串读：未知值不能让整个文档反序列化失败。
+        [JsonPropertyName("controlKind")] public string? ControlKind { get; set; }
     }
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Bench panel layout corrupt or unreadable: {Path}")]

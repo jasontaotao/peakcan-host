@@ -88,9 +88,10 @@ public sealed class BenchPanelStoreTests : IDisposable
     [Fact]
     public void Unknown_Version_Is_Reset_Not_Thrown()
     {
-        File.WriteAllText(PathFor("v2.json"), """{"version":2,"periodMs":50,"cards":[]}""");
+        // schema v2 起被支持，此用例改用 v3 表达「未知版本」。
+        File.WriteAllText(PathFor("v3.json"), """{"version":3,"periodMs":50,"cards":[]}""");
 
-        var store = NewStore("v2.json");
+        var store = NewStore("v3.json");
         store.Load().PeriodMs.Should().Be(100);
         store.WasReset.Should().BeTrue();
     }
@@ -143,5 +144,141 @@ public sealed class BenchPanelStoreTests : IDisposable
         var json = File.ReadAllText(PathFor("bench-panel.json"));
         json.Should().Contain("\"role\": \"ctrl\"");
         json.Should().Contain("\"BMS_CellVolt\"");
+    }
+
+    /// <summary>
+    /// 独立的 store + 文件路径（每个用例一份新文件名，避免与既有用例互相覆盖）。
+    /// 注意 <see cref="BenchPanelStore"/> 的第二个参数是<b>文件路径</b>，不是目录。
+    /// </summary>
+    private (BenchPanelStore Store, string Path) NewIsolatedStore()
+    {
+        var path = PathFor("v2-" + Guid.NewGuid().ToString("N") + ".json");
+        return (new BenchPanelStore(NullLogger<BenchPanelStore>.Instance, path), path);
+    }
+
+    [Fact]
+    public void V1_File_Loads_With_Null_ControlKind_And_No_Reset()
+    {
+        var (store, path) = NewIsolatedStore();
+        File.WriteAllText(path, """
+            { "version": 1, "periodMs": 100,
+              "cards": [ { "role": "Ctrl", "messageName": "M", "signalName": "S", "originalMessageId": 929 } ],
+              "muxBranches": {}, "stoppedGroups": [], "collapsedGroups": [] }
+            """);
+
+        var layout = store.Load();
+
+        store.WasReset.Should().BeFalse();
+        layout.Cards.Should().HaveCount(1);
+        layout.Cards[0].ControlKind.Should().BeNull();
+        layout.Cards[0].MessageName.Should().Be("M");
+    }
+
+    [Fact]
+    public void V2_Round_Trips_ControlKind()
+    {
+        var (store, path) = NewIsolatedStore();
+        var layout = new BenchPanelLayout(
+            PeriodMs: 100,
+            Cards: new[]
+            {
+                new BenchPanelCard(BenchCardRole.Mon, "M", "S", 929, BenchControlKind.Gauge),
+            },
+            MuxBranches: new Dictionary<string, ushort>(),
+            StoppedGroups: Array.Empty<string>(),
+            CollapsedGroups: Array.Empty<string>());
+
+        store.Save(layout);
+        // 重新读同一文件（第二个构造参数是文件路径，不是目录）。
+        var reloaded = new BenchPanelStore(NullLogger<BenchPanelStore>.Instance,
+            path).Load();
+
+        reloaded.Cards[0].ControlKind.Should().Be(BenchControlKind.Gauge);
+    }
+
+    [Fact]
+    public void Unknown_ControlKind_Degrades_Only_That_Card()
+    {
+        var (store, path) = NewIsolatedStore();
+        File.WriteAllText(path, """
+            { "version": 2, "periodMs": 250,
+              "cards": [
+                { "role": "Mon", "messageName": "M", "signalName": "A", "originalMessageId": 1, "controlKind": "bogus" },
+                { "role": "Mon", "messageName": "M", "signalName": "B", "originalMessageId": 1, "controlKind": "Gauge" }
+              ],
+              "muxBranches": {}, "stoppedGroups": ["M"], "collapsedGroups": ["M"] }
+            """);
+
+        var layout = store.Load();
+
+        // 关键：不重置、不丢卡、组状态保留
+        store.WasReset.Should().BeFalse();
+        layout.Cards.Should().HaveCount(2);
+        layout.PeriodMs.Should().Be(250);
+        layout.StoppedGroups.Should().ContainSingle("M");
+        layout.CollapsedGroups.Should().ContainSingle("M");
+
+        layout.Cards[0].ControlKind.Should().BeNull("未知值回落默认形态");
+        layout.Cards[1].ControlKind.Should().Be(BenchControlKind.Gauge);
+
+        store.UnrecognizedControlKinds.Should().ContainSingle()
+            .Which.Should().Be(("M", "A"));
+    }
+
+    [Fact]
+    public void Numeric_String_Is_Not_Treated_As_Enum_Ordinal()
+    {
+        // Enum.TryParse 会把 "4" 解析成 Gauge（枚举序号）——必须挡掉
+        var (store, path) = NewIsolatedStore();
+        File.WriteAllText(path, """
+            { "version": 2, "periodMs": 100,
+              "cards": [ { "role": "Mon", "messageName": "M", "signalName": "A", "originalMessageId": 1, "controlKind": "4" } ],
+              "muxBranches": {}, "stoppedGroups": [], "collapsedGroups": [] }
+            """);
+
+        var layout = store.Load();
+
+        layout.Cards[0].ControlKind.Should().BeNull();
+        store.UnrecognizedControlKinds.Should().ContainSingle();
+    }
+
+    [Fact]
+    public void Unsupported_Version_Resets()
+    {
+        var (store, path) = NewIsolatedStore();
+        File.WriteAllText(path, """{ "version": 3, "periodMs": 100, "cards": [] }""");
+
+        var layout = store.Load();
+
+        store.WasReset.Should().BeTrue();
+        layout.Cards.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void Missing_Version_Resets()
+    {
+        var (store, path) = NewIsolatedStore();
+        File.WriteAllText(path, """{ "periodMs": 100, "cards": [] }""");
+
+        store.Load();
+
+        store.WasReset.Should().BeTrue("缺失 version 等同 v0，不支持");
+    }
+
+    [Fact]
+    public void UnrecognizedControlKinds_Is_Cleared_Between_Loads()
+    {
+        var (store, path) = NewIsolatedStore();
+        File.WriteAllText(path, """
+            { "version": 2, "periodMs": 100,
+              "cards": [ { "role": "Mon", "messageName": "M", "signalName": "A", "originalMessageId": 1, "controlKind": "bogus" } ] }
+            """);
+        store.Load();
+        store.UnrecognizedControlKinds.Should().ContainSingle();
+
+        File.WriteAllText(path, """{ "version": 2, "periodMs": 100, "cards": [] }""");
+        store.Load();
+
+        store.UnrecognizedControlKinds.Should().BeEmpty("每次 Load 重新收集，不累积");
     }
 }
