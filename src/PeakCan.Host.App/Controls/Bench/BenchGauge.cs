@@ -246,6 +246,13 @@ public sealed class BenchGauge : FrameworkElement
 
     protected override void OnRender(DrawingContext drawingContext)
     {
+        // 先铺一层透明矩形覆盖整个布局区域：WPF 对自绘 FrameworkElement 的命中测试
+        // 只认实际绘制出的像素，表盘中央与四角都是死区，ToolTip 在那里弹不出来
+        // （spec §4.2 允许的唯一鼠标交互就是 ToolTip，死区等于功能失效）。
+        // Transparent 画刷参与命中测试但不可见。
+        drawingContext.DrawRectangle(Brushes.Transparent, null,
+            new Rect(0, 0, ActualWidth, ActualHeight));
+
         var plan = BuildGaugePlan(ActualWidth, ActualHeight);
         if (plan is not { } p) return;
 

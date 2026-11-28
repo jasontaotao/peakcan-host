@@ -292,6 +292,12 @@ public sealed class BenchTrendPlot : FrameworkElement
         LastSegmentCount = 0;
         LastPointCount = 0;
 
+        // 先铺一层透明矩形覆盖整个布局区域：WPF 对自绘 FrameworkElement 的命中测试
+        // 只认实际绘制出的像素，两条虚线之间的大片空白是死区，ToolTip 在那里弹不出来
+        // （spec §4.2 允许的唯一鼠标交互就是 ToolTip，死区等于功能失效）。
+        drawingContext.DrawRectangle(Brushes.Transparent, null,
+            new Rect(0, 0, ActualWidth, ActualHeight));
+
         var plan = BuildTrendPlan(ActualWidth, ActualHeight);
         if (plan is not { } p) return;
 
