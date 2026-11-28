@@ -68,4 +68,32 @@ public partial class UdsClient
 
         await SendRequestAsync(0x14, requestData, ct).ConfigureAwait(false);
     }
+
+    /// <summary>
+    /// ReadDTCSnapshotRecordByDTCNumber (0x19/0x04).
+    /// </summary>
+    /// <param name="dtc">24-bit DTC. Values above 0xFFFFFF throw before any frame is sent.</param>
+    /// <param name="recordNumber">0x01-0xFE. 0x00 and 0xFF are rejected in this phase.</param>
+    /// <param name="ct">Cancellation token.</param>
+    public virtual async Task<DtcSnapshotResult> ReadDtcSnapshotAsync(uint dtc, byte recordNumber, CancellationToken ct = default)
+    {
+        DtcRecordRequest.Validate(dtc, recordNumber);
+        var response = await SendRequestAsync(
+            0x19, [0x04, (byte)(dtc >> 16), (byte)(dtc >> 8), (byte)dtc, recordNumber], ct).ConfigureAwait(false);
+        return DtcRecordParser.ParseSnapshot(response, dtc, recordNumber);
+    }
+
+    /// <summary>
+    /// ReadDTCExtDataRecordByDTCNumber (0x19/0x06).
+    /// </summary>
+    /// <param name="dtc">24-bit DTC. Values above 0xFFFFFF throw before any frame is sent.</param>
+    /// <param name="recordNumber">0x01-0xFE. 0x00 and 0xFF are rejected in this phase.</param>
+    /// <param name="ct">Cancellation token.</param>
+    public virtual async Task<DtcExtendedDataResult> ReadDtcExtendedDataAsync(uint dtc, byte recordNumber, CancellationToken ct = default)
+    {
+        DtcRecordRequest.Validate(dtc, recordNumber);
+        var response = await SendRequestAsync(
+            0x19, [0x06, (byte)(dtc >> 16), (byte)(dtc >> 8), (byte)dtc, recordNumber], ct).ConfigureAwait(false);
+        return DtcRecordParser.ParseExtendedData(response, dtc, recordNumber);
+    }
 }

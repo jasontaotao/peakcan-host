@@ -309,7 +309,7 @@
   - 运行结果：来自 `FlashRunResult` 的 `Outcome`（成功/失败/取消/超时）、自动复位结果、teardown 结果。
   - 本次运行 ID（`FlashRunContext.RunId`，`StartAsync` 预检前生成的 `Guid`，日志与报告共用）。
 - 显式排除：`ManualKeyHex`、seed、key。`DllPath` 可记录。
-- **脱敏**：错误摘要与异常消息同样不得包含 key/seed 原文；`DecodeManualKeyHex` 的异常消息不再拼接 key 原文（见 3.6）。
+- **脱敏**：错误摘要与异常消息同样不得包含 key/seed 原文。key 解码错误文案已由 `ManualKeyHex.TryDecode` 固定、不含原文（阶段 2 已交付）；报告侧只需回归测试，不重复实现。
 - 不写 trace 路径：现有 trace 是 ASC 会话服务（`TraceSessionService.cs:24-32`），不代表刷写事务；本阶段只写运行 ID。
 - 新增 `FlashReportWriter`：JSON + Markdown。Markdown 复用 `UdsOfflineReportWriter` 的排版风格与脱敏测试思路，不复用其模型。
 - 导出入口：刷写结束后按钮可用；使用保存对话框，默认文件名含时间戳。
@@ -329,24 +329,36 @@
 
 **设计**：
 
-- 新增 `DtcStatusDecoder`（Core）：
-  - 按 ISO 14229-1 解释 8 个状态位：testFailed、testFailedThisOperationCycle、pendingDTC、confirmedDTC、testNotCompletedSinceLastClear、testFailedSinceLastClear、testNotCompletedThisOperationCycle、warningIndicatorRequested。
-  - 输出中文短文本与逐位列表。
+- 新增 `DtcStatusDecoder`（Core），位序与 ISO 14229-1 一致，中文名固定如下：
+
+  | 位 | 掩码 | ISO 名称 | 中文名 |
+  |---|---|---|---|
+  | 0 | 0x01 | testFailed | 当前测试失败 |
+  | 1 | 0x02 | testFailedThisOperationCycle | 本操作循环失败 |
+  | 2 | 0x04 | pendingDTC | 待定故障 |
+  | 3 | 0x08 | confirmedDTC | 已确认故障 |
+  | 4 | 0x10 | testNotCompletedSinceLastClear | 自清除后未完成测试 |
+  | 5 | 0x20 | testFailedSinceLastClear | 自清除后曾失败 |
+  | 6 | 0x40 | testNotCompletedThisOperationCycle | 本循环未完成测试 |
+  | 7 | 0x80 | warningIndicatorRequested | 请求点亮故障灯 |
+
+- `StatusText` 规则：置位位的中文名按位序用"、"连接；无置位时为"无置位"。`StatusBits` 输出 0-7 逐位的名称、掩码与是否置位。
 - `DtcRow` 增加 `StatusText` 与 `StatusBits`；DataGrid 显示中文 + hex，tooltip 显示逐位。
+- 状态位展示与 ODX **相互独立**：无 ODX 描述时 `StatusText` 照常显示中文；描述列保留现有 ISO 分类回退（动力总成/底盘/车身/网络/未知），本轮不改成原始 DTC 码。
 - ODX 只覆盖 DTC 描述（`DtcDefinition.Description`），**不承诺逐位状态覆盖**；`DtcDefinition` 现有字段不足以描述逐位语义。
 
 **测试**：
 
-- 每个位单独置位、组合位、0x00、0xFF。
-- 有/无 ODX 描述时的回退。
+- 每个位单独置位、组合位、0x00、0xFF；`StatusText` 拼接顺序固定。
+- `DtcRow` 投影：有/无 ODX 描述时 `StatusText` 相同；无描述时描述列沿用现有 ISO 分类回退（与 `DtcPanelViewModel.LookupDescription` 一致）。
 
 ### 3.2 状态掩码筛选
 
 **设计**：
 
 - DTC 面板增加掩码输入，hex，默认 `FF`。
-- 解析规则（VM 层）：去空白、允许可选 `0x` 前缀、最多 2 位 hex；空、非 hex、超过 2 位或值 > 0xFF 一律拦截并提示，不发报文。Core 保持 `byte mask` 契约（`DataIOFlow.cs:51-54`），不在 Core 解析字符串。
-- 读取时透传 `ReadDtcInformationAsync(0x02, mask)`。
+- 解析规则（VM 层）：去空白、允许可选 `0x` 前缀、最多 2 位 hex；空、非 hex、超过 2 位或值 > 0xFF 一律拦截并提示"掩码必须是最多 2 位十六进制（00-FF）"，不发报文。Core 保持 `byte mask` 契约（`DataIOFlow.cs:51-54`），不在 Core 解析字符串。
+- 读取时透传 `ReadDtcInformationAsync(0x02, mask)`；进行中的读取使用**发起时**的掩码快照，读取中编辑掩码只影响下一次读取（3.7）。
 - 保留当前 `0xFF` 作为默认，不改变首次使用行为。
 - 请求 mask 与 ECU 返回的 availability mask 分别展示（如"请求掩码 / ECU 支持"）。**不得**用 availability 本地二次过滤——返回哪条 DTC 由 ECU 决定。
 
@@ -354,50 +366,65 @@
 
 - mask 透传到 `UdsClient`；空、非 hex、超 2 位、> 0xFF 各一条拦截用例且不发送报文；默认值。
 - ECU availability mask 不含请求位时不本地二次过滤（返回条数由 fixture 决定）。
+- 空列表响应（仅 `0x02` 回显 + availability）成功：列表为空、availability 正常写入、无错误日志。
+- 读取中修改掩码不影响本次请求，下一次读取使用新值。
 
 ### 3.3 快照与扩展数据读取
 
 **设计**：
 
-- 新增类型化 Core 方法，两个服务**分别**定义布局：
+- 新增类型化 Core 方法，两个服务**分别**定义布局；两者都只接受显式单条记录：
   - `ReadDtcSnapshotAsync(uint dtc, byte recordNumber)`：请求 `19 04 DTC_HI DTC_MID DTC_LOW REC`。
-    - 正响应布局：`0x04` 回显、DTC(3)、status(1)、recordNumber(1)、numberOfIdentifiers(1)，随后 `numberOfIdentifiers` 组标识符/数据（每组内部结构由 OEM 定义）。头部恒为 7 字节；`numberOfIdentifiers == 0` 时响应恰为 7 字节且合法（`Groups` 为空），大于 0 时才要求后续记录。
-    - `numberOfIdentifiers` 与实际字节数不一致、或尾部残缺 → 抛 `UdsProtocolException`；标识符内部无法拆解时保留该组原始字节并标注"未解析"。
+    - 正响应布局（SID 已剥离）：`0x04` 回显、DTC(3)、status(1)、recordNumber(1)、numberOfIdentifiers(1)，随后为不透明数据段。头部恒为 7 字节。
+    - 数据段长度规则：`numberOfIdentifiers == 0` 时响应必须恰为 7 字节；`numberOfIdentifiers > 0` 时响应必须大于 7 字节。**不校验**数据段与 `numberOfIdentifiers` 的对应关系——组内结构由 OEM 定义，通用解析器无法确定组边界（见第 10 节风险）。
+    - 数据段整体保存，不在本阶段拆组，不引入 `DtcSnapshotGroup`。
   - `ReadDtcExtendedDataAsync(uint dtc, byte recordNumber)`：请求 `19 06 DTC_HI DTC_MID DTC_LOW REC`。
-    - 正响应布局：`0x06` 回显、DTC(3)、status(1)、recordNumber(1)、数据记录（**不含** `numberOfIdentifiers`）。最小长度 7（裸头 6 字节 + 至少 1 字节数据）；恰好 6 字节视为残缺响应，抛 `UdsProtocolException`。数据记录整体保留，不在本阶段拆解。
+    - 正响应布局（SID 已剥离）：`0x06` 回显、DTC(3)、status(1)、recordNumber(1)、数据记录（**不含** `numberOfIdentifiers`）。固定头 6 字节，最小长度 6：数据记录可为空（`Data` 为空数组），长度小于 6 才抛 `UdsProtocolException`。这是本阶段的宽松策略，不宣称零长度记录在所有 ECU 上都合法（见第 10 节风险）；数据记录整体保留，不在本阶段拆解。
 - 返回类型（Core）：
-  - `DtcSnapshotResult { uint Dtc, byte Status, byte RecordNumber, byte NumberOfIdentifiers, IReadOnlyList<DtcSnapshotGroup> Groups, byte[] Raw }`；`DtcSnapshotGroup { byte[] Raw }`（本阶段不解析组内结构）。
+  - `DtcSnapshotResult { uint Dtc, byte Status, byte RecordNumber, byte NumberOfIdentifiers, byte[] Data, byte[] Raw }`；`Data` 为 7 字节头部之后的原始数据段。
   - `DtcExtendedDataResult { uint Dtc, byte Status, byte RecordNumber, byte[] Data, byte[] Raw }`。
-  - `Raw` 始终保留剥掉 SID 后的完整响应字节，供 UI 与报告复现。
-- **DTC 24 位校验**：两个方法入口都校验 `dtc <= 0xFFFFFF`，超范围抛 `ArgumentException` 且**不发送报文**（`uint` 参数会诱导调用方传入 32 位值，静默截断会请求错误 DTC）。
-- 响应中的 DTC 必须与请求一致；不一致，或一个响应包含多条 DTC 记录时，抛 `UdsProtocolException`，避免静默取错。
-- 错误语义：负响应显示 NRC 中文说明（取自 `UdsNegativeResponseException.ResponseCode`）；超时单独提示"无响应/超时"，不归为协议格式错误；取消不弹错误。快照/扩展数据读取失败时保留选中项、清空旧结果；列表读取失败仍按 3.5 清空 `SelectedEcuDtc`，两条规则互不冲突。
-- UI 在选中 **ECU 本次读取的 DTC** 后提供"读快照 / 读扩展数据"入口；结果显示原始记录与可解析字段。
+  - `Raw` 始终保留剥掉 SID 后的完整响应字节，供 UI 复现与后续报告使用；本阶段不定义 DTC 报告格式。
+- **入口校验（不发报文）**：
+  - `dtc <= 0xFFFFFF`，超范围抛 `ArgumentException`（`uint` 参数会诱导调用方传入 32 位值，静默截断会请求错误 DTC）。
+  - `recordNumber` 只允许 `0x01..0xFE`。`0x00` 与 `0xFF` 本轮均不支持，抛 `ArgumentException`；两者在各服务上的语义与多记录处理留待后续专项分别定义（见第 11 节）。
+  - 正响应首字节（子功能回显）必须分别等于 `0x04` / `0x06`，否则抛 `UdsProtocolException`（与现有 0x02 解析器同口径）。
+- **响应校验**：响应中的 DTC 与 recordNumber 都必须与请求一致；不一致抛 `UdsProtocolException`。本阶段只支持"一次响应 = 一条记录"，不扫描、不猜测后续记录——OEM 数据段里任意字节都可能长得像 DTC 头（见第 11 节）。
+- 错误语义：
+  - 负响应 → NRC 中文说明由 App 层 `UdsDisplayText.NegativeResponseCodeText` 从 `UdsNegativeResponseException.ResponseCode` 生成，Core 不产出中文。
+  - `UdsTimeoutException` → "无响应/超时"，与协议格式错误分开。
+  - 取消 → 抛 `OperationCanceledException`，不记录错误、不弹窗（见 3.7）。
+  - 快照/扩展数据读取失败时保留选中项、清空旧结果；列表读取失败按 3.5 清空 `SelectedEcuDtc` 与结果。
+- UI 在选中 **ECU 本次读取的 DTC** 后提供"读快照 / 读扩展数据"入口；结果显示原始记录与头部可解析字段。
+  - 记录号输入：hex，默认 `01`，允许 `01..FE`；空、非 hex、超 2 位、`00`、`FF` 一律拦截并提示，不发报文（与 Core 入口校验同口径，UI 先拦是为了给出即时反馈）。
+  - 两个命令的 CanExecute = 选中 `SelectedEcuDtc` 非空 且 记录号有效 且 不在忙碌中。
 - `DtcDefinition` 不足以描述 OEM 记录布局，本阶段只做类型化原始记录，不引入 ODX DOP 解码模型。
 
 **测试**：
 
 - 请求报文逐字节断言（0x04、0x06 各一条）。
-- 0x04：正常单记录、零标识符（长度恰 7、`Groups` 为空）、`numberOfIdentifiers` 与实际长度不符、尾部残缺各一条。
-- 0x06：正常记录、长度恰为 6（残缺）抛 `UdsProtocolException`、DTC 回显与请求不一致各一条。
-- 两个方法返回的 `Raw` 与收到的完整响应字节一致；0x04 的 `Groups.Count` 等于 `NumberOfIdentifiers`。
-- `dtc > 0xFFFFFF` 抛 `ArgumentException` 且不发送报文。
-- 负响应显示 NRC；超时提示与协议格式错误分开。
+- 0x04：正常记录、零标识符（长度恰 7、`Data` 为空）、非零标识符但响应恰 7 字节（拒绝）、非零标识符带数据（`Data` 与响应尾部一致）、DTC 回显与请求不一致、recordNumber 回显与请求不一致各一条。
+- 0x06：正常记录、长度恰为 6（空数据记录，`Data` 为空）、长度 5（残缺）抛 `UdsProtocolException`、DTC 回显与请求不一致、recordNumber 回显不一致各一条。
+- 0x04 / 0x06 各一条子功能回显错误（例如把 0x02 的响应喂给快照解析器）→ 抛 `UdsProtocolException`。
+- 记录号输入：默认 `01`；`00`、`FF`、空、非 hex、超 2 位各一条拦截且不发报文；CanExecute 随记录号有效性变化。
+- `Raw` 与收到的完整响应字节一致；`Data` 为头部之后的字节。
+- `dtc > 0xFFFFFF`、`recordNumber == 0x00`、`recordNumber == 0xFF` 各抛 `ArgumentException` 且不发送报文。
+- 负响应显示 NRC；超时提示与协议格式错误分开；取消不记录错误。
 - UI 选中 ODX 目录项时"读快照/扩展数据"CanExecute 为 false（与 3.5 联动）。
 
 ### 3.4 清除后自动重读
 
 **设计**：
 
-- `ClearDtcsAsync` 成功（0x14 正响应）后，自动用当前掩码重读。
+- `ClearDtcsAsync` 成功（0x14 正响应）后，自动用**清除发起时**的掩码快照重读（3.7），不使用期间被编辑的新值。重读在清除命令的同一 busy 作用域内直接调用内部读取逻辑，不复用受 busy 门禁的 public 命令（否则自锁）。
 - 区分"清除成功、刷新失败"：清除成功状态保留，刷新失败只提示刷新失败，不改报清除失败。
 - 清除成功后立即清空旧 DTC 列表，并把状态置为"已清除，重读中"；刷新失败时只提示刷新失败，列表保持空态，避免仍显示已清除的故障。
-- 清除成功后同时把 `AvailabilityMask` 置为 `null`；重读成功再写入新的 availability mask，重读失败保持 `null`，避免展示清除前 ECU 的旧值。
+- 清除成功后同时清空 `SelectedEcuDtc` 与快照/扩展结果，并把 `AvailabilityMask` 置为 `null`（见 3.5 失效矩阵）；重读成功再写入新的 availability mask，重读失败保持 `null`，避免展示清除前 ECU 的旧值。
 
 **测试**：
 
 - 清除成功 + 重读成功；清除成功 + 重读失败；清除失败不触发重读。
-- 清除成功后 `AvailabilityMask` 先被置 `null`；重读失败后仍为 `null`。
+- 清除成功后 `AvailabilityMask`、选中项与快照/扩展结果先被清空；重读失败后仍为空。
+- 清除执行中修改掩码不影响本次重读。
 
 ### 3.5 ECU 结果与 ODX 目录分离
 
@@ -410,40 +437,149 @@
 - `RefreshFromDatabase` 只写 `SupportedDtcs`，不再覆盖 `Dtcs`。
 - UI 分两个区域/视图："ECU 本次读取"与"ODX 支持目录"；行选择模型按区域区分：
   - 新增 `SelectedEcuDtc` / `SelectedSupportedDtc`（现有 DataGrid 只有 `ItemsSource`、无选中项绑定，见 `UdsWindow.xaml:184-190`）。
-  - "读快照 / 读扩展数据"命令的 CanExecute 只看 `SelectedEcuDtc` 非空且不在读取中；ODX 区域选中项不启用这两个命令。
-  - 任一列表刷新时清空对应选中项；ECU 读取失败时清空 `SelectedEcuDtc`。
+  - "读快照 / 读扩展数据"命令的 CanExecute = `SelectedEcuDtc` 非空 且 记录号有效 且 不在忙碌中（唯一判据以 3.3 为准）；ODX 区域选中项不启用这两个命令。
+- **失效矩阵（唯一依据，3.3/3.4/3.7 的清理行为都按此执行）**：
+  - 开始读取 ECU DTC：清空 `SelectedEcuDtc` 与快照/扩展结果；成功后替换 `Dtcs` 并写入 availability；非取消失败（NRC/超时/协议）时清空 `Dtcs`、`SelectedEcuDtc`、快照/扩展结果，`AvailabilityMask = null`。
+  - 开始清除：保留旧列表、选中项、结果与 availability，仅进入 busy（发起即清空会与"清除失败保持不变"矛盾）。
+  - 清除成功：清空 `Dtcs`、`SelectedEcuDtc`、快照/扩展结果，`AvailabilityMask = null`，随后自动重读。
+  - 清除失败：列表、选中项、结果、availability 均保持不变，只提示失败。
+  - ODX 目录刷新：只清空 `SelectedSupportedDtc`，不动 ECU 区域与 availability。
+  - 切换 `SelectedEcuDtc`：清空上一项的快照/扩展结果。
+  - 断连（含重连/寻址配置变化）/ 刷写开始：清空 `Dtcs`、`SelectedEcuDtc`、快照/扩展结果，`AvailabilityMask = null`（上下文失效，不是把取消当错误）。
+  - 切换 session 成功：递增代际、取消在途 DTC 操作；已显示的 `Dtcs`、选中项与 availability 保留（DTC 数据不随会话失效）。
+  - 关窗：保留现有列表、选中项与结果，仅废弃在途响应（见 3.7）。
 - 此拆分先于 3.3 的行选择实现，避免"选中 ECU DTC"和"选中 ODX 项"混用。
 
 **测试**：
 
 - 导入 ODX 不污染 ECU 结果；读取 ECU 不覆盖目录。
 - 选中态在两个区域间互不影响；列表刷新清空对应选中项。
+- 失效矩阵逐行一条（含读取开始/成功/非取消失败、清除成功/失败、ODX 刷新、切换选中项、断连/刷写开始、切换 session、关窗），各断言列表、选中项、快照/扩展结果与 availability 的最终状态。
 
 ### 3.6 主诊断安全访问复用
 
 **设计（Manual key，直接实现）**：
 
-- 抽出一个共享 `SecurityAccessKeySource` 描述（Manual key / OEM DLL），放在 Core；profile 的选择与应用生命周期留在 App 层。
-- 主诊断 `SecurityAccessCommand`（`SessionPanelViewModel.cs:126-140`）读取同一份 Manual key 配置，调用带 key 的三参数重载（`SecurityFlow.cs:19`）。
-- **配置匹配规则（必答，不得留"若本轮实现"）**：
-  - 按键按步骤存储的现状（`FlashStep.cs:19-24`、`PipelineExecutor.cs:336-350`），以主诊断当前的 `SecurityAccess` level 匹配刷写 profile 中 level 相同的步骤。
-  - 无匹配 → 明确报错"未找到匹配的 SecurityAccess 配置"。
-  - 同一 level 存在多条且 key 不同 → 报错并指出冲突步骤；**不做静默择一**。多条但 key 相同视为等价。
-  - profile 中只有 OEM DLL 来源、无 Manual key → 主诊断保持现有占位算法并给出提示（DLL 复用不在本轮）。
+- 交付实现为 App 层 `SecurityAccessKeyResolver`（`src/PeakCan.Host.App/Services/SecurityAccessKeyResolver.cs`）：从当前刷写 profile 匹配 Manual key。本轮只支持 Manual key，OEM DLL 复用不在本轮范围（见下方 DLL 子项）。原设计中的 Core 层 `SecurityAccessKeySource` 未交付，以本节为准；profile 的选择与应用生命周期留在 App 层。
+- **来源**：主诊断读取 `FlashPanelViewModel.CurrentProfile`——界面上正在编辑的那份（含未保存修改），不读磁盘、不读执行快照。命令开始时一次性匹配并冻结；执行期间的编辑不影响本次解锁。
+- **匹配规则**：
+  - 目标 level = 主诊断当前的 `SecurityLevel`（未填写时沿用现有默认 `0x01`）。
+  - 合法 level = `0x01..0x7D` 的奇数。理由：SendKey 子功能为 `level + 1`，必须仍是 `0x02..0x7E` 内的普通子功能——`0x7F + 1 = 0x80` 会带上 suppressPosRspMsg 位、`0xFF + 1` 回绕成 `0x00`。偶数、`0x00`、`0x7F`、`>=0x80` 在发报文前抛 `ArgumentException`。Manual 匹配与 Core 握手入口使用同一校验函数。
+  - 候选 = `Kind == SecurityAccess`、`IsEnabled`、且有效 `Level` 等于目标 level 的步骤；其他 level 的步骤不参与匹配与冲突判定。参数取值与执行器同口径（`SecurityAccess` 分组优先、扁平字段兜底）。
+  - 无候选 → 错误"未找到匹配的 SecurityAccess 配置"，不发报文。
+  - 候选 mode 全部为 Manual 且解码后 key 字节相同 → 等价，任取一条；不做静默择一不同 key。
+  - 候选 mode 全部为 Manual 但 key 不同 → 错误并列出冲突步骤的序号与标题。
+  - 候选包含多种 mode（Manual+Dll、Manual+Auto、Dll+Auto 等）或全部为 Dll/Auto → 错误"同一 level 配置来源冲突 / 主诊断暂不支持"，列出相关步骤；**不回落占位算法、不发报文**（DLL 复用见下方子项）。
+  - 判定顺序固定：按 level 过滤 → 校验 mode 组合 → 逐个解码并校验全部候选 key → 比较解码后的 key → 发送。任何候选 key 为空/非法都报该步骤的错误（沿用 `ManualKeyHex.TryDecode` 的固定文案），不进入比较、不发报文；冲突消息只列步骤序号与标题，不列 key。
+- **解锁流程（Manual 与刷写共用一个 Core 方法）**：
+  - 新增 Core `UnlockWithManualKeyAsync(byte level, byte[] key, CancellationToken)`：整段持有一次 `_transactionLock`，内部依次发 RequestSeed（`27 <level>`）与 SendKey（`27 <level+1> <key>`），两帧都调 `SendRequestInTransactionAsync`（见下方锁层次），**不**回调 public `SecurityAccessAsync`。
+  - RequestSeed 正响应必须至少含 1 字节 level 回显且等于请求 level，否则抛 `UdsProtocolException`（当前实现直接 `response[1..]`，空响应会抛 `ArgumentOutOfRangeException`，必须改为协议错误）。
+  - 剥 SID 后响应为空 `[]`（连 level 回显都没有）或只有 `[level]`（零长度 seed）→ `UdsProtocolException`，Core/UI 都不置授权。
+  - 调用顺序固定：合法非空 seed 先 `SetSeed(level, seed)`；seed 全 0 时不发 SendKey，随后 `SetAuthenticated(level)` + `ResetLockout(level)`。`UdsSecurity` 的这两个 API 对从未观测过的 level 是静默无操作，所以必须先有 `SetSeed` 建立 level 条目——不得省略。
+  - seed 长度 ≥1 且全 0：按 ISO 14229-1 视为 ECU 已解锁，**不发 SendKey**，按成功结束，并同步 Core 授权状态（`SetAuthenticated(level)` + `ResetLockout(level)`），UI 与 Core 不得分叉；seed 非全 0 才发送 SendKey。
+  - SendKey 正响应必须恰为 `[level + 1]`（子功能回显、无额外字节）；空响应、回显不符、多余字节都抛 `UdsProtocolException`。
+  - 上述 seed/回显校验对两条路径一致：`UnlockWithManualKeyAsync` 与算法（DLL）二参数握手都在 Core 内执行同一校验；刷写 DLL 路径同样遵守。二参数握手改造后同样整段持锁、两帧走 `SendRequestInTransactionAsync`（各自取请求锁），public 签名不变。
+  - 诊断事务互斥（Core，仅覆盖**同一个 client 实例**）：
+    - 保留现有单请求锁 `_requestLock`；新增外层 `_transactionLock`，并加入 `Dispose` 释放（现有 `Dispose` 只释放 `_requestLock`）。
+    - 锁层次按**实际交付**固定为三层（`src/PeakCan.Host.Core/Uds/UdsClient/TransportFlow.cs`），职责不得混用：
+      1. public `SendRequestAsync`（virtual）= **所有服务的统一入口**；先取 `_transactionLock`，再调用 `SendRequestInTransactionAsync`，由后者取 `_requestLock`。
+      2. `SendRequestInTransactionAsync`（internal virtual）= 供**已持有** `_transactionLock` 的调用方使用；只取 `_requestLock`；**不得**再取事务锁。
+      3. `SendRequestInternalAsync`（private）= 真实发送。
+    - 为什么不能写反（public 只做兼容包装、由 in-transaction 入口取事务锁）：`SemaphoreSlim` **不可重入**。已持有事务锁的路径（`RunInTransactionAsync` 的 body、或未来的事务内调用）若经 public 入口再次 `WaitAsync(_transactionLock)` 会永久自死锁；反过来让 public 入口统一取锁、事务内入口只取请求锁，才能同时满足「外部调用排他」与「事务内可继续发下一帧」。
+    - 0x27 握手整段由 `RunInTransactionAsync` 取一次 `_transactionLock`，两帧调 `SendRequestInTransactionAsync`；**不得**在持有事务锁时再调 public `SendRequestAsync` 或 public `SecurityAccessAsync`（会重复取事务锁而自死锁）。
+    - 0x10 会话切换、DTC 请求、同一 client 上的 HIL 适配器调用都通过 public `SendRequestAsync` 进入、由它取得事务锁，不留旁路。只有 0x27 握手使用 `RunInTransactionAsync` + `SendRequestInTransactionAsync`。
+    - `ResetDiagnosticState`、CAN ID 重配与握手的竞态：重配必须先取消在途事务并等待其释放，不得在事务持有期间改动寻址配置。
+    - TesterPresent 在事务期间「跳过本 tick」是**非原子的 check-then-send**（`TransferFlow.cs` 的 `TrySendTesterPresentAsync`：先读 `IsTransactionHeld`，再调 public `TesterPresentAsync`）。它不排队等待；判定后事务可能立即开始，此时该 tick 会正常排队，但**不会插进已开始的事务中间**——因为 public 发送入口本身要取事务锁。主诊断循环（`SessionPanelViewModel`）与刷写副栈循环（`PipelineExecutor`）都走 Core 提供的同一 keepalive 发送语义，不在 App 层各自判断。
+    - 事务锁不跨 client/host：HIL 每次运行会新建自己的 `UdsClient`，主诊断事务锁覆盖不到它；跨 host 的互斥由 App 层门禁负责（见 3.7）。
+  - `UdsSecurityLockedException`（RequestSeed 前本地拒绝）：**不发任何报文**；UI 显示等级与剩余秒数，不归入"其他异常"。
+  - 主诊断 `SessionPanelViewModel.SecurityAccessAsync` 与刷写 `PipelineExecutor.ExecuteSecurityAccessAsync` 的 Manual 分支都改用该方法。主诊断的 `CancellationToken` 由 Session 面板自己的 CTS 提供（当前写死 `CancellationToken.None`），并复用 3.7 的生命周期入口（关窗、断连、切换 session、刷写开始）取消在途握手；只有当前代际的成功结果才能写 `GrantedSecurityLevel`，晚到的旧成功不得把已失效会话标成"已解锁"。
+  - 主诊断命令增加 SecurityAccess busy：握手期间按钮禁用，结束（含取消/失败）后复位。
+  - 切换 session 成功时：递增安全访问代际、取消在途握手。
+  - 切回默认会话（0x01）：`UdsSecurity.Reset()` 清认证（保留锁止），`GrantedSecurityLevel = null`。
+  - 非默认会话之间切换：ECU 可能保留也可能清除安全等级（仓内虚拟 ECU 只在回默认会话时重新锁定），本地不宣称任何一种——Core 保留最后一次观测到的认证结果，UI 置为"未验证"（`GrantedSecurityLevel = null` 并提示需重新确认）；下一次写操作前由操作员重新解锁（seed 全 0 按已解锁成功）。
+  - 刷写开始是一次统一编排，四项缺一不可（现有唯一订阅只做了第 3 项）：
+    1. `DtcPanel.InvalidateForFlash()`：按 3.5 失效矩阵清 DTC 列表、选中项、快照/扩展结果与 availability；
+    2. `Session.InvalidateSecurityAccess()`：取消在途 0x27 握手；
+    3. `Session.SuspendForFlash()`：停 TesterPresent、清 UI 授权；
+    4. `UdsSecurity.Reset()`：清 Core 认证（保留锁止）。
+    刷写结束/失败/取消后保持未授权，需显式重新解锁（副栈刷写改变了同一 ECU 的会话/安全状态）。
+  - `SeedLength` 本轮不参与 Manual 校验（只校验 level 回显 + 非空 seed），仅作后续真机/布局专项输入。
+  - 这是对既有刷写 Manual 流程的**行为修正**：现在只发 SendKey、不发 RequestSeed，真机上通常会被拒绝（NRC 0x24 requestSequenceError）。两条路径必须保持同一顺序，测试按线上字节断言 `27 <level>` 后才是 `27 <level+1> <key>`。阶段 2 的 Manual 用例（断言只有一次三参数调用）随之改为两条线上请求；预检/执行冻结配置的前提不变，只有主诊断按新规则读取编辑态。刷写失败可能发生在 RequestSeed 阶段，报告显示实际 NRC，不假设 Manual 失败必为 SendKey 的 0x35。
 - 不再要求用户为 Manual key 改代码替换算法。
-- **脱敏**：key/seed 不得出现在日志、异常消息、UI、报告。`PipelineExecutor.cs:386-388` 当前把 key 原文写进 `ArgumentException` 消息，必须同步改为不含原文的提示。
+- **脱敏**：key/seed 不得出现在日志、异常消息、报告，也不得在诊断日志/结果区回显。操作员专用的 key 编辑控件（现有 `ManualKeyHex` 输入框）不在此限；若后续支持掩码显示，另立 UI 项。`ManualKeyHex.TryDecode` 的错误文案已固定、不含 key 原文（阶段 2 已交付）；本轮只保留回归测试，不重复实现。
 
 **设计（OEM DLL，独立子项）**：
 
-- 现状：主诊断固定注入 `PlaceholderKeyAlgorithm`（`src/PeakCan.Host.App/Composition/AppHostBuilder.cs:295-329`）；刷写 DLL 在副栈中加载并在结束时释放。
+- 现状：主诊断固定注入 `PlaceholderKeyAlgorithm`（`AppHostBuilder` 主客户端注册处）；刷写 DLL 在副栈中加载并在结束时释放。
 - 复用 DLL 需要设计主栈算法替换或独立 DLL 生命周期，至少覆盖：重复导入、卸载、文件锁定、异常清理、多步骤 level/mode 冲突时采用哪一项配置。
-- 本文只给约束，不在本轮实现；可作为阶段 3 的后续专项。
+- 本文只给约束，不在本轮实现；作为后续专项（第 11 节）。主诊断仅有 DLL 配置时的行为由上面的阻塞规则定义，不在本轮模拟 DLL。
 
 **测试**：
 
-- Manual key：主诊断使用配置值而不是占位算法。
-- level 无匹配、同 level key 冲突、同 level key 相同三种情形各一条。
+- Manual key：主诊断使用配置值而不是占位算法；线上顺序为先 `27 <level>` 后 `27 <level+1> <key>`（消息字节级断言）。
+- 无匹配、同 level key 冲突、混合 mode（Manual+Dll、Manual+Auto 各一条）、仅 DLL、key 为空，均不发报文；同 level 同 key 正常解锁。
+- key 校验顺序：两个空 key、非法 key + 合法 key、其他 level 的非法 key 被忽略，各一条；冲突消息不含 key。
+- 匹配只看目标 level：其他 level 的步骤（含不同 key/不同 mode）不参与匹配与冲突判定。
+- RequestSeed 返回空响应、仅 `[level]`（零长度 seed）、level 回显错误（含"错误 level + 非空数据"）时只发第一个请求、不发 SendKey，并抛 `UdsProtocolException`，Core/UI 都不置授权。
+- seed 长度 ≥1 且全 0：按已解锁成功结束、不发 SendKey，且 `Security.IsAuthenticated(level)` 为真、`GrantedSecurityLevel` 同步（Core/UI 不分叉）。该用例必须覆盖"此前从未观测过该 level"的情形，验证 `SetSeed` 先行、`SetAuthenticated` 不是静默无操作。
+- SendKey 正响应为空、回显不等于 `level+1`、附带回显之外字节，各一条抛 `UdsProtocolException`。
+- 锁止：`UdsSecurityLockedException` 时 RequestSeed/SendKey 均不发送，提示含 level 与剩余秒数。
+- 并发：双击只产生一次握手；两次并发调用在 Core 层串行、不交叉 seed/key；取消后 busy 复位。
+- 取消：断连/关窗/切换 session 时在途解锁被取消；晚到的成功响应不写 `GrantedSecurityLevel`。
+- 会话：切回默认会话 → Core 认证被清、UI 未授权；extended→programming 后 UI 为"未验证"、Core 保留最后观测值；随后 RequestSeed 返回全 0 → 成功标记已解锁。
+- 刷写开始/结束：Core 与 UI 均为未授权，需显式重新解锁。
+- level 边界：`0x7D` 正常解锁；偶数、`0x00`、`0x7F`、`0x80`、`0xFF` 在发报文前抛 `ArgumentException`。
+- 事务互斥：在 RequestSeed 与 SendKey 之间注入 0x10 / DTC 请求，线上顺序不交叉（排队到握手结束）；0x3E 本 tick 跳过、不与握手交叉（跳过 ≠ 排队）。
+- 事务锁接线：外层握手调用 `SendRequestInternalAsync` 不重复取锁（无死锁）；等待事务锁期间可取消；public `SendRequestAsync` 与 `SecurityAccessAsync` 签名/行为不变（现有 override 测试继续有效）。
+- 测试缝迁移：列出现有 override `SendRequestAsync` / `SecurityAccessAsync` 的测试文件并逐一确认仍拦截真实路径；至少一组用真实 `IsoTpLayer` + 收帧断言两帧顺序与锁边界，不只靠新 override 自证。
+- `Dispose` 释放 `_transactionLock`；CAN ID 重配在事务持有期间被拒绝或等待。
+- 刷写 DLL 路径：全 0 seed 不发 SendKey；SendKey 回显不符被拒。
+- 来源：使用当前编辑态（含未保存修改），匹配后冻结，执行中编辑 profile 不影响本次 key。
 - 负向：key 原文不出现在异常消息、日志与报告。
+
+### 3.7 并发、取消与陈旧结果
+
+**设计**：
+
+- DTC 面板单一 `IsBusy`：读取、清除、快照、扩展数据四个命令共用；忙碌期间 CanExecute 均为 false，且**直接重入调用也直接返回**（不只靠按钮禁用），不清除、不取消在途操作。
+- 开始顺序固定：同步 `TryEnterBusy` → 创建 CTS → 代际 +1 → 快照参数 → 发报文；未获得 busy 占位的调用不递增代际、不取消在途操作。
+- 代际号与操作参数快照：只有代际号仍是当前值的响应才能写 UI，晚到的旧响应一律丢弃。
+- 刷写与 HIL 并发不支持，由 App 层单例 `DiagnosticOperationGate`（`src/PeakCan.Host.App/Services/DiagnosticOperationGate.cs`，具体类，无接口）统一裁决（HIL 每次运行会新建自己的 `UdsClient`，Core 事务锁跨不过去）：
+  - 方法：`bool TryAcquire(DiagnosticOperationOwner owner, out IDisposable lease)`；同一时刻只允许一个 owner（Flash / HilRun / HilTrial）。
+  - Flash、HilViewModel 由构造器注入**同一个实例**。
+  - 三个入口（`FlashPanelViewModel.StartAsync`、`HilViewModel.RunAsync`、`HilViewModel.TrialRunEnvironmentAsync`）在任何 `await`、文件读取、通道枚举之前 `TryAcquire`；获取失败立即返回并提示对方在运行。
+  - 所有早退路径（null service、零通道、预检失败、异常）由 `finally` 释放 lease，不得永久锁死。
+  - HIL Run 与 Trial 共用同一 owner 域，互斥。
+  - `FlashPreflightChecker` 保持纯配置检查，不接收生命周期状态；门禁在 `StartAsync` 里、预检之前获取。
+  - CanExecute 只用于提示，命令方法内必须再检查门禁。
+  - 跨 host 的互斥只靠这层门禁，不依赖 Core 事务锁。
+- 生命周期失效入口：关窗、断连（含重连与寻址配置变化）、切换 session 成功、刷写开始。
+- 取消分两类，行为不同：
+  - 关窗：保留现有列表、选中项与结果（供重开查看），只废弃在途响应。
+  - 断连 / 刷写开始：按 3.5 失效矩阵清空；切换 session：按矩阵取消在途操作但保留已显示的 DTC 列表——这是上下文失效，不是把取消当错误。
+  - 两类都抛 `OperationCanceledException`，不作为错误记录、不弹窗。
+  - 每次生命周期失效本身必须递增代际并取消在途 CTS；代际检查覆盖解析前后与每个 UI 写入提交点——"响应已到、continuation 尚未运行"时也必须拒绝写入。
+  - busy 与 operation token 绑定：只有当前 operation id 的 `finally` 才能释放 busy/CTS；生命周期失效采用"代际递增 + 取消 + 替换当前 operation 引用"，旧操作的 `finally` 不得清掉新操作的 busy。
+  - 接线点：`UdsWindow` 关窗、`AppShellViewModel.DisconnectAsync`、`SessionPanelViewModel` 会话切换成功处、`UdsViewModel` 刷写开始处；不能只在 `DtcPanelViewModel` 内部做 busy。
+  - **断连顺序（现有代码是反的，必须调整）**：`DisconnectAsync` 在确认后、调用 `_coordinator.DisconnectAllAsync` **之前**，先执行统一 `InvalidateForConnectionChange()`（同步递增 Session 与 DTC 代际、取消各自 CTS），再拆连，最后 `ResetDiagnosticState` 与 UI 基线复位。拆连窗口内在途操作必须已属于失效代际。
+  - 复位引发的 `UdsTimeoutException` 在已失效代际下不作为错误上报（否则静默取消会变成超时错误日志）。
+- 异常分类顺序固定：取消 → 超时 → NRC → 协议 → 其他；每类一条日志，不吞异常类型差异。`DtcPanelViewModel` 现有 `catch (Exception)` 兜底覆盖取消的行为必须移除。
+
+**测试**：
+
+- 忙碌期间四个命令 CanExecute 均为 false；直接调用内部命令也直接返回（不递增代际、不影响在途操作）；操作结束后恢复。
+- 门禁：HIL Run/Trial 运行中启动刷写被阻断；刷写中 HIL Run/Trial 被阻断；HIL Run 与 Trial 互斥；早退（零通道/预检失败/异常）后门禁立即释放，下一次能正常启动。
+- 竞态：用屏障让 Flash 与 HIL 在同一时刻竞争同一 lease，只有一个成功（顺序 await 两次命令不算竞态测试）。
+- 旧代际响应场景：响应已交付但 continuation 尚未运行时关窗/断连，晚到结果不得写 UI（用可控 sync context 制造该时序，不只测延迟返回）。
+- 关窗：列表、选中项与结果保留，仅丢弃在途响应；取消只记 Info/Cancelled，不记 Error/Warn、不弹窗。
+- 断连 / 刷写开始：无论读取刚开始还是已进入清理之后，最终都为空态；重连后旧 ECU 结果不可见。
+- 断连时序：在 `DisconnectAllAsync` 尚未完成时断言代际已变、旧 continuation 不写 UI（不能只测拆连后的最终状态）。
+- 切换 session：在途操作取消、代际递增；列表与 availability 保留，晚到结果不写 UI。
+- 真实断连（走 `ResetDiagnosticState`）引发的内部超时不作为错误上报（穿过真实复位路径，不用手工 `Cancel()` 的 fake）。
+- 失败（NRC/超时）后重试成功：列表、选中项、availability、busy 恢复一致；清除成功后重读失败则列表、选中、availability 保持空（不是恢复清除前数据）。
+- 旧操作的 `finally` 晚于新操作开始时，不得释放新操作的 busy/CTS。
+- 异常分类：超时、NRC、协议、未知异常各一条，未知异常不伪装成协议错误；清除成功后的重读超时仍保持"清除成功"状态。
+- 读取中编辑掩码不影响本次请求；下一次读取使用新值。
 
 ## 7. 兼容性与迁移
 
@@ -451,7 +587,7 @@
 - 旧 `SubFunction` 仅用于迁移提示，不写回。
 - 删除 public Core API（`DtcControlSubFunction`、`DtcControlAsync`）是 breaking change；仓内同步，外部消费者自适配。
 - 不引入 `JsonStringEnumConverter`；如未来要改字符串枚举，另立迁移版本。
-- 安全约束：key、seed 不得出现在日志、异常消息、UI、报告；错误摘要统一脱敏，此约束适用于阶段 2 与阶段 3 的全部新增输出。
+- 安全约束：key、seed 不得出现在日志、异常消息、报告与诊断结果区（操作员专用 key 编辑控件除外）；错误摘要统一脱敏，此约束适用于阶段 2 与阶段 3 的全部新增输出。
 
 ## 8. 测试策略
 
@@ -488,19 +624,24 @@
 
 ### 阶段 3
 
-- 状态位以中文展示；掩码可筛选，非法输入被拦截且不发报文。
-- 0x04/0x06 分别按各自布局解析；响应越界、记录数不符、DTC 回显不一致被拒绝；raw 记录保留。
-- DTC 超过 `0xFFFFFF` 时不发送报文。
-- 清除成功后自动重读，`AvailabilityMask` 不残留清除前的旧值，并区分刷新失败。
-- ECU 结果与 ODX 目录分区展示，选择互不影响。
-- Manual key 主诊断可复用刷写配置；无匹配或同 level 冲突有明确报错。
-- key、seed 不进入日志、异常消息、UI 与报告。
+- 状态位以中文展示：8 个位的中文名、`StatusText` 拼接顺序、逐位列表可验证；有/无 ODX 描述不影响状态位展示。
+- 掩码可筛选；空、非 hex、超 2 位、> 0xFF 被拦截且不发报文；ECU availability mask 不用于本地二次过滤。
+- 0x04/0x06 分别按各自布局解析；0x04 零标识符（恰 7 字节）合法、非零标识符但无数据被拒绝；0x06 长度 6（空数据记录）合法、长度 5 被拒绝；子功能回显错误、DTC 回显不一致、recordNumber 回显不一致被拒绝；raw 与数据段保留。
+- 记录号输入默认 `01`、范围 `01..FE`；`00`、`FF`、非 hex、超 2 位被拦截且不发报文。
+- DTC 超过 `0xFFFFFF`、记录号 `0x00`/`0xFF` 时不发送报文。
+- 清除成功后自动重读，重读使用发起时的掩码快照；`AvailabilityMask` 不残留清除前的旧值；清除成功但刷新失败有独立提示。
+- ECU 结果与 ODX 目录分区展示，选择互不影响；导入 ODX 不污染 ECU 结果；读取/清除按失效矩阵清理选中项与快照/扩展结果。
+- 忙碌期间四个 DTC 命令不可并发触发；直接重入被拒绝且不影响在途操作；旧响应不覆盖新状态；关窗取消保留旧数据；断连/刷写开始清空为失效矩阵空态；切换 session 取消在途操作但保留已显示的 DTC 列表；断连引起的内部超时不算错误；HIL 运行/试运行中启动刷写被阻断，刷写中 HIL Run/Trial 被阻断（双向门禁）。
+- Manual key 主诊断可复用刷写配置（当前编辑态，只匹配目标 level 的启用步骤）；解锁顺序为 RequestSeed → SendKey；全 0 seed（长度 ≥1）按已解锁处理、不再发 SendKey，空/零长度 seed 被拒，且 Core 与 UI 授权状态一致；SendKey 回显必须恰为 `[level+1]`，否则拒绝；锁止时两帧都不发；无匹配、key 冲突（含混合 mode）、仅 DLL、空/非法 key 有明确报错且不发报文；合法 level 仅 `0x01..0x7D` 奇数；同一 client 内 0x27 握手与 0x10/0x3E/DTC 互斥、线上不交叉；切回默认会话清认证，非默认会话间切换后 UI 显示"未验证"；刷写开始后 Core/UI 均为未授权；晚到的解锁成功不更新已失效会话的授权状态。
+- key、seed 不进入日志、异常消息、报告与诊断结果区；操作员专用 key 编辑控件除外。
 
 ### 真机验收（静态测试不可替代）
 
 - 目标 ECU 接受 `14 FF FF FF`，不因多余字节返回 NRC。
 - ECU 的 0x36 正响应 BSC 回显行为与预期一致。
 - 0x19 0x04/0x06 的支持范围与记录布局。
+- Manual 解锁：目标 ECU 接受 RequestSeed → SendKey 顺序；记录 seed 长度与 0x04/0x06 记录的原始布局，作为后续布局解码专项输入。
+- 非默认会话之间切换后 ECU 的安全等级行为（如 extended→programming 后 RequestSeed 是否返回全 0 seed）。
 - Manual 同寻址在目标 ECU/路由器上的实际行为（接收过滤只比 `ResponseId`，存在互相消费风险）。
 
 ## 10. 风险与未决
@@ -508,6 +649,13 @@
 | 风险 | 说明 | 缓解 |
 |---|---|---|
 | 真机行为未知 | 清除报文、BSC、0x04/0x06 依赖 ECU 实现 | 真机验收清单；先在小范围 profile 验证 |
+| 0x04 数据段无法通用拆组 | 组内结构由 OEM 定义，组边界不可推导，记录数一致性无法校验 | 本轮只保留原始数据段；布局解码另立专项（第 11 节） |
+| Manual 解锁流程变更 | 刷写 Manual 由"直接 SendKey"改为 RequestSeed → SendKey，属既有行为修正 | 线上字节级测试 + 真机验收；两条路径共用同一 Core 方法 |
+| 0x06 空数据记录 | ISO/ECU 是否允许零长度扩展记录存在解释差异 | 按长度 ≥6 接受空 `Data`；真机验收确认 |
+| 0x67 严格回显 | 少数非标 ECU 可能只回 `0x67` 或附带回显外字节 | 真机验收；不通过时记录并放宽，同时更新验收 |
+| 会话切换后的一致性 | UI 清授权但 Core 仍认为已解锁；旧会话的在途结果回写 | 默认会话清认证；非默认会话间 UI 显示"未验证"；代际失效 + 定向测试 |
+| 非默认会话间安全状态 | ECU 可能保留或清除解锁状态，ISO 未强制统一 | 本地不宣称，UI 显示"未验证"，写前重新解锁；真机确认 |
+| HIL 与刷写并发 | HIL 每次运行新建独立 `UdsClient`，Core 事务锁跨不过去 | App 层双向启动门禁（刷写 ⇄ HIL Run/Trial）；事务锁只保证同一 client 内不交叉 |
 | public API 删除 | 外部二进制消费者可能编译失败 | spec 标注 breaking change；仓内全同步 |
 | HIL 只支持 2 字节 DTC | 不共用 parser，保留 `ushort` | 文档注明低 16 位；完整表达另立任务 |
 | Manual 同寻址风险 | 接收过滤只比 `ResponseId` 数值 | preflight 警告，不阻断现有能力 |
@@ -516,8 +664,16 @@
 
 ## 11. 后续专项（本轮不做）
 
-- `RoutineControl` 回显校验（`TransferFlow.cs:86-92`）。
-- `WriteDataByIdentifier` 回显校验（`DataIOFlow.cs:34-42`）。
+- `RoutineControl` 回显校验（`TransferFlow` 的 0x31 处理）。
+- `WriteDataByIdentifier` 回显校验（`DataIOFlow` 的 0x2E 处理）。
 - `Erase` 正响应语义：不能只凭任意 0x71 正响应断言擦除成功。
 - OEM DLL 主诊断复用生命周期设计。
 - ODX 逐位状态描述扩展（需先扩展 `DtcDefinition` 与导入映射）。
+- OEM 快照/扩展记录布局解码（DOP/长度规则），恢复真正的分组与记录数一致性校验。
+- 0x04/0x06 的 `recordNumber` `0x00`/`0xFF` 语义与多记录响应（两个服务分别定义，本轮不指定含义）。
+- DTC 报告导出契约（本轮只做 UI 展示与 `Raw` 保留，不定义报告格式）。
+- 诊断总线独占与 HIL/刷写生命周期统一（Run/Trial/Flash 双向竞态、跨 host/client 边界）。
+- UDS 虚拟测试缝治理（public virtual wrapper / 锁内 internal leg / 真实 wire 测试三层职责）。
+- 诊断操作租约的统一生命周期建模（owner + lease + generation，覆盖 Run/Trial/Flash、关窗、断连、退出）。
+- 安全状态按 session/connection epoch 建模（避免跨会话复用"最后观测值"）。
+- SecurityAccess 状态权威性梳理（区分"当前会话已确认授权"与"最后观测值"）。

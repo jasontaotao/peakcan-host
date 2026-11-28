@@ -120,6 +120,8 @@ public partial class UdsWindow : Window
         // (its finally tears the secondary stack down in Detach→Client→IsoTp→DllKey order).
         udsVm.Session.StopForWindowClose();
         udsVm.Flash.StopForWindowClose();
+        // spec 3.7：关窗取消在途 DTC 读取，保留已显示数据供重开查看。
+        udsVm.Dtc.StopForWindowClose();
         // spec §11.3：关窗即取消离线分析并丢弃报告；重开为新空态。
         udsVm.LogAnalysis?.StopForWindowClose();
         // review 2026-08-29 P2: 停掉通信参数轮询（窗口重开时 DataContextChanged 再启动）。

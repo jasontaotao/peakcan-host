@@ -2,6 +2,8 @@ using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Microsoft.Extensions.Logging;
+using PeakCan.Host.App.Services;
+using PeakCan.Host.App.ViewModels.Uds.FlashPipeline;
 using PeakCan.Host.Core.Uds;
 
 namespace PeakCan.Host.App.ViewModels.Uds;
@@ -15,9 +17,30 @@ public sealed partial class SessionPanelViewModel : ObservableObject, IUdsPanel,
 {
     private readonly UdsClient _udsClient;
     private readonly ILogger<SessionPanelViewModel> _logger;
+    private readonly SecurityAccessKeyResolver _keyResolver;
+    private readonly Func<FlashProfile?>? _currentProfile;
     private readonly SynchronizationContext? _syncContext;
     private CancellationTokenSource? _testerPresentCts;
     private ObservableCollection<UdsLogLine>? _log;
+
+    /// <summary>
+    /// 会话切换**成功**后触发（0x10 正响应、本地会话/安全/备注状态已更新）。
+    /// <para>
+    /// 编排层据此递增 DTC 代际并取消在途 DTC 操作（spec 3.5/3.7）；面板自己不引用
+    /// DTC 面板。失败路径（catch）不触发，避免把一次失败的切换当成上下文变化。
+    /// </para>
+    /// </summary>
+    public event Action? SessionChanged;
+
+    // SecurityAccess 命令的忙闸 + 代际 + 取消源：同一时刻只允许一次 0x27 握手，
+    // 断连/刷写可以让在途握手失效（晚到的成功不得把授权写回去）。
+    private bool _securityBusy;
+    private int _securityGeneration;
+    private CancellationTokenSource? _securityCts;
+
+    /// <summary>当前会话子功能（与 <see cref="CurrentSession"/> 文案同步），
+    /// 用于识别「重复请求同一会话」——那种情况不该凭空提示需重新确认。</summary>
+    private byte _currentSessionType = 0x01;
 
     [ObservableProperty] private string _currentSession     = UdsDisplayText.Session(0x01);
     [ObservableProperty] private byte?  _securityLevel;
@@ -33,18 +56,42 @@ public sealed partial class SessionPanelViewModel : ObservableObject, IUdsPanel,
     /// </summary>
     [ObservableProperty] private byte? _grantedSecurityLevel;
 
+    /// <summary>
+    /// 安全状态备注：非默认会话之间切换时无法确认 ECU 是否保留了安全访问，
+    /// 用「未验证，需重新确认」提示操作者复核。空串表示没有模糊态。
+    /// <para>
+    /// 刻意不并入 <see cref="SecurityLevelText"/>：徽章语义是「ECU 是否已授权」，
+    /// 未授权就显示「未解锁」，不能拿「未验证」冒充一个确定结论。
+    /// </para>
+    /// </summary>
+    [ObservableProperty] private string _securityStateNote = string.Empty;
+
     /// <summary>安全等级展示文案（主窗口徽章与 UDS 窗口头部共用）。</summary>
     public string SecurityLevelText => GrantedSecurityLevel is { } level ? $"等级 {level}" : "未解锁";
 
     partial void OnGrantedSecurityLevelChanged(byte? value)
         => OnPropertyChanged(nameof(SecurityLevelText));
 
-    public SessionPanelViewModel(UdsClient udsClient, ILogger<SessionPanelViewModel> logger)
+    /// <summary>
+    /// 构造会话面板。
+    /// <para>
+    /// <paramref name="keyResolver"/> / <paramref name="currentProfile"/> 都是可选依赖：
+    /// 既有测试与无 DI 场景传两个参数即可编译；生产 DI 会注入「当前刷写 profile」的
+    /// 实时提供者，让主诊断复用操作者正在编辑的 Manual key。
+    /// </para>
+    /// </summary>
+    public SessionPanelViewModel(
+        UdsClient udsClient,
+        ILogger<SessionPanelViewModel> logger,
+        SecurityAccessKeyResolver? keyResolver = null,
+        Func<FlashProfile?>? currentProfile = null)
     {
         ArgumentNullException.ThrowIfNull(udsClient);
         ArgumentNullException.ThrowIfNull(logger);
         _udsClient = udsClient;
         _logger    = logger;
+        _keyResolver = keyResolver ?? new SecurityAccessKeyResolver();
+        _currentProfile = currentProfile ?? (() => null);
         // v3.8.7 PATCH H3: capture the WPF SynchronizationContext at
         // construction so the TesterPresent background loop's catch arm
         // can marshal UI mutations (AppendLog mutation of bound
@@ -92,7 +139,8 @@ public sealed partial class SessionPanelViewModel : ObservableObject, IUdsPanel,
                     // 传 ct：断连复位时 StopTesterPresentLoop 只 Cancel/Dispose 不等待，
                     // 若这条请求不响应取消，它会继续持有 UdsClient._requestLock，
                     // 导致 ResetDiagnosticState 拿不到锁、跳过 ISO-TP 复位。
-                    await _udsClient.TesterPresentAsync(ct: ct).ConfigureAwait(false);
+                    // 事务持有期间返回 false：跳过本 tick，不排队。
+                    await _udsClient.TrySendTesterPresentAsync(ct, suppressPosResponse: false).ConfigureAwait(false);
                     // 与 UdsSession.StartS3KeepAlive 共用同一个间隔常量。此前这里写死
                     // 2 秒，比 S3（5 秒）保守得多，白白浪费总线带宽。
                     await Task.Delay(UdsSession.KeepAliveInterval, ct).ConfigureAwait(false);
@@ -123,61 +171,135 @@ public sealed partial class SessionPanelViewModel : ObservableObject, IUdsPanel,
         }, ct);
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanRunSecurityAccess))]
     private async Task SecurityAccessAsync()
     {
+        if (_securityBusy) return;
+        _securityBusy = true;
+        NotifySecurityCommand();
+        var generation = ++_securityGeneration;
+        _securityCts?.Dispose();
+        _securityCts = new CancellationTokenSource();
+        var ct = _securityCts.Token;
+
         try
         {
-            AppendLog("Info", $"请求 SecurityAccess（等级 0x{SecurityLevel:X2}）…");
-            // v2.0.6 PATCH Bug-3: no ConfigureAwait(false) — catch handlers set
-            // SecurityLevel and call AppendLog, both of which need the UI
-            // dispatcher.
-            // Phase 2: level is now operator-configurable via SecurityLevel property.
             var level = SecurityLevel ?? 0x01;
-            var response = await _udsClient.SecurityAccessAsync(level, CancellationToken.None);
-            SecurityLevel = level;  // reflect the level that was actually used
-            GrantedSecurityLevel = level;   // 只有这里写"已授予"
-            AppendLog("Info", $"SecurityAccess 0x{level:X2} 成功（{response.Length} 字节）。");
+            SecurityLevelRange.ValidateRequestSeedLevel(level);
+
+            // spec 3.6：命令开始时一次性匹配并冻结。先取本地快照，
+            // 执行期间操作者再编辑 profile 也不影响本次解锁。
+            var resolution = _keyResolver.Resolve(_currentProfile?.Invoke(), level);
+            if (!resolution.Ok)
+            {
+                _logger.LogDebug("SecurityAccess key resolution failed: {Reason}", resolution.Error);
+                AppendLog("Warn", resolution.Error!);
+                return;
+            }
+
+            AppendLog("Info", $"请求 SecurityAccess（等级 0x{level:X2}，来源：刷写 profile 的 Manual key）…");
+            await _udsClient.UnlockWithManualKeyAsync(level, resolution.Key!, ct);
+
+            if (generation != _securityGeneration) return;   // 已失效会话：不得回写授权
+            SecurityLevel = level;
+            GrantedSecurityLevel = level;
+            SecurityStateNote = string.Empty;                // 已确认等级，撤下模糊态
+            AppendLog("Info", $"SecurityAccess 0x{level:X2} 成功");
         }
-        catch (KeyAlgorithmNotConfiguredException ex)
+        catch (OperationCanceledException)
         {
-            LogKeyAlgorithmNotConfigured(_logger, ex, ex.SecurityLevel);
+            AppendLog("Info", "SecurityAccess 已取消");
+        }
+        catch (UdsSecurityLockedException ex)
+        {
+            if (generation != _securityGeneration) return;
+            AppendLog("Warn",
+                $"等级 0x{ex.SecurityLevel:X2} 已锁止，剩余 {(int)Math.Ceiling(ex.RemainingDelay.TotalSeconds)} 秒");
+            GrantedSecurityLevel = null;
+        }
+        catch (ArgumentException ex)
+        {
             AppendLog("Warn", ex.Message);
-            AppendLog("Info", "提示：调用 SecurityAccess 前需在 DI 中注册 IKeyDerivationAlgorithm 实现。");
-            SecurityLevel = null;
+        }
+        catch (UdsProtocolException ex)
+        {
+            if (generation != _securityGeneration) return;
+            AppendLog("Error", $"SecurityAccess 响应格式错误：{ex.Message}");
             GrantedSecurityLevel = null;
         }
         catch (UdsNegativeResponseException ex)
         {
-            AppendLog("Warn", $"SecurityAccess 失败：NRC 0x{(byte)ex.ResponseCode:X2}");
-            SecurityLevel = null;
-            GrantedSecurityLevel = null;
-        }
-        catch (InvalidOperationException ex)
-        {
-            AppendLog("Warn", ex.Message);
-            AppendLog("Info", "提示：调用 SecurityAccess 前需在 DI 中注册 IKeyDerivationAlgorithm 实现。");
-            SecurityLevel = null;
+            if (generation != _securityGeneration) return;
+            AppendLog("Warn", $"SecurityAccess 失败：{UdsDisplayText.NegativeResponseCodeText((byte)ex.ResponseCode)}");
             GrantedSecurityLevel = null;
         }
         catch (Exception ex)
         {
+            if (generation != _securityGeneration) return;
             AppendLog("Error", $"SecurityAccess 出错：{ex.Message}");
-            SecurityLevel = null;
             GrantedSecurityLevel = null;
         }
+        finally
+        {
+            _securityBusy = false;
+            NotifySecurityCommand();
+        }
+    }
+
+    private bool CanRunSecurityAccess() => !_securityBusy;
+
+    private void NotifySecurityCommand() => SecurityAccessCommand.NotifyCanExecuteChanged();
+
+    /// <summary>生命周期失效：递增代际、取消在途握手（晚到成功不得回写授权）。</summary>
+    public void InvalidateSecurityAccess()
+    {
+        _securityGeneration++;
+        try { _securityCts?.Cancel(); } catch (ObjectDisposedException) { }
     }
 
     private async Task SetSessionAsync(byte subFunction, string label)
     {
         try
         {
+            var isSameSession = subFunction == _currentSessionType;
+            var previousWasDefault = _currentSessionType == 0x01;
             // v2.0.6 PATCH Bug-3: no ConfigureAwait(false) — AppendLog writes to
             // the shared ObservableCollection on this continuation path.
             await _udsClient.DiagnosticSessionControlAsync(subFunction);
             CurrentSession = label;
-            // ISO 14229：任何会话切换都会终止已授予的安全访问。
-            GrantedSecurityLevel = null;
+            _currentSessionType = subFunction;
+            // 会话切换后，上一会话在途的 0x27 握手不得把成功写进新会话。
+            InvalidateSecurityAccess();
+            if (subFunction == 0x01)
+            {
+                // 回到默认会话：ECU 已清除认证（锁止保留），主栈同步清掉。
+                _udsClient.Security.Reset();
+                GrantedSecurityLevel = null;
+                SecurityStateNote = string.Empty;
+            }
+            else
+            {
+                // 非默认会话之间切换：ECU 可能保留也可能清除安全等级，
+                // 本地不替它下结论——UI 清空已授予等级，但明确提示需重新确认。
+                GrantedSecurityLevel = null;
+                if (!isSameSession)
+                {
+                    if (previousWasDefault)
+                    {
+                        // 离开默认会话时本就没有认证，不存在模糊态。
+                        SecurityStateNote = string.Empty;
+                    }
+                    else
+                    {
+                        SecurityStateNote = "未验证，需重新确认";
+                        AppendLog("Info", "已切换会话：安全等级需重新确认");
+                    }
+                }
+                // 重复请求同一会话：ECU 状态没有可观察的变化，保留现有备注。
+            }
+            // 成功路径的末尾通知编排层：换会话后旧上下文里的在途 DTC 操作必须作废，
+            // 已显示的数据仍保留（spec 3.5）。
+            SessionChanged?.Invoke();
             AppendLog("Info", $"会话 → {label}");
         }
         catch (Exception ex)
@@ -217,15 +339,14 @@ public sealed partial class SessionPanelViewModel : ObservableObject, IUdsPanel,
     public void SuspendForFlash()
     {
         // 刷写走副栈，会把 ECU 切到编程会话 → 诊断侧已授予的安全等级失效。
+        InvalidateSecurityAccess();
         GrantedSecurityLevel = null;
+        // 副栈刷写会改 ECU 的会话/安全状态：主栈不得继续宣称已授权。
+        _udsClient.Security.Reset();
         if (!TesterPresentActive) return;
         StopTesterPresentLoop();
         AppendLog("Warn", "TesterPresent 已因刷写暂停（刷写结束后不会自动恢复，需要时请重新开启）");
     }
-
-    [LoggerMessage(EventId = 1000, Level = LogLevel.Warning,
-        Message = "SecurityAccess key algorithm not configured for level 0x{Level:X2}")]
-    private static partial void LogKeyAlgorithmNotConfigured(ILogger logger, Exception ex, byte level);
 
     /// <summary>
     /// Window-level halt (v3.49.x PATCH plan T2): called by
@@ -257,16 +378,27 @@ public sealed partial class SessionPanelViewModel : ObservableObject, IUdsPanel,
         if (TesterPresentActive)
             StopTesterPresentLoop();
 
+        // 在途的 0x27 握手必须失效：旧 ECU 的 seed 对不上新连接，
+        // 晚到的成功更不能写成「已解锁」。
+        InvalidateSecurityAccess();
+
         _udsClient.ResetDiagnosticState();
 
         CurrentSession = UdsDisplayText.Session(0x01);
+        _currentSessionType = 0x01;
         // 通道断开后 ECU 侧状态不可知，安全等级按「未解锁」处理：
         // 错报已解锁会误导后续写操作，错报未解锁只是让用户多点一次解锁。
         GrantedSecurityLevel = null;
+        // 旧的「需重新确认」属于上一台 ECU，不能挂到新连接上。
+        SecurityStateNote = string.Empty;
     }
 
     public void StopForWindowClose()
     {
+        // 关窗时在途的 0x27 握手必须失效：晚到成功不得在窗口已关闭后
+        // 把「已解锁」写回共享单例的徽章状态。
+        InvalidateSecurityAccess();
+
         // Reset the public flag BEFORE cancelling the CTS so observers see
         // TesterPresentActive flip to false before the background loop
         // observes cancellation. Without this, callers that read the flag

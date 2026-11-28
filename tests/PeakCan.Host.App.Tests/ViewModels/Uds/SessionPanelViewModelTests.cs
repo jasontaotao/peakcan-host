@@ -1,8 +1,11 @@
 using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
+using PeakCan.Host.App.Services;
 using PeakCan.Host.App.ViewModels.Uds;
+using PeakCan.Host.App.ViewModels.Uds.FlashPipeline;
 using PeakCan.Host.Core.Uds;
+using PeakCan.Host.Core.Uds.FlashPipeline;
 using PeakCan.HIL.Core.Uds.IsoTp;
 using Xunit;
 using PeakCan.Host.Core.Uds.IsoTp;
@@ -11,8 +14,8 @@ namespace PeakCan.Host.App.Tests.ViewModels.Uds;
 
 /// <summary>
 /// Tests for SessionPanelViewModel. Covers all 5 RelayCommands +
-/// the SecurityAccess 4-catch ladder (KeyAlgorithmNotConfigured /
-/// UdsNegativeResponse / InvalidOperation / generic Exception).
+/// the SecurityAccess command's Manual-key resolution path and its catch ladder
+/// (locked / invalid argument / protocol / negative-response / generic).
 /// </summary>
 public sealed class SessionPanelViewModelTests
 {
@@ -20,6 +23,7 @@ public sealed class SessionPanelViewModelTests
     {
         public List<byte> SessionCalls { get; } = new();
         public List<(byte Level, byte[]? Key)> SecurityCalls { get; } = new();
+        public List<(byte Level, byte[] Key)> ManualUnlocks { get; } = new();
         public byte[] NextSeed { get; set; } = new byte[] { 0xDE, 0xAD, 0xBE, 0xEF };
         public bool SecurityAccessThrowsNrc { get; set; }
         public bool SecurityAccessThrowsInvalidOp { get; set; }
@@ -36,6 +40,16 @@ public sealed class SessionPanelViewModelTests
         {
             ResetDiagnosticStateCallCount++;
             base.ResetDiagnosticState();
+        }
+
+        public override Task<byte[]> UnlockWithManualKeyAsync(byte level, byte[] key, CancellationToken ct = default)
+        {
+            ManualUnlocks.Add((level, key));
+            if (SecurityAccessThrowsInvalidOp)
+                throw new InvalidOperationException("PCAN_ERROR_INITIALIZE: channel not initialized");
+            if (SecurityAccessThrowsNrc)
+                throw new UdsNegativeResponseException(0x22, UdsNegativeResponseCode.ConditionsNotCorrect);
+            return Task.FromResult(Array.Empty<byte>());
         }
 
         public override Task<byte[]> SecurityAccessAsync(byte requestLevel, CancellationToken ct = default)
@@ -67,8 +81,22 @@ public sealed class SessionPanelViewModelTests
         }
     }
 
-    private static SessionPanelViewModel NewVm(RecordingUdsClient fake)
-        => new(fake, NullLogger<SessionPanelViewModel>.Instance);
+    /// <summary>构造一份只含一个 SecurityAccess 步骤的 profile。</summary>
+    private static FlashProfile ProfileWithKey(byte level, string key)
+    {
+        var profile = new FlashProfile();
+        profile.Steps!.Clear();
+        var step = new FlashStep(FlashStepKind.SecurityAccess);
+        step.SecurityAccess!.Level = level;
+        step.SecurityAccess.Mode = SecurityAccessMode.Manual;
+        step.SecurityAccess.ManualKeyHex = key;
+        profile.Steps.Add(step);
+        return profile;
+    }
+
+    private static SessionPanelViewModel NewVm(RecordingUdsClient fake, FlashProfile? profile = null)
+        => new(fake, NullLogger<SessionPanelViewModel>.Instance,
+            new SecurityAccessKeyResolver(), () => profile);
 
     [Fact]
     public void Ctor_Defaults_CurrentSession_Default_SecurityLevel_Null_TesterPresentActive_False()
@@ -169,23 +197,10 @@ public sealed class SessionPanelViewModelTests
     }
 
     [Fact]
-    public async Task SecurityAccessCommand_With_Placeholder_Algorithm_Logs_HintMessage_DoesNotCrash()
+    public async Task SecurityAccessCommand_Without_Profile_Reports_No_Match_And_Sends_Nothing()
     {
-        var fake = new RecordingUdsClient { SecurityAccessThrowsInvalidOp = true };
-        var vm = NewVm(fake);
-        var log = new System.Collections.ObjectModel.ObservableCollection<UdsLogLine>();
-        vm.AttachLog(log);
-
-        await vm.SecurityAccessCommand.ExecuteAsync(null);
-
-        log.Should().Contain(l => l.Level == "Warn" && l.Message.Contains("IKeyDerivationAlgorithm", StringComparison.OrdinalIgnoreCase));
-        log.Should().Contain(l => l.Level == "Info" && l.Message.Contains("提示", StringComparison.OrdinalIgnoreCase));
-        vm.SecurityLevel.Should().BeNull();
-    }
-
-    [Fact]
-    public async Task SecurityAccessCommand_With_Fake_Algorithm_Sets_SecurityLevel_0x01()
-    {
+        // 无匹配 profile 时**不得**回退到占位算法（spec 3.6 的有意行为变更）：
+        // 主诊断只从操作者正在编辑的刷写 profile 里取 Manual key。
         var fake = new RecordingUdsClient();
         var vm = NewVm(fake);
         var log = new System.Collections.ObjectModel.ObservableCollection<UdsLogLine>();
@@ -193,22 +208,42 @@ public sealed class SessionPanelViewModelTests
 
         await vm.SecurityAccessCommand.ExecuteAsync(null);
 
+        log.Should().Contain(l => l.Level == "Warn" && l.Message.Contains("未找到匹配的 SecurityAccess 配置"));
+        fake.ManualUnlocks.Should().BeEmpty("没有匹配配置就不该发任何帧");
+        fake.SecurityCalls.Should().BeEmpty("不得回退到占位算法");
+        vm.GrantedSecurityLevel.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task SecurityAccessCommand_With_Manual_Profile_Unlocks_And_Sets_Level_0x01()
+    {
+        var fake = new RecordingUdsClient();
+        var vm = NewVm(fake, ProfileWithKey(0x01, "AABB"));
+        var log = new System.Collections.ObjectModel.ObservableCollection<UdsLogLine>();
+        vm.AttachLog(log);
+
+        await vm.SecurityAccessCommand.ExecuteAsync(null);
+
+        fake.ManualUnlocks.Should().ContainSingle()
+            .Which.Key.Should().Equal(new byte[] { 0xAA, 0xBB });
+        fake.SecurityCalls.Should().BeEmpty("Manual 路径不得调用占位算法重载");
         vm.SecurityLevel.Should().Be((byte)0x01);
+        vm.GrantedSecurityLevel.Should().Be((byte)0x01);
         log.Should().Contain(l => l.Level == "Info" && l.Message.Contains("成功", StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]
-    public async Task SecurityAccessCommand_With_UdsNegativeResponse_Logs_Warn_And_Clears_SecurityLevel()
+    public async Task SecurityAccessCommand_With_UdsNegativeResponse_Logs_Warn_And_Clears_Granted_Level()
     {
         var fake = new RecordingUdsClient { SecurityAccessThrowsNrc = true };
-        var vm = NewVm(fake);
+        var vm = NewVm(fake, ProfileWithKey(0x01, "AABB"));
         var log = new System.Collections.ObjectModel.ObservableCollection<UdsLogLine>();
         vm.AttachLog(log);
 
         await vm.SecurityAccessCommand.ExecuteAsync(null);
 
         log.Should().Contain(l => l.Level == "Warn" && l.Message.Contains("NRC", StringComparison.OrdinalIgnoreCase));
-        vm.SecurityLevel.Should().BeNull();
+        vm.GrantedSecurityLevel.Should().BeNull();
     }
 
     [Fact]
@@ -363,12 +398,15 @@ public sealed class SessionPanelViewModelTests
 
         await vm.SetProgrammingSessionCommand.ExecuteAsync(null);
         vm.CurrentSession.Should().Be("编程", "前置条件：已切到编程会话");
+        vm.SecurityStateNote = "未验证，需重新确认";
 
         vm.ResetForConnectionChange();
 
         vm.CurrentSession.Should().Be("默认",
             "断连后窗口顶部不能继续显示旧会话，否则用户以为 ECU 还在编程会话里");
         vm.GrantedSecurityLevel.Should().BeNull();
+        vm.SecurityStateNote.Should().BeEmpty(
+            "断连后安全状态不可知，旧的「需重新确认」备注必须撤下，不能挂到新 ECU 上");
     }
 
     [Fact]

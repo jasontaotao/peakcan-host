@@ -12,8 +12,9 @@ namespace PeakCan.Host.App.Tests.ViewModels.Uds;
 /// <summary>
 /// Tests for DtcPanelViewModel. Covers 4-byte DTC chunk parsing after the
 /// 0x02/availability-mask header (3-byte code + 1-byte status),
-/// protocol-error clearing, NRC leaving pre-existing DTCs intact, and Clear
-/// invoking ClearDiagnosticInformation + emptying the collection.
+/// protocol-error clearing, NRC clearing stale ECU results (spec 3.5
+/// invalidation matrix), and Clear invoking ClearDiagnosticInformation +
+/// emptying the collection.
 /// </summary>
 public sealed class DtcPanelViewModelTests
 {
@@ -22,6 +23,7 @@ public sealed class DtcPanelViewModelTests
         public byte[] NextReadResult { get; set; } = Array.Empty<byte>();
         public bool ClearCalled { get; set; }
         public bool ThrowNrc { get; set; }
+        public List<byte> Masks { get; } = new();
 
         public RecordingUdsClient() : base(
             new IsoTpLayer(new CanIdConfig { RequestId = 0x7E0, ResponseId = 0x7E8 }, _ => { }),
@@ -30,6 +32,7 @@ public sealed class DtcPanelViewModelTests
 
         public override Task<byte[]> ReadDtcInformationAsync(byte subFunction, byte statusMask, CancellationToken ct = default)
         {
+            Masks.Add(statusMask);
             if (ThrowNrc) throw new UdsNegativeResponseException(0x19, UdsNegativeResponseCode.RequestOutOfRange);
             return Task.FromResult(NextReadResult);
         }
@@ -83,34 +86,36 @@ public sealed class DtcPanelViewModelTests
     }
 
     [Fact]
-    public async Task ReadDtcsCommand_With_UdsNegativeResponse_Logs_Warn_And_Leaves_Dtcs_Unchanged()
+    public async Task ReadDtcsCommand_With_UdsNegativeResponse_Logs_Warn_And_Clears_Dtcs()
     {
         var fake = new RecordingUdsClient { ThrowNrc = true };
         var vm = new DtcPanelViewModel(fake);
         var log = new ObservableCollection<UdsLogLine>();
         vm.AttachLog(log);
-        var preExisting = new DtcRow { Code = 0x999999, Status = 0x01, Description = "pre" };
-        vm.Dtcs.Add(preExisting);
+        // 预置一条"旧"结果与 availability mask，验证非取消失败会按 spec 3.5 失效矩阵清空。
+        vm.Dtcs.Add(new DtcRow { Code = 0x999999, Status = 0x01, Description = "pre" });
+        vm.AvailabilityMask = 0xAB;
 
         await vm.ReadDtcsCommand.ExecuteAsync(null);
 
         log.Should().Contain(l => l.Level == "Warn" && l.Message.Contains("NRC"));
-        vm.Dtcs.Should().ContainSingle().Which.Should().Be(preExisting);
+        vm.Dtcs.Should().BeEmpty();
+        vm.AvailabilityMask.Should().BeNull();
     }
 
     [Fact]
-    public async Task ClearDtcsCommand_Invokes_ClearDiagnosticInformation_And_Clears_Collection()
+    public async Task ClearDtcsCommand_Invokes_Clear_And_Refreshes_Collection_From_Reread()
     {
-        var fake = new RecordingUdsClient();
+        // 清除成功后自动重读：重读返回空列表，集合必须反映重读结果而非仅被清空。
+        var fake = new RecordingUdsClient { NextReadResult = [0x02, 0xFF] };
         var vm = new DtcPanelViewModel(fake);
         vm.Dtcs.Add(new DtcRow { Code = 0x123456, Status = 0x01, Description = "x" });
-        var log = new ObservableCollection<UdsLogLine>();
-        vm.AttachLog(log);
 
         await vm.ClearDtcsCommand.ExecuteAsync(null);
 
         fake.ClearCalled.Should().BeTrue();
+        fake.Masks.Should().Equal((byte)0xFF);   // 清除后用默认掩码 FF 重读了一次
         vm.Dtcs.Should().BeEmpty();
-        log.Should().Contain(l => l.Level == "Info" && l.Message.Contains("已全部清除", StringComparison.OrdinalIgnoreCase));
+        vm.ClearStatusText.Should().Be("已清除");
     }
 }

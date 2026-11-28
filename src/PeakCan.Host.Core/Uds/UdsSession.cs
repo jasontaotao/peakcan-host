@@ -267,7 +267,10 @@ public sealed partial class UdsSession : IDisposable
         {
             try
             {
-                await client.TesterPresentAsync().ConfigureAwait(false);
+                // 事务持有期间跳过本 tick（返回 false），不排队等事务锁——
+                // 保活不该插进 0x27 握手中间，也不该把事务拖慢。
+                await client.TrySendTesterPresentAsync(
+                    CancellationToken.None, suppressPosResponse: false).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {

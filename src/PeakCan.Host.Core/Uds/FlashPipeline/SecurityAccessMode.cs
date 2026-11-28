@@ -5,9 +5,11 @@ namespace PeakCan.Host.Core.Uds.FlashPipeline;
 /// obtains the SendKey payload (the second leg of the 2-phase 0x27 exchange). Maps onto
 /// the two <see cref="global::PeakCan.HIL.Core.Uds.UdsClient"/> SecurityAccess overloads:
 /// <list type="bullet">
-/// <item><see cref="Manual"/> — operator-typed hex bytes; calls the 3-arg
-/// <c>SecurityAccessAsync(level, key, ct)</c> and bypasses any injected
-/// <c>IKeyDerivationAlgorithm</c>. Never blocks on DLL discovery.</item>
+/// <item><see cref="Manual"/> — operator-typed hex bytes; calls
+/// <c>UnlockWithManualKeyAsync(level, key, ct)</c>, which performs the full
+/// RequestSeed → SendKey handshake in one transaction with the operator-supplied
+/// key. No injected <c>IKeyDerivationAlgorithm</c> is used or required. Never blocks
+/// on DLL discovery.</item>
 /// <item><see cref="Dll"/> — runtime-loaded <c>DllKeyDerivationAlgorithm</c> spawned in a
 /// secondary UdsClient construction; calls the 2-arg
 /// <c>SecurityAccessAsync(level, ct)</c> that runs seed→ComputeKey(DLL)→SendKey.</item>

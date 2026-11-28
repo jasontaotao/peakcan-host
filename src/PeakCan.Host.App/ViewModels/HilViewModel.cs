@@ -30,6 +30,11 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
     private readonly IFileDialogService _fileDialog;
     private readonly IHilAnalysisService _analysisService;
     private readonly IHilReportService _reportService;
+    /// <summary>
+    /// 跨 host 的诊断总线租约（spec 3.7）。HIL 每次运行自建 UdsClient，Core 事务锁跨不过去，
+    /// 故与刷写共用的互斥由这只 App 层门禁提供。生产 DI 注入与 FlashPanelViewModel 相同的单例。
+    /// </summary>
+    private readonly DiagnosticOperationGate _operationGate;
 
     private CancellationTokenSource? _runCts;
     private readonly ITrialRunService? _trialRunService;
@@ -278,7 +283,8 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
         IConnectedChannelsSource? connectedChannelsSource = null,
         ITrialRunService? trialRunService = null,
         SuitePreflightService? preflightService = null,
-        HilRunHistoryStore? runHistoryStore = null)
+        HilRunHistoryStore? runHistoryStore = null,
+        DiagnosticOperationGate? operationGate = null)
     {
         _runner = runner;
         FilteredCases = CollectionViewSource.GetDefaultView(AvailableCases);
@@ -287,6 +293,7 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
         _fileDialog = fileDialog;
         _analysisService = analysisService;
         _reportService = reportService;
+        _operationGate = operationGate ?? new DiagnosticOperationGate();
         _connectedChannels = connectedChannels ??
             (connectedChannelsSource is null ? null : () => connectedChannelsSource.Current);
         _trialRunService = trialRunService;
@@ -855,45 +862,61 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
     [RelayCommand(CanExecute = nameof(CanTrial))]
     private async Task TrialRunEnvironmentAsync(CancellationToken ct)
     {
-        if (_trialRunService is null)
+        // Task 12: 必须在任何 await / 文件读取 / 通道枚举之前取租约。CanExecute 只是提示，
+        // 命令方法自己也要拦——否则键盘/编程调用会绕过置灰。
+        if (!_operationGate.TryAcquire(DiagnosticOperationOwner.HilTrial, out var trialLease))
         {
-            TrialRunStatus = "试运行服务不可用";
+            TrialRunStatus = "刷写或 HIL 运行进行中，无法试运行。";
             return;
         }
 
-        var channels = await BuildTrialChannelsAsync();
-        if (channels.Count == 0)
-        {
-            TrialRunStatus = "请先连接通道";
-            return;
-        }
-
-        IsTrialing = true;
-        TrialRunStatus = "试运行中...";
-        TrialDiagnostics.Clear();
         try
         {
-            var result = await _trialRunService.RunAsync(SuitePath, channels, ct);
-            foreach (var diagnostic in result.Diagnostics) TrialDiagnostics.Add(diagnostic);
-            TrialRunStatus = !result.IsFullHandshakeCheck
-                ? "试运行完成：preview（无法完整判定）"
-                : result.Passed
-                    ? $"试运行通过（{TrialDiagnostics.Count(d => d.Passed)}/{TrialDiagnostics.Count}）"
-                    : $"试运行失败（{TrialDiagnostics.Count(d => !d.Passed)}/{TrialDiagnostics.Count}）";
-        }
-        catch (OperationCanceledException)
-        {
-            TrialRunStatus = "试运行已取消";
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "HIL trial run failed");
-            TrialRunStatus = $"试运行失败: {ex.Message}";
+            if (_trialRunService is null)
+            {
+                TrialRunStatus = "试运行服务不可用";
+                return;
+            }
+
+            var channels = await BuildTrialChannelsAsync();
+            if (channels.Count == 0)
+            {
+                TrialRunStatus = "请先连接通道";
+                return;
+            }
+
+            IsTrialing = true;
+            TrialRunStatus = "试运行中...";
+            TrialDiagnostics.Clear();
+            try
+            {
+                var result = await _trialRunService.RunAsync(SuitePath, channels, ct);
+                foreach (var diagnostic in result.Diagnostics) TrialDiagnostics.Add(diagnostic);
+                TrialRunStatus = !result.IsFullHandshakeCheck
+                    ? "试运行完成：preview（无法完整判定）"
+                    : result.Passed
+                        ? $"试运行通过（{TrialDiagnostics.Count(d => d.Passed)}/{TrialDiagnostics.Count}）"
+                        : $"试运行失败（{TrialDiagnostics.Count(d => !d.Passed)}/{TrialDiagnostics.Count}）";
+            }
+            catch (OperationCanceledException)
+            {
+                TrialRunStatus = "试运行已取消";
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "HIL trial run failed");
+                TrialRunStatus = $"试运行失败: {ex.Message}";
+            }
+            finally
+            {
+                IsTrialing = false;
+                TrialRunEnvironmentCommand.NotifyCanExecuteChanged();
+            }
         }
         finally
         {
-            IsTrialing = false;
-            TrialRunEnvironmentCommand.NotifyCanExecuteChanged();
+            // 每条早退（服务不可用 / 零通道 / 取消 / 异常）都必须放掉租约。
+            trialLease.Dispose();
         }
     }
 
@@ -963,6 +986,34 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
 
     [RelayCommand(CanExecute = nameof(CanRun))]
     internal async Task RunAsync()
+    {
+        // Task 12: 必须在进入运行态之前取跨 host 租约；CanExecute 只是提示，方法自身也要拦。
+        if (!_operationGate.TryAcquire(DiagnosticOperationOwner.HilRun, out var runLease))
+        {
+            // CanRun 不含 !IsTrialing，试运行占用门禁时 Run 仍可点，所以文案必须按实际持有者
+            // 说清楚，不能一律怪刷写。
+            StatusMessage = _operationGate.CurrentOwner switch
+            {
+                DiagnosticOperationOwner.Flash => "刷写进行中，无法启动 HIL 运行。",
+                DiagnosticOperationOwner.HilTrial => "试运行进行中，无法启动 HIL 运行。",
+                _ => "刷写或试运行进行中，无法启动 HIL 运行。",
+            };
+            return;
+        }
+
+        try
+        {
+            await RunCoreAsync();
+        }
+        finally
+        {
+            // 成功 / 取消 / 异常都必须放掉租约。
+            runLease.Dispose();
+        }
+    }
+
+    /// <summary>HIL 运行主体（原 RunAsync 方法体）。由 <see cref="RunAsync"/> 负责租约生命周期。</summary>
+    private async Task RunCoreAsync()
     {
         IsRunning = true;
         StartRunTimer();

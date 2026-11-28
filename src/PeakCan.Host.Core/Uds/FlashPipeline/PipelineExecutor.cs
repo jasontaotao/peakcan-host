@@ -323,9 +323,11 @@ public static partial class PipelineExecutor
                 // ample margin. Could be made configurable via FlashProfile if OEMs need different values.
                 await Task.Delay(TimeSpan.FromMilliseconds(1500), ct).ConfigureAwait(false);
                 // 0x3E 80 preferred (suppress response); fall back to 0x3E 00 on NRC.
+                // 事务持有期间返回 false：本 tick 跳过，不排队（也不触发回退）。
                 try
                 {
-                    await client.TesterPresentAsync(suppressPosResponse: true, ct).ConfigureAwait(false);
+                    if (!await client.TrySendTesterPresentAsync(ct, suppressPosResponse: true).ConfigureAwait(false))
+                        continue;
                 }
                 catch (UdsException)
                 {
@@ -335,7 +337,7 @@ public static partial class PipelineExecutor
                     // through to the outer blanket catch (M6: narrow the fallback handler).
                     try
                     {
-                        await client.TesterPresentAsync(suppressPosResponse: false, ct).ConfigureAwait(false);
+                        await client.TrySendTesterPresentAsync(ct, suppressPosResponse: false).ConfigureAwait(false);
                     }
                     catch (UdsException)
                     {
@@ -490,8 +492,10 @@ public static partial class PipelineExecutor
         switch (mode)
         {
             case SecurityAccessMode.Manual:
+                // Task 9: Manual key 也必须走真正的 ISO 14229 握手（RequestSeed → SendKey，
+                // 同一事务）。只发 SendKey 会被真实 ECU 以 NRC 0x24 拒绝。
                 var key = DecodeManualKeyHex(manualKey);
-                await client.SecurityAccessAsync(level, key, ct).ConfigureAwait(false);
+                await client.UnlockWithManualKeyAsync(level, key, ct).ConfigureAwait(false);
                 break;
 
             case SecurityAccessMode.Dll:

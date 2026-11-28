@@ -335,7 +335,23 @@ public partial class AppHostBuilder
         // each panel VM is registered as a singleton below and DI auto-resolves
         // the new UdsViewModel ctor (SessionPanelViewModel, DidPanelViewModel,
         // RoutinePanelViewModel, DtcPanelViewModel).
-        builder.Services.AddSingleton<PeakCan.Host.App.ViewModels.Uds.SessionPanelViewModel>();
+        // 主诊断的 Manual 解锁复用「操作者当前正在编辑的刷写 profile」：
+        // 注入 SecurityAccessKeyResolver + 一个实时读取 FlashPanelViewModel.CurrentProfile 的
+        // 委托（命令开始时才取值，执行期间再编辑不影响本次解锁）。
+        // FlashPanelViewModel 的注册在本块之后——工厂 lambda 是惰性的，Build() 时所有注册
+        // 都已就位，解析顺序不构成依赖。
+        builder.Services.AddSingleton<PeakCan.Host.App.Services.SecurityAccessKeyResolver>();
+        // Task 12 / spec 3.7: 刷写与 HIL 各用自己的 UdsClient，Core 事务锁跨不过去——
+        // 互斥必须由这只 App 层单一例承担。FlashPanelViewModel 与 HilViewModel 必须解析到
+        // 同一个实例，否则门禁形同虚设。
+        builder.Services.AddSingleton<PeakCan.Host.App.Services.DiagnosticOperationGate>();
+        builder.Services.AddSingleton<PeakCan.Host.App.ViewModels.Uds.SessionPanelViewModel>(sp =>
+            new PeakCan.Host.App.ViewModels.Uds.SessionPanelViewModel(
+                sp.GetRequiredService<PeakCan.Host.Core.Uds.UdsClient>(),
+                sp.GetRequiredService<ILogger<PeakCan.Host.App.ViewModels.Uds.SessionPanelViewModel>>(),
+                sp.GetRequiredService<PeakCan.Host.App.Services.SecurityAccessKeyResolver>(),
+                () => sp.GetRequiredService<PeakCan.Host.App.ViewModels.Uds.FlashPipeline.FlashPanelViewModel>()
+                        .CurrentProfile));
         builder.Services.AddSingleton<PeakCan.Host.App.ViewModels.Uds.DidPanelViewModel>();
         builder.Services.AddSingleton<PeakCan.Host.App.ViewModels.Uds.RoutinePanelViewModel>();
         builder.Services.AddSingleton<PeakCan.Host.App.ViewModels.Uds.DtcPanelViewModel>();
@@ -370,7 +386,8 @@ public partial class AppHostBuilder
                 sp.GetRequiredService<PeakCan.Host.App.Services.FlashConfigurationService>(),
                 // 同寻址守卫要读诊断栈「当前」的 ResponseId——诊断 CAN ID 已可运行时重配，
                 // 写死 0x7E8 会让守卫在用户改过地址后失效。
-                () => sp.GetRequiredService<PeakCan.Host.Core.Uds.IsoTp.IsoTpLayer>().Config.ResponseId));
+                () => sp.GetRequiredService<PeakCan.Host.Core.Uds.IsoTp.IsoTpLayer>().Config.ResponseId,
+                sp.GetRequiredService<PeakCan.Host.App.Services.DiagnosticOperationGate>()));
         // Communication-parameters panel: polls the diagnostic IsoTpLayer/UdsClient
         // singletons + the FlashPanelViewModel's in-flight secondary stack, and hosts the
         // editable form. Attach the settings store so the form starts from the persisted
@@ -605,7 +622,8 @@ public partial class AppHostBuilder
             connectedChannelsSource: sp.GetRequiredService<PeakCan.Host.App.Services.IConnectedChannelsSource>(),
             trialRunService: sp.GetRequiredService<PeakCan.Host.Core.HIL.Contracts.ITrialRunService>(),
             preflightService: sp.GetRequiredService<PeakCan.Host.App.Services.HilPreflight.SuitePreflightService>(),
-            runHistoryStore: sp.GetRequiredService<PeakCan.Host.App.Services.HilHistory.HilRunHistoryStore>()));
+            runHistoryStore: sp.GetRequiredService<PeakCan.Host.App.Services.HilHistory.HilRunHistoryStore>(),
+            operationGate: sp.GetRequiredService<PeakCan.Host.App.Services.DiagnosticOperationGate>()));
         builder.Services.AddSingleton<ViewModels.EcuScriptEditorViewModel>();
         // Phase 7 Unit C: HIL HTML report service (WPF 面板消费出口，单例无状态)。
         builder.Services.AddSingleton<Infrastructure.HIL.Reporting.IHilReportService,

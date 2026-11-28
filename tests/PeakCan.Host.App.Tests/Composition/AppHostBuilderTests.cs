@@ -16,6 +16,7 @@ using PeakCan.Host.Core.Analysis.Uds;
 using PeakCan.Host.App.Services.Ui;
 using PeakCan.Host.App.ViewModels;
 using PeakCan.Host.App.ViewModels.Uds;
+using PeakCan.Host.App.ViewModels.Uds.FlashPipeline;
 using PeakCan.Host.App.Views;
 using PeakCan.HIL.Core.Dbc;
 using PeakCan.Host.Core.Replay;
@@ -94,6 +95,34 @@ public class AppHostBuilderTests
         host.Services.GetService<DidPanelViewModel>().Should().NotBeNull();
         host.Services.GetService<RoutinePanelViewModel>().Should().NotBeNull();
         host.Services.GetService<DtcPanelViewModel>().Should().NotBeNull();
+    }
+
+    /// <summary>
+    /// Task 12: 刷写与 HIL 必须解析到**同一只** <see cref="DiagnosticOperationGate"/>。若各自
+    /// 新建私有门禁，双向互斥会静默失效——两个 VM 都照跑不误。这里用第三个持有者占住门禁，
+    /// 再直接驱动两个入口，证明它们共用同一实例（否则命令不会被拒）。
+    /// </summary>
+    [Fact]
+    public async Task Flash_And_Hil_Share_One_Diagnostic_Operation_Gate()
+    {
+        using var host = new AppHostBuilder().Build();
+        var gate = host.Services.GetRequiredService<DiagnosticOperationGate>();
+        var flash = host.Services.GetRequiredService<FlashPanelViewModel>();
+        var hil = host.Services.GetRequiredService<HilViewModel>();
+
+        gate.TryAcquire(DiagnosticOperationOwner.HilTrial, out var lease).Should().BeTrue();
+
+        await flash.StartAsync();
+        flash.IsFlashing.Should().BeFalse("共享门禁被占用时刷写必须被拒");
+        flash.StatusMessage.Should().Contain("HIL");
+
+        await hil.RunAsync();
+        hil.IsRunning.Should().BeFalse("共享门禁被占用时 HIL 运行必须被拒");
+        hil.StatusMessage.Should().Contain("试运行进行中", "拒绝文案必须按实际持有者说清楚");
+        gate.CurrentOwner.Should().Be(DiagnosticOperationOwner.HilTrial, "被拒的命令不得改动持有者");
+
+        lease.Dispose();
+        gate.CurrentOwner.Should().BeNull();
     }
 
     [Fact]

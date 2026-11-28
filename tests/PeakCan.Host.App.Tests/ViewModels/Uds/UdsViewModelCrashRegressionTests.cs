@@ -1,9 +1,12 @@
 using System.Collections.ObjectModel;
 using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
+using PeakCan.Host.App.Services;
 using PeakCan.Host.App.ViewModels.Uds;
+using PeakCan.Host.App.ViewModels.Uds.FlashPipeline;
 using PeakCan.Host.App.ViewModels.Uds.Rows;
 using PeakCan.Host.Core.Uds;
+using PeakCan.Host.Core.Uds.FlashPipeline;
 using PeakCan.HIL.Core.Uds.Database;
 using PeakCan.HIL.Core.Uds.IsoTp;
 using Xunit;
@@ -87,6 +90,25 @@ public sealed class UdsViewModelCrashRegressionTests
             Interlocked.Increment(ref CallCount);
             throw new InvalidOperationException("PCAN_ERROR_INITIALIZE: channel not initialized");
         }
+
+        public override Task<byte[]> UnlockWithManualKeyAsync(byte level, byte[] key, CancellationToken ct = default)
+        {
+            Interlocked.Increment(ref CallCount);
+            throw new InvalidOperationException("PCAN_ERROR_INITIALIZE: channel not initialized");
+        }
+    }
+
+    /// <summary>主诊断解锁走 profile 的 Manual key，所以用例必须提供一份匹配的 profile。</summary>
+    private static FlashProfile ProfileWithKey()
+    {
+        var profile = new FlashProfile();
+        profile.Steps!.Clear();
+        var step = new FlashStep(FlashStepKind.SecurityAccess);
+        step.SecurityAccess!.Level = 0x01;
+        step.SecurityAccess.Mode = SecurityAccessMode.Manual;
+        step.SecurityAccess.ManualKeyHex = "AABB";
+        profile.Steps.Add(step);
+        return profile;
     }
 
     private static DidDatabase NewDidDb() =>
@@ -201,14 +223,21 @@ public sealed class UdsViewModelCrashRegressionTests
     }
 
     [Fact]
-    public async Task SecurityAccessCommand_With_NoEcu_Exception_DoesNotCrash_AndClearsSecurityLevel()
+    public async Task SecurityAccessCommand_With_NoEcu_Exception_DoesNotCrash_AndClearsGrantedLevel()
     {
         var fake = new AlwaysThrowingUdsClient();
-        var vm = new SessionPanelViewModel(fake, NullLogger<SessionPanelViewModel>.Instance);
+        // 提供匹配 profile，保证命令真的走到 UdsClient 的抛错路径；
+        // 否则新版行为会先报「未找到匹配」直接返回，用例就假绿了。
+        var vm = new SessionPanelViewModel(fake, NullLogger<SessionPanelViewModel>.Instance,
+            new SecurityAccessKeyResolver(), ProfileWithKey);
+        var log = new ObservableCollection<UdsLogLine>();
+        vm.AttachLog(log);
 
         var act = async () => await vm.SecurityAccessCommand.ExecuteAsync(null);
 
         await act.Should().NotThrowAsync();
-        vm.SecurityLevel.Should().BeNull("the generic catch handler must clear SecurityLevel on failure");
+        fake.CallCount.Should().Be(1, "解锁必须真正发到 UdsClient，测试才覆盖到异常路径");
+        vm.GrantedSecurityLevel.Should().BeNull("the generic catch handler must clear the granted level on failure");
+        log.Should().Contain(l => l.Level == "Error" && l.Message.Contains("SecurityAccess 出错"));
     }
 }

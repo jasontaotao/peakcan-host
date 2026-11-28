@@ -380,4 +380,36 @@ public sealed class UdsWindowLayoutTests
             .Should().Contain(e => (string?)e.Attribute(X + "Key") == "NonEmptyStringToVisibilityConverter",
                 "转换器必须在刷写页本地注册，否则 XAML 解析即失败");
     }
+
+    /// <summary>
+    /// <b>「未验证，需重新确认」备注的可见性契约（Task 11）。</b>
+    /// <para>
+    /// 非默认会话之间切换后，VM 会置 <c>SecurityStateNote</c>，但纯 XAML 绑定在
+    /// 本仓库没有可执行的 UI 宿主，按既有 UdsWindowLayoutTests 的源码断言方式钉住：
+    /// Text 绑定存在、Visibility 由非空转换器驱动、转换器在 Window 级注册
+    /// （测试不加载 App.xaml）。绑定路径写错时 WPF 静默失败，提示永远不会出现。
+    /// </para>
+    /// </summary>
+    [Fact]
+    public void Session_Security_State_Note_Is_Bound_And_Hidden_When_Empty()
+    {
+        typeof(SessionPanelViewModel)
+            .GetProperty(nameof(SessionPanelViewModel.SecurityStateNote))
+            .Should().NotBeNull("界面绑定路径 Session.SecurityStateNote 必须存在于 VM");
+
+        var doc = UdsWindow();
+        var note = doc.Descendants(P + "TextBlock")
+            .SingleOrDefault(t => (((string?)t.Attribute("Text")) ?? string.Empty)
+                .Contains("Session.SecurityStateNote", StringComparison.Ordinal));
+
+        note.Should().NotBeNull("非默认会话间切换后的「未验证」提示必须出现在界面上");
+        ((string?)note!.Attribute("Visibility")).Should()
+            .Contain("SecurityNoteToVis", "备注为空时不能留一行空白");
+
+        var windowResources = doc.Root!.Element(P + "Window.Resources");
+        windowResources.Should().NotBeNull();
+        windowResources!.Descendants()
+            .Should().Contain(e => (string?)e.Attribute(X + "Key") == "SecurityNoteToVis",
+                "转换器必须在本窗口注册，否则测试/运行时解析失败");
+    }
 }

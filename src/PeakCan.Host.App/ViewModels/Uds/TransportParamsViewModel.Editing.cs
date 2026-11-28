@@ -27,6 +27,16 @@ public sealed partial class TransportParamsViewModel
 {
     private UdsTransportSettingsStore? _settingsStore;
 
+    /// <summary>
+    /// 寻址配置**真正**变更并成功重配后触发（时序-only 的应用不触发）。
+    /// <para>
+    /// 编排层据此清空 App 层状态：Core 已在 <c>TryApplyTransportConfig</c> 内复位会话/
+    /// 安全/ISO-TP，若不同步 UI，DTC 面板会继续展示上一套地址的数据、安全徽章会
+    /// 继续宣称已解锁（spec 3.5/3.7 的「寻址配置变化」失效入口）。
+    /// </para>
+    /// </summary>
+    public event Action? AddressingChanged;
+
     // —— 可编辑表单 ——
     [ObservableProperty] private string _editRequestId = "7E0";
     [ObservableProperty] private string _editResponseId = "7E8";
@@ -141,6 +151,12 @@ public sealed partial class TransportParamsViewModel
         _diagnosticClient.ApplyTimingBaseline(
             settings.P2Ms, settings.P2StarMs,
             hasUserOverride: settings != UdsTransportSettings.Default);
+
+        // 寻址已真正重配（Core 在 TryApplyTransportConfig 内复位了会话/安全/ISO-TP）：
+        // 通知编排层同步清掉 App 层状态。放在落盘之前——运行时已经生效，落盘失败
+        // 也不能让 UI 继续展示旧地址的数据（EditStatus 会另行告知「重启后会丢」）。
+        if (addressingChanged)
+            AddressingChanged?.Invoke();
 
         if (!_settingsStore.Save(settings))
         {

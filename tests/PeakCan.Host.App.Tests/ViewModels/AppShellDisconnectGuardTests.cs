@@ -6,6 +6,7 @@ using PeakCan.Host.App.Services;
 using PeakCan.Host.App.Services.Trace;
 using PeakCan.Host.App.ViewModels;
 using PeakCan.Host.App.ViewModels.Uds;
+using PeakCan.Host.App.ViewModels.Uds.Rows;
 using PeakCan.Host.Core;
 using Xunit;
 
@@ -176,6 +177,38 @@ public sealed class AppShellDisconnectGuardTests
             recordVm.Dispose();
             TryDelete(path);
         }
+    }
+
+    [Fact]
+    public async Task Disconnect_After_Channel_Drops_During_Confirm_Still_Invalidates_Diagnostic_State()
+    {
+        // 弹窗期间另一条路径（例如单项断开按钮）把通道断开：确认后复核发现
+        // IsConnected 已为 false，DisconnectAsync 会走早退。早退路径同样是一次
+        // 上下文失效，DTC 快照与「已解锁」徽章都必须作废，不能因为没拆连就跳过。
+        var udsVm = NewUdsVm();
+        udsVm.Flash.IsFlashing = true;   // 迫使确认框出现（刷写中）
+
+        // IsFlashing 的置位回调先清过一轮；这里再铺一层「旧 ECU」的残留状态。
+        udsVm.Dtc.Dtcs.Add(new DtcRow { Code = 0x123456, Status = 0x01, Description = "stale" });
+        udsVm.Dtc.AvailabilityMask = 0xFF;
+        udsVm.Session.GrantedSecurityLevel = 0x01;
+
+        AppShellViewModel? vm = null;
+        var prompt = Substitute.For<IMessageBoxPrompt>();
+        prompt.ShowAsync(default!, default!, default).ReturnsForAnyArgs(async _ =>
+        {
+            await vm!.ChannelConnections[0].DisconnectCommand.ExecuteAsync(null);
+            return System.Windows.MessageBoxResult.Yes;
+        });
+
+        vm = await NewConnectedVmAsync(prompt, udsVm);
+        await vm.DisconnectCommand.ExecuteAsync(null);
+
+        vm.IsConnected.Should().BeFalse("前置条件：弹窗期间通道已被断开");
+        udsVm.Dtc.Dtcs.Should().BeEmpty("早退路径也必须让旧 DTC 结果失效");
+        udsVm.Dtc.AvailabilityMask.Should().BeNull();
+        udsVm.Session.GrantedSecurityLevel.Should().BeNull(
+            "通道已不在，徽章不得继续宣称上一台 ECU 已解锁");
     }
 
     private static UdsViewModel NewUdsVm()

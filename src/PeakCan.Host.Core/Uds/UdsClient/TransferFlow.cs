@@ -35,6 +35,26 @@ public partial class UdsClient
     }
 
     /// <summary>
+    /// 事务期间跳过本 tick 的 TesterPresent。返回 false 表示本 tick 未发送（不排队）。
+    /// <para>
+    /// <see cref="IsTransactionHeld"/> 只是尽力而为的提示：判定通过后事务仍可能
+    /// 立即开始，此时本方法会正常排队——但绝不会插进已开始的事务中间。
+    /// </para>
+    /// </summary>
+    /// <param name="ct">Cancellation token.</param>
+    /// <param name="suppressPosResponse">
+    /// true 发 0x3E 80（抑制响应），false 发 0x3E 00。各调用点保留自己的线上语义，
+    /// 「跳过」只在真正发送之前生效。
+    /// </param>
+    internal virtual async Task<bool> TrySendTesterPresentAsync(
+        CancellationToken ct, bool suppressPosResponse = true)
+    {
+        if (IsTransactionHeld) return false;
+        await TesterPresentAsync(suppressPosResponse, ct).ConfigureAwait(false);
+        return true;
+    }
+
+    /// <summary>
     /// Phase 2: CommunicationControl (0x28) — broadcast to all ECUs to enable/disable
     /// communication. Uses functional addressing (no response expected). Typical use:
     /// disable all ECU communication before flashing, re-enable after.
