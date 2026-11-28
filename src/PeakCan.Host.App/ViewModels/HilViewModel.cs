@@ -990,7 +990,14 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
         // Task 12: 必须在进入运行态之前取跨 host 租约；CanExecute 只是提示，方法自身也要拦。
         if (!_operationGate.TryAcquire(DiagnosticOperationOwner.HilRun, out var runLease))
         {
-            StatusMessage = "刷写进行中，无法启动 HIL 运行。";
+            // CanRun 不含 !IsTrialing，试运行占用门禁时 Run 仍可点，所以文案必须按实际持有者
+            // 说清楚，不能一律怪刷写。
+            StatusMessage = _operationGate.CurrentOwner switch
+            {
+                DiagnosticOperationOwner.Flash => "刷写进行中，无法启动 HIL 运行。",
+                DiagnosticOperationOwner.HilTrial => "试运行进行中，无法启动 HIL 运行。",
+                _ => "刷写或试运行进行中，无法启动 HIL 运行。",
+            };
             return;
         }
 

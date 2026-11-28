@@ -298,11 +298,13 @@ public sealed class FlashPanelViewModelTests
 
     private static FlashViewModelTestContext Create(
         IFileDialogService? fileDialog = null,
-        Func<uint>? diagnosticResponseIdProvider = null)
+        Func<uint>? diagnosticResponseIdProvider = null,
+        DiagnosticOperationGate? operationGate = null)
     {
         var factory = new RecordingFactory();
         var vm = new FlashPanelViewModel(factory, NullLogger<FlashPanelViewModel>.Instance,
-            fileDialog, null, flashConfig: null, diagnosticResponseIdProvider: diagnosticResponseIdProvider)
+            fileDialog, null, flashConfig: null, diagnosticResponseIdProvider: diagnosticResponseIdProvider,
+            operationGate: operationGate)
         {
             CurrentProfile = FlashProfile.CreateDefault(),
         };
@@ -418,6 +420,42 @@ public sealed class FlashPanelViewModelTests
             ctx.Vm.Status.Should().Be(FlashStatus.Success);
             ctx.Vm.StatusMessage.Should().Be("刷写完成。", "成功终态必须给运营者中文反馈");
             ctx.Vm.IsFlashing.Should().BeFalse();
+        }
+        finally
+        {
+            if (File.Exists(tmp)) File.Delete(tmp);
+        }
+    }
+
+    /// <summary>
+    /// Task 12: 正常跑完一轮刷写后，租约必须由 RunFlashOnceAsync 的 finally 释放——否则每一次
+    /// 成功刷写都会永久占住门禁，HIL 再也起不来（本任务存在的理由）。这条覆盖 :778 的释放点，
+    /// 和被拒/早退路径分开（那些走 StartAsync 的 finally）。
+    /// </summary>
+    [Fact]
+    public async Task Successful_Run_Releases_The_Operation_Gate()
+    {
+        var gate = new DiagnosticOperationGate();
+        var ctx = Create(operationGate: gate);
+        var tmp = Path.Combine(Path.GetTempPath(), $"flashvmtest_{Guid.NewGuid():N}.bin");
+        await File.WriteAllBytesAsync(tmp, new byte[] { 1, 2, 3, 4 });
+        try
+        {
+            foreach (var step in ctx.Vm.CurrentProfile.Steps.Where(s =>
+                         s.Kind == FlashStepKind.FlashDriverDownload || s.Kind == FlashStepKind.DependencyCheck))
+                step.IsEnabled = false;
+            var dl = ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.DownloadTransfer);
+            dl.FirmwarePath = tmp;
+            dl.MemoryAddress = 0x0800_0000u;
+            ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.SecurityAccess)
+                .SecurityAccess!.ManualKeyHex = "AABBCCDD";
+
+            await ctx.Vm.StartCommand.ExecuteAsync(null);
+
+            ctx.Vm.Status.Should().Be(FlashStatus.Success);
+            gate.CurrentOwner.Should().BeNull("正常跑完必须释放租约，否则 HIL 永久起不来");
+            gate.TryAcquire(DiagnosticOperationOwner.HilRun, out var lease).Should().BeTrue();
+            lease.Dispose();
         }
         finally
         {

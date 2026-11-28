@@ -62,14 +62,28 @@ public sealed class HilFlashGateTests
     {
         var gate = new DiagnosticOperationGate();
         gate.TryAcquire(DiagnosticOperationOwner.HilTrial, out var hilLease).Should().BeTrue();
-        var vm = NewFlashVm(gate, new ThrowingFactory());
+        var factory = new ThrowingFactory();
+        var vm = NewFlashVm(gate, factory);
 
         await vm.StartAsync();
 
         vm.IsFlashing.Should().BeFalse("被 HIL 拦住时不得进入运行态");
         vm.Status.Should().Be(FlashStatus.Failed);
         vm.StatusMessage.Should().Contain("HIL");
+        factory.BuildCount.Should().Be(0, "门禁拦住时不得进入预检/建栈");
+
+        // 释放 HIL 租约后，被拒路径复位的 _startGate 必须允许下一次 Start 真正越过门禁。
+        // 只留 SecurityAccess 让预检通过；建栈由 ThrowingFactory 拦下，用 BuildCount 证明已越过门禁。
         hilLease.Dispose();
+        foreach (var step in vm.CurrentProfile.Steps.Where(s => s.Kind != FlashStepKind.SecurityAccess))
+            step.IsEnabled = false;
+        vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.SecurityAccess)
+            .SecurityAccess!.ManualKeyHex = "AABBCCDD";
+
+        await vm.StartAsync();
+
+        factory.BuildCount.Should().Be(1, "释放 HIL 租约后第二次 Start 必须进入建栈");
+        gate.CurrentOwner.Should().BeNull("第二次 Start 的异常路径也必须释放租约");
     }
 
     [Fact]
