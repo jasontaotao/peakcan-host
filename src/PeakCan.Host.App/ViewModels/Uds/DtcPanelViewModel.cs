@@ -56,9 +56,24 @@ public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
     [ObservableProperty]
     private byte? _availabilityMask;
 
-    /// <summary>读取、清除等 DTC 操作共用的忙碌门禁。</summary>
-    [ObservableProperty]
     private bool _isBusy;
+
+    /// <summary>
+    /// 读取、清除等 DTC 操作共用的忙碌门禁。setter 私有：只有
+    /// <see cref="TryBeginOperation"/> / <see cref="EndOperation"/> 能改变它。
+    /// </summary>
+    public bool IsBusy
+    {
+        get => _isBusy;
+        private set
+        {
+            if (SetProperty(ref _isBusy, value))
+                OnIsBusyChanged(value);
+        }
+    }
+
+    /// <summary>分部类可实现的忙碌变化钩子（Task 6 用于刷新详情命令的 CanExecute）。</summary>
+    partial void OnIsBusyChanged(bool value);
 
     public DtcPanelViewModel(UdsClient udsClient, DtcDatabase dtcDatabase)
     {
@@ -143,6 +158,8 @@ public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
             cts = _operationCts;
         }
 
+        // 已接受的取舍：这里只取消、不强制复位 _busy；在途操作会因取消而自行 unwind，
+        // 由它的 EndOperation 释放门禁（真实传输层响应 ct 是即时的）。
         // Cancel 会同步触发登记的回调，放到锁外执行，避免持锁时运行外部代码。
         try { cts?.Cancel(); } catch (ObjectDisposedException) { }
 
@@ -164,6 +181,8 @@ public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
             cts = _operationCts;
         }
 
+        // 同 InvalidateForConnectionChange：只取消不强制复位 _busy，由在途操作的
+        // EndOperation 在取消 unwind 后释放门禁。
         try { cts?.Cancel(); } catch (ObjectDisposedException) { }
     }
 
@@ -172,16 +191,20 @@ public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
     {
         if (!TryBeginOperation(out var opId, out var gen, out var ct)) return;
 
-        // 只有成功占位才清选中：被 busy 拒绝的重入不得改动任何状态（spec 3.5）。
-        SelectedEcuDtc = null;
         try
         {
+            // 只有成功占位才清选中：被 busy 拒绝的重入不得改动任何状态（spec 3.5）。
+            // 放在 try 内：PropertyChanged 处理器若抛异常，finally 仍会释放 busy。
+            SelectedEcuDtc = null;
+
             // 本次请求使用发起时的掩码快照，读取中编辑只影响下一次（spec 3.2/3.7）。
             var mask = _lastRequestedMask;
             AppendLog("Info", $"正在读取 DTC（reportByStatusMask=0x{mask:X2}）…");
             // v2.0.6 PATCH Bug-3: no ConfigureAwait(false) — the catch / success
             // branch mutates the bound ObservableCollection<DtcRow>.
             var data = await _udsClient.ReadDtcInformationAsync(0x02, mask, ct);
+            // 代际守卫依赖 UI 线程亲和：本路径不 ConfigureAwait(false)，命令续体与
+            // 失效入口（关窗/断连/刷写）都在 UI 线程，检查与写入之间不会被并发失效插入。
             if (!IsCurrent(gen)) return;
 
             // 响应去掉 SID 后为 [0x02, availabilityMask, DTC(3B), status, ...]，
