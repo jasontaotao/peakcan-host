@@ -385,4 +385,135 @@ public class BenchCardViewModelTests
 
         card.FeedbackText.Should().Be("Run (1 %)");
     }
+
+    // ---- Task 4：用户形态选择 / 生效形态 / 四态显示 / 趋势缓冲 ----
+
+    // 复用既有 Sig() helper，它已按位置构造 Signal。
+    // 例：Sig(min: 0, max: 0) 表示量程无效；Sig() 表示 [0|100]。
+
+    [Fact]
+    public void Mon_Card_Without_User_Choice_Has_Null_Effective_Kind()
+    {
+        var card = new BenchCardViewModel(
+            BenchCardRole.Mon, "M", "SOC", Sig(), null, feedback: 42.0);
+
+        card.UserControlKind.Should().BeNull();
+        card.EffectiveControlKind.Should().BeNull();
+        card.CanShowGraphical.Should().BeTrue("量程有效且是监视卡");
+    }
+
+    [Fact]
+    public void Mon_Card_With_Gauge_Choice_Reports_Effective_Gauge()
+    {
+        var card = new BenchCardViewModel(
+            BenchCardRole.Mon, "M", "SOC", Sig(), null, feedback: 42.0,
+            userControlKind: BenchControlKind.Gauge);
+
+        card.EffectiveControlKind.Should().Be(BenchControlKind.Gauge);
+    }
+
+    [Fact]
+    public void Ctrl_Card_With_Gauge_Choice_Falls_Back_And_Cannot_Show_Graphical()
+    {
+        var card = new BenchCardViewModel(
+            BenchCardRole.Ctrl, "M", "SOC", Sig(), null, feedback: 42.0,
+            userControlKind: BenchControlKind.Gauge);
+
+        card.EffectiveControlKind.Should().Be(BenchControlKind.Numeric);
+        card.CanShowGraphical.Should().BeFalse();
+    }
+
+    [Fact]
+    public void CanShowGraphical_False_When_Range_Invalid_And_Note_Is_Set()
+    {
+        var card = new BenchCardViewModel(
+            BenchCardRole.Mon, "M", "SOC", Sig(min: 0, max: 0), null, feedback: 0,
+            userControlKind: BenchControlKind.Gauge);
+
+        card.CanShowGraphical.Should().BeFalse();
+        card.RangeInvalidNote.Should().Be("量程无效，无法显示仪表");
+    }
+
+    [Theory]
+    [InlineData(42.0, false, false, BenchDisplayState.Normal)]
+    [InlineData(42.0, true, false, BenchDisplayState.Stale)]
+    [InlineData(null, false, false, BenchDisplayState.NoData)]
+    [InlineData(null, true, false, BenchDisplayState.NoData)]      // 停更但从未有值
+    [InlineData(42.0, false, true, BenchDisplayState.Undecodable)]
+    public void DisplayState_Follows_Four_State_Priority(
+        double? feedback, bool stale, bool undecodable, BenchDisplayState expected)
+    {
+        var card = new BenchCardViewModel(
+            BenchCardRole.Mon, "M", "SOC", Sig(), null, feedback: feedback);
+
+        card.ApplyFeedback(feedback ?? double.NaN, ageMs: 120, stale: stale);
+        if (undecodable) card.MarkUndecodable();
+
+        card.DisplayState.Should().Be(expected);
+    }
+
+    [Fact]
+    public void FeedbackNumeric_Keeps_Last_Value_When_Stale()
+    {
+        var card = new BenchCardViewModel(
+            BenchCardRole.Mon, "M", "SOC", Sig(), null, feedback: null);
+
+        card.ApplyFeedback(42.5, ageMs: 100, stale: false);
+        card.FeedbackNumeric.Should().Be(42.5);
+
+        card.ApplyFeedback(42.5, ageMs: 1800, stale: true);
+        card.FeedbackNumeric.Should().Be(42.5, "停更时保留最后值，与现有大号读回值一致");
+        card.DisplayState.Should().Be(BenchDisplayState.Stale);
+    }
+
+    [Fact]
+    public void FeedbackNumeric_Is_NaN_Without_Data()
+    {
+        var card = new BenchCardViewModel(
+            BenchCardRole.Mon, "M", "SOC", Sig(), null, feedback: null);
+        card.FeedbackNumeric.Should().Be(double.NaN);
+    }
+
+    [Fact]
+    public void FeedbackNumeric_Is_NaN_When_Branch_Inactive()
+    {
+        // spec §7.1：FeedbackNumeric 从 FeedbackValue 派生。分支未激活时 FeedbackValue 为 null，
+        // 直接读 _feedback 会让未激活的卡画出别的分支的值。
+        var card = new BenchCardViewModel(
+            BenchCardRole.Mon, "M", "SOC", Sig(), null, feedback: 42.0);
+        card.ApplyFeedback(42.0, ageMs: 100, stale: false);
+
+        card.SetBranchActive(false);
+
+        card.FeedbackValue.Should().BeNull();
+        card.FeedbackNumeric.Should().Be(double.NaN);
+    }
+
+    [Fact]
+    public void Setting_UserControlKind_Raises_ControlKindChanged()
+    {
+        var card = new BenchCardViewModel(
+            BenchCardRole.Mon, "M", "SOC", Sig(), null, feedback: 1.0);
+        var raised = 0;
+        card.ControlKindChanged += (_, _) => raised++;
+
+        card.UserControlKind = BenchControlKind.Bar;
+
+        raised.Should().Be(1);
+        card.EffectiveControlKind.Should().Be(BenchControlKind.Bar);
+    }
+
+    [Fact]
+    public void TrendBuffer_Is_Created_Once_And_Revision_Tracks_Appends()
+    {
+        var card = new BenchCardViewModel(
+            BenchCardRole.Mon, "M", "SOC", Sig(), null, feedback: null);
+        var buffer = card.TrendBuffer;
+        var revisionBefore = card.TrendRevision;
+
+        buffer.Append(1000, 1.0, true);
+
+        card.TrendBuffer.Should().BeSameAs(buffer, "缓冲引用恒定，不逐拍更换");
+        card.TrendRevision.Should().BeGreaterThan(revisionBefore);
+    }
 }
