@@ -186,6 +186,51 @@
                         <TextBlock Text="{Binding Dtc.MaskError}" Foreground="{StaticResource Error}" VerticalAlignment="Center" Margin="8,0,0,0"/>
                         <TextBlock Text="{Binding Dtc.MaskDisplay}" VerticalAlignment="Center" Margin="12,0,0,0"/>
                     </StackPanel>
+                    <!-- 记录号输入与快照/扩展数据入口：命令 CanExecute 由 VM 统一门禁 -->
+                    <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="8,0,8,8">
+                        <TextBlock Text="记录号" VerticalAlignment="Center"/>
+                        <TextBox Text="{Binding Dtc.RecordNumberText, UpdateSourceTrigger=PropertyChanged}"
+                                 Width="48" Padding="2,1" FontFamily="Consolas" Margin="4,0,0,0"/>
+                        <TextBlock Text="{Binding Dtc.RecordNumberError}" Foreground="{StaticResource Error}"
+                                   VerticalAlignment="Center" Margin="6,0,0,0"/>
+                        <Button Content="读快照" Command="{Binding Dtc.ReadSnapshotCommand}"
+                                Padding="6,2" Margin="12,0,0,0"/>
+                        <Button Content="读扩展数据" Command="{Binding Dtc.ReadExtendedDataCommand}"
+                                Padding="6,2" Margin="6,0,0,0"/>
+                    </StackPanel>
+                    <!-- 详情结果：原始记录（hex）+ 头部可解析字段；无结果时整块折叠 -->
+                    <StackPanel DockPanel.Dock="Top" Margin="8,0,8,8">
+                        <StackPanel>
+                            <StackPanel.Style>
+                                <Style TargetType="StackPanel">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding Dtc.SnapshotResult}" Value="{x:Null}">
+                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </StackPanel.Style>
+                            <TextBlock Text="{Binding Dtc.SnapshotHeaderText, StringFormat='快照：{0}'}"
+                                       FontFamily="Consolas" TextWrapping="Wrap"/>
+                            <TextBlock Text="{Binding Dtc.SnapshotRawHex}"
+                                       FontFamily="Consolas" TextWrapping="Wrap"/>
+                        </StackPanel>
+                        <StackPanel>
+                            <StackPanel.Style>
+                                <Style TargetType="StackPanel">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding Dtc.ExtendedDataResult}" Value="{x:Null}">
+                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </StackPanel.Style>
+                            <TextBlock Text="{Binding Dtc.ExtendedHeaderText, StringFormat='扩展数据：{0}'}"
+                                       FontFamily="Consolas" TextWrapping="Wrap"/>
+                            <TextBlock Text="{Binding Dtc.ExtendedRawHex}"
+                                       FontFamily="Consolas" TextWrapping="Wrap"/>
+                        </StackPanel>
+                    </StackPanel>
                     <Grid>
                         <Grid.RowDefinitions>
                             <RowDefinition Height="*"/>

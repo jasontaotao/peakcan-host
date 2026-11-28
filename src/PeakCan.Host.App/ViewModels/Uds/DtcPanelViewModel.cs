@@ -79,6 +79,94 @@ public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
         return true;
     }
 
+    /// <summary>快照/扩展数据读取的记录号输入（hex，默认 01，允许 01-FE）。</summary>
+    [ObservableProperty]
+    private string _recordNumberText = "01";
+
+    /// <summary>记录号输入错误提示；null 表示当前输入可用。</summary>
+    [ObservableProperty]
+    private string? _recordNumberError;
+
+    /// <summary>最近一次成功的 0x19/0x04 快照读取；失败或切换选中时清空。</summary>
+    [ObservableProperty]
+    private DtcSnapshotResult? _snapshotResult;
+
+    /// <summary>最近一次成功的 0x19/0x06 扩展数据读取；失败或切换选中时清空。</summary>
+    [ObservableProperty]
+    private DtcExtendedDataResult? _extendedDataResult;
+
+    /// <summary>
+    /// 严格解析记录号：去空白、可选 0x 前缀、1-2 位 hex，且只允许 01-FE。
+    /// 空/非 hex/超 2 位/00/FF 一律拦截（与 Core 入口校验同口径，UI 先拦只为即时反馈）。
+    /// </summary>
+    public static bool TryParseRecordNumber(string? text, out byte record, out string? error)
+    {
+        record = 0;
+        var trimmed = (text ?? "").Trim();
+        if (trimmed.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+            trimmed = trimmed[2..];
+
+        if (trimmed.Length is 0 or > 2
+            || !trimmed.All(Uri.IsHexDigit)
+            || !byte.TryParse(trimmed, System.Globalization.NumberStyles.HexNumber, null, out record)
+            || record is 0x00 or 0xFF)
+        {
+            record = 0;
+            error = "记录号必须是 01-FE 的十六进制";
+            return false;
+        }
+
+        error = null;
+        return true;
+    }
+
+    /// <summary>快照原始响应（已剥离 SID）的 hex 展示；无结果时为空串。</summary>
+    public string SnapshotRawHex => FormatHex(SnapshotResult?.Raw);
+
+    /// <summary>扩展数据原始响应（已剥离 SID）的 hex 展示；无结果时为空串。</summary>
+    public string ExtendedRawHex => FormatHex(ExtendedDataResult?.Raw);
+
+    /// <summary>快照头部可解析字段；无结果时为空串。</summary>
+    public string SnapshotHeaderText => SnapshotResult is { } s
+        ? $"DTC 0x{s.Dtc:X6} / 状态 0x{s.Status:X2} / 记录 0x{s.RecordNumber:X2} / 标识符 {s.NumberOfIdentifiers}"
+        : "";
+
+    /// <summary>扩展数据头部可解析字段；无结果时为空串。</summary>
+    public string ExtendedHeaderText => ExtendedDataResult is { } e
+        ? $"DTC 0x{e.Dtc:X6} / 状态 0x{e.Status:X2} / 记录 0x{e.RecordNumber:X2}"
+        : "";
+
+    partial void OnSnapshotResultChanged(DtcSnapshotResult? value)
+    {
+        OnPropertyChanged(nameof(SnapshotRawHex));
+        OnPropertyChanged(nameof(SnapshotHeaderText));
+    }
+
+    partial void OnExtendedDataResultChanged(DtcExtendedDataResult? value)
+    {
+        OnPropertyChanged(nameof(ExtendedRawHex));
+        OnPropertyChanged(nameof(ExtendedHeaderText));
+    }
+
+    private static string FormatHex(byte[]? bytes)
+        => bytes is { Length: > 0 }
+            ? string.Join(' ', bytes.Select(b => b.ToString("X2", System.Globalization.CultureInfo.InvariantCulture)))
+            : "";
+
+    partial void OnRecordNumberTextChanged(string value)
+    {
+        RecordNumberError = TryParseRecordNumber(value, out _, out var err) ? null : err;
+        NotifyDetailCommands();
+    }
+
+    partial void OnSelectedEcuDtcChanged(DtcRow? value)
+    {
+        // 切换 ECU 选中项时，旧 DTC 的快照/扩展结果不再成立。
+        SnapshotResult = null;
+        ExtendedDataResult = null;
+        NotifyDetailCommands();
+    }
+
     /// <summary>ECU 本次读取的 DTC。ODX 导入不再写入这里。</summary>
     public ObservableCollection<DtcRow> Dtcs { get; } = new();
 
@@ -113,8 +201,16 @@ public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
         }
     }
 
-    /// <summary>分部类可实现的忙碌变化钩子（Task 6 用于刷新详情命令的 CanExecute）。</summary>
+    /// <summary>忙碌状态变化钩子（定义声明）。</summary>
     partial void OnIsBusyChanged(bool value);
+
+    /// <summary>忙碌状态变化：四个命令的 CanExecute 全部依赖 !IsBusy（spec 3.7）。</summary>
+    partial void OnIsBusyChanged(bool value)
+    {
+        ReadDtcsCommand.NotifyCanExecuteChanged();
+        ClearDtcsCommand.NotifyCanExecuteChanged();
+        NotifyDetailCommands();
+    }
 
     public DtcPanelViewModel(UdsClient udsClient, DtcDatabase dtcDatabase)
     {
@@ -206,6 +302,8 @@ public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
 
         SelectedEcuDtc = null;
         Dtcs.Clear();
+        SnapshotResult = null;
+        ExtendedDataResult = null;
         AvailabilityMask = null;
     }
 
@@ -227,7 +325,9 @@ public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
         try { cts?.Cancel(); } catch (ObjectDisposedException) { }
     }
 
-    [RelayCommand]
+    private bool CanReadOrClear() => !IsBusy;
+
+    [RelayCommand(CanExecute = nameof(CanReadOrClear))]
     private async Task ReadDtcsAsync()
     {
         // 校验在占位之前：非法输入直接拦截，不占用 busy 门禁、不发报文。
@@ -246,6 +346,9 @@ public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
             // 放在 try 内：PropertyChanged 处理器若抛异常，finally 仍会释放 busy。
             MaskError = null;
             SelectedEcuDtc = null;
+            // 失效矩阵：开始读取即清空快照/扩展结果（3.5）。
+            SnapshotResult = null;
+            ExtendedDataResult = null;
 
             // 本次请求使用发起时的掩码快照，读取中编辑只影响下一次（spec 3.2/3.7）。
             AppendLog("Info", $"正在读取 DTC（reportByStatusMask=0x{requestedMask:X2}）…");
@@ -316,7 +419,7 @@ public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
         }
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanReadOrClear))]
     private async Task ClearDtcsAsync()
     {
         if (!TryBeginOperation(out var opId, out _, out var ct)) return;
@@ -328,8 +431,10 @@ public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
             // ObservableCollection in the success path.
             await _udsClient.ClearDiagnosticInformationAsync(ct: ct);
             Dtcs.Clear();
-            // 清空列表后选中项不能再指向已删除的行。
+            // 清空列表后选中项不能再指向已删除的行；详情结果随选中项一并清空（spec 3.4）。
             SelectedEcuDtc = null;
+            SnapshotResult = null;
+            ExtendedDataResult = null;
             AppendLog("Info", "DTC 已全部清除");
         }
         catch (OperationCanceledException)
@@ -350,11 +455,97 @@ public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
         }
     }
 
-    /// <summary>按 spec 3.5 失效矩阵清空 ECU 侧结果：列表、选中项与 availability。</summary>
+    private void NotifyDetailCommands()
+    {
+        ReadSnapshotCommand.NotifyCanExecuteChanged();
+        ReadExtendedDataCommand.NotifyCanExecuteChanged();
+    }
+
+    /// <summary>详情命令唯一判据：选中 ECU 结果、记录号有效、且不在忙碌中（spec 3.3/3.5）。</summary>
+    private bool CanReadDetail()
+        => SelectedEcuDtc is not null && !IsBusy && TryParseRecordNumber(RecordNumberText, out _, out _);
+
+    [RelayCommand(CanExecute = nameof(CanReadDetail))]
+    private Task ReadSnapshotAsync() => ReadDetailAsync(snapshot: true);
+
+    [RelayCommand(CanExecute = nameof(CanReadDetail))]
+    private Task ReadExtendedDataAsync() => ReadDetailAsync(snapshot: false);
+
+    /// <summary>
+    /// 快照与扩展数据共用的读取流程。失败时保留 <see cref="SelectedEcuDtc"/>，
+    /// 但旧结果已在发起前清空（spec 3.3）。
+    /// </summary>
+    private async Task ReadDetailAsync(bool snapshot)
+    {
+        var row = SelectedEcuDtc;
+        if (row is null) return;
+        // CanExecute 已挡，但直接调用 ExecuteAsync 仍可能到达这里；非法的记录号不发报文。
+        if (!TryParseRecordNumber(RecordNumberText, out var record, out var recError))
+        {
+            RecordNumberError = recError;
+            return;
+        }
+        RecordNumberError = null;
+
+        if (!TryBeginOperation(out var opId, out var gen, out var ct)) return;
+        try
+        {
+            // 发起即清空旧结果：失败后不得残留上一次的值。
+            if (snapshot)
+            {
+                SnapshotResult = null;
+                var r = await _udsClient.ReadDtcSnapshotAsync(row.Code, record, ct);
+                if (!IsCurrent(gen)) return;
+                SnapshotResult = r;
+                AppendLog("Info", $"快照 0x{row.Code:X6} 记录 {record:X2}：{r.Data.Length} 字节数据");
+            }
+            else
+            {
+                ExtendedDataResult = null;
+                var r = await _udsClient.ReadDtcExtendedDataAsync(row.Code, record, ct);
+                if (!IsCurrent(gen)) return;
+                ExtendedDataResult = r;
+                AppendLog("Info", $"扩展数据 0x{row.Code:X6} 记录 {record:X2}：{r.Data.Length} 字节数据");
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // 取消不是错误：关窗/断连/刷写导致的取消只记 Info（spec 3.7）。
+            AppendLog("Info", "DTC 详细读取已取消");
+        }
+        catch (UdsTimeoutException ex)
+        {
+            if (!IsCurrent(gen)) return;
+            AppendLog("Error", $"读取{(snapshot ? "快照" : "扩展数据")}无响应/超时：{ex.Message}");
+        }
+        catch (UdsNegativeResponseException ex)
+        {
+            if (!IsCurrent(gen)) return;
+            AppendLog("Warn", $"读取{(snapshot ? "快照" : "扩展数据")}失败：{UdsDisplayText.NegativeResponseCodeText((byte)ex.ResponseCode)}");
+        }
+        catch (UdsProtocolException ex)
+        {
+            if (!IsCurrent(gen)) return;
+            AppendLog("Error", $"读取{(snapshot ? "快照" : "扩展数据")}响应格式错误：{ex.Message}");
+        }
+        catch (Exception ex)
+        {
+            if (!IsCurrent(gen)) return;
+            AppendLog("Error", $"读取{(snapshot ? "快照" : "扩展数据")}出错：{ex.Message}");
+        }
+        finally
+        {
+            EndOperation(opId);
+        }
+    }
+
+    /// <summary>按 spec 3.5 失效矩阵清空 ECU 侧结果：列表、选中项、详情结果与 availability。</summary>
     private void ClearEcuDtcState()
     {
         Dtcs.Clear();
         SelectedEcuDtc = null;
+        SnapshotResult = null;
+        ExtendedDataResult = null;
         AvailabilityMask = null;
     }
 
@@ -369,6 +560,9 @@ public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
     public void RefreshFromDatabase()
     {
         SelectedSupportedDtc = null;
+        // 目录刷新与 ECU 详情数据无共同生命周期；按 brief 一并清空详情结果。
+        SnapshotResult = null;
+        ExtendedDataResult = null;
         SupportedDtcs.Clear();
         foreach (var d in _dtcDatabase.All)
         {
