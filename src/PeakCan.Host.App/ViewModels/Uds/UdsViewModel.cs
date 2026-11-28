@@ -117,6 +117,25 @@ public sealed partial class UdsViewModel : ObservableObject
         // P1 防事故：刷写状态变化要驱动面板锁定 + 停保活循环。所有 ctor
         // （含 back-compat）都汇到这里，订阅只有一处。
         Flash.PropertyChanged += OnFlashPropertyChanged;
+
+        // spec 3.5/3.7 生命周期入口：
+        //   会话切换成功 → 递增 DTC 代际、取消在途 DTC 操作（保留已显示的数据）；
+        //   寻址配置变化 → 等同换 ECU，清 DTC 快照/availability 与安全徽章。
+        Session.SessionChanged += OnSessionChanged;
+        Params.AddressingChanged += OnAddressingChanged;
+    }
+
+    /// <summary>会话切换成功：只让在途 DTC 结果作废，已显示的列表保留（spec 3.5）。</summary>
+    private void OnSessionChanged() => Dtc.InvalidateForSessionChange();
+
+    /// <summary>
+    /// 诊断 CAN ID 变更：Core 已复位会话/安全状态（<c>TryApplyTransportConfig</c>），
+    /// App 层必须同步——旧地址的 DTC 列表与「已解锁」徽章都不再可信（spec 3.5/3.7）。
+    /// </summary>
+    private void OnAddressingChanged()
+    {
+        Dtc.InvalidateForConnectionChange();
+        Session.ResetForConnectionChange();
     }
 
     /// <summary>

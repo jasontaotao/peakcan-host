@@ -23,6 +23,15 @@ public sealed partial class SessionPanelViewModel : ObservableObject, IUdsPanel,
     private CancellationTokenSource? _testerPresentCts;
     private ObservableCollection<UdsLogLine>? _log;
 
+    /// <summary>
+    /// 会话切换**成功**后触发（0x10 正响应、本地会话/安全/备注状态已更新）。
+    /// <para>
+    /// 编排层据此递增 DTC 代际并取消在途 DTC 操作（spec 3.5/3.7）；面板自己不引用
+    /// DTC 面板。失败路径（catch）不触发，避免把一次失败的切换当成上下文变化。
+    /// </para>
+    /// </summary>
+    public event Action? SessionChanged;
+
     // SecurityAccess 命令的忙闸 + 代际 + 取消源：同一时刻只允许一次 0x27 握手，
     // 断连/刷写可以让在途握手失效（晚到的成功不得把授权写回去）。
     private bool _securityBusy;
@@ -288,6 +297,9 @@ public sealed partial class SessionPanelViewModel : ObservableObject, IUdsPanel,
                 }
                 // 重复请求同一会话：ECU 状态没有可观察的变化，保留现有备注。
             }
+            // 成功路径的末尾通知编排层：换会话后旧上下文里的在途 DTC 操作必须作废，
+            // 已显示的数据仍保留（spec 3.5）。
+            SessionChanged?.Invoke();
             AppendLog("Info", $"会话 → {label}");
         }
         catch (Exception ex)

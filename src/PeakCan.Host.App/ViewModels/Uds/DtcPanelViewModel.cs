@@ -43,9 +43,11 @@ public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
     private bool _contextInvalidated;
 
     /// <summary>
-    /// 详情读取独立代际：切换选中项/目录刷新时递增，让在途详情响应作废。
+    /// 详情读取独立代际：切换选中项时递增，让在途详情响应作废。
     /// 不复用 <see cref="_generation"/>——<see cref="ReadDtcsAsync"/> 会在自身操作中途
     /// 置空 <see cref="SelectedEcuDtc"/>，复用会把本次读取的响应也一并作废。
+    /// ODX 目录刷新（<see cref="RefreshFromDatabase"/>）不动它：当前选中项没变，
+    /// 在途详情结果仍然有效。
     /// </summary>
     private int _detailGeneration;
 
@@ -342,6 +344,30 @@ public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
     /// <summary>刷写开始：与断连同样清空 DTC 侧状态（Core 授权由 Session 侧负责）。</summary>
     public void InvalidateForFlash() => InvalidateForConnectionChange();
 
+    /// <summary>
+    /// 切换 session 成功：递增代际、取消在途 DTC 操作，但**保留**已显示的
+    /// <see cref="Dtcs"/>、<see cref="SelectedEcuDtc"/>、详情结果与 <see cref="AvailabilityMask"/>
+    /// （spec 3.5：DTC 数据不随会话失效）。
+    /// <para>
+    /// 刻意不置 <see cref="_contextInvalidated"/>：该标志属于断连/刷写的整体丢弃，
+    /// 会抑制取消续体写回「已清除」结论；会话切换只是换一个上下文继续用同一份数据。
+    /// </para>
+    /// </summary>
+    public void InvalidateForSessionChange()
+    {
+        CancellationTokenSource? cts;
+        lock (_gate)
+        {
+            _generation++;
+            cts = _operationCts;
+        }
+
+        // 与 StopForWindowClose 同一取舍：只取消、不强制复位 _busy，由在途操作的
+        // EndOperation 在取消 unwind 后释放门禁。Cancel 会同步触发登记的回调，
+        // 放到锁外执行，避免持锁时运行外部代码。
+        try { cts?.Cancel(); } catch (ObjectDisposedException) { }
+    }
+
     /// <summary>关窗：只取消在途、保留数据供重开查看。</summary>
     public void StopForWindowClose()
     {
@@ -477,6 +503,10 @@ public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
 
         if (!TryBeginOperation(out var opId, out var gen, out var ct)) return;
 
+        // 0x14 是否已成功：区分「清除本身被取消」与「清除成功、只有重读被取消」。
+        // 后者内层已写明确结论，外层不得再记一条「清除 DTC 已取消」。
+        var clearSucceeded = false;
+
         try
         {
             // 只有真正执行清除才清掉上一次的掩码错误与清除结论；被 busy 拒绝的重入
@@ -489,6 +519,7 @@ public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
             // mutates the bound ObservableCollection.
             await _udsClient.ClearDiagnosticInformationAsync(ct: ct);
             if (!IsCurrent(gen)) return;
+            clearSucceeded = true;
 
             // 清除成功：按失效矩阵清空，再在同一 busy 作用域内重读
             //（不走 public 命令，避免 busy 自锁；掩码用清除开始时的快照）。
@@ -528,7 +559,11 @@ public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
         }
         catch (OperationCanceledException)
         {
-            AppendLog("Info", "清除 DTC 已取消");
+            // 清除本身成功、只有重读被取消时，内层已写「已清除，重读已取消」；
+            // 这里再记一条「清除 DTC 已取消」会让日志看起来像 0x14 失败了。
+            // 只有 0x14 自身被取消才记这条 Info。
+            if (!clearSucceeded)
+                AppendLog("Info", "清除 DTC 已取消");
         }
         catch (UdsTimeoutException ex)
         {

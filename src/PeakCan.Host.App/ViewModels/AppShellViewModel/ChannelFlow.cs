@@ -264,10 +264,18 @@ public sealed partial class AppShellViewModel
         if (_isConnecting) return; // review 2026-08-29 P2: 连接进行中不接受断开（CanExecute 兜底）
         // P1 防事故：刷写/录制进行中，断开会把在跑的任务打断——必须先让用户明确点头。
         if (!await ConfirmDisconnectWhileBusyAsync().ConfigureAwait(true)) return;
+        // spec 3.7：先失效代际并取消在途操作，再拆连——否则拆连窗口内的响应仍属有效代际。
+        // 必须放在下面「弹窗期间已断开」的复核**之前**：那条早退路径同样是一次上下文失效，
+        // 不能因为通道已被别人断开就跳过失效（否则晚到的 DTC/0x27 结果照常写回）。
+        _udsViewModel.Dtc.InvalidateForConnectionChange();
+        _udsViewModel.Session.InvalidateSecurityAccess();
         // 弹窗期间状态可能已被改掉（MessageBox 只禁用 owner 窗口，UDS 窗口仍可操作），
         // 恢复后必须复核一次再往下走。用户刚刚明确点了「是」，不能一声不响地什么都不做。
         if (!IsConnected)
         {
+            // 没有拆连要做，但旧 ECU 的授权已不成立：徽章仍按「未解锁」复位，
+            // 否则界面会继续宣称上一台 ECU 已解锁。
+            _udsViewModel.Session.ResetForConnectionChange();
             StatusMessage = "连接已断开";
             // 工具栏的常驻标签（AppShell.xaml 绑 ConnectionState）也要跟上，
             // 否则状态栏说断开、旁边还写着「已连接 N 路」。
@@ -276,9 +284,6 @@ public sealed partial class AppShellViewModel
         }
         StatusMessage = "正在断开所有通道";
         ConnectionState = "断开中...";
-        // spec 3.7：先失效代际并取消在途操作，再拆连——否则拆连窗口内的响应仍属有效代际。
-        _udsViewModel.Dtc.InvalidateForConnectionChange();
-        _udsViewModel.Session.InvalidateSecurityAccess();
         await _coordinator.DisconnectAllAsync().ConfigureAwait(true);
         // 通道断开后 ECU 侧状态不可知：安全等级按"未解锁"处理
         //（状态栏徽章常驻可见，错报"已解锁"会误导后续写操作）。

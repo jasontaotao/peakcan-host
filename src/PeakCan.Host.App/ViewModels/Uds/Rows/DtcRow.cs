@@ -16,6 +16,9 @@ public sealed class DtcRow
     public string CodeDisplay   => $"0x{Code:X6}";
     public string StatusDisplay => $"0x{Status:X2}";
 
+    /// <summary>状态列展示：中文说明 + 十六进制原值（spec 3.1「中文 + hex」）。</summary>
+    public string StatusDisplayWithText => $"{StatusText}（0x{Status:X2}）";
+
     /// <summary>状态位置位的中文短文本（如「已确认故障、待定故障」），无置位时为「无置位」。</summary>
     public string StatusText => DtcStatusDecoder.ToText(Status);
 

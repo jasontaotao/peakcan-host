@@ -175,6 +175,8 @@ public sealed class DtcClearRereadTests
     {
         var client = new ScriptedClient();
         var vm = new DtcPanelViewModel(client);
+        var log = new System.Collections.ObjectModel.ObservableCollection<UdsLogLine>();
+        vm.AttachLog(log);
         await vm.ReadDtcsCommand.ExecuteAsync(null);
 
         client.ReadException = new OperationCanceledException("cancelled");
@@ -183,6 +185,10 @@ public sealed class DtcClearRereadTests
         // 清除成功、只有重读被取消：不得留下看起来仍在进行的「已清除，重读中」。
         vm.ClearStatusText.Should().Be("已清除，重读已取消");
         vm.AvailabilityMask.Should().BeNull();
+        // 0x14 已经成功，外层不得再记一条「清除 DTC 已取消」——那会让日志
+        // 看起来像清除本身失败了。内层的精确结论写在 ClearStatusText，不重复上报。
+        log.Should().NotContain(l => l.Message == "清除 DTC 已取消",
+            "清除成功后的重读取消不是一次「清除被取消」");
     }
 
     [Fact]

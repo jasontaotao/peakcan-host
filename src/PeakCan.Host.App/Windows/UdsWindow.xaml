@@ -256,7 +256,7 @@
                                     <DataGridTemplateColumn Header="状态" Width="Auto">
                                         <DataGridTemplateColumn.CellTemplate>
                                             <DataTemplate>
-                                                <TextBlock Text="{Binding StatusText}">
+                                                <TextBlock Text="{Binding StatusDisplayWithText}">
                                                     <TextBlock.ToolTip>
                                                         <!-- 逐位明细：置位以 ● 标注，未置位以 ○ 标注 -->
                                                         <ItemsControl ItemsSource="{Binding StatusBits}">
