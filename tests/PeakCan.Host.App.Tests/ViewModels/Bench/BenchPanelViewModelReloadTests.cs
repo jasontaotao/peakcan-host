@@ -235,6 +235,38 @@ public sealed class BenchPanelViewModelReloadTests
     // ---- Task 11：用户形态选择持久化与重建 ----
 
     [Fact]
+    public void New_Card_Has_No_User_Control_Choice()
+    {
+        using var harness = new BenchPanelHarness();
+        var card = harness.AddMonitorCard();
+
+        card.UserControlKind.Should().BeNull("新卡未选择形态，应走 DBC 推导");
+    }
+
+    [Fact]
+    public void Unrecognized_Control_Kind_Count_Surfaces_From_Store()
+    {
+        var layoutPath = TempLayoutPath();
+        File.WriteAllText(layoutPath, """
+            { "version": 2, "periodMs": 100,
+              "cards": [ { "role": "Mon", "messageName": "BMS_Status", "signalName": "SOC", "originalMessageId": 929, "controlKind": "bogus" } ],
+              "muxBranches": {}, "stoppedGroups": [], "collapsedGroups": [] }
+            """);
+
+        try
+        {
+            using var harness = new BenchPanelHarness(layoutPath: layoutPath);
+
+            harness.Vm.UnrecognizedControlKindCount.Should().Be(1,
+                "未知形态必须在面板顶部提示（spec §6.3）");
+        }
+        finally
+        {
+            try { File.Delete(layoutPath); } catch { /* best effort */ }
+        }
+    }
+
+    [Fact]
     public void SaveLayout_Persists_User_Choice_Not_Effective_Form()
     {
         using var harness = new BenchPanelHarness();

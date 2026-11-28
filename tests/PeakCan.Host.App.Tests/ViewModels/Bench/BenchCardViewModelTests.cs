@@ -568,6 +568,47 @@ public class BenchCardViewModelTests
     }
 
     [Fact]
+    public void Rebind_On_Mismatch_Recovery_Clears_Trend_Even_When_Definition_Unchanged()
+    {
+        // spec §5.4 第 3 条：失配恢复时旧值域与新值域不可比，即使定义完全相同也要清。
+        var card = new BenchCardViewModel(
+            BenchCardRole.Mon, "M", "SOC", Sig(), null, feedback: 42.0,
+            userControlKind: BenchControlKind.Trend);
+        card.TrendBuffer.Append(1000, 42.0, hasValue: true);
+        card.TrendBuffer.Count.Should().Be(1, "前置：有样本");
+
+        // 失配（signal 为 null）→ 清
+        card.Rebind(null, null, mismatchNote: "DBC 中已不存在");
+        card.IsMismatched.Should().BeTrue("前置：已失配");
+        card.TrendBuffer.Append(1033, double.NaN, hasValue: false);   // 失配期间累积缺口
+        card.TrendBuffer.Count.Should().Be(1, "前置：失配期间有新样本");
+
+        // 恢复：同一条信号、同一份定义
+        card.Rebind(Sig(), null, mismatchNote: null);
+
+        card.IsMismatched.Should().BeFalse("前置：已恢复");
+        card.TrendBuffer.Count.Should().Be(0,
+            "失配恢复必须清空（spec §5.4 第 3 条），即使定义未变");
+    }
+
+    [Fact]
+    public void ClearTrendForRebind_Raises_TrendRevision_Notification()
+    {
+        var card = new BenchCardViewModel(
+            BenchCardRole.Mon, "M", "SOC", Sig(), null, feedback: 42.0,
+            userControlKind: BenchControlKind.Trend);
+        card.TrendBuffer.Append(1000, 42.0, hasValue: true);
+
+        var raised = new List<string?>();
+        card.PropertyChanged += (_, e) => raised.Add(e.PropertyName);
+
+        card.Rebind(null, null, mismatchNote: "DBC 中已不存在");
+
+        raised.Should().Contain(nameof(BenchCardViewModel.TrendRevision),
+            "清空必须通知视图重绘，否则到下一拍 Append 之前仍显示旧曲线");
+    }
+
+    [Fact]
     public void Undecodable_Wins_Over_Stale()
     {
         // 真实生产路径：某拍解码越界后 MarkUndecodable，下一拍快照缺失 → MarkStale。

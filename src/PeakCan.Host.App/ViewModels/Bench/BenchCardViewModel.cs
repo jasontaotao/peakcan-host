@@ -366,13 +366,16 @@ public sealed partial class BenchCardViewModel : ObservableObject
 
             if (signal is not null)
             {
+                // spec §5.4 第 3 条：失配恢复时旧值域与新值域不可比，一律清。
+                // IsMismatched 此刻还是上一次的值（本方法末尾才更新），能区分「恢复」与「普通重载」。
+                var wasMismatched = IsMismatched;
                 // spec §5.4 第 2 条：定义变化时值域不可比，旧样本会画出假信号。
                 // 逐字段比较而非「任何重载都清」——定义没变时趋势应当保留。
                 // 必须在 Signal = signal 之前算：之后旧定义就丢了。
                 var definitionChanged = IsDefinitionChanged(Signal, signal);
 
                 Signal = signal;
-                if (definitionChanged) ClearTrendForRebind();
+                if (wasMismatched || definitionChanged) ClearTrendForRebind();
                 ControlKind = ResolveControlKind(signal, _tables);
                 BranchTag = BranchTagOf(signal);
                 OnPropertyChanged(nameof(ControlKind));
