@@ -318,6 +318,8 @@ public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
         Dtcs.Clear();
         ClearDetailResults();
         AvailabilityMask = null;
+        // 断连复位同样撤下清除结论：重连后既没有在途操作，也不该残留上一次的「已清除」。
+        ClearStatusText = "";
     }
 
     /// <summary>刷写开始：与断连同样清空 DTC 侧状态（Core 授权由 Session 侧负责）。</summary>
@@ -458,8 +460,11 @@ public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
 
         try
         {
-            // 只有真正执行清除才清掉上一次的掩码错误；被 busy 拒绝的重入不得改动任何状态。
+            // 只有真正执行清除才清掉上一次的掩码错误与清除结论；被 busy 拒绝的重入
+            // 不得改动任何状态（与 MaskError 同口径）。清除开始即撤下旧的「已清除」文案，
+            // 避免本次清除失败时工具栏仍宣称上一次的成功。
             MaskError = null;
+            ClearStatusText = "";
             AppendLog("Info", "正在清除全部 DTC…");
             // v2.0.6 PATCH Bug-3: no ConfigureAwait(false) — the success branch
             // mutates the bound ObservableCollection.
@@ -470,6 +475,8 @@ public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
             //（不走 public 命令，避免 busy 自锁；掩码用清除开始时的快照）。
             SelectedEcuDtc = null;
             Dtcs.Clear();
+            // SelectedEcuDtc = null 已通过 OnSelectedEcuDtcChanged 清空详情并递增详情代际；
+            // 这里显式再调一次是兜底（选中项本就为 null 时钩子不触发），确保任何入口都不残留旧结果。
             ClearDetailResults();
             AvailabilityMask = null;
             ClearStatusText = "已清除，重读中";
@@ -482,7 +489,9 @@ public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
             }
             catch (OperationCanceledException)
             {
-                // 取消由外层统一记录；已清除的结论已经落盘，不再改写。
+                // 清除已成功、只有重读被取消：明确告知「清除本身已完成」，不要留下
+                // 看起来仍在进行的「重读中」。取消不按失效代际静默（它是终态而非迟到写入）。
+                ClearStatusText = "已清除，重读已取消";
                 throw;
             }
             catch (Exception ex)

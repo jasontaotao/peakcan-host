@@ -54,16 +54,25 @@ public sealed class DtcClearRereadTests
         public byte[] ReadResponse { get; set; } = [0x02, 0xFF, 0x01, 0x00, 0xAB, 0x08];
         public TaskCompletionSource ClearGate { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource ClearStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource ReadGate { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource ReadStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public List<byte> Masks { get; } = new();
 
         public GatedClearClient() : base(
             new IsoTpLayer(new CanIdConfig { RequestId = 0x7E0, ResponseId = 0x7E8 }, _ => { }),
             new UdsTimer()) { }
 
-        public override Task<byte[]> ReadDtcInformationAsync(byte subFunction, byte statusMask, CancellationToken ct = default)
+        public override async Task<byte[]> ReadDtcInformationAsync(byte subFunction, byte statusMask, CancellationToken ct = default)
         {
             Masks.Add(statusMask);
-            return Task.FromResult(ReadResponse);
+            // 首次读取（Masks.Count == 1）立即返回；之后的读取（清除后的重读）挂起在 TCS 上，
+            // 用来观察「重读仍在同一个 busy 作用域内」。
+            if (Masks.Count > 1)
+            {
+                ReadStarted.TrySetResult();
+                await ReadGate.Task;
+            }
+            return ReadResponse;
         }
 
         // 故意不理会 ct：让「晚到的清除成功」真正抵达成功路径，从而钉住代际守卫本身。
@@ -134,7 +143,61 @@ public sealed class DtcClearRereadTests
         client.ReadResponse = [0x02, 0xFF];
         await vm.ClearDtcsCommand.ExecuteAsync(null);
 
+        // SelectedEcuDtc = null 本身已通过 OnSelectedEcuDtcChanged 清空详情；清除流程里那次
+        // 显式 ClearDetailResults() 是选中项原本就为空时的兜底（belt-and-braces）。
+        // 本测试断言的是可观察不变量：清除（含重读）后不得残留旧快照。
+        vm.SelectedEcuDtc.Should().BeNull();
         vm.SnapshotResult.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task A_Failed_Clear_After_A_Successful_One_Does_Not_Keep_The_Success_Verdict()
+    {
+        var client = new ScriptedClient();
+        var vm = new DtcPanelViewModel(client);
+        await vm.ReadDtcsCommand.ExecuteAsync(null);
+
+        client.ReadResponse = [0x02, 0xFF];
+        await vm.ClearDtcsCommand.ExecuteAsync(null);
+        vm.ClearStatusText.Should().Be("已清除");
+
+        client.ClearException = new UdsNegativeResponseException(0x14, UdsNegativeResponseCode.GeneralReject);
+        await vm.ClearDtcsCommand.ExecuteAsync(null);
+
+        // 第二次清除失败：工具栏不得继续宣称上一次的「已清除」。
+        vm.ClearStatusText.Should().Be("");
+        client.Masks.Should().HaveCount(2);    // 初次读取 + 第一次清除后的重读；失败那次不重读
+    }
+
+    [Fact]
+    public async Task Cancelled_Reread_After_Successful_Clear_Reports_Clear_Done_Reread_Cancelled()
+    {
+        var client = new ScriptedClient();
+        var vm = new DtcPanelViewModel(client);
+        await vm.ReadDtcsCommand.ExecuteAsync(null);
+
+        client.ReadException = new OperationCanceledException("cancelled");
+        await vm.ClearDtcsCommand.ExecuteAsync(null);
+
+        // 清除成功、只有重读被取消：不得留下看起来仍在进行的「已清除，重读中」。
+        vm.ClearStatusText.Should().Be("已清除，重读已取消");
+        vm.AvailabilityMask.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Connection_Change_Resets_The_Clear_Verdict()
+    {
+        var client = new ScriptedClient();
+        var vm = new DtcPanelViewModel(client);
+        await vm.ReadDtcsCommand.ExecuteAsync(null);
+        client.ReadResponse = [0x02, 0xFF];
+        await vm.ClearDtcsCommand.ExecuteAsync(null);
+        vm.ClearStatusText.Should().Be("已清除");
+
+        vm.InvalidateForConnectionChange();
+
+        // 重连后既没有在途操作，也不该残留上一次清除的结论。
+        vm.ClearStatusText.Should().Be("");
     }
 
     [Fact]
@@ -149,6 +212,10 @@ public sealed class DtcClearRereadTests
         vm.MaskText = "0F";                                    // 用户在清除期间改掩码
 
         client.ClearGate.SetResult();
+        await client.ReadStarted.Task;                         // 清除 leg 已完成，重读已进入在途
+        vm.IsBusy.Should().BeTrue();                           // 重读仍在同一个 busy 作用域内
+
+        client.ReadGate.SetResult();
         await clear;
 
         // 重读必须沿用发起清除时的掩码快照，而不是当前的 MaskText。
