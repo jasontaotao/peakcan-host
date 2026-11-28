@@ -181,44 +181,68 @@
                         <Button Content="读取 DTC"  Command="{Binding Dtc.ReadDtcsCommand}" Padding="6,2"/>
                         <Button Content="清除 DTC" Command="{Binding Dtc.ClearDtcsCommand}" Padding="6,2" Margin="8,0,0,0"/>
                     </StackPanel>
-                    <DataGrid ItemsSource="{Binding Dtc.Dtcs}" AutoGenerateColumns="False" IsReadOnly="True">
-                        <DataGrid.Columns>
-                            <DataGridTextColumn Header="故障码"        Binding="{Binding CodeDisplay}"/>
-                            <DataGridTemplateColumn Header="状态" Width="Auto">
-                                <DataGridTemplateColumn.CellTemplate>
-                                    <DataTemplate>
-                                        <TextBlock Text="{Binding StatusText}">
-                                            <TextBlock.ToolTip>
-                                                <!-- 逐位明细：置位以 ● 标注，未置位以 ○ 标注 -->
-                                                <ItemsControl ItemsSource="{Binding StatusBits}">
-                                                    <ItemsControl.ItemTemplate>
-                                                        <DataTemplate>
-                                                            <StackPanel Orientation="Horizontal">
-                                                                <TextBlock FontFamily="Consolas">
-                                                                    <TextBlock.Style>
-                                                                        <Style TargetType="TextBlock">
-                                                                            <Setter Property="Text" Value="○"/>
-                                                                            <Style.Triggers>
-                                                                                <DataTrigger Binding="{Binding IsSet}" Value="True">
-                                                                                    <Setter Property="Text" Value="●"/>
-                                                                                </DataTrigger>
-                                                                            </Style.Triggers>
-                                                                        </Style>
-                                                                    </TextBlock.Style>
-                                                                </TextBlock>
-                                                                <TextBlock Text="{Binding ChineseName}" Margin="4,0,0,0"/>
-                                                            </StackPanel>
-                                                        </DataTemplate>
-                                                    </ItemsControl.ItemTemplate>
-                                                </ItemsControl>
-                                            </TextBlock.ToolTip>
-                                        </TextBlock>
-                                    </DataTemplate>
-                                </DataGridTemplateColumn.CellTemplate>
-                            </DataGridTemplateColumn>
-                            <DataGridTextColumn Header="描述" Binding="{Binding Description}" Width="*"/>
-                        </DataGrid.Columns>
-                    </DataGrid>
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="*"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+                        <!-- 上：ECU 本次读取的实际故障，与 ODX 目录互不覆盖 -->
+                        <GroupBox Grid.Row="0" Header="ECU 本次读取">
+                            <DataGrid ItemsSource="{Binding Dtc.Dtcs}"
+                                      SelectedItem="{Binding Dtc.SelectedEcuDtc}"
+                                      AutoGenerateColumns="False" IsReadOnly="True">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="故障码"        Binding="{Binding CodeDisplay}"/>
+                                    <DataGridTemplateColumn Header="状态" Width="Auto">
+                                        <DataGridTemplateColumn.CellTemplate>
+                                            <DataTemplate>
+                                                <TextBlock Text="{Binding StatusText}">
+                                                    <TextBlock.ToolTip>
+                                                        <!-- 逐位明细：置位以 ● 标注，未置位以 ○ 标注 -->
+                                                        <ItemsControl ItemsSource="{Binding StatusBits}">
+                                                            <ItemsControl.ItemTemplate>
+                                                                <DataTemplate>
+                                                                    <StackPanel Orientation="Horizontal">
+                                                                        <TextBlock FontFamily="Consolas">
+                                                                            <TextBlock.Style>
+                                                                                <Style TargetType="TextBlock">
+                                                                                    <Setter Property="Text" Value="○"/>
+                                                                                    <Style.Triggers>
+                                                                                        <DataTrigger Binding="{Binding IsSet}" Value="True">
+                                                                                            <Setter Property="Text" Value="●"/>
+                                                                                        </DataTrigger>
+                                                                                    </Style.Triggers>
+                                                                                </Style>
+                                                                            </TextBlock.Style>
+                                                                        </TextBlock>
+                                                                        <TextBlock Text="{Binding ChineseName}" Margin="4,0,0,0"/>
+                                                                    </StackPanel>
+                                                                </DataTemplate>
+                                                            </ItemsControl.ItemTemplate>
+                                                        </ItemsControl>
+                                                    </TextBlock.ToolTip>
+                                                </TextBlock>
+                                            </DataTemplate>
+                                        </DataGridTemplateColumn.CellTemplate>
+                                    </DataGridTemplateColumn>
+                                    <DataGridTextColumn Header="描述" Binding="{Binding Description}" Width="*"/>
+                                </DataGrid.Columns>
+                            </DataGrid>
+                        </GroupBox>
+                        <GridSplitter Grid.Row="1" Height="4" HorizontalAlignment="Stretch"/>
+                        <!-- 下：ODX 导入的支持目录，只读参考 -->
+                        <GroupBox Grid.Row="2" Header="ODX 支持目录">
+                            <DataGrid ItemsSource="{Binding Dtc.SupportedDtcs}"
+                                      SelectedItem="{Binding Dtc.SelectedSupportedDtc}"
+                                      AutoGenerateColumns="False" IsReadOnly="True">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="故障码" Binding="{Binding CodeDisplay}"/>
+                                    <DataGridTextColumn Header="描述"   Binding="{Binding Description}" Width="*"/>
+                                </DataGrid.Columns>
+                            </DataGrid>
+                        </GroupBox>
+                    </Grid>
                 </DockPanel>
             </TabItem>
 

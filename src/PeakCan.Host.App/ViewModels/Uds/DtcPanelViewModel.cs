@@ -9,11 +9,10 @@ using PeakCan.Host.Core.Uds.Database;
 namespace PeakCan.Host.App.ViewModels.Uds;
 
 /// <summary>
-/// Panel VM for the DTCs tab. DTCs are read live from the ECU via
-/// <see cref="UdsClient.ReadDtcInformationAsync"/>. When an ODX file
-/// has been loaded, the imported <see cref="DtcDatabase"/> enriches
-/// the description field on each row (canonical ODX text wins over
-/// the hard-coded ISO 14294 category mapping).
+/// Panel VM for the DTCs tab. 两个互相独立的数据源：
+/// <see cref="Dtcs"/> 是 ECU 本次读取的实际故障（<see cref="UdsClient.ReadDtcInformationAsync"/>），
+/// <see cref="SupportedDtcs"/> 是 ODX 导入的支持目录。
+/// 二者互不覆盖；描述字段仍优先取 ODX 文本，无条目时回退到 ISO 14294 分类。
 /// </summary>
 public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
 {
@@ -21,7 +20,17 @@ public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
     private readonly DtcDatabase _dtcDatabase;
     private ObservableCollection<UdsLogLine>? _log;
 
+    /// <summary>ECU 本次读取的 DTC。ODX 导入不再写入这里。</summary>
     public ObservableCollection<DtcRow> Dtcs { get; } = new();
+
+    /// <summary>ODX 导入的支持目录。与 ECU 结果完全独立。</summary>
+    public ObservableCollection<DtcRow> SupportedDtcs { get; } = new();
+
+    [ObservableProperty]
+    private DtcRow? _selectedEcuDtc;
+
+    [ObservableProperty]
+    private DtcRow? _selectedSupportedDtc;
 
     /// <summary>
     /// Availability mask reported by the last successful 0x19/0x02 read.
@@ -53,6 +62,8 @@ public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
     [RelayCommand]
     private async Task ReadDtcsAsync()
     {
+        // 新一轮读取开始就先作废旧选中，避免选中项指向即将被替换的行。
+        SelectedEcuDtc = null;
         try
         {
             AppendLog("Info", "正在读取 DTC（reportByStatusMask=0xFF）…");
@@ -102,6 +113,8 @@ public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
             // ObservableCollection in the catch-free path.
             await _udsClient.ClearDiagnosticInformationAsync();
             Dtcs.Clear();
+            // 清空列表后选中项不能再指向已删除的行。
+            SelectedEcuDtc = null;
             AppendLog("Info", "DTC 已全部清除");
         }
         catch (UdsNegativeResponseException ex)
@@ -115,18 +128,20 @@ public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
     }
 
     /// <summary>
-    /// Refresh DTC panel from the ODX-imported <see cref="DtcDatabase"/>.
-    /// Called by <c>UdsViewModel</c> after <see cref="OdxImportViewModel"/>
-    /// completes a successful load. ECU-side DTCs are independent —
-    /// this only re-populates from the local database; if the database
-    /// is empty, the panel becomes empty.
+    /// Refresh the ODX-supported catalog from the imported
+    /// <see cref="DtcDatabase"/>. Called by <c>UdsViewModel</c> after
+    /// <see cref="OdxImportViewModel"/> completes a successful load.
+    /// ECU-side DTCs (<see cref="Dtcs"/>) are independent — this only
+    /// re-populates <see cref="SupportedDtcs"/>; if the database is
+    /// empty, the catalog becomes empty.
     /// </summary>
     public void RefreshFromDatabase()
     {
-        Dtcs.Clear();
+        SelectedSupportedDtc = null;
+        SupportedDtcs.Clear();
         foreach (var d in _dtcDatabase.All)
         {
-            Dtcs.Add(new DtcRow
+            SupportedDtcs.Add(new DtcRow
             {
                 Code = d.Code,
                 Status = d.StatusMask,
