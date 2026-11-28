@@ -149,7 +149,7 @@
                                    GridBrush="{StaticResource TextDisabled}"
                                    TextBrush="{StaticResource TextSecondary}"
                                    FillBrush="{StaticResource Accent}"
-                                   StaleFillBrush="{StaticResource TextDisabled}"
+                                   StaleFillBrush="{StaticResource TextSecondary}"
                                    FontSize="9" />
             </StackPanel>
         </DataTemplate>
@@ -286,19 +286,21 @@
                         </TextBlock.Style>
                     </TextBlock>
 
-                    <!-- 值控件（监视卡与失配卡隐藏） -->
+                    <!-- 值控件（监视卡与失配卡隐藏）。
+                         必须绑 EffectiveControlKind 而非 ControlKind：后者是 DBC 推导值，
+                         用户改形态只更新前者（spec §7.1 最后一行）。 -->
                     <ContentControl Content="{Binding}" Focusable="False">
                         <ContentControl.Style>
                             <Style TargetType="ContentControl">
                                 <Setter Property="ContentTemplate" Value="{StaticResource NumericCardBody}" />
                                 <Style.Triggers>
-                                    <DataTrigger Binding="{Binding ControlKind}" Value="Toggle">
+                                    <DataTrigger Binding="{Binding EffectiveControlKind}" Value="Toggle">
                                         <Setter Property="ContentTemplate" Value="{StaticResource ToggleCardBody}" />
                                     </DataTrigger>
-                                    <DataTrigger Binding="{Binding ControlKind}" Value="Enum">
+                                    <DataTrigger Binding="{Binding EffectiveControlKind}" Value="Enum">
                                         <Setter Property="ContentTemplate" Value="{StaticResource EnumCardBody}" />
                                     </DataTrigger>
-                                    <DataTrigger Binding="{Binding ControlKind}" Value="Slider">
+                                    <DataTrigger Binding="{Binding EffectiveControlKind}" Value="Slider">
                                         <Setter Property="ContentTemplate" Value="{StaticResource SliderCardBody}" />
                                     </DataTrigger>
                                     <DataTrigger Binding="{Binding Role}" Value="Mon">
@@ -317,7 +319,11 @@
                          图形只替换绘图区，读数与时延两行对监视卡恒显示（见下方读回值块）。
                          注意必须再判 EffectiveControlKind 非 null：CanShowGraphical 只表示
                          「能不能画」，用户未选形态时它为 true 但 EffectiveControlKind 为 null，
-                         少了这一条会出现「区块可见但选择器返回 null」的空洞。 -->
+                         少了这一条区块会可见但没有任何模板。
+                         用 DataTrigger 切 ContentTemplate 而非 ContentTemplateSelector：
+                         WPF 的 ContentPresenter 只在 Content/ContentTemplate/Selector 变化时
+                         调用一次 SelectTemplate，改 EffectiveControlKind 不会触发重选，
+                         第二次切换形态起界面就不跟随了。 -->
                     <ContentControl Content="{Binding}" Focusable="False" Margin="0,2,0,0">
                         <ContentControl.Style>
                             <Style TargetType="ContentControl">
@@ -342,15 +348,18 @@
                                         </MultiDataTrigger.Conditions>
                                         <Setter Property="Visibility" Value="Collapsed" />
                                     </MultiDataTrigger>
+                                    <DataTrigger Binding="{Binding EffectiveControlKind}" Value="Gauge">
+                                        <Setter Property="ContentTemplate" Value="{StaticResource GaugeCardBody}" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding EffectiveControlKind}" Value="Bar">
+                                        <Setter Property="ContentTemplate" Value="{StaticResource BarCardBody}" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding EffectiveControlKind}" Value="Trend">
+                                        <Setter Property="ContentTemplate" Value="{StaticResource TrendCardBody}" />
+                                    </DataTrigger>
                                 </Style.Triggers>
                             </Style>
                         </ContentControl.Style>
-                        <ContentControl.ContentTemplateSelector>
-                            <bench:BenchGraphicalTemplateSelector
-                                Gauge="{StaticResource GaugeCardBody}"
-                                Bar="{StaticResource BarCardBody}"
-                                Trend="{StaticResource TrendCardBody}" />
-                        </ContentControl.ContentTemplateSelector>
                     </ContentControl>
 
                     <!-- 监视卡的大号读回值（mockup §5.3 mon card：值 + 下方时延） -->

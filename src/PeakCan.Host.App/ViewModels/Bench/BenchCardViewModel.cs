@@ -74,9 +74,16 @@ public sealed partial class BenchCardViewModel : ObservableObject
         Signal = signal;
         // 先定形态再取初值：反向范围时 Slider 会退化为 Numeric，初值必须按最终形态算。
         ControlKind = ResolveControlKind(signal, tables);
+        // 初值按「生效形态」取：用户选了 Enum 时，重开面板要按 VAL_ 表取初值，
+        // 而不是按 DBC 推导出的 Numeric 取 DBC 下限。
+        // 这里先算一次只是为了 InitialValue；_isMismatched 尚未定稿，不能在此时调
+        // RefreshEffectiveControlKind（它读 IsMismatched），ctor 末尾会再算一次覆盖。
+        _effectiveControlKind = BenchControlKindResolver.ResolveForCard(
+            role, signal, tables, userControlKind);
         _value = signal is null
             ? 0
-            : BenchControlKindResolver.InitialValue(signal, ControlKind, feedback, tables);
+            : BenchControlKindResolver.InitialValue(
+                signal, _effectiveControlKind ?? ControlKind, feedback, tables);
         (IsSendable, SendableReason) = ResolveSendability(signal);
         BranchTag = BranchTagOf(signal);
         _feedback = feedback;

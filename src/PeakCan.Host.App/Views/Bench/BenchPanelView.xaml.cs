@@ -204,34 +204,6 @@ public sealed class DoubleToBoolConverter : IValueConverter
 }
 
 /// <summary>
-/// 按 <see cref="BenchCardViewModel.EffectiveControlKind"/> 选图形模板。
-/// <para>
-/// 用 <see cref="DataTemplateSelector"/> 而非在 <c>ContentControl.Style</c> 里写
-/// <c>DataTrigger</c> 切 <c>ContentTemplate</c>：值控件那四个模板的触发器写法在这里会
-/// 变成「默认 Gauge + 两个覆盖」，一旦将来加入第四个图形形态就要再加一条触发器且
-/// 默认值会随枚举扩展悄悄改变语义。selector 用 <c>switch</c> 表达式，枚举加值时
-/// 编译器不会提醒，但至少映射关系集中在一处、可单测。
-/// </para>
-/// </summary>
-public sealed class BenchGraphicalTemplateSelector : DataTemplateSelector
-{
-    public DataTemplate? Gauge { get; set; }
-    public DataTemplate? Bar { get; set; }
-    public DataTemplate? Trend { get; set; }
-
-    public override DataTemplate? SelectTemplate(object item, DependencyObject container)
-        => item is BenchCardViewModel card
-            ? card.EffectiveControlKind switch
-            {
-                BenchControlKind.Gauge => Gauge,
-                BenchControlKind.Bar => Bar,
-                BenchControlKind.Trend => Trend,
-                _ => null,
-            }
-            : null;
-}
-
-/// <summary>
 /// 右键菜单「形态」子菜单的构建逻辑。单独放一个 partial 块，便于测试经
 /// <see cref="BuildShapeMenu"/> 直接验证菜单内容，不必实例化整个视图。
 /// </summary>

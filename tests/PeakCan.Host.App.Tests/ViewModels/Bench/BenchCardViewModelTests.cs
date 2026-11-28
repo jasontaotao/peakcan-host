@@ -413,6 +413,20 @@ public class BenchCardViewModelTests
     }
 
     [Fact]
+    public void Initial_Value_Follows_User_Chosen_Form_Not_Derived_Kind()
+    {
+        // Ctrl + 用户选 Toggle：DBC 推导是 Numeric（Factor=1、无 VAL_ 表）。
+        // 旧实现按 ControlKind 取初值 → DBC 下限 5；生效形态是 Toggle，初值必须是 0。
+        // 重开面板时用户看到的初值必须与所选形态一致（spec §7.1 有效形态口径）。
+        var card = new BenchCardViewModel(
+            BenchCardRole.Ctrl, "M", "SOC", Sig(min: 5, max: 100), null, feedback: null,
+            userControlKind: BenchControlKind.Toggle);
+
+        card.EffectiveControlKind.Should().Be(BenchControlKind.Toggle, "前置条件");
+        card.Value.Should().Be(0, "初值必须按生效形态（Toggle）取，而不是 DBC 推导的 Numeric 下限");
+    }
+
+    [Fact]
     public void Ctrl_Card_With_Gauge_Choice_Falls_Back_And_Cannot_Show_Graphical()
     {
         var card = new BenchCardViewModel(

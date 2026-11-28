@@ -240,6 +240,24 @@ public sealed class BenchPanelViewModelCycleTests
     }
 
     [Fact]
+    public void Branch_Change_Clears_Trend_Buffers()
+    {
+        using var h = new BenchPanelHarness();
+        h.Vm.AddSignals(new[] { (0x3A3u, "MuxA") }, BenchCardRole.Mon);
+        var card = h.Vm.Groups[0].Cards[0];
+        card.TrendBuffer.Append(1000, 1.0, true);
+        card.TrendBuffer.Count.Should().Be(1, "前置条件");
+        var revision = card.TrendRevision;
+
+        h.Vm.Groups[0].Branch = 3;
+
+        card.TrendBuffer.Count.Should().Be(0,
+            "spec §5.4 第 4 条：分支切换后旧分支样本与新分支值域不可比，必须清空");
+        card.TrendRevision.Should().BeGreaterThan(revision,
+            "清空必须推进 Revision，视图才知道要重绘成空曲线");
+    }
+
+    [Fact]
     public void Collapse_Change_Is_Persisted()
     {
         using var h = new BenchPanelHarness();

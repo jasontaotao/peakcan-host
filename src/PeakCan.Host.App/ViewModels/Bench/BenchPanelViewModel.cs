@@ -413,6 +413,8 @@ public sealed partial class BenchPanelViewModel : ObservableObject
         switch (e.PropertyName)
         {
             case nameof(BenchGroupViewModel.Branch):
+                // spec §5.4 第 4 条：mux 分支切换后旧分支的样本与新分支值域不可比。
+                ClearTrendBuffers();
                 SaveLayout();
                 RefreshPlan();
                 break;
