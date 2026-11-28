@@ -236,14 +236,15 @@ public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
             MaskError = maskError;
             return;
         }
-        MaskError = null;
 
         if (!TryBeginOperation(out var opId, out var gen, out var ct)) return;
 
         try
         {
-            // 只有成功占位才清选中：被 busy 拒绝的重入不得改动任何状态（spec 3.5）。
+            // 掩码已通过校验且本次读取确实要执行，才清掉上一次的错误提示：
+            // 被 busy 拒绝的重入不得改动任何状态（spec 3.5）。
             // 放在 try 内：PropertyChanged 处理器若抛异常，finally 仍会释放 busy。
+            MaskError = null;
             SelectedEcuDtc = null;
 
             // 本次请求使用发起时的掩码快照，读取中编辑只影响下一次（spec 3.2/3.7）。
@@ -271,10 +272,13 @@ public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
             }
 
             // 只有成功读取才更新「最近一次使用的掩码」；失败/取消/失效代际不写回。
+            var availabilityChanged = AvailabilityMask != result.AvailabilityMask;
             _lastRequestedMask = requestedMask;
             AvailabilityMask = result.AvailabilityMask;
-            // availability 未变化时 OnAvailabilityMaskChanged 不会触发，故显式再发一次。
-            OnPropertyChanged(nameof(MaskDisplay));
+            // availability 变化时 OnAvailabilityMaskChanged 已发过 MaskDisplay 通知；
+            // 未变化时（同一 ECU 连续读取）钩子不触发，这里补发一次，保证每次只发一次。
+            if (!availabilityChanged)
+                OnPropertyChanged(nameof(MaskDisplay));
             AppendLog("Info", $"共读取 {Dtcs.Count} 个 DTC");
         }
         catch (OperationCanceledException)

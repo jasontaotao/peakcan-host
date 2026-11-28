@@ -23,6 +23,39 @@ public sealed class DtcMaskInputTests
         }
     }
 
+    /// <summary>
+    /// 真正挂起在途读取的客户端：Masks 在调用当下记录，响应由测试手动放行，
+    /// 用来验证「读取中改掩码不影响本次请求」不是靠 Task.FromResult 的同步完成假绿。
+    /// </summary>
+    private sealed class GatedMaskClient : UdsClient
+    {
+        public TaskCompletionSource<byte[]> Gate { get; private set; } = NewGate();
+        public TaskCompletionSource Started { get; private set; } = NewStarted();
+        public List<byte> Masks { get; } = new();
+
+        public GatedMaskClient() : base(
+            new IsoTpLayer(new CanIdConfig { RequestId = 0x7E0, ResponseId = 0x7E8 }, _ => { }), new UdsTimer()) { }
+
+        public void Reset()
+        {
+            Gate = NewGate();
+            Started = NewStarted();
+        }
+
+        private static TaskCompletionSource<byte[]> NewGate()
+            => new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        private static TaskCompletionSource NewStarted()
+            => new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override async Task<byte[]> ReadDtcInformationAsync(byte subFunction, byte statusMask, CancellationToken ct = default)
+        {
+            Masks.Add(statusMask);
+            Started.TrySetResult();
+            return await Gate.Task;
+        }
+    }
+
     [Theory]
     [InlineData("FF", true, 0xFF)]
     [InlineData("ff", true, 0xFF)]
@@ -64,16 +97,27 @@ public sealed class DtcMaskInputTests
     [Fact]
     public async Task Mask_Is_Passed_Through_And_Editing_Mid_Flight_Does_Not_Affect_The_Request()
     {
-        var client = new RecordingClient();
+        var client = new GatedMaskClient();
         var vm = new DtcPanelViewModel(client) { MaskText = "08" };
 
         var inflight = vm.ReadDtcsCommand.ExecuteAsync(null);
+        await client.Started.Task;   // 先确认请求已真正进入客户端并挂起
+
         vm.MaskText = "0F";          // 读取中改掩码
+        client.Gate.SetResult([0x02, 0xFF]);   // availability 0xFF
         await inflight;
 
+        // 本次请求用的是发起时的快照；展示也读「最近一次成功使用的掩码」，不是输入框现值。
         client.Masks.Should().Equal((byte)0x08);
+        vm.MaskDisplay.Should().Be("请求掩码 0x08 / ECU 支持 0xFF");
 
-        await vm.ReadDtcsCommand.ExecuteAsync(null);
+        // 下一次读取才使用新输入。
+        client.Reset();
+        var second = vm.ReadDtcsCommand.ExecuteAsync(null);
+        await client.Started.Task;
+        client.Gate.SetResult([0x02, 0xFF]);
+        await second;
+
         client.Masks.Should().Equal((byte)0x08, (byte)0x0F);
     }
 
