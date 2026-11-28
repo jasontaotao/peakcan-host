@@ -59,7 +59,7 @@ v1 的核心链路（发送/周期/读回/持久化）成立，但有三处会�
 3. 每卡「发送」武装开关（默认关，会话级）。
 4. 基线回填发送：只覆盖武装信号，其余信号沿用最近一帧 ECU 数据。
 5. 单次发送 + 全局周期发送 + 每组停发 + 全部停发。
-6. 布局持久化（卡片引用/顺序/周期值/组停发与折叠/分支选择），不存武装、不存控件形态。
+6. 布局持久化（卡片引用/顺序/周期值/组停发与折叠/分支选择/用户选择的控件形态），不存武装。
 7. DBC 重载存活：按「报文名+信号名」重绑，失配卡保留灰显。
 8. 窗口几何持久化。
 9. 启动周期前的确认清单。
@@ -150,7 +150,7 @@ DBC 重载后第一次启动时，重绑成功但信号定义（`Factor/Offset/M
 
 ## 6. 控件形态判定（K1）
 
-判定唯一权威 = 信号 record，用户不可改。按序：
+**默认**判定唯一权威 = 信号 record（下表按序）。用户可在卡片右键菜单覆盖为角色允许的任意形态，选择存入布局文件（schema v2 的 `controlKind`）；未选择时按本表推导。按序：
 
 | 序 | 条件 | 控件 |
 |---|---|---|
@@ -388,7 +388,7 @@ public static byte BytesToDlc(byte byteCount) => byteCount switch
   "periodMs": 100,
   "cards": [
     { "role": "ctrl", "messageName": "BMS_Status", "signalName": "SOC", "originalMessageId": 929 },
-    { "role": "mon",  "messageName": "BMS_Status", "signalName": "PackVoltage", "originalMessageId": 929 }
+    { "role": "mon",  "messageName": "BMS_Status", "signalName": "PackVoltage", "originalMessageId": 929, "controlKind": "Gauge" }
   ],
   "muxBranches": { "BMS_CellVolt": 0 },
   "stoppedGroups": [ "BMS_CellVolt" ],
@@ -396,8 +396,9 @@ public static byte BytesToDlc(byte byteCount) => byteCount switch
 }
 ```
 
-- 存：卡片顺序、role、messageName、signalName、originalMessageId（仅失配诊断）、periodMs、muxBranches、stoppedGroups、collapsedGroups。
-- 不存：armed、periodicOn、控件形态、基线帧、窗口几何（几何走 `WindowStateStore`）。
+- 存：卡片顺序、role、messageName、signalName、originalMessageId（仅失配诊断）、controlKind（用户选择的控件形态，未选择时省略）、periodMs、muxBranches、stoppedGroups、collapsedGroups。
+  > 实现注：`Save` 使用 `DefaultIgnoreCondition.Never`，未选择形态时写出 `"controlKind": null` 而非省略该键；读取侧两者等价（都是 null）。上方示例按「省略」表述是为可读性。
+- 不存：armed、periodicOn、基线帧、窗口几何（几何走 `WindowStateStore`）。
 - 原子写：`File.Move(tmp, dst, overwrite: true)`；写失败 tmp 清理并上报。
 - corrupt / 超过 1 MiB → 空面板 + 状态栏「布局文件损坏，已重置」，不弹窗不抛。
 - 写时机：卡片增删排序、role 变化（一期无）、周期值、分支、组停发/折叠变化即写。关窗不额外写。

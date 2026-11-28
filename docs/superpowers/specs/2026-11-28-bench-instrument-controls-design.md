@@ -141,6 +141,8 @@ public static bool HasUsableRange(Signal? signal)
 | 3 | 停更有历史值 | `IsStale && Value` 有限 | **保留最后指针位置/填充长度，整体转灰** | **保留最后读数**，转 `TextDisabled`，旁显「X.Xs 前未收到」 |
 | 4 | 正常有值 | 其余 | 正常画指针/填充 | 大号数字 + 单位，正常色 |
 
+> **趋势控件例外**：Gauge / Bar 在 `NoData` / `Undecodable` 态只画空轨道与刻度；趋势控件则**仍绘制缓冲中的历史折线**，仅把线条转为 `StaleLineBrush`。理由：趋势显示的是历史数据，隐藏历史曲线会让用户以为数据从未存在；Gauge / Bar 显示的是当前值，当前值不可用时画空才是正确的。
+
 - **第 1 行不可省**：`RefreshFeedback` 在无报文快照时统一 `MarkStale()`，首次数据到来前卡片就是 `IsStale && Value == NaN`——若没有第 1/2 行的优先级，会落到第 3 行判定失败、又被误当成「从未有值」而丢失停更语义。不可解码（`MarkUndecodable()`）也必须单独归态：现有实现显示 `—` 并丢弃旧值，图形控件不得灰显旧指针。
 - **第 3 行是本次评审纠正的关键**：直译「停更不画指针」会让用户看到一个空表盘，比现有「值保留 + 时延」更差，且无法区分「信号停了」和「从未收到」。
 - 控件侧的 `IsStale` / `IsUndecodable` 是**输入**，不是最终态；最终态由 VM 按上表算好后以 `DisplayState` 枚举传给控件（§7.1），避免控件与 VM 各自解释同一组布尔量。
@@ -417,16 +419,9 @@ var cards = _slots.Select(s => s.Card is { } c
 - 选中即写 `UserControlKind` 并立即 `SaveLayout()`（与现有「添加后立即写布局」一致）。
 - 「大数字」项把 `UserControlKind` 置回 `null`。
 
-**接线方式（B5 修订）**：现有 `ContextMenu` 是静态 XAML 且**不继承 `DataContext`**（代码注释已记录），靠 `PlacementTarget` 回取卡片。采用**两套静态子菜单 + 按 `Role` 触发 `Visibility`**：
+**接线方式（B5 修订）**：现有 `ContextMenu` 是静态 XAML 且**不继承 `DataContext`**，靠 `PlacementTarget` 回取卡片。形态子菜单在 `SubmenuOpened` 时由 `BenchPanelView.BuildShapeMenu(card)` **代码动态构建**——菜单项随角色与量程变化，静态 XAML 无法表达「量程无效时禁用」这类动态条件。选择代码构建的另一个收益是可直接单测（`BenchPanelViewLayoutTests`）。
 
-```xml
-<MenuItem Header="形态">
-  <MenuItem Header="监视形态" Visibility="{Binding Role, Converter=...MonToVis}"> ... </MenuItem>
-  <MenuItem Header="控制形态" Visibility="{Binding Role, Converter=...CtrlToVis}"> ... </MenuItem>
-</MenuItem>
-```
-
-每个子项用 `PlacementTarget.DataContext` 绑 `UserControlKind` / `CanShowGraphical` / `IsChecked`。不采用「VM 暴露菜单项集合」方案——那会把 UI 结构搬进 VM，与现有静态菜单风格不一致。
+> 实现注：`MenuItem` 在没有任何子项时角色是普通命令项，子菜单不会打开、`SubmenuOpened` 永不触发。因此 XAML 里保留一个 `Visibility="Collapsed"` 的占位子项，它在首次弹出时即被清空替换。
 
 **角色不可变**：`BenchCardViewModel.Role` 是只读属性，实例生命周期内不会改变。§3.2/§10 所说的「角色变化」指**重建卡片**（删除后以另一角色重新添加），不是同一实例切换角色；菜单不需要动态重建。
 
@@ -464,7 +459,7 @@ var cards = _slots.Select(s => s.Card is { } c
 | 文件 | 用例 |
 |---|---|
 | `BenchCardViewModelTests`（扩展） | 切换形态后 `Value` 不变；`FeedbackNumeric` 在无反馈时为 `NaN`、停更时保留最后值；**`DisplayState` 四态各一例**（含 `IsStale && NaN` → `NoData`）；`CanShowGraphical` 在 `Rebind` 后随量程变化发通知；趋势缓冲随 `ApplyFeedback` 推进 |
-| `BenchPanelViewLayoutTests`（新建） | 监视卡右键菜单含「表盘/填充条/趋势」，控制卡不含；量程无效时对应项 `IsEnabled == false`；当前形态打勾；**五种卡（控制卡 / 默认监视卡 / 表盘 / 填充条 / 趋势）各自断言唯一可见值区块** |
+| `BenchPanelViewLayoutTests`（新建） | 监视卡右键菜单含「表盘/填充条/趋势」，控制卡不含；量程无效时对应项 `IsEnabled == false`；当前形态打勾；**五种卡（控制卡 / 默认监视卡 / 表盘 / 填充条 / 趋势）各自断言绘图区唯一可见（读数行与时延行对监视卡恒显示）** |
 | `BenchPanelViewModelCycleTests`（扩展） | 形态切换后 `SaveLayout` 写入 `controlKind`；v1 布局加载后面板正常渲染；**三条提前返回路径（无 DBC / 无通道 / 快照缺失）都留下 `HasValue=false` 样本**；通道切换后缓冲清空 |
 
 ### 8.4 不做
@@ -516,7 +511,7 @@ var cards = _slots.Select(s => s.Card is { } c
 4. **形态与角色不相容时的困惑**：用户把控制卡改成监视卡后，之前的 Gauge 选择突然生效。这是设计意图（保留选择），但需要在右键菜单里让当前生效项可见。
 5. **量程语义与发送口径分叉**：`HasUsableRange` 只看范围，`IsSendable` 还看 `Factor`。监视卡不需要 `Factor`，两套谓词各自成立；但若将来有人把 `HasUsableRange` 当成 `IsSendable` 用会出错。缓解：两个方法放在同一类型里、注释互相引用。
 6. **线程契约被破坏**：缓冲无锁，只在 UI 线程访问（§5.3）。若将来把采样移进 `BenchFrameHub.OnFrame` 以省 UI 解码，会与渲染并发。缓解：§5.3 明文禁止 + 缓冲类顶部注释。
-7. **显隐三态重叠**：§7.1 的三条规则若不互斥，会出现「表盘和大号数字同时显示」或「都不显示」。缓解：`BenchPanelViewLayoutTests` 对三种形态各断言唯一可见区块。
+7. **显隐三态重叠**：§7.1 的绘图区三行规则若不互斥，会出现「绘图区同时渲染两个控件」或「绘图区都不显示」。缓解：`BenchPanelViewLayoutTests` 对五种形态各断言绘图区唯一可见（读数行恒显示）。
 
 ## 11. 验收
 
@@ -528,7 +523,7 @@ var cards = _slots.Select(s => s.Card is { } c
 6. 趋势曲线在停更期间断开，不连线跨越空档。
 7. `[0|0]` 范围的信号选「表盘」→ 落回大号读回值，卡头显示「量程无效，无法显示仪表」。
 8. 信号停更后 → 表盘保留最后指针位置与读数、整体转灰，并显示「X.Xs 前未收到」（**不是空表盘**）。
-9. 建五种卡各一张（控制卡 / 默认监视卡 / 表盘 / 填充条 / 趋势），逐张检查：**每张卡任一时刻只有对应的一个值区块可见**，不出现「表盘 + 大号数字同时显示」或「都不显示」。
+9. 建五种卡各一张（控制卡 / 默认监视卡 / 表盘 / 填充条 / 趋势），逐张检查：**每张卡任一时刻绘图区只有一个可见区块（读数行与时延行对监视卡恒显示）**，不出现「两个绘图区同时显示」或「绘图区都不显示」。
 10. 断开通道后等 30 s → 趋势曲线在该时段显示为断口，**不连接**停更前后的有效样本。
 11. 切换 CAN 通道 → 趋势曲线清空重画，不混合切换前数据。
 12. 手改布局文件把某卡 `controlKind` 写成 `"bogus"` → 该卡回落默认形态，**其余卡片与组状态全部保留**，面板顶部提示 N 张卡形态无法识别。
