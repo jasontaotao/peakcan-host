@@ -28,7 +28,9 @@
 //   - CanFrame.IsFd property (boolean dispatch discriminator)
 //   - CanFrame.Id.IsExtended property (boolean — picks EXTENDED vs STANDARD msgType)
 //   - CanFrame.Id.Raw property (uint — passed to ID field)
-//   - CanFrame.Dlc property (byte — clamped via Math.Min)
+//   - CanFrame.Dlc property (byte — payload byte count, NOT a DLC code; the
+//     FD branch hands it to PeakCanFrameFormatter.BuildFdMessage which maps
+//     bytes → legal FD DLC code)
 //   - MakeError(TPCANStatus) static method in W18 NativeBindings.cs partial —
 //     cross-partial reference (sister of W22+W23+W24+W25+W26+W27+W28+W29+W30
 //     +W31+W32+W33+W34 cross-partial helper pattern)
@@ -89,17 +91,10 @@ public sealed partial class PeakCanChannel
             TPCANStatus status;
             if (frame.IsFd)
             {
-                var msgType = TPCANMessageType.PCAN_MESSAGE_FD
-                              | (frame.Id.IsExtended ? TPCANMessageType.PCAN_MESSAGE_EXTENDED : TPCANMessageType.PCAN_MESSAGE_STANDARD);
-                if ((frame.Flags & FrameFlags.BitRateSwitch) != 0) msgType |= TPCANMessageType.PCAN_MESSAGE_BRS;
-                if ((frame.Flags & FrameFlags.ErrorStateIndicator) != 0) msgType |= TPCANMessageType.PCAN_MESSAGE_ESI;
-                var m = new TPCANMsgFD
-                {
-                    ID = frame.Id.Raw,
-                    MSGTYPE = msgType,
-                    DLC = (byte)Math.Min(frame.Dlc, (byte)15),
-                    DATA = PeakCanFrameFormatter.ToFixedBytes64(frame.Data),
-                };
+                // DLC 码换算与报文填充都收敛到 PeakCanFrameFormatter.BuildFdMessage：
+                // 旧实现 `DLC = min(frame.Dlc, 15)` 把字节数当 DLC 码，
+                // 12 字节 payload 会按码 12（24 字节）发出去。
+                var m = PeakCanFrameFormatter.BuildFdMessage(frame);
                 status = PCANBasic.WriteFD(_handle, ref m);
             }
             else

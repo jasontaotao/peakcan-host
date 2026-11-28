@@ -3,6 +3,7 @@ using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using CommunityToolkit.Mvvm.ComponentModel;
 using PeakCan.HIL.Core.Dbc;
+using PeakCan.Host.App.Models.Bench;
 
 namespace PeakCan.Host.App.ViewModels;
 
@@ -104,6 +105,13 @@ public sealed partial class DbcTreePickerViewModel : ObservableObject
     /// user checks/unchecks signal nodes in the tree. The dialog
     /// window reads this on OK click.</summary>
     public ObservableCollection<DbcTreeNode> SelectedSignals { get; } = new();
+
+    /// <summary>
+    /// 整批添加的角色；默认「控制」。TraceViewer 调用点不读它，
+    /// 因此旧路径的行为与改动前完全一致（spec §5.4）。
+    /// </summary>
+    [ObservableProperty]
+    private BenchCardRole _selectedRole = BenchCardRole.Ctrl;
 
     public DbcTreePickerViewModel(DbcDocument? doc)
     {

@@ -1,0 +1,8 @@
+<Window x:Class="PeakCan.Host.App.Windows.BenchPanelWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:bench="clr-namespace:PeakCan.Host.App.Views.Bench"
+        Title="台架面板" Width="900" Height="600" MinWidth="720" MinHeight="420"
+        WindowStartupLocation="CenterOwner">
+    <bench:BenchPanelView />
+</Window>

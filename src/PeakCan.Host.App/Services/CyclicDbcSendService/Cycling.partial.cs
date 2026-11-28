@@ -108,29 +108,32 @@ public sealed partial class CyclicDbcSendService
             return;
         }
 
-        // Mirror DbcSendViewModel.SendAsync: DBC messages use the PEAK
-        // convention bit 31 set ⇒ Extended, clear ⇒ Standard. The CanId
-        // ctor validates bit-width, so route the right format to avoid
-        // ArgumentOutOfRangeException on 11-bit IDs.
-        var id = snapshot.message.Id;
-        var isExtended = (id & 0x80000000u) != 0u;
-        var raw = isExtended ? (id & 0x1FFFFFFFu) : (id & 0x7FFu);
-        var canId = new CanId(raw, isExtended ? FrameFormat.Extended : FrameFormat.Standard);
-        var frame = new CanFrame(canId, payload, FrameFlags.None, ChannelId.None, default);
-
-        // v1.6.1 PATCH Item 1: defensive _isRunning re-check after
-        // encode and before send. Closes the second race window
-        // (encode → send await) where Stop() can be called while a
-        // tick is mid-flight. The first re-check covers the snapshot
-        // → encode window; this one covers encode → send.
-        lock (this)
-        {
-            if (!_isRunning) return;
-        }
-
+        // 与 DbcSendViewModel 共用同一个构造点（bit31 扩展帧 / FD 判定都在
+        // DbcFrameFactory 内），周期发送不再单独维护一份转换逻辑。
+        // 不指定通道 = ChannelId.None，语义与改动前一致。
+        //
+        // 构造必须放在 try 内：Create 会因报文 DLC 非法抛 ArgumentException，
+        // 而 OnTimerTick 是 async void，异常一旦逃逸就会终止进程。构造失败
+        // 与发送失败同样计入 FailureCount（沿用 Decision 10 的每 tick 失败语义）。
+        CanFrame? frame = null;
         try
         {
-            var result = await _sendService.SendAsync(frame, ct).ConfigureAwait(false);
+            // built 是本 tick 构造出的帧（非空局部变量）；frame 只用于
+            // catch 里在「构造本身失败」时也能拿到 CanId（即 default）。
+            var built = DbcFrameFactory.Create(snapshot.message, payload);
+            frame = built;
+
+            // v1.6.1 PATCH Item 1: defensive _isRunning re-check after
+            // encode and before send. Closes the second race window
+            // (encode → send await) where Stop() can be called while a
+            // tick is mid-flight. The first re-check covers the snapshot
+            // → encode window; this one covers encode → send.
+            lock (this)
+            {
+                if (!_isRunning) return;
+            }
+
+            var result = await _sendService.SendAsync(built, ct).ConfigureAwait(false);
             if (result.IsSuccess)
             {
                 Interlocked.Increment(ref _sendSuccessCount);
@@ -140,7 +143,7 @@ public sealed partial class CyclicDbcSendService
                 var count = Interlocked.Increment(ref _sendFailureCount);
                 if (count % 100 == 0)
                 {
-                    LogCyclicDbcSendFailed(_logger, frame.Id, result.Error!.Code, result.Error.Message);
+                    LogCyclicDbcSendFailed(_logger, built.Id, result.Error!.Code, result.Error.Message);
                 }
             }
         }
@@ -156,7 +159,7 @@ public sealed partial class CyclicDbcSendService
             var count = Interlocked.Increment(ref _sendFailureCount);
             if (count % 100 == 0)
             {
-                LogCyclicDbcSendThrew(_logger, frame.Id, ex);
+                LogCyclicDbcSendThrew(_logger, frame?.Id ?? default, ex);
             }
         }
     }

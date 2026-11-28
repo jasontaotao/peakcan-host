@@ -260,6 +260,39 @@ public class DbcSendViewModelTests
         sut.RateLimitRejectedCount.Should().Be(12);
     }
 
+    /// <summary>
+    /// 报文声明 DLC 65（超过 CAN FD 上限 64）时，<c>DbcFrameFactory.Create</c>
+    /// 抛 <see cref="ArgumentException"/>。该错误必须像编码错误一样呈现在
+    /// <see cref="DbcSendViewModel.ErrorMessage"/> 上，而不是从
+    /// <c>SendCommand</c> 逃逸。
+    /// <para>
+    /// 回归保护：去掉 <c>SendAsync</c> 里的 <c>catch (ArgumentException)</c>
+    /// 会让本测试变红（<c>NotThrowAsync</c> 失败且 ErrorMessage 为空）。
+    /// </para>
+    /// </summary>
+    [Fact]
+    public async Task SendAsync_DlcAboveFdLimit_SurfacesErrorMessage_WithoutThrowing()
+    {
+        var doc = MakeDoc(
+            new Message(0x100u, "TooLongMsg", 65, "Test",
+                new[] { MakeSignal("Sig1") },
+                IsMultiplexed: false, MultiplexorSignalIndex: null));
+        var dbcService = new DbcService(NullLogger<DbcService>.Instance);
+        dbcService.SetCurrentForTests(doc);
+        var sendService = new FakeSendService();
+        var sut = new DbcSendViewModel(new DbcEncodeService(), sendService, dbcService,
+            Substitute.For<ICyclicDbcSendService>(), NullLogger<DbcSendViewModel>.Instance);
+        sut.SelectedDbcMessage = doc.Messages[0];
+
+        Func<Task> act = () => sut.SendCommand.ExecuteAsync(null);
+
+        await act.Should().NotThrowAsync(
+            "非法的报文 DLC 是用户输入问题，必须显示在 ErrorMessage 上而不是让命令抛出");
+        sut.ErrorMessage.Should().NotBeNullOrEmpty();
+        sut.ErrorMessage.Should().Contain("DLC");
+        sendService.LastFrame.Should().BeNull("帧构造失败，不能到达 SendService.SendAsync");
+    }
+
     // v3.1.1 PATCH: pins the computed RateLimitRejectedVisibility enum against
     // the count threshold (>0 → Visible, ==0 → Collapsed). Previously exercised
     // only indirectly via the OnRateLimitRejectedCountChanged PropertyChanged

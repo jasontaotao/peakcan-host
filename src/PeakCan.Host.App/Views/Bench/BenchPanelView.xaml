@@ -1,0 +1,555 @@
+<UserControl x:Class="PeakCan.Host.App.Views.Bench.BenchPanelView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:bench="clr-namespace:PeakCan.Host.App.Views.Bench"
+             xmlns:conv="clr-namespace:PeakCan.Host.App.Composition.Converters"
+             Background="{StaticResource CanvasBg}">
+    <!-- 台架操作面板（spec 2026-11-27 §5）。结构照 docs/bench-panel-mockup.html，
+         但颜色一律走 Themes/Colors.xaml 令牌（§9 无裸色守卫）。
+         与 mockup 的差异都来自 spec 明示口径：
+         - 卡片不做自由摆位/拖放（spec §2 明确不做）；
+         - 卡头武装用带文字的 CheckBox，而非 mockup 的胶囊开关（§5.3 要求
+           Toggle 值控件不得复用胶囊样式，这里统一成 CheckBox 以免两个开关混淆）；
+         - 数值 hex 仅对 Unsigned 且范围有效、Factor≠0 的信号开放（§5.3）；
+         - 通道号按十六进制手柄显示（mockup 的 51 = ChannelId 0x51）。 -->
+    <UserControl.Resources>
+        <!-- 本地注册：STA 测试/设计器只合并 Colors.xaml，不加载 App.xaml 的转换器。 -->
+        <conv:BooleanToVisibilityConverter x:Key="BoolToVis" />
+        <conv:NonEmptyStringToVisibilityConverter x:Key="TextToVis" />
+        <bench:DoubleToBoolConverter x:Key="DoubleToBool" />
+
+        <!-- ========== 卡片值控件（按 ControlKind 选择，spec §6） ========== -->
+
+        <DataTemplate x:Key="NumericCardBody">
+            <StackPanel>
+                <StackPanel Orientation="Horizontal" Margin="0,2,0,0">
+                    <!-- 编辑：Enter / 失焦提交，Esc 回滚（code-behind）。Explicit 触发避免
+                         每次击键都改计划快照。
+                         mockup §5.3「数值 + 步进按钮 + 无符号整型可切 hex」；Float/Double
+                         不显示 hex 切换（VM 的 CanToggleHex 决定）。 -->
+                    <TextBox Text="{Binding DisplayValueText, Mode=TwoWay, UpdateSourceTrigger=Explicit}"
+                             Width="96" Padding="2" IsEnabled="{Binding IsSendable}"
+                             ToolTip="{Binding EditError}"
+                             GotKeyboardFocus="OnValueBoxGotFocus"
+                             LostKeyboardFocus="OnValueBoxLostFocus"
+                             PreviewKeyDown="OnValueBoxPreviewKeyDown" />
+                    <TextBlock Text="{Binding Signal.Unit}" Margin="6,0,0,0"
+                               VerticalAlignment="Center" Foreground="{StaticResource TextSecondary}" />
+                    <StackPanel Orientation="Vertical" Margin="4,0,0,0">
+                        <Button Content="▲" Command="{Binding IncreaseCommand}" Width="18" Height="12"
+                                FontSize="7" Padding="0" />
+                        <Button Content="▼" Command="{Binding DecreaseCommand}" Width="18" Height="12"
+                                FontSize="7" Padding="0" Margin="0,1,0,0" />
+                    </StackPanel>
+                    <Button Command="{Binding ToggleHexCommand}" Margin="4,0,0,0" Padding="4,1"
+                            FontSize="10" VerticalAlignment="Center"
+                            Visibility="{Binding CanToggleHex, Converter={StaticResource BoolToVis}}">
+                        <Button.Style>
+                            <Style TargetType="Button">
+                                <Setter Property="Content" Value="hex" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding IsHex}" Value="True">
+                                        <Setter Property="Content" Value="dec" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Button.Style>
+                    </Button>
+                </StackPanel>
+                <TextBlock Text="{Binding EditError}" FontSize="10" Margin="0,2,0,0"
+                           Foreground="{StaticResource Error}" TextWrapping="Wrap"
+                           Visibility="{Binding EditError, Converter={StaticResource TextToVis}}" />
+            </StackPanel>
+        </DataTemplate>
+
+        <DataTemplate x:Key="SliderCardBody">
+            <StackPanel>
+                <StackPanel Orientation="Horizontal">
+                    <TextBox Text="{Binding DisplayValueText, Mode=TwoWay, UpdateSourceTrigger=Explicit}"
+                             Width="96" Padding="2" IsEnabled="{Binding IsSendable}"
+                             ToolTip="{Binding EditError}"
+                             GotKeyboardFocus="OnValueBoxGotFocus"
+                             LostKeyboardFocus="OnValueBoxLostFocus"
+                             PreviewKeyDown="OnValueBoxPreviewKeyDown" />
+                    <TextBlock Text="{Binding Signal.Unit}" Margin="6,0,0,0"
+                               VerticalAlignment="Center" Foreground="{StaticResource TextSecondary}" />
+                </StackPanel>
+                <Slider Minimum="{Binding Signal.Min, FallbackValue=0}"
+                        Maximum="{Binding Signal.Max, FallbackValue=1}"
+                        Value="{Binding Value, Mode=TwoWay}"
+                        TickFrequency="{Binding SliderTickFrequency}"
+                        IsSnapToTickEnabled="{Binding IsSliderSnapToTick}"
+                        IsEnabled="{Binding IsSendable}" Margin="0,4,0,0" />
+                <DockPanel Margin="0,1,0,0">
+                    <TextBlock Text="{Binding Signal.Min, FallbackValue=0, StringFormat={}{0:0.###}}"
+                               FontSize="10" Foreground="{StaticResource TextDisabled}" />
+                    <TextBlock Text="{Binding Signal.Max, FallbackValue=0, StringFormat={}{0:0.###}}"
+                               FontSize="10" HorizontalAlignment="Right"
+                               Foreground="{StaticResource TextDisabled}" />
+                </DockPanel>
+                <TextBlock Text="{Binding EditError}" FontSize="10" Margin="0,2,0,0"
+                           Foreground="{StaticResource Error}" TextWrapping="Wrap"
+                           Visibility="{Binding EditError, Converter={StaticResource TextToVis}}" />
+            </StackPanel>
+        </DataTemplate>
+
+        <DataTemplate x:Key="ToggleCardBody">
+            <!-- 值控件必须是 CheckBox，绝不复用卡头「发送」开关的胶囊样式（spec §5.3）。 -->
+            <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
+                <CheckBox IsChecked="{Binding Value, Converter={StaticResource DoubleToBool}, Mode=TwoWay}"
+                          IsEnabled="{Binding IsSendable}" VerticalAlignment="Center" />
+                <TextBlock Text="{Binding ToggleStateText}" Margin="6,0,0,0"
+                           VerticalAlignment="Center" FontWeight="SemiBold" />
+                <TextBlock Text="{Binding Signal.Unit}" Margin="6,0,0,0"
+                           VerticalAlignment="Center" Foreground="{StaticResource TextSecondary}" />
+            </StackPanel>
+        </DataTemplate>
+
+        <DataTemplate x:Key="EnumCardBody">
+            <!-- §5.3：条目显示 `raw — text`；未命中 VAL_ 表的反馈值由 VM 合成
+                 `raw (未定义)` 选项，SelectedItem 双向绑定不会把 Value 写空。 -->
+            <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
+                <ComboBox ItemsSource="{Binding EnumOptions}" DisplayMemberPath="Text"
+                          SelectedItem="{Binding SelectedEnumOption, Mode=TwoWay}"
+                          MinWidth="120" IsEnabled="{Binding IsSendable}" />
+                <TextBlock Text="{Binding Signal.Unit}" Margin="6,0,0,0"
+                           VerticalAlignment="Center" Foreground="{StaticResource TextSecondary}" />
+            </StackPanel>
+        </DataTemplate>
+
+        <!-- ========== 单卡 ========== -->
+
+        <DataTemplate x:Key="BenchCardTemplate">
+            <Border MouseLeftButtonDown="OnCardMouseDown"
+                    PreviewMouseRightButtonDown="OnCardRightButtonDown">
+                <Border.Style>
+                    <Style TargetType="Border">
+                        <Setter Property="Width" Value="206" />
+                        <Setter Property="Margin" Value="0,6,8,0" />
+                        <Setter Property="Padding" Value="8" />
+                        <Setter Property="Background" Value="{StaticResource Surface}" />
+                        <Setter Property="BorderBrush" Value="{StaticResource Border}" />
+                        <Setter Property="BorderThickness" Value="1" />
+                        <Style.Triggers>
+                            <!-- 监视卡：只读，底色弱化（spec §5.3）。 -->
+                            <DataTrigger Binding="{Binding Role}" Value="Mon">
+                                <Setter Property="Background" Value="{StaticResource SurfaceSubtle}" />
+                            </DataTrigger>
+                            <!-- 未武装控制卡：72% 透明（spec §5.3），失配仍更灰。 -->
+                            <MultiDataTrigger>
+                                <MultiDataTrigger.Conditions>
+                                    <Condition Binding="{Binding Role}" Value="Ctrl" />
+                                    <Condition Binding="{Binding IsArmed}" Value="False" />
+                                </MultiDataTrigger.Conditions>
+                                <Setter Property="Opacity" Value="0.72" />
+                            </MultiDataTrigger>
+                            <!-- 失配：灰显 + 卡头 note，不发送不删除。 -->
+                            <DataTrigger Binding="{Binding IsMismatched}" Value="True">
+                                <Setter Property="Background" Value="{StaticResource SurfaceSubtle}" />
+                                <Setter Property="Opacity" Value="0.55" />
+                            </DataTrigger>
+                            <!-- 选中：强调色描边（spec §5.1 / mockup selected）。 -->
+                            <DataTrigger Binding="{Binding IsSelected}" Value="True">
+                                <Setter Property="BorderBrush" Value="{StaticResource Accent}" />
+                                <Setter Property="BorderThickness" Value="2" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </Border.Style>
+                <Border.ContextMenu>
+                    <ContextMenu>
+                        <MenuItem Header="上移" Click="OnCardMoveUpClick" />
+                        <MenuItem Header="下移" Click="OnCardMoveDownClick" />
+                        <Separator />
+                        <MenuItem Header="删除" Click="OnCardRemoveClick" />
+                    </ContextMenu>
+                </Border.ContextMenu>
+                <StackPanel>
+                    <!-- 卡头：信号名 + 发送（武装）开关 / 监视角标 -->
+                    <DockPanel>
+                        <CheckBox DockPanel.Dock="Right" Content="发送" VerticalAlignment="Center"
+                                  IsChecked="{Binding IsArmed, Mode=TwoWay}">
+                            <CheckBox.Style>
+                                <Style TargetType="CheckBox">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding Role}" Value="Mon">
+                                            <Setter Property="Visibility" Value="Collapsed" />
+                                        </DataTrigger>
+                                        <!-- 未武装时开关视觉弱化（spec §5.3「开关灰」）。 -->
+                                        <DataTrigger Binding="{Binding IsArmed}" Value="False">
+                                            <Setter Property="Opacity" Value="0.7" />
+                                            <Setter Property="Foreground" Value="{StaticResource TextDisabled}" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </CheckBox.Style>
+                        </CheckBox>
+                        <TextBlock DockPanel.Dock="Right" Text="监视" FontSize="9" Margin="6,0,0,0"
+                                   VerticalAlignment="Center" Foreground="{StaticResource TextSecondary}">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="Visibility" Value="Collapsed" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding Role}" Value="Mon">
+                                            <Setter Property="Visibility" Value="Visible" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                        <TextBlock Text="{Binding SignalName}" FontWeight="SemiBold"
+                                   TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                    </DockPanel>
+
+                    <!-- 只读分支标签 m0 / m1 -->
+                    <TextBlock Text="{Binding BranchTag}" FontSize="9" Margin="0,2,0,0"
+                               Foreground="{StaticResource TextSecondary}"
+                               Visibility="{Binding BranchTag, Converter={StaticResource TextToVis}}" />
+
+                    <!-- spec §6：不可发送的卡（[0|0] / Factor=0 / 范围写反）在卡头标注原因。
+                         失配卡已有自己的红字说明，不重复显示「信号不在 DBC 中」。 -->
+                    <TextBlock Text="{Binding SendableReason}" FontSize="10" Margin="0,2,0,0"
+                               Foreground="{StaticResource WarnText}" TextWrapping="Wrap">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="Visibility"
+                                        Value="{Binding SendableReason, Converter={StaticResource TextToVis}}" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding IsMismatched}" Value="True">
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                    </DataTrigger>
+                                    <!-- 监视卡不发送，禁发原因对它没有意义。 -->
+                                    <DataTrigger Binding="{Binding Role}" Value="Mon">
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+
+                    <!-- 值控件（监视卡与失配卡隐藏） -->
+                    <ContentControl Content="{Binding}" Focusable="False">
+                        <ContentControl.Style>
+                            <Style TargetType="ContentControl">
+                                <Setter Property="ContentTemplate" Value="{StaticResource NumericCardBody}" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding ControlKind}" Value="Toggle">
+                                        <Setter Property="ContentTemplate" Value="{StaticResource ToggleCardBody}" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding ControlKind}" Value="Enum">
+                                        <Setter Property="ContentTemplate" Value="{StaticResource EnumCardBody}" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding ControlKind}" Value="Slider">
+                                        <Setter Property="ContentTemplate" Value="{StaticResource SliderCardBody}" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding Role}" Value="Mon">
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding IsMismatched}" Value="True">
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </ContentControl.Style>
+                    </ContentControl>
+
+                    <!-- 监视卡的大号读回值（mockup §5.3 mon card：值 + 下方时延） -->
+                    <StackPanel Margin="0,4,0,0">
+                        <StackPanel.Style>
+                            <Style TargetType="StackPanel">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding Role}" Value="Mon">
+                                        <Setter Property="Visibility" Value="Visible" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </StackPanel.Style>
+                        <TextBlock Text="{Binding FeedbackValueText}" FontSize="20"
+                                   FontWeight="SemiBold" TextWrapping="Wrap" />
+                        <TextBlock Text="{Binding FeedbackAgeText}" FontSize="10"
+                                   Visibility="{Binding FeedbackAgeText, Converter={StaticResource TextToVis}}">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="Foreground" Value="{StaticResource TextDisabled}" />
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                    </StackPanel>
+
+                    <!-- 反馈行（控制卡） -->
+                    <Border BorderBrush="{StaticResource BorderSubtle}" BorderThickness="0,1,0,0"
+                            Margin="0,6,0,0" Padding="0,4,0,0">
+                        <Border.Style>
+                            <Style TargetType="Border">
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding Role}" Value="Mon">
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Border.Style>
+                        <!-- §5.3 反馈行：`反馈 40.1 % · 0.12s 前 · 差 −2.4`。
+                             新鲜时时间绿色，停更时整行转灰且不显示差值；
+                             分支未激活沿用 VM 的「— · 当前分支未激活」。 -->
+                        <WrapPanel>
+                            <TextBlock Text="反馈 " FontSize="10"
+                                       Foreground="{StaticResource TextSecondary}" />
+                            <TextBlock Text="{Binding FeedbackValueText}" FontSize="10"
+                                       FontWeight="SemiBold"
+                                       Foreground="{StaticResource TextPrimary}" />
+                            <!-- 分隔符只在后一段存在时出现，避免无反馈时留下「 · 」。 -->
+                            <TextBlock Text=" · " FontSize="10"
+                                       Foreground="{StaticResource TextSecondary}"
+                                       Visibility="{Binding FeedbackAgeText, Converter={StaticResource TextToVis}}" />
+                            <TextBlock Text="{Binding FeedbackAgeText}" FontSize="10">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Foreground" Value="{StaticResource Ok}" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding FeedbackIsStale}" Value="True">
+                                                <Setter Property="Foreground" Value="{StaticResource TextDisabled}" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                            <TextBlock Text=" · " FontSize="10"
+                                       Foreground="{StaticResource TextSecondary}"
+                                       Visibility="{Binding FeedbackDeltaText, Converter={StaticResource TextToVis}}" />
+                            <TextBlock Text="{Binding FeedbackDeltaText}" FontSize="10"
+                                       FontWeight="SemiBold"
+                                       Foreground="{StaticResource WarnText}"
+                                       Visibility="{Binding FeedbackDeltaText, Converter={StaticResource TextToVis}}" />
+                        </WrapPanel>
+                    </Border>
+
+                    <!-- 失配说明 -->
+                    <TextBlock Text="{Binding MismatchNote}" FontSize="10" Margin="0,4,0,0"
+                               Foreground="{StaticResource Error}" TextWrapping="Wrap"
+                               Visibility="{Binding MismatchNote, Converter={StaticResource TextToVis}}" />
+
+                    <!-- 发送/编码错误红条 -->
+                    <Border Background="{StaticResource ErrorBg}" CornerRadius="3" Padding="4,2"
+                            Margin="0,4,0,0"
+                            Visibility="{Binding Error, Converter={StaticResource TextToVis}}">
+                        <TextBlock Text="{Binding Error}" FontSize="10"
+                                   Foreground="{StaticResource Error}" TextWrapping="Wrap" />
+                    </Border>
+                </StackPanel>
+            </Border>
+        </DataTemplate>
+
+        <!-- ========== 单组 ========== -->
+
+        <DataTemplate x:Key="BenchGroupTemplate">
+            <StackPanel Margin="0,0,0,12">
+                <Border Background="{StaticResource SurfaceSubtle}"
+                        BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1"
+                        Padding="6,4" CornerRadius="3">
+                    <DockPanel>
+                        <!-- 折叠箭头：IsCollapsed 与会话级布局同步（spec §5.2）。 -->
+                        <ToggleButton DockPanel.Dock="Left" Width="16" Padding="0" Margin="0,0,4,0"
+                                      IsChecked="{Binding IsCollapsed, Mode=TwoWay}"
+                                      Background="Transparent" BorderThickness="0">
+                            <ToggleButton.Style>
+                                <Style TargetType="ToggleButton">
+                                    <Setter Property="Content" Value="▾" />
+                                    <Setter Property="FontSize" Value="10" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsCollapsed}" Value="True">
+                                            <Setter Property="Content" Value="▸" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </ToggleButton.Style>
+                        </ToggleButton>
+
+                        <!-- 停发 / 恢复 -->
+                        <Button DockPanel.Dock="Right" Padding="8,1" Margin="8,0,0,0"
+                                Click="OnToggleGroupStoppedClick">
+                            <Button.Style>
+                                <Style TargetType="Button">
+                                    <Setter Property="Content" Value="停发" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsStopped}" Value="True">
+                                            <Setter Property="Content" Value="恢复" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Button.Style>
+                        </Button>
+
+                        <!-- 分支选择器（仅 muxed 报文；报文级唯一 muxor 入口，spec §5.2） -->
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="8,0,0,0"
+                                    Visibility="{Binding HasMux, Converter={StaticResource BoolToVis}}">
+                            <TextBlock Text="分支" FontSize="11" VerticalAlignment="Center"
+                                       Foreground="{StaticResource TextSecondary}" />
+                            <!-- spec §5.2：`分支 Group = [0 ▼]` —— 必须点明受控的 muxor 信号。 -->
+                            <TextBlock Text="{Binding MuxorName}" FontSize="11" Margin="3,0,0,0"
+                                       VerticalAlignment="Center"
+                                       Foreground="{StaticResource TextSecondary}" />
+                            <TextBlock Text="=" FontSize="11" Margin="3,0,0,0"
+                                       VerticalAlignment="Center"
+                                       Foreground="{StaticResource TextSecondary}" />
+                            <ComboBox ItemsSource="{Binding BranchOptions}"
+                                      SelectedItem="{Binding Branch, Mode=TwoWay}"
+                                      Width="56" Margin="4,0,0,0" />
+                        </StackPanel>
+
+                        <!-- 状态胶囊 -->
+                        <Border DockPanel.Dock="Right" CornerRadius="8" Margin="8,0,0,0" Padding="6,0"
+                                BorderThickness="1">
+                            <Border.Style>
+                                <Style TargetType="Border">
+                                    <Setter Property="Background" Value="{StaticResource Surface}" />
+                                    <Setter Property="BorderBrush" Value="{StaticResource Border}" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding StatusText}" Value="周期中">
+                                            <Setter Property="Background" Value="{StaticResource OkBg}" />
+                                            <Setter Property="BorderBrush" Value="{StaticResource Ok}" />
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding StatusText}" Value="编码失败">
+                                            <Setter Property="Background" Value="{StaticResource ErrorBg}" />
+                                            <Setter Property="BorderBrush" Value="{StaticResource Error}" />
+                                        </DataTrigger>
+                                        <!-- 报文级阻塞（[0|0] / Factor=0 + 非零基线）：组发不出去。 -->
+                                        <DataTrigger Binding="{Binding StatusText}" Value="不可发送">
+                                            <Setter Property="Background" Value="{StaticResource ErrorBg}" />
+                                            <Setter Property="BorderBrush" Value="{StaticResource Error}" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Border.Style>
+                            <TextBlock Text="{Binding StatusText}" FontSize="10" VerticalAlignment="Center"
+                                       Foreground="{StaticResource TextSecondary}" />
+                        </Border>
+
+                        <!-- 报文名 + 元信息 + 组错误 -->
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding MessageName}" FontWeight="SemiBold"
+                                       VerticalAlignment="Center" />
+                            <TextBlock Text="{Binding DisplayId}"
+                                       Margin="8,0,0,0" FontSize="11" VerticalAlignment="Center"
+                                       Foreground="{StaticResource TextSecondary}" />
+                            <TextBlock Text="{Binding Dlc, StringFormat={}{0} B}"
+                                       Margin="4,0,0,0" FontSize="11" VerticalAlignment="Center"
+                                       Foreground="{StaticResource TextSecondary}" />
+                            <TextBlock Text="{Binding Cards.Count, StringFormat={}{0} 卡}"
+                                       Margin="4,0,0,0" FontSize="11" VerticalAlignment="Center"
+                                       Foreground="{StaticResource TextSecondary}" />
+                            <TextBlock Text="{Binding Error}" Margin="8,0,0,0" FontSize="11"
+                                       VerticalAlignment="Center" Foreground="{StaticResource Error}"
+                                       Visibility="{Binding Error, Converter={StaticResource TextToVis}}" />
+                            <!-- spec §6 L164：报文级不可发送原因（基线含未声明范围信号）。 -->
+                            <TextBlock Text="{Binding BlockedReason}" Margin="8,0,0,0" FontSize="11"
+                                       VerticalAlignment="Center" Foreground="{StaticResource Error}"
+                                       Visibility="{Binding BlockedReason, Converter={StaticResource TextToVis}}" />
+                        </StackPanel>
+                    </DockPanel>
+                </Border>
+
+                <ItemsControl ItemsSource="{Binding Cards}" Margin="0,2,0,0"
+                              ItemTemplate="{StaticResource BenchCardTemplate}">
+                    <ItemsControl.Style>
+                        <Style TargetType="ItemsControl">
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsCollapsed}" Value="True">
+                                    <Setter Property="Visibility" Value="Collapsed" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </ItemsControl.Style>
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <WrapPanel />
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                </ItemsControl>
+            </StackPanel>
+        </DataTemplate>
+    </UserControl.Resources>
+
+    <DockPanel>
+        <!-- 工具条：添加 / 发送一次 / 全部停发 / 周期 / 启动 / 停止 / 状态 -->
+        <ToolBarTray DockPanel.Dock="Top" IsLocked="True">
+            <ToolBar>
+                <Button Content="＋ 添加信号" Command="{Binding AddSignalsCommand}" Padding="8,2" />
+                <Button Content="发送一次" Command="{Binding SendOnceCommand}" Padding="8,2" Margin="4,0,0,0"
+                        ToolTip="{Binding SendOnceTooltip}"
+                        ToolTipService.ShowOnDisabled="True" />
+                <Button Content="全部停发" Command="{Binding StopAllGroupsCommand}" Padding="8,2"
+                        Margin="4,0,0,0" Background="{StaticResource ErrorBg}"
+                        Foreground="{StaticResource Error}" BorderBrush="{StaticResource Error}" />
+                <Separator />
+                <TextBlock Text="周期" VerticalAlignment="Center" Margin="2,0,4,0" />
+                <TextBox Text="{Binding PeriodMs, UpdateSourceTrigger=PropertyChanged}"
+                         Width="56" VerticalAlignment="Center" />
+                <TextBlock Text="ms" VerticalAlignment="Center" Margin="4,0,0,0" />
+                <Separator />
+                <Button Content="启动" Command="{Binding StartCommand}" Padding="10,2"
+                        ToolTip="{Binding StartTooltip}"
+                        ToolTipService.ShowOnDisabled="True" />
+                <Button Content="停止" Command="{Binding StopCommand}" Padding="10,2" Margin="4,0,0,0" />
+                <!-- §5.1 状态区：运行中「● N 组周期中 · 最后发送 … · 通道 …」（绿）、
+                     错误停表红字、空闲灰「已保存」。文案与着色都由 VM 计算。 -->
+                <TextBlock Text="{Binding StatusDisplay}" VerticalAlignment="Center" Margin="12,0,0,0">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock">
+                            <Setter Property="Foreground" Value="{StaticResource TextSecondary}" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsRunning}" Value="True">
+                                    <Setter Property="Foreground" Value="{StaticResource Ok}" />
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding StatusDisplayIsError}" Value="True">
+                                    <Setter Property="Foreground" Value="{StaticResource Error}" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+            </ToolBar>
+        </ToolBarTray>
+
+        <Grid Margin="8">
+            <ItemsControl ItemsSource="{Binding Groups}"
+                          ItemTemplate="{StaticResource BenchGroupTemplate}"
+                          VirtualizingPanel.IsVirtualizing="False" />
+            <!-- §5.1 两种空态：DBC 未加载 vs 已加载但面板无卡。 -->
+            <TextBlock Text="先打开一个 DBC" HorizontalAlignment="Center" VerticalAlignment="Center"
+                       Foreground="{StaticResource TextDisabled}" FontSize="14">
+                <TextBlock.Style>
+                    <Style TargetType="TextBlock">
+                        <Setter Property="Visibility" Value="Visible" />
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding HasDbc}" Value="True">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </TextBlock.Style>
+            </TextBlock>
+            <Grid>
+                <Grid.Style>
+                    <Style TargetType="Grid">
+                        <Setter Property="Visibility" Value="Collapsed" />
+                        <Style.Triggers>
+                            <MultiDataTrigger>
+                                <MultiDataTrigger.Conditions>
+                                    <Condition Binding="{Binding HasDbc}" Value="True" />
+                                    <Condition Binding="{Binding Groups.Count}" Value="0" />
+                                </MultiDataTrigger.Conditions>
+                                <Setter Property="Visibility" Value="Visible" />
+                            </MultiDataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </Grid.Style>
+                <Rectangle Width="240" Height="96" Stroke="{StaticResource Border}"
+                           StrokeThickness="1" StrokeDashArray="4 2" RadiusX="4" RadiusY="4"
+                           HorizontalAlignment="Center" VerticalAlignment="Center" />
+                <TextBlock Text="从 DBC 添加信号" HorizontalAlignment="Center" VerticalAlignment="Center"
+                           Foreground="{StaticResource TextDisabled}" FontSize="14" />
+            </Grid>
+        </Grid>
+    </DockPanel>
+</UserControl>

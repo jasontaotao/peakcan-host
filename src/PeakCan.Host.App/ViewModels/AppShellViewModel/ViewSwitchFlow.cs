@@ -133,6 +133,28 @@ public sealed partial class AppShellViewModel
     }
 
     [RelayCommand]
+    private void ShowBenchPanel()
+    {
+        // Task 18：台架面板（spec §5.1）。独立非模态窗口，与 UDS/HIL 同款
+        // WindowHostService 生命周期；窗口关闭 = 停周期（OnWindowClosed），
+        // VM singleton 保留卡片/值/武装，重新开窗显示停止态。
+        if (_benchPanelViewModel is not { } benchVm) return;
+
+        var win = _windowHost.Show(WindowKey.BenchPanel, () =>
+        {
+            var w = new BenchPanelWindow { DataContext = benchVm };
+            w.Closed += (_, _) => benchVm.OnWindowClosed();
+            return w;
+        });
+        if (win is null) return;
+
+        if (!win.IsVisible)
+            win.Show();
+        else
+            win.Activate();
+    }
+
+    [RelayCommand]
     private void ShowTraceViewer()
     {
         // v3.0 MINOR Task 7: Trace Viewer non-modal window from the

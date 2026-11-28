@@ -196,6 +196,7 @@ public sealed partial class WindowHostService
         WindowKey.MultiFrame => "批量发送",
         WindowKey.EcuScriptEditor => "ECU 脚本编辑器",
         WindowKey.Hil => "HIL 测试",
+        WindowKey.BenchPanel => "台架面板",
         _ => key.ToString(),
     };
 }

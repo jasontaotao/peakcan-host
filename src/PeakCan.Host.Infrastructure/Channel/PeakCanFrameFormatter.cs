@@ -1,4 +1,6 @@
 using System.Runtime.InteropServices;
+using Peak.Can.Basic.BackwardCompatibility;
+using PeakCan.HIL.Core;
 
 namespace PeakCan.Host.Infrastructure.Channel;
 
@@ -23,6 +25,49 @@ internal static class PeakCanFrameFormatter
         14 => 48,
         _ => 64,
     };
+
+    /// <summary>
+    /// Translate a CAN-FD payload byte count to its legal DLC code.
+    /// Size 9–12 → code 9 (12 bytes on the wire), 13–16 → 10, and so on;
+    /// non-ladder lengths round UP because the wire only has the ladder
+    /// sizes. Values above 64 saturate at 15.
+    /// </summary>
+    // 入参 = payload 字节数；出参 = CAN FD DLC 码（码 9 对应线上 12 字节）
+    public static byte BytesToDlc(byte byteCount) => byteCount switch
+    {
+        <= 8 => byteCount,
+        <= 12 => 9,
+        <= 16 => 10,
+        <= 20 => 11,
+        <= 24 => 12,
+        <= 32 => 13,
+        <= 48 => 14,
+        _ => 15,
+    };
+
+    /// <summary>
+    /// Build the PEAK FD write message for <paramref name="frame"/>.
+    /// This is the ONLY place the FD DLC code is derived: the wire expects
+    /// a legal CAN-FD DLC code (9 = 12 bytes), never a byte count.
+    /// </summary>
+    public static TPCANMsgFD BuildFdMessage(CanFrame frame)
+    {
+        var msgType = TPCANMessageType.PCAN_MESSAGE_FD
+                      | (frame.Id.IsExtended
+                          ? TPCANMessageType.PCAN_MESSAGE_EXTENDED
+                          : TPCANMessageType.PCAN_MESSAGE_STANDARD);
+        if ((frame.Flags & FrameFlags.BitRateSwitch) != 0) msgType |= TPCANMessageType.PCAN_MESSAGE_BRS;
+        if ((frame.Flags & FrameFlags.ErrorStateIndicator) != 0) msgType |= TPCANMessageType.PCAN_MESSAGE_ESI;
+
+        return new TPCANMsgFD
+        {
+            ID = frame.Id.Raw,
+            MSGTYPE = msgType,
+            // 入参是 payload 字节数，出参才是 DLC 码（12 字节 → 码 9）
+            DLC = BytesToDlc(frame.Dlc),
+            DATA = ToFixedBytes64(frame.Data),
+        };
+    }
 
     /// <summary>
     /// Copy up to 8 bytes from <paramref name="src"/> into a fresh 8-byte

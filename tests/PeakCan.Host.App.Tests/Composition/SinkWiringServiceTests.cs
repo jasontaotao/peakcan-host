@@ -98,6 +98,8 @@ public class SinkWiringServiceTests
             (_, _) => ValueTask.FromResult(Result<Unit>.Ok(default)),
             PeakCan.Host.Core.J1939.J1939TpOptions.Offline));
         builder.Services.AddSingleton<PeakCan.Host.App.Composition.J1939TpSinkAdapter>();
+        // Task 18: SinkWiringService 现在还接台架面板的读回 hub。
+        builder.Services.AddSingleton<PeakCan.Host.App.Services.Bench.BenchFrameHub>();
         builder.Services.AddHostedService<SinkWiringService>();
         return builder.Build();
     }
