@@ -41,9 +41,11 @@ internal sealed class BenchPanelHarness : IDisposable
             Timers, encoder ?? new DbcEncodeService(), SendService, Hub,
             NullLogger<BenchCyclicScheduler>.Instance, () => Now);
 
+        // VM 与用例必须读写同一个 store 实例，否则断言落盘内容会读到另一份缓存/文件状态。
+        Store = new BenchPanelStore(NullLogger<BenchPanelStore>.Instance, _layoutFile);
         Vm = new BenchPanelViewModel(
             Dbc,
-            new BenchPanelStore(NullLogger<BenchPanelStore>.Instance, _layoutFile),
+            Store,
             Scheduler,
             Hub,
             SendService,
@@ -63,6 +65,9 @@ internal sealed class BenchPanelHarness : IDisposable
     public ChannelId Channel { get; } = new(0x51);
 
     public string LayoutPath => _layoutFile;
+
+    /// <summary>VM 用的同一个 store 实例（断言落盘内容时复用，避免读到不同文件）。</summary>
+    public BenchPanelStore Store { get; }
 
     /// <summary>换当前 DBC 文档。刻意不触发 <see cref="DbcService.DbcLoaded"/>：重载由用例显式调 VM。</summary>
     public void SetDbc(DbcDocument doc) => Dbc.SetCurrentForTests(doc);
@@ -152,6 +157,39 @@ internal sealed class BenchPanelHarness : IDisposable
         var card = Vm.Groups.SelectMany(g => g.Cards).Last(c => c.SignalName == "SOC");
         if (kind is { } k) card.UserControlKind = k;
         return card;
+    }
+
+    /// <summary>
+    /// 添加一张指定形态的控制卡并物化。默认 BMS_Status 的 Fault（长度 8、factor 1），
+    /// 控制卡默认推导为 Numeric——这样「用户选了图形形态」与「生效形态落回可写控件」
+    /// 可以区分开。SOC 的 factor 是 0.1，默认推导为 Slider，不适合做这条断言。
+    /// </summary>
+    public BenchCardViewModel AddControlCard(BenchControlKind? kind = null)
+    {
+        Vm.AddSignals(new[] { (0x3A1u, "Fault") }, BenchCardRole.Ctrl);
+        var card = Vm.Groups.SelectMany(g => g.Cards).Last(c => c.SignalName == "Fault");
+        if (kind is { } k) card.UserControlKind = k;
+        return card;
+    }
+
+    /// <summary>
+    /// 用同一条报文、同一信号名，但换量程重新灌 DBC 并触发重绑。
+    /// <see cref="BenchPanelViewModel.HandleDbcLoaded(DbcDocument)"/> 是既有 public 入口，
+    /// 生产路径由 <c>DbcService.DbcLoaded</c> 经 UI 投递调用它。
+    /// </summary>
+    public void ReloadDbcWithRange(double min, double max)
+    {
+        var message = StatusMessage() with
+        {
+            Signals = new[]
+            {
+                Sig("SOC", 0, 16, factor: 0.1, min: min, max: max),
+                Sig("Fault", 16, 8),
+            },
+        };
+        var doc = Doc(message);
+        SetDbc(doc);
+        Vm.HandleDbcLoaded(doc);
     }
 
     /// <summary>移除 hub 中全部快照，模拟「报文还没到」。</summary>

@@ -255,6 +255,12 @@ public sealed partial class BenchPanelViewModel : ObservableObject
     [ObservableProperty] private bool _isRunning;
     [ObservableProperty] private string _statusText = "未启动";
 
+    /// <summary>
+    /// 本次加载中控件形态无法识别、已回落默认值的卡片数。
+    /// 顶部提示绑这个数（spec §6.3）；0 表示无需提示。
+    /// </summary>
+    [ObservableProperty] private int _unrecognizedControlKindCount;
+
     // 周期是布局的一部分：改值即落盘，否则重启后回到默认（round-trip 测试钉住这点）。
     // 加载布局期间禁止回写：否则 ctor 里的还原会立刻再保存一次（且可能写回半成品）。
     // 运行中还要把新周期交给 scheduler（只 re-arm 现有 timer，不重启）。
@@ -320,7 +326,8 @@ public sealed partial class BenchPanelViewModel : ObservableObject
 
             var card = new BenchCardViewModel(
                 role, message.Name, signal.Name, signal, Tables,
-                feedback: LatestFeedbackValue(message, signal, group.HasMux ? group.Branch : null));
+                feedback: LatestFeedbackValue(message, signal, group.HasMux ? group.Branch : null),
+                userControlKind: null);
             card.ValueOrArmChanged += (_, _) => OnCardChanged(group);
             // 加载/重建期间不落盘：_loadingLayout 挡 LoadLayout 的还原路径，
             // _suppressGroupSync 挡 DBC 重载重绑（HandleDbcLoaded → MaterializeUnmatchedSlots
@@ -973,7 +980,8 @@ public sealed partial class BenchPanelViewModel : ObservableObject
             var signal = message.Signals.FirstOrDefault(s => s.Name == slot.Saved.SignalName);
             var card = new BenchCardViewModel(
                 slot.Saved.Role, message.Name, slot.Saved.SignalName, signal, doc.ValueTables,
-                feedback: LatestFeedbackValue(message, signal, group.HasMux ? group.Branch : null));
+                feedback: LatestFeedbackValue(message, signal, group.HasMux ? group.Branch : null),
+                userControlKind: slot.Saved.ControlKind);
             card.ValueOrArmChanged += (_, _) => OnCardChanged(group);
             // 加载/重建期间不落盘：_loadingLayout 挡 LoadLayout 的还原路径，
             // _suppressGroupSync 挡 DBC 重载重绑（HandleDbcLoaded → MaterializeUnmatchedSlots
@@ -1381,7 +1389,8 @@ public sealed partial class BenchPanelViewModel : ObservableObject
         EnsureSlotsSeeded();
 
         var cards = _slots.Select(s => s.Card is { } c
-            ? new BenchPanelCard(c.Role, c.MessageName, c.SignalName, s.Saved.OriginalMessageId)
+            ? new BenchPanelCard(c.Role, c.MessageName, c.SignalName,
+                                 s.Saved.OriginalMessageId, c.UserControlKind)
             : s.Saved).ToArray();
 
         // 组级状态只为「有槽位承载」的组保留：没有任何卡片的死组名删掉后不得复活。
@@ -1416,6 +1425,8 @@ public sealed partial class BenchPanelViewModel : ObservableObject
     private void LoadLayout()
     {
         _layout = _store.Load();
+        // spec §6.3：未知形态只降级对应卡片，这里把数量透出去给顶部提示。
+        UnrecognizedControlKindCount = _store.UnrecognizedControlKinds.Count;
         // spec §9.4 L399：损坏/超限重置后状态栏说明一次（不弹窗、不抛）。
         if (_store.WasReset) StatusText = "布局文件损坏，已重置";
         _loadingLayout = true;
@@ -1457,7 +1468,8 @@ public sealed partial class BenchPanelViewModel : ObservableObject
             // 信号缺失也建卡：ctor 已标失配（「DBC 中已不存在」）并保留持久化名，重载后可重绑。
             var card = new BenchCardViewModel(
                 saved.Role, message.Name, saved.SignalName, signal, Tables,
-                feedback: LatestFeedbackValue(message, signal, group.HasMux ? group.Branch : null));
+                feedback: LatestFeedbackValue(message, signal, group.HasMux ? group.Branch : null),
+                userControlKind: saved.ControlKind);
             card.ValueOrArmChanged += (_, _) => OnCardChanged(group);
             // 加载/重建期间不落盘：_loadingLayout 挡 LoadLayout 的还原路径，
             // _suppressGroupSync 挡 DBC 重载重绑（HandleDbcLoaded → MaterializeUnmatchedSlots
@@ -1501,9 +1513,7 @@ public sealed partial class BenchPanelViewModel : ObservableObject
 
     /// <summary>重载前后信号定义是否变过（spec §10 列出的 8 个字段）。</summary>
     private static bool IsSignalDefinitionChanged(Signal a, Signal b)
-        => a.Factor != b.Factor || a.Offset != b.Offset || a.Min != b.Min || a.Max != b.Max
-           || a.StartBit != b.StartBit || a.Length != b.Length || a.Order != b.Order
-           || a.ValueType != b.ValueType;
+        => BenchCardViewModel.IsDefinitionChanged(a, b);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Bench panel: DBC message 0x{CanId:X} not found")]
     private partial void LogMessageMissing(uint canId);

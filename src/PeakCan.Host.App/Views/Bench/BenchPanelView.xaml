@@ -612,6 +612,21 @@
                         </Style>
                     </TextBlock.Style>
                 </TextBlock>
+                <!-- spec §6.3：布局里有无法识别的控件形态时只降级对应卡片，这里给一行非阻塞提示。 -->
+                <TextBlock FontSize="11" Foreground="{StaticResource WarnText}"
+                           TextWrapping="Wrap" Margin="8,0,0,0" VerticalAlignment="Center"
+                           Text="{Binding UnrecognizedControlKindCount, StringFormat={}{0} 张卡的控件形态无法识别，已按默认形态显示}">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock">
+                            <Setter Property="Visibility" Value="Visible" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding UnrecognizedControlKindCount}" Value="0">
+                                    <Setter Property="Visibility" Value="Collapsed" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
             </ToolBar>
         </ToolBarTray>
 

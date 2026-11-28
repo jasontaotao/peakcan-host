@@ -366,11 +366,24 @@ public sealed partial class BenchCardViewModel : ObservableObject
 
             if (signal is not null)
             {
+                // spec §5.4 第 2 条：定义变化时值域不可比，旧样本会画出假信号。
+                // 逐字段比较而非「任何重载都清」——定义没变时趋势应当保留。
+                // 必须在 Signal = signal 之前算：之后旧定义就丢了。
+                var definitionChanged = IsDefinitionChanged(Signal, signal);
+
                 Signal = signal;
+                if (definitionChanged) ClearTrendForRebind();
                 ControlKind = ResolveControlKind(signal, _tables);
                 BranchTag = BranchTagOf(signal);
                 OnPropertyChanged(nameof(ControlKind));
                 OnPropertyChanged(nameof(BranchTag));
+            }
+            else
+            {
+                // spec §5.4 第 1 条：失配后值域不再可信。
+                // 注意 Signal 保留失配前的旧值（SetMismatch 走本分支），
+                // 失配恢复时 IsDefinitionChanged 仍能拿旧定义与新定义比较。
+                ClearTrendForRebind();
             }
 
             // 清除失配时按现有信号重新判定可发送性，让重载后恢复匹配的卡片能重新武装。
@@ -408,6 +421,27 @@ public sealed partial class BenchCardViewModel : ObservableObject
 
         // 信号/单位/VAL_ 表可能已换：缓存键不包含它们，必须强制重建。
         RebuildFeedbackText(force: true);
+    }
+
+    /// <summary>
+    /// DBC 重载前后信号定义是否变过（spec §10 列出的 8 个字段）。
+    /// 卡片重绑与本 VM 组的「定义已变更」提示共用同一口径，避免两处判断分叉。
+    /// </summary>
+    internal static bool IsDefinitionChanged(Signal? oldSignal, Signal newSignal)
+        => oldSignal is { } old
+           && (old.Factor != newSignal.Factor || old.Offset != newSignal.Offset
+               || old.Min != newSignal.Min || old.Max != newSignal.Max
+               || old.StartBit != newSignal.StartBit || old.Length != newSignal.Length
+               || old.Order != newSignal.Order || old.ValueType != newSignal.ValueType);
+
+    /// <summary>
+    /// DBC 重载导致值域不可比时清空趋势。必须同时推进 Revision，
+    /// 否则清空后到下一拍 Append 之前（≤33 ms）视图仍显示旧曲线。
+    /// </summary>
+    private void ClearTrendForRebind()
+    {
+        TrendBuffer.Clear();
+        OnPropertyChanged(nameof(TrendRevision));
     }
 
     /// <summary>
