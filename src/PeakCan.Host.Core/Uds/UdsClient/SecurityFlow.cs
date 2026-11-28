@@ -219,8 +219,10 @@ public partial class UdsClient
                 "RequestSeed response is empty (missing securityAccessType echo).");
 
         if (response[0] != level)
+            // SECURITY: 不打印 response[0]——若 ECU 漏回显，这个字节就是 seed[0]，
+            // 一旦进了异常文案就会经日志/报告泄漏 seed 字节。
             throw new UdsProtocolException(
-                $"RequestSeed echo 0x{response[0]:X2} != requested level 0x{level:X2}.");
+                $"RequestSeed echo did not match the requested level 0x{level:X2}.");
 
         var seed = response[1..];
         if (seed.Length == 0)

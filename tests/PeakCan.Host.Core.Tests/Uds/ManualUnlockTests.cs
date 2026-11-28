@@ -179,6 +179,77 @@ public sealed class ManualUnlockTests
             .Should().ThrowAsync<UdsProtocolException>();
     }
 
+    [Fact]
+    public async Task Wrong_Level_Echo_Message_Never_Contains_Seed_Or_Key_Bytes()
+    {
+        // 不合规 ECU 漏回显时（响应直接就是 seed），response[0] 就是 seed[0]；
+        // 异常文案绝不能带它出来。
+        var client = new TwoFrameClient
+        {
+            Responder = _ => new byte[] { 0xAB, 0xCD },
+        };
+
+        var ex = await FluentActions.Awaiting(
+                () => client.UnlockWithManualKeyAsync(0x01, new byte[] { 0xAA, 0xBB }))
+            .Should().ThrowAsync<UdsProtocolException>();
+
+        ex.Which.Message.Should().NotContain("AB", "seed/key 字节绝不能进异常文案");
+        ex.Which.Message.Should().NotContain("CD");
+        ex.Which.Message.Should().NotContain("AA");
+        ex.Which.Message.Should().NotContain("BB");
+    }
+
+    [Fact]
+    public async Task RequestSeed_Nrc_Does_Not_Count_Toward_Lockout()
+    {
+        // 只有 SendKey 失败计入锁定；RequestSeed 失败是流程控制信号。
+        var client = new TwoFrameClient
+        {
+            Responder = frame => frame.Length == 2
+                ? throw new UdsNegativeResponseException(0x27, UdsNegativeResponseCode.ConditionsNotCorrect)
+                : new byte[] { frame[1] },
+        };
+
+        for (var i = 0; i < 3; i++)
+        {
+            await FluentActions.Awaiting(() => client.UnlockWithManualKeyAsync(0x01, new byte[] { 0xAA }))
+                .Should().ThrowAsync<UdsNegativeResponseException>();
+        }
+
+        client.Security.IsLocked(0x01).Should().BeFalse("RequestSeed 失败三次不得触发本地锁定");
+        client.Frames.Should().HaveCount(3);
+
+        // 第四次仍然是线上拒绝，而不是本地锁定拒绝。
+        await FluentActions.Awaiting(() => client.UnlockWithManualKeyAsync(0x01, new byte[] { 0xAA }))
+            .Should().ThrowAsync<UdsNegativeResponseException>();
+        client.Frames.Should().HaveCount(4, "未锁定，第四次仍会发出 RequestSeed");
+    }
+
+    [Fact]
+    public async Task All_Zero_Seed_Resets_Prior_Failed_Attempts()
+    {
+        var client = new TwoFrameClient { Responder = _ => new byte[] { 0x01, 0x00, 0x00 } };
+
+        // 两次失败计数（未达默认阈值 3，所以还没锁定）。
+        client.Security.RecordFailedAttempt(0x01);
+        client.Security.RecordFailedAttempt(0x01);
+        client.Security.IsLocked(0x01).Should().BeFalse("前置条件：尚未锁定");
+
+        await client.UnlockWithManualKeyAsync(0x01, new byte[] { 0xAA });
+        client.Security.IsAuthenticated(0x01).Should().BeTrue();
+
+        // 若 all-zero 路径没有 ResetLockout，旧计数 2 会残留，再失败一次就锁定。
+        client.Responder = frame => frame.Length == 2
+            ? new byte[] { frame[1], 0x11 }
+            : throw new UdsNegativeResponseException(0x27, UdsNegativeResponseCode.InvalidKey);
+
+        await FluentActions.Awaiting(() => client.UnlockWithManualKeyAsync(0x01, new byte[] { 0xAA }))
+            .Should().ThrowAsync<UdsNegativeResponseException>();
+
+        client.Security.IsLocked(0x01).Should().BeFalse(
+            "all-zero seed 必须 ResetLockout——否则旧的失败计数残留，下一次 SendKey 失败即锁定");
+    }
+
     [Theory]
     [InlineData((byte)0x00)]
     [InlineData((byte)0x02)]
