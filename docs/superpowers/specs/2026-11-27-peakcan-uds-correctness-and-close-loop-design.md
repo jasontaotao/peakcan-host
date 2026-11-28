@@ -499,7 +499,7 @@
   - 非默认会话之间切换：ECU 可能保留也可能清除安全等级（仓内虚拟 ECU 只在回默认会话时重新锁定），本地不宣称任何一种——Core 保留最后一次观测到的认证结果，UI 置为"未验证"（`GrantedSecurityLevel = null` 并提示需重新确认）；下一次写操作前由操作员重新解锁（seed 全 0 按已解锁成功）。
   - 刷写开始是一次统一编排，四项缺一不可（现有唯一订阅只做了第 3 项）：
     1. `DtcPanel.InvalidateForFlash()`：按 3.5 失效矩阵清 DTC 列表、选中项、快照/扩展结果与 availability；
-    2. `Session.CancelSecurityAccess()`：取消在途 0x27 握手；
+    2. `Session.InvalidateSecurityAccess()`：取消在途 0x27 握手；
     3. `Session.SuspendForFlash()`：停 TesterPresent、清 UI 授权；
     4. `UdsSecurity.Reset()`：清 Core 认证（保留锁止）。
     刷写结束/失败/取消后保持未授权，需显式重新解锁（副栈刷写改变了同一 ECU 的会话/安全状态）。
