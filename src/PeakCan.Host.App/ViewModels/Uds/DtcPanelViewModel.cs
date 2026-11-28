@@ -36,6 +36,13 @@ public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
     private CancellationTokenSource? _operationCts;
 
     /// <summary>
+    /// 当前操作期间是否发生过「上下文失效」（断连/换 ECU/刷写）。与 <see cref="_generation"/> 不同：
+    /// 关窗只递增代际而**不**置本标志，因为关窗取消后清除结论仍应保留给重开查看；
+    /// 上下文失效则丢弃整个面板状态，晚到的取消续体不得再写回任何结论。由 <see cref="_gate"/> 保护。
+    /// </summary>
+    private bool _contextInvalidated;
+
+    /// <summary>
     /// 详情读取独立代际：切换选中项/目录刷新时递增，让在途详情响应作废。
     /// 不复用 <see cref="_generation"/>——<see cref="ReadDtcsAsync"/> 会在自身操作中途
     /// 置空 <see cref="SelectedEcuDtc"/>，复用会把本次读取的响应也一并作废。
@@ -264,6 +271,7 @@ public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
             }
 
             _busy = true;
+            _contextInvalidated = false;
             operationId = ++_currentOperationId;
             generation = ++_generation;
             _operationCts = new CancellationTokenSource();
@@ -306,6 +314,9 @@ public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
         lock (_gate)
         {
             _generation++;
+            // 断连/换 ECU/刷写：整个面板状态将被丢弃，晚到的取消续体不得写回清除结论。
+            // StopForWindowClose 刻意不置此标志（它只取消、保留结论）。
+            _contextInvalidated = true;
             cts = _operationCts;
         }
 
@@ -489,9 +500,13 @@ public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
             }
             catch (OperationCanceledException)
             {
-                // 清除已成功、只有重读被取消：明确告知「清除本身已完成」，不要留下
-                // 看起来仍在进行的「重读中」。取消不按失效代际静默（它是终态而非迟到写入）。
-                ClearStatusText = "已清除，重读已取消";
+                // 关窗取消：清除确实成功，只有重读被取消，保留可读结论供重开查看；
+                // 断连/刷写等上下文失效取消：整个面板状态已被丢弃，不写回任何结论。
+                // 不能用 IsCurrent(gen) 区分——StopForWindowClose 同样会递增代际。
+                bool contextInvalidated;
+                lock (_gate) contextInvalidated = _contextInvalidated;
+                if (!contextInvalidated)
+                    ClearStatusText = "已清除，重读已取消";
                 throw;
             }
             catch (Exception ex)

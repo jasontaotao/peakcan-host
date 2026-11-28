@@ -70,7 +70,8 @@ public sealed class DtcClearRereadTests
             if (Masks.Count > 1)
             {
                 ReadStarted.TrySetResult();
-                await ReadGate.Task;
+                // 尊重取消：断连/关窗会取消 ct，让在途重读以 OperationCanceledException 收尾。
+                await ReadGate.Task.WaitAsync(ct);
             }
             return ReadResponse;
         }
@@ -198,6 +199,45 @@ public sealed class DtcClearRereadTests
 
         // 重连后既没有在途操作，也不该残留上一次清除的结论。
         vm.ClearStatusText.Should().Be("");
+    }
+
+    [Fact]
+    public async Task Context_Invalidation_During_Reread_Does_Not_Write_A_Stale_Verdict()
+    {
+        var client = new GatedClearClient();
+        var vm = new DtcPanelViewModel(client) { MaskText = "08" };
+        await vm.ReadDtcsCommand.ExecuteAsync(null);
+
+        var clear = vm.ClearDtcsCommand.ExecuteAsync(null);
+        await client.ClearStarted.Task;
+        client.ClearGate.SetResult();
+        await client.ReadStarted.Task;                 // 清除成功，重读在途
+
+        vm.InvalidateForConnectionChange();            // 断连：整个面板状态被丢弃
+        client.ReadGate.SetResult();                   // 放行晚到的重读响应
+        await clear;
+
+        // 上下文失效后的取消续体不得写回「已清除，重读已取消」。
+        vm.ClearStatusText.Should().Be("");
+    }
+
+    [Fact]
+    public async Task Window_Close_During_Reread_Keeps_The_Cleared_Verdict()
+    {
+        var client = new GatedClearClient();
+        var vm = new DtcPanelViewModel(client) { MaskText = "08" };
+        await vm.ReadDtcsCommand.ExecuteAsync(null);
+
+        var clear = vm.ClearDtcsCommand.ExecuteAsync(null);
+        await client.ClearStarted.Task;
+        client.ClearGate.SetResult();
+        await client.ReadStarted.Task;                 // 清除成功，重读在途
+
+        vm.StopForWindowClose();                       // 关窗：只取消、保留结论供重开查看
+        client.ReadGate.SetResult();
+        await clear;
+
+        vm.ClearStatusText.Should().Be("已清除，重读已取消");
     }
 
     [Fact]
