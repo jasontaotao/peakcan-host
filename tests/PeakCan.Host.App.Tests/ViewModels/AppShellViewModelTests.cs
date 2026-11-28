@@ -9,8 +9,11 @@ using PeakCan.Host.App.Services.MultiFrame;
 using PeakCan.Host.App.Services.Scripting;
 using PeakCan.Host.App.Services.Trace;
 using PeakCan.Host.App.Tests.Collections;
+using PeakCan.Host.App.Tests.Windows;
 using PeakCan.Host.App.ViewModels;
 using PeakCan.Host.App.ViewModels.Uds;
+using PeakCan.Host.App.ViewModels.Uds.FlashPipeline;
+using PeakCan.Host.App.ViewModels.Uds.Rows;
 using PeakCan.Host.App.Views;
 using PeakCan.HIL.Core;
 using PeakCan.HIL.Core.HIL;
@@ -18,6 +21,7 @@ using PeakCan.Host.Core.HIL.Analysis;
 using PeakCan.Host.Core.Replay;
 using PeakCan.Host.Core.Services;
 using PeakCan.Host.Core.Uds;
+using PeakCan.Host.Core.Uds.FlashPipeline;
 using PeakCan.HIL.Core.Uds.Database;
 using PeakCan.HIL.Core.Uds.IsoTp;
 using PeakCan.Host.Infrastructure.Channel;
@@ -620,7 +624,7 @@ public class AppShellViewModelTests
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
-    private static AppShellViewModel NewVmWithFactory(IChannelFactory factory)
+    private static AppShellViewModel NewVmWithFactory(IChannelFactory factory, UdsViewModel? uds = null)
     {
         var isoTp = new IsoTpLayer(new CanIdConfig { RequestId = 0x7E0, ResponseId = 0x7E8 }, _ => { });
         var udsClient = new UdsClient(isoTp);
@@ -639,7 +643,7 @@ public class AppShellViewModelTests
             new StatsViewModel(),
             new ScriptViewModel(NullLogger<ScriptViewModel>.Instance,
                                 new ScriptEngine(NullLogger<ScriptEngine>.Instance, null, null, null)),
-            new UdsViewModel(
+            uds ?? new UdsViewModel(
                 new SessionPanelViewModel(udsClient, NullLogger<SessionPanelViewModel>.Instance),
                 new DidPanelViewModel(udsClient, new DidDatabase(NullLogger<DidDatabase>.Instance)),
                 new RoutinePanelViewModel(udsClient, new RoutineDatabase(NullLogger<RoutineDatabase>.Instance)),
@@ -692,6 +696,153 @@ public class AppShellViewModelTests
 
         vm.IsConnected.Should().BeFalse();
         factory.LastCreated!.IsConnected.Should().BeFalse();
+    }
+
+    // ---- Task 13: 断连顺序必须「先失效，再拆连」（spec 3.7）----
+    //
+    // DtcPanelViewModel 是 sealed，不能 NSubstitute；用 VM 上的 internal 测试钩子
+    // 证明 DisconnectAsync 真的在拆连前调用了 InvalidateForConnectionChange。
+    // 安全握手的用例靠**拆连被阻塞**的时序窗口证明失效发生在拆连之前，而不是
+    // 只在 ResetForConnectionChange 里补做——删掉任一句接线都会让对应用例变红。
+
+    [Fact]
+    public async Task DisconnectCommand_Invalidates_Dtc_Panel_Before_Teardown()
+    {
+        var factory = new FakeChannelFactory();
+        var vm = NewVmWithFactory(factory);
+        vm.SelectedChannel = new ChannelInfo(0x51, "USB1");
+        await vm.ConnectCommand.ExecuteAsync(null);
+        vm.IsConnected.Should().BeTrue();
+
+        var dtc = vm.UdsViewModelField().Dtc;
+        dtc.Dtcs.Add(new DtcRow { Code = 0x123456, Status = 0x01, Description = "stale" });
+        var invalidated = false;
+        dtc.OnInvalidateForConnectionChangeForTest = () => invalidated = true;
+
+        await vm.DisconnectCommand.ExecuteAsync(null);
+
+        invalidated.Should().BeTrue(
+            "DisconnectAsync 必须在拆连前失效 DTC 面板，否则拆连窗口内的响应仍属有效代际");
+        dtc.Dtcs.Should().BeEmpty("断连必须清空 DTC 结果");
+    }
+
+    [Fact]
+    public async Task DisconnectCommand_Invalidates_Security_Handshake_Before_Teardown()
+    {
+        var client = new GatedSecurityClient();
+        var uds = NewUdsWithGatedSecurity(client, ProfileWithKey(0x01, "AABB"));
+        var disconnectGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var channel = new BlockingDisconnectCanChannel(new ChannelId(0x51), disconnectGate);
+        var vm = NewVmWithFactory(new SingleChannelFactory(channel), uds);
+        vm.SelectedChannel = new ChannelInfo(0x51, "USB1");
+        await vm.ConnectCommand.ExecuteAsync(null);
+        vm.IsConnected.Should().BeTrue();
+
+        var handshake = uds.Session.SecurityAccessCommand.ExecuteAsync(null);
+        await client.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var disconnect = vm.DisconnectCommand.ExecuteAsync(null);
+        await channel.DisconnectStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // 拆连被卡在通道 DisconnectAsync 内：若前置失效存在，握手此刻应已取消；
+        // 若只在拆连后（ResetForConnectionChange）补做，晚到的成功会先把「已解锁」写回。
+        client.UnlockGate.SetResult(Array.Empty<byte>());
+        await handshake;
+
+        uds.Session.GrantedSecurityLevel.Should().BeNull(
+            "拆连前必须先失效在途 0x27 握手，否则拆连窗口内晚到的成功会写回「已解锁」");
+
+        disconnectGate.SetResult();
+        await disconnect;
+    }
+
+    /// <summary>0x27 握手阻塞在闸门上，用于制造「在途握手 + 拆连」的时序窗口。</summary>
+    private sealed class GatedSecurityClient : UdsClient
+    {
+        public TaskCompletionSource Started { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource<byte[]> UnlockGate { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public GatedSecurityClient() : base(
+            new IsoTpLayer(new CanIdConfig { RequestId = 0x7E0, ResponseId = 0x7E8 }, _ => { }),
+            new UdsTimer()) { }
+
+        public override async Task<byte[]> UnlockWithManualKeyAsync(
+            byte level, byte[] key, CancellationToken ct = default)
+        {
+            Started.TrySetResult();
+            return await UnlockGate.Task.WaitAsync(ct).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>拆连会阻塞在闸门上，让测试在「拆连进行中」检查安全状态。</summary>
+    private sealed class BlockingDisconnectCanChannel : ICanChannel
+    {
+        private readonly TaskCompletionSource _disconnectGate;
+
+        public BlockingDisconnectCanChannel(ChannelId id, TaskCompletionSource disconnectGate)
+        {
+            Id = id;
+            _disconnectGate = disconnectGate;
+        }
+
+        public ChannelId Id { get; }
+        public bool IsConnected { get; private set; }
+        public TaskCompletionSource DisconnectStarted { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+#pragma warning disable CS0067 // test double never raises these
+        public event Action<CanFrame>? FrameReceived;
+        public event Action<ReadLoopError>? ReadLoopError;
+#pragma warning restore CS0067
+
+        public Task<Result<Unit>> ConnectAsync(BaudRate baud, bool fd, CancellationToken ct = default)
+        {
+            IsConnected = true;
+            return Task.FromResult(Result<Unit>.Ok(default));
+        }
+
+        public async Task DisconnectAsync(CancellationToken ct = default)
+        {
+            DisconnectStarted.TrySetResult();
+            await _disconnectGate.Task.WaitAsync(ct);
+            IsConnected = false;
+        }
+
+        public ValueTask<Result<Unit>> WriteAsync(CanFrame frame, CancellationToken ct = default)
+            => ValueTask.FromResult(Result<Unit>.Ok(default));
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private sealed class SingleChannelFactory(ICanChannel channel) : IChannelFactory
+    {
+        public ICanChannel Create(ChannelId id) => channel;
+    }
+
+    private static UdsViewModel NewUdsWithGatedSecurity(UdsClient client, FlashProfile profile)
+    {
+        var session = new SessionPanelViewModel(
+            client, NullLogger<SessionPanelViewModel>.Instance,
+            new SecurityAccessKeyResolver(), () => profile);
+        return new UdsViewModel(
+            session,
+            new DidPanelViewModel(client, new DidDatabase(NullLogger<DidDatabase>.Instance)),
+            new RoutinePanelViewModel(client, new RoutineDatabase(NullLogger<RoutineDatabase>.Instance)),
+            new DtcPanelViewModel(client));
+    }
+
+    private static FlashProfile ProfileWithKey(byte level, string key)
+    {
+        var profile = new FlashProfile();
+        profile.Steps!.Clear();
+        var step = new FlashStep(FlashStepKind.SecurityAccess);
+        step.SecurityAccess!.Level = level;
+        step.SecurityAccess.Mode = SecurityAccessMode.Manual;
+        step.SecurityAccess.ManualKeyHex = key;
+        profile.Steps.Add(step);
+        return profile;
     }
 
     [Fact]

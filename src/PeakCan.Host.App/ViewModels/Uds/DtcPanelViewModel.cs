@@ -49,6 +49,17 @@ public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
     /// </summary>
     private int _detailGeneration;
 
+    /// <summary>
+    /// 测试专用钩子：<see cref="StopForWindowClose"/> 完成后触发；生产代码永不读取。
+    /// 面板是 sealed，接线测试无法用 NSubstitute 替身，只能靠钩子证明入口真的调到了。
+    /// </summary>
+    internal Action? OnStopForWindowCloseForTest { get; set; }
+
+    /// <summary>
+    /// 测试专用钩子：<see cref="InvalidateForConnectionChange"/> 完成后触发；生产代码永不读取。
+    /// </summary>
+    internal Action? OnInvalidateForConnectionChangeForTest { get; set; }
+
     /// <summary>最近一次成功读取使用的状态掩码；读取中改掩码只影响下一次（spec 3.2/3.7）。</summary>
     private byte _lastRequestedMask = 0xFF;
 
@@ -331,6 +342,8 @@ public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
         AvailabilityMask = null;
         // 断连复位同样撤下清除结论：重连后既没有在途操作，也不该残留上一次的「已清除」。
         ClearStatusText = "";
+
+        OnInvalidateForConnectionChangeForTest?.Invoke();
     }
 
     /// <summary>刷写开始：与断连同样清空 DTC 侧状态（Core 授权由 Session 侧负责）。</summary>
@@ -349,6 +362,8 @@ public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
         // 同 InvalidateForConnectionChange：只取消不强制复位 _busy，由在途操作的
         // EndOperation 在取消 unwind 后释放门禁。
         try { cts?.Cancel(); } catch (ObjectDisposedException) { }
+
+        OnStopForWindowCloseForTest?.Invoke();
     }
 
     private bool CanReadOrClear() => !IsBusy;

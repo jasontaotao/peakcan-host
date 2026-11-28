@@ -276,6 +276,9 @@ public sealed partial class AppShellViewModel
         }
         StatusMessage = "正在断开所有通道";
         ConnectionState = "断开中...";
+        // spec 3.7：先失效代际并取消在途操作，再拆连——否则拆连窗口内的响应仍属有效代际。
+        _udsViewModel.Dtc.InvalidateForConnectionChange();
+        _udsViewModel.Session.InvalidateSecurityAccess();
         await _coordinator.DisconnectAllAsync().ConfigureAwait(true);
         // 通道断开后 ECU 侧状态不可知：安全等级按"未解锁"处理
         //（状态栏徽章常驻可见，错报"已解锁"会误导后续写操作）。

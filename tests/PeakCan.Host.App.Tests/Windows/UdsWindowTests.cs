@@ -11,6 +11,7 @@ using PeakCan.Host.App.Tests.Collections;
 using PeakCan.Host.App.Tests.ViewModels;
 using PeakCan.Host.App.ViewModels;
 using PeakCan.Host.App.ViewModels.Uds;
+using PeakCan.Host.App.ViewModels.Uds.Rows;
 using PeakCan.Host.App.Windows;
 using PeakCan.HIL.Core.HIL;
 using PeakCan.Host.Core.HIL.Analysis;
@@ -481,6 +482,35 @@ public class UdsWindowTests
             second.Should().NotBeSameAs(first, "a close clears the cache so the next Show rebuilds");
             vm.UdsViewModelField().Flash.StartCommand.CanExecute(null).Should().BeTrue(
                 "the reopened window binds the SAME reusable singleton — Flash must be startable");
+        });
+    }
+
+    // ---- Task 13: 关窗必须取消在途 DTC 读取（spec 3.7）----
+    //
+    // DtcPanelViewModel 是 sealed，不能 NSubstitute；用 VM 上的 internal 测试钩子
+    // 证明 OnWindowClosed 真的调到了 StopForWindowClose。删掉那句接线 → 本用例变红。
+
+    [Fact]
+    public void Window_Closed_Stops_InFlight_Dtc_Work_But_Keeps_Data()
+    {
+        RunSta(() =>
+        {
+            var vm = NewVm();
+            vm.ShowUdsCommand.Execute(null);
+            var win = (UdsWindow?)vm.WindowHost.GetCached(WindowKey.Uds);
+            win.Should().NotBeNull();
+
+            var dtc = vm.UdsViewModelField().Dtc;
+            var stopped = false;
+            dtc.OnStopForWindowCloseForTest = () => stopped = true;
+            dtc.Dtcs.Add(new DtcRow { Code = 0x123456, Status = 0x01, Description = "kept" });
+
+            win!.OnWindowClosed();
+
+            stopped.Should().BeTrue(
+                "UdsWindow.OnWindowClosed 必须取消在途 DTC 读取（spec 3.7）");
+            dtc.Dtcs.Should().ContainSingle(
+                "关窗只取消在途操作，不丢弃已显示数据，供重开查看");
         });
     }
 }
