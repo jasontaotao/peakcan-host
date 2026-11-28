@@ -516,4 +516,71 @@ public class BenchCardViewModelTests
         card.TrendBuffer.Should().BeSameAs(buffer, "缓冲引用恒定，不逐拍更换");
         card.TrendRevision.Should().BeGreaterThan(revisionBefore);
     }
+
+    // ---- Task 4 审查修复：状态/值自洽与绑定约束 ----
+
+    [Theory]
+    [InlineData(true)]   // 停更 + 分支未激活
+    [InlineData(false)]  // 正常 + 分支未激活
+    public void DisplayState_Is_NoData_When_Branch_Inactive(bool stale)
+    {
+        // 分支未激活时 FeedbackValue 为 null → FeedbackNumeric 为 NaN，
+        // DisplayState 必须同源判为 NoData，不能报 Stale/Normal 却给出 NaN。
+        var card = new BenchCardViewModel(
+            BenchCardRole.Mon, "M", "SOC", Sig(), null, feedback: 42.0);
+        card.ApplyFeedback(42.0, ageMs: 100, stale: stale);
+
+        card.SetBranchActive(false);
+
+        card.FeedbackNumeric.Should().Be(double.NaN);
+        card.DisplayState.Should().Be(BenchDisplayState.NoData,
+            "状态与值必须自洽：值为 NaN 时不能报 Stale/Normal");
+    }
+
+    [Fact]
+    public void Setting_Same_UserControlKind_Twice_Raises_Event_Once()
+    {
+        var card = new BenchCardViewModel(
+            BenchCardRole.Mon, "M", "SOC", Sig(), null, feedback: 1.0);
+        var raised = 0;
+        card.ControlKindChanged += (_, _) => raised++;
+
+        card.UserControlKind = BenchControlKind.Bar;
+        card.UserControlKind = BenchControlKind.Bar;   // 同值，必须幂等
+
+        raised.Should().Be(1, "setter 同值早退，不得重复触发落盘");
+    }
+
+    [Fact]
+    public void Rebind_Recomputes_Effective_Kind_And_Graphical_Flag()
+    {
+        // 这条约束是「漏 Rebind 会导致 DBC 重载后形态不更新」的回归锁。
+        var card = new BenchCardViewModel(
+            BenchCardRole.Mon, "M", "SOC", Sig(), null, feedback: 42.0,
+            userControlKind: BenchControlKind.Gauge);
+        card.CanShowGraphical.Should().BeTrue();
+
+        // 重载：同名信号但量程变成 [0|0]
+        card.Rebind(Sig(min: 0, max: 0), null, mismatchNote: null);
+
+        card.CanShowGraphical.Should().BeFalse("量程变无效，必须落回大号读回值");
+        card.RangeInvalidNote.Should().NotBeNull();
+    }
+
+    [Fact]
+    public void Undecodable_Wins_Over_Stale()
+    {
+        // 真实生产路径：某拍解码越界后 MarkUndecodable，下一拍快照缺失 → MarkStale。
+        // MarkStale 不清 _feedbackUndecodable，所以「undecodable && stale」是可达组合，
+        // Undecodable 必须置顶。
+        var card = new BenchCardViewModel(
+            BenchCardRole.Mon, "M", "SOC", Sig(), null, feedback: 42.0);
+        card.ApplyFeedback(42.0, ageMs: 100, stale: false);
+
+        card.MarkUndecodable();
+        card.MarkStale();
+
+        card.DisplayState.Should().Be(BenchDisplayState.Undecodable,
+            "不可解码必须压过停更，否则控件会把旧指针灰显出来");
+    }
 }
