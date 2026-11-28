@@ -572,9 +572,8 @@ public sealed partial class DtcPanelViewModel : ObservableObject, IUdsPanel
     public void RefreshFromDatabase()
     {
         SelectedSupportedDtc = null;
-        // ODX 目录刷新只动目录侧，不碰 ECU 结果/选中项/详情结果（spec 3.5）。
-        // 但目录刷新是一道 UI 边界：在途详情读取不得在刷新后回填，故推进详情代际。
-        _detailGeneration++;
+        // ODX 目录刷新只动目录侧：不碰 ECU 结果/选中项/详情结果，也不作废在途详情读取
+        //（当前选中项没变，在途结果仍然有效，spec 3.5）。
         SupportedDtcs.Clear();
         foreach (var d in _dtcDatabase.All)
         {
