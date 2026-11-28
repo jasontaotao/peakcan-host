@@ -247,14 +247,14 @@ public sealed class BenchPanelViewModelReloadTests
     public void Unrecognized_Control_Kind_Count_Surfaces_From_Store()
     {
         var layoutPath = TempLayoutPath();
-        File.WriteAllText(layoutPath, """
-            { "version": 2, "periodMs": 100,
-              "cards": [ { "role": "Mon", "messageName": "BMS_Status", "signalName": "SOC", "originalMessageId": 929, "controlKind": "bogus" } ],
-              "muxBranches": {}, "stoppedGroups": [], "collapsedGroups": [] }
-            """);
-
         try
         {
+            File.WriteAllText(layoutPath, """
+                { "version": 2, "periodMs": 100,
+                  "cards": [ { "role": "Mon", "messageName": "BMS_Status", "signalName": "SOC", "originalMessageId": 929, "controlKind": "bogus" } ],
+                  "muxBranches": {}, "stoppedGroups": [], "collapsedGroups": [] }
+                """);
+
             using var harness = new BenchPanelHarness(layoutPath: layoutPath);
 
             harness.Vm.UnrecognizedControlKindCount.Should().Be(1,
