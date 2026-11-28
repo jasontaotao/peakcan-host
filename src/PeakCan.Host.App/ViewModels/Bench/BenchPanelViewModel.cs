@@ -322,6 +322,12 @@ public sealed partial class BenchPanelViewModel : ObservableObject
                 role, message.Name, signal.Name, signal, Tables,
                 feedback: LatestFeedbackValue(message, signal, group.HasMux ? group.Branch : null));
             card.ValueOrArmChanged += (_, _) => OnCardChanged(group);
+            // 加载/重建期间不落盘：_loadingLayout 挡布局还原，_suppressGroupSync 挡 DBC 重载重绑。
+            // 两个闸门都要判——RebuildFromLayout 只置后者，漏判会让重建中途写回半成品布局。
+            card.ControlKindChanged += (_, _) =>
+            {
+                if (!_loadingLayout && !_suppressGroupSync) SaveLayout();
+            };
             group.Cards.Add(card);
             _slots.Add(new Slot(
                 new BenchPanelCard(role, message.Name, signal.Name, message.Id), card));
@@ -968,6 +974,12 @@ public sealed partial class BenchPanelViewModel : ObservableObject
                 slot.Saved.Role, message.Name, slot.Saved.SignalName, signal, doc.ValueTables,
                 feedback: LatestFeedbackValue(message, signal, group.HasMux ? group.Branch : null));
             card.ValueOrArmChanged += (_, _) => OnCardChanged(group);
+            // 加载/重建期间不落盘：_loadingLayout 挡布局还原，_suppressGroupSync 挡 DBC 重载重绑。
+            // 两个闸门都要判——RebuildFromLayout 只置后者，漏判会让重建中途写回半成品布局。
+            card.ControlKindChanged += (_, _) =>
+            {
+                if (!_loadingLayout && !_suppressGroupSync) SaveLayout();
+            };
             group.Cards.Add(card);
             _slots[i] = slot with { Card = card };
         }
@@ -1354,6 +1366,12 @@ public sealed partial class BenchPanelViewModel : ObservableObject
                 saved.Role, message.Name, saved.SignalName, signal, Tables,
                 feedback: LatestFeedbackValue(message, signal, group.HasMux ? group.Branch : null));
             card.ValueOrArmChanged += (_, _) => OnCardChanged(group);
+            // 加载/重建期间不落盘：_loadingLayout 挡布局还原，_suppressGroupSync 挡 DBC 重载重绑。
+            // 两个闸门都要判——RebuildFromLayout 只置后者，漏判会让重建中途写回半成品布局。
+            card.ControlKindChanged += (_, _) =>
+            {
+                if (!_loadingLayout && !_suppressGroupSync) SaveLayout();
+            };
             group.Cards.Add(card);
             _slots.Add(new Slot(saved, card));
         }

@@ -230,3 +230,96 @@ public sealed class BenchGraphicalTemplateSelector : DataTemplateSelector
             }
             : null;
 }
+
+/// <summary>
+/// 右键菜单「形态」子菜单的构建逻辑。单独放一个 partial 块，便于测试经
+/// <see cref="BuildShapeMenu"/> 直接验证菜单内容，不必实例化整个视图。
+/// </summary>
+public partial class BenchPanelView
+{
+    /// <summary>
+    /// 构建「形态」子菜单。用代码构建而非静态 XAML，因为菜单项随角色与量程动态变化，
+    /// 且 <see cref="ContextMenu"/> 不继承 DataContext，代码构建更容易正确接线。
+    /// 返回的就是「形态」这一项本身（Header == "形态"），调用方把它挂到右键菜单上。
+    /// 供视图与测试共用同一实现。
+    /// </summary>
+    internal static MenuItem BuildShapeMenu(BenchCardViewModel card)
+    {
+        ArgumentNullException.ThrowIfNull(card);
+
+        var root = new MenuItem { Header = "形态" };
+
+        if (card.Role == BenchCardRole.Mon)
+        {
+            // 「大数字」是监视卡清除用户选择的入口（UserControlKind = null）。
+            root.Items.Add(ShapeItem(card, "大数字", null));
+            root.Items.Add(new Separator());
+            root.Items.Add(ShapeItem(card, "表盘", BenchControlKind.Gauge));
+            root.Items.Add(ShapeItem(card, "填充条", BenchControlKind.Bar));
+            root.Items.Add(ShapeItem(card, "趋势", BenchControlKind.Trend));
+        }
+        else
+        {
+            root.Items.Add(ShapeItem(card, "数值框", BenchControlKind.Numeric));
+            root.Items.Add(ShapeItem(card, "滑块", BenchControlKind.Slider));
+            root.Items.Add(ShapeItem(card, "开关", BenchControlKind.Toggle));
+            root.Items.Add(ShapeItem(card, "下拉", BenchControlKind.Enum));
+        }
+
+        return root;
+    }
+
+    private static MenuItem ShapeItem(
+        BenchCardViewModel card, string header, BenchControlKind? kind)
+    {
+        var item = new MenuItem
+        {
+            Header = header,
+            IsCheckable = true,
+            IsChecked = card.UserControlKind == kind,
+        };
+
+        // 表盘、填充条、滑块需要可用量程；其余项始终可用。
+        // 判据统一走 HasUsableRange，不要用 CanShowGraphical——后者还要求「监视卡」，
+        // 控制卡永远是 false，会把滑块的禁用条件写错。
+        var needsRange = kind is BenchControlKind.Gauge or BenchControlKind.Bar
+                            or BenchControlKind.Slider;
+        if (needsRange && !BenchControlKindResolver.HasUsableRange(card.Signal))
+        {
+            item.IsEnabled = false;
+            item.ToolTip = "量程无效，无法显示该形态";
+            // 禁用项默认不显示 ToolTip，必须显式打开（仓库已有先例 BenchPanelView.xaml:481）。
+            ToolTipService.SetShowOnDisabled(item, true);
+        }
+
+        item.Click += (_, _) =>
+        {
+            card.UserControlKind = kind;
+        };
+        return item;
+    }
+
+    /// <summary>
+    /// 形态子菜单在打开时按当前卡片重建：菜单项随角色与量程变化，
+    /// 且 ContextMenu 不继承 DataContext，只能经 PlacementTarget 拿卡片。
+    /// </summary>
+    private void OnShapeSubmenuOpened(object sender, RoutedEventArgs e)
+    {
+        if (sender is not MenuItem menuItem
+            || menuItem.Parent is not ContextMenu { PlacementTarget: FrameworkElement target }
+            || target.DataContext is not BenchCardViewModel card)
+        {
+            return;
+        }
+
+        // 重建而非复用：卡片在两次打开之间可能换了角色相容性（DBC 重载改了量程）。
+        var built = BuildShapeMenu(card);
+        menuItem.Items.Clear();
+        foreach (var item in built.Items.OfType<object>().ToArray())
+        {
+            // 先摘离旧父级再挂到新菜单，否则会抛「元素已有父级」。
+            built.Items.Remove(item);
+            menuItem.Items.Add(item);
+        }
+    }
+}

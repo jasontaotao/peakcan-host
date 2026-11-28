@@ -210,6 +210,13 @@
                 </Border.Style>
                 <Border.ContextMenu>
                     <ContextMenu>
+                        <!-- 「形态」子项在 SubmenuOpened 时按当前卡片重建（角色与量程决定子项）。
+                             必须保留一个占位子项：MenuItem 没有子项时会被当作普通命令项，
+                             子菜单根本不会打开，SubmenuOpened 永远不触发；占位项在弹出、
+                             首次布局前即被清空替换，不会显示给用户。 -->
+                        <MenuItem Header="形态" SubmenuOpened="OnShapeSubmenuOpened">
+                            <MenuItem Visibility="Collapsed" />
+                        </MenuItem>
                         <MenuItem Header="上移" Click="OnCardMoveUpClick" />
                         <MenuItem Header="下移" Click="OnCardMoveDownClick" />
                         <Separator />
