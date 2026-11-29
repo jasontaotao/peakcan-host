@@ -3,6 +3,7 @@ using System.Linq;
 using System.Reflection;
 using System.Windows;
 using System.Windows.Markup;
+using PeakCan.Host.App.Services.Bench;
 
 namespace PeakCan.Host.App.Tests.Collections;
 
@@ -77,6 +78,26 @@ public static class LeakedApplicationReset
         {
             merged.Add(LoadTokenDictionary());
         }
+        // 仪表配色槽位（phase2 §6.2）：不合并的话，视图里 DynamicResource
+        // InstrumentTrend1 之类取不到值，渲染测试会静默退回 XAML 兜底色，
+        // 颜色断言就变成假绿。与生产一致：先并入三套方案，再填当前槽位。
+        if (!merged.Any(rd => rd.Contains("InstrumentClassic")))
+        {
+            merged.Add(LoadThemeDictionary("InstrumentPalettes.xaml"));
+        }
+        if (!merged.Any(rd => rd.Contains("InstrumentTrend1")))
+        {
+            // 槽位在 XAML 里是空的，生产由 App 启动时调 InstrumentPaletteSwitcher.Apply 填充。
+            // 测试没有 App 启动流程，这里直接把默认方案的 10 个 key 搬进槽位，与生产一致。
+            var slot = LoadThemeDictionary("InstrumentPalette.xaml");
+            var palettes = (ResourceDictionary)LoadThemeDictionary("InstrumentPalettes.xaml")[
+                InstrumentPaletteSwitcher.DefaultPalette];
+            foreach (var key in palettes.Keys)
+            {
+                if (key is string name) slot[name] = palettes[key];
+            }
+            merged.Add(slot);
+        }
     }
 
     /// <summary>
@@ -126,11 +147,15 @@ public static class LeakedApplicationReset
     /// <c>ColorTokensTests</c> (5 levels up from <c>AppContext.BaseDirectory</c>).
     /// </summary>
     private static ResourceDictionary LoadTokenDictionary()
+        => LoadThemeDictionary("Colors.xaml");
+
+    /// <summary>从源码树读 Themes 下的字典（测试进程没有 App.xaml 的 pack URI 上下文）。</summary>
+    private static ResourceDictionary LoadThemeDictionary(string fileName)
     {
         var path = Path.Combine(
             AppContext.BaseDirectory,
             "..", "..", "..", "..", "..",
-            "src", "PeakCan.Host.App", "Themes", "Colors.xaml");
+            "src", "PeakCan.Host.App", "Themes", fileName);
         var xaml = File.ReadAllText(Path.GetFullPath(path));
         return (ResourceDictionary)XamlReader.Parse(xaml);
     }

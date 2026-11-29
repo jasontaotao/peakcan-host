@@ -3,8 +3,10 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Threading;
 using FluentAssertions;
+using Microsoft.Extensions.Logging.Abstractions;
 using PeakCan.Host.App.Controls.Bench;
 using PeakCan.Host.App.Models.Bench;
+using PeakCan.Host.App.Services.Bench;
 using PeakCan.Host.App.Tests.Collections;
 using PeakCan.Host.App.Tests.ViewModels.Bench;
 using PeakCan.Host.App.ViewModels.Bench;
@@ -355,6 +357,80 @@ public class BenchPanelViewRenderingTests
             finally { window.Close(); }
         });
     }
+
+    // ---- 仪表配色切换（phase2 §6.2）----
+
+    [Fact]
+    public void Palette_Switch_Changes_Trend_Line_Colors_After_Rerender()
+    {
+        RunSta(() =>
+        {
+            using var harness = new BenchPanelHarness();
+            var card = harness.AddMonitorCard(BenchControlKind.Trend);
+            card.SetOverlaySignals(OverlayFault);
+            var window = ShowPanel(harness.Vm, out _);
+            try
+            {
+                var plot = FindDescendant<BenchTrendPlot>(window)!;
+                var before = plot.LineBrush;
+                var renderBefore = plot.RenderCount;
+
+                InstrumentPaletteSwitcher.Apply("InstrumentHighContrast");
+                // 泵到真的重绘完成，否则读到的还是旧 plan。
+                var deadline = DateTime.UtcNow.AddSeconds(3);
+                while (plot.RenderCount == renderBefore && DateTime.UtcNow < deadline) Pump();
+                plot.RenderCount.Should().BeGreaterThan(renderBefore,
+                    "前置证伪：没重绘时读的是旧 plan，后面的颜色断言会假绿");
+
+                plot.LineBrush.Should().NotBeSameAs(before, "换方案后折线必须换色");
+                plot.LineBrush.Should().BeSameAs(window.FindResource("InstrumentTrend1"),
+                    "折线色必须来自当前生效方案，不是 XAML 兜底色");
+            }
+            finally
+            {
+                InstrumentPaletteSwitcher.Apply(InstrumentPaletteSwitcher.DefaultPalette);
+                window.Close();
+            }
+        });
+    }
+
+    [Fact]
+    public void Palette_Name_Roundtrips_Through_Layout()
+    {
+        using var h = new BenchPanelHarness();
+        h.Vm.PaletteName = "InstrumentSoft";
+        h.Vm.SaveLayout();
+
+        var saved = new BenchPanelStore(NullLogger<BenchPanelStore>.Instance, h.LayoutPath).Load();
+        saved.PaletteName.Should().Be("InstrumentSoft");
+    }
+
+    [Fact]
+    public void Unknown_Palette_Falls_Back_Without_Reset()
+    {
+        var path = System.IO.Path.Combine(
+            System.IO.Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".json");
+        System.IO.File.WriteAllText(path, """
+            { "version": 3, "periodMs": 100, "paletteName": "bogus",
+              "cards": [ { "role": "mon", "messageName": "BMS_Status",
+                           "signalName": "SOC", "originalMessageId": 929 } ] }
+            """);
+
+        try
+        {
+            using var h = new BenchPanelHarness(layoutPath: path);
+            h.Vm.PaletteName.Should().Be(InstrumentPaletteSwitcher.DefaultPalette,
+                "未知方案回落默认，不重置面板");
+            h.Vm.Groups.Should().NotBeEmpty("其余卡片与组状态必须保留");
+        }
+        finally
+        {
+            try { System.IO.File.Delete(path); } catch { /* best effort */ }
+        }
+    }
+
+    // CA1861：常量数组只创建一次。
+    private static readonly string[] OverlayFault = { "Fault" };
 
     [Fact]
     public void Monitor_Readout_Stays_Normal_Color_When_Fresh()

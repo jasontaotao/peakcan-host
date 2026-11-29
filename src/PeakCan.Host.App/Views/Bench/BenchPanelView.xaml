@@ -129,12 +129,12 @@
                                      Minimum="{Binding Signal.Min, FallbackValue=0}"
                                      Maximum="{Binding Signal.Max, FallbackValue=1}"
                                      DisplayState="{Binding DisplayState}"
-                                     AxisBrush="{StaticResource TextSecondary}"
-                                     GridBrush="{StaticResource TextDisabled}"
-                                     TextBrush="{StaticResource TextSecondary}"
-                                     NeedleBrush="{StaticResource Accent}"
-                                     StaleArcBrush="{StaticResource Border}"
-                                     StaleNeedleBrush="{StaticResource TextDisabled}"
+                                     AxisBrush="{DynamicResource InstrumentGaugeArc}"
+                                     GridBrush="{DynamicResource InstrumentStale}"
+                                     TextBrush="{DynamicResource InstrumentGaugeArc}"
+                                     NeedleBrush="{DynamicResource InstrumentGaugeNeedle}"
+                                     StaleArcBrush="{DynamicResource InstrumentStale}"
+                                     StaleNeedleBrush="{DynamicResource InstrumentStale}"
                                      FontSize="9" />
             </StackPanel>
         </DataTemplate>
@@ -146,10 +146,10 @@
                                    Minimum="{Binding Signal.Min, FallbackValue=0}"
                                    Maximum="{Binding Signal.Max, FallbackValue=1}"
                                    DisplayState="{Binding DisplayState}"
-                                   GridBrush="{StaticResource TextDisabled}"
-                                   TextBrush="{StaticResource TextSecondary}"
-                                   FillBrush="{StaticResource Accent}"
-                                   StaleFillBrush="{StaticResource TextSecondary}"
+                                   GridBrush="{DynamicResource InstrumentBarTrack}"
+                                   TextBrush="{DynamicResource InstrumentGaugeArc}"
+                                   FillBrush="{DynamicResource InstrumentBarFill}"
+                                   StaleFillBrush="{DynamicResource InstrumentStale}"
                                    FontSize="9" />
             </StackPanel>
         </DataTemplate>
@@ -163,12 +163,12 @@
                                          Minimum="{Binding Signal.Min, FallbackValue=0}"
                                          Maximum="{Binding Signal.Max, FallbackValue=1}"
                                          DisplayState="{Binding DisplayState}"
-                                         GridBrush="{StaticResource TextDisabled}"
-                                         LineBrush="{StaticResource Accent}"
-                                         OverlayBrush2="{StaticResource Ok}"
-                                         OverlayBrush3="{StaticResource WarnText}"
-                                         OverlayBrush4="{StaticResource Error}"
-                                         StaleLineBrush="{StaticResource TextDisabled}"
+                                         GridBrush="{DynamicResource InstrumentStale}"
+                                         LineBrush="{DynamicResource InstrumentTrend1}"
+                                         OverlayBrush2="{DynamicResource InstrumentTrend2}"
+                                         OverlayBrush3="{DynamicResource InstrumentTrend3}"
+                                         OverlayBrush4="{DynamicResource InstrumentTrend4}"
+                                         StaleLineBrush="{DynamicResource InstrumentStale}"
                                          FontSize="9" />
             </StackPanel>
         </DataTemplate>

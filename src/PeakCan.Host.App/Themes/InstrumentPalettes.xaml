@@ -1,0 +1,56 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <!--
+        仪表配色方案（phase2 §6）。三套方案各自是一个完整 ResourceDictionary，
+        含同样 10 个 key；切换时把选中方案的内容整体搬进 Themes/InstrumentPalette.xaml
+        这个固定槽位，XAML 侧统一用 DynamicResource 引用，因此换色不需要重启或重建控件。
+
+        为什么是「整本字典搬进槽位」而不是「每套各建一个 key 前缀」：DynamicResource
+        只能绑单个 DP 值，不能绑集合元素，若把颜色写成列表就换不了色（spec §6.2）。
+
+        为什么每套必须定义全部 10 个 key：漏一个时该元素会退回 XAML 里的兜底色，
+        而兜底色往往与另一条趋势线撞色——用户看到的是「两条线一个颜色」而不是报错。
+        InstrumentPaletteTests 逐 key 守住这条。
+    -->
+
+    <ResourceDictionary x:Key="InstrumentClassic">
+        <SolidColorBrush x:Key="InstrumentGaugeNeedle" Color="#0B5CAD" />
+        <SolidColorBrush x:Key="InstrumentGaugeArc"    Color="#5A6470" />
+        <SolidColorBrush x:Key="InstrumentBarFill"     Color="#0B5CAD" />
+        <SolidColorBrush x:Key="InstrumentBarTrack"    Color="#E4E8EC" />
+        <SolidColorBrush x:Key="InstrumentTrend1"      Color="#0B5CAD" />
+        <SolidColorBrush x:Key="InstrumentTrend2"      Color="#1A7F37" />
+        <SolidColorBrush x:Key="InstrumentTrend3"      Color="#B7791F" />
+        <SolidColorBrush x:Key="InstrumentTrend4"      Color="#9B2C5C" />
+        <SolidColorBrush x:Key="InstrumentStale"       Color="#9AA3AE" />
+        <SolidColorBrush x:Key="InstrumentLock"        Color="#8A5B00" />
+    </ResourceDictionary>
+
+    <ResourceDictionary x:Key="InstrumentHighContrast">
+        <SolidColorBrush x:Key="InstrumentGaugeNeedle" Color="#000000" />
+        <SolidColorBrush x:Key="InstrumentGaugeArc"    Color="#000000" />
+        <SolidColorBrush x:Key="InstrumentBarFill"     Color="#000000" />
+        <SolidColorBrush x:Key="InstrumentBarTrack"    Color="#FFFFFF" />
+        <SolidColorBrush x:Key="InstrumentTrend1"      Color="#000000" />
+        <SolidColorBrush x:Key="InstrumentTrend2"      Color="#C00000" />
+        <SolidColorBrush x:Key="InstrumentTrend3"      Color="#0050A0" />
+        <SolidColorBrush x:Key="InstrumentTrend4"      Color="#006000" />
+        <SolidColorBrush x:Key="InstrumentStale"       Color="#808080" />
+        <SolidColorBrush x:Key="InstrumentLock"        Color="#A00000" />
+    </ResourceDictionary>
+
+    <ResourceDictionary x:Key="InstrumentSoft">
+        <SolidColorBrush x:Key="InstrumentGaugeNeedle" Color="#5B8FB9" />
+        <SolidColorBrush x:Key="InstrumentGaugeArc"    Color="#8A98A6" />
+        <SolidColorBrush x:Key="InstrumentBarFill"     Color="#5B8FB9" />
+        <SolidColorBrush x:Key="InstrumentBarTrack"    Color="#EDF1F4" />
+        <SolidColorBrush x:Key="InstrumentTrend1"      Color="#5B8FB9" />
+        <SolidColorBrush x:Key="InstrumentTrend2"      Color="#6FA97E" />
+        <SolidColorBrush x:Key="InstrumentTrend3"      Color="#C9A961" />
+        <SolidColorBrush x:Key="InstrumentTrend4"      Color="#A97F94" />
+        <SolidColorBrush x:Key="InstrumentStale"       Color="#B4BCC5" />
+        <SolidColorBrush x:Key="InstrumentLock"        Color="#B08A4A" />
+    </ResourceDictionary>
+
+</ResourceDictionary>

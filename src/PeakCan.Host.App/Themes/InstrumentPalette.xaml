@@ -1,0 +1,14 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <!--
+        当前生效配色方案的固定槽位（phase2 §6.2）。
+
+        启动时由 InstrumentPaletteSwitcher.Apply 把 InstrumentPalettes.xaml 里选中
+        那一套的内容整体搬进来。XAML 侧统一写 DynamicResource InstrumentTrend1 之类，
+        因此换色时只需改这一个字典，不需要重建控件、不需要重启。
+
+        为什么不在控件上直接绑 DynamicResource 到某套方案里的 key：DynamicResource
+        只能绑单个 DP 值，绑不到「某套字典里的同名 key」这种间接寻址，所以必须有
+        一个固定名字的槽位做中转。
+    -->
+</ResourceDictionary>

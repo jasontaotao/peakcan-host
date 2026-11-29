@@ -261,6 +261,19 @@ public sealed partial class BenchPanelViewModel : ObservableObject
     /// </summary>
     [ObservableProperty] private int _unrecognizedControlKindCount;
 
+    /// <summary>
+    /// 当前仪表配色方案名（phase2 §6.2）。改动即应用并落盘。
+    /// 加载布局期间由 <see cref="_suppressGroupSync"/> 挡住落盘，不会把刚读到的值写回。
+    /// </summary>
+    [ObservableProperty] private string _paletteName = InstrumentPaletteSwitcher.DefaultPalette;
+
+    partial void OnPaletteNameChanged(string value)
+    {
+        InstrumentPaletteSwitcher.Apply(value);
+        // 加载布局时 _layout 还没定稿，落盘会写出半成品；与卡片形态变更同一道闸门。
+        if (!_loadingLayout && !_suppressGroupSync) SaveLayout();
+    }
+
     // 周期是布局的一部分：改值即落盘，否则重启后回到默认（round-trip 测试钉住这点）。
     // 加载布局期间禁止回写：否则 ctor 里的还原会立刻再保存一次（且可能写回半成品）。
     // 运行中还要把新周期交给 scheduler（只 re-arm 现有 timer，不重启）。
@@ -1472,7 +1485,8 @@ public sealed partial class BenchPanelViewModel : ObservableObject
             StoppedGroups: MergeGroupState(
                 Groups.Where(g => g.IsStopped).Select(g => g.MessageName), carried, _layout.StoppedGroups),
             CollapsedGroups: MergeGroupState(
-                Groups.Where(g => g.IsCollapsed).Select(g => g.MessageName), carried, _layout.CollapsedGroups));
+                Groups.Where(g => g.IsCollapsed).Select(g => g.MessageName), carried, _layout.CollapsedGroups),
+            PaletteName: PaletteName);
     }
 
     private static IReadOnlyList<string> MergeGroupState(
@@ -1490,6 +1504,10 @@ public sealed partial class BenchPanelViewModel : ObservableObject
         try
         {
             PeriodMs = _layout.PeriodMs;
+            // 未知方案名回落到默认：配色是显示偏好，认不出时不该动用户的卡片布局。
+            PaletteName = InstrumentPaletteSwitcher.IsKnown(_layout.PaletteName)
+                ? _layout.PaletteName!
+                : InstrumentPaletteSwitcher.DefaultPalette;
             if (_dbc.Current is not null) RebuildFromLayout(_dbc.Current);
         }
         finally

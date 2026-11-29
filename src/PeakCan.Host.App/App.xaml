@@ -11,6 +11,12 @@
                  child so merged tokens resolve at runtime). -->
             <ResourceDictionary.MergedDictionaries>
                 <ResourceDictionary Source="Themes/Colors.xaml" />
+                <!-- 三套仪表配色方案（phase2 §6.1）。每套是带 x:Key 的完整字典，
+                     由 InstrumentPaletteSwitcher 按名字取用。 -->
+                <ResourceDictionary Source="Themes/InstrumentPalettes.xaml" />
+                <!-- 当前生效方案的固定槽位：启动时由 InstrumentPaletteSwitcher
+                     把选中方案的内容整体搬进来，XAML 侧统一 DynamicResource 引用。 -->
+                <ResourceDictionary Source="Themes/InstrumentPalette.xaml" />
             </ResourceDictionary.MergedDictionaries>
             <!--
                 v1.4.0 MINOR Task 4: registered here so any view (ReplayView +
