@@ -157,13 +157,17 @@
         <DataTemplate x:Key="TrendCardBody">
             <StackPanel ToolTip="{Binding GraphicalToolTip}">
                 <benchctl:BenchTrendPlot Width="188" Height="56"
-                                         Buffer="{Binding TrendBuffer}"
+                                         Buffers="{Binding TrendBuffers}"
+                                         SignalNames="{Binding TrendSignalNames}"
                                          Revision="{Binding TrendRevision}"
                                          Minimum="{Binding Signal.Min, FallbackValue=0}"
                                          Maximum="{Binding Signal.Max, FallbackValue=1}"
                                          DisplayState="{Binding DisplayState}"
                                          GridBrush="{StaticResource TextDisabled}"
                                          LineBrush="{StaticResource Accent}"
+                                         OverlayBrush2="{StaticResource Ok}"
+                                         OverlayBrush3="{StaticResource WarnText}"
+                                         OverlayBrush4="{StaticResource Error}"
                                          StaleLineBrush="{StaticResource TextDisabled}"
                                          FontSize="9" />
             </StackPanel>
@@ -215,6 +219,10 @@
                              子菜单根本不会打开，SubmenuOpened 永远不触发；占位项在弹出、
                              首次布局前即被清空替换，不会显示给用户。 -->
                         <MenuItem Header="形态" SubmenuOpened="OnShapeSubmenuOpened">
+                            <MenuItem Visibility="Collapsed" />
+                        </MenuItem>
+                        <!-- 同款占位：子项在打开时按当前报文重建（spec §5.3）。 -->
+                        <MenuItem Header="叠加信号" SubmenuOpened="OnOverlaySubmenuOpened">
                             <MenuItem Visibility="Collapsed" />
                         </MenuItem>
                         <MenuItem Header="上移" Click="OnCardMoveUpClick" />

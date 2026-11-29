@@ -113,7 +113,7 @@ public class BenchControlHitTestTests
             var plot = new BenchTrendPlot
             {
                 Width = 188, Height = 56, Minimum = 0, Maximum = 100,
-                Buffer = buffer, Revision = buffer.Revision,
+                Buffers = new[] { buffer }, Revision = buffer.Revision,
             };
             var window = Host(plot, 188, 56);
             try

@@ -4,6 +4,7 @@ using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Threading;
+using PeakCan.HIL.Core.Dbc;
 using PeakCan.Host.App.Models.Bench;
 using PeakCan.Host.App.ViewModels.Bench;
 
@@ -274,6 +275,111 @@ public partial class BenchPanelView
         return item;
     }
 
+    /// <summary>趋势线数量上限（含主信号）。spec §5.1。</summary>
+    internal const int MaxTrendLines = 4;
+
+    /// <summary>
+    /// 构建「叠加信号」子菜单。只列同报文的其它信号；已挂的项打勾，点击即移除。
+    /// <para>
+    /// 接收报文而非从卡片反查：<see cref="BenchCardViewModel"/> 只存报文名，不存报文对象，
+    /// 让它反向依赖组会把测试基础设施也拖进来。调用方（VM）按卡片找到所属组再传报文。
+    /// </para>
+    /// </summary>
+    internal static MenuItem BuildOverlayMenu(BenchCardViewModel card, Message? message)
+    {
+        ArgumentNullException.ThrowIfNull(card);
+        var root = new MenuItem { Header = "叠加信号" };
+
+        if (message is null)
+        {
+            root.IsEnabled = false;
+            root.ToolTip = "报文不在当前 DBC 中，无法叠加";
+            ToolTipService.SetShowOnDisabled(root, true);
+            return root;
+        }
+
+        var atLimit = card.TrendLineCount >= MaxTrendLines;
+        foreach (var signal in message.Signals)
+        {
+            // muxor 由组头分支选择器控制，不单独成线；主信号自己不能叠加自己。
+            if (signal.IsMultiplexor || signal.Name == card.SignalName) continue;
+
+            var isOn = card.TrendSignalNames.Contains(signal.Name);
+            var item = new MenuItem
+            {
+                Header = signal.Name,
+                IsCheckable = true,
+                IsChecked = isOn,
+                // 到上限时只禁用「新增」；已勾选的必须仍可点，否则用户被锁死在满线上。
+                IsEnabled = isOn || !atLimit,
+            };
+            if (!item.IsEnabled)
+            {
+                item.ToolTip = $"最多叠加 {MaxTrendLines} 条线，先移除一条再加";
+                ToolTipService.SetShowOnDisabled(item, true);
+            }
+
+            var name = signal.Name;
+            item.Click += (_, _) => ToggleOverlay(card, message, name);
+            root.Items.Add(item);
+        }
+
+        return root;
+    }
+
+    /// <summary>勾上/去掉一条叠加线，并把解码定义按当前报文重解。</summary>
+    private static void ToggleOverlay(
+        BenchCardViewModel card, Message message, string signalName)
+    {
+        var current = card.TrendSignalNames.Skip(1).ToList();
+        if (!current.Remove(signalName))
+        {
+            if (current.Count >= MaxTrendLines - 1) return;
+            current.Add(signalName);
+        }
+        card.SetOverlaySignals(current);
+        card.ResolveTrendSignals(message);
+    }
+
+    /// <summary>
+    /// 叠加信号子菜单在打开时按当前卡片重建。与形态子菜单同款：菜单项随当前叠加状态变化，
+    /// 且 ContextMenu 不继承 DataContext，只能经 PlacementTarget 拿卡片。
+    /// </summary>
+    private void OnOverlaySubmenuOpened(object sender, RoutedEventArgs e)
+    {
+        if (sender is not MenuItem menuItem
+            || menuItem.Parent is not ContextMenu { PlacementTarget: FrameworkElement target }
+            || target.DataContext is not BenchCardViewModel card
+            || DataContext is not BenchPanelViewModel vm)
+        {
+            return;
+        }
+
+        // 卡片只存报文名；报文对象在组里。找不到组说明报文已不在 DBC 中，菜单自己会禁用。
+        var message = vm.Groups.FirstOrDefault(g => g.MessageName == card.MessageName)?.Message;
+        ReplaceSubmenuItems(menuItem, BuildOverlayMenu(card, message));
+    }
+
+    /// <summary>
+    /// 用 <paramref name="built"/> 的子项替换子菜单现有子项。
+    /// 先加后删：Items.Clear() 会让 HasItems 瞬时为 false，MenuItem.UpdateRole 把角色
+    /// 从 SubmenuHeader 打回 SubmenuItem，主题模板切到无 Popup 的模板（子菜单会闪一下或直接关掉）。
+    /// </summary>
+    private static void ReplaceSubmenuItems(MenuItem menuItem, MenuItem built)
+    {
+        var stale = menuItem.Items.OfType<object>().ToArray();
+        foreach (var item in built.Items.OfType<object>().ToArray())
+        {
+            // 先摘离旧父级再挂到新菜单，否则会抛「元素已有父级」。
+            built.Items.Remove(item);
+            menuItem.Items.Add(item);
+        }
+        foreach (var item in stale)
+        {
+            menuItem.Items.Remove(item);
+        }
+    }
+
     /// <summary>
     /// 形态子菜单在打开时按当前卡片重建：菜单项随角色与量程变化，
     /// 且 ContextMenu 不继承 DataContext，只能经 PlacementTarget 拿卡片。
@@ -288,20 +394,6 @@ public partial class BenchPanelView
         }
 
         // 重建而非复用：卡片在两次打开之间可能换了角色相容性（DBC 重载改了量程）。
-        // 先加后删：Items.Clear() 会让 HasItems 瞬时为 false，MenuItem.UpdateRole 把角色
-        // 从 SubmenuHeader 打回 SubmenuItem，主题模板切到无 Popup 的模板（子菜单可能闪一下
-        // 或直接关掉）。先加入新项再移除旧项，HasItems 全程为 true。
-        var built = BuildShapeMenu(card);
-        var stale = menuItem.Items.OfType<object>().ToArray();
-        foreach (var item in built.Items.OfType<object>().ToArray())
-        {
-            // 先摘离旧父级再挂到新菜单，否则会抛「元素已有父级」。
-            built.Items.Remove(item);
-            menuItem.Items.Add(item);
-        }
-        foreach (var item in stale)
-        {
-            menuItem.Items.Remove(item);
-        }
+        ReplaceSubmenuItems(menuItem, BuildShapeMenu(card));
     }
 }

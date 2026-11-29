@@ -43,6 +43,9 @@ public sealed partial class BenchCardViewModel : ObservableObject
     /// <summary>最近一次「有值」趋势样本的时刻；null = 从未有过有效样本。</summary>
     private long? _trendLastValidAtMs;
 
+    /// <summary>与 <see cref="TrendBuffers"/> 同序的解码定义；null 元素表示该线写缺口。</summary>
+    private IReadOnlyList<Signal?> _trendSignals = Array.Empty<Signal?>();
+
     /// <summary>编辑开始时的值（Esc 回滚到它，spec §5.3）。</summary>
     private double _editBaseline;
 
@@ -96,7 +99,9 @@ public sealed partial class BenchCardViewModel : ObservableObject
         // 没有信号定义即失配（灰显），但卡片不被删除，重载匹配后由 Rebind 恢复。
         _isMismatched = signal is null;
         _mismatchNote = signal is null ? "DBC 中已不存在" : null;
-        TrendBuffer = new BenchTrendBuffer();
+        TrendBuffers = new[] { new BenchTrendBuffer() };
+        TrendSignalNames = new[] { signalName };
+        _trendSignals = new[] { signal };
         // 生效形态必须在 _isMismatched 定稿之后再算：RefreshEffectiveControlKind 读 IsMismatched 属性。
         RefreshEffectiveControlKind();
         RebuildFeedbackText();
@@ -147,8 +152,65 @@ public sealed partial class BenchCardViewModel : ObservableObject
     /// </summary>
     public event EventHandler? ControlKindChanged;
 
-    /// <summary>趋势曲线缓冲。引用恒定；视图绑 <see cref="TrendRevision"/> 触发重绘。</summary>
-    public BenchTrendBuffer TrendBuffer { get; }
+    /// <summary>主信号的趋势缓冲（= <see cref="TrendBuffers"/>[0]，一期单信号兼容入口）。</summary>
+    public BenchTrendBuffer TrendBuffer => TrendBuffers[0];
+
+    /// <summary>
+    /// 每条线的缓冲，主信号在 [0]。引用在 <see cref="SetOverlaySignals"/> 里整体替换，
+    /// 运行期只 Append/Clear，不增删——控件按索引遍历，零查表。
+    /// </summary>
+    public IReadOnlyList<BenchTrendBuffer> TrendBuffers { get; private set; }
+
+    /// <summary>与 <see cref="TrendBuffers"/> 同序的信号名（主信号在前）。</summary>
+    public IReadOnlyList<string> TrendSignalNames { get; private set; }
+
+    /// <summary>当前趋势线数量（含主信号）。</summary>
+    public int TrendLineCount => TrendBuffers.Count;
+
+    /// <summary>
+    /// 与 <see cref="TrendBuffers"/> 同序的信号解码定义。null 元素表示该名字在当前 DBC 里
+    /// 解析不到——该线写缺口，但槽位保留，信号恢复后能自动复位。
+    /// </summary>
+    internal IReadOnlyList<Signal?> TrendSignals => _trendSignals;
+
+    /// <summary>
+    /// 按当前报文重解每条线的信号定义；名字不在报文里的线置 null（写缺口）。
+    /// DBC 重载与叠加信号变更后都要调用，否则解码用的是上一份 DBC 的定义。
+    /// </summary>
+    internal void ResolveTrendSignals(Message message)
+    {
+        ArgumentNullException.ThrowIfNull(message);
+        _trendSignals = TrendSignalNames
+            .Select(n => (Signal?)message.Signals.FirstOrDefault(s => s.Name == n))
+            .ToArray();
+    }
+
+    /// <summary>
+    /// 一次性替换叠加信号与配套缓冲。卡片实例、身份、设值、武装、反馈全部不变。
+    /// 只在 UI 线程调用；调用方负责先校验信号存在于同报文内。
+    /// </summary>
+    internal void SetOverlaySignals(IReadOnlyList<string> overlayNames)
+    {
+        var names = new List<string>(1 + overlayNames.Count) { SignalName };
+        names.AddRange(overlayNames);
+
+        TrendSignalNames = names.ToArray();
+        // 缓冲整体重建：旧样本的值域与单位可能完全不同，沿用会画出误导曲线。
+        TrendBuffers = names.Select(_ => new BenchTrendBuffer()).ToArray();
+        // 解码定义由调用方随后用 ResolveTrendSignals 填：本方法不知道当前报文。
+        // 在此之前全为 null = 全部写缺口，绝不沿用主信号的定义去解叠加线。
+        _trendSignals = new Signal?[names.Count];
+        _trendLastValidAtMs = null;
+        TrendLastValidAgeMs = null;
+
+        OnPropertyChanged(nameof(TrendBuffers));
+        OnPropertyChanged(nameof(TrendSignalNames));
+        OnPropertyChanged(nameof(TrendLineCount));
+        OnPropertyChanged(nameof(TrendBuffer));
+        OnPropertyChanged(nameof(TrendRevision));
+        OnPropertyChanged(nameof(TrendLastValidAgeMs));
+        OnPropertyChanged(nameof(GraphicalToolTip));
+    }
 
     /// <summary>缓冲版本透传，供控件判断是否需要重绘。</summary>
     public int TrendRevision => TrendBuffer.Revision;
@@ -524,7 +586,8 @@ public sealed partial class BenchCardViewModel : ObservableObject
     /// </summary>
     public void ClearTrend()
     {
-        TrendBuffer.Clear();
+        // 清全部线：只清主信号会让叠加线留着旧值，图例显示的读数与实际数据不符。
+        foreach (var buffer in TrendBuffers) buffer.Clear();
         _trendLastValidAtMs = null;
         TrendLastValidAgeMs = null;
         OnPropertyChanged(nameof(TrendRevision));

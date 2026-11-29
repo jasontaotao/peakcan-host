@@ -931,6 +931,8 @@ public sealed partial class BenchPanelViewModel : ObservableObject
                     }
                     if (card.Signal is { } old && IsSignalDefinitionChanged(old, signal)) changed = true;
                     card.Rebind(signal, doc.ValueTables, mismatchNote: null);
+                    // 叠加线的定义也要跟着新 DBC 重解，否则仍按上一份定义解码。
+                    card.ResolveTrendSignals(message);
                 }
 
                 // 先落信号差异，再重绑报文：分支回退会在 RebindMessage 里把标记再置 true。
@@ -996,6 +998,7 @@ public sealed partial class BenchPanelViewModel : ObservableObject
                 slot.Saved.Role, message.Name, slot.Saved.SignalName, signal, doc.ValueTables,
                 feedback: LatestFeedbackValue(message, signal, group.HasMux ? group.Branch : null),
                 userControlKind: slot.Saved.ControlKind);
+            ApplyOverlaySignals(card, message, slot.Saved.OverlaySignals);
             card.ValueOrArmChanged += (_, _) => OnCardChanged(group);
             // 加载/重建期间不落盘：_loadingLayout 挡 LoadLayout 的还原路径，
             // _suppressGroupSync 挡 DBC 重载重绑（HandleDbcLoaded → MaterializeUnmatchedSlots
@@ -1280,7 +1283,7 @@ public sealed partial class BenchPanelViewModel : ObservableObject
         if (doc is null)
         {
             // 出口 1：无 DBC。仍要记录缺口，否则趋势画不出停更时段（spec §5.1）。
-            SampleTrends(Groups, hasValue: false, value: 0, nowMs: nowMs);
+            SampleTrendsGap(Groups, nowMs);
             return;
         }
 
@@ -1290,7 +1293,7 @@ public sealed partial class BenchPanelViewModel : ObservableObject
             // 出口 2：无活动通道。
             foreach (var group in Groups)
                 foreach (var card in group.Cards) card.MarkStale();
-            SampleTrends(Groups, hasValue: false, value: 0, nowMs: nowMs);
+            SampleTrendsGap(Groups, nowMs);
             return;
         }
 
@@ -1301,7 +1304,7 @@ public sealed partial class BenchPanelViewModel : ObservableObject
             {
                 // 出口 3：该报文没有快照。
                 foreach (var card in group.Cards) card.MarkStale();
-                SampleTrendsForGroup(group, hasValue: false, value: 0, nowMs);
+                SampleTrendsGap(new[] { group }, nowMs);
                 continue;
             }
 
@@ -1318,6 +1321,7 @@ public sealed partial class BenchPanelViewModel : ObservableObject
             var ageMs = nowMs - snap.ReceivedAtTickCount64;
             var cycle = group.Message.GenMsgCycleTimeMs ?? 1000u;
             var stale = ageMs > Math.Max(3L * cycle, 150L);
+            var ctx = new FrameContext(snap.Data, muxRaw, stale, nowMs);
 
             foreach (var card in group.Cards)
             {
@@ -1329,65 +1333,83 @@ public sealed partial class BenchPanelViewModel : ObservableObject
                 {
                     // 出口 4：分支未激活——该卡此刻没有可信数据。
                     card.MarkStale();
-                    SampleTrend(card, hasValue: false, value: 0, nowMs);
-                    continue;
                 }
                 // spec §8 L273：解码越界显示「—」，不得把上一帧的旧值灰着留在屏幕上。
-                if (!BenchCyclicScheduler.CanDecode(signal, span))
+                else if (!BenchCyclicScheduler.CanDecode(signal, span))
                 {
                     // 出口 5：位越界，解码不可信。
                     card.MarkUndecodable();
-                    SampleTrend(card, hasValue: false, value: 0, nowMs);
-                    continue;
+                }
+                else
+                {
+                    // 只解码一次：同一拍的反馈值与趋势样本必须来自同一次解码。
+                    var decoded = SignalDecoder.Decode(span, signal);
+                    card.ApplyFeedback(decoded, ageMs, stale);
                 }
 
-                // 只解码一次：同一拍的反馈值与趋势样本必须来自同一次解码。
-                var decoded = SignalDecoder.Decode(span, signal);
-                card.ApplyFeedback(decoded, ageMs, stale);
-                // spec §5.1：停更（stale）同样属于「没有可信数据」，曲线必须在此断开，
-                // 否则老值会被当成一段有效的平线画出来。
-                SampleTrend(card, hasValue: !stale, value: decoded, nowMs);
+                // 采样与反馈判定解耦：卡片反馈只跟主信号走，趋势线各自独立判定。
+                SampleTrendWithFrame(card, ctx);
             }
         }
     }
 
+    /// <summary>一帧的组级上下文：一次算好，传给该组所有趋势卡，避免重读 hub 拿到下一帧。</summary>
+    private readonly record struct FrameContext(
+        ReadOnlyMemory<byte> Data, int MuxRaw, bool Stale, long NowMs);
+
     /// <summary>
-    /// 为所有趋势卡记录一个采样。必须在 <see cref="RefreshFeedback"/> 的
-    /// <b>每一条</b>提前返回路径上调用，否则停更时段不会留下缺口样本，
-    /// 曲线会把停更前后的有效点连成一条假线（spec §5.1）。
+    /// 组有快照时的采样。每条线走完全相同的判定链，主信号的状态不传染给叠加线。
     /// </summary>
-    private static void SampleTrends(
-        IEnumerable<BenchGroupViewModel> groups, bool hasValue, double value, long nowMs)
+    private static void SampleTrendWithFrame(BenchCardViewModel card, in FrameContext ctx)
+    {
+        if (card.EffectiveControlKind != BenchControlKind.Trend) return;
+
+        for (var i = 0; i < card.TrendBuffers.Count; i++)
+        {
+            var (drawable, value) = ResolveLine(card, i, ctx);
+            card.TrendBuffers[i].Append(ctx.NowMs, drawable ? value : double.NaN, drawable);
+        }
+        var (mainDrawable, _) = ResolveLine(card, 0, ctx);
+        // ToolTip 的「最后有效样本时延」与曲线必须同源：同一次采样里一起更新。
+        card.NoteTrendSample(mainDrawable, ctx.NowMs);
+        card.NotifyTrendRevision();
+    }
+
+    /// <summary>单条线的可绘制性与值。失配 / 分支未激活 / 位越界 / 停更 / 非有限值一律缺口。</summary>
+    private static (bool Drawable, double Value) ResolveLine(
+        BenchCardViewModel card, int index, in FrameContext ctx)
+    {
+        // 失配卡保留旧 Signal 仅供显示；用它解码新载荷会写出看似有效、实则用错定义的点。
+        if (card.IsMismatched) return (false, 0);
+        if (index >= card.TrendSignals.Count) return (false, 0);
+        var signal = card.TrendSignals[index];
+        if (signal is null) return (false, 0);
+        if (signal.IsMultiplexed && signal.MultiplexValue != ctx.MuxRaw) return (false, 0);
+        if (!BenchCyclicScheduler.CanDecode(signal, ctx.Data.Span)) return (false, 0);
+        if (ctx.Stale) return (false, 0);
+        var decoded = SignalDecoder.Decode(ctx.Data.Span, signal);
+        // 曲线的「可绘制」判据还要求值有限（BenchTrendPlot 的 IsFinite 检查）。
+        // 采样侧必须用同一判据，否则非有限值会被记为有效样本：曲线断线，
+        // 而 ToolTip 每拍把「最后有效样本」重置为当前时刻，两者自相矛盾。
+        return double.IsFinite(decoded) ? (true, decoded) : (false, 0);
+    }
+
+    /// <summary>
+    /// 没有快照时（无 DBC / 无通道 / 快照缺失）：全部线统一写缺口。
+    /// 必须在 <see cref="RefreshFeedback"/> 的<b>每一条</b>提前返回路径上调用，否则停更时段
+    /// 不会留下缺口样本，曲线会把停更前后的有效点连成一条假线（spec §5.1）。
+    /// </summary>
+    private static void SampleTrendsGap(
+        IEnumerable<BenchGroupViewModel> groups, long nowMs)
     {
         foreach (var group in groups)
             foreach (var card in group.Cards)
-                SampleTrend(card, hasValue, value, nowMs);
-    }
-
-    /// <summary>单组采样（快照缺失时用）。</summary>
-    private static void SampleTrendsForGroup(
-        BenchGroupViewModel group, bool hasValue, double value, long nowMs)
-    {
-        foreach (var card in group.Cards)
-            SampleTrend(card, hasValue, value, nowMs);
-    }
-
-    /// <summary>单卡采样：非趋势卡跳过；失配卡写缺口（旧定义解码的样本不可信）。</summary>
-    private static void SampleTrend(
-        BenchCardViewModel card, bool hasValue, double value, long nowMs)
-    {
-        if (card.EffectiveControlKind != BenchControlKind.Trend) return;
-        // 失配卡保留旧 Signal 仅供显示；用它解码新载荷会写出看似有效、实则用错定义的点
-        // （控件此时因 CanShowGraphical == false 被隐藏，切回来才暴露）。一律记缺口。
-        var usable = hasValue && !card.IsMismatched;
-        // 曲线的「可绘制」判据还额外要求值有限（BenchTrendPlot 的 IsFinite 检查）。
-        // 采样侧必须用同一判据，否则非有限值会被记为有效样本：曲线断线，
-        // 而 ToolTip 每拍把「最后有效样本」重置为当前时刻，两者自相矛盾。
-        var drawable = usable && double.IsFinite(value);
-        card.TrendBuffer.Append(nowMs, drawable ? value : double.NaN, drawable);
-        // ToolTip 的「最后有效样本时延」与曲线必须同源：同一次采样里一起更新。
-        card.NoteTrendSample(drawable, nowMs);
-        card.NotifyTrendRevision();
+            {
+                if (card.EffectiveControlKind != BenchControlKind.Trend) continue;
+                foreach (var buffer in card.TrendBuffers) buffer.Append(nowMs, double.NaN, false);
+                card.NoteTrendSample(false, nowMs);
+                card.NotifyTrendRevision();
+            }
     }
 
     public void SaveLayout()
@@ -1420,7 +1442,12 @@ public sealed partial class BenchPanelViewModel : ObservableObject
 
         var cards = _slots.Select(s => s.Card is { } c
             ? new BenchPanelCard(c.Role, c.MessageName, c.SignalName,
-                                 s.Saved.OriginalMessageId, c.UserControlKind)
+                                 s.Saved.OriginalMessageId, c.UserControlKind,
+                                 // 叠加名从卡片的活配置取，不从槽位取：槽位里的 Saved 是建卡时的
+                                 // 快照，用户后来在右键菜单里改的叠加不会回写它，取槽位会写回旧配置。
+                                 // TrendSignalNames 在 DBC 缺该信号时仍保留名字（只有解码定义置 null），
+                                 // 因此它既是用户配置的真相，也不会因一次重载丢配置。
+                                 OverlayNamesOf(c))
             : s.Saved).ToArray();
 
         // 组级状态只为「有槽位承载」的组保留：没有任何卡片的死组名删掉后不得复活。
@@ -1500,6 +1527,7 @@ public sealed partial class BenchPanelViewModel : ObservableObject
                 saved.Role, message.Name, saved.SignalName, signal, Tables,
                 feedback: LatestFeedbackValue(message, signal, group.HasMux ? group.Branch : null),
                 userControlKind: saved.ControlKind);
+            ApplyOverlaySignals(card, message, saved.OverlaySignals);
             card.ValueOrArmChanged += (_, _) => OnCardChanged(group);
             // 加载/重建期间不落盘：_loadingLayout 挡 LoadLayout 的还原路径，
             // _suppressGroupSync 挡 DBC 重载重绑（HandleDbcLoaded → MaterializeUnmatchedSlots
@@ -1533,6 +1561,28 @@ public sealed partial class BenchPanelViewModel : ObservableObject
         // 打开面板/后到 DBC 物化完成：此刻才知道关心哪些帧，必须立即订阅，
         // 否则 33ms 反馈 tick 与回填都拿不到基线帧。
         EnsureSubscriptions();
+    }
+
+    /// <summary>
+    /// 卡片的叠加信号名（不含主信号）；无叠加时返回 null，让 JSON 里不写这个字段。
+    /// </summary>
+    private static IReadOnlyList<string>? OverlayNamesOf(BenchCardViewModel card)
+        => card.TrendSignalNames.Count > 1 ? card.TrendSignalNames.Skip(1).ToArray() : null;
+
+    /// <summary>
+    /// 按存档的叠加名解析当前报文里的信号定义，并装到卡片上。
+    /// 不在报文内的名字保留在槽位（写缺口），不删除——删了信号恢复后无法复位。
+    /// </summary>
+    private static void ApplyOverlaySignals(
+        BenchCardViewModel card, Message message, IReadOnlyList<string>? overlayNames)
+    {
+        if (overlayNames is not { Count: > 0 })
+        {
+            card.SetOverlaySignals(Array.Empty<string>());
+            return;
+        }
+        card.SetOverlaySignals(overlayNames);
+        card.ResolveTrendSignals(message);
     }
 
     /// <summary>存档里是否有同报文同信号的未物化槽位（只按名字，不看原始 ID）。</summary>

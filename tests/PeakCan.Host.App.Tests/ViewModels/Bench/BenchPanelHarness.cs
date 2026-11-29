@@ -192,6 +192,54 @@ internal sealed class BenchPanelHarness : IDisposable
         Vm.HandleDbcLoaded(doc);
     }
 
+    /// <summary>
+    /// 添加一张趋势监视卡并挂上叠加信号。主信号按名字在整份 DBC 里定位报文
+    /// （不硬编码 CanId：MuxA/MuxB 在 mux 报文里，SOC/Fault 在 BMS_Status 里），
+    /// 叠加信号在同一报文内按名字解析（不在报文内则该线写缺口）。
+    /// </summary>
+    public BenchCardViewModel AddTrendCardWithOverlay(string mainSignal, string overlaySignal)
+    {
+        var doc = Dbc.Current ?? throw new InvalidOperationException("DBC not loaded");
+        var owner = doc.Messages.First(m => m.Signals.Any(s => s.Name == mainSignal));
+
+        Vm.AddSignals(new[] { (owner.Id, mainSignal) }, BenchCardRole.Mon);
+        var card = Vm.Groups.SelectMany(g => g.Cards).Last(c => c.SignalName == mainSignal);
+        card.UserControlKind = BenchControlKind.Trend;
+        card.SetOverlaySignals(new[] { overlaySignal });
+        card.ResolveTrendSignals(owner);
+        return card;
+    }
+
+    /// <summary>
+    /// 按 mux 报文编码一帧推给 hub：Mode = <paramref name="mode"/>，
+    /// MuxA/MuxB 都填非零值，便于断言「哪条线被采到」。
+    /// </summary>
+    public void PushMuxBaseline(int mode)
+    {
+        // Mode 在 byte0；MuxA 在 byte1（分支 1）；MuxB 在 byte2（分支 3）。
+        var data = new byte[] { (byte)mode, 0x11, 0x22, 0, 0, 0, 0, 0 };
+        PushBaseline("BMS_Mux", data);
+    }
+
+    /// <summary>
+    /// 用同名报文、同名信号但改 StartBit 的定义重新灌 DBC 并触发重绑，
+    /// 用来制造「主信号位越界不可解码」而叠加信号仍然正常的场景。
+    /// </summary>
+    public void ReloadDbcWithSignalShift(string signalName, ushort startBit)
+    {
+        var message = StatusMessage() with
+        {
+            Signals = StatusMessage().Signals
+                .Select(s => s.Name == signalName
+                    ? Sig(s.Name, startBit, 16, factor: 0.1, max: 6553.5)
+                    : s)
+                .ToArray(),
+        };
+        var doc = Doc(message);
+        SetDbc(doc);
+        Vm.HandleDbcLoaded(doc);
+    }
+
     /// <summary>移除 hub 中全部快照，模拟「报文还没到」。</summary>
     public void DropFrameSnapshot() => Hub.Clear();
 

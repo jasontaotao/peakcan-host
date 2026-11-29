@@ -674,4 +674,69 @@ public sealed class BenchPanelViewModelCycleTests
         card.TrendBuffer.CopyTo(samples);
         return samples[^1].TimestampMs;
     }
+
+    // ---- 逐信号独立采样（phase2 §4.2）----
+
+    private static BenchTrendSample ReadLast(BenchTrendBuffer buffer)
+    {
+        var span = new BenchTrendSample[buffer.Count];
+        buffer.CopyTo(span);
+        return span[^1];
+    }
+
+    [Fact]
+    public void Overlay_Line_Samples_When_Main_Signal_Branch_Is_Inactive()
+    {
+        // MuxMessage：Mode 是 muxor（分支 1 激活 MuxA，分支 3 激活 MuxB）。
+        // 主信号选 MuxA（分支 1），叠加信号选 MuxB（分支 3）——同一时刻只有一条能解码。
+        using var h = new BenchPanelHarness();
+        var card = h.AddTrendCardWithOverlay("MuxA", "MuxB");
+        h.PushMuxBaseline(mode: 1);   // 分支 1：MuxA 有效，MuxB 未激活
+
+        h.Vm.RefreshFeedback();
+
+        card.TrendBuffers[0].Count.Should().Be(1);
+        card.TrendBuffers[1].Count.Should().Be(1, "叠加线必须也采样，哪怕它写的是缺口");
+        // 主信号（MuxA）在该分支有效；叠加线（MuxB）未激活 → 缺口。
+        var main = ReadLast(card.TrendBuffers[0]);
+        var overlay = ReadLast(card.TrendBuffers[1]);
+        main.HasValue.Should().BeTrue("MuxA 属于激活分支");
+        overlay.HasValue.Should().BeFalse("MuxB 未激活，必须记缺口而不是沿用主信号的状态");
+    }
+
+    [Fact]
+    public void Overlay_Line_Samples_When_Main_Signal_Is_Undecodable()
+    {
+        // 主信号位越界（不可解码），叠加信号正常：主信号写缺口，叠加线照常采样。
+        using var h = new BenchPanelHarness();
+        var card = h.AddTrendCardWithOverlay("SOC", "Fault");
+        h.PushBaseline(new byte[] { 0x64, 0, 0, 0, 0, 0, 0, 0 });
+        card.TrendBuffers[0].Clear();
+        card.TrendBuffers[1].Clear();
+
+        // 把主信号改成越界（StartBit 超出 8 字节）再重载。
+        h.ReloadDbcWithSignalShift("SOC", startBit: 64);
+        h.PushBaseline(new byte[] { 0x64, 0, 0, 0, 0, 0, 0, 0 });
+        h.Vm.RefreshFeedback();
+
+        ReadLast(card.TrendBuffers[0]).HasValue.Should().BeFalse("越界的主信号必须记缺口");
+        ReadLast(card.TrendBuffers[1]).HasValue.Should().BeTrue("叠加信号不受主信号越界影响");
+    }
+
+    [Fact]
+    public void Stale_Frame_Makes_All_Lines_Gap()
+    {
+        using var h = new BenchPanelHarness();
+        var card = h.AddTrendCardWithOverlay("SOC", "Fault");
+        h.PushBaseline(new byte[] { 0x64, 0, 0, 0, 0, 0, 0, 0 });
+        h.Vm.RefreshFeedback();
+        card.TrendBuffers[0].Clear();
+        card.TrendBuffers[1].Clear();
+
+        h.Advance(10_000);   // 远超停更阈值
+        h.Vm.RefreshFeedback();
+
+        ReadLast(card.TrendBuffers[0]).HasValue.Should().BeFalse("停更时全部线都不可信");
+        ReadLast(card.TrendBuffers[1]).HasValue.Should().BeFalse();
+    }
 }

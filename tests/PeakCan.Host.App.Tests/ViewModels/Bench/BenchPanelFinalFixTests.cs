@@ -612,4 +612,61 @@ public sealed class BenchPanelFinalFixTests
 
         h.Vm.Groups.Single().MuxorName.Should().Be("Mode", "组头要显示 `分支 Mode = [1 ▼]`");
     }
+
+    // ---- 槽位协议：叠加配置在保存/重载/删除后都不丢（phase2 §3.1b）----
+
+    [Fact]
+    public void CaptureLayout_Keeps_Overlay_Signals_Across_Save()
+    {
+        using var h = new BenchPanelHarness();
+        var card = h.AddMonitorCard(BenchControlKind.Trend);
+        card.SetOverlaySignals(OverlayFault);
+
+        h.Vm.SaveLayout();   // 任意一次保存
+
+        var saved = new BenchPanelStore(NullLogger<BenchPanelStore>.Instance, h.LayoutPath).Load();
+        saved.Cards.Single().OverlaySignals.Should().Equal(
+            OverlayFault,
+            "CaptureLayout 只传 5 个字段会把叠加配置抹掉");
+    }
+
+    [Fact]
+    public void Overlay_Signal_Missing_After_Reload_Degrades_To_Single_Line()
+    {
+        using var h = new BenchPanelHarness();
+        var card = h.AddMonitorCard(BenchControlKind.Trend);
+        card.SetOverlaySignals(OverlayFault);
+        card.TrendLineCount.Should().Be(2, "前置条件");
+
+        // 重载一个只剩 SOC 的 DBC。
+        h.SetDbc(BenchPanelHarness.Doc(new[]
+        {
+            (0x3A1u, "BMS_Status", "SOC"),
+        }));
+        h.Vm.HandleDbcLoaded(h.Dbc.Current!);
+
+        card.TrendLineCount.Should().Be(2, "槽位不删，保留名字以便信号恢复后复位");
+        card.TrendSignals[1].Should().BeNull("Fault 已不在 DBC 中，该线写缺口");
+        h.Vm.RefreshFeedback();
+        var span = new BenchTrendSample[card.TrendBuffers[1].Count];
+        card.TrendBuffers[1].CopyTo(span);
+        span[^1].HasValue.Should().BeFalse("缺失的叠加信号必须持续写缺口");
+    }
+
+    [Fact]
+    public void Remove_Card_Clears_Its_Slot()
+    {
+        using var h = new BenchPanelHarness();
+        var card = h.AddMonitorCard(BenchControlKind.Trend);
+        card.SetOverlaySignals(OverlayFault);
+
+        h.Vm.Remove(card);
+        h.Vm.SaveLayout();
+
+        var saved = new BenchPanelStore(NullLogger<BenchPanelStore>.Instance, h.LayoutPath).Load();
+        saved.Cards.Should().BeEmpty("删掉的卡不得因槽位残留而复活");
+    }
+
+    // CA1861：常量数组只创建一次。
+    private static readonly string[] OverlayFault = { "Fault" };
 }

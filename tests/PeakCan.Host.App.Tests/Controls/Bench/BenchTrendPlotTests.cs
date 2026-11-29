@@ -65,7 +65,7 @@ public class BenchTrendPlotTests
             var buffer = new BenchTrendBuffer(64);
             var plot = new BenchTrendPlot
             {
-                Width = 188, Height = 56, Buffer = buffer,
+                Width = 188, Height = 56, Buffers = new[] { buffer },
                 Minimum = 0, Maximum = 100, Revision = buffer.Revision,
             };
             var (window, _) = Host(plot);
@@ -87,15 +87,15 @@ public class BenchTrendPlotTests
         RunSta(() =>
         {
             var buffer = new BenchTrendBuffer(64);
-            var plot = new BenchTrendPlot { Width = 188, Height = 56, Buffer = buffer };
+            var plot = new BenchTrendPlot { Width = 188, Height = 56, Buffers = new[] { buffer } };
             var (window, _) = Host(plot);
 
-            var reference = plot.Buffer;
+            var reference = plot.Buffers[0];
             buffer.Append(1000, 1, true);
             plot.Revision = buffer.Revision;
             Pump();
 
-            plot.Buffer.Should().BeSameAs(reference, "引用恒定，不逐拍更换");
+            plot.Buffers[0].Should().BeSameAs(reference, "引用恒定，不逐拍更换");
             window.Close();
         });
     }
@@ -108,7 +108,7 @@ public class BenchTrendPlotTests
             var plot = new BenchTrendPlot
             {
                 Width = 188, Height = 56,
-                Buffer = new BenchTrendBuffer(64),
+                Buffers = new[] { new BenchTrendBuffer(64) },
                 Minimum = 0, Maximum = 100,
             };
             var (window, _) = Host(plot);
@@ -134,7 +134,7 @@ public class BenchTrendPlotTests
 
             var plot = new BenchTrendPlot
             {
-                Width = 188, Height = 56, Buffer = buffer,
+                Width = 188, Height = 56, Buffers = new[] { buffer },
                 Minimum = 0, Maximum = 100, Revision = buffer.Revision,
             };
             var (window, _) = Host(plot);
@@ -157,7 +157,7 @@ public class BenchTrendPlotTests
 
             var plot = new BenchTrendPlot
             {
-                Width = 188, Height = 56, Buffer = buffer,
+                Width = 188, Height = 56, Buffers = new[] { buffer },
                 Minimum = 0, Maximum = 100, Revision = buffer.Revision,
             };
             var (window, _) = Host(plot);
@@ -177,7 +177,7 @@ public class BenchTrendPlotTests
             buffer.Append(1000, 10, true);
             var plot = new BenchTrendPlot
             {
-                Width = 188, Height = 56, Buffer = buffer,
+                Width = 188, Height = 56, Buffers = new[] { buffer },
                 Minimum = 0, Maximum = 100, Revision = buffer.Revision,
             };
             var (window, _) = Host(plot);
@@ -207,7 +207,7 @@ public class BenchTrendPlotTests
 
             var plot = new BenchTrendPlot
             {
-                Width = 188, Height = 56, Buffer = buffer,
+                Width = 188, Height = 56, Buffers = new[] { buffer },
                 Minimum = 0, Maximum = 100, Revision = buffer.Revision,
                 WindowMs = 30_000,
             };
@@ -265,13 +265,13 @@ public class BenchTrendPlotTests
             var plot = new BenchTrendPlot
             {
                 Minimum = 0, Maximum = 100,
-                Buffer = new BenchTrendBuffer(64),
+                Buffers = new[] { new BenchTrendBuffer(64) },
             };
 
             var plan = plot.BuildTrendPlan(188, 56);
 
             plan.Should().NotBeNull("缓冲为空时量程虚线仍要画");
-            plan!.Value.Segments.Should().BeEmpty();
+            plan!.Value.Lines[0].Segments.Should().BeEmpty();
             plan.Value.TotalPointCount.Should().Be(0);
         });
     }
@@ -281,12 +281,12 @@ public class BenchTrendPlotTests
     {
         RunSta(() =>
         {
-            var plot = new BenchTrendPlot { Minimum = 0, Maximum = 100, Buffer = null };
+            var plot = new BenchTrendPlot { Minimum = 0, Maximum = 100, Buffers = null };
 
             var plan = plot.BuildTrendPlan(188, 56);
 
             plan.Should().NotBeNull();
-            plan!.Value.Segments.Should().BeEmpty();
+            plan!.Value.Lines.Should().BeEmpty("没有缓冲就没有线，但量程虚线仍要画");
             plan.Value.TotalPointCount.Should().Be(0);
         });
     }
@@ -304,14 +304,14 @@ public class BenchTrendPlotTests
             buffer.Append(1000, 50, true);
             var plot = new BenchTrendPlot
             {
-                Minimum = 0, Maximum = 100, Buffer = buffer, DisplayState = state,
+                Minimum = 0, Maximum = 100, Buffers = new[] { buffer }, DisplayState = state,
                 LineBrush = Brushes.Red, StaleLineBrush = Brushes.Blue,
             };
 
             var plan = plot.BuildTrendPlan(188, 56);
 
             plan.Should().NotBeNull();
-            plan!.Value.LineBrush.Should().Be(gray ? Brushes.Blue : Brushes.Red,
+            plan!.Value.Lines[0].Brush.Should().Be(gray ? Brushes.Blue : Brushes.Red,
                 "趋势显示历史：非正常态不隐藏曲线，只转灰");
         });
     }
@@ -328,12 +328,12 @@ public class BenchTrendPlotTests
 
             var plot = new BenchTrendPlot
             {
-                Minimum = 0, Maximum = 100, Buffer = buffer,
+                Minimum = 0, Maximum = 100, Buffers = new[] { buffer },
             };
 
             var plan = plot.BuildTrendPlan(188, 56);
 
-            plan!.Value.Segments.Should().HaveCount(2, "非有限值与缺口同样断线");
+            plan!.Value.Lines[0].Segments.Should().HaveCount(2, "非有限值与缺口同样断线");
             plan.Value.TotalPointCount.Should().Be(2);
         });
     }
@@ -349,13 +349,13 @@ public class BenchTrendPlotTests
 
             var plot = new BenchTrendPlot
             {
-                Minimum = 0, Maximum = 100, Buffer = buffer,
+                Minimum = 0, Maximum = 100, Buffers = new[] { buffer },
             };
 
             var plan = plot.BuildTrendPlan(188, 56);
 
-            plan!.Value.Segments.Should().NotBeEmpty();
-            foreach (var segment in plan.Value.Segments)
+            plan!.Value.Lines[0].Segments.Should().NotBeEmpty();
+            foreach (var segment in plan.Value.Lines[0].Segments)
                 segment.Geometry.IsFrozen.Should().BeTrue("计划交给 OnRender 前必须冻结");
         });
     }
@@ -371,15 +371,15 @@ public class BenchTrendPlotTests
 
             var plot = new BenchTrendPlot
             {
-                Minimum = 0, Maximum = 100, Buffer = buffer, WindowMs = 0,
+                Minimum = 0, Maximum = 100, Buffers = new[] { buffer }, WindowMs = 0,
             };
 
             var plan = plot.BuildTrendPlan(188, 56);
 
             plan.Should().NotBeNull();
-            plan!.Value.Segments.Should().HaveCount(1, "WindowMs<=0 时只留最新样本，不得除零");
+            plan!.Value.Lines[0].Segments.Should().HaveCount(1, "WindowMs<=0 时只留最新样本，不得除零");
             plan.Value.TotalPointCount.Should().Be(1);
-            foreach (var segment in plan.Value.Segments)
+            foreach (var segment in plan.Value.Lines[0].Segments)
             {
                 var bounds = segment.Geometry.Bounds;
                 double.IsFinite(bounds.X).Should().BeTrue();
@@ -401,12 +401,12 @@ public class BenchTrendPlotTests
 
             var plot = new BenchTrendPlot
             {
-                Minimum = 0, Maximum = 100, Buffer = buffer, WindowMs = 30_000,
+                Minimum = 0, Maximum = 100, Buffers = new[] { buffer }, WindowMs = 30_000,
             };
 
             var plan = plot.BuildTrendPlan(188, 56);
 
-            foreach (var segment in plan!.Value.Segments)
+            foreach (var segment in plan!.Value.Lines[0].Segments)
             {
                 var bounds = segment.Geometry.Bounds;
                 bounds.Left.Should().BeGreaterThanOrEqualTo(0);
@@ -431,16 +431,16 @@ public class BenchTrendPlotTests
 
             var plot = new BenchTrendPlot
             {
-                Minimum = 0, Maximum = 100, WindowMs = 30_000, Buffer = buffer,
+                Minimum = 0, Maximum = 100, WindowMs = 30_000, Buffers = new[] { buffer },
             };
 
             var plan = plot.BuildTrendPlan(188, 56);
 
             plan.Should().NotBeNull();
-            plan!.Value.Segments.Should().HaveCount(2);
+            plan!.Value.Lines[0].Segments.Should().HaveCount(2);
 
-            var first = plan.Value.Segments[0];
-            var second = plan.Value.Segments[1];
+            var first = plan.Value.Lines[0].Segments[0];
+            var second = plan.Value.Lines[0].Segments[1];
 
             first.PointCount.Should().Be(2, "缺口前的两个有效点");
             second.PointCount.Should().Be(2, "缺口后的两个有效点");
@@ -472,13 +472,13 @@ public class BenchTrendPlotTests
 
             var plot = new BenchTrendPlot
             {
-                Minimum = 0, Maximum = 100, WindowMs = 30_000, Buffer = buffer,
+                Minimum = 0, Maximum = 100, WindowMs = 30_000, Buffers = new[] { buffer },
             };
 
             var plan = plot.BuildTrendPlan(188, 56);
 
-            plan!.Value.Segments.Should().ContainSingle("首/尾缺口不产生空段");
-            plan.Value.Segments[0].PointCount.Should().Be(2);
+            plan!.Value.Lines[0].Segments.Should().ContainSingle("首/尾缺口不产生空段");
+            plan.Value.Lines[0].Segments[0].PointCount.Should().Be(2);
         });
     }
 
@@ -493,13 +493,13 @@ public class BenchTrendPlotTests
 
             var plot = new BenchTrendPlot
             {
-                Minimum = 0, Maximum = 100, WindowMs = 30_000, Buffer = buffer,
+                Minimum = 0, Maximum = 100, WindowMs = 30_000, Buffers = new[] { buffer },
             };
 
             var plan = plot.BuildTrendPlan(188, 56);
 
             plan.Should().NotBeNull("量程虚线仍要画");
-            plan!.Value.Segments.Should().BeEmpty();
+            plan!.Value.Lines[0].Segments.Should().BeEmpty();
         });
     }
 
@@ -514,7 +514,7 @@ public class BenchTrendPlotTests
 
             var plot = new BenchTrendPlot
             {
-                Minimum = 0, Maximum = 100, WindowMs = 30_000, Buffer = buffer,
+                Minimum = 0, Maximum = 100, WindowMs = 30_000, Buffers = new[] { buffer },
             };
             plot.BuildTrendPlan(188, 56);
 
@@ -534,6 +534,140 @@ public class BenchTrendPlotTests
 
             plot.RenderCount.Should().Be(0, "量程无效时 BuildTrendPlan 返回 null，不绘制也不计数");
             window.Close();
+        });
+    }
+
+    // ---- 多线渲染与常驻图例（phase2 §5.4）----
+
+    private static BenchTrendPlot SinglePlot(
+        BenchTrendBuffer buffer, double min = 0, double max = 100)
+        => new()
+        {
+            Width = 188, Height = 56, Minimum = min, Maximum = max,
+            Buffers = new[] { buffer }, SignalNames = new[] { "SOC" },
+        };
+
+    // CA1861：常量数组只创建一次。
+    private static readonly string[] GapLineNames = { "A", "B" };
+
+    private static BenchTrendPlot MultiLinePlot(int lineCount)
+    {
+        var buffers = Enumerable.Range(0, lineCount)
+            .Select(_ => new BenchTrendBuffer(16)).ToArray();
+        foreach (var b in buffers)
+            for (var i = 0; i < 5; i++) b.Append(i * 100L, 20, true);
+        return new BenchTrendPlot
+        {
+            Width = 188, Height = 56, Minimum = 0, Maximum = 100,
+            Buffers = buffers,
+            SignalNames = Enumerable.Range(0, lineCount).Select(i => $"S{i}").ToArray(),
+        };
+    }
+
+    [Fact]
+    public void Four_Lines_Render_With_Four_Distinct_Brushes()
+    {
+        RunSta(() =>
+        {
+            var plot = MultiLinePlot(lineCount: 4);
+            // DisplayState 默认 NoData，会让所有线转灰——必须先置 Normal 才能验颜色区分。
+            plot.DisplayState = BenchDisplayState.Normal;
+            // 四个画笔都设成非兜底值：LineBrush/OverlayBrush* 的默认值都是 SteelBlue，
+            // 不显式设的话「四条互不相同」这条会因全取兜底值而假绿。
+            plot.LineBrush = Brushes.Red;
+            plot.OverlayBrush2 = Brushes.Green;
+            plot.OverlayBrush3 = Brushes.Orange;
+            plot.OverlayBrush4 = Brushes.Purple;
+
+            var plan = plot.BuildTrendPlan(188, 56)!.Value;
+
+            plan.Lines.Should().HaveCount(4);
+            plan.Lines.Select(l => l.Brush)
+                .Distinct(ReferenceEqualityComparer.Instance)
+                .Should().HaveCount(4, "四条线必须用不同画笔，全绑同一个 key 时这里红");
+            plan.Lines.Select(l => l.Brush).Should().NotContain(Brushes.SteelBlue,
+                "前置证伪：四条都取了 DP 兜底默认值（SteelBlue）时上面那条仍会绿");
+        });
+    }
+
+    [Fact]
+    public void Gap_In_One_Line_Does_Not_Split_Another()
+    {
+        RunSta(() =>
+        {
+            var a = new BenchTrendBuffer(16);
+            var b = new BenchTrendBuffer(16);
+            for (var i = 0; i < 5; i++) a.Append(i * 100L, 10, true);
+            b.Append(0, 10, true);
+            b.Append(100, 0, false);   // 缺口
+            b.Append(200, 10, true);
+            b.Append(300, 10, true);
+            b.Append(400, 10, true);
+
+            var plot = new BenchTrendPlot
+            {
+                Width = 188, Height = 56, Minimum = 0, Maximum = 100,
+                Buffers = new[] { a, b }, SignalNames = GapLineNames,
+            };
+            var plan = plot.BuildTrendPlan(188, 56)!.Value;
+
+            plan.Lines[0].Segments.Should().HaveCount(1, "A 没有缺口，一段画完");
+            plan.Lines[1].Segments.Should().HaveCount(2, "B 的缺口把它断成两段");
+        });
+    }
+
+    [Fact]
+    public void Legend_Has_One_Row_Per_Line_With_Name_And_Value()
+    {
+        RunSta(() =>
+        {
+            var plot = MultiLinePlot(lineCount: 3);
+            var plan = plot.BuildTrendPlan(188, 56)!.Value;
+
+            plan.Legend.Should().HaveCount(3);
+            plan.Legend.Select(r => r.Name).Should().Equal("S0", "S1", "S2");
+            plan.Legend.Should().OnlyContain(r => r.Value.Length > 0);
+        });
+    }
+
+    [Fact]
+    public void Legend_Falls_Back_To_Single_Row_When_Four_Rows_Do_Not_Fit()
+    {
+        RunSta(() =>
+        {
+            // 用极小高度逼出退化分支。LegendRowHeight = 12：
+            // height 10 → (int)(10/12) = 0 → Math.Max(1,0) = 1 行，4 行放不下。
+            var plot = MultiLinePlot(lineCount: 4);
+            var plan = plot.BuildTrendPlan(188, 10)!.Value;
+
+            plan.Legend.Should().HaveCount(1, "放不下时退化为只显示主信号读数");
+            plan.Legend[0].Name.Should().Be("S0");
+        });
+    }
+
+    [Fact]
+    public void Plan_Allocation_Scales_Linearly_Not_Quadratically()
+    {
+        RunSta(() =>
+        {
+            var single = MultiLinePlot(1);
+            var quad = MultiLinePlot(4);
+            single.BuildTrendPlan(188, 56);   // 预热：让复用数组扩到 Capacity
+            quad.BuildTrendPlan(188, 56);
+
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            var b0 = GC.GetAllocatedBytesForCurrentThread();
+            for (var i = 0; i < 100; i++) single.BuildTrendPlan(188, 56);
+            var b1 = GC.GetAllocatedBytesForCurrentThread();
+            for (var i = 0; i < 100; i++) quad.BuildTrendPlan(188, 56);
+            var b2 = GC.GetAllocatedBytesForCurrentThread();
+
+            var singleCost = b1 - b0;
+            var quadCost = b2 - b1;
+            quadCost.Should().BeLessThan(singleCost * 4 + 200_000,
+                "四条线的分配不得超过单线的四倍加固定容差；测绝对值是否为 0 做不到，也不该测");
         });
     }
 }

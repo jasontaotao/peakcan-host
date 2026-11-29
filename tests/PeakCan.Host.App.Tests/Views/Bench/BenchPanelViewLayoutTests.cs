@@ -236,4 +236,105 @@ public class BenchPanelViewLayoutTests
             items[1].Should().BeOfType<Separator>();
         });
     }
+
+    // ---- 叠加信号子菜单（phase2 §5.3）----
+
+    /// <summary>主信号 SOC + 同报文另三个信号 Fault/Temp/Extra。</summary>
+    private static BenchCardViewModel OverlayCard(BenchCardRole role = BenchCardRole.Mon)
+        => new(role, "BMS_Status", "SOC",
+            new Signal("SOC", 0, 16, ByteOrder.LittleEndian, ValueType.Unsigned,
+                1, 0, 0, 100, "%", Array.Empty<string>()),
+            null, feedback: 42.0);
+
+    private static Message OverlayMessage() => new(
+        0x3A1u, "BMS_Status", 8, "ECU",
+        new[]
+        {
+            new Signal("SOC", 0, 16, ByteOrder.LittleEndian, ValueType.Unsigned,
+                1, 0, 0, 100, "%", Array.Empty<string>()),
+            new Signal("Fault", 16, 8, ByteOrder.LittleEndian, ValueType.Unsigned,
+                1, 0, 0, 255, "", Array.Empty<string>()),
+            new Signal("Temp", 24, 8, ByteOrder.LittleEndian, ValueType.Unsigned,
+                1, 0, 0, 255, "", Array.Empty<string>()),
+            new Signal("Extra", 32, 8, ByteOrder.LittleEndian, ValueType.Unsigned,
+                1, 0, 0, 255, "", Array.Empty<string>()),
+        },
+        false, null);
+
+    [Fact]
+    public void Overlay_Menu_Lists_Only_Same_Message_Signals_And_Disables_At_Four()
+    {
+        RunSta(() =>
+        {
+            var card = OverlayCard();
+
+            var menu = BenchPanelView.BuildOverlayMenu(card, OverlayMessage());
+
+            var headers = menu.Items.OfType<MenuItem>().Select(i => i.Header.ToString()).ToArray();
+            headers.Should().NotContain("SOC", "主信号不能叠加自己");
+            headers.Should().Contain(ThreeOverlays);
+        });
+    }
+
+    [Fact]
+    public void Overlay_Menu_Disables_Adding_When_Four_Lines_Reached()
+    {
+        RunSta(() =>
+        {
+            // 报文里共 4 个非 muxor 信号（SOC/Fault/Temp/Extra）。主信号 SOC + 3 条叠加
+            // = 4 线满，此时菜单里每一项都已勾选，没有「可新增」的项。
+            // 要验「新增被禁」，必须让报文里存在第 5 个候选信号。
+            var card = OverlayCard();
+            card.SetOverlaySignals(ThreeOverlays);
+            card.ResolveTrendSignals(FiveSignalMessage());
+            card.TrendLineCount.Should().Be(4, "前置条件：已到 4 条线上限");
+
+            var menu = BenchPanelView.BuildOverlayMenu(card, FiveSignalMessage());
+            var candidates = menu.Items.OfType<MenuItem>().ToArray();
+
+            var extra = candidates.Single(i => Equals(i.Header, "Spare"));
+            extra.IsChecked.Should().BeFalse("前置条件：Spare 未勾选");
+            extra.IsEnabled.Should().BeFalse("已到 4 条线上限，第 5 个必须禁用");
+            extra.ToolTip!.ToString().Should().Contain("4", "禁用原因必须写明，否则用户不知道为什么点不动");
+        });
+    }
+
+    [Fact]
+    public void Overlay_Menu_Keeps_Checked_Items_Enabled_At_Limit()
+    {
+        // 到上限时已勾选的项必须仍可点（点它是「移除」），否则用户被锁死在 4 条线上。
+        RunSta(() =>
+        {
+            var card = OverlayCard();
+            card.SetOverlaySignals(ThreeOverlays);
+            card.ResolveTrendSignals(OverlayMessage());
+
+            var menu = BenchPanelView.BuildOverlayMenu(card, OverlayMessage());
+            var checkedItems = menu.Items.OfType<MenuItem>().Where(i => i.IsChecked).ToArray();
+
+            checkedItems.Should().HaveCount(3);
+            checkedItems.Should().OnlyContain(i => i.IsEnabled, "已勾选项要能点掉");
+        });
+    }
+
+    /// <summary>五个非 muxor 信号：够验「4 线上限时第 5 个候选被禁用」。</summary>
+    private static Message FiveSignalMessage() => new(
+        0x3A1u, "BMS_Status", 8, "ECU",
+        new[]
+        {
+            new Signal("SOC", 0, 16, ByteOrder.LittleEndian, ValueType.Unsigned,
+                1, 0, 0, 100, "%", Array.Empty<string>()),
+            new Signal("Fault", 16, 8, ByteOrder.LittleEndian, ValueType.Unsigned,
+                1, 0, 0, 255, "", Array.Empty<string>()),
+            new Signal("Temp", 24, 8, ByteOrder.LittleEndian, ValueType.Unsigned,
+                1, 0, 0, 255, "", Array.Empty<string>()),
+            new Signal("Extra", 32, 8, ByteOrder.LittleEndian, ValueType.Unsigned,
+                1, 0, 0, 255, "", Array.Empty<string>()),
+            new Signal("Spare", 40, 8, ByteOrder.LittleEndian, ValueType.Unsigned,
+                1, 0, 0, 255, "", Array.Empty<string>()),
+        },
+        false, null);
+
+    // CA1861：常量数组只创建一次。
+    private static readonly string[] ThreeOverlays = { "Fault", "Temp", "Extra" };
 }

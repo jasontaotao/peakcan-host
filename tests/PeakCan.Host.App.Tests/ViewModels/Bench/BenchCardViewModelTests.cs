@@ -752,4 +752,64 @@ public class BenchCardViewModelTests
         card.DisplayState.Should().Be(BenchDisplayState.Undecodable,
             "不可解码必须压过停更，否则控件会把旧指针灰显出来");
     }
+
+    // ---- 多信号叠加（phase2 §4）----
+
+    private static BenchCardViewModel MonCard()
+        => new(BenchCardRole.Mon, "BMS_Status", "SOC", Sig(), null, feedback: 42.0);
+
+    [Fact]
+    public void Single_Signal_Card_Has_One_Buffer()
+    {
+        var card = MonCard();
+
+        card.TrendLineCount.Should().Be(1);
+        card.TrendSignalNames.Should().Equal("SOC");
+        card.TrendBuffer.Should().BeSameAs(card.TrendBuffers[0], "一期单信号路径必须仍然成立");
+    }
+
+    [Fact]
+    public void Set_Overlay_Signals_Adds_Buffers_And_Keeps_Card_Identity()
+    {
+        var card = MonCard();
+        var before = card.Value;
+
+        card.SetOverlaySignals(OverlayNames);
+
+        card.TrendLineCount.Should().Be(3);
+        card.TrendSignalNames.Should().Equal("SOC", "Fault", "Temp");
+        card.Value.Should().Be(before, "改叠加信号不得动设值");
+        card.TrendBuffer.Should().BeSameAs(card.TrendBuffers[0], "主信号仍是第 0 条线");
+    }
+
+    [Fact]
+    public void Set_Overlay_Signals_Clears_History_Of_All_Lines()
+    {
+        var card = MonCard();
+        card.SetOverlaySignals(OneOverlay);
+        card.TrendBuffers[0].Append(1000, 1, true);
+        card.TrendBuffers[1].Append(1000, 2, true);
+
+        card.SetOverlaySignals(OtherOverlay);
+
+        card.TrendBuffers[0].Count.Should().Be(0, "值域可能变，旧样本不可比");
+        card.TrendBuffers[1].Count.Should().Be(0);
+    }
+
+    [Fact]
+    public void Set_Overlay_Signals_To_Empty_Returns_To_Single_Line()
+    {
+        var card = MonCard();
+        card.SetOverlaySignals(OneOverlay);
+
+        card.SetOverlaySignals(Array.Empty<string>());
+
+        card.TrendLineCount.Should().Be(1);
+        card.TrendSignalNames.Should().Equal("SOC");
+    }
+
+    // CA1861：常量数组只创建一次。
+    private static readonly string[] OverlayNames = { "Fault", "Temp" };
+    private static readonly string[] OneOverlay = { "Fault" };
+    private static readonly string[] OtherOverlay = { "Temp" };
 }
