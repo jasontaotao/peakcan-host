@@ -173,6 +173,37 @@
             </StackPanel>
         </DataTemplate>
 
+        <!-- 控制卡的可编辑形态（phase2 §7.1）。与监视卡的只读模板物理分离：
+             只读控件永远没有写路径，这是防误发的边界。锁定是默认态，
+             用户点「解锁」后才可拖拽；五条自动锁回路径在控件基类里。 -->
+        <DataTemplate x:Key="EditableGaugeCardBody">
+            <StackPanel>
+                <benchctl:BenchEditableGauge Width="188" Height="64"
+                                             Value="{Binding Value, Mode=TwoWay}"
+                                             Minimum="{Binding Signal.Min, FallbackValue=0}"
+                                             Maximum="{Binding Signal.Max, FallbackValue=1}"
+                                             IsUnlocked="{Binding IsGraphicallyUnlocked, Mode=TwoWay}"
+                                             NeedleBrush="{DynamicResource InstrumentGaugeNeedle}"
+                                             ArcBrush="{DynamicResource InstrumentGaugeArc}"
+                                             LockBrush="{DynamicResource InstrumentLock}"
+                                             TextBrush="{DynamicResource InstrumentGaugeArc}"
+                                             FontSize="9" />
+            </StackPanel>
+        </DataTemplate>
+
+        <DataTemplate x:Key="EditableBarCardBody">
+            <StackPanel>
+                <benchctl:BenchEditableBar Width="188" Height="28"
+                                           Value="{Binding Value, Mode=TwoWay}"
+                                           Minimum="{Binding Signal.Min, FallbackValue=0}"
+                                           Maximum="{Binding Signal.Max, FallbackValue=1}"
+                                           IsUnlocked="{Binding IsGraphicallyUnlocked, Mode=TwoWay}"
+                                           FillBrush="{DynamicResource InstrumentBarFill}"
+                                           TrackBrush="{DynamicResource InstrumentBarTrack}"
+                                           LockBrush="{DynamicResource InstrumentLock}" />
+            </StackPanel>
+        </DataTemplate>
+
         <!-- ========== 单卡 ========== -->
 
         <DataTemplate x:Key="BenchCardTemplate">
@@ -317,6 +348,22 @@
                                     <DataTrigger Binding="{Binding IsMismatched}" Value="True">
                                         <Setter Property="Visibility" Value="Collapsed" />
                                     </DataTrigger>
+                                    <!-- 控制卡选了 Gauge/Bar：值由可编辑图形控件承担，
+                                         再留一个数值框就是两个入口改同一个值，容易不同步。 -->
+                                    <MultiDataTrigger>
+                                        <MultiDataTrigger.Conditions>
+                                            <Condition Binding="{Binding Role}" Value="Ctrl" />
+                                            <Condition Binding="{Binding EffectiveControlKind}" Value="Gauge" />
+                                        </MultiDataTrigger.Conditions>
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                    </MultiDataTrigger>
+                                    <MultiDataTrigger>
+                                        <MultiDataTrigger.Conditions>
+                                            <Condition Binding="{Binding Role}" Value="Ctrl" />
+                                            <Condition Binding="{Binding EffectiveControlKind}" Value="Bar" />
+                                        </MultiDataTrigger.Conditions>
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                    </MultiDataTrigger>
                                 </Style.Triggers>
                             </Style>
                         </ContentControl.Style>
@@ -347,6 +394,28 @@
                                         </MultiDataTrigger.Conditions>
                                         <Setter Property="Visibility" Value="Visible" />
                                     </MultiDataTrigger>
+                                    <!-- 控制卡 + 选了 Gauge/Bar：显示可编辑控件（phase2 §7.1）。
+                                         放在监视卡触发之后，靠「后写胜出」覆盖 Visibility。 -->
+                                    <MultiDataTrigger>
+                                        <MultiDataTrigger.Conditions>
+                                            <Condition Binding="{Binding Role}" Value="Ctrl" />
+                                            <Condition Binding="{Binding IsMismatched}" Value="False" />
+                                            <Condition Binding="{Binding IsSendable}" Value="True" />
+                                            <Condition Binding="{Binding EffectiveControlKind}" Value="Gauge" />
+                                        </MultiDataTrigger.Conditions>
+                                        <Setter Property="Visibility" Value="Visible" />
+                                        <Setter Property="ContentTemplate" Value="{StaticResource EditableGaugeCardBody}" />
+                                    </MultiDataTrigger>
+                                    <MultiDataTrigger>
+                                        <MultiDataTrigger.Conditions>
+                                            <Condition Binding="{Binding Role}" Value="Ctrl" />
+                                            <Condition Binding="{Binding IsMismatched}" Value="False" />
+                                            <Condition Binding="{Binding IsSendable}" Value="True" />
+                                            <Condition Binding="{Binding EffectiveControlKind}" Value="Bar" />
+                                        </MultiDataTrigger.Conditions>
+                                        <Setter Property="Visibility" Value="Visible" />
+                                        <Setter Property="ContentTemplate" Value="{StaticResource EditableBarCardBody}" />
+                                    </MultiDataTrigger>
                                     <MultiDataTrigger>
                                         <MultiDataTrigger.Conditions>
                                             <Condition Binding="{Binding Role}" Value="Mon" />
@@ -356,15 +425,29 @@
                                         </MultiDataTrigger.Conditions>
                                         <Setter Property="Visibility" Value="Collapsed" />
                                     </MultiDataTrigger>
-                                    <DataTrigger Binding="{Binding EffectiveControlKind}" Value="Gauge">
+                                    <!-- 只读模板只给监视卡：控制卡选同一形态时要走可编辑模板，
+                                         无条件命中会把上面的选择覆盖回只读控件。 -->
+                                    <MultiDataTrigger>
+                                        <MultiDataTrigger.Conditions>
+                                            <Condition Binding="{Binding Role}" Value="Mon" />
+                                            <Condition Binding="{Binding EffectiveControlKind}" Value="Gauge" />
+                                        </MultiDataTrigger.Conditions>
                                         <Setter Property="ContentTemplate" Value="{StaticResource GaugeCardBody}" />
-                                    </DataTrigger>
-                                    <DataTrigger Binding="{Binding EffectiveControlKind}" Value="Bar">
+                                    </MultiDataTrigger>
+                                    <MultiDataTrigger>
+                                        <MultiDataTrigger.Conditions>
+                                            <Condition Binding="{Binding Role}" Value="Mon" />
+                                            <Condition Binding="{Binding EffectiveControlKind}" Value="Bar" />
+                                        </MultiDataTrigger.Conditions>
                                         <Setter Property="ContentTemplate" Value="{StaticResource BarCardBody}" />
-                                    </DataTrigger>
-                                    <DataTrigger Binding="{Binding EffectiveControlKind}" Value="Trend">
+                                    </MultiDataTrigger>
+                                    <MultiDataTrigger>
+                                        <MultiDataTrigger.Conditions>
+                                            <Condition Binding="{Binding Role}" Value="Mon" />
+                                            <Condition Binding="{Binding EffectiveControlKind}" Value="Trend" />
+                                        </MultiDataTrigger.Conditions>
                                         <Setter Property="ContentTemplate" Value="{StaticResource TrendCardBody}" />
-                                    </DataTrigger>
+                                    </MultiDataTrigger>
                                 </Style.Triggers>
                             </Style>
                         </ContentControl.Style>

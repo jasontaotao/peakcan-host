@@ -20,7 +20,7 @@ namespace PeakCan.Host.App.Controls.Bench;
 /// 保证「拖到某个位置」与「画出的指针位置」严格对应。
 /// </para>
 /// </summary>
-public sealed class BenchEditableGauge : FrameworkElement
+public sealed class BenchEditableGauge : BenchEditableControlBase
 {
     /// <summary>半圆直径硬上限，与 <see cref="BenchGauge"/> 一致（spec §4.3）。</summary>
     private const double MaxDiameter = 128;
@@ -43,10 +43,6 @@ public sealed class BenchEditableGauge : FrameworkElement
     public static readonly DependencyProperty MaximumProperty = DependencyProperty.Register(
         nameof(Maximum), typeof(double), typeof(BenchEditableGauge),
         new FrameworkPropertyMetadata(100.0, FrameworkPropertyMetadataOptions.AffectsRender));
-
-    public static readonly DependencyProperty IsUnlockedProperty = DependencyProperty.Register(
-        nameof(IsUnlocked), typeof(bool), typeof(BenchEditableGauge),
-        new FrameworkPropertyMetadata(false, FrameworkPropertyMetadataOptions.AffectsRender));
 
     public static readonly DependencyProperty NeedleBrushProperty = DependencyProperty.Register(
         nameof(NeedleBrush), typeof(Brush), typeof(BenchEditableGauge),
@@ -85,13 +81,6 @@ public sealed class BenchEditableGauge : FrameworkElement
     {
         get => (double)GetValue(MaximumProperty);
         set => SetValue(MaximumProperty, value);
-    }
-
-    /// <summary>解锁态。默认 false——锁定是唯一安全的初始状态。</summary>
-    public bool IsUnlocked
-    {
-        get => (bool)GetValue(IsUnlockedProperty);
-        set => SetValue(IsUnlockedProperty, value);
     }
 
     public Brush NeedleBrush
@@ -165,15 +154,9 @@ public sealed class BenchEditableGauge : FrameworkElement
         return lo + fraction * (hi - lo);
     }
 
-    /// <summary>
-    /// 在给定位置应用一次指针移动（拖拽路径的唯一入口）。
-    /// 锁定态直接返回——这是防误触的唯一守卫，删掉它整组锁定测试都会变红。
-    /// </summary>
-    internal void ApplyPointer(Point point)
-    {
-        if (!IsUnlocked) return;
-        Value = ValueAtPoint(point);
-    }
+    /// <summary>把坐标换算成值并写入。锁定判定在基类 <see cref="BenchEditableControlBase.ApplyPointer"/>。</summary>
+    private protected override void ApplyPointerCore(Point point)
+        => Value = ValueAtPoint(point);
 
     protected override void OnRender(DrawingContext drawingContext)
     {
@@ -232,27 +215,4 @@ public sealed class BenchEditableGauge : FrameworkElement
         return true;
     }
 
-    protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
-    {
-        base.OnMouseLeftButtonDown(e);
-        // 锁定：不捕获、不改值、不标记已处理——让事件继续冒泡给卡片（选中卡仍要工作）。
-        if (!IsUnlocked) return;
-
-        CaptureMouse();
-        ApplyPointer(e.GetPosition(this));
-        e.Handled = true;
-    }
-
-    protected override void OnMouseMove(MouseEventArgs e)
-    {
-        base.OnMouseMove(e);
-        if (!IsUnlocked || !IsMouseCaptured) return;
-        ApplyPointer(e.GetPosition(this));
-    }
-
-    protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
-    {
-        base.OnMouseLeftButtonUp(e);
-        if (IsMouseCaptured) ReleaseMouseCapture();
-    }
 }

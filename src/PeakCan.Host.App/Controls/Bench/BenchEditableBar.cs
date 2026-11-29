@@ -11,7 +11,7 @@ namespace PeakCan.Host.App.Controls.Bench;
 /// 换算比表盘简单：值沿 x 轴线性映射，左端 = 最小值，右端 = 最大值。
 /// </para>
 /// </summary>
-public sealed class BenchEditableBar : FrameworkElement
+public sealed class BenchEditableBar : BenchEditableControlBase
 {
     public static readonly DependencyProperty ValueProperty = DependencyProperty.Register(
         nameof(Value), typeof(double), typeof(BenchEditableBar),
@@ -28,10 +28,6 @@ public sealed class BenchEditableBar : FrameworkElement
     public static readonly DependencyProperty MaximumProperty = DependencyProperty.Register(
         nameof(Maximum), typeof(double), typeof(BenchEditableBar),
         new FrameworkPropertyMetadata(100.0, FrameworkPropertyMetadataOptions.AffectsRender));
-
-    public static readonly DependencyProperty IsUnlockedProperty = DependencyProperty.Register(
-        nameof(IsUnlocked), typeof(bool), typeof(BenchEditableBar),
-        new FrameworkPropertyMetadata(false, FrameworkPropertyMetadataOptions.AffectsRender));
 
     public static readonly DependencyProperty FillBrushProperty = DependencyProperty.Register(
         nameof(FillBrush), typeof(Brush), typeof(BenchEditableBar),
@@ -61,12 +57,6 @@ public sealed class BenchEditableBar : FrameworkElement
     {
         get => (double)GetValue(MaximumProperty);
         set => SetValue(MaximumProperty, value);
-    }
-
-    public bool IsUnlocked
-    {
-        get => (bool)GetValue(IsUnlockedProperty);
-        set => SetValue(IsUnlockedProperty, value);
     }
 
     public Brush FillBrush
@@ -112,12 +102,9 @@ public sealed class BenchEditableBar : FrameworkElement
         return lo + fraction * (hi - lo);
     }
 
-    /// <summary>指针移动的唯一入口。锁定态直接返回——防误触的唯一守卫。</summary>
-    internal void ApplyPointer(Point point)
-    {
-        if (!IsUnlocked) return;
-        Value = ValueAtPoint(point);
-    }
+    /// <summary>把坐标换算成值并写入。锁定判定在基类 <see cref="BenchEditableControlBase.ApplyPointer"/>。</summary>
+    private protected override void ApplyPointerCore(Point point)
+        => Value = ValueAtPoint(point);
 
     protected override void OnRender(DrawingContext drawingContext)
     {
@@ -150,27 +137,4 @@ public sealed class BenchEditableBar : FrameworkElement
         RenderCount++;
     }
 
-    protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
-    {
-        base.OnMouseLeftButtonDown(e);
-        // 锁定：不捕获、不改值、不标记已处理——让事件继续冒泡给卡片。
-        if (!IsUnlocked) return;
-
-        CaptureMouse();
-        ApplyPointer(e.GetPosition(this));
-        e.Handled = true;
-    }
-
-    protected override void OnMouseMove(MouseEventArgs e)
-    {
-        base.OnMouseMove(e);
-        if (!IsUnlocked || !IsMouseCaptured) return;
-        ApplyPointer(e.GetPosition(this));
-    }
-
-    protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
-    {
-        base.OnMouseLeftButtonUp(e);
-        if (IsMouseCaptured) ReleaseMouseCapture();
-    }
 }

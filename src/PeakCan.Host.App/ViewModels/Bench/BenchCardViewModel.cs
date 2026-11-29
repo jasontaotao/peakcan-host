@@ -401,6 +401,20 @@ public sealed partial class BenchCardViewModel : ObservableObject
     [ObservableProperty] private bool _isSelected;
     [ObservableProperty] private string? _editError;
 
+    /// <summary>
+    /// 图形控件是否处于解锁（可拖拽设值）态（phase2 §7.2）。
+    /// 默认锁定；用户显式解锁后，五条自动锁回路径把它置回 false。
+    /// 只对控制卡的 Gauge/Bar 形态有意义，监视卡永远为 false。
+    /// </summary>
+    [ObservableProperty] private bool _isGraphicallyUnlocked;
+
+    partial void OnIsSelectedChanged(bool value)
+    {
+        // 锁回路径之六：失去选中。选中是卡片的属性，所以由这里驱动，
+        // 控件自己的五条路径（松手/Esc/失活/卸载/禁用）覆盖不到。
+        if (!value) IsGraphicallyUnlocked = false;
+    }
+
     partial void OnIsHexChanged(bool value)
     {
         // 不在这里清 EditError：切换 hex/dec 不能把刚才的越界/解析错误悄悄吞掉，

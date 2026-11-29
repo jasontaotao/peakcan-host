@@ -244,6 +244,196 @@ public class BenchEditableGaugeTests
         });
     }
 
+    // ---- 解锁生命周期与五路自动锁回（phase2 §7.2）----
+
+    [Fact]
+    public void Unlocked_Drag_Captures_Mouse()
+    {
+        RunSta(() =>
+        {
+            var gauge = new BenchEditableGauge
+            {
+                Width = 188, Height = 64, Minimum = 0, Maximum = 100, IsUnlocked = true,
+            };
+            var window = Host(gauge);
+            try
+            {
+                gauge.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+                    { RoutedEvent = UIElement.MouseLeftButtonDownEvent });
+
+                gauge.IsMouseCaptured.Should().BeTrue("解锁拖拽必须真的捕获，否则拖出控件就丢手势");
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Fact]
+    public void Lock_Releases_Capture_And_Clears_Flag()
+    {
+        RunSta(() =>
+        {
+            var gauge = new BenchEditableGauge
+            {
+                Width = 188, Height = 64, Minimum = 0, Maximum = 100, IsUnlocked = true,
+            };
+            var window = Host(gauge);
+            try
+            {
+                gauge.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+                    { RoutedEvent = UIElement.MouseLeftButtonDownEvent });
+                gauge.IsMouseCaptured.Should().BeTrue("前置条件：已捕获");
+
+                gauge.Lock();
+
+                gauge.IsMouseCaptured.Should().BeFalse("锁回必须释放捕获");
+                gauge.IsUnlocked.Should().BeFalse();
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Fact]
+    public void Unloaded_Locks_Back()
+    {
+        // 路径 1/5：控件被移出视觉树（换模板、卡片被删、面板关闭）。
+        RunSta(() =>
+        {
+            var gauge = new BenchEditableGauge
+            {
+                Width = 188, Height = 64, Minimum = 0, Maximum = 100, IsUnlocked = true,
+            };
+            var window = Host(gauge);
+            try
+            {
+                gauge.IsUnlocked.Should().BeTrue("前置条件");
+
+                window.Content = null;   // 触发 Unloaded
+                Pump();
+
+                gauge.IsUnlocked.Should().BeFalse("控件被移出树时必须锁回，否则捕获泄漏");
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Fact]
+    public void Escape_Locks_Back()
+    {
+        // 路径 2/5：Esc。
+        RunSta(() =>
+        {
+            var gauge = new BenchEditableGauge
+            {
+                Width = 188, Height = 64, Minimum = 0, Maximum = 100, IsUnlocked = true,
+            };
+            var window = Host(gauge);
+            try
+            {
+                var source = PresentationSource.FromVisual(gauge);
+                source.Should().NotBeNull("前置条件：控件必须在可视树里");
+                gauge.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, source!, 0, Key.Escape)
+                    { RoutedEvent = UIElement.PreviewKeyDownEvent });
+
+                gauge.IsUnlocked.Should().BeFalse("Esc 必须锁回");
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Fact]
+    public void Window_Deactivation_Locks_Back()
+    {
+        // 路径 3/5：窗口失活（用户切到别的程序，回来时控件不该还是解锁的）。
+        RunSta(() =>
+        {
+            var gauge = new BenchEditableGauge
+            {
+                Width = 188, Height = 64, Minimum = 0, Maximum = 100, IsUnlocked = true,
+            };
+            var window = Host(gauge);
+            try
+            {
+                gauge.IsUnlocked.Should().BeTrue("前置条件");
+
+                // Window.Deactivated 不是 RoutedEvent，无法用 RaiseEvent 触发；
+                // 离屏窗口也没有真实激活状态。直接调控件的宿窗口失活处理，
+                // 与生产路径（Window.Deactivated 订阅）调的是同一个方法。
+                gauge.OnHostWindowDeactivatedForTests();
+
+                gauge.IsUnlocked.Should().BeFalse("窗口失活必须锁回");
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Fact]
+    public void Disabling_Control_Locks_Back()
+    {
+        // 路径 4/5：控件被禁用（卡片失配、DBC 重载后不可发送）。
+        RunSta(() =>
+        {
+            var gauge = new BenchEditableGauge
+            {
+                Width = 188, Height = 64, Minimum = 0, Maximum = 100, IsUnlocked = true,
+            };
+            var window = Host(gauge);
+            try
+            {
+                gauge.IsUnlocked.Should().BeTrue("前置条件");
+
+                gauge.IsEnabled = false;
+
+                gauge.IsUnlocked.Should().BeFalse("控件被禁用必须锁回");
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Fact]
+    public void Bar_Unloaded_Locks_Back()
+    {
+        // 填充条同构：两条锁回路径各守一条，避免只在一个控件里实现。
+        RunSta(() =>
+        {
+            var bar = new BenchEditableBar
+            {
+                Width = 188, Height = 28, Minimum = 0, Maximum = 100, IsUnlocked = true,
+            };
+            var window = Host(bar, height: 28);
+            try
+            {
+                window.Content = null;
+                Pump();
+
+                bar.IsUnlocked.Should().BeFalse();
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Fact]
+    public void Bar_Escape_Locks_Back()
+    {
+        RunSta(() =>
+        {
+            var bar = new BenchEditableBar
+            {
+                Width = 188, Height = 28, Minimum = 0, Maximum = 100, IsUnlocked = true,
+            };
+            var window = Host(bar, height: 28);
+            try
+            {
+                var source = PresentationSource.FromVisual(bar);
+                source.Should().NotBeNull("前置条件");
+                bar.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, source!, 0, Key.Escape)
+                    { RoutedEvent = UIElement.PreviewKeyDownEvent });
+
+                bar.IsUnlocked.Should().BeFalse();
+            }
+            finally { window.Close(); }
+        });
+    }
+
     [Fact]
     public void Value_Is_Clamped_To_Range_When_Set_Directly()
     {

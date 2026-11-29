@@ -429,6 +429,52 @@ public class BenchPanelViewRenderingTests
         }
     }
 
+    [Fact]
+    public void Control_Card_With_Gauge_Choice_Renders_Editable_Gauge_Not_Read_Only()
+    {
+        // phase2 §7.1：控制卡的图形形态走可编辑控件，不能复用监视卡的只读控件——
+        // 只读控件永远没有写路径，这是防误发的边界。绑错模板时两种控件都在树里能命中，
+        // 但用户会发现「拖不动」或者更糟：「监视卡也能改值」。
+        RunSta(() =>
+        {
+            using var harness = new BenchPanelHarness();
+            var card = harness.AddControlCard();
+            card.UserControlKind = BenchControlKind.Gauge;
+            card.EffectiveControlKind.Should().Be(BenchControlKind.Gauge, "前置条件");
+
+            var window = ShowPanel(harness.Vm, out _);
+            try
+            {
+                FindAllDescendants<BenchEditableGauge>(window).Should().NotBeEmpty(
+                    "控制卡选表盘必须渲染可编辑表盘");
+                FindAllDescendants<BenchGauge>(window).Should().BeEmpty(
+                    "控制卡不得渲染只读表盘——那会给出一个拖不动却看起来一样的控件");
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Fact]
+    public void Monitor_Card_With_Gauge_Choice_Renders_Read_Only_Gauge()
+    {
+        // 反向：监视卡不能拿到可编辑控件，否则台架上监视卡也能改值。
+        RunSta(() =>
+        {
+            using var harness = new BenchPanelHarness();
+            var card = harness.AddMonitorCard(BenchControlKind.Gauge);
+            card.EffectiveControlKind.Should().Be(BenchControlKind.Gauge, "前置条件");
+
+            var window = ShowPanel(harness.Vm, out _);
+            try
+            {
+                FindAllDescendants<BenchGauge>(window).Should().NotBeEmpty("监视卡渲染只读表盘");
+                FindAllDescendants<BenchEditableGauge>(window).Should().BeEmpty(
+                    "监视卡绝不能拿到可编辑控件");
+            }
+            finally { window.Close(); }
+        });
+    }
+
     // CA1861：常量数组只创建一次。
     private static readonly string[] OverlayFault = { "Fault" };
 
