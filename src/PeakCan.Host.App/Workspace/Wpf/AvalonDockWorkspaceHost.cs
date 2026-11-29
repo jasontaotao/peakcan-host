@@ -120,8 +120,9 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
                 "wait for the floating window before calling Reattach");
 
         // I-4：只记录本宿主浮动内容所在的窗口；不做全局扫描，避免动到别的视图的容器。
-        // 注意必须记录“全部”而不是只看目标：DockAll 是全局的，会把同宿主其它浮动窗
-        // 也一并停回；只清目标会漏下其它窗口的空模型（多视图回归）。
+        // 防御性兜底：AvalonDock 5.1.0 的直接 DockAllFloatingWindows() 会自行清理空浮动窗
+        // 模型（内部 CloseEmptiedFloatingWindows），这里的 capture/prune 用于防御未来库版本
+        // 或非 DockAll 路径的变化；记录“全部”只是让兜底范围与实际受影响的窗口一致。
         var floatingWindows = CaptureFloatingWindows();
 
         // 不要用 LayoutContent.Dock()：单窗格布局下原窗格被回收时，它会把内容
@@ -153,8 +154,8 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
             var anchorable = attachment.Anchorable;
             if (anchorable.IsFloating)
             {
-                // 同 Reattach：DockAll 前记录本宿主全部浮动窗，停回后逐个清理，
-                // 避免只清目标而漏掉被顺带停回的其它窗口的空模型。
+                // 同 Reattach：捕获本宿主全部浮动窗后逐个做防御性清理；直接调用
+                // DockAllFloatingWindows() 本身已会移除空浮动窗模型。
                 var floatingWindows = CaptureFloatingWindows();
 
                 // 直接关闭浮动内容（或先 Hide 再关闭承载 control）都会触发
@@ -234,8 +235,13 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
     }
 
     /// <summary>
-    /// DockAll 前记录本宿主所有浮动内容所在的窗口（去重）。DockAll 是全局的，
-    /// 停回后这些窗口都可能变成空模型，必须全部清理（多视图回归修复）。
+    /// DockAll 前记录本宿主所有浮动内容所在的窗口（去重），供停回后的防御性清理使用。
+    /// <para>
+    /// AvalonDock 5.1.0 的 <c>DockAllFloatingWindows()</c> 内部会调用
+    /// <c>CloseEmptiedFloatingWindows</c> 并回收空浮动窗模型；直接调用时这些窗口
+    /// 通常已不在 <c>Layout.FloatingWindows</c>。此处的 capture/prune 只用于防御
+    /// 未来库版本或非 DockAll 路径的变化，不表示当前存在“只清目标会残留”的缺陷。
+    /// </para>
     /// </summary>
     private List<LayoutFloatingWindow> CaptureFloatingWindows()
     {

@@ -199,15 +199,19 @@ spike/DockingProbe/bin/Release/net10.0-windows/DockingProbe.exe --trace-identity
    或浮动控制宿主的 `Content` 根视觉树。
 5. **主程序补 PerMonitorV2 manifest**。没有 manifest 时进程是 SystemAware，
    跨显示器缩放会不正确。
-6. **空浮动窗清理**：程序化 Float → DockAll 往返后，实测仍会残留一个**不可见**的
+6. **空浮动窗清理**：`SelfTestRunner` 先调用 `LayoutContent.Dock()`（未成功）再调用
+   `DockAllFloatingWindows()` 的序列后，实测会残留一个**不可见**的
    `LayoutAnchorableFloatingWindow` 模型和 `LayoutAnchorableFloatingWindowControl`
-   （800ms + `CollectGarbage()` 后仍在集合中）。布局保存前必须过滤空浮动窗，
-   或显式清理 `Layout.FloatingWindows`，否则可能写入幽灵窗口。
-   **Task 5 补充实测（2026-11-29）**：该残留是在 `SelfTestRunner` 先调用
-   `LayoutContent.Dock()` 失败、再调用 `DockAllFloatingWindows()` 的序列后观察到的。
-   生产适配器从不调用 `Dock()`；直接 `DockAllFloatingWindows()` 时，单浮动窗与双浮动窗
-   场景实测停回后 `Layout.FloatingWindows.Count == 0`。适配器仍保留“DockAll 前记录本宿主
-   全部浮动窗、停回后逐个清理”的防御性清理，避免库行为或用户拖拽路径变化后漏剪。
+   （800ms + `CollectGarbage()` 后仍在集合中）。**这不是直接 DockAll 的生产行为**：
+   复审用 ilspycmd 反编译 5.1.0 确认 `DockAllFloatingWindows()` 内部会执行
+   `layout.CollectGarbage(); CloseEmptiedFloatingWindows(layout); layout.CollectGarbage();`，
+   其中 `CloseEmptiedFloatingWindows` 会移除**所有**不含 `LayoutContent` 的浮动窗模型；
+   `LayoutRoot.CollectGarbage()` 自身也会删 `ChildrenCount == 0` 的 `LayoutFloatingWindow`。
+   Task 5 实测单浮动窗与双浮动窗直接 DockAll 后 `Layout.FloatingWindows.Count == 0`。
+   幽灵来自**未经守卫的 `Dock()`**：`LayoutAnchorable.InternalDock()` 的兜底
+   `FirstOrDefault()` 会选中浮动窗内部的 pane，把已在浮动窗里的 anchorable 再插一次，
+   导致浮动窗格永不为空。生产适配器从不调用 `Dock()`；布局保存前仍建议过滤空浮动窗
+   作为防御，适配器的 capture/prune 也仅作为防御性兜底。
 7. **主题**：5.1.0 自带 `AvalonDock.Themes.GenericTheme`，探针已用；不需要额外主题包。
    若以后要 VS 风格主题，再单独引入 `Dirkster.AvalonDock.Themes.*`，不要假设版本自动跟随。
 8. **`Float()` 的时序**：宿主窗口尚未显示时调用会被推迟到 `Loaded`（库内 issue #618 逻辑）。
@@ -245,7 +249,7 @@ spike/DockingProbe/bin/Release/net10.0-windows/DockingProbe.exe --trace-identity
   是 DockingManager 的默认文档区，**不是** Float→DockAll 的残留。
 - `Close` 后视图从主窗口视觉树移除、`GetView` 抛 `InvalidOperationException`，
   主布局只剩 DockingManager 的默认文档区；调用方仍持有原 View / VM 实例。
-  浮动状态下的 Close 先走 `DockAllFloatingWindows()`（原因见 §5.10），实测可见顶层
+  浮动状态下的 Close 先走 `DockAllFloatingWindows()`（原因见 §5 第 10 条），实测可见顶层
   窗口数 `2 → 1`（Attach 前基线 `1`），布局模型与浮动 control 均为 `0`。
 - 本结果只覆盖“程序化 Float → DockAll”路径。真实鼠标拖拽、多显示器 / 混合 DPI 仍未验证（§6、§9）。
 
