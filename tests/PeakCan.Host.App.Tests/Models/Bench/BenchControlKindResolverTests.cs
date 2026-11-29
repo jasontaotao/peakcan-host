@@ -17,38 +17,67 @@ public class BenchControlKindResolverTests
                factor, 0, min, max, "", Array.Empty<string>(),
                ValueTableName: valueTable);
 
-    [Fact]
-    public void IsWritable_Covers_Four_Form_Controls()
+    /// <summary>
+    /// 全 14 组合（2 角色 × 7 形态）。逐个列而不是遍历枚举求期望值：
+    /// 用公式算期望等于把实现抄一遍，实现错了测试也一起错。
+    /// </summary>
+    public static IEnumerable<object[]> AllRoleKindPairs()
     {
-        BenchControlKindResolver.IsWritable(BenchControlKind.Toggle).Should().BeTrue();
-        BenchControlKindResolver.IsWritable(BenchControlKind.Enum).Should().BeTrue();
-        BenchControlKindResolver.IsWritable(BenchControlKind.Slider).Should().BeTrue();
-        BenchControlKindResolver.IsWritable(BenchControlKind.Numeric).Should().BeTrue();
-        BenchControlKindResolver.IsWritable(BenchControlKind.Gauge).Should().BeFalse();
-        BenchControlKindResolver.IsWritable(BenchControlKind.Bar).Should().BeFalse();
-        BenchControlKindResolver.IsWritable(BenchControlKind.Trend).Should().BeFalse();
+        foreach (var role in new[] { BenchCardRole.Ctrl, BenchCardRole.Mon })
+            foreach (var kind in Enum.GetValues<BenchControlKind>())
+                yield return new object[] { role, kind, Expected(role, kind) };
+    }
+
+    private static bool Expected(BenchCardRole role, BenchControlKind kind) => role switch
+    {
+        BenchCardRole.Ctrl => kind is BenchControlKind.Toggle or BenchControlKind.Enum
+            or BenchControlKind.Slider or BenchControlKind.Numeric
+            or BenchControlKind.Gauge or BenchControlKind.Bar,
+        BenchCardRole.Mon => kind is BenchControlKind.Gauge or BenchControlKind.Bar
+            or BenchControlKind.Trend,
+        _ => false,
+    };
+
+    [Theory]
+    [MemberData(nameof(AllRoleKindPairs))]
+    public void IsAllowedFor_Matches_Role(BenchCardRole role, BenchControlKind kind, bool expected)
+        => BenchControlKindResolver.IsAllowedFor(role, kind).Should().Be(expected);
+
+    [Fact]
+    public void IsAllowedFor_ControlRole_Accepts_All_Six_Forms()
+    {
+        // phase2 起控制卡也能选 Gauge/Bar（走可编辑控件，不是只读表盘）。
+        // Trend 仍不允许：控制卡的趋势没有设值入口。
+        BenchControlKindResolver.IsAllowedFor(BenchCardRole.Ctrl, BenchControlKind.Toggle).Should().BeTrue();
+        BenchControlKindResolver.IsAllowedFor(BenchCardRole.Ctrl, BenchControlKind.Enum).Should().BeTrue();
+        BenchControlKindResolver.IsAllowedFor(BenchCardRole.Ctrl, BenchControlKind.Slider).Should().BeTrue();
+        BenchControlKindResolver.IsAllowedFor(BenchCardRole.Ctrl, BenchControlKind.Numeric).Should().BeTrue();
+        BenchControlKindResolver.IsAllowedFor(BenchCardRole.Ctrl, BenchControlKind.Gauge).Should().BeTrue();
+        BenchControlKindResolver.IsAllowedFor(BenchCardRole.Ctrl, BenchControlKind.Bar).Should().BeTrue();
+        BenchControlKindResolver.IsAllowedFor(BenchCardRole.Ctrl, BenchControlKind.Trend).Should().BeFalse();
     }
 
     [Fact]
-    public void IsGraphical_Covers_Three_Read_Only_Controls()
+    public void IsAllowedFor_MonitorRole_Accepts_Exactly_Three_Graphical_Forms()
     {
-        BenchControlKindResolver.IsGraphical(BenchControlKind.Gauge).Should().BeTrue();
-        BenchControlKindResolver.IsGraphical(BenchControlKind.Bar).Should().BeTrue();
-        BenchControlKindResolver.IsGraphical(BenchControlKind.Trend).Should().BeTrue();
-        BenchControlKindResolver.IsGraphical(BenchControlKind.Slider).Should().BeFalse();
-        BenchControlKindResolver.IsGraphical(BenchControlKind.Toggle).Should().BeFalse();
-        BenchControlKindResolver.IsGraphical(BenchControlKind.Enum).Should().BeFalse();
-        BenchControlKindResolver.IsGraphical(BenchControlKind.Numeric).Should().BeFalse();
+        BenchControlKindResolver.IsAllowedFor(BenchCardRole.Mon, BenchControlKind.Gauge).Should().BeTrue();
+        BenchControlKindResolver.IsAllowedFor(BenchCardRole.Mon, BenchControlKind.Bar).Should().BeTrue();
+        BenchControlKindResolver.IsAllowedFor(BenchCardRole.Mon, BenchControlKind.Trend).Should().BeTrue();
+        BenchControlKindResolver.IsAllowedFor(BenchCardRole.Mon, BenchControlKind.Toggle).Should().BeFalse();
+        BenchControlKindResolver.IsAllowedFor(BenchCardRole.Mon, BenchControlKind.Enum).Should().BeFalse();
+        BenchControlKindResolver.IsAllowedFor(BenchCardRole.Mon, BenchControlKind.Slider).Should().BeFalse();
+        BenchControlKindResolver.IsAllowedFor(BenchCardRole.Mon, BenchControlKind.Numeric).Should().BeFalse();
     }
 
     [Theory]
     [InlineData(BenchCardRole.Ctrl, BenchControlKind.Slider, true)]
-    [InlineData(BenchCardRole.Ctrl, BenchControlKind.Gauge, false)]
+    [InlineData(BenchCardRole.Ctrl, BenchControlKind.Gauge, true)]
+    [InlineData(BenchCardRole.Ctrl, BenchControlKind.Trend, false)]
     [InlineData(BenchCardRole.Mon, BenchControlKind.Gauge, true)]
     [InlineData(BenchCardRole.Mon, BenchControlKind.Slider, false)]
-    public void IsCompatible_Rejects_Cross_Role_Forms(
+    public void IsAllowedFor_Rejects_Cross_Role_Forms(
         BenchCardRole role, BenchControlKind kind, bool expected)
-        => BenchControlKindResolver.IsCompatible(role, kind).Should().Be(expected);
+        => BenchControlKindResolver.IsAllowedFor(role, kind).Should().Be(expected);
 
     [Theory]
     [InlineData(0, 100, true)]
@@ -86,13 +115,13 @@ public class BenchControlKindResolverTests
     }
 
     [Fact]
-    public void ResolveForCard_Ctrl_With_Graphical_Choice_Falls_Back_To_Derived()
+    public void ResolveForCard_Ctrl_With_Graphical_Choice_Keeps_Gauge()
     {
-        // Factor 含小数 → Slider
+        // phase2 起控制卡可直接选表盘（渲染成可编辑表盘，不是只读的那个）。
         var signal = NewSignal(factor: 0.5);
         BenchControlKindResolver
             .ResolveForCard(BenchCardRole.Ctrl, signal, null, BenchControlKind.Gauge)
-            .Should().Be(BenchControlKind.Slider);
+            .Should().Be(BenchControlKind.Gauge);
     }
 
     [Fact]

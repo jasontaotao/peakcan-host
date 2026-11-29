@@ -427,14 +427,17 @@ public class BenchCardViewModelTests
     }
 
     [Fact]
-    public void Ctrl_Card_With_Gauge_Choice_Falls_Back_And_Cannot_Show_Graphical()
+    public void Ctrl_Card_With_Gauge_Choice_Keeps_Gauge_But_Shows_No_ReadOnly_Plot()
     {
+        // phase2 §7.3：控制卡可以选 Gauge，生效形态就是 Gauge（渲染成可编辑表盘）。
+        // 但 CanShowGraphical 仍为 false——它判的是「能不能用只读图形区块」，
+        // 控制卡走的是另一条模板分支（BenchEditableGauge），两者不能混。
         var card = new BenchCardViewModel(
             BenchCardRole.Ctrl, "M", "SOC", Sig(), null, feedback: 42.0,
             userControlKind: BenchControlKind.Gauge);
 
-        card.EffectiveControlKind.Should().Be(BenchControlKind.Numeric);
-        card.CanShowGraphical.Should().BeFalse();
+        card.EffectiveControlKind.Should().Be(BenchControlKind.Gauge);
+        card.CanShowGraphical.Should().BeFalse("控制卡不渲染只读图形区块");
     }
 
     [Fact]

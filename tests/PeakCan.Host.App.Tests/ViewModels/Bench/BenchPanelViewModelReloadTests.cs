@@ -278,8 +278,8 @@ public sealed class BenchPanelViewModelReloadTests
         var saved = harness.Store.Load().Cards.Single();
         saved.ControlKind.Should().Be(BenchControlKind.Gauge,
             "存用户选择，不存生效形态——角色改变后选择应重新生效");
-        card.EffectiveControlKind.Should().Be(BenchControlKind.Numeric,
-            "控制卡的生效形态仍落回可写控件");
+        card.EffectiveControlKind.Should().Be(BenchControlKind.Gauge,
+            "phase2 起控制卡的图形形态直接生效（走可编辑控件）");
     }
 
     [Fact]
