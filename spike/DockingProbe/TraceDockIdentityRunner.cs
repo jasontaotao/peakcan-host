@@ -15,7 +15,7 @@ namespace DockingProbe;
 
 /// <summary>
 /// Task 5：用真实 <see cref="TraceView"/> + <see cref="TraceViewModel"/> 验证
-/// <see cref="AvalonDockWorkspaceHost"/> 在“停靠 → 浮动 → 停回”往返中是否复用同一实例。
+/// <see cref="AvalonDockWorkspaceHost"/> 在“停靠 → 浮动 → 停回 → 关闭”往返中是否复用同一实例。
 /// <para>
 /// 这不是内存宿主的字典测试：窗口、DockingManager、布局模型和真实控件全部参与，
 /// 结果才可作为停靠方案在该路径上的证据。多显示器 / 真实鼠标拖拽仍不在本模式范围。
@@ -87,7 +87,14 @@ internal static class TraceDockIdentityRunner
         try
         {
             window.Show();
+            await PumpAsync(4);
+            Console.WriteLine("[phase] baseline");
+
             var mainSource = PresentationSource.FromVisual(window);
+            var visibleWindowsBaseline = CountVisibleWindows();
+            var anchorablePanesBaseline = CountAnchorablePanes(manager.Layout);
+            report.Environment["visibleWindowsBaseline"] = visibleWindowsBaseline.ToString();
+            report.Environment["anchorablePanesBaseline"] = anchorablePanesBaseline.ToString();
 
             host.Attach("trace-a", view, viewModel);
 
@@ -99,25 +106,27 @@ internal static class TraceDockIdentityRunner
 
             await PumpAsync(6);
             var baselineSubscribers = CountBatchAppendedSubscribers(viewModel);
-            var attachSame = SameInstances(host, view, viewModel)
+            var attachSame = SameInstances(host, "trace-a", view, viewModel)
                              && ReferenceEquals(view.DataContext, viewModel);
             report.Environment["baselineSubscribers"] = baselineSubscribers.ToString();
             report.AddTest(
                 "trace-attach-referenceidentity",
-                attached && attachSame ? "pass" : "fail",
+                attached && attachSame && baselineSubscribers == 1 ? "pass" : "fail",
                 $"attached={attached}; GetViewSame={ReferenceEquals(host.GetView("trace-a"), view)}; " +
                 $"GetViewModelSame={ReferenceEquals(host.GetViewModel("trace-a"), viewModel)}; " +
                 $"DataContextSame={ReferenceEquals(view.DataContext, viewModel)}; " +
                 $"BatchAppendedSubscribers={baselineSubscribers}; ViewLoaded={view.IsLoaded}; " +
-                $"layoutTreeAtAttach={DescribeLayout(manager.Layout.RootPanel)}");
+                $"layoutTreeAtAttach={DescribeLayout(manager.Layout)}");
 
             // ---------- Detach：真实浮动 ----------
+            Console.WriteLine("[phase] detach-float");
             host.Detach("trace-a");
             var floated = await WaitUntilAsync(
                 () =>
                 {
                     var source = PresentationSource.FromVisual(view);
                     return manager.Layout.FloatingWindows.Count > 0
+                           && manager.FloatingWindows.Any(control => control.IsVisible && control.IsLoaded)
                            && source is not null
                            && !ReferenceEquals(source, mainSource);
                 },
@@ -125,7 +134,7 @@ internal static class TraceDockIdentityRunner
 
             await PumpAsync(8);
             var sourceWhileFloating = PresentationSource.FromVisual(view);
-            var floatSame = SameInstances(host, view, viewModel)
+            var floatSame = SameInstances(host, "trace-a", view, viewModel)
                             && ReferenceEquals(view.DataContext, viewModel);
             var subscribersWhileFloating = CountBatchAppendedSubscribers(viewModel);
             var floatingControlVisible = manager.FloatingWindows.Any(control => control.IsVisible);
@@ -145,6 +154,7 @@ internal static class TraceDockIdentityRunner
                 $"BatchAppendedSubscribers={subscribersWhileFloating}");
 
             // ---------- Reattach：DockAllFloatingWindows 停回 ----------
+            Console.WriteLine("[phase] reattach-dock");
             host.Reattach("trace-a");
             var docked = await WaitUntilAsync(
                 () =>
@@ -161,52 +171,109 @@ internal static class TraceDockIdentityRunner
             var sourceAfterDock = PresentationSource.FromVisual(view);
             var traceViewsInMain = FindVisualChildren<TraceView>(window).Count();
             var sameViewInMain = FindVisualChildren<TraceView>(window).Any(candidate => ReferenceEquals(candidate, view));
-            var dockSame = SameInstances(host, view, viewModel)
+            var dockSame = SameInstances(host, "trace-a", view, viewModel)
                            && ReferenceEquals(view.DataContext, viewModel);
             var subscribersAfterDock = CountBatchAppendedSubscribers(viewModel);
-            var subscriptionStable = baselineSubscribers > 0 && subscribersAfterDock == baselineSubscribers;
 
+            // I-2：多一个 new TraceView 也必须判失败；只 Any(ReferenceEquals) 不够。
             report.AddTest(
                 "trace-dock-referenceidentity",
-                docked && dockSame && sameViewInMain ? "pass" : "fail",
+                docked && dockSame && sameViewInMain && traceViewsInMain == 1 ? "pass" : "fail",
                 $"docked={docked}; sameViewInMain={sameViewInMain}; traceViewsInMainWindow={traceViewsInMain}; " +
                 $"floatingModelCount={manager.Layout.FloatingWindows.Count}; floatingControlCount={manager.FloatingWindows.Count()}; " +
                 $"rootPanelChildren={manager.Layout.RootPanel?.ChildrenCount.ToString() ?? "null"}; " +
-                $"layoutTree={DescribeLayout(manager.Layout.RootPanel)}; " +
+                $"layoutTree={DescribeLayout(manager.Layout)}; " +
                 $"GetViewSame={ReferenceEquals(host.GetView("trace-a"), view)}; " +
                 $"GetViewModelSame={ReferenceEquals(host.GetViewModel("trace-a"), viewModel)}; " +
                 $"DataContextSame={ReferenceEquals(view.DataContext, viewModel)}; " +
                 $"SourceIsMain={ReferenceEquals(sourceAfterDock, mainSource)}; " +
                 $"BatchAppendedSubscribers={subscribersAfterDock}");
 
+            // I-2：必须同时比较浮动阶段。旧门槛只比 afterDock，
+            // “浮动中 2、停回后 1”这种移动一次订阅翻倍的情况会被漏掉。
+            var subscriptionStable = baselineSubscribers > 0
+                                     && subscribersWhileFloating == baselineSubscribers
+                                     && subscribersAfterDock == baselineSubscribers;
             report.AddTest(
                 "trace-batchappended-subscriptions",
                 subscriptionStable ? "pass" : "fail",
                 $"baseline={baselineSubscribers}; whileFloating={subscribersWhileFloating}; afterDock={subscribersAfterDock}; " +
-                "要求：afterDock 与 baseline 相同且非 0（浮动/停回不得叠加订阅）。");
+                "要求：baseline == whileFloating == afterDock 且非 0（浮动/停回全程不得叠加订阅）。");
 
-            // ---------- Close：宿主释放视图，不销毁调用方实例 ----------
-            host.Close("trace-a");
+            // ---------- I-3：浮动状态下 Close ----------
+            Console.WriteLine("[phase] detach-for-floating-close");
+            host.Detach("trace-a");
+            var floatedForClose = await WaitUntilAsync(
+                () => view.IsLoaded
+                      && !ReferenceEquals(PresentationSource.FromVisual(view), mainSource)
+                      && manager.Layout.FloatingWindows.Count > 0
+                      && manager.FloatingWindows.Any(control => control.IsVisible && control.IsLoaded),
+                TimeSpan.FromSeconds(10));
             await PumpAsync(8);
+            var visibleWindowsWhileFloating = CountVisibleWindows();
 
-            var viewStillMounted = FindVisualChildren<TraceView>(window).Any(candidate => ReferenceEquals(candidate, view));
-            var lookupThrew = false;
+            Console.WriteLine("[phase] close-while-floating");
+            host.Close("trace-a");
+            var floatingCloseClean = await WaitUntilAsync(
+                () => !LayoutContainsContentId(manager.Layout, "trace-a")
+                      && manager.Layout.FloatingWindows.Count == 0
+                      && CountVisibleWindows() == visibleWindowsBaseline
+                      && CountAnchorablePanes(manager.Layout) == anchorablePanesBaseline,
+                TimeSpan.FromSeconds(12));
+            await PumpAsync(6);
+
+            report.AddTest(
+                "trace-close-while-floating",
+                floatedForClose && floatingCloseClean ? "pass" : "fail",
+                $"floatedForClose={floatedForClose}; visibleWindowsWhileFloating={visibleWindowsWhileFloating}; " +
+                $"visibleWindowsAfterClose={CountVisibleWindows()}; visibleWindowsBaseline={visibleWindowsBaseline}; " +
+                $"floatingModelsAfterClose={manager.Layout.FloatingWindows.Count}; floatingControlsAfterClose={manager.FloatingWindows.Count()}; " +
+                $"anchorablePanesAfterClose={CountAnchorablePanes(manager.Layout)}; anchorablePanesBaseline={anchorablePanesBaseline}; " +
+                $"containsTraceA={LayoutContainsContentId(manager.Layout, "trace-a")}; " +
+                $"layoutTree={DescribeLayout(manager.Layout)}");
+
+            // ---------- 停靠状态下 Close（非浮动路径回归） ----------
+            Console.WriteLine("[phase] attach-docked-close");
+            host.Attach("trace-b", view, viewModel);
+            var attachedForDockedClose = await WaitUntilAsync(
+                () => view.IsLoaded && ReferenceEquals(PresentationSource.FromVisual(view), mainSource),
+                TimeSpan.FromSeconds(8));
+
+            host.Close("trace-b");
+            var dockedCloseClean = await WaitUntilAsync(
+                () => !LayoutContainsContentId(manager.Layout, "trace-b")
+                      && CountVisibleWindows() == visibleWindowsBaseline
+                      && CountAnchorablePanes(manager.Layout) == anchorablePanesBaseline,
+                TimeSpan.FromSeconds(8));
+
+            report.AddTest(
+                "trace-close-while-docked",
+                attachedForDockedClose && dockedCloseClean ? "pass" : "fail",
+                $"attachedForDockedClose={attachedForDockedClose}; dockedCloseClean={dockedCloseClean}; " +
+                $"visibleWindowsAfterClose={CountVisibleWindows()}; visibleWindowsBaseline={visibleWindowsBaseline}; " +
+                $"anchorablePanesAfterClose={CountAnchorablePanes(manager.Layout)}; anchorablePanesBaseline={anchorablePanesBaseline}; " +
+                $"containsTraceB={LayoutContainsContentId(manager.Layout, "trace-b")}; " +
+                $"layoutTree={DescribeLayout(manager.Layout)}");
+
+            // ---------- Minor-1：同一个 View 对象挂两个 id 必须被拒绝 ----------
+            host.Attach("trace-c", view, viewModel);
+            var duplicateViewRejected = false;
             try
             {
-                _ = host.GetView("trace-a");
+                host.Attach("trace-d", view, viewModel);
             }
             catch (InvalidOperationException)
             {
-                lookupThrew = true;
+                duplicateViewRejected = true;
             }
 
+            host.Close("trace-c");
             report.AddTest(
-                "trace-close-releases-host",
-                !viewStillMounted && lookupThrew ? "pass" : "fail",
-                $"viewStillMounted={viewStillMounted}; lookupThrewAfterClose={lookupThrew}; " +
-                $"ViewLoaded={view.IsLoaded}; floatingModelCount={manager.Layout.FloatingWindows.Count}; " +
-                $"rootPanelChildren={manager.Layout.RootPanel?.ChildrenCount.ToString() ?? "null"}; " +
-                $"layoutTree={DescribeLayout(manager.Layout.RootPanel)}");
+                "trace-duplicate-view-rejected",
+                duplicateViewRejected ? "pass" : "fail",
+                $"duplicateViewRejected={duplicateViewRejected}; " +
+                $"traceDRegistered={LayoutContainsContentId(manager.Layout, "trace-d")}; " +
+                $"layoutTree={DescribeLayout(manager.Layout)}");
         }
         finally
         {
@@ -215,9 +282,58 @@ internal static class TraceDockIdentityRunner
         }
     }
 
-    private static bool SameInstances(IWorkspaceDockHost host, object view, object viewModel)
-        => ReferenceEquals(host.GetView("trace-a"), view)
-           && ReferenceEquals(host.GetViewModel("trace-a"), viewModel);
+    private static bool SameInstances(IWorkspaceDockHost host, string viewInstanceId, object view, object viewModel)
+        => ReferenceEquals(host.GetView(viewInstanceId), view)
+           && ReferenceEquals(host.GetViewModel(viewInstanceId), viewModel);
+
+    /// <summary>
+    /// 读取编译器为 field-like event 生成的私有委托字段，统计订阅者数量。
+    /// <para>
+    /// 这是探针诊断代码，不是生产契约；C# 事件没有公开的订阅者计数 API。
+    /// 找不到字段时返回 -1（让报告显式失败），不静默当成 0。
+    /// </para>
+    /// </summary>
+    private static int CountBatchAppendedSubscribers(TraceViewModel viewModel)
+    {
+        var field = typeof(TraceViewModel).GetField(
+            "BatchAppended",
+            BindingFlags.Instance | BindingFlags.NonPublic);
+        if (field?.GetValue(viewModel) is not Delegate handler) return field is null ? -1 : 0;
+        return handler.GetInvocationList().Length;
+    }
+
+    private static int CountVisibleWindows()
+        => Application.Current?.Windows.Cast<Window>().Count(window => window.IsVisible) ?? 0;
+
+    /// <summary>统计布局树中所有 <see cref="LayoutAnchorablePane"/>，用于 Close 前后对账。</summary>
+    private static int CountAnchorablePanes(ILayoutContainer? container)
+    {
+        if (container is null) return 0;
+
+        var count = 0;
+        foreach (var child in container.Children)
+        {
+            if (child is LayoutAnchorablePane) count++;
+            if (child is ILayoutContainer nested) count += CountAnchorablePanes(nested);
+        }
+
+        return count;
+    }
+
+    private static bool LayoutContainsContentId(ILayoutContainer? container, string contentId)
+    {
+        if (container is null) return false;
+
+        foreach (var child in container.Children)
+        {
+            if (child is LayoutContent content && string.Equals(content.ContentId, contentId, StringComparison.Ordinal))
+                return true;
+            if (child is ILayoutContainer nested && LayoutContainsContentId(nested, contentId))
+                return true;
+        }
+
+        return false;
+    }
 
     /// <summary>诊断用：把布局模型展开成可读树，确认空窗格/幽灵窗口是否残留。</summary>
     private static string DescribeLayout(ILayoutContainer? container)
@@ -256,22 +372,6 @@ internal static class TraceDockIdentityRunner
                 }
             }
         }
-    }
-
-    /// <summary>
-    /// 读取编译器为 field-like event 生成的私有委托字段，统计订阅者数量。
-    /// <para>
-    /// 这是探针诊断代码，不是生产契约；C# 事件没有公开的订阅者计数 API。
-    /// 找不到字段时返回 -1（让报告显式失败），不静默当成 0。
-    /// </para>
-    /// </summary>
-    private static int CountBatchAppendedSubscribers(TraceViewModel viewModel)
-    {
-        var field = typeof(TraceViewModel).GetField(
-            "BatchAppended",
-            BindingFlags.Instance | BindingFlags.NonPublic);
-        if (field?.GetValue(viewModel) is not Delegate handler) return field is null ? -1 : 0;
-        return handler.GetInvocationList().Length;
     }
 
     private static IEnumerable<T> FindVisualChildren<T>(DependencyObject root)

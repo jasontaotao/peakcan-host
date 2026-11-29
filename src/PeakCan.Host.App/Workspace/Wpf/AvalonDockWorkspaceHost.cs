@@ -18,7 +18,8 @@ namespace PeakCan.Host.App.Workspace.Wpf;
 /// <para>
 /// 时序：<c>LayoutContent.Float()</c> 在宿主窗口尚未显示时会被库推迟到
 /// <c>Loaded</c>（ADR §5.8）。因此 <see cref="Detach"/> 之后不要同步断言
-/// “已经浮动”，应等待 <c>IsFloating</c> / 浮动窗可见。本适配器不做同步假设。
+/// “已经浮动”；<see cref="Reattach"/> 会检测“已请求 Detach 但尚未真正浮动”并抛异常，
+/// 不会静默成功。
 /// </para>
 /// <para>
 /// 线程：所有方法都必须在 WPF UI 线程调用（DockingManager 的布局模型有线程亲和性）。
@@ -28,6 +29,7 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
 {
     private readonly DockingManager _manager;
     private readonly Dictionary<string, Attachment> _attachments = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _detached = new(StringComparer.Ordinal);
 
     public AvalonDockWorkspaceHost(DockingManager manager)
     {
@@ -43,6 +45,16 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
 
         if (_attachments.ContainsKey(viewInstanceId))
             throw new InvalidOperationException($"view instance '{viewInstanceId}' is already attached");
+
+        // 同一个 View 对象不能同时挂在两个 id 下：WPF 会在第二次设置 Content 时
+        // 抛“已属于另一逻辑父级”，这里提前给出带 id 的明确错误。
+        var existingId = _attachments
+            .Where(pair => ReferenceEquals(pair.Value.View, view))
+            .Select(pair => pair.Key)
+            .FirstOrDefault();
+        if (existingId is not null)
+            throw new InvalidOperationException(
+                $"view instance '{viewInstanceId}' uses the same view object as '{existingId}'");
 
         if (view is not FrameworkElement element)
             throw new ArgumentException(
@@ -62,43 +74,67 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
         };
 
         // 每个视图先各自落一个窗格；后续 Task 的 DockModel 绑定负责再切分/合并。
+        // 记录窗格引用，Close / Reattach 只清理本宿主创建的容器（I-4）。
         var pane = new LayoutAnchorablePane();
         pane.Children.Add(anchorable);
         RootPanel.Children.Add(pane);
 
-        _attachments.Add(viewInstanceId, new Attachment(element, viewModel, anchorable));
+        _attachments.Add(viewInstanceId, new Attachment(element, viewModel, anchorable, pane));
     }
 
+    /// <remarks>
+    /// 浮动可能异步生效（ADR §5.8）。调用方必须等到目标视图真正
+    /// <c>IsFloating == true</c> 后再调用 <see cref="Reattach"/>；
+    /// 否则 <see cref="Reattach"/> 会抛 <see cref="InvalidOperationException"/>，而不是静默成功。
+    /// </remarks>
     public void Detach(string viewInstanceId)
     {
         var attachment = Require(viewInstanceId);
-        if (attachment.Anchorable.IsFloating) return;
+        if (attachment.Anchorable.IsFloating)
+        {
+            _detached.Add(viewInstanceId);
+            return;
+        }
 
         // 浮动路径没有 Dock() 的单窗格陷阱；Float() 异步生效见类注释。
         attachment.Anchorable.Float();
+        _detached.Add(viewInstanceId);
     }
 
     /// <remarks>
     /// AvalonDock 5.1.0 只提供可靠的全局回停 API（<c>DockAllFloatingWindows</c>），
     /// 因此本方法会把当前**所有**浮动窗一起停回，而不只是 <paramref name="viewInstanceId"/>
-    /// 指定的那一个。单视图切片没有影响；多视图工作区若需要按视图召回，应由上层
-    /// （DockModel 绑定层）统一调度，而不是逐个调用本方法。
+    /// 指定的那一个。接口契约只保证“目标视图回到主布局”；若实现无法做到，
+    /// 必须在返回前抛异常，不能静默成功。多视图工作区若需要按视图召回，
+    /// 应由上层（DockModel 绑定层）统一调度。
     /// </remarks>
     public void Reattach(string viewInstanceId)
     {
-        _ = Require(viewInstanceId);
+        var attachment = Require(viewInstanceId);
+
+        // I-5：Detach 已登记但浮动尚未生效时，DockAll 会看到 0 个浮动窗并直接返回，
+        // 随后 Float 才生效——视图最终仍在浮动。这里显式失败，要求调用方先等浮动。
+        if (_detached.Contains(viewInstanceId) && !attachment.Anchorable.IsFloating)
+            throw new InvalidOperationException(
+                $"view instance '{viewInstanceId}' was detached but is not floating yet; " +
+                "wait for the floating window before calling Reattach");
+
+        // I-4：只记录本次参与回停的浮动窗；不做全局扫描，避免动到别的视图的容器。
+        var floatingWindow = FindFloatingWindow(attachment.Anchorable);
 
         // 不要用 LayoutContent.Dock()：单窗格布局下原窗格被回收时，它会把内容
         // 放回浮动窗自身且不抛异常（AvalonDock 5.1.0 已知限制，ADR §5.2）。
         // DockAllFloatingWindows 是库对单内容回停给出的替代路径。
         _manager.DockAllFloatingWindows();
 
-        // Float → DockAll 往返后会残留没有内容的 LayoutAnchorableFloatingWindow
-        // 模型（ADR §5.6）。布局保存前必须清掉，否则会写入幽灵窗口。
-        PruneEmptyFloatingWindows();
+        PruneFloatingWindow(floatingWindow);
+        RemovePaneIfEmpty(attachment.Pane);
+        SyncDetachedState();
 
-        // 内容回停后原窗格可能已经空了；不清掉会在主布局留下空白分栏。
-        PruneEmptyPanes();
+        // 回停后必须验证目标确实不再浮动；否则接口的“放回主布局”承诺不成立。
+        if (attachment.Anchorable.IsFloating)
+            throw new InvalidOperationException(
+                $"view instance '{viewInstanceId}' is still floating after DockAllFloatingWindows");
     }
 
     public object GetView(string viewInstanceId) => Require(viewInstanceId).View;
@@ -108,24 +144,45 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
     public void Close(string viewInstanceId)
     {
         if (!_attachments.TryGetValue(viewInstanceId, out var attachment)) return;
-        _attachments.Remove(viewInstanceId);
 
-        var anchorable = attachment.Anchorable;
-        if (anchorable.IsFloating)
+        // Minor-3：布局操作可能抛异常；登记清理必须无条件执行，避免半更新。
+        try
         {
-            // 浮动内容由浮动窗承接；Close 会走库的关闭流程并回收窗口。
-            anchorable.Close();
+            var anchorable = attachment.Anchorable;
+            if (anchorable.IsFloating)
+            {
+                var floatingWindow = FindFloatingWindow(anchorable);
+
+                // 直接关闭浮动内容（或先 Hide 再关闭承载 control）都会触发
+                // AvalonDock 5.1.0 的 HwndSource 消息钩子 NRE：
+                // LayoutFloatingWindowControlHelper.GetLayoutControlByMousePosition。
+                // 走已实测稳定的 DockAllFloatingWindows 把内容停回，再按普通停靠内容关闭；
+                // 这会顺带停回其它浮动窗（与 Reattach 的全局语义一致）。
+                _manager.DockAllFloatingWindows();
+                PruneFloatingWindow(floatingWindow);
+                SyncDetachedState();
+
+                if (anchorable.IsFloating)
+                    throw new InvalidOperationException(
+                        $"view instance '{viewInstanceId}' is still floating after DockAllFloatingWindows");
+
+                DetachContent(anchorable);
+                RemovePaneIfEmpty(attachment.Pane);
+            }
+            else
+            {
+                DetachContent(anchorable);
+                RemovePaneIfEmpty(attachment.Pane);
+            }
+
+            // 宿主不再持有视图；调用方仍然拥有 View / ViewModel 实例。
+            anchorable.Content = null;
         }
-        else if (anchorable.Parent is { } parent)
+        finally
         {
-            parent.RemoveChild(anchorable);
+            _attachments.Remove(viewInstanceId);
+            _detached.Remove(viewInstanceId);
         }
-
-        // 宿主不再持有视图；调用方仍然拥有 View / ViewModel 实例。
-        anchorable.Content = null;
-
-        PruneEmptyFloatingWindows();
-        PruneEmptyPanes();
     }
 
     /// <summary>
@@ -146,28 +203,57 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
     }
 
     /// <summary>
-    /// 清理 Float→DockAll 往返后残留的“无内容浮动窗”模型（ADR §5.6）。
-    /// <para>
-    /// <c>LayoutRoot.FloatingWindows</c> 是只读视图，删除必须走
-    /// <see cref="ILayoutContainer.RemoveChild"/>；先收集再删除，避免边遍历边改集合。
-    /// 只移除树中确实不再包含任何 <see cref="LayoutContent"/> 的窗口，
-    /// 仍承载内容的浮动窗不受影响。
-    /// </para>
+    /// 只清理本宿主创建的窗格（I-4）：不遍历、不删除上层生成的 group / pane，
+    /// 因此 Task 6 用 DockModel 生成的分组布局不会被误伤。
     /// </summary>
-    private void PruneEmptyFloatingWindows()
+    private static void RemovePaneIfEmpty(LayoutAnchorablePane pane)
     {
-        if (_manager.Layout is null) return;
+        if (pane.ChildrenCount == 0 && pane.Parent is { } parent)
+            parent.RemoveChild(pane);
+    }
 
-        // 先让库回收已空的窗格/容器，再判断浮动窗是否还有内容。
+    /// <summary>
+    /// 从当前父容器摘除内容；只在该窗格因此变空时移除窗格。
+    /// 不递归、不扫描其它容器，避免误删上层布局。
+    /// </summary>
+    private static void DetachContent(LayoutAnchorable anchorable)
+    {
+        if (anchorable.Parent is not { } parent)
+        {
+            anchorable.Close();
+            return;
+        }
+
+        parent.RemoveChild(anchorable);
+        if (parent is LayoutAnchorablePane pane)
+            RemovePaneIfEmpty(pane);
+    }
+
+    /// <summary>
+    /// 只清理本次参与回停 / 关闭的浮动窗（I-4）：其它浮动窗不是本方法的副作用范围。
+    /// </summary>
+    private void PruneFloatingWindow(LayoutFloatingWindow? window)
+    {
+        if (window is null || _manager.Layout is null) return;
+
+        // 先让库回收已空的窗格/容器，再判断这个浮动窗是否还有内容。
         _manager.Layout.CollectGarbage();
 
-        var emptyWindows = _manager.Layout.FloatingWindows
-            .Where(window => !ContainsContent(window))
-            .Cast<ILayoutElement>()
-            .ToList();
+        if (ContainsContent(window)) return;
+        if (!_manager.Layout.FloatingWindows.Contains(window)) return;
 
-        foreach (var window in emptyWindows)
-            ((ILayoutContainer)_manager.Layout).RemoveChild(window);
+        ((ILayoutContainer)_manager.Layout).RemoveChild(window);
+    }
+
+    /// <summary>沿 Parent 链找到承载内容的浮动窗；不在浮动状态时返回 null。</summary>
+    private static LayoutFloatingWindow? FindFloatingWindow(LayoutContent content)
+    {
+        for (ILayoutElement? node = content; node is not null; node = node.Parent as ILayoutElement)
+        {
+            if (node is LayoutFloatingWindow window) return window;
+        }
+
+        return null;
     }
 
     private static bool ContainsContent(ILayoutContainer container)
@@ -181,33 +267,16 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
         return false;
     }
 
-    /// <summary>
-    /// 移除主布局里已无内容的空窗格，避免 Float→DockAll 后留下空白分栏。
-    /// 先递归子面板、再删本层空窗格，避免边遍历边改父集合。
-    /// </summary>
-    private void PruneEmptyPanes()
+    /// <summary>DockAll 是全局的：所有已回停的 id 都从“浮动中”登记里移除。</summary>
+    private void SyncDetachedState()
     {
-        if (_manager.Layout?.RootPanel is { } rootPanel)
-            PruneEmptyPanes(rootPanel);
-    }
-
-    private static void PruneEmptyPanes(ILayoutContainer container)
-    {
-        var children = container.Children.ToList();
-        foreach (var child in children)
+        foreach (var id in _attachments
+                     .Where(pair => !pair.Value.Anchorable.IsFloating)
+                     .Select(pair => pair.Key)
+                     .ToList())
         {
-            if (child is LayoutPanel panel)
-                PruneEmptyPanes(panel);
+            _detached.Remove(id);
         }
-
-        var emptyPanes = children
-            .OfType<LayoutAnchorablePane>()
-            .Where(pane => pane.ChildrenCount == 0)
-            .Cast<ILayoutElement>()
-            .ToList();
-
-        foreach (var pane in emptyPanes)
-            container.RemoveChild(pane);
     }
 
     private Attachment Require(string viewInstanceId)
@@ -215,5 +284,9 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
             ? attachment
             : throw new InvalidOperationException($"view instance '{viewInstanceId}' is not attached");
 
-    private sealed record Attachment(object View, object ViewModel, LayoutAnchorable Anchorable);
+    private sealed record Attachment(
+        object View,
+        object ViewModel,
+        LayoutAnchorable Anchorable,
+        LayoutAnchorablePane Pane);
 }

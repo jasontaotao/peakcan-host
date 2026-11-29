@@ -211,6 +211,11 @@ spike/DockingProbe/bin/Release/net10.0-windows/DockingProbe.exe --trace-identity
    只是为了在一次性探针里定位嵌套 `HwndSource` 的根视觉树；这是探针实现细节，不是 AvalonDock 公共契约。
    Task 5 不要在生产适配器里复制这段反射；生产代码应通过公开 API（布局模型、`PresentationSource`、
    自有 `IWorkspaceDockHost` 契约）验证与操作。
+10. **不要在浮动状态下直接 `Close()` 内容**（Task 5 实测）：AvalonDock 5.1.0 的
+   `LayoutAnchorableFloatingWindowControl.FilterMessage` → `GetLayoutControlByMousePosition`
+   会在内容被摘除后抛 `NullReferenceException`；先 `Hide()` 再关承载 control 也一样。
+   适配器改为先 `DockAllFloatingWindows()` 把内容停回、再按停靠内容关闭。代价是该路径
+   会顺带停回其它浮动窗（与 `Reattach` 的全局语义同源）。
 
 ### 5.1 Task 5 探针实测：真实 `TraceView` 停靠实例保活（2026-11-29）
 
@@ -235,6 +240,8 @@ spike/DockingProbe/bin/Release/net10.0-windows/DockingProbe.exe --trace-identity
   是 DockingManager 的默认文档区，**不是** Float→DockAll 的残留。
 - `Close` 后视图从主窗口视觉树移除、`GetView` 抛 `InvalidOperationException`，
   主布局只剩 DockingManager 的默认文档区；调用方仍持有原 View / VM 实例。
+  浮动状态下的 Close 先走 `DockAllFloatingWindows()`（原因见 §5.10），实测可见顶层
+  窗口数 `2 → 1`（Attach 前基线 `1`），布局模型与浮动 control 均为 `0`。
 - 本结果只覆盖“程序化 Float → DockAll”路径。真实鼠标拖拽、多显示器 / 混合 DPI 仍未验证（§6、§9）。
 
 ---
