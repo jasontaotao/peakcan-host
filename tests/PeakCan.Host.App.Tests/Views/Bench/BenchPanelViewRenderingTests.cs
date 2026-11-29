@@ -475,6 +475,53 @@ public class BenchPanelViewRenderingTests
         });
     }
 
+    [Fact]
+    public void Editable_Gauge_Shows_Lock_Toggle_And_Unlocks_On_Click()
+    {
+        // spec §7.2：图形区右上角必须有锁图标；点它解锁，再点锁回。
+        // 没有这个入口，用户永远改不了值（控件默认锁定，右键菜单只改形态不解锁）。
+        RunSta(() =>
+        {
+            using var harness = new BenchPanelHarness();
+            var card = harness.AddControlCard();
+            card.UserControlKind = BenchControlKind.Gauge;
+            card.IsGraphicallyUnlocked.Should().BeFalse("前置条件：默认锁定");
+
+            var window = ShowPanel(harness.Vm, out _);
+            try
+            {
+                var toggle = FindAllDescendants<Button>(window)
+                    .FirstOrDefault(b => Equals(b.Tag, "BenchLockToggle"));
+                toggle.Should().NotBeNull("可编辑控件必须有锁图标入口");
+
+                toggle!.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+
+                card.IsGraphicallyUnlocked.Should().BeTrue("点锁图标必须解锁");
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Fact]
+    public void Unlock_Toggle_Hidden_For_Monitor_Cards()
+    {
+        // 监视卡没有可编辑控件，不该出现锁图标。
+        RunSta(() =>
+        {
+            using var harness = new BenchPanelHarness();
+            harness.AddMonitorCard(BenchControlKind.Gauge);
+
+            var window = ShowPanel(harness.Vm, out _);
+            try
+            {
+                FindAllDescendants<Button>(window)
+                    .Where(b => Equals(b.Tag, "BenchLockToggle"))
+                    .Should().BeEmpty("监视卡不可编辑，不该有锁图标");
+            }
+            finally { window.Close(); }
+        });
+    }
+
     // CA1861：常量数组只创建一次。
     private static readonly string[] OverlayFault = { "Fault" };
 

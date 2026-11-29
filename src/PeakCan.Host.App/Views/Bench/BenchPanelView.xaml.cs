@@ -166,6 +166,24 @@ public partial class BenchPanelView : UserControl
     private static void CommitValueBox(TextBox box)
         => box.GetBindingExpression(TextBox.TextProperty)?.UpdateSource();
 
+    /// <summary>
+    /// 锁图标：切换卡片的图形解锁态（spec §7.2）。
+    /// 解锁还要求可发送且未失配——不可发送的卡解锁后拖动只会产生注定编码失败的值。
+    /// </summary>
+    private void OnLockToggleClick(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.DataContext is not BenchCardViewModel card) return;
+
+        if (card.IsGraphicallyUnlocked)
+        {
+            card.IsGraphicallyUnlocked = false;
+            return;
+        }
+        if (!card.IsSendable || card.IsMismatched) return;
+
+        card.IsGraphicallyUnlocked = true;
+    }
+
     private void OnCardMoveUpClick(object sender, RoutedEventArgs e)
         => ApplyCardAction(sender, static (vm, card) => vm.MoveUp(card));
 

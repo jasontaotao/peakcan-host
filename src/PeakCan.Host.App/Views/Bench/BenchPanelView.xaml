@@ -176,8 +176,24 @@
         <!-- 控制卡的可编辑形态（phase2 §7.1）。与监视卡的只读模板物理分离：
              只读控件永远没有写路径，这是防误发的边界。锁定是默认态，
              用户点「解锁」后才可拖拽；五条自动锁回路径在控件基类里。 -->
+        <!-- 锁图标按钮（spec §7.2）：图形区右上角，点一下解锁、再点锁回。
+             Tag 是给视图测试定位用的稳定标识（Content 会随状态变，不能拿它找）。 -->
+        <Style x:Key="BenchLockToggleStyle" TargetType="Button">
+            <Setter Property="HorizontalAlignment" Value="Right" />
+            <Setter Property="VerticalAlignment" Value="Top" />
+            <Setter Property="Width" Value="18" />
+            <Setter Property="Height" Value="18" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Tag" Value="BenchLockToggle" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="ToolTip" Value="点击解锁，解锁后可拖动设值" />
+        </Style>
+
         <DataTemplate x:Key="EditableGaugeCardBody">
-            <StackPanel>
+            <Grid>
                 <benchctl:BenchEditableGauge Width="188" Height="64"
                                              Value="{Binding Value, Mode=TwoWay}"
                                              Minimum="{Binding Signal.Min, FallbackValue=0}"
@@ -188,11 +204,30 @@
                                              LockBrush="{DynamicResource InstrumentLock}"
                                              TextBrush="{DynamicResource InstrumentGaugeArc}"
                                              FontSize="9" />
-            </StackPanel>
+                <Button Style="{StaticResource BenchLockToggleStyle}"
+                        Click="OnLockToggleClick">
+                    <Button.Content>
+                        <TextBlock FontSize="11">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="Text" Value="🔒" />
+                                    <Setter Property="ToolTip" Value="点击解锁，解锁后可拖动设值" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsGraphicallyUnlocked}" Value="True">
+                                            <Setter Property="Text" Value="🔓" />
+                                            <Setter Property="ToolTip" Value="点击锁回" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                    </Button.Content>
+                </Button>
+            </Grid>
         </DataTemplate>
 
         <DataTemplate x:Key="EditableBarCardBody">
-            <StackPanel>
+            <Grid>
                 <benchctl:BenchEditableBar Width="188" Height="28"
                                            Value="{Binding Value, Mode=TwoWay}"
                                            Minimum="{Binding Signal.Min, FallbackValue=0}"
@@ -201,7 +236,24 @@
                                            FillBrush="{DynamicResource InstrumentBarFill}"
                                            TrackBrush="{DynamicResource InstrumentBarTrack}"
                                            LockBrush="{DynamicResource InstrumentLock}" />
-            </StackPanel>
+                <Button Style="{StaticResource BenchLockToggleStyle}"
+                        Click="OnLockToggleClick">
+                    <Button.Content>
+                        <TextBlock FontSize="11">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="Text" Value="🔒" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsGraphicallyUnlocked}" Value="True">
+                                            <Setter Property="Text" Value="🔓" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                    </Button.Content>
+                </Button>
+            </Grid>
         </DataTemplate>
 
         <!-- ========== 单卡 ========== -->
