@@ -311,6 +311,52 @@ public class BenchPanelViewRenderingTests
     }
 
     [Fact]
+    public void Monitor_Only_Group_Hides_The_Stop_Button()
+    {
+        RunSta(() =>
+        {
+            using var harness = new BenchPanelHarness();
+            harness.Vm.AddSignals(new[] { (0x3A1u, "SOC") }, BenchCardRole.Mon);
+            var group = harness.Vm.Groups[0];
+            group.HasCtrlCards.Should().BeFalse("前置条件：纯监视组");
+
+            var window = ShowPanel(harness.Vm, out _);
+            try
+            {
+                // 停发按钮是组头里唯一的 Content 为「停发」的 Button（模板 DataTrigger 会把它
+                // 改成「恢复」，未停发时是「停发」）。找它并断言真的被折叠——VM 层的
+                // StatusText 断言证明不了 XAML 绑定接线正确（ToolTip 那次就是这样漏的）。
+                var stopButton = FindAllDescendants<Button>(window)
+                    .First(b => Equals(b.Content, "停发"));
+                stopButton.Visibility.Should().Be(Visibility.Collapsed,
+                    "纯监视组没有可发送的东西，组头不该渲染停发按钮（spec §5.2 2026-11-28 裁决）");
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Fact]
+    public void Control_Group_Shows_The_Stop_Button()
+    {
+        RunSta(() =>
+        {
+            using var harness = new BenchPanelHarness();
+            harness.AddControlCard();
+            harness.Vm.Groups[0].HasCtrlCards.Should().BeTrue("前置条件：有控制卡");
+
+            var window = ShowPanel(harness.Vm, out _);
+            try
+            {
+                var stopButton = FindAllDescendants<Button>(window)
+                    .First(b => Equals(b.Content, "停发"));
+                stopButton.Visibility.Should().Be(Visibility.Visible,
+                    "有控制卡的组必须保留停发/恢复入口");
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Fact]
     public void Monitor_Readout_Stays_Normal_Color_When_Fresh()
     {
         RunSta(() =>

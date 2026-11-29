@@ -429,6 +429,11 @@ public sealed partial class BenchPanelViewModel : ObservableObject
             case nameof(BenchGroupViewModel.IsCollapsed):
                 SaveLayout();
                 break;
+            case nameof(BenchGroupViewModel.HasCtrlCards):
+                // 组变成纯监视（删掉了最后一张控制卡）：它不会再发送，粘性组错误既无意义
+                // 也无从清除——纯监视卡不可编辑，停发/恢复按钮又已隐藏，用户没有入口点。
+                if (!group.HasCtrlCards) _scheduler.ClearGroupError(group.MessageName);
+                break;
         }
     }
 
@@ -1148,7 +1153,8 @@ public sealed partial class BenchPanelViewModel : ObservableObject
         _suppressGroupSync = true;
         try
         {
-            foreach (var group in Groups) group.IsStopped = true;
+            // 纯监视组没有可发送的东西：写成停发态既无意义，又因为组头按钮已隐藏而无从恢复。
+            foreach (var group in Groups.Where(g => g.HasCtrlCards)) group.IsStopped = true;
         }
         finally
         {

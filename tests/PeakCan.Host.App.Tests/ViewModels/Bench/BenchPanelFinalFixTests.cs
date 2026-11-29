@@ -530,6 +530,81 @@ public sealed class BenchPanelFinalFixTests
     }
 
     [Fact]
+    public void HasCtrlCards_Notifies_When_The_Last_Control_Card_Is_Removed()
+    {
+        using var h = new BenchPanelHarness();
+        h.Vm.AddSignals(new[] { (0x3A1u, "SOC") }, BenchCardRole.Mon);
+        h.Vm.AddSignals(new[] { (0x3A1u, "Fault") }, BenchCardRole.Ctrl);
+        var group = h.Vm.Groups[0];
+        var ctrl = group.Cards.Single(c => c.Role == BenchCardRole.Ctrl);
+        group.HasCtrlCards.Should().BeTrue("前置条件");
+
+        var raised = new List<string?>();
+        group.PropertyChanged += (_, e) => raised.Add(e.PropertyName);
+        h.Vm.Remove(ctrl);
+
+        // 隐藏「停发/恢复」按钮最关键的是删除方向：只测添加方向时，
+        // 把通知错留在添加路径也照样绿。
+        group.HasCtrlCards.Should().BeFalse();
+        raised.Should().Contain(nameof(BenchGroupViewModel.HasCtrlCards),
+            "删掉最后一张控制卡后组头必须重新评估停发按钮的可见性");
+    }
+
+    [Fact]
+    public async Task Removing_The_Last_Control_Card_Clears_The_Sticky_Group_Error()
+    {
+        using var h = new BenchPanelHarness();
+        h.Vm.AddSignals(new[] { (0x3A1u, "SOC") }, BenchCardRole.Mon);
+        h.Vm.AddSignals(new[] { (0x3A1u, "Fault") }, BenchCardRole.Ctrl);
+        var group = h.Vm.Groups[0];
+        var ctrl = group.Cards.Single(c => c.Role == BenchCardRole.Ctrl);
+
+        // 走真实路径制造粘性组错误：武装后启动、不推基线帧就 tick，调度器记「缺少基线帧」。
+        ctrl.IsArmed = true;
+        (await h.Vm.StartAsync(null)).Should().BeTrue();
+        h.Timers.CreatedCyclicTimers.Single().Fire();
+        h.Vm.PollSchedulerStatus();
+        group.Error.Should().NotBeNull("前置条件：控制组确实读到了粘性错误");
+
+        h.Vm.Remove(ctrl);
+        h.Vm.PollSchedulerStatus();
+
+        // 变成纯监视组后胶囊恒为「仅监视」，但组头的红色 Error 文本仍独立绑定——
+        // 若不清掉，同一组头会同时显示「仅监视」和一条红色错误，且再没有入口清除它
+        // （纯监视卡不可编辑，停发/恢复按钮又被隐藏）。
+        group.HasCtrlCards.Should().BeFalse("前置条件：组里只剩监视卡");
+        group.Error.Should().BeNull(
+            "纯监视组不会发送，残留的组错误既无意义也无从清除");
+        group.StatusText.Should().Be("仅监视");
+    }
+
+    [Fact]
+    public async Task StopAllGroups_Leaves_Monitor_Only_Groups_Untouched()
+    {
+        using var h = new BenchPanelHarness();
+        h.Vm.AddSignals(new[] { (0x3A1u, "SOC") }, BenchCardRole.Mon);
+        h.Vm.AddSignals(new[] { (0x3A1u, "Fault") }, BenchCardRole.Ctrl);
+        h.Vm.Groups[0].Cards.Single(c => c.Role == BenchCardRole.Ctrl).IsArmed = true;
+        (await h.Vm.StartAsync(null)).Should().BeTrue();
+        var group = h.Vm.Groups[0];
+        group.HasCtrlCards.Should().BeTrue("前置条件");
+
+        // 删掉控制卡后该组只剩监视卡：它本来就不发送，停发对它是无意义的脏状态，
+        // 而且按钮已隐藏，用户无法恢复。
+        h.Vm.Remove(group.Cards.Single(c => c.Role == BenchCardRole.Ctrl));
+        group.HasCtrlCards.Should().BeFalse("前置条件");
+
+        h.Vm.StopAllGroups();
+
+        group.IsStopped.Should().BeFalse(
+            "「全部停发」不应把纯监视组写成停发：没有发送可停，也没有按钮可恢复");
+
+        var saved = new BenchPanelStore(NullLogger<BenchPanelStore>.Instance, h.LayoutPath).Load();
+        saved.StoppedGroups.Should().NotContain("BMS_Status",
+            "纯监视组的停发态不该被落盘，否则重开面板会还原一个用户从未设置过的状态");
+    }
+
+    [Fact]
     public void Muxed_Group_Exposes_The_Controlled_Signal_Name()
     {
         using var h = new BenchPanelHarness();
