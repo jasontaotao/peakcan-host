@@ -11,20 +11,24 @@ public enum BenchControlKind { Toggle, Enum, Slider, Numeric, Gauge, Bar, Trend 
 
 public static class BenchControlKindResolver
 {
-    /// <summary>可写控件：只能用于控制卡。</summary>
-    public static bool IsWritable(BenchControlKind kind)
-        => kind is BenchControlKind.Toggle or BenchControlKind.Enum
-                or BenchControlKind.Slider or BenchControlKind.Numeric;
-
-    /// <summary>只读图形控件：只能用于监视卡。</summary>
-    public static bool IsGraphical(BenchControlKind kind)
-        => kind is BenchControlKind.Gauge or BenchControlKind.Bar or BenchControlKind.Trend;
-
-    /// <summary>形态与角色是否相容。控制卡要可写，监视卡要只读图形。</summary>
-    public static bool IsCompatible(BenchCardRole role, BenchControlKind kind) => role switch
+    /// <summary>
+    /// 形态与角色是否相容（phase2 §7.3）。
+    /// <para>
+    /// phase2 起 <c>Gauge</c>/<c>Bar</c> 对两种角色都允许：角色决定的是「可写性」，
+    /// 不是「形态」。控制卡选 Gauge 渲染成 <c>BenchEditableGauge</c>（可拖拽设值，
+    /// 带解锁保护），监视卡选 Gauge 渲染成只读的 <c>BenchGauge</c>。
+    /// </para>
+    /// <para>
+    /// <c>Trend</c> 仍只给监视卡：控制卡的趋势没有设值入口，给它是死路。
+    /// </para>
+    /// </summary>
+    public static bool IsAllowedFor(BenchCardRole role, BenchControlKind kind) => role switch
     {
-        BenchCardRole.Ctrl => IsWritable(kind),
-        BenchCardRole.Mon => IsGraphical(kind),
+        BenchCardRole.Ctrl => kind is BenchControlKind.Toggle or BenchControlKind.Enum
+            or BenchControlKind.Slider or BenchControlKind.Numeric
+            or BenchControlKind.Gauge or BenchControlKind.Bar,
+        BenchCardRole.Mon => kind is BenchControlKind.Gauge or BenchControlKind.Bar
+            or BenchControlKind.Trend,
         _ => false,
     };
 
@@ -60,7 +64,7 @@ public static class BenchControlKindResolver
             };
         }
 
-        if (userChoice is { } choice && IsCompatible(role, choice))
+        if (userChoice is { } choice && IsAllowedFor(role, choice))
             return choice;
 
         return role switch
