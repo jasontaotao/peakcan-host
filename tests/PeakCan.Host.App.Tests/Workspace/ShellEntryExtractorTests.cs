@@ -30,11 +30,31 @@ public sealed class ShellEntryExtractorTests
       <MenuItem Header="追踪" IsCheckable="True" IsChecked="{Binding ShowTraceTab, Mode=TwoWay}" />
       <MenuItem Header="紧凑表格" IsCheckable="True" IsChecked="{Binding IsCompactTables, Mode=TwoWay}" />
     </MenuItem>
+    <MenuItem Header="窗口" ItemsSource="{Binding OpenWindows}">
+      <MenuItem.ItemContainerStyle>
+        <Style TargetType="MenuItem">
+          <Setter Property="Header" Value="{Binding DisplayName}" />
+          <Setter Property="IsChecked" Value="{Binding IsActive}" />
+          <Setter Property="Command" Value="{Binding ActivateCommand}" />
+        </Style>
+      </MenuItem.ItemContainerStyle>
+    </MenuItem>
   </Menu>
   <ToolBarTray><ToolBar>
     <Button Command="{Binding ConnectCommand}" />
     <ToggleButton IsChecked="{Binding IsRecordingPanelOpen, Mode=TwoWay}" />
   </ToolBar></ToolBarTray>
+</Window>
+""";
+
+    private const string NamedBindingXaml = """
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
+  <Menu>
+    <MenuItem Header="A" Command="{Binding Path=ShowTraceCommand}" />
+    <MenuItem Header="B" Command="{Binding RelativeSource={RelativeSource Self}, Path=FooCommand}" />
+    <MenuItem Header="C" Command="{Binding Source={StaticResource X}, Path=Foo}" />
+    <MenuItem Header="D" IsCheckable="True" IsChecked="{Binding Mode=TwoWay, Path=ShowTraceTab}" />
+  </Menu>
 </Window>
 """;
 
@@ -52,6 +72,15 @@ private void ShowBench()
     private const string ShellVm = """
 internal const int TraceTabIndex = 0;
 internal const int DbcTabIndex = 1;
+
+var mainTabs = new List<TabSpec>
+{
+    new("追踪", () => new TraceView()),
+    new("DBC", () => new DbcView()),
+    new("回放", () => new ReplayView()),
+    new("脚本", () => new ScriptView()),
+};
+mainTabs.Add(new TabSpec("主X", () => new XView()));
 
 MainTabs = mainTabs;
 RightTabs = new[]
@@ -94,12 +123,41 @@ RightTabs = new[]
     }
 
     [Fact]
+    public void Extracts_Style_Setter_Commands()
+    {
+        var entries = ShellEntryExtractor.ExtractFromText(Xaml, ViewSwitch, ShellVm);
+
+        entries.Should().Contain(e => e.OldEntryId == "cmd:ActivateCommand" && e.EntryKind == "menu");
+        // ItemContainerStyle 里的 IsChecked 绑定 IsActive 是行状态，纯展示，不进基线。
+        entries.Should().NotContain(e => e.OldEntryId == "pref:IsActive");
+    }
+
+    [Fact]
+    public void Named_Binding_Arguments_Resolve_To_Path_Not_First_Token()
+    {
+        var entries = ShellEntryExtractor.ExtractFromText(NamedBindingXaml, ViewSwitch, ShellVm);
+
+        entries.Should().Contain(e => e.OldEntryId == "cmd:ShowTrace");
+        entries.Should().Contain(e => e.OldEntryId == "cmd:Foo");
+        entries.Should().Contain(e => e.OldEntryId == "pref:ShowTraceTab");
+        entries.Should().NotContain(e =>
+            e.OldEntryId == "cmd:Path" ||
+            e.OldEntryId == "cmd:RelativeSource" ||
+            e.OldEntryId == "cmd:Source" ||
+            e.OldEntryId == "cmd:Mode");
+    }
+
+    [Fact]
     public void Extracts_Right_Panel_Tabs()
     {
         var entries = ShellEntryExtractor.ExtractFromText(Xaml, ViewSwitch, ShellVm);
 
         entries.Should().Contain(e => e.OldEntryId == "righttab:发送" && e.EntryKind == "tab");
         entries.Should().Contain(e => e.OldEntryId == "righttab:信号" && e.EntryKind == "tab");
+
+        // Minor-4：RightTabs 之前的 TabSpec 属于主标签，不能越界收成 righttab。
+        entries.Should().Contain(e => e.OldEntryId == "tab:主X");
+        entries.Should().NotContain(e => e.OldEntryId == "righttab:主X");
     }
 
     [Fact]
@@ -108,8 +166,12 @@ RightTabs = new[]
         var entries = ShellEntryExtractor.ExtractFromText(Xaml, ViewSwitch, ShellVm);
 
         var connect = entries.Single(e => e.OldEntryId == "cmd:Connect");
+        var trace = entries.Single(e => e.OldEntryId == "cmd:ShowTrace");
         connect.SourceEvidence.Should().MatchRegex(@"^AppShell\.xaml:\d+$");
         connect.OwnerSpec.Should().Be("total");
+
+        // Minor-5：不同元素必须落在不同行，证明 SetLineInfo 真正生效而不是常量行号。
+        connect.SourceEvidence.Should().NotBe(trace.SourceEvidence);
     }
 
     [Fact]
@@ -128,6 +190,17 @@ RightTabs = new[]
 
         entries.Should().Contain(e => e.OldEntryId == "tab:Trace" && e.EntryKind == "tab");
         entries.Should().Contain(e => e.OldEntryId == "tab:Dbc" && e.EntryKind == "tab");
+    }
+
+    [Fact]
+    public void Extracts_Main_Tabs_From_MainTabs_Region()
+    {
+        var entries = ShellEntryExtractor.ExtractFromText(Xaml, ViewSwitch, ShellVm);
+
+        entries.Should().Contain(e => e.OldEntryId == "tab:追踪" && e.EntryKind == "tab");
+        entries.Should().Contain(e => e.OldEntryId == "tab:DBC" && e.EntryKind == "tab");
+        entries.Should().Contain(e => e.OldEntryId == "tab:回放" && e.EntryKind == "tab");
+        entries.Should().Contain(e => e.OldEntryId == "tab:脚本" && e.EntryKind == "tab");
     }
 
     [Fact]
