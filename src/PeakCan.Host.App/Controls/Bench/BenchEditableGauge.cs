@@ -38,11 +38,13 @@ public sealed class BenchEditableGauge : BenchEditableControlBase
 
     public static readonly DependencyProperty MinimumProperty = DependencyProperty.Register(
         nameof(Minimum), typeof(double), typeof(BenchEditableGauge),
-        new FrameworkPropertyMetadata(0.0, FrameworkPropertyMetadataOptions.AffectsRender));
+        new FrameworkPropertyMetadata(0.0, FrameworkPropertyMetadataOptions.AffectsRender,
+            OnRangeChanged));
 
     public static readonly DependencyProperty MaximumProperty = DependencyProperty.Register(
         nameof(Maximum), typeof(double), typeof(BenchEditableGauge),
-        new FrameworkPropertyMetadata(100.0, FrameworkPropertyMetadataOptions.AffectsRender));
+        new FrameworkPropertyMetadata(100.0, FrameworkPropertyMetadataOptions.AffectsRender,
+            OnRangeChanged));
 
     public static readonly DependencyProperty NeedleBrushProperty = DependencyProperty.Register(
         nameof(NeedleBrush), typeof(Brush), typeof(BenchEditableGauge),

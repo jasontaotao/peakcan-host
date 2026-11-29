@@ -434,6 +434,117 @@ public class BenchEditableGaugeTests
         });
     }
 
+    // ---- 终审回归：抬手锁回、丢捕获锁回、卸载解绑（P0-7/8/21）----
+
+    [Fact]
+    public void Mouse_Up_Locks_Back()
+    {
+        // 五条锁回路径里的第一条，之前完全没有测试。
+        RunSta(() =>
+        {
+            var gauge = new BenchEditableGauge
+            {
+                Width = 188, Height = 64, Minimum = 0, Maximum = 100, IsUnlocked = true,
+            };
+            var window = Host(gauge);
+            try
+            {
+                gauge.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+                    { RoutedEvent = UIElement.MouseLeftButtonDownEvent });
+                gauge.IsUnlocked.Should().BeTrue("前置条件：拖拽中仍解锁");
+
+                gauge.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+                    { RoutedEvent = UIElement.MouseLeftButtonUpEvent });
+
+                gauge.IsUnlocked.Should().BeFalse("抬手必须锁回");
+                gauge.IsMouseCaptured.Should().BeFalse("抬手必须释放捕获");
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Fact]
+    public void Lost_Mouse_Capture_Locks_Back()
+    {
+        // P0-7：捕获被别的元素抢走时，MouseLeftButtonUp 不会再到达控件，
+        // 不处理就会留下一个仍然解锁的编辑态。
+        RunSta(() =>
+        {
+            var gauge = new BenchEditableGauge
+            {
+                Width = 188, Height = 64, Minimum = 0, Maximum = 100, IsUnlocked = true,
+            };
+            var window = Host(gauge);
+            try
+            {
+                gauge.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+                    { RoutedEvent = UIElement.MouseLeftButtonDownEvent });
+                gauge.IsMouseCaptured.Should().BeTrue("前置条件：已捕获");
+
+                // 模拟被别的元素抢走捕获。
+                Mouse.Capture(null);
+
+                gauge.IsUnlocked.Should().BeFalse("捕获丢失必须锁回");
+                gauge.IsMouseCaptured.Should().BeFalse();
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Fact]
+    public void Unloaded_Releases_Host_Window_Subscription()
+    {
+        // P0-8：Unloaded 只 Lock 不解绑时，主窗口的 Deactivated 会一直持有已卸载的控件。
+        // 反复切形态/删卡就是逐次泄漏，直到窗口关闭。
+        RunSta(() =>
+        {
+            var gauge = new BenchEditableGauge
+            {
+                Width = 188, Height = 64, Minimum = 0, Maximum = 100,
+            };
+            var window = Host(gauge);
+            try
+            {
+                gauge.IsHookedToHostWindowForTests.Should().BeTrue("前置条件：加载后已挂窗口");
+
+                window.Content = null;
+                Pump();
+
+                gauge.IsHookedToHostWindowForTests.Should().BeFalse(
+                    "卸载必须解绑，否则窗口一直持有这个控件");
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Fact]
+    public void Shrinking_Maximum_Clamps_Existing_Value()
+    {
+        // P1-14：DBC 重载把最大值从 100 改到 50 时，值不能停在 80。
+        // 指针视觉上会被 AngleFor 夹住，但 VM 里仍是 80，下一次武装按 80 编码会失败。
+        RunSta(() =>
+        {
+            var gauge = new BenchEditableGauge { Minimum = 0, Maximum = 100, Value = 80 };
+
+            gauge.Maximum = 50;
+
+            gauge.Value.Should().Be(50, "量程缩小后旧值必须重新夹取");
+        });
+    }
+
+    [Fact]
+    public void Shrinking_Maximum_Clamps_Bar_Value()
+    {
+        RunSta(() =>
+        {
+            var bar = new BenchEditableBar { Minimum = 0, Maximum = 100, Value = 80 };
+
+            bar.Maximum = 50;
+
+            bar.Value.Should().Be(50);
+        });
+    }
+
     [Fact]
     public void Value_Is_Clamped_To_Range_When_Set_Directly()
     {

@@ -32,13 +32,17 @@ public abstract class BenchEditableControlBase : FrameworkElement
 
     protected BenchEditableControlBase()
     {
-        // 路径 4：移出视觉树。
-        Unloaded += (_, _) => Lock();
+        // 路径 4：移出视觉树。除锁回外还要解绑窗口钩子——只 Lock 不解绑时，
+        // 主窗口的 Deactivated 会一直持有已卸载的控件，反复切形态/删卡就逐次泄漏。
+        Unloaded += (_, _) => { DetachHostWindow(); Lock(); };
         // 路径 5：被禁用。
         IsEnabledChanged += (_, _) => { if (!IsEnabled) Lock(); };
         // 挂窗口钩子需要先进入视觉树。
         Loaded += (_, _) => AttachHostWindow();
     }
+
+    /// <summary>测试钩子：当前是否还挂着宿主窗口的 Deactivated 订阅。</summary>
+    internal bool IsHookedToHostWindowForTests => _hostWindow is not null;
 
     /// <summary>解锁态。默认 false——锁定是唯一安全的初始状态。</summary>
     public bool IsUnlocked
@@ -99,6 +103,17 @@ public abstract class BenchEditableControlBase : FrameworkElement
     {
         base.OnMouseLeftButtonUp(e);
         Lock();
+    }
+
+    /// <summary>
+    /// 捕获被别的元素/系统抢走时锁回（spec §7.2 明确要求）。
+    /// 不处理的话 <see cref="OnMouseLeftButtonUp"/> 永远不会到达控件，编辑态会一直留着。
+    /// 只在「本来就没捕获」时跳过，避免 <see cref="Lock"/> 里的 ReleaseMouseCapture 递归触发。
+    /// </summary>
+    protected override void OnLostMouseCapture(MouseEventArgs e)
+    {
+        base.OnLostMouseCapture(e);
+        if (IsUnlocked) IsUnlocked = false;
     }
 
     /// <summary>

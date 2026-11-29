@@ -17,29 +17,26 @@ public class BenchControlKindResolverTests
                factor, 0, min, max, "", Array.Empty<string>(),
                ValueTableName: valueTable);
 
-    /// <summary>
-    /// 全 14 组合（2 角色 × 7 形态）。逐个列而不是遍历枚举求期望值：
-    /// 用公式算期望等于把实现抄一遍，实现错了测试也一起错。
-    /// </summary>
-    public static IEnumerable<object[]> AllRoleKindPairs()
-    {
-        foreach (var role in new[] { BenchCardRole.Ctrl, BenchCardRole.Mon })
-            foreach (var kind in Enum.GetValues<BenchControlKind>())
-                yield return new object[] { role, kind, Expected(role, kind) };
-    }
-
-    private static bool Expected(BenchCardRole role, BenchControlKind kind) => role switch
-    {
-        BenchCardRole.Ctrl => kind is BenchControlKind.Toggle or BenchControlKind.Enum
-            or BenchControlKind.Slider or BenchControlKind.Numeric
-            or BenchControlKind.Gauge or BenchControlKind.Bar,
-        BenchCardRole.Mon => kind is BenchControlKind.Gauge or BenchControlKind.Bar
-            or BenchControlKind.Trend,
-        _ => false,
-    };
-
+    // 全 14 组合（2 角色 × 7 形态）的期望值逐字写死。
+    // 不能按公式算：公式等于把实现抄一遍，实现漏掉一项时测试会跟着一起错。
+    // 下面每行都是 spec §7.3 的明文契约，改动须同步改 spec。
     [Theory]
-    [MemberData(nameof(AllRoleKindPairs))]
+    // 控制卡：六种可设值形态都允许，Trend 不允许（没有设值入口）。
+    [InlineData(BenchCardRole.Ctrl, BenchControlKind.Toggle, true)]
+    [InlineData(BenchCardRole.Ctrl, BenchControlKind.Enum, true)]
+    [InlineData(BenchCardRole.Ctrl, BenchControlKind.Slider, true)]
+    [InlineData(BenchCardRole.Ctrl, BenchControlKind.Numeric, true)]
+    [InlineData(BenchCardRole.Ctrl, BenchControlKind.Gauge, true)]
+    [InlineData(BenchCardRole.Ctrl, BenchControlKind.Bar, true)]
+    [InlineData(BenchCardRole.Ctrl, BenchControlKind.Trend, false)]
+    // 监视卡：只有三种只读图形形态。
+    [InlineData(BenchCardRole.Mon, BenchControlKind.Toggle, false)]
+    [InlineData(BenchCardRole.Mon, BenchControlKind.Enum, false)]
+    [InlineData(BenchCardRole.Mon, BenchControlKind.Slider, false)]
+    [InlineData(BenchCardRole.Mon, BenchControlKind.Numeric, false)]
+    [InlineData(BenchCardRole.Mon, BenchControlKind.Gauge, true)]
+    [InlineData(BenchCardRole.Mon, BenchControlKind.Bar, true)]
+    [InlineData(BenchCardRole.Mon, BenchControlKind.Trend, true)]
     public void IsAllowedFor_Matches_Role(BenchCardRole role, BenchControlKind kind, bool expected)
         => BenchControlKindResolver.IsAllowedFor(role, kind).Should().Be(expected);
 

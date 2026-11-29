@@ -180,9 +180,24 @@ public sealed partial class BenchCardViewModel : ObservableObject
     internal void ResolveTrendSignals(Message message)
     {
         ArgumentNullException.ThrowIfNull(message);
-        _trendSignals = TrendSignalNames
+
+        var next = TrendSignalNames
             .Select(n => (Signal?)message.Signals.FirstOrDefault(s => s.Name == n))
             .ToArray();
+
+        // 逐线比较定义：值域/缩放变了时旧样本不可比，只清该线（不清整卡）。
+        // 主信号的清理由 Rebind 负责，这里从 1 开始，避免双重清理把主信号也误清。
+        for (var i = 1; i < next.Length && i < _trendSignals.Count; i++)
+        {
+            if (_trendSignals[i] is { } old && next[i] is { } fresh
+                && IsDefinitionChanged(old, fresh))
+            {
+                TrendBuffers[i].Clear();
+            }
+        }
+
+        _trendSignals = next;
+        OnPropertyChanged(nameof(TrendRevision));
     }
 
     /// <summary>
@@ -512,6 +527,11 @@ public sealed partial class BenchCardViewModel : ObservableObject
     /// <summary>DBC 重载重绑：signal 为 null = 失配；不清武装、不清值。</summary>
     public void Rebind(Signal? signal, IReadOnlyDictionary<string, ValueTable>? tables, string? mismatchNote)
     {
+        // DBC 重载必须取消编辑并锁回（spec §7.2 锁回表最后一行）。
+        // phase2 起卡片不再被替换实例，模板不会卸载，Unloaded 锁回路径不会触发，
+        // 必须在这里显式清——否则重载后控件仍处于可拖拽状态。
+        IsGraphicallyUnlocked = false;
+
         _suppressChange = true;
         try
         {

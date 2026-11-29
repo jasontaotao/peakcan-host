@@ -23,11 +23,13 @@ public sealed class BenchEditableBar : BenchEditableControlBase
 
     public static readonly DependencyProperty MinimumProperty = DependencyProperty.Register(
         nameof(Minimum), typeof(double), typeof(BenchEditableBar),
-        new FrameworkPropertyMetadata(0.0, FrameworkPropertyMetadataOptions.AffectsRender));
+        new FrameworkPropertyMetadata(0.0, FrameworkPropertyMetadataOptions.AffectsRender,
+            OnRangeChanged));
 
     public static readonly DependencyProperty MaximumProperty = DependencyProperty.Register(
         nameof(Maximum), typeof(double), typeof(BenchEditableBar),
-        new FrameworkPropertyMetadata(100.0, FrameworkPropertyMetadataOptions.AffectsRender));
+        new FrameworkPropertyMetadata(100.0, FrameworkPropertyMetadataOptions.AffectsRender,
+            OnRangeChanged));
 
     public static readonly DependencyProperty FillBrushProperty = DependencyProperty.Register(
         nameof(FillBrush), typeof(Brush), typeof(BenchEditableBar),
@@ -79,6 +81,15 @@ public sealed class BenchEditableBar : BenchEditableControlBase
 
     /// <summary>测试钩子：完成一次实际绘制后自增。</summary>
     internal int RenderCount { get; private set; }
+
+    /// <summary>
+    /// 量程变化后重新夹取当前值，否则改范围会让值停在界外
+    /// （指针视觉上被夹住，但 VM 里的值越界，下一次武装启动会按越界值编码）。
+    /// </summary>
+    private static void OnRangeChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
+    {
+        if (d is BenchEditableBar bar) bar.CoerceValue(ValueProperty);
+    }
 
     private static object OnValueCoerce(DependencyObject d, object baseValue)
     {

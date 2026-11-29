@@ -87,16 +87,10 @@ public static class LeakedApplicationReset
         }
         if (!merged.Any(rd => rd.Contains("InstrumentTrend1")))
         {
-            // 槽位在 XAML 里是空的，生产由 App 启动时调 InstrumentPaletteSwitcher.Apply 填充。
-            // 测试没有 App 启动流程，这里直接把默认方案的 10 个 key 搬进槽位，与生产一致。
-            var slot = LoadThemeDictionary("InstrumentPalette.xaml");
-            var palettes = (ResourceDictionary)LoadThemeDictionary("InstrumentPalettes.xaml")[
-                InstrumentPaletteSwitcher.DefaultPalette];
-            foreach (var key in palettes.Keys)
-            {
-                if (key is string name) slot[name] = palettes[key];
-            }
-            merged.Add(slot);
+            // 槽位字典原样并入，**不预填内容**——生产的 App 启动流程会调
+            // InstrumentPaletteSwitcher.Apply 填充它。夹具若在这里代劳，
+            // 「启动时配色没生效」这类缺陷会被掩盖成绿（终审 P0-1 就是这样漏的）。
+            merged.Add(LoadThemeDictionary("InstrumentPalette.xaml"));
         }
     }
 

@@ -871,6 +871,184 @@ public class BenchTrendPlotTests
         });
     }
 
+    // ---- 终审回归：缩放边界、右键菜单、游标竖线（P0-3/10/11/12）----
+
+    [Fact]
+    public void Samples_After_Fixed_Window_End_Are_Not_Drawn()
+    {
+        // P0-3：固定 ViewEndMs 后，晚于右端的样本必须不画。
+        // 不修时它们全被 Math.Clamp 夹到 x=width，形成一条贴右缘的竖线。
+        RunSta(() =>
+        {
+            var buffer = new BenchTrendBuffer(64);
+            var t0 = 1_000_000L;
+            for (var i = 0; i < 20; i++) buffer.Append(t0 + i * 1000, 50, true);
+
+            var plot = SinglePlot(buffer, min: 0, max: 100);
+            plot.WindowMs = 10_000;
+            plot.ViewEndMs = t0 + 9_000;   // 只看到 t0..t0+9s，之后 10 秒的样本在窗外
+
+            var plan = plot.BuildTrendPlan(188, 56)!.Value;
+
+            plan.TotalPointCount.Should().Be(10,
+                "窗外（晚于右端）的样本一个都不能画");
+            foreach (var segment in plan.Lines[0].Segments)
+                segment.MaxX.Should().BeLessThanOrEqualTo(188,
+                    "所有点必须落在绘图区内");
+        });
+    }
+
+    [Fact]
+    public void Future_Samples_Appended_After_Zoom_Do_Not_Change_The_Plan()
+    {
+        // P0-3 的另一面：缩放冻结窗口后，新追加的样本不该让画面继续变。
+        RunSta(() =>
+        {
+            var buffer = new BenchTrendBuffer(64);
+            var t0 = 1_000_000L;
+            for (var i = 0; i < 10; i++) buffer.Append(t0 + i * 1000, 50, true);
+
+            var plot = SinglePlot(buffer, min: 0, max: 100);
+            plot.WindowMs = 5_000;
+            plot.ViewEndMs = t0 + 4_000;
+
+            var before = plot.BuildTrendPlan(188, 56)!.Value.TotalPointCount;
+
+            for (var i = 10; i < 20; i++) buffer.Append(t0 + i * 1000, 50, true);
+            var after = plot.BuildTrendPlan(188, 56)!.Value.TotalPointCount;
+
+            after.Should().Be(before, "冻结窗口后新样本不该进入画面");
+        });
+    }
+
+    [Fact]
+    public void Right_Click_Without_Drag_Does_Not_Handle_MouseUp()
+    {
+        // P0-10：右键单击（没移动）必须让事件继续冒泡，否则卡片菜单被吞。
+        RunSta(() =>
+        {
+            var plot = SinglePlot(FilledBuffer(), min: 0, max: 100);
+            var (window, _) = Host(plot);
+            try
+            {
+                var down = new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Right)
+                    { RoutedEvent = UIElement.MouseRightButtonDownEvent };
+                plot.RaiseEvent(down);
+
+                var up = new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Right)
+                    { RoutedEvent = UIElement.MouseRightButtonUpEvent };
+                plot.RaiseEvent(up);
+
+                up.Handled.Should().BeFalse(
+                    "没拖动的右键单击必须让 ContextMenuService 收到 up，否则菜单弹不出来");
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Fact]
+    public void Right_Drag_Handles_MouseUp()
+    {
+        // P0-10 的反面：真的拖了就要吃掉 up，否则拖完立刻弹菜单盖住结果。
+        RunSta(() =>
+        {
+            var plot = SinglePlot(FilledBuffer(), min: 0, max: 100);
+            var (window, _) = Host(plot);
+            try
+            {
+                plot.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Right)
+                    { RoutedEvent = UIElement.MouseRightButtonDownEvent });
+                // 离屏窗口的合成 MouseMove 拿不到真实坐标，用内部入口模拟「鼠标真的移动了」——
+                // 它走的是与 OnMouseMove 相同的 _hasPanned 判定。
+                plot.ApplyPanForTests(50);
+
+                var up = new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Right)
+                    { RoutedEvent = UIElement.MouseRightButtonUpEvent };
+                plot.RaiseEvent(up);
+
+                up.Handled.Should().BeTrue("拖动结束后必须吃掉 up，否则菜单盖住平移结果");
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Fact]
+    public void Cursor_Draws_A_Vertical_Line_At_CursorX()
+    {
+        // P0-11：验收 #18 的判据是「竖线跟随鼠标」。没有游标时不画，有游标时画在 CursorX。
+        RunSta(() =>
+        {
+            var plot = SinglePlot(FilledBuffer(), min: 0, max: 100);
+            plot.DisplayState = BenchDisplayState.Normal;
+
+            plot.BuildTrendPlan(188, 56)!.Value.CursorLineX.Should().BeNull(
+                "没有游标时不画竖线");
+
+            plot.CursorX = 120;
+            plot.BuildTrendPlan(188, 56)!.Value.CursorLineX.Should().Be(120,
+                "有游标时必须给出竖线位置，否则用户不知道读数对应哪一刻");
+        });
+    }
+
+    [Fact]
+    public void Cursor_Line_Is_Clamped_Into_Plot_Area()
+    {
+        RunSta(() =>
+        {
+            var plot = SinglePlot(FilledBuffer(), min: 0, max: 100);
+            plot.CursorX = 9999;
+
+            plot.BuildTrendPlan(188, 56)!.Value.CursorLineX.Should().Be(188,
+                "游标跑出控件时竖线夹在右边界，不能画到邻居卡片上");
+        });
+    }
+
+    [Fact]
+    public void Zoom_Clamps_Window_Into_Data_Range()
+    {
+        // P0-12：只有 5 秒数据时在最左端放大，窗口不能整体落到数据之外。
+        RunSta(() =>
+        {
+            var buffer = new BenchTrendBuffer(64);
+            var t0 = 1_000_000L;
+            for (var i = 0; i < 6; i++) buffer.Append(t0 + i * 1000, 50, true);
+
+            var plot = SinglePlot(buffer, min: 0, max: 100);
+            plot.WindowMs = 30_000;
+            plot.ViewEndMs = null;   // 跟随最新
+
+            for (var i = 0; i < 10; i++) plot.ApplyWheelAt(0, delta: 120);
+
+            var (start, end) = plot.VisibleWindow();
+            var oldest = t0;
+            var latest = t0 + 5_000;
+
+            // 窗口必须至少压着数据区间的一部分，否则用户看到一片空白还以为坏了。
+            start.Should().BeLessThanOrEqualTo(latest, "窗口左端不得越过最新样本");
+            end.Should().BeGreaterThanOrEqualTo(oldest, "窗口右端不得早于最旧样本");
+        });
+    }
+
+    [Fact]
+    public void Pan_Actually_Moves_The_Window()
+    {
+        // P0-19：原测试在 PanBy 空实现下也绿。这条先断言平移真的发生了。
+        RunSta(() =>
+        {
+            var plot = SinglePlot(FilledBuffer(), min: 0, max: 100);
+            plot.WindowMs = 5_000;
+            plot.ViewEndMs = 995_000;   // 先固定到历史位置
+
+            var before = plot.VisibleWindow();
+            // 往右拖 = 内容右移 = 看到更早的数据 = 右端变小。
+            plot.PanBy(100);
+            var after = plot.VisibleWindow();
+
+            after.End.Should().BeLessThan(before.End, "往右拖必须让右端变小");
+            after.Start.Should().BeLessThan(before.Start);
+        });
+    }
+
     [Fact]
     public void Plan_Allocation_Scales_Linearly_Not_Quadratically()
     {

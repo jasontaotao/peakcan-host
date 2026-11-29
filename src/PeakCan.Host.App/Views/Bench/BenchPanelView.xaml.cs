@@ -6,6 +6,7 @@ using System.Windows.Input;
 using System.Windows.Threading;
 using PeakCan.HIL.Core.Dbc;
 using PeakCan.Host.App.Models.Bench;
+using PeakCan.Host.App.Services.Bench;
 using PeakCan.Host.App.ViewModels.Bench;
 
 namespace PeakCan.Host.App.Views.Bench;
@@ -43,11 +44,13 @@ public partial class BenchPanelView : UserControl
             _hookedWindow.PreviewKeyDown += OnWindowPreviewKeyDown;
         }
 
-        if (_feedbackTimer is not null)
-            return;
-
         var vm = DataContext as BenchPanelViewModel;
         if (vm is null) return;
+
+        SyncPalettePicker(vm);
+
+        if (_feedbackTimer is not null)
+            return;
 
         _feedbackTimer = new DispatcherTimer(DispatcherPriority.Background)
         {
@@ -125,9 +128,24 @@ public partial class BenchPanelView : UserControl
     /// <summary>Delete 删除选中卡；输入框/下拉框内不抢键（否则删的是文本）。</summary>
     private void OnWindowPreviewKeyDown(object sender, KeyEventArgs e)
     {
+        if (DataContext is not BenchPanelViewModel vm) return;
+
+        // Esc 锁回所有解锁的图形控件（spec §7.2 要求「面板级监听，不依赖控件有焦点」）。
+        // 挂在控件上的 PreviewKeyDown 收不到：可编辑控件是 FrameworkElement，
+        // Focusable 默认 false，鼠标点击不会给它键盘焦点。
+        if (e.Key == Key.Escape)
+        {
+            var locked = false;
+            foreach (var group in vm.Groups)
+                foreach (var c in group.Cards)
+                    if (c.IsGraphicallyUnlocked) { c.IsGraphicallyUnlocked = false; locked = true; }
+
+            if (locked) { e.Handled = true; return; }
+        }
+
         if (e.Key != Key.Delete) return;
         if (Keyboard.FocusedElement is TextBox or ComboBox) return;
-        if (DataContext is not BenchPanelViewModel vm || vm.SelectedCard is not { } card) return;
+        if (vm.SelectedCard is not { } card) return;
 
         vm.Remove(card);
         e.Handled = true;
@@ -174,6 +192,11 @@ public partial class BenchPanelView : UserControl
     {
         if ((sender as FrameworkElement)?.DataContext is not BenchCardViewModel card) return;
 
+        // ButtonBase 会把 MouseLeftButtonDown 标记为已处理，卡片 Border 的冒泡选中收不到。
+        // 必须在这里主动选中：否则这张卡从未 IsSelected 过，切走选中时它的锁回路径不触发，
+        // 用户下次点图形区想选卡反而直接改值（误发风险）。
+        if (DataContext is BenchPanelViewModel vm) vm.SelectedCard = card;
+
         if (card.IsGraphicallyUnlocked)
         {
             card.IsGraphicallyUnlocked = false;
@@ -182,6 +205,29 @@ public partial class BenchPanelView : UserControl
         if (!card.IsSendable || card.IsMismatched) return;
 
         card.IsGraphicallyUnlocked = true;
+    }
+
+    /// <summary>把可选方案灌进下拉并选中当前生效项。重复调用幂等。</summary>
+    private void SyncPalettePicker(BenchPanelViewModel vm)
+    {
+        if (PalettePicker.Items.Count == 0)
+        {
+            foreach (var name in InstrumentPaletteSwitcher.KnownPalettes)
+                PalettePicker.Items.Add(name);
+        }
+        if (PalettePicker.SelectedItem as string != vm.PaletteName)
+            PalettePicker.SelectedItem = vm.PaletteName;
+    }
+
+    /// <summary>
+    /// 配色下拉：填充可选方案并在选中时写回 VM（VM 会应用并落盘）。
+    /// 不用 ItemsSource 绑定：方案名是静态的，代码填充更直接，也避免为一个只读列表
+    /// 在 VM 上多开一个集合属性。
+    /// </summary>
+    private void OnPaletteSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (sender is not ComboBox box || box.SelectedItem is not string name) return;
+        if (DataContext is BenchPanelViewModel vm && vm.PaletteName != name) vm.PaletteName = name;
     }
 
     private void OnCardMoveUpClick(object sender, RoutedEventArgs e)
@@ -308,7 +354,8 @@ public partial class BenchPanelView
     /// 让它反向依赖组会把测试基础设施也拖进来。调用方（VM）按卡片找到所属组再传报文。
     /// </para>
     /// </summary>
-    internal static MenuItem BuildOverlayMenu(BenchCardViewModel card, Message? message)
+    internal static MenuItem BuildOverlayMenu(
+        BenchCardViewModel card, Message? message, Action<BenchCardViewModel>? onChanged = null)
     {
         ArgumentNullException.ThrowIfNull(card);
         var root = new MenuItem { Header = "叠加信号" };
@@ -343,7 +390,7 @@ public partial class BenchPanelView
             }
 
             var name = signal.Name;
-            item.Click += (_, _) => ToggleOverlay(card, message, name);
+            item.Click += (_, _) => ToggleOverlay(card, message, name, onChanged);
             root.Items.Add(item);
         }
 
@@ -352,7 +399,8 @@ public partial class BenchPanelView
 
     /// <summary>勾上/去掉一条叠加线，并把解码定义按当前报文重解。</summary>
     private static void ToggleOverlay(
-        BenchCardViewModel card, Message message, string signalName)
+        BenchCardViewModel card, Message message, string signalName,
+        Action<BenchCardViewModel>? onChanged)
     {
         var current = card.TrendSignalNames.Skip(1).ToList();
         if (!current.Remove(signalName))
@@ -362,6 +410,9 @@ public partial class BenchPanelView
         }
         card.SetOverlaySignals(current);
         card.ResolveTrendSignals(message);
+        // SetOverlaySignals 不走 ValueOrArmChanged / ControlKindChanged，
+        // 不在这里通知一次，用户「只改了叠加」这个操作永远不落盘。
+        onChanged?.Invoke(card);
     }
 
     /// <summary>
@@ -380,7 +431,7 @@ public partial class BenchPanelView
 
         // 卡片只存报文名；报文对象在组里。找不到组说明报文已不在 DBC 中，菜单自己会禁用。
         var message = vm.Groups.FirstOrDefault(g => g.MessageName == card.MessageName)?.Message;
-        ReplaceSubmenuItems(menuItem, BuildOverlayMenu(card, message));
+        ReplaceSubmenuItems(menuItem, BuildOverlayMenu(card, message, vm.NotifyOverlayChanged));
     }
 
     /// <summary>

@@ -80,11 +80,14 @@ public static class InstrumentPaletteSwitcher
                 return dict;
         }
         // 内容识别（测试夹具走这条）：三套方案的合集字典含 InstrumentClassic 这个 key，
-        // 槽位不含——它装的是展开后的 10 个颜色 key，没有方案名。
+        // 槽位不含——它装的是展开后的 10 个颜色 key（或者启动时还没填，是空的）。
+        // 空槽位也要认出来，否则首次启动找不到槽位，配色永远不生效。
         foreach (var dict in merged)
         {
             if (dict.Contains("InstrumentClassic")) continue;
             if (dict.Contains("InstrumentTrend1")) return dict;
+            // 空字典且不是别的东西：这就是尚未填充的槽位。
+            if (dict.Count == 0 && dict.MergedDictionaries.Count == 0) return dict;
         }
         return null;
     }

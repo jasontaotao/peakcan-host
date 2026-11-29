@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
 using FluentAssertions;
@@ -522,8 +523,101 @@ public class BenchPanelViewRenderingTests
         });
     }
 
+    [Fact]
+    public void Lock_Toggle_Selects_The_Card()
+    {
+        // P0-6：ButtonBase 吃掉 MouseLeftButtonDown，卡片 Border 的选中处理器收不到。
+        // 不主动选中时，这张卡从没 IsSelected 过，切走选中也不会锁回它——
+        // 用户下次点它的图形区想选卡，反而会直接改值。
+        RunSta(() =>
+        {
+            using var harness = new BenchPanelHarness();
+            var card = harness.AddControlCard();
+            card.UserControlKind = BenchControlKind.Gauge;
+
+            var window = ShowPanel(harness.Vm, out _);
+            try
+            {
+                var toggle = FindAllDescendants<Button>(window)
+                    .First(b => Equals(b.Tag, "BenchLockToggle"));
+
+                toggle.RaiseEvent(new RoutedEventArgs(
+                    System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+
+                harness.Vm.SelectedCard.Should().BeSameAs(card,
+                    "点锁图标必须顺带选中这张卡，否则它的锁回路径永远不触发");
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Fact]
+    public void Escape_At_Window_Level_Locks_Unlocked_Card()
+    {
+        // P0-5：控件 Focusable 默认 false，挂在控件上的 PreviewKeyDown 收不到 Esc。
+        // spec §7.2 要求「面板级监听，不依赖控件有焦点」。
+        RunSta(() =>
+        {
+            using var harness = new BenchPanelHarness();
+            var card = harness.AddControlCard();
+            card.UserControlKind = BenchControlKind.Gauge;
+            card.IsGraphicallyUnlocked = true;
+
+            var window = ShowPanel(harness.Vm, out var view);
+            try
+            {
+                // 焦点不在可编辑控件上（真实场景：用户刚点完锁图标）。
+                var source = PresentationSource.FromVisual(view)!;
+                view.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, source, 0, Key.Escape)
+                    { RoutedEvent = UIElement.PreviewKeyDownEvent });
+
+                card.IsGraphicallyUnlocked.Should().BeFalse(
+                    "Esc 必须在窗口级就能锁回，不能要求焦点在控件里");
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Fact]
+    public void Fresh_Start_Applies_Default_Palette_So_Four_Lines_Differ()
+    {
+        // P0-1：Apply 只在 OnPaletteNameChanged 里调，而字段初始值就是默认方案名，
+        // 首次加载写同样的值不会触发 setter。结果槽位字典是空的，
+        // 四条趋势线全部退回 DP 兜底的 SteelBlue —— 验收 #2 在真实首个会话直接失败。
+        RunSta(() =>
+        {
+            using var harness = new BenchPanelHarness();
+            var card = harness.AddMonitorCard(BenchControlKind.Trend);
+            card.SetOverlaySignals(ThreeOverlaySignals);
+
+            var window = ShowPanel(harness.Vm, out _);
+            try
+            {
+                var plot = FindDescendant<BenchTrendPlot>(window)!;
+                plot.DisplayState = BenchDisplayState.Normal;
+
+                // 关键：不手动调 Apply，模拟「用户刚打开面板」。
+                plot.LineBrush.Should().BeSameAs(window.FindResource("InstrumentTrend1"),
+                    "启动时槽位必须已填好，否则折线退回兜底色");
+                plot.OverlayBrush2.Should().BeSameAs(window.FindResource("InstrumentTrend2"));
+                plot.LineBrush.Should().NotBeSameAs(plot.OverlayBrush2, "四条线必须不同色");
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Fact]
+    public void Palette_Can_Be_Listed_For_A_Switcher()
+    {
+        // 用户必须有切换入口：KnownPalettes 无消费点时，三套方案只有一套可用。
+        InstrumentPaletteSwitcher.KnownPalettes.Should().HaveCountGreaterThan(1);
+        InstrumentPaletteSwitcher.KnownPalettes.Should().Contain(
+            InstrumentPaletteSwitcher.DefaultPalette);
+    }
+
     // CA1861：常量数组只创建一次。
     private static readonly string[] OverlayFault = { "Fault" };
+    private static readonly string[] ThreeOverlaySignals = { "Fault" };
 
     [Fact]
     public void Monitor_Readout_Stays_Normal_Color_When_Fresh()

@@ -131,6 +131,10 @@ public sealed partial class BenchPanelViewModel : ObservableObject
         // 订阅不退订：本 VM 是 DI 单例（与 DbcViewModel 同款生命周期，Task 18）。
         _dbc.DbcLoaded += OnDbcLoaded;
         LoadLayout();
+        // 必须显式应用一次：_paletteName 的字段初值就是默认方案名，LoadLayout 写入同样的值
+        // 不会触发 OnPaletteNameChanged（CommunityToolkit 的 setter 相等即返回），
+        // App.xaml 里的槽位字典因此保持为空，所有 DynamicResource 解析失败退回兜底色。
+        InstrumentPaletteSwitcher.Apply(PaletteName);
     }
 
     public ObservableCollection<BenchGroupViewModel> Groups { get; } = new();
@@ -266,6 +270,29 @@ public sealed partial class BenchPanelViewModel : ObservableObject
     /// 加载布局期间由 <see cref="_suppressGroupSync"/> 挡住落盘，不会把刚读到的值写回。
     /// </summary>
     [ObservableProperty] private string _paletteName = InstrumentPaletteSwitcher.DefaultPalette;
+
+    /// <summary>
+    /// 趋势时间轴窗口长度（毫秒）。null = 用控件默认值。
+    /// 滚轮缩放改的是这个值，随布局落盘（spec §10 第 6 条：窗口要记住，平移位置不记）。
+    /// </summary>
+    [ObservableProperty] private long? _trendWindowMs;
+
+    partial void OnTrendWindowMsChanged(long? value)
+    {
+        if (!_loadingLayout && !_suppressGroupSync) SaveLayout();
+    }
+
+    /// <summary>
+    /// 卡片的叠加信号改过之后由视图调用，触发一次落盘。
+    /// <see cref="BenchCardViewModel.SetOverlaySignals"/> 不走 ValueOrArmChanged /
+    /// ControlKindChanged，不显式通知的话「只改了叠加」这个操作永远不保存。
+    /// </summary>
+    internal void NotifyOverlayChanged(BenchCardViewModel card)
+    {
+        ArgumentNullException.ThrowIfNull(card);
+        if (_loadingLayout || _suppressGroupSync) return;
+        SaveLayout();
+    }
 
     partial void OnPaletteNameChanged(string value)
     {
@@ -1486,7 +1513,8 @@ public sealed partial class BenchPanelViewModel : ObservableObject
                 Groups.Where(g => g.IsStopped).Select(g => g.MessageName), carried, _layout.StoppedGroups),
             CollapsedGroups: MergeGroupState(
                 Groups.Where(g => g.IsCollapsed).Select(g => g.MessageName), carried, _layout.CollapsedGroups),
-            PaletteName: PaletteName);
+            PaletteName: PaletteName,
+            TrendWindowMs: TrendWindowMs);
     }
 
     private static IReadOnlyList<string> MergeGroupState(
@@ -1508,6 +1536,7 @@ public sealed partial class BenchPanelViewModel : ObservableObject
             PaletteName = InstrumentPaletteSwitcher.IsKnown(_layout.PaletteName)
                 ? _layout.PaletteName!
                 : InstrumentPaletteSwitcher.DefaultPalette;
+            TrendWindowMs = _layout.TrendWindowMs;
             if (_dbc.Current is not null) RebuildFromLayout(_dbc.Current);
         }
         finally

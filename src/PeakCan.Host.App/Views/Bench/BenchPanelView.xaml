@@ -163,6 +163,9 @@
                                          Minimum="{Binding Signal.Min, FallbackValue=0}"
                                          Maximum="{Binding Signal.Max, FallbackValue=1}"
                                          DisplayState="{Binding DisplayState}"
+                                         WindowMs="{Binding DataContext.TrendWindowMs,
+                                                    RelativeSource={RelativeSource AncestorType=ItemsControl},
+                                                    TargetNullValue=30000}"
                                          GridBrush="{DynamicResource InstrumentStale}"
                                          LineBrush="{DynamicResource InstrumentTrend1}"
                                          OverlayBrush2="{DynamicResource InstrumentTrend2}"
@@ -757,6 +760,11 @@
                          Width="56" VerticalAlignment="Center" />
                 <TextBlock Text="ms" VerticalAlignment="Center" Margin="4,0,0,0" />
                 <Separator />
+                <!-- 仪表配色（phase2 §6.3）：没有这个入口，三套方案只有一套用得上。 -->
+                <TextBlock Text="配色" VerticalAlignment="Center" Margin="2,0,4,0" />
+                <ComboBox x:Name="PalettePicker" Width="118" VerticalAlignment="Center"
+                          SelectionChanged="OnPaletteSelectionChanged"
+                          ToolTip="仪表表盘与趋势线的配色方案" />
                 <Button Content="启动" Command="{Binding StartCommand}" Padding="10,2"
                         ToolTip="{Binding StartTooltip}"
                         ToolTipService.ShowOnDisabled="True" />

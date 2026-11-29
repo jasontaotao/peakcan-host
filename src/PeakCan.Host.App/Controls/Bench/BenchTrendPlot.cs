@@ -63,7 +63,8 @@ public sealed class BenchTrendPlot : FrameworkElement
     internal readonly record struct TrendRenderPlan(
         IReadOnlyList<TrendLinePlan> Lines,
         IReadOnlyList<LegendRow> Legend,
-        int TotalPointCount);
+        int TotalPointCount,
+        double? CursorLineX);
 
     /// <summary>
     /// 每条线的复用数组，按需扩到对应 <see cref="BenchTrendBuffer.Capacity"/>（默认 1024）。
@@ -94,9 +95,12 @@ public sealed class BenchTrendPlot : FrameworkElement
         nameof(Revision), typeof(int), typeof(BenchTrendPlot),
         new FrameworkPropertyMetadata(0, FrameworkPropertyMetadataOptions.AffectsRender));
 
+    // TwoWay：滚轮缩放改的窗口大小要写回 VM 并落盘（spec §10 第 6 条）。
     public static readonly DependencyProperty WindowMsProperty = DependencyProperty.Register(
         nameof(WindowMs), typeof(long), typeof(BenchTrendPlot),
-        new FrameworkPropertyMetadata(30_000L, FrameworkPropertyMetadataOptions.AffectsRender));
+        new FrameworkPropertyMetadata(30_000L,
+            FrameworkPropertyMetadataOptions.AffectsRender
+            | FrameworkPropertyMetadataOptions.BindsTwoWayByDefault));
 
     // phase2 §5.2：视窗右端。null = 跟随最新样本；滚轮缩放后置为具体时刻以退出跟随。
     public static readonly DependencyProperty ViewEndMsProperty = DependencyProperty.Register(
@@ -298,7 +302,7 @@ public sealed class BenchTrendPlot : FrameworkElement
         var buffers = Buffers;
         if (buffers is null || buffers.Count == 0)
             return new TrendRenderPlan(
-                Array.Empty<TrendLinePlan>(), Array.Empty<LegendRow>(), 0);
+                Array.Empty<TrendLinePlan>(), Array.Empty<LegendRow>(), 0, null);
 
         if (_reused.Length < buffers.Count)
             Array.Resize(ref _reused, buffers.Count);
@@ -328,7 +332,7 @@ public sealed class BenchTrendPlot : FrameworkElement
         {
             var span = lineIndex == 0 ? mainSpan : CopyLine(buffers[lineIndex], lineIndex);
             var brush = LineBrushAt(lineIndex);
-            var segments = BuildSegments(span, windowStart, windowSpan, width, height,
+            var segments = BuildSegments(span, windowStart, windowEnd, windowSpan, width, height,
                 out var pointCount);
             totalPointCount += pointCount;
             lines.Add(new TrendLinePlan(brush, segments, pointCount));
@@ -340,7 +344,9 @@ public sealed class BenchTrendPlot : FrameworkElement
         }
 
         var legend = BuildLegend(legendSource, height);
-        return new TrendRenderPlan(lines, legend, totalPointCount);
+        // 游标竖线：夹进绘图区，不能画到邻居卡片上。
+        var cursorLineX = hasCursor ? Math.Clamp(cursorX, 0, width) : (double?)null;
+        return new TrendRenderPlan(lines, legend, totalPointCount, cursorLineX);
     }
 
     private const long MinWindowMs = 2_000;
@@ -424,7 +430,38 @@ public sealed class BenchTrendPlot : FrameworkElement
         // 3. 退出跟随，并按锚点反推新右端：x 占宽度的比例 r，右端 = t + (1 - r) * WindowMs。
         var width = PlotWidth;
         var ratio = width > 0 ? x / width : 0.5;
-        ViewEndMs = anchoredTime + (long)Math.Round((1 - ratio) * WindowMs);
+        var candidate = anchoredTime + (long)Math.Round((1 - ratio) * WindowMs);
+
+        // 4. 与 PanBy 共用同一套数据边界夹取。不夹的话，数据只有 5 秒而窗口 30 秒时，
+        //    在最左端放大会把整个窗口推到数据之外，用户看到一片空白，无法判断是没数据还是坏了。
+        ViewEndMs = ClampViewEnd(candidate);
+    }
+
+    /// <summary>
+    /// 把视窗右端夹进 [oldest + min(WindowMs, available), latest]。
+    /// 缩放与平移必须共用这一份，否则两条路径的边界语义会分叉。
+    /// </summary>
+    private long ClampViewEnd(long candidate)
+    {
+        var buffers = Buffers;
+        if (buffers is null || buffers.Count == 0) return candidate;
+
+        var oldest = long.MaxValue;
+        var latest = long.MinValue;
+        for (var i = 0; i < buffers.Count; i++)
+        {
+            var buffer = buffers[i];
+            if (buffer.Count == 0) continue;
+            var earliest = EarliestTimestamp(buffer);
+            var last = LatestTimestamp(buffer);
+            if (earliest < oldest) oldest = earliest;
+            if (last > latest) latest = last;
+        }
+        if (oldest == long.MaxValue) return candidate;   // 全部为空，无边界可夹
+
+        var available = latest - oldest;
+        var lower = oldest + Math.Min(WindowMs, available);
+        return Math.Clamp(candidate, Math.Min(lower, latest), latest);
     }
 
     protected override void OnMouseWheel(MouseWheelEventArgs e)
@@ -453,24 +490,10 @@ public sealed class BenchTrendPlot : FrameworkElement
         var buffers = Buffers;
         if (buffers is null || buffers.Count == 0) return;
 
-        var oldest = long.MaxValue;
-        var latest = long.MinValue;
-        for (var i = 0; i < buffers.Count; i++)
-        {
-            var buffer = buffers[i];
-            if (buffer.Count == 0) continue;
-            var earliest = EarliestTimestamp(buffer);
-            var last = LatestTimestamp(buffer);
-            if (earliest < oldest) oldest = earliest;
-            if (last > latest) latest = last;
-        }
-        if (oldest == long.MaxValue) return;   // 全部为空，无可平移
-
-        var available = latest - oldest;
-        var lower = oldest + Math.Min(WindowMs, available);
-
-        var end = (ViewEndMs ?? latest) - (long)Math.Round(deltaX / width * WindowMs);
-        ViewEndMs = Math.Clamp(end, Math.Min(lower, latest), latest);
+        // 起点：已退出跟随时用 ViewEndMs，否则用最新样本（即当前可见右端）。
+        var current = ResolveWindowEnd();
+        var end = current - (long)Math.Round(deltaX / width * WindowMs);
+        ViewEndMs = ClampViewEnd(end);
     }
 
     private static long EarliestTimestamp(BenchTrendBuffer buffer)
@@ -516,10 +539,17 @@ public sealed class BenchTrendPlot : FrameworkElement
     // 卡片菜单仍可从卡头/读数行右键打开。
     private Point? _panOrigin;
 
+    /// <summary>本次右键按下后是否真的移动过。区分「右键单击」与「右键拖拽」。</summary>
+    private bool _hasPanned;
+
+    /// <summary>像素阈值：小于它的位移视为手抖，不算拖拽。</summary>
+    private const double PanThresholdPx = 3;
+
     protected override void OnMouseRightButtonDown(MouseButtonEventArgs e)
     {
         base.OnMouseRightButtonDown(e);
         _panOrigin = e.GetPosition(this);
+        _hasPanned = false;
         CaptureMouse();
         e.Handled = true;
     }
@@ -531,7 +561,11 @@ public sealed class BenchTrendPlot : FrameworkElement
         var position = e.GetPosition(this);
         if (_panOrigin is { } origin && e.RightButton == MouseButtonState.Pressed)
         {
-            PanBy(position.X - origin.X);
+            var dx = position.X - origin.X;
+            if (!_hasPanned && Math.Abs(dx) < PanThresholdPx) return;
+
+            _hasPanned = true;
+            PanBy(dx);
             _panOrigin = position;
             return;
         }
@@ -546,13 +580,27 @@ public sealed class BenchTrendPlot : FrameworkElement
         CursorX = double.NaN;
     }
 
+    /// <summary>
+    /// 测试钩子：模拟「右键按下后鼠标移动了 dx 像素」。
+    /// 走与 <see cref="OnMouseMove"/> 相同的 <c>_hasPanned</c> 判定——
+    /// 离屏窗口的合成 MouseMove 事件拿不到真实坐标，直接调 PanBy 又会绕过这个标志。
+    /// </summary>
+    internal void ApplyPanForTests(double dx)
+    {
+        if (_panOrigin is not { } origin) return;
+        _hasPanned = true;
+        PanBy(dx);
+        _panOrigin = new Point(origin.X + dx, origin.Y);
+    }
+
     protected override void OnMouseRightButtonUp(MouseButtonEventArgs e)
     {
         base.OnMouseRightButtonUp(e);
-        // 只有真的进入过平移才吃掉 up：ContextMenuService 在 MouseRightButtonUp 上打开菜单，
-        // 不吃掉的话拖完立刻弹出卡片菜单，把平移结果盖住。
-        var wasPanning = _panOrigin is not null;
+        // 只有真的拖过才吃掉 up：ContextMenuService 在 MouseRightButtonUp 上打开菜单，
+        // 不吃掉的话拖完立刻弹菜单盖住结果；但没拖的单击必须放行，否则卡片菜单打不开。
+        var wasPanning = _hasPanned;
         _panOrigin = null;
+        _hasPanned = false;
         if (IsMouseCaptured) ReleaseMouseCapture();
         if (wasPanning) e.Handled = true;
     }
@@ -586,8 +634,8 @@ public sealed class BenchTrendPlot : FrameworkElement
 
     /// <summary>单条线分段：缺口（HasValue 为 false 或值非有限）处断开，绝不插值补点。</summary>
     private List<TrendSegment> BuildSegments(
-        ReadOnlySpan<BenchTrendSample> span, long windowStart, double windowSpan,
-        double width, double height, out int pointCount)
+        ReadOnlySpan<BenchTrendSample> span, long windowStart, long windowEnd,
+        double windowSpan, double width, double height, out int pointCount)
     {
         var segments = new List<TrendSegment>();
         var points = new List<Point>();
@@ -623,6 +671,9 @@ public sealed class BenchTrendPlot : FrameworkElement
         {
             var sample = span[i];
             if (sample.TimestampMs < windowStart) continue;
+            // 上界必须显式过滤：缩放/平移冻结右端后，晚于 windowEnd 的样本会映射成
+            // x > width，再被下面的 Clamp 夹到 x == width，在右边缘堆成一条竖线。
+            if (sample.TimestampMs > windowEnd) continue;
 
             // 分段只由样本可绘制性决定；DisplayState 不参与（它只决定笔色）。
             if (!sample.HasValue || !double.IsFinite(sample.Value))
@@ -738,6 +789,16 @@ public sealed class BenchTrendPlot : FrameworkElement
             foreach (var segment in line.Segments)
                 drawingContext.DrawGeometry(null, linePen, segment.Geometry);
             segmentCount += line.Segments.Count;
+        }
+
+        // 游标竖线（验收 #18 的判据「竖线跟随鼠标」）：画在折线之上、图例之下，
+        // 让用户知道图例里那串读数对应哪一刻。
+        if (p.CursorLineX is { } cursorLineX)
+        {
+            var cursorPen = new Pen(GridBrush, 1) { DashStyle = DashStyles.Dash };
+            if (cursorPen.CanFreeze) cursorPen.Freeze();
+            drawingContext.DrawLine(cursorPen,
+                new Point(cursorLineX, 0), new Point(cursorLineX, ActualHeight));
         }
 
         // 图例：常驻（spec §5.4）。左侧小色块用行色，文字统一用 GridBrush，

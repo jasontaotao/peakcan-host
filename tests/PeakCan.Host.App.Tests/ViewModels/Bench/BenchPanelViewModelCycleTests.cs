@@ -685,23 +685,39 @@ public sealed class BenchPanelViewModelCycleTests
     }
 
     [Fact]
-    public void Overlay_Line_Samples_When_Main_Signal_Branch_Is_Inactive()
+    public void Main_Signal_Gaps_When_Its_Branch_Is_Inactive_But_Overlay_Still_Samples()
     {
-        // MuxMessage：Mode 是 muxor（分支 1 激活 MuxA，分支 3 激活 MuxB）。
-        // 主信号选 MuxA（分支 1），叠加信号选 MuxB（分支 3）——同一时刻只有一条能解码。
+        // spec §4.2 的核心修正：主信号因分支未激活而缺口时，属于激活分支的叠加线仍要采样。
+        // MuxMessage：分支 1 激活 MuxA，分支 3 激活 MuxB。
+        // 主信号选 MuxA（分支 1），叠加选 MuxB（分支 3）；推送分支 3 → 主信号缺口、叠加线有效。
         using var h = new BenchPanelHarness();
         var card = h.AddTrendCardWithOverlay("MuxA", "MuxB");
-        h.PushMuxBaseline(mode: 1);   // 分支 1：MuxA 有效，MuxB 未激活
+        h.PushMuxBaseline(mode: 3);
 
         h.Vm.RefreshFeedback();
 
         card.TrendBuffers[0].Count.Should().Be(1);
         card.TrendBuffers[1].Count.Should().Be(1, "叠加线必须也采样，哪怕它写的是缺口");
-        // 主信号（MuxA）在该分支有效；叠加线（MuxB）未激活 → 缺口。
         var main = ReadLast(card.TrendBuffers[0]);
         var overlay = ReadLast(card.TrendBuffers[1]);
-        main.HasValue.Should().BeTrue("MuxA 属于激活分支");
-        overlay.HasValue.Should().BeFalse("MuxB 未激活，必须记缺口而不是沿用主信号的状态");
+        main.HasValue.Should().BeFalse("MuxA 属于分支 1，当前是分支 3，必须记缺口");
+        overlay.HasValue.Should().BeTrue("MuxB 属于激活的分支 3，必须照常采样");
+    }
+
+    [Fact]
+    public void Overlay_Gaps_When_Its_Own_Branch_Is_Inactive()
+    {
+        // 反方向：主信号在激活分支上有效，叠加线不在 → 只有叠加线缺口。
+        // 这两条合起来才证明「逐线独立判定」而不是「谁的状态传染谁」。
+        using var h = new BenchPanelHarness();
+        var card = h.AddTrendCardWithOverlay("MuxA", "MuxB");
+        h.PushMuxBaseline(mode: 1);
+
+        h.Vm.RefreshFeedback();
+
+        ReadLast(card.TrendBuffers[0]).HasValue.Should().BeTrue("MuxA 属于激活的分支 1");
+        ReadLast(card.TrendBuffers[1]).HasValue.Should().BeFalse(
+            "MuxB 属于分支 3，未激活，必须记缺口而不是沿用主信号的状态");
     }
 
     [Fact]

@@ -667,6 +667,106 @@ public sealed class BenchPanelFinalFixTests
         saved.Cards.Should().BeEmpty("删掉的卡不得因槽位残留而复活");
     }
 
+    // ---- 终审回归：窗口大小与叠加配置必须落盘（P0-2）----
+
+    [Fact]
+    public void Trend_Window_Size_Roundtrips_Through_Layout()
+    {
+        // P0-2：VM 原本根本没有 TrendWindowMs 属性，CaptureLayout 永远写 null，
+        // 用户缩到 2 秒关面板重开就回到 30 秒。
+        using var h = new BenchPanelHarness();
+        h.AddMonitorCard(BenchControlKind.Trend);
+
+        h.Vm.TrendWindowMs = 5_000;
+        h.Vm.SaveLayout();
+
+        var saved = new BenchPanelStore(NullLogger<BenchPanelStore>.Instance, h.LayoutPath).Load();
+        saved.TrendWindowMs.Should().Be(5_000, "窗口大小必须落盘");
+
+        using var reloaded = new BenchPanelHarness(layoutPath: h.LayoutPath);
+        reloaded.Vm.TrendWindowMs.Should().Be(5_000, "重开后必须还原");
+    }
+
+    [Fact]
+    public void Overlay_Change_Triggers_Save()
+    {
+        // P0-2 的另一半：SetOverlaySignals 不走 ValueOrArmChanged/ControlKindChanged，
+        // 只改叠加不触发任何保存时，用户重启后配置丢失。
+        using var h = new BenchPanelHarness();
+        var card = h.AddMonitorCard(BenchControlKind.Trend);
+        h.Vm.SaveLayout();   // 先落一次底，排除「从未保存过」的干扰
+
+        card.SetOverlaySignals(OverlayFault);
+        h.Vm.NotifyOverlayChanged(card);
+
+        var saved = new BenchPanelStore(NullLogger<BenchPanelStore>.Instance, h.LayoutPath).Load();
+        saved.Cards.Single().OverlaySignals.Should().Equal(OverlayFault,
+            "改叠加后必须立刻落盘");
+    }
+
+    [Fact]
+    public void Palette_Change_Triggers_Save_And_Survives_Reload()
+    {
+        using var h = new BenchPanelHarness();
+        h.Vm.PaletteName = "InstrumentSoft";
+        h.Vm.SaveLayout();
+
+        using var reloaded = new BenchPanelHarness(layoutPath: h.LayoutPath);
+        reloaded.Vm.PaletteName.Should().Be("InstrumentSoft");
+    }
+
+    [Fact]
+    public void Dbc_Reload_Locks_Graphically_Unlocked_Card()
+    {
+        // P1-18：phase2 起卡片不再被替换实例，模板不会卸载，Unloaded 锁回路径不触发。
+        // 重载后控件仍可拖拽就是一次误发机会。
+        using var h = new BenchPanelHarness();
+        var card = h.AddControlCard();
+        card.UserControlKind = BenchControlKind.Gauge;
+        card.IsGraphicallyUnlocked = true;
+
+        h.ReloadDbcWithRange(min: 0, max: 200);
+
+        card.IsGraphicallyUnlocked.Should().BeFalse("DBC 重载必须锁回");
+    }
+
+    [Fact]
+    public void Overlay_Signal_Definition_Change_Clears_That_Line_Only()
+    {
+        // P1-13：叠加线的 factor 变了，旧样本按旧定义解码，与新定义不可比。
+        // 只清该线，主信号的缓冲要留着（它的定义没变）。
+        using var h = new BenchPanelHarness();
+        // 用 AddTrendCardWithOverlay：它会把叠加线的解码定义解析好，
+        // 这样重载时才有「旧定义」可比。
+        var card = h.AddTrendCardWithOverlay("SOC", "Fault");
+        h.PushBaseline(new byte[] { 0x64, 0x05, 0, 0, 0, 0, 0, 0 });
+        h.Vm.RefreshFeedback();
+
+        card.TrendBuffers[0].Count.Should().BeGreaterThan(0, "前置条件：主信号已有样本");
+        card.TrendBuffers[1].Count.Should().BeGreaterThan(0, "前置条件：叠加线已有样本");
+
+        // 只改 Fault 的 factor，主信号 SOC 定义不动。
+        var message = BenchPanelHarness.StatusMessage() with
+        {
+            Signals = new[]
+            {
+                BenchPanelHarness.Sig("SOC", 0, 16, factor: 0.1, max: 6553.5),
+                BenchPanelHarness.Sig("Fault", 16, 8, factor: 0.5),
+            },
+        };
+        var doc = BenchPanelHarness.Doc(message);
+        h.SetDbc(doc);
+        h.Vm.HandleDbcLoaded(doc);   // 这一步做清缓冲
+        h.Vm.RefreshFeedback();      // 再采一拍
+
+        // 主信号定义没变：原有样本全保留，加上重载后这一拍，共 2 个。
+        card.TrendBuffers[0].Count.Should().Be(2,
+            "主信号定义没变，历史缓冲要保留（原有 1 + 重载后 1）");
+        // 叠加线定义变了：旧样本被清，只剩重载后这一拍。
+        card.TrendBuffers[1].Count.Should().Be(1,
+            "叠加线定义变了，旧样本必须清空（只剩重载后新采的这一个）");
+    }
+
     // CA1861：常量数组只创建一次。
     private static readonly string[] OverlayFault = { "Fault" };
 }
