@@ -39,6 +39,19 @@ public partial class App : Application
             return;
         }
 
+        if (e.Args.Any(a => string.Equals(a, "--control-remount", StringComparison.OrdinalIgnoreCase)))
+        {
+            // Task 6：ScriptView（WebView2）与 TraceViewer ScottPlot 图表的停靠状态保活验证。
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            var outputPath = GetArgValue(e.Args, "--out")
+                ?? Path.Combine(AppContext.BaseDirectory, "control-remount-report.json");
+            _crashReportPath = outputPath;
+
+            Console.WriteLine($"[DockingProbe] control-remount starting; report -> {outputPath}");
+            _ = ControlRemountRunner.RunAsync(outputPath);
+            return;
+        }
+
         // 交互模式：用于人工验证 150% 缩放和副屏拖出/拖回。
         var window = new ProbeWindow(interactive: true);
         MainWindow = window;

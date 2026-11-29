@@ -3,7 +3,7 @@
 - **状态**: Proposed — 待用户确认 Ms-PL 与多显示器人工验收（Ms-PL 已获用户口头接受，待书面确认；多显示器指标未验证）
 - **日期**: 2026-11-29
 - **决策范围**: 总 spec `2026-11-29-canoe-workspace-design.md` §4.2 Workspace Dock Controller 的技术底座
-- **相关任务**: Task 3（停靠库评估）、Task 5（`IWorkspaceDockHost` 适配器）
+- **相关任务**: Task 3（停靠库评估）、Task 5（`IWorkspaceDockHost` 适配器）、Task 6（WebView2 / ScottPlot 重挂载验证）
 - **探针工程**: `spike/DockingProbe/`（可丢弃，未加入 `PeakCan.Host.slnx`）
 
 ---
@@ -253,13 +253,62 @@ spike/DockingProbe/bin/Release/net10.0-windows/DockingProbe.exe --trace-identity
   窗口数 `2 → 1`（Attach 前基线 `1`），布局模型与浮动 control 均为 `0`。
 - 本结果只覆盖“程序化 Float → DockAll”路径。真实鼠标拖拽、多显示器 / 混合 DPI 仍未验证（§6、§9）。
 
+### 5.2 Task 6 探针实测：WebView2 / ScottPlot 控件重挂载（2026-11-29）
+
+验证对象是两类带外部状态的控件，走生产适配器 `AvalonDockWorkspaceHost` 的真实
+Float → DockAll 往返。运行方式：
+
+```bash
+spike/DockingProbe/bin/Release/net10.0-windows/DockingProbe.exe --control-remount ^
+  --out spike/DockingProbe/artifacts/control-remount-report.json
+```
+
+实测环境：Windows 11 build 26300；探针 x86；AvalonDock 5.1.0；WebView2 Runtime
+`158.0.4370.45`；单显示器 150%。
+
+| 控件 | 移动前状态 | 移动后状态（浮动 / 停回） | 是否重建 | 耗时（Detach / Reattach 到状态稳定） |
+|---|---|---|---|---|
+| `ScriptView`（WebView2） | 编辑器内容 `PROBE-CONTENT-…`；选区 `5–9`；页面标记 `marker-abc`；`CoreWebView2` 引用 A；初始化事件计数 0 | 内容保留（由 `ScriptText` 在重建后重新注入）；选区变为 `31–31`（文末）；页面标记 `null`；`CoreWebView2` 仍为 A；初始化事件计数 0；移动中 `NavigationCompleted` 触发 **2** 次 | **页面重建**（DOM 重新导航）；浏览器控件本身**未重建** | 浮动 ≈ 0.6–1.0 s；停回 ≈ 0.2–0.4 s |
+| ScottPlot `WpfPlot`（TraceViewer 图表控件） | `Plot` 引用 P；Scatter 1 条；200 个点；轴范围 `X[0.05, 1.25] × Y[-8, 8]`；渲染 PNG 哈希 H；彩色数据像素 2453 | 引用仍为 P；Scatter 1 条；200 个点；轴范围不变；PNG 哈希仍为 H；彩色数据像素 2453；WPF 控件 `IsLoaded=true` 且有绘制 | **否** | 浮动 ≈ 0.2 s；停回 ≈ 0.05 s |
+
+结论：
+
+- **ScottPlot：通过。** `WpfPlot` 与内部 `Plot` 对象引用在 Float → DockAll 往返后完全不变，
+  数据点、缩放范围与实际渲染位图逐像素一致（PNG 哈希相同），未出现白屏。图表数据与
+  用户缩放状态在 AvalonDock 停靠/浮动切换中保留。
+- **WebView2：失败（按“任何重建记为失败”规则）。** `CoreWebView2` 本身未被重新创建
+  （引用相同、初始化事件计数为 0，说明 HwndHost 跨 HwndSource 重挂载时浏览器进程存活）；
+  但 `ScriptView.OnLoaded` 每次 Loaded 都无条件执行 `NavigateToString(...)`，Float/DockAll
+  触发的 `Unloaded → Loaded` 因此重建了整页 DOM。编辑器文本之所以没丢，是因为
+  `ScriptViewModel.ScriptText` 是权威来源、重导航后又被注入；**光标/选区位置、页面内标记
+  （以及真实使用中的撤销历史、滚动位置）全部丢失**。这不是 AvalonDock 的缺陷，而是
+  `ScriptView` 首次加载不幂等，需要迁移前修复（例如仅首次 Loaded 导航，或导航后恢复选区）。
+
+补充事实与限制：
+
+1. `CoreWebView2.Environment` 不能作为“是否重建”的判据：同一个 `CoreWebView2` 上连续两次
+   读取会返回不同的 COM 包装对象（探针实测 `EnvironmentStableWithinCore=False`）。本次以
+   `CoreWebView2` 引用 + `CoreWebView2InitializationCompleted` 计数作为身份证据。
+2. 探针验证的是 TraceViewer 使用的 **ScottPlot 控件 + 生产 `PopulatePlot` 路径**，不是
+   完整 `TraceViewerView` 窗口：该视图目前是顶级 `Window`（不是 `UserControl`），不能直接
+   放进 `LayoutAnchorable.Content`。完整窗口接入工作台属于后续迁移任务。
+3. **迁移前置缺陷（非 AvalonDock 问题，但会阻断 TraceViewer 接入）**：
+   `TraceViewerView.OnChartPlotLoaded` 每次 `Loaded` 都调用
+   `TraceViewerViewModel.PopulatePlot`，而 `PopulatePlot` 无条件
+   `plot.Add.Scatter(series.ProgressiveSource!)`。探针实测
+   `populateIdempotent=False`（连续调用两次后 Scatter 从 1 变为 2）。若整窗重挂载，
+   每个 Loaded 周期都会重复叠加一条曲线；迁移前必须让 `PopulatePlot` 幂等
+   （或让视图只在首次 Loaded 填充）。
+
 ---
 
 ## 6. 探针未覆盖的内容（明确列出，避免误以为已验证）
 
 - 真实鼠标拖拽 / 停靠预览层 / UI Automation。
 - 多显示器、跨 DPI、运行时修改缩放。
-- WebView2、ScottPlot 在浮动窗口中的输入与渲染（总 spec §12.1 要求）。
+- WebView2 / ScottPlot 的**真实鼠标拖拽与输入路径**：Task 6 已用程序化 Float→DockAll 验证
+  控件状态与渲染（§5.2），但拖拽生成浮动窗、浮动窗内的键盘/鼠标输入仍未验证。
+  WebView2 页面重建与 `PopulatePlot` 非幂等两项是迁移前置缺陷，见 §5.2。
 - 布局序列化/恢复（`XmlLayoutSerializer` 或等价 API）与版本兼容。
 - 移动过程中的重复订阅、`Unloaded`/`Loaded` 幂等性。Task 5 已用真实 `TraceView`
   验证程序化 Float→DockAll 往返的订阅数不增加（§5.1），但未覆盖真实鼠标拖拽路径。

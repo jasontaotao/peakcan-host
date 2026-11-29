@@ -23,6 +23,9 @@
   <ItemGroup>
     <!-- 版本由仓库根 Directory.Packages.props 集中管理（CPM）。 -->
     <PackageReference Include="Dirkster.AvalonDock" />
+    <!-- Task 6：只为构造真实 TraceViewerViewModel 提供最小服务替身（与 App.Tests
+         的 ChatFlowTests.BuildVm 同形）。探针本身是一次性诊断物，不进入产品依赖。 -->
+    <PackageReference Include="NSubstitute" />
   </ItemGroup>
 
   <ItemGroup>
