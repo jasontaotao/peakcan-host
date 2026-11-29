@@ -1,4 +1,5 @@
 using System.Globalization;
+using Microsoft.Extensions.Logging;
 using ScottPlot;
 using PeakCan.Host.App.Services.Trace;
 using PeakCan.HIL.Core.Analysis;
@@ -103,14 +104,42 @@ public sealed partial class TraceViewerViewModel
             MessageName: messageName);
     }
 
-    /// <summary>v3.62.0 MINOR: Populate a Plot with chart data (Scatter + axes + LabelFormatter).
-    /// Called by View code-behind to populate the WpfPlot's internal Plot.</summary>
-    public void PopulatePlot(Plot plot, TraceChartSeries series)
+    /// <summary>
+    /// v3.62.0 MINOR: Populate a Plot with chart data (Scatter + axes + LabelFormatter).
+    /// Called by View code-behind to populate the WpfPlot's internal Plot.
+    /// <para>
+    /// Task 6 修复：本方法必须幂等。AvalonDock 的 Float/DockAll 会触发
+    /// <c>Loaded</c>，<c>TraceViewerView.OnChartPlotLoaded</c> 因此会再次调用这里。
+    /// 已为该数据源添加过 Scatter 时不重复添加，也不调用 <c>AutoScale()</c>
+    /// （否则会把用户当前缩放重置掉）。
+    /// </para>
+    /// </summary>
+    /// <returns>
+    /// 本次是否新增了 Scatter。首次填充返回 <c>true</c>，重复调用返回 <c>false</c>；
+    /// 视图据此决定是否挂接“填充完成”回调与初始 Y 轴适配。
+    /// </returns>
+    public bool PopulatePlot(Plot plot, TraceChartSeries series)
     {
-        if (series.Signal is null || series.Source is null) return;
+        ArgumentNullException.ThrowIfNull(plot);
+        ArgumentNullException.ThrowIfNull(series);
+        if (series.Signal is null || series.Source is null) return false;
+        if (series.ProgressiveSource is null)
+        {
+            // 没有数据源就无法绘图；记录出来，避免图表空白却无人知道原因。
+            _logger.LogWarning(
+                "PopulatePlot skipped: series {EffectiveKey} has no ProgressiveSource",
+                series.EffectiveKey);
+            return false;
+        }
 
-        // Add scatter bound to the progressive source
-        var scatter = plot.Add.Scatter(series.ProgressiveSource!);
+        // 以数据源对象身份识别“这个 Plot 是否已经为当前 series 画过”。
+        // Scatter.Data 就是传入的 IScatterSource，重复 Loaded 时引用相同。
+        var existing = plot.GetPlottables()
+            .OfType<ScottPlot.Plottables.Scatter>()
+            .FirstOrDefault(candidate => ReferenceEquals(candidate.Data, series.ProgressiveSource));
+
+        var added = existing is null;
+        var scatter = existing ?? plot.Add.Scatter(series.ProgressiveSource);
         scatter.LineColor = series.Color;
         scatter.LineWidth = 1.5f;
         scatter.MarkerSize = 6f;
@@ -129,8 +158,14 @@ public sealed partial class TraceViewerViewModel
             labelFormatterProp.SetValue(tickGen, formatter);
         }
 
-        // Y 轴初始范围：数据填充完成后 OnCompleted 回调会精确适配
-        plot.Axes.AutoScale();
+        // Y 轴初始范围只在首次填充时设置；重挂载保留用户当前缩放。
+        // 数据填充完成后 OnCompleted 回调会精确适配。
+        if (added)
+        {
+            plot.Axes.AutoScale();
+        }
+
+        return added;
     }
 
     private static string FormatCanIdHex(uint id)

@@ -265,11 +265,12 @@ internal static class ControlRemountRunner
                        && !ReferenceEquals(source, mainSource);
             },
             TimeSpan.FromSeconds(15));
+        var floatSettleMs = floatWatch.ElapsedMilliseconds;
 
         await WaitForScriptDocumentAsync(webView, () => navigationCount, navBeforeFloat, TimeSpan.FromSeconds(10));
         var floatStateRaw = await EvaluateStringAsync(webView, ReadScriptStateScript);
         var floatState = EditorState.Parse(floatStateRaw);
-        var floatElapsed = floatWatch.ElapsedMilliseconds;
+        var floatElapsed = floatWatch.ElapsedMilliseconds; // 含最多 2 秒“观察是否重新导航”窗口
         var sourceWhileFloating = PresentationSource.FromVisual(scriptView);
         await PumpAsync(8);
 
@@ -288,11 +289,12 @@ internal static class ControlRemountRunner
                        && scriptView.IsLoaded;
             },
             TimeSpan.FromSeconds(15));
+        var dockSettleMs = dockWatch.ElapsedMilliseconds;
 
         await WaitForScriptDocumentAsync(webView, () => navigationCount, navBeforeDock, TimeSpan.FromSeconds(10));
         var dockStateRaw = await EvaluateStringAsync(webView, ReadScriptStateScript);
         var dockState = EditorState.Parse(dockStateRaw);
-        var dockElapsed = dockWatch.ElapsedMilliseconds;
+        var dockElapsed = dockWatch.ElapsedMilliseconds; // 含最多 2 秒“观察是否重新导航”窗口
 
         var coreAfter = webView.CoreWebView2;
         var environmentAfter = coreAfter?.Environment;
@@ -331,6 +333,8 @@ internal static class ControlRemountRunner
         report.Environment["scriptNavigationDuringMove"] = navigationDuringMove.ToString();
         report.Environment["scriptInitializationDuringMove"] = initializationDuringMove.ToString();
         report.Environment["scriptTextCapturedByVm"] = scriptTextCapturedByVm.ToString();
+        report.Environment["scriptFloatSettleMs"] = floatSettleMs.ToString();
+        report.Environment["scriptDockSettleMs"] = dockSettleMs.ToString();
         report.Environment["scriptFloatMs"] = floatElapsed.ToString();
         report.Environment["scriptDockMs"] = dockElapsed.ToString();
 
@@ -343,7 +347,8 @@ internal static class ControlRemountRunner
             $"EnvironmentStableWithinCore={environmentStableWithinCore}; " +
             $"navigationDuringMove={navigationDuringMove}; initializationDuringMove={initializationDuringMove}; " +
             $"contentPreserved={contentPreserved}; cursorPreserved={cursorPreserved}; markerPreserved={markerPreserved}; " +
-            $"pageRebuilt={pageRebuilt}; floatMs={floatElapsed}; dockMs={dockElapsed}; " +
+            $"pageRebuilt={pageRebuilt}; floatSettleMs={floatSettleMs}; dockSettleMs={dockSettleMs}; " +
+            $"floatStateStableMs={floatElapsed}; dockStateStableMs={dockElapsed}; " +
             $"baseline=[{baseline.Describe()}]; float=[{floatState.Describe()}]; dock=[{dockState.Describe()}]; " +
             $"SourceWhileFloatingIsMain={ReferenceEquals(sourceWhileFloating, mainSource)}; " +
             $"visibleWindows whileFloating={visibleWindowsBeforeFloat} afterDock={CountVisibleWindows()} baseline={visibleWindowsBaseline}; " +
@@ -557,9 +562,9 @@ internal static class ControlRemountRunner
 
         var baseline = ChartSnapshot.Capture(plot, series!, progressive);
 
-        // 生产路径的刷新回调不是幂等的（OnChartPlotLoaded 每次 Loaded 都会 PopulatePlot）。
-        // 这里记录事实，供迁移 TraceViewer 时参考；不把生产视图缺陷算成 AvalonDock 失败。
-        var populateIdempotent = ProbePopulateIdempotency(chartVm, series!);
+        // 评审要求：探针通过不能外推为 TraceViewer 可用。单独验证生产 PopulatePlot
+        // 在重复 Loaded 下幂等（不叠曲线、不重置用户缩放）。
+        var populateIdempotent = VerifyPopulateIdempotency(report, chartVm, series!);
         report.Environment["scottplotPopulateIdempotent"] = populateIdempotent.ToString();
 
         var visibleWindowsBeforeFloat = CountVisibleWindows();
@@ -681,18 +686,43 @@ internal static class ControlRemountRunner
     }
 
     /// <summary>
-    /// 事实检查：生产 <see cref="TraceViewerViewModel.PopulatePlot"/> 不是幂等的。
-    /// 它在 Scatter 数量上无条件 +1，因此任何 Loaded 重入都会重复绘图。
+    /// 验证生产 <see cref="TraceViewerViewModel.PopulatePlot"/> 在重复 Loaded 下幂等：
+    /// Scatter 不增加，且不调用 AutoScale 重置用户缩放。
     /// 用一个临时 Plot 验证后丢弃，不能污染被测控件的 Plot。
     /// </summary>
-    private static bool ProbePopulateIdempotency(TraceViewerViewModel vm, TraceChartSeries series)
+    private static bool VerifyPopulateIdempotency(ProbeReport report, TraceViewerViewModel vm, TraceChartSeries series)
     {
         var scratch = new Plot();
-        vm.PopulatePlot(scratch, series);
-        var afterFirst = scratch.GetPlottables().OfType<Scatter>().Count();
-        vm.PopulatePlot(scratch, series);
-        var afterSecond = scratch.GetPlottables().OfType<Scatter>().Count();
-        return afterFirst == 1 && afterSecond == 1;
+        var firstAdded = vm.PopulatePlot(scratch, series);
+        var scatterAfterFirst = scratch.GetPlottables().OfType<Scatter>().Count();
+
+        // 模拟用户缩放；第二次 PopulatePlot 必须保留它。
+        scratch.Axes.SetLimits(2.0, 3.0, -1.0, 1.0);
+        var limitsBeforeSecond = scratch.Axes.GetLimits();
+
+        var secondAdded = vm.PopulatePlot(scratch, series);
+        var scatterAfterSecond = scratch.GetPlottables().OfType<Scatter>().Count();
+        var limitsAfterSecond = scratch.Axes.GetLimits();
+
+        static bool Near(double a, double b) => Math.Abs(a - b) < 1e-9;
+        var axisPreserved = Near(limitsBeforeSecond.Left, limitsAfterSecond.Left)
+                            && Near(limitsBeforeSecond.Right, limitsAfterSecond.Right)
+                            && Near(limitsBeforeSecond.Bottom, limitsAfterSecond.Bottom)
+                            && Near(limitsBeforeSecond.Top, limitsAfterSecond.Top);
+        var passed = firstAdded
+                     && !secondAdded
+                     && scatterAfterFirst == 1
+                     && scatterAfterSecond == 1
+                     && axisPreserved;
+
+        report.AddTest(
+            "scottplot-populate-idempotent",
+            passed ? "pass" : "fail",
+            $"firstAdded={firstAdded}; secondAdded={secondAdded}; " +
+            $"scatterAfterFirst={scatterAfterFirst}; scatterAfterSecond={scatterAfterSecond}; " +
+            $"axisBeforeSecond=[{limitsBeforeSecond.ToString(4)}]; axisAfterSecond=[{limitsAfterSecond.ToString(4)}]; " +
+            $"axisPreserved={axisPreserved}");
+        return passed;
     }
 
     private sealed record ChartSnapshot(

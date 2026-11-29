@@ -21,6 +21,13 @@ public partial class ScriptView : UserControl
     // navigation; without this guard the post-await continuation writes
     // to a VM that may already have been replaced.
     private bool _isLoaded;
+    // Task 6 修复：记录页面是否已经建立。AvalonDock 的 Float/DockAll 会触发
+    // Unloaded→Loaded；若每次 Loaded 都 NavigateToString，整页 DOM（光标、选区、
+    // 撤销历史、页面内状态）都会被重建。首次导航后只推送权威文本，不重新导航。
+    private bool _hasNavigated;
+    // 记录已导航的 CoreWebView2 实例。若 WebView2 被重建（崩溃恢复等），
+    // 实例会变，此时必须重新建立页面而不是向空白文档推送文本。
+    private CoreWebView2? _navigatedCore;
 
     public ScriptView()
     {
@@ -111,15 +118,30 @@ public partial class ScriptView : UserControl
             // v1.2.13 PATCH Item 6: guard post-await VM writes.
             if (!_isLoaded) return;
 
+            var core = EditorWebView.CoreWebView2;
+            if (core is null) return;
+
             // 导航完成后补推一次权威文本：页面里的 message 监听器是在文档解析后
             // 才注册的，导航途中发出的 setText 会被丢掉（用户切回本 tab 后立刻
             // 点「打开」就能撞上）。这一推把初值与运行期回灌统一成一条路径。
             EditorWebView.NavigationCompleted -= OnEditorNavigationCompleted;
             EditorWebView.NavigationCompleted += OnEditorNavigationCompleted;
 
-            // 编辑器页面 + 回填草稿。初值直接嵌在 HTML 里而不是导航后再灌：
-            // 每次切回本 tab 都会重新 NavigateToString，嵌入初值才能保住草稿。
-            EditorWebView.NavigateToString(ScriptEditorHtml.Build(_viewModel.ScriptText));
+            if (_hasNavigated && ReferenceEquals(core, _navigatedCore))
+            {
+                // 页面已建立（切 tab / 停靠浮动往返）：不重新导航，保住编辑器
+                // 光标、选区与页面内状态。只推一次权威文本，覆盖隐藏期间
+                // “打开脚本文件”这类 C# 侧替换。若页面仍在首次导航中，
+                // 这条消息可能被丢弃，导航完成后的 OnEditorNavigationCompleted 会再推一次。
+                PostEditorText(_viewModel.ScriptText);
+            }
+            else
+            {
+                // 首次加载，或 CoreWebView2 被重建：用嵌入初值建立页面。
+                _hasNavigated = true;
+                _navigatedCore = core;
+                EditorWebView.NavigateToString(ScriptEditorHtml.Build(_viewModel.ScriptText));
+            }
 
             if (!_isLoaded) return;
             _viewModel.IsEditorReady = true;

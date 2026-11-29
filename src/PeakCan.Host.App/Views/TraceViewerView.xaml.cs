@@ -366,8 +366,9 @@ public partial class TraceViewerView : Window
         // Register the WpfPlot's Plot with the VM (for anchor lines, axis sync)
         vm.RegisterPlot(series.EffectiveKey, plot.Plot);
 
-        // Let the VM populate the WpfPlot's Plot (scatter + axes + LabelFormatter)
-        vm.PopulatePlot(plot.Plot, series);
+        // Let the VM populate the WpfPlot's Plot (scatter + axes + LabelFormatter).
+        // 返回值表示本次是否新增了 Scatter：重挂载时曲线已存在，不重复添加。
+        var addedScatter = vm.PopulatePlot(plot.Plot, series);
 
         // X-axis sync + wheel-axis behavior + double-click fit are all
         // wired here because UserInputProcessor lives on WpfPlot/IPlotControl.
@@ -382,9 +383,19 @@ public partial class TraceViewerView : Window
             fillRequest.RefreshCallback = () => plot.Refresh();
         }
 
-        // 方案 C-2: 填充完成后基于实际数据重新适配 Y 轴（只扩大不缩小）
-        if (series.ProgressiveSource is not null)
+        // 方案 C-2: 填充完成后基于实际数据重新适配 Y 轴（只扩大不缩小）。
+        // Task 6 修复：只在首次建立该曲线时挂接。AvalonDock 的 Float/DockAll 会再次
+        // 触发 Loaded；若重复订阅，既会泄漏 handler，也会用数据范围把用户当前
+        // 缩放重置掉。重挂载时保持已有轴范围。
+        if (series.ProgressiveSource is not null
+            && (addedScatter || !_completedHandlers.ContainsKey(series.EffectiveKey)))
         {
+            // 先退订同一 key 的旧处理，避免重复 Loaded 叠加订阅。
+            if (_completedHandlers.Remove(series.EffectiveKey, out var previousHandler))
+            {
+                series.ProgressiveSource.OnCompleted -= previousHandler;
+            }
+
             Action<ProgressiveScatterSource> handler = source =>
             {
                 var (actualMin, actualMax) = source.GetActualYRange();
