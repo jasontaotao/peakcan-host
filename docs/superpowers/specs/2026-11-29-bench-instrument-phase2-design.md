@@ -1,7 +1,7 @@
 # 台架面板仪表控件二期（Bench Instrument Controls Phase 2）设计
 
 - 日期：2026-11-29
-- 状态：已实现（第 2 版设计，按 `docs/superpowers/plans/2026-11-29-bench-instrument-phase2.md` 落地，18 个任务全部完成）
+- 状态：已实现（第 2 版设计，按 `docs/superpowers/plans/2026-11-29-bench-instrument-phase2.md` 落地，18 个任务全部完成；v3.71.0 补充了图例悬停显示单位，见 §5.4）
 - 目标项目：`peakcan-host`
 - 关联：`2026-11-28-bench-instrument-controls-design.md`（一期，已合入 main，`62bac53e`）
 - 前置：一期已交付 `BenchGauge` / `BenchBar` / `BenchTrendPlot` 三个只读图形控件、`BenchTextCache`、四态显示、命中测试全覆盖
@@ -350,7 +350,8 @@ start = end - WindowMs
 **布局与溢出（重要修订）**：188px × 56px 放 4 行是紧的，长信号名、125%/150% DPI、字体回退都可能溢出。不能依赖「9px 刚好放得下」：
 
 - 每行：左侧短名（`TextTrimming.CharacterEllipsis`，宽度按剩余空间动态算）、右侧值（右对齐，固定列宽）。
-- 单位**不进图例**，留在卡片的读数行与 ToolTip。
+- 单位**不进图例的常驻行**（188px 放不下），但**悬停到某一行时用 ToolTip 给出该行的「完整名 + 单位」**（v3.71.0 补充）。原因：卡片的读数行与卡片 ToolTip 都只显示**主信号**，叠加线的单位原本无处可看。ToolTip 不含当前值——游标跟着鼠标走，值每秒变几十次，会让提示不停重建闪烁；值本来就在图例行里。
+- **退化分支的合并行**同样给出 ToolTip，列出被合并的全部信号名与单位（那一行在图上只有色块，名字在别处无处可查）。
 - 行高与总高用 `FormattedText` 实测的 `Height`/`WidthIncludingTrailingWhitespace` 累加判断，不用硬编码常量。
 - **明确的退化分支**（不留给实测后临时决定）：若 4 行实测放不下，固定退化为「**主信号完整一行 + 其余线合并成一行彩色短标记**」，并**为该退化分支写测试**。退化不是暗开关。
 
