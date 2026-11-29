@@ -237,6 +237,11 @@ public partial class BenchPanelView
             root.Items.Add(ShapeItem(card, "滑块", BenchControlKind.Slider));
             root.Items.Add(ShapeItem(card, "开关", BenchControlKind.Toggle));
             root.Items.Add(ShapeItem(card, "下拉", BenchControlKind.Enum));
+            root.Items.Add(new Separator());
+            // phase2 §7.1：控制卡的图形形态渲染成可编辑控件（拖拽设值，默认锁定）。
+            // 不提供 Trend：控制卡的趋势没有设值入口。
+            root.Items.Add(ShapeItem(card, "表盘", BenchControlKind.Gauge));
+            root.Items.Add(ShapeItem(card, "填充条", BenchControlKind.Bar));
         }
 
         return root;

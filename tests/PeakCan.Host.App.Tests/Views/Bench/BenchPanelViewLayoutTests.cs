@@ -69,8 +69,10 @@ public class BenchPanelViewLayoutTests
     }
 
     [Fact]
-    public void Control_Card_Menu_Offers_Writable_Forms_Only()
+    public void Control_Card_Menu_Offers_Writable_And_Editable_Graphical_Forms()
     {
+        // phase2 §7.3：控制卡从「只有可写形态」扩展为「可写 + 可编辑图形」。
+        // 图形形态不是只读的——它渲染成 BenchEditableGauge/Bar，默认锁定、解锁后可拖。
         RunSta(() =>
         {
             var card = new BenchCardViewModel(
@@ -78,8 +80,9 @@ public class BenchPanelViewLayoutTests
 
             var headers = Headers(card);
 
-            headers.Should().BeEquivalentTo("数值框", "滑块", "开关", "下拉");
-            headers.Should().NotContain("表盘");
+            headers.Should().BeEquivalentTo(
+                "数值框", "滑块", "开关", "下拉", "表盘", "填充条");
+            headers.Should().NotContain("趋势", "控制卡的趋势没有设值入口");
         });
     }
 
@@ -236,6 +239,57 @@ public class BenchPanelViewLayoutTests
             items[1].Should().BeOfType<Separator>();
         });
     }
+
+    // ---- 控制卡的可编辑形态（phase2 §7.1）----
+
+    private static BenchCardViewModel CtrlCard(double min = 0, double max = 100)
+        => new(BenchCardRole.Ctrl, "BMS_Status", "SOC",
+            new Signal("SOC", 0, 16, ByteOrder.LittleEndian, ValueType.Unsigned,
+                1, 0, min, max, "%", Array.Empty<string>()),
+            null, feedback: 42.0);
+
+    [Fact]
+    public void Control_Card_Shape_Menu_Offers_Gauge_And_Bar()
+    {
+        RunSta(() =>
+        {
+            var menu = BenchPanelView.BuildShapeMenu(CtrlCard());
+
+            var headers = menu.Items.OfType<MenuItem>().Select(i => i.Header.ToString()).ToArray();
+            headers.Should().Contain(ControlGraphicalHeaders,
+                "控制卡必须能选到可编辑表盘/填充条，否则新控件没有入口");
+            headers.Should().Contain("数值框", "原有可写形态不能丢");
+        });
+    }
+
+    [Fact]
+    public void Control_Card_Gauge_Item_Disabled_When_Range_Invalid()
+    {
+        RunSta(() =>
+        {
+            // Min == Max == 0：没有可用量程，鼠标位置换算不出值。
+            var menu = BenchPanelView.BuildShapeMenu(CtrlCard(min: 0, max: 0));
+
+            var gauge = menu.Items.OfType<MenuItem>().Single(i => (string?)i.Header == "表盘");
+            gauge.IsEnabled.Should().BeFalse("量程无效时无法把鼠标位置换算成值");
+        });
+    }
+
+    [Fact]
+    public void Control_Card_Does_Not_Offer_Trend()
+    {
+        // Trend 对控制卡没意义：没有设值入口，画一条历史曲线也不解决任何问题。
+        RunSta(() =>
+        {
+            var menu = BenchPanelView.BuildShapeMenu(CtrlCard());
+
+            menu.Items.OfType<MenuItem>().Select(i => i.Header.ToString())
+                .Should().NotContain("趋势");
+        });
+    }
+
+    // CA1861：常量数组只创建一次。
+    private static readonly string[] ControlGraphicalHeaders = { "表盘", "填充条" };
 
     // ---- 叠加信号子菜单（phase2 §5.3）----
 
