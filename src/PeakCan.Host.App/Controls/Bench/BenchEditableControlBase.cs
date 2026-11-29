@@ -61,9 +61,6 @@ public abstract class BenchEditableControlBase : FrameworkElement
         IsUnlocked = false;
     }
 
-    /// <summary>测试钩子：模拟宿主窗口失活。生产路径由 <see cref="Window.Deactivated"/> 触发。</summary>
-    internal void OnHostWindowDeactivatedForTests() => Lock();
-
     /// <summary>
     /// 挂到宿主窗口：失活时锁回，并接管 Esc。
     /// 换宿主（重新进树）时要先摘旧钩子，否则旧窗口一直持有本控件的引用。

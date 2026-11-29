@@ -131,13 +131,11 @@ public sealed class BenchBar : FrameworkElement
     internal int LabelLayoutCountForTests => _labelCache.LayoutCount;
 
     /// <summary>
-    /// 量程端点文字的短格式：4 位有效数字，大数自动转科学计数（-1000000 → -1E+06）。
-    /// .NET 的 "0.###G" 是<b>自定义</b>格式串，以 0 开头时 G 被当成字面字符输出
-    /// （实测 100 → "100G"），必须用标准格式说明符 "G4"。
-    /// 注意 G4 是 4 位有效数字而非 4 位小数：0.1234 原样保留，12.34567 → 12.35。
+    /// 量程端点文字的短格式。实现统一在 <see cref="BenchPlotGeometry.FormatRangeLabel"/>——
+    /// 只读表盘、只读填充条、可编辑表盘三处共用一份，避免日后改格式时只改一处。
     /// </summary>
     internal static string FormatRangeLabel(double value)
-        => value.ToString("G4", CultureInfo.CurrentCulture);
+        => BenchPlotGeometry.FormatRangeLabel(value);
 
     /// <summary>
     /// 填充是否绘制。只有正常/停更态且有有限值才画——无数据与不可解码一律空轨道

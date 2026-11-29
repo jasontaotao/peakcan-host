@@ -12,11 +12,7 @@ namespace PeakCan.Host.App.Controls.Bench;
 /// </summary>
 public sealed class BenchGauge : FrameworkElement
 {
-    private const int TickCount = 6;
-    private const double TickLength = 6;
-
-    /// <summary>半圆直径硬上限（spec §4.3：64px 高内直径上限 128px，即半径 64px）。</summary>
-    private const double MaxDiameter = 128;
+    internal const double TickLength = 6;
 
     // 刻度 Pen 每帧复用；画刷令牌换了才重建。其余 Pen 每帧各一条，开销可忽略。
     private Pen? _tickPen;
@@ -147,13 +143,11 @@ public sealed class BenchGauge : FrameworkElement
     internal int LabelLayoutCountForTests => _labelCache.LayoutCount;
 
     /// <summary>
-    /// 量程端点文字的短格式：4 位有效数字，大数自动转科学计数（-1000000 → -1E+06）。
-    /// spec §4.3 要求「按 0.###G 短格式压缩」，但 .NET 的 "0.###G" 是<b>自定义</b>格式串，
-    /// 以 0 开头时 G 被当成字面字符输出（实测 100 → "100G"），必须用标准格式说明符 "G4"。
-    /// 注意 G4 是 4 位有效数字而非 4 位小数：0.1234 原样保留，12.34567 → 12.35。
+    /// 量程端点文字的短格式。实现统一在 <see cref="BenchPlotGeometry.FormatRangeLabel"/>——
+    /// 只读表盘、只读填充条、可编辑表盘三处共用一份，避免日后改格式时只改一处。
     /// </summary>
     internal static string FormatRangeLabel(double value)
-        => value.ToString("G4", CultureInfo.CurrentCulture);
+        => BenchPlotGeometry.FormatRangeLabel(value);
 
     /// <summary>
     /// 指针是否绘制。只有正常/停更态且有有限值才画——无数据与不可解码一律空轨道
@@ -192,7 +186,10 @@ public sealed class BenchGauge : FrameworkElement
         double Radius,
         Point MinLabelOrigin,
         Point MaxLabelOrigin,
-        Brush LabelBrush);
+        Brush LabelBrush,
+        int TickCount = 0,
+        string MinLabel = "",
+        string MaxLabel = "");
 
     /// <summary>
     /// 由尺寸与四态算出渲染计划。尺寸非正、半圆直径非正或量程无效时返回 null
@@ -200,20 +197,12 @@ public sealed class BenchGauge : FrameworkElement
     /// </summary>
     internal GaugeRenderPlan? BuildGaugePlan(double width, double height)
     {
-        if (!(width > 0) || !(height > 0)) return null;
-
-        // 量程无效：不绘制任何图形（spec §3.3）。
-        if (!double.IsFinite(Minimum) || !double.IsFinite(Maximum) || !(Maximum > Minimum))
+        // 骨架（几何 + 刻度 + 两端文字）与可编辑表盘共用同一份（spec §7.1）：
+        // 避免两边各算一套后「拖到的位置」与「画出的指针位置」对不上。
+        if (BenchPlotGeometry.BuildGaugeFrame(width, height, Minimum, Maximum) is not { } frame)
             return null;
-
-        // 半圆直径受三重约束（spec §4.3）：≤ 可用宽、≤ 2 × 高、且不超过硬上限 128px。
-        // 上限不能省：卡片 188×64 时 min(128, 128) 恰好命中，但那是尺寸巧合；
-        // 容器一旦变宽变高，表盘会被拉成一个大半圆，与「64px 高绘图区」的视觉口径不符。
-        var available = width - 60;   // 左右各留 30px 放量程端点文字
-        var diameter = Math.Min(Math.Min(available, height * 2), MaxDiameter);
-        if (!(diameter > 0)) return null;
-        var radius = diameter / 2;
-        var center = new Point(width / 2, height);
+        var center = frame.Center;
+        var radius = frame.Radius;
 
         // 半圆弧（从左端扫到右端），冻结后交给绘制层直接使用。
         var arc = new StreamGeometry();
@@ -239,9 +228,14 @@ public sealed class BenchGauge : FrameworkElement
         return new GaugeRenderPlan(
             arc, ArcBrushFor(DisplayState), drawNeedle, needleEnd, needleBrush,
             center, radius,
-            MinLabelOrigin: new Point(center.X - radius - 30, center.Y - 10),
-            MaxLabelOrigin: new Point(center.X + radius, center.Y - 10),
-            LabelBrush: TextBrush);
+            MinLabelOrigin: frame.MinLabelOrigin,
+            MaxLabelOrigin: frame.MaxLabelOrigin,
+            LabelBrush: TextBrush,
+            // 刻度数与两端文字也进 plan：可编辑表盘复用同一份 plan 后不必另算一遍，
+            // 也不会出现「只读有刻度、可编辑没有」的视觉分叉（spec §7.1）。
+            TickCount: frame.TickCount,
+            MinLabel: frame.MinLabel,
+            MaxLabel: frame.MaxLabel);
     }
 
     protected override void OnRender(DrawingContext drawingContext)
@@ -261,9 +255,10 @@ public sealed class BenchGauge : FrameworkElement
 
         // 2. 刻度线（Pen 复用，避免每帧 7 次分配）
         var tickPen = TickPen();
-        for (var i = 0; i <= TickCount; i++)
+        var segments = p.TickCount - 1;
+        for (var i = 0; i < p.TickCount; i++)
         {
-            var angle = 180 - i * 180.0 / TickCount;
+            var angle = segments > 0 ? 180 - i * 180.0 / segments : 180;
             var outer = BenchPlotGeometry.PointOnArc(p.Center, p.Radius, angle);
             var inner = BenchPlotGeometry.PointOnArc(p.Center, p.Radius - TickLength, angle);
             drawingContext.DrawLine(tickPen, outer, inner);

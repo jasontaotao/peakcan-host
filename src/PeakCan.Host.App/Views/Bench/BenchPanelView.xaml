@@ -601,6 +601,11 @@
                                Foreground="{StaticResource Error}" TextWrapping="Wrap"
                                Visibility="{Binding MismatchNote, Converter={StaticResource TextToVis}}" />
 
+                    <!-- 叠加信号缺失说明（spec §3.3）：卡片本身仍可用，所以用警示色而非错误色 -->
+                    <TextBlock Text="{Binding OverlayMismatchNote}" FontSize="10" Margin="0,4,0,0"
+                               Foreground="{StaticResource WarnText}" TextWrapping="Wrap"
+                               Visibility="{Binding OverlayMismatchNote, Converter={StaticResource TextToVis}}" />
+
                     <!-- 发送/编码错误红条 -->
                     <Border Background="{StaticResource ErrorBg}" CornerRadius="3" Padding="4,2"
                             Margin="0,4,0,0"

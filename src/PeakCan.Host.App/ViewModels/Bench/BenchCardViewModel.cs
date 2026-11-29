@@ -197,7 +197,30 @@ public sealed partial class BenchCardViewModel : ObservableObject
         }
 
         _trendSignals = next;
+
+        // spec §3.3：缺定义的叠加线不能静默丢弃，也不能重置整卡——槽位保留、持续写缺口，
+        // 并在卡头写明「叠加信号 X 不在报文 Y 内」，否则用户只看到一条断线却不知道为什么。
+        OverlayMismatchNote = BuildOverlayMismatchNote(next);
+
         OnPropertyChanged(nameof(TrendRevision));
+    }
+
+    /// <summary>
+    /// 拼卡头提示。主信号（索引 0）缺失属于整卡失配，由 <see cref="MismatchNote"/> 表达，
+    /// 不在这里重复；只报告附加线的缺失。
+    /// </summary>
+    private string? BuildOverlayMismatchNote(IReadOnlyList<Signal?> resolved)
+    {
+        List<string>? missing = null;
+        for (var i = 1; i < resolved.Count; i++)
+        {
+            if (resolved[i] is null) (missing ??= new List<string>()).Add(TrendSignalNames[i]);
+        }
+        if (missing is null) return null;
+
+        return missing.Count == 1
+            ? $"叠加信号 {missing[0]} 不在报文 {MessageName} 内"
+            : $"叠加信号 {string.Join("、", missing)} 不在报文 {MessageName} 内";
     }
 
     /// <summary>
@@ -217,6 +240,9 @@ public sealed partial class BenchCardViewModel : ObservableObject
         _trendSignals = new Signal?[names.Count];
         _trendLastValidAtMs = null;
         TrendLastValidAgeMs = null;
+        // 换成空叠加时调用方不会再调 ResolveTrendSignals，提示必须在这里清掉，
+        // 否则「取消叠加」后卡头还挂着一条已经不存在的缺失说明。
+        OverlayMismatchNote = null;
 
         OnPropertyChanged(nameof(TrendBuffers));
         OnPropertyChanged(nameof(TrendSignalNames));
@@ -417,6 +443,14 @@ public sealed partial class BenchCardViewModel : ObservableObject
     [ObservableProperty] private string? _editError;
 
     /// <summary>
+    /// 叠加信号在当前 DBC 里解析不到时的卡头提示（spec §3.3）。
+    /// 多个叠加信号同时缺失时按「、」并列；全部解析得到时为 null。
+    /// 与 <see cref="MismatchNote"/> 分开：那是主信号缺失（整卡失配），
+    /// 这里只影响附加线，卡片本身仍然可用。
+    /// </summary>
+    [ObservableProperty] private string? _overlayMismatchNote;
+
+    /// <summary>
     /// 图形控件是否处于解锁（可拖拽设值）态（phase2 §7.2）。
     /// 默认锁定；用户显式解锁后，五条自动锁回路径把它置回 false。
     /// 只对控制卡的 Gauge/Bar 形态有意义，监视卡永远为 false。
@@ -563,6 +597,10 @@ public sealed partial class BenchCardViewModel : ObservableObject
                 // 注意 Signal 保留失配前的旧值（SetMismatch 走本分支），
                 // 失配恢复时 IsDefinitionChanged 仍能拿旧定义与新定义比较。
                 ClearTrendForRebind();
+                // 失配时叠加线的缺失说明已过期：报文/主信号都没了，
+                // 「叠加信号 X 不在报文 Y 内」和「报文已不存在」同时显示会自相矛盾。
+                // 正常路径由 ResolveTrendSignals 重算，但失配分支根本不会走到那里。
+                OverlayMismatchNote = null;
             }
 
             // 清除失配时按现有信号重新判定可发送性，让重载后恢复匹配的卡片能重新武装。

@@ -550,10 +550,16 @@ public class BenchTrendPlotTests
     // CA1861：常量数组只创建一次。
     private static readonly string[] GapLineNames = { "A", "B" };
 
-    private static BenchTrendPlot MultiLinePlot(int lineCount)
+    /// <summary>
+    /// 多线趋势控件。<paramref name="capacity"/> 默认用生产的 <see cref="BenchTrendBuffer.DefaultCapacity"/>：
+    /// 用小容量（16）会让「每帧分配整条缓冲」的回归只多分配几百字节，
+    /// 分配测试的容差足以放过它（终审 P0-26 的根因就是夹具把缺陷掩盖了）。
+    /// </summary>
+    private static BenchTrendPlot MultiLinePlot(int lineCount,
+        int capacity = BenchTrendBuffer.DefaultCapacity)
     {
         var buffers = Enumerable.Range(0, lineCount)
-            .Select(_ => new BenchTrendBuffer(16)).ToArray();
+            .Select(_ => new BenchTrendBuffer(capacity)).ToArray();
         foreach (var b in buffers)
             for (var i = 0; i < 5; i++) b.Append(i * 100L, 20, true);
         return new BenchTrendPlot
@@ -631,17 +637,75 @@ public class BenchTrendPlotTests
     }
 
     [Fact]
-    public void Legend_Falls_Back_To_Single_Row_When_Four_Rows_Do_Not_Fit()
+    public void Legend_Rows_Reserve_A_Fixed_Value_Column_And_Cap_Name_Width()
     {
+        // spec §5.4：左侧短名按剩余空间截断（CharacterEllipsis），右侧值右对齐且列宽固定。
+        // 名字必须有一个小于可用宽度的上限，否则长信号名会把值列顶出可视区。
         RunSta(() =>
         {
-            // 用极小高度逼出退化分支。LegendRowHeight = 12：
-            // height 10 → (int)(10/12) = 0 → Math.Max(1,0) = 1 行，4 行放不下。
             var plot = MultiLinePlot(lineCount: 4);
-            var plan = plot.BuildTrendPlan(188, 10)!.Value;
+            var plan = plot.BuildTrendPlan(188, 56)!.Value;
 
-            plan.Legend.Should().HaveCount(1, "放不下时退化为只显示主信号读数");
+            plan.LegendValueColumnWidth.Should().BeGreaterThan(0, "值列必须有固定宽度");
+            plan.LegendNameMaxWidth.Should().BeGreaterThan(0);
+            (plan.LegendNameMaxWidth + plan.LegendValueColumnWidth).Should().BeLessThan(188,
+                "名字 + 值列不得超出绘图区宽度");
+            plan.LegendNameMaxWidth.Should().BeLessThan(188,
+                "名字宽度必须有上限，否则长名字会挤掉值列");
+        });
+    }
+
+    [Fact]
+    public void Legend_Degrades_To_Main_Row_Plus_Merged_Marker_Row()
+    {
+        // spec §5.4：4 行放不下时固定退化为「主信号完整一行 + 其余线合并成一行彩色短标记」。
+        // 用字号撑高行高（FontSize 是公开 DP，125%/150% DPI 缩放下真实会发生），
+        // 而不是用控件高度——188×56 是写死的，height=10 那条路径在生产中不可达（终审 P0-25）。
+        RunSta(() =>
+        {
+            var plot = MultiLinePlot(lineCount: 4);
+            plot.FontSize = 18;   // 行高约 24px → 56px 只放得下 2 行，4 行放不下
+
+            var plan = plot.BuildTrendPlan(188, 56)!.Value;
+
+            plan.Legend.Should().HaveCount(2, "退化形态 = 主信号完整一行 + 其余合并一行");
+            plan.Legend[0].IsMerged.Should().BeFalse("第一行是完整的主信号");
             plan.Legend[0].Name.Should().Be("S0");
+            plan.Legend[0].Value.Should().NotBeNullOrEmpty("主信号行仍要显示读数");
+            plan.Legend[1].IsMerged.Should().BeTrue("第二行是其余线的合并标记");
+            plan.Legend[1].MergedBrushes.Should().HaveCount(3, "S1/S2/S3 三个色块");
+        });
+    }
+
+    [Fact]
+    public void Legend_Keeps_Only_Main_Row_When_Even_Two_Rows_Do_Not_Fit()
+    {
+        // 退化到 2 行都放不下时，只留主信号一行——不能画到卡片外面去。
+        RunSta(() =>
+        {
+            var plot = MultiLinePlot(lineCount: 4);
+            plot.FontSize = 30;   // 行高约 40px → 56px 只放得下 1 行
+
+            var plan = plot.BuildTrendPlan(188, 56)!.Value;
+
+            plan.Legend.Should().HaveCount(1);
+            plan.Legend[0].Name.Should().Be("S0");
+            plan.Legend[0].IsMerged.Should().BeFalse();
+        });
+    }
+
+    [Fact]
+    public void Legend_Shows_All_Rows_At_Default_Font_On_Real_Card_Size()
+    {
+        // 前置证伪：默认 9px 字号下 188×56 必须放得下 4 行。
+        // 若这条红，上面两条退化测试测的就不是「放不下」，而是「永远放不下」。
+        RunSta(() =>
+        {
+            var plot = MultiLinePlot(lineCount: 4);
+            var plan = plot.BuildTrendPlan(188, 56)!.Value;
+
+            plan.Legend.Should().HaveCount(4, "188×56 + 9px 是 spec 给出的实测布局");
+            plan.Legend.Should().OnlyContain(r => !r.IsMerged);
         });
     }
 
@@ -1052,6 +1116,10 @@ public class BenchTrendPlotTests
     [Fact]
     public void Plan_Allocation_Scales_Linearly_Not_Quadratically()
     {
+        // P0-26：旧容差 ×4 + 200 KB 足以放过「每条线每帧分配整条缓冲」——
+        // 4 线 × 1024 × 24 B × 100 次 ≈ 9.8 MB，而 4 × 单线 + 200 KB 的上界本身也很大。
+        // 收紧为：4 线的**每帧**分配不得超过单线每帧的 4 倍 + 8 KB。
+        // 8 KB 是几何与列表对象级别的余量；整表分配会以 MB 计，差三个数量级。
         RunSta(() =>
         {
             var single = MultiLinePlot(1);
@@ -1068,10 +1136,130 @@ public class BenchTrendPlotTests
             for (var i = 0; i < 100; i++) quad.BuildTrendPlan(188, 56);
             var b2 = GC.GetAllocatedBytesForCurrentThread();
 
-            var singleCost = b1 - b0;
-            var quadCost = b2 - b1;
-            quadCost.Should().BeLessThan(singleCost * 4 + 200_000,
-                "四条线的分配不得超过单线的四倍加固定容差；测绝对值是否为 0 做不到，也不该测");
+            var singlePerFrame = (b1 - b0) / 100;
+            var quadPerFrame = (b2 - b1) / 100;
+            quadPerFrame.Should().BeLessThan(singlePerFrame * 4 + 8_000,
+                "四条线的每帧分配不得超过单线的四倍加 8 KB；整表分配会以 MB 计");
+        });
+    }
+
+    [Fact]
+    public void Legend_Rebuilds_At_Most_One_Text_Per_Line_Per_Frame()
+    {
+        // Minor-1：spec §5.4 的预算是「每帧最多重建 4 条 FormattedText」（4 行）。
+        // 实现按「名字 + 值」分列会变成 8 条。名字是固定短串，走缓存后应回到 4 条。
+        // 这条走真实 OnRender，所以数的是绘制期实际新建的文本条数。
+        RunSta(() =>
+        {
+            var plot = MultiLinePlot(4);
+            plot.DisplayState = BenchDisplayState.Normal;
+            var (window, _) = Host(plot);
+            try
+            {
+                var rendersBefore = plot.RenderCount;
+                var buildsBefore = plot.LegendTextBuildCount;
+
+                // 强制重绘一次，数这一帧新建的文本条数。
+                plot.InvalidateVisual();
+                plot.UpdateLayout();
+                Pump();
+
+                var frames = plot.RenderCount - rendersBefore;
+                frames.Should().BeGreaterThan(0, "前置条件：必须真的重绘了，否则下面的计数是空的");
+                var perFrame = (plot.LegendTextBuildCount - buildsBefore) / frames;
+                perFrame.Should().BeLessThanOrEqualTo(4,
+                    "4 行 × 每行最多 1 条（值）文本；名字若每帧重建会到 8");
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Fact]
+    public void Steady_State_Plan_Does_Not_Reallocate_Buffers()
+    {
+        // P0-26 的真正判据：上面那条测的是「线性 vs 二次」，而「每帧分配整条缓冲」
+        // 本身就是线性的——收紧倍数抓不到它（实测：把 CopyLine 改成每次 new 后它照样绿）。
+        // 稳态的正确契约是「复用数组预热后不再分配」。用生产默认容量（1024 → 24 KB/条），
+        // 每帧整表分配在这里是 4 × 24 KB = 96 KB，与零分配差两个数量级。
+        RunSta(() =>
+        {
+            var plot = MultiLinePlot(4);   // 默认容量 1024，与生产一致
+            // 预热两轮：第一轮让复用数组扩到 Capacity，之后必须完全不分配。
+            plot.BuildTrendPlan(188, 56);
+            plot.BuildTrendPlan(188, 56);
+
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            for (var i = 0; i < 100; i++) plot.BuildTrendPlan(188, 56);
+            var after = GC.GetAllocatedBytesForCurrentThread();
+
+            var perFrame = (after - before) / 100;
+            // 阈值依据（实测）：图例每帧重建 2 条 FormattedText，约 7.5 KB——spec §5.4
+            // 明确说图例文字不进缓存，这部分是被接受的。而「每帧 new 整条缓冲」是
+            // 4 × 1024 × 24 B ≈ 98 KB。取 20 KB 能分开两者，且离实际值有 2.6 倍余量。
+            perFrame.Should().BeLessThan(20_000,
+                "稳态不得每帧重新分配整条缓冲（4 线约 98 KB/帧）；图例文字约 7.5 KB 属 spec §5.4 接受范围");
+        });
+    }
+
+    [Fact]
+    public void Cursor_Value_Lookup_Does_Not_Allocate_Per_Call()
+    {
+        // P0-16：游标每帧对每条线调一次 ValueAt，而 ValueAt 每次 new 一整条缓冲数组。
+        // 4 线 × 30 Hz 下就是每秒 120 次整表分配（Capacity 1024 → 每帧约 24 KB）。
+        // spec §8.4 只承诺「样本拷贝零分配」，但这条路径根本不该拷贝：
+        // 求最近时间戳只需要顺序扫描，用缓冲自己的索引访问即可。
+        RunSta(() =>
+        {
+            var plot = MultiLinePlot(4);
+            plot.WindowMs = 30_000;
+            plot.BuildTrendPlan(188, 56);   // 预热
+
+            var t = plot.TimeAtX(94);
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            for (var i = 0; i < 200; i++)
+            {
+                plot.ValueAt(0, t);
+                plot.ValueAt(1, t);
+                plot.ValueAt(2, t);
+                plot.ValueAt(3, t);
+            }
+            var after = GC.GetAllocatedBytesForCurrentThread();
+
+            // 800 次查询的分配必须接近 0。容差 8 KB 只够放装箱/枚举器级别的噪声；
+            // 每帧分配整条缓冲时这里是 800 × 24 KB ≈ 19 MB，差三个数量级。
+            (after - before).Should().BeLessThan(8_000,
+                "游标读数路径不得每次调用分配整条缓冲数组");
+        });
+    }
+
+    [Fact]
+    public void Pan_Does_Not_Allocate_Per_Call()
+    {
+        // PanBy → ClampViewEnd → 每条线调 EarliestTimestamp + LatestTimestamp，
+        // 各 new 一条缓冲数组。拖动一秒 60 帧 × 4 线 × 2 次 = 480 次整表分配。
+        RunSta(() =>
+        {
+            var plot = MultiLinePlot(4);
+            plot.BuildTrendPlan(188, 56);
+
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            for (var i = 0; i < 200; i++) plot.PanBy(1);
+            var after = GC.GetAllocatedBytesForCurrentThread();
+
+            (after - before).Should().BeLessThan(8_000,
+                "平移路径不得每次调用分配整条缓冲数组");
         });
     }
 }

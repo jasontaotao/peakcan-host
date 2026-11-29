@@ -48,9 +48,15 @@ public sealed class BenchTrendPlot : FrameworkElement
     /// <summary>
     /// 图例的一行。常驻显示（spec §5.4）：无游标时 <see cref="Value"/> 是最近样本值，
     /// 有游标时是游标时刻的值；行数与位置恒定，只有值在变。
+    /// <para>
+    /// <see cref="IsMerged"/> 为 true 表示这是退化分支里的「其余线合并行」：
+    /// 此时 <see cref="Name"/> 是合并说明、<see cref="Value"/> 为空、
+    /// <see cref="MergedBrushes"/> 是要并排画出的色块（spec §5.4 的退化形态）。
+    /// </para>
     /// </summary>
     internal readonly record struct LegendRow(
-        string Name, string Value, Brush Brush, double Top);
+        string Name, string Value, Brush Brush, double Top,
+        bool IsMerged = false, IReadOnlyList<Brush>? MergedBrushes = null);
 
     /// <summary>
     /// 一次绘制所需的全部决策结果。把「画几段、用什么色、图例写什么」从绘制动作里剥离，
@@ -59,12 +65,19 @@ public sealed class BenchTrendPlot : FrameworkElement
     /// <see cref="Lines"/> 里每条线的 <c>Segments</c> 为空表示该线当前没有可绘制的样本，
     /// 但量程虚线仍要画——这一点由 <see cref="BuildTrendPlan"/> 返回非 null 表达。
     /// </para>
+    /// <para>
+    /// <see cref="LegendNameMaxWidth"/> 与 <see cref="LegendValueColumnWidth"/> 是图例的
+    /// 列布局（spec §5.4）：名字按前者截断，值在后者里右对齐。两者由实测文字宽度算出，
+    /// 不用硬编码常量——DPI 与字体回退都会改变它们。
+    /// </para>
     /// </summary>
     internal readonly record struct TrendRenderPlan(
         IReadOnlyList<TrendLinePlan> Lines,
         IReadOnlyList<LegendRow> Legend,
         int TotalPointCount,
-        double? CursorLineX);
+        double? CursorLineX,
+        double LegendNameMaxWidth = 0,
+        double LegendValueColumnWidth = 0);
 
     /// <summary>
     /// 每条线的复用数组，按需扩到对应 <see cref="BenchTrendBuffer.Capacity"/>（默认 1024）。
@@ -276,6 +289,9 @@ public sealed class BenchTrendPlot : FrameworkElement
     /// <summary>测试钩子：最近一次绘制实际画出的点数。</summary>
     internal int LastPointCount { get; private set; }
 
+    /// <summary>测试钩子：累计新建的图例文本条数（名字 + 值分开计）。</summary>
+    internal int LegendTextBuildCount { get; private set; }
+
     /// <summary>测试钩子：主信号那条复用数组的当前容量（验证按 Capacity 而非 Count 分配）。</summary>
     internal int ReusedArrayLengthForTests => _reused.Length > 0 ? _reused[0].Length : 0;
 
@@ -343,10 +359,12 @@ public sealed class BenchTrendPlot : FrameworkElement
             legendSource.Add((NameAt(lineIndex), legendValue, brush));
         }
 
-        var legend = BuildLegend(legendSource, height);
+        var legend = BuildLegend(legendSource, width, height,
+            out var legendNameMaxWidth, out var legendValueColumnWidth);
         // 游标竖线：夹进绘图区，不能画到邻居卡片上。
         var cursorLineX = hasCursor ? Math.Clamp(cursorX, 0, width) : (double?)null;
-        return new TrendRenderPlan(lines, legend, totalPointCount, cursorLineX);
+        return new TrendRenderPlan(lines, legend, totalPointCount, cursorLineX,
+            legendNameMaxWidth, legendValueColumnWidth);
     }
 
     private const long MinWindowMs = 2_000;
@@ -375,13 +393,7 @@ public sealed class BenchTrendPlot : FrameworkElement
         return 0;
     }
 
-    private static long LatestTimestamp(BenchTrendBuffer buffer)
-    {
-        if (buffer.Count == 0) return 0;
-        var span = new BenchTrendSample[buffer.Count];
-        buffer.CopyTo(span);
-        return span[^1].TimestampMs;
-    }
+    private static long LatestTimestamp(BenchTrendBuffer buffer) => buffer.LatestTimestampMs;
 
     /// <summary>
     /// 换算用的宽度。<see cref="ActualWidth"/> 只在完成布局后才有值；
@@ -496,13 +508,7 @@ public sealed class BenchTrendPlot : FrameworkElement
         ViewEndMs = ClampViewEnd(end);
     }
 
-    private static long EarliestTimestamp(BenchTrendBuffer buffer)
-    {
-        if (buffer.Count == 0) return 0;
-        var span = new BenchTrendSample[buffer.Count];
-        buffer.CopyTo(span);
-        return span[0].TimestampMs;
-    }
+    private static long EarliestTimestamp(BenchTrendBuffer buffer) => buffer.OldestTimestampMs;
 
     /// <summary>回到跟随最新（双击左键）。</summary>
     internal void ResetView() => ViewEndMs = null;
@@ -522,17 +528,15 @@ public sealed class BenchTrendPlot : FrameworkElement
         var (start, end) = VisibleWindow();
         if (timestampMs < start || timestampMs > end) return null;
 
-        var span = new BenchTrendSample[buffer.Count];
-        buffer.CopyTo(span);
-
+        // 索引访问而非整表拷贝：游标每帧对每条线调一次，拷贝会每次分配整条缓冲。
         var best = -1;
         var bestDelta = long.MaxValue;
-        for (var i = 0; i < span.Length; i++)
+        for (var i = 0; i < buffer.Count; i++)
         {
-            var delta = Math.Abs(span[i].TimestampMs - timestampMs);
+            var delta = Math.Abs(buffer[i].TimestampMs - timestampMs);
             if (delta < bestDelta) { bestDelta = delta; best = i; }
         }
-        return best < 0 || !span[best].HasValue ? null : span[best].Value;
+        return best < 0 || !buffer[best].HasValue ? null : buffer[best].Value;
     }
 
     // 右键拖拽平移。用右键是因为左键留给将来的选点/游标；在趋势控件上右键让位给平移，
@@ -709,31 +713,106 @@ public sealed class BenchTrendPlot : FrameworkElement
         return null;
     }
 
-    /// <summary>图例行高。spec §5.4 要求用实测高度判断，这里取 9px 字号下的保守值。</summary>
-    private const double LegendRowHeight = 12;
+    /// <summary>
+    /// 图例字体。构造一次复用：<see cref="Typeface"/> 是不可变的，每帧 new 两个纯属浪费
+    /// （spec §5.4 接受图例文字每帧重建，但没接受连字体对象也重建）。
+    /// </summary>
+    private static readonly Typeface LegendTypeface = new("Segoe UI");
 
     /// <summary>
-    /// 图例：常驻显示（spec §5.4）。放不下时固定退化为「只留主信号一行」，
-    /// 不退化成彩色短标记——188×56 下后者会与曲线重叠且无法读出数值。
+    /// 图例名字的文本缓存。名字是固定短串（信号名），布局只在字号/DPI/列宽/画刷变化时失效；
+    /// 值每帧在变，不进缓存（spec §5.4 的「每帧最多重建 4 条」正好留给值）。
     /// </summary>
-    private static List<LegendRow> BuildLegend(
-        List<(string Name, double? Value, Brush Brush)> lines, double height)
-    {
-        var maxRows = Math.Max(1, (int)(height / LegendRowHeight));
-        var count = Math.Min(lines.Count, maxRows);
-        var rows = new List<LegendRow>(count);
+    private readonly BenchTextCache _legendNameCache = new();
 
-        for (var i = 0; i < count; i++)
+    /// <summary>
+    /// 图例左侧色块宽度与色块到文字的间距。
+    /// </summary>
+    private const double LegendSwatchWidth = 6;
+    private const double LegendTextLeft = 9;
+
+    /// <summary>
+    /// 图例值列占可用宽度的比例。spec §5.4 要求「右侧值右对齐、固定列宽」：
+    /// 值最多 4 位有效数字（如 <c>6553.5</c>），约 34px；取 30% 在 188px 宽下约 53px，
+    /// 留出余量给 125%/150% DPI 与字体回退。
+    /// </summary>
+    private const double LegendValueColumnRatio = 0.30;
+
+    /// <summary>
+    /// 图例：常驻显示（spec §5.4）。
+    /// <para>
+    /// 布局规则（全部由实测文字高度/宽度驱动，不硬编码行高）：
+    /// </para>
+    /// <list type="number">
+    /// <item>正常：每线一行，左侧短名截断、右侧值右对齐。</item>
+    /// <item>放不下全部行但放得下 2 行：退化为「主信号完整一行 + 其余线合并成一行彩色短标记」。</item>
+    /// <item>连 2 行都放不下：只留主信号一行，不画到卡片外面。</item>
+    /// </list>
+    /// </summary>
+    private List<LegendRow> BuildLegend(
+        List<(string Name, double? Value, Brush Brush)> lines, double width, double height,
+        out double nameMaxWidth, out double valueColumnWidth)
+    {
+        nameMaxWidth = 0;
+        valueColumnWidth = 0;
+        if (lines.Count == 0) return new List<LegendRow>(0);
+
+        var typeface = LegendTypeface;
+        var size = FontSize;
+        var dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
+
+        // 行高用实测值：DPI、字体回退、字号都会改变它，硬编码 12px 在 150% 缩放下会溢出。
+        var lineHeight = Measure("Ag", typeface, size, dpi).Height;
+        var rowHeight = Math.Max(1, lineHeight + 1);   // +1 给行间留一点呼吸
+        var maxRows = Math.Max(1, (int)(height / rowHeight));
+
+        // 值列宽度按最宽的期望值实测，而不是拍一个常量。
+        valueColumnWidth = Math.Max(
+            Measure("-6553.5", typeface, size, dpi).WidthIncludingTrailingWhitespace,
+            width * LegendValueColumnRatio);
+        valueColumnWidth = Math.Min(valueColumnWidth, width * 0.6);
+        nameMaxWidth = Math.Max(0, width - LegendTextLeft - valueColumnWidth - 2);
+
+        var rows = new List<LegendRow>(Math.Min(lines.Count, maxRows));
+
+        if (lines.Count <= maxRows)
         {
-            var (name, value, brush) = lines[i];
+            for (var i = 0; i < lines.Count; i++)
+            {
+                var (name, value, brush) = lines[i];
+                rows.Add(new LegendRow(name, FormatLegendValue(value), brush, Top: i * rowHeight));
+            }
+            return rows;
+        }
+
+        // 退化分支（spec §5.4 明文规定，不是暗开关）：
+        // 主信号完整一行 + 其余线合并成一行彩色短标记。
+        var (mainName, mainValue, mainBrush) = lines[0];
+        rows.Add(new LegendRow(mainName, FormatLegendValue(mainValue), mainBrush, Top: 0));
+
+        if (maxRows >= 2)
+        {
+            var merged = new Brush[lines.Count - 1];
+            for (var i = 1; i < lines.Count; i++) merged[i - 1] = lines[i].Brush;
             rows.Add(new LegendRow(
-                name,
-                value is { } v ? v.ToString("G4", CultureInfo.CurrentCulture) : "—",
-                brush,
-                Top: i * LegendRowHeight));
+                Name: $"+{merged.Length}",
+                Value: string.Empty,
+                Brush: mainBrush,
+                Top: rowHeight,
+                IsMerged: true,
+                MergedBrushes: merged));
         }
         return rows;
     }
+
+    private static string FormatLegendValue(double? value)
+        => value is { } v ? v.ToString("G4", CultureInfo.CurrentCulture) : "—";
+
+    /// <summary>用真实 DPI 与字体实测一段文字，供图例布局算行高与列宽。</summary>
+    private static FormattedText Measure(
+        string text, Typeface typeface, double fontSize, double pixelsPerDip)
+        => new(text, CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
+            typeface, fontSize, Brushes.Black, pixelsPerDip);
 
     /// <summary>第 <paramref name="index"/> 条线在正常态用哪个画刷（phase2 §6.2）。</summary>
     private Brush BrushForLine(int index)
@@ -803,34 +882,72 @@ public sealed class BenchTrendPlot : FrameworkElement
 
         // 图例：常驻（spec §5.4）。左侧小色块用行色，文字统一用 GridBrush，
         // 避免为图例文字再加一个 DP。
-        DrawLegend(drawingContext, p.Legend);
+        DrawLegend(drawingContext, p);
 
         LastSegmentCount = segmentCount;
         LastPointCount = p.TotalPointCount;
         RenderCount++;
     }
 
-    /// <summary>画常驻图例：每行左侧 6×6 色块，右侧「名字 值」。</summary>
-    private void DrawLegend(DrawingContext dc, IReadOnlyList<LegendRow> rows)
+    /// <summary>
+    /// 画常驻图例（spec §5.4）：每行左侧色块，名字按剩余宽度截断，
+    /// 值在右侧固定列里右对齐。合并行画多个并排色块，不写值。
+    /// </summary>
+    private void DrawLegend(DrawingContext dc, TrendRenderPlan plan)
     {
+        var rows = plan.Legend;
         if (rows.Count == 0) return;
 
         var textBrush = GridBrush;
-        var typeface = new Typeface("Segoe UI");
+        var typeface = LegendTypeface;
         var size = FontSize;
+        var dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
+        // 列宽从 plan 取，不读实例字段：BuildTrendPlan 被当作纯函数（spec §8.4），
+        // 不该顺手改控件状态再让绘制层依赖调用顺序。
+        var valueColumnWidth = plan.LegendValueColumnWidth;
+        var nameMaxWidth = plan.LegendNameMaxWidth;
 
         foreach (var row in rows)
         {
-            var swatch = new Rect(0, row.Top + 3, 6, 6);
+            var swatch = new Rect(0, row.Top + 3, LegendSwatchWidth, LegendSwatchWidth);
             dc.DrawRectangle(row.Brush, null, swatch);
 
-            var text = new FormattedText(
-                $"{row.Name} {row.Value}",
-                CultureInfo.CurrentCulture,
-                FlowDirection.LeftToRight,
-                typeface, size, textBrush,
-                VisualTreeHelper.GetDpi(this).PixelsPerDip);
-            dc.DrawText(text, new Point(9, row.Top));
+            if (row.IsMerged && row.MergedBrushes is { Count: > 0 } merged)
+            {
+                // 合并行：色块并排，每个之间留 2px；不画值。
+                var x = LegendTextLeft;
+                foreach (var brush in merged)
+                {
+                    dc.DrawRectangle(brush, null,
+                        new Rect(x, row.Top + 3, LegendSwatchWidth, LegendSwatchWidth));
+                    x += LegendSwatchWidth + 2;
+                }
+                continue;
+            }
+
+            // 名字：按 nameMaxWidth 截断（CharacterEllipsis），不换行。
+            // 名字是固定短串，走缓存——spec §5.4 的预算是「每帧最多重建 4 条」，
+            // 名字若每帧重建会让 4 行变成 8 条。缓存键含 nameMaxWidth 与字号，
+            // 缩放/DPI 变化时自然失效，不会像「按像素取整」那样爆条目。
+            if (nameMaxWidth > 0)
+            {
+                var name = _legendNameCache.Get(
+                    row.Name, size, dpi, nameMaxWidth, textBrush, typeface,
+                    CultureInfo.CurrentCulture);
+                dc.DrawText(name, new Point(LegendTextLeft, row.Top));
+            }
+
+            // 值：右对齐在固定列里。列右缘 = 控件宽度，左缘 = 宽度 - 列宽。
+            if (!string.IsNullOrEmpty(row.Value) && valueColumnWidth > 0)
+            {
+                var value = new FormattedText(
+                    row.Value, CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
+                    typeface, size, textBrush, dpi);
+                LegendTextBuildCount++;
+                var columnRight = ActualWidth > 0 ? ActualWidth : Width;
+                var x = columnRight - value.WidthIncludingTrailingWhitespace;
+                dc.DrawText(value, new Point(Math.Max(LegendTextLeft, x), row.Top));
+            }
         }
     }
 

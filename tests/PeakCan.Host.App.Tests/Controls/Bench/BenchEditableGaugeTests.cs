@@ -4,6 +4,7 @@ using System.Windows.Media;
 using System.Windows.Threading;
 using FluentAssertions;
 using PeakCan.Host.App.Controls.Bench;
+using PeakCan.Host.App.Models.Bench;
 using PeakCan.Host.App.Tests.Collections;
 using Xunit;
 
@@ -204,6 +205,40 @@ public class BenchEditableGaugeTests
     }
 
     [Fact]
+    public void Locked_Control_Ignores_Real_Mouse_Move_Without_Capture()
+    {
+        // P0-24：旧测试只调 ApplyPointer（测试钩子），绕过了 OnMouseMove 里的
+        // 「!IsUnlocked || !IsMouseCaptured 早退」这第二道守卫。删掉那个早退它照样绿。
+        // 这条走真实的 MouseMove 路由：控件没捕获时事件仍会冒泡到它，
+        // 只要守卫在，值就不该动。
+        RunSta(() =>
+        {
+            var gauge = new BenchEditableGauge
+            {
+                Width = 188, Height = 64, Minimum = 0, Maximum = 100, Value = 25, IsUnlocked = true,
+            };
+            var window = Host(gauge);
+            try
+            {
+                // 关键前置：解锁但**不**捕获（模拟「按下没发生就收到 Move」，
+                // 例如捕获被别的元素抢走后仍收到 Move 的竞态窗口）。
+                gauge.IsUnlocked.Should().BeTrue("前置条件：解锁");
+                gauge.IsMouseCaptured.Should().BeFalse("前置条件：未捕获");
+
+                var before = gauge.Value;
+                var source = PresentationSource.FromVisual(gauge);
+                source.Should().NotBeNull("前置条件：控件在可视树里");
+                gauge.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, 0)
+                    { RoutedEvent = UIElement.MouseMoveEvent });
+
+                gauge.Value.Should().Be(before,
+                    "未捕获时的 Move 必须早退，否则捕获被抢走后仍会偷偷改值");
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Fact]
     public void Bar_ValueAtPoint_Maps_X_Linearly()
     {
         RunSta(() =>
@@ -340,6 +375,26 @@ public class BenchEditableGaugeTests
         });
     }
 
+    /// <summary>
+    /// 真的触发宿窗口的 <see cref="Window.Deactivated"/> 事件。
+    /// <para>
+    /// 这是普通 CLR 事件（不是 RoutedEvent），<c>RaiseEvent</c> 抛不到它；离屏窗口也没有
+    /// 真实的激活状态可以切换。用反射取它的后备委托并调用——这样测的是<b>订阅本身</b>：
+    /// 控件若没挂上 <c>Deactivated += ...</c>，这里拿到的委托是 null，测试必然红。
+    /// 直接调控件的失活处理方法（旧写法）做不到这一点：删掉订阅照样绿（终审 P0-20）。
+    /// </para>
+    /// </summary>
+    private static void RaiseWindowDeactivated(Window window)
+    {
+        // Window.Deactivated 是普通 CLR 事件（不是 RoutedEvent），RaiseEvent 抛不到它；
+        // 但它由 protected virtual OnDeactivated 触发。用一个转发子类走这条真实路径：
+        // 控件若没真的挂上 Deactivated 订阅，事件发出去也无人响应，测试必然红。
+        var fire = typeof(Window).GetMethod("OnDeactivated",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        fire.Should().NotBeNull("Window.OnDeactivated 必须存在，否则这条路径无从触发");
+        fire!.Invoke(window, new object[] { EventArgs.Empty });
+    }
+
     [Fact]
     public void Window_Deactivation_Locks_Back()
     {
@@ -355,10 +410,7 @@ public class BenchEditableGaugeTests
             {
                 gauge.IsUnlocked.Should().BeTrue("前置条件");
 
-                // Window.Deactivated 不是 RoutedEvent，无法用 RaiseEvent 触发；
-                // 离屏窗口也没有真实激活状态。直接调控件的宿窗口失活处理，
-                // 与生产路径（Window.Deactivated 订阅）调的是同一个方法。
-                gauge.OnHostWindowDeactivatedForTests();
+                RaiseWindowDeactivated(window);
 
                 gauge.IsUnlocked.Should().BeFalse("窗口失活必须锁回");
             }
@@ -556,6 +608,99 @@ public class BenchEditableGaugeTests
             gauge.Value.Should().Be(100);
             gauge.Value = -30;
             gauge.Value.Should().Be(0);
+        });
+    }
+
+    // ---- 绘制核心复用（spec §7.1）：可编辑形态必须与只读形态同一套几何与刻度 ----
+
+    [Fact]
+    public void Editable_Gauge_Geometry_Matches_Read_Only_Gauge()
+    {
+        // spec §7.1 要求可编辑控件组合只读控件的绘制核心，不得另写一套换算。
+        // 同尺寸同量程下圆心与半径必须逐像素相等，否则「拖到的位置」与
+        // 「只读形态里指针画的位置」会不一致，用户会觉得两个控件不是同一个表盘。
+        RunSta(() =>
+        {
+            var editable = new BenchEditableGauge { Minimum = 0, Maximum = 100, Width = 188, Height = 64 };
+            var readOnly = new BenchGauge { Minimum = 0, Maximum = 100, Width = 188, Height = 64 };
+
+            var ep = editable.BuildGaugePlan(188, 64)!.Value;
+            var rp = readOnly.BuildGaugePlan(188, 64)!.Value;
+
+            ep.Center.Should().Be(rp.Center, "圆心必须来自同一份几何计算");
+            ep.Radius.Should().Be(rp.Radius, "半径必须来自同一份几何计算");
+        });
+    }
+
+    [Fact]
+    public void Editable_Gauge_Plan_Carries_Ticks_And_Range_Labels()
+    {
+        // 只读表盘有 7 条刻度（TickCount=6 → i=0..6）与两端量程文字；可编辑形态
+        // 原本两者都没有——同一个卡片位置换形态时视觉退化，用户以为少画了东西。
+        RunSta(() =>
+        {
+            var gauge = new BenchEditableGauge { Minimum = -20, Maximum = 80, Width = 188, Height = 64 };
+
+            var plan = gauge.BuildGaugePlan(188, 64)!.Value;
+
+            plan.TickCount.Should().Be(7, "与只读表盘一致的 7 条刻度");
+            plan.MinLabel.Should().Be("-20");
+            plan.MaxLabel.Should().Be("80");
+            plan.MinLabelOrigin.X.Should().BeApproximately(plan.Center.X - plan.Radius - 30, 0.01);
+            plan.MaxLabelOrigin.X.Should().BeApproximately(plan.Center.X + plan.Radius, 0.01);
+        });
+    }
+
+    [Fact]
+    public void Editable_Gauge_Actually_Renders_Ticks_And_Range_Labels()
+    {
+        // 上一条只断言 plan 里带着 TickCount——把绘制层的刻度循环整个删掉它照样绿。
+        // 这条走真实 OnRender（入树 + UpdateLayout 触发），数实际画出的刻度与文字。
+        RunSta(() =>
+        {
+            var gauge = new BenchEditableGauge
+            {
+                Width = 188, Height = 64, Minimum = -20, Maximum = 80,
+            };
+            var window = Host(gauge);
+            try
+            {
+                gauge.LastTickLineCount.Should().Be(7, "必须真的画出 7 条刻度线");
+                gauge.LastLabelCount.Should().Be(2, "必须真的画出两端量程文字");
+                gauge.RenderCount.Should().BeGreaterThan(0, "前置条件：确实绘制过");
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Fact]
+    public void Editable_Gauge_Plan_Is_Null_For_Invalid_Range()
+    {
+        RunSta(() =>
+        {
+            var gauge = new BenchEditableGauge { Minimum = 5, Maximum = 5 };
+            gauge.BuildGaugePlan(188, 64).Should().BeNull("量程无效时不绘制任何图形");
+        });
+    }
+
+    [Fact]
+    public void Editable_Bar_Plan_Matches_Read_Only_Bar_Geometry()
+    {
+        // 填充条同构：轨道矩形与填充宽度必须来自同一份计算。
+        RunSta(() =>
+        {
+            var editable = new BenchEditableBar { Minimum = 0, Maximum = 100, Value = 25, Width = 188, Height = 28 };
+            var readOnly = new BenchBar
+            {
+                Minimum = 0, Maximum = 100, Value = 25,
+                DisplayState = BenchDisplayState.Normal, Width = 188, Height = 28,
+            };
+
+            var ep = editable.BuildRenderPlan(188, 28)!.Value;
+            var rp = readOnly.BuildRenderPlan(188, 28)!.Value;
+
+            ep.Track.Should().Be(rp.Track, "轨道必须来自同一份几何计算");
+            ep.FillWidth.Should().Be(rp.FillWidth, "填充宽度必须来自同一份换算");
         });
     }
 }

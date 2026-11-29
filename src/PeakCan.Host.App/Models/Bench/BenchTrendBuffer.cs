@@ -59,6 +59,28 @@ public sealed class BenchTrendBuffer
         Revision++;
     }
 
+    /// <summary>
+    /// 按时间顺序（最旧在前）的只读索引访问，<b>不分配</b>，且环形回绕时也成立。
+    /// 供「顺序扫描、不需要整表快照」的路径使用：游标读数、平移边界计算每帧都会调，
+    /// 走 <see cref="CopyTo"/> 会每次分配整条缓冲。
+    /// </summary>
+    public BenchTrendSample this[int index]
+    {
+        get
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(index);
+            ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(index, _count);
+            return _samples[(_head + index) % _samples.Length];
+        }
+    }
+
+    /// <summary>最旧样本的时间戳；空缓冲返回 0。不分配。</summary>
+    public long OldestTimestampMs => _count == 0 ? 0 : _samples[_head].TimestampMs;
+
+    /// <summary>最新样本的时间戳；空缓冲返回 0。不分配。</summary>
+    public long LatestTimestampMs
+        => _count == 0 ? 0 : _samples[(_head + _count - 1) % _samples.Length].TimestampMs;
+
     /// <summary>按时间顺序（最旧在前）复制到目标数组。</summary>
     public void CopyTo(Span<BenchTrendSample> destination)
     {

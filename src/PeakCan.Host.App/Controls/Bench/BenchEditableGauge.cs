@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -22,12 +23,6 @@ namespace PeakCan.Host.App.Controls.Bench;
 /// </summary>
 public sealed class BenchEditableGauge : BenchEditableControlBase
 {
-    /// <summary>半圆直径硬上限，与 <see cref="BenchGauge"/> 一致（spec §4.3）。</summary>
-    private const double MaxDiameter = 128;
-
-    /// <summary>左右各留的空白，放量程端点文字。</summary>
-    private const double SidePadding = 30;
-
     public static readonly DependencyProperty ValueProperty = DependencyProperty.Register(
         nameof(Value), typeof(double), typeof(BenchEditableGauge),
         new FrameworkPropertyMetadata(0.0,
@@ -118,6 +113,64 @@ public sealed class BenchEditableGauge : BenchEditableControlBase
     /// <summary>测试钩子：完成一次实际绘制后自增。</summary>
     internal int RenderCount { get; private set; }
 
+    /// <summary>测试钩子：上一帧实际画出的刻度线条数。</summary>
+    internal int LastTickLineCount { get; private set; }
+
+    /// <summary>测试钩子：上一帧实际画出的量程文字条数。</summary>
+    internal int LastLabelCount { get; private set; }
+
+    // 刻度 Pen 与量程文字缓存：静态层，量程/字号/DPI/主题不变时逐帧相同（spec §9.3）。
+    private Pen? _tickPen;
+    private Brush? _tickPenBrush;
+    private readonly BenchTextCache _labelCache = new();
+    private static readonly Typeface LabelTypeface = new("Segoe UI");
+
+    /// <summary>
+    /// 一次绘制所需的决策结果。骨架（圆心/半径/刻度/两端文字）来自
+    /// <see cref="BenchPlotGeometry.BuildGaugeFrame"/>，与只读表盘同一份（spec §7.1）；
+    /// 指针颜色、解锁描边这些编辑态专属的东西留在这里，不下沉到共享层。
+    /// </summary>
+    internal readonly record struct EditableGaugePlan(
+        BenchPlotGeometry.GaugeFrame Frame,
+        Brush ArcBrush,
+        bool DrawNeedle,
+        Point NeedleEnd,
+        Brush? NeedleBrush,
+        bool DrawUnlockBorder,
+        Brush LockBrush,
+        Brush LabelBrush,
+        int TickCount,
+        string MinLabel,
+        string MaxLabel,
+        Point MinLabelOrigin,
+        Point MaxLabelOrigin,
+        Point Center,
+        double Radius);
+
+    /// <summary>
+    /// 由尺寸与当前值算出渲染计划。量程无效或几何不可行时返回 null（不绘制任何图形）。
+    /// </summary>
+    internal EditableGaugePlan? BuildGaugePlan(double width, double height)
+    {
+        if (BenchPlotGeometry.BuildGaugeFrame(width, height, Minimum, Maximum) is not { } frame)
+            return null;
+
+        var drawNeedle = double.IsFinite(Value);
+        var needleEnd = frame.Center;
+        if (drawNeedle)
+        {
+            var angle = BenchPlotGeometry.AngleFor(Value, Minimum, Maximum);
+            needleEnd = BenchPlotGeometry.PointOnArc(frame.Center, frame.Radius * 0.8, angle);
+        }
+
+        return new EditableGaugePlan(
+            frame, ArcBrush, drawNeedle, needleEnd, drawNeedle ? NeedleBrush : null,
+            DrawUnlockBorder: IsUnlocked, LockBrush: LockBrush, LabelBrush: TextBrush,
+            TickCount: frame.TickCount, MinLabel: frame.MinLabel, MaxLabel: frame.MaxLabel,
+            MinLabelOrigin: frame.MinLabelOrigin, MaxLabelOrigin: frame.MaxLabelOrigin,
+            Center: frame.Center, Radius: frame.Radius);
+    }
+
     /// <summary>
     /// 外部写入越界值时夹到 [Min, Max]。拖拽路径自己也夹，但绑定或代码写入不走拖拽。
     /// 量程无效时不夹取（此时没有可信的上下界，夹哪边都是猜）。
@@ -145,7 +198,9 @@ public sealed class BenchEditableGauge : BenchEditableControlBase
     /// </summary>
     internal double ValueAtPoint(Point point)
     {
-        if (!TryGetGeometry(out var center, out var radius)) return Value;
+        if (BenchPlotGeometry.BuildGaugeFrame(ActualWidth, ActualHeight, Minimum, Maximum)
+            is not { } frame) return Value;
+        var center = frame.Center;
 
         // 屏幕坐标 y 向下，数学角度向上：用 center.Y - point.Y 得到正确的符号。
         var angle = Math.Atan2(center.Y - point.Y, point.X - center.X) * 180 / Math.PI;
@@ -167,54 +222,72 @@ public sealed class BenchEditableGauge : BenchEditableControlBase
         drawingContext.DrawRectangle(Brushes.Transparent, null,
             new Rect(0, 0, ActualWidth, ActualHeight));
 
-        if (!TryGetGeometry(out var center, out var radius)) return;
+        LastTickLineCount = 0;
+        LastLabelCount = 0;
+        if (BuildGaugePlan(ActualWidth, ActualHeight) is not { } p) return;
 
-        // 半圆弧
+        // 1. 半圆弧（骨架与只读表盘同一份几何，spec §7.1）
         var arc = new StreamGeometry();
         using (var ctx = arc.Open())
         {
-            ctx.BeginFigure(BenchPlotGeometry.PointOnArc(center, radius, 180), false, false);
-            ctx.ArcTo(BenchPlotGeometry.PointOnArc(center, radius, 0), new Size(radius, radius),
+            ctx.BeginFigure(BenchPlotGeometry.PointOnArc(p.Center, p.Radius, 180), false, false);
+            ctx.ArcTo(BenchPlotGeometry.PointOnArc(p.Center, p.Radius, 0), new Size(p.Radius, p.Radius),
                 0, false, SweepDirection.Clockwise, true, false);
         }
         arc.Freeze();
-        drawingContext.DrawGeometry(null, new Pen(ArcBrush, 1), arc);
+        drawingContext.DrawGeometry(null, new Pen(p.ArcBrush, 1), arc);
 
-        // 指针
-        var angleForValue = BenchPlotGeometry.AngleFor(Value, Minimum, Maximum);
-        if (double.IsFinite(angleForValue))
+        // 2. 刻度线（与只读表盘同一份 TickCount，Pen 复用）
+        var tickPen = TickPen();
+        var segments = p.TickCount - 1;
+        for (var i = 0; i < p.TickCount; i++)
         {
-            var tip = BenchPlotGeometry.PointOnArc(center, radius * 0.8, angleForValue);
-            drawingContext.DrawLine(new Pen(NeedleBrush, 2), center, tip);
+            var angle = segments > 0 ? 180 - i * 180.0 / segments : 180;
+            var outer = BenchPlotGeometry.PointOnArc(p.Center, p.Radius, angle);
+            var inner = BenchPlotGeometry.PointOnArc(
+                p.Center, p.Radius - BenchGauge.TickLength, angle);
+            drawingContext.DrawLine(tickPen, outer, inner);
+            LastTickLineCount++;
         }
 
-        // 解锁态：画一圈醒目描边，让用户一眼看出「现在能改值」。
+        // 3. 指针
+        if (p.DrawNeedle && p.NeedleBrush is { } needleBrush)
+            drawingContext.DrawLine(new Pen(needleBrush, 2), p.Center, p.NeedleEnd);
+
+        // 4. 量程端点文字（与只读表盘同一份位置，走缓存）
+        DrawRangeLabel(drawingContext, p.MinLabel, p.MinLabelOrigin, p.LabelBrush);
+        DrawRangeLabel(drawingContext, p.MaxLabel, p.MaxLabelOrigin, p.LabelBrush);
+        LastLabelCount = 2;
+
+        // 5. 解锁态：画一圈醒目描边，让用户一眼看出「现在能改值」。
         // 锁定态什么都不画——锁定的视觉提示由卡头文字承担（spec §7.2）。
-        if (IsUnlocked)
-            drawingContext.DrawRectangle(null, new Pen(LockBrush, 2),
+        if (p.DrawUnlockBorder)
+            drawingContext.DrawRectangle(null, new Pen(p.LockBrush, 2),
                 new Rect(0, 0, ActualWidth, ActualHeight));
 
         RenderCount++;
     }
 
-    /// <summary>圆心与半径；尺寸不足或量程无效时返回 false（不绘制、不换算）。</summary>
-    private bool TryGetGeometry(out Point center, out double radius)
+    /// <summary>刻度 Pen：画刷未变时复用上一帧的实例；可冻结则冻结。</summary>
+    private Pen TickPen()
     {
-        center = default;
-        radius = 0;
+        var brush = ArcBrush;
+        if (_tickPen is not null && ReferenceEquals(_tickPenBrush, brush)) return _tickPen;
 
-        if (!(ActualWidth > 0) || !(ActualHeight > 0)) return false;
-        if (!double.IsFinite(Minimum) || !double.IsFinite(Maximum) || !(Maximum > Minimum))
-            return false;
+        var pen = new Pen(brush, 1);
+        if (pen.CanFreeze) pen.Freeze();
+        _tickPen = pen;
+        _tickPenBrush = brush;
+        return pen;
+    }
 
-        // 与 BenchGauge 同款三重约束：≤ 可用宽、≤ 2 × 高、≤ 硬上限。
-        var available = ActualWidth - SidePadding * 2;
-        var diameter = Math.Min(Math.Min(available, ActualHeight * 2), MaxDiameter);
-        if (!(diameter > 0)) return false;
-
-        radius = diameter / 2;
-        center = new Point(ActualWidth / 2, ActualHeight);
-        return true;
+    private void DrawRangeLabel(DrawingContext dc, string text, Point origin, Brush brush)
+    {
+        // 文本布局走缓存：量程/字号/DPI/主题不变时直接复用上一帧的 FormattedText（spec §9.3）。
+        var formatted = _labelCache.Get(
+            text, FontSize, VisualTreeHelper.GetDpi(this).PixelsPerDip,
+            maxWidth: 30, brush, LabelTypeface, CultureInfo.CurrentCulture);
+        dc.DrawText(formatted, origin);
     }
 
 }

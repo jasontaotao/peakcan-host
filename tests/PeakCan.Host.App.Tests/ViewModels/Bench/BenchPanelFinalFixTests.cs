@@ -631,8 +631,11 @@ public sealed class BenchPanelFinalFixTests
     }
 
     [Fact]
-    public void Overlay_Signal_Missing_After_Reload_Degrades_To_Single_Line()
+    public void Overlay_Signal_Missing_After_Reload_Keeps_Slot_And_Notes_It_On_The_Card()
     {
+        // 原测试名 Degrades_To_Single_Line 与断言（行数仍为 2）自相矛盾：
+        // spec §3.3 修订后的槽位模型是「固定槽位 + 可变定义」，缺定义时槽位保留、
+        // 持续写缺口、卡头写明原因——不是降级为单线。
         using var h = new BenchPanelHarness();
         var card = h.AddMonitorCard(BenchControlKind.Trend);
         card.SetOverlaySignals(OverlayFault);
@@ -647,10 +650,86 @@ public sealed class BenchPanelFinalFixTests
 
         card.TrendLineCount.Should().Be(2, "槽位不删，保留名字以便信号恢复后复位");
         card.TrendSignals[1].Should().BeNull("Fault 已不在 DBC 中，该线写缺口");
+        card.OverlayMismatchNote.Should().Contain("Fault")
+            .And.Contain("BMS_Status", "spec §3.3 要求卡头提示「叠加信号 X 不在报文 Y 内」");
         h.Vm.RefreshFeedback();
         var span = new BenchTrendSample[card.TrendBuffers[1].Count];
         card.TrendBuffers[1].CopyTo(span);
         span[^1].HasValue.Should().BeFalse("缺失的叠加信号必须持续写缺口");
+    }
+
+    [Fact]
+    public void Overlay_Mismatch_Note_Clears_When_The_Signal_Comes_Back()
+    {
+        // 提示不能粘住：信号恢复后卡头必须回到干净状态，否则用户以为一直坏着。
+        using var h = new BenchPanelHarness();
+        var card = h.AddMonitorCard(BenchControlKind.Trend);
+        card.SetOverlaySignals(OverlayFault);
+
+        h.SetDbc(BenchPanelHarness.Doc(new[] { (0x3A1u, "BMS_Status", "SOC") }));
+        h.Vm.HandleDbcLoaded(h.Dbc.Current!);
+        card.OverlayMismatchNote.Should().NotBeNull("前置条件：此刻叠加信号缺失");
+
+        // 恢复原 DBC（Fault 回来了）。
+        h.SetDbc(BenchPanelHarness.Doc(BenchPanelHarness.StatusMessage()));
+        h.Vm.HandleDbcLoaded(h.Dbc.Current!);
+
+        card.OverlayMismatchNote.Should().BeNull("信号恢复后提示必须清掉");
+    }
+
+    [Fact]
+    public void Overlay_Mismatch_Note_Is_Null_When_All_Overlays_Resolve()
+    {
+        using var h = new BenchPanelHarness();
+        var card = h.AddMonitorCard(BenchControlKind.Trend);
+        card.SetOverlaySignals(OverlayFault);
+        h.Vm.HandleDbcLoaded(h.Dbc.Current!);
+
+        // 前置断言：必须真的解出了定义，否则「note 为 null」可能只是 SetOverlaySignals
+        // 把它置空后没人再写——这条测试就白测了。
+        card.TrendSignals[1].Should().NotBeNull("前置条件：加载路径必须解出叠加线定义");
+        card.OverlayMismatchNote.Should().BeNull("全部解析得到时不该有提示");
+    }
+
+    [Fact]
+    public void Overlay_Mismatch_Note_Clears_When_The_Whole_Message_Disappears()
+    {
+        // Minor-2：报文消失时卡片已显示「报文在 DBC 中已不存在」，
+        // 若叠加缺失说明还挂着，就是两条互相矛盾的过期提示。
+        using var h = new BenchPanelHarness();
+        var card = h.AddMonitorCard(BenchControlKind.Trend);
+        card.SetOverlaySignals(OverlayFault);
+
+        // 先制造叠加缺失（只剩 SOC 的 DBC），让提示出现。
+        h.SetDbc(BenchPanelHarness.Doc(new[] { (0x3A1u, "BMS_Status", "SOC") }));
+        h.Vm.HandleDbcLoaded(h.Dbc.Current!);
+        card.OverlayMismatchNote.Should().NotBeNull("前置条件：叠加信号此刻缺失");
+
+        // 再让整条报文消失。
+        h.SetDbc(BenchPanelHarness.Doc(new[] { (0x3A9u, "Other", "X") }));
+        h.Vm.HandleDbcLoaded(h.Dbc.Current!);
+
+        card.OverlayMismatchNote.Should().BeNull(
+            "报文都没了，叠加缺失说明已过期；只留「报文已不存在」一条即可");
+    }
+
+    [Fact]
+    public void Overlay_Mismatch_Note_Clears_When_The_Main_Signal_Disappears()
+    {
+        // 同一条路径的主信号分支：主信号没了整卡失配，叠加说明同样过期。
+        using var h = new BenchPanelHarness();
+        var card = h.AddMonitorCard(BenchControlKind.Trend);
+        card.SetOverlaySignals(OverlayFault);
+
+        h.SetDbc(BenchPanelHarness.Doc(new[] { (0x3A1u, "BMS_Status", "SOC") }));
+        h.Vm.HandleDbcLoaded(h.Dbc.Current!);
+        card.OverlayMismatchNote.Should().NotBeNull("前置条件：叠加信号此刻缺失");
+
+        // 报文还在，但主信号 SOC 没了、只剩别的信号。
+        h.SetDbc(BenchPanelHarness.Doc(new[] { (0x3A1u, "BMS_Status", "Spare") }));
+        h.Vm.HandleDbcLoaded(h.Dbc.Current!);
+
+        card.OverlayMismatchNote.Should().BeNull("主信号已失配，叠加说明不再有意义");
     }
 
     [Fact]

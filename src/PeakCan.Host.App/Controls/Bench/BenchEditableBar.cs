@@ -83,6 +83,37 @@ public sealed class BenchEditableBar : BenchEditableControlBase
     internal int RenderCount { get; private set; }
 
     /// <summary>
+    /// 一次绘制所需的决策结果。轨道与填充宽度来自
+    /// <see cref="BenchPlotGeometry.TryGetBarGeometry"/>（与只读填充条同一份，spec §7.1）；
+    /// 解锁描边是编辑态专属，不下沉到共享层。
+    /// </summary>
+    internal readonly record struct EditableBarPlan(
+        Rect Track,
+        double FillWidth,
+        Brush FillBrush,
+        Brush TrackBrush,
+        bool DrawUnlockBorder,
+        Brush LockBrush);
+
+    /// <summary>
+    /// 由尺寸与当前值算出渲染计划。量程无效或尺寸非正时返回 null（不绘制任何图形）。
+    /// </summary>
+    internal EditableBarPlan? BuildRenderPlan(double width, double height)
+    {
+        if (!BenchPlotGeometry.TryGetBarGeometry(width, height, out var track, out _))
+            return null;
+
+        var lo = Math.Min(Minimum, Maximum);
+        var hi = Math.Max(Minimum, Maximum);
+        if (!double.IsFinite(lo) || !double.IsFinite(hi) || !(hi > lo)) return null;
+
+        var fraction = Math.Clamp((Value - lo) / (hi - lo), 0, 1);
+        return new EditableBarPlan(
+            track, width * fraction, FillBrush, TrackBrush,
+            DrawUnlockBorder: IsUnlocked, LockBrush: LockBrush);
+    }
+
+    /// <summary>
     /// 量程变化后重新夹取当前值，否则改范围会让值停在界外
     /// （指针视觉上被夹住，但 VM 里的值越界，下一次武装启动会按越界值编码）。
     /// </summary>
@@ -123,27 +154,21 @@ public sealed class BenchEditableBar : BenchEditableControlBase
         drawingContext.DrawRectangle(Brushes.Transparent, null,
             new Rect(0, 0, ActualWidth, ActualHeight));
 
-        if (!(ActualWidth > 0) || !(ActualHeight > 0)) return;
-
-        var lo = Math.Min(Minimum, Maximum);
-        var hi = Math.Max(Minimum, Maximum);
-        if (!double.IsFinite(lo) || !double.IsFinite(hi) || !(hi > lo)) return;
+        if (BuildRenderPlan(ActualWidth, ActualHeight) is not { } p) return;
 
         // 轨道
-        var track = new Rect(0, 0, ActualWidth, ActualHeight);
-        drawingContext.DrawRectangle(TrackBrush, null, track);
+        drawingContext.DrawRectangle(p.TrackBrush, null, p.Track);
 
         // 填充
-        var fraction = Math.Clamp((Value - lo) / (hi - lo), 0, 1);
-        if (fraction > 0)
+        if (p.FillWidth > 0)
         {
-            drawingContext.DrawRectangle(FillBrush, null,
-                new Rect(0, 0, ActualWidth * fraction, ActualHeight));
+            drawingContext.DrawRectangle(p.FillBrush, null,
+                new Rect(0, p.Track.Top, p.FillWidth, p.Track.Height));
         }
 
         // 解锁态描边：一眼看出「现在能改值」。
-        if (IsUnlocked)
-            drawingContext.DrawRectangle(null, new Pen(LockBrush, 2), track);
+        if (p.DrawUnlockBorder)
+            drawingContext.DrawRectangle(null, new Pen(p.LockBrush, 2), p.Track);
 
         RenderCount++;
     }

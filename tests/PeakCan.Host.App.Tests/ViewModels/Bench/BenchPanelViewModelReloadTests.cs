@@ -316,6 +316,42 @@ public sealed class BenchPanelViewModelReloadTests
     }
 
     [Fact]
+    public void RebuildFromLayout_Restores_Overlay_Signals_And_Resolves_Them()
+    {
+        // P0-27：store 层的 v3 往返测试只证明「文件里存得住」，
+        // 没有一条测试证明「VM 从文件重建卡片时真的把叠加信号接回去并解出了定义」。
+        // 少了这一步，关面板重开后叠加线全是缺口（槽位在、定义没解）。
+        var layoutPath = TempLayoutPath();
+        new BenchPanelStore(NullLogger<BenchPanelStore>.Instance, layoutPath).Save(
+            new BenchPanelLayout(
+                PeriodMs: 100,
+                Cards: new[]
+                {
+                    new BenchPanelCard(BenchCardRole.Mon, "BMS_Status", "SOC", 0x3A1u,
+                        BenchControlKind.Trend, OverlayFault),
+                },
+                MuxBranches: new Dictionary<string, ushort>(),
+                StoppedGroups: Array.Empty<string>(),
+                CollapsedGroups: Array.Empty<string>()));
+
+        try
+        {
+            using var harness = new BenchPanelHarness(layoutPath: layoutPath);
+
+            var card = harness.Vm.Groups.SelectMany(g => g.Cards).Single(c => c.SignalName == "SOC");
+            card.TrendLineCount.Should().Be(2, "叠加线必须随布局一起恢复");
+            card.TrendSignalNames.Should().Equal("SOC", "Fault");
+            card.TrendSignals[1].Should().NotBeNull(
+                "定义必须被解出来——只恢复名字不解定义的话该线永远写缺口");
+            card.OverlayMismatchNote.Should().BeNull("Fault 在当前 DBC 里，不该有缺失提示");
+        }
+        finally
+        {
+            try { File.Delete(layoutPath); } catch { /* best effort */ }
+        }
+    }
+
+    [Fact]
     public void RebuildFromLayout_Restores_ControlKind()
     {
         // 预置布局文件（有形态）→ 构造 harness 时 DBC 已加载 → LoadLayout 走 RebuildFromLayout。
@@ -463,4 +499,7 @@ public sealed class BenchPanelViewModelReloadTests
 
     private static string TempLayoutPath()
         => Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".json");
+
+    // CA1861：常量数组只创建一次。
+    private static readonly string[] OverlayFault = { "Fault" };
 }
