@@ -1,6 +1,6 @@
 # ADR: 工作台停靠库选型（AvalonDock）
 
-- **状态**: Accepted（附条件：许可为 Ms-PL 而非 MIT，需用户确认；多显示器人工验收待补）
+- **状态**: Proposed — 待用户确认 Ms-PL 与多显示器人工验收（Ms-PL 已获用户口头接受，待书面确认；多显示器指标未验证）
 - **日期**: 2026-11-29
 - **决策范围**: 总 spec `2026-11-29-canoe-workspace-design.md` §4.2 Workspace Dock Controller 的技术底座
 - **相关任务**: Task 3（停靠库评估）、Task 5（`IWorkspaceDockHost` 适配器）
@@ -73,6 +73,10 @@ spike/DockingProbe/bin/Release/net10.0-windows/DockingProbe.exe
 自检内容不是"构建通过即认为兼容"，而是真实创建 WPF `Window`、`DockingManager`、
 `LayoutAnchorable`、`ProbeView`，并执行真实的浮动/停靠往返；结果写 JSON，失败时
 `Shutdown(2)`。看门狗 60 秒，避免 Dispatcher 卡死。
+
+自检整体结论分三档：`pass`（全部 pass）、`partial`（存在 `unverified`/`partial`，退出码 1）、
+`fail`（存在 `fail`，退出码 2）。**本机因多显示器未验证，整体结论是 `partial`，不是 `pass`。**
+`unverified` 不会被静默算成通过。
 
 ---
 
@@ -156,10 +160,12 @@ spike/DockingProbe/bin/Release/net10.0-windows/DockingProbe.exe
   `570DE0A164DF407BEAC57DEE70429E807B2A0AD14BCBB6F245AB2EEE28FA47F5`。
 - 实质条件满足：允许闭源商用、无运行时费用、无 license key / 激活服务。
 - 义务（Ms-PL §3）：
-  - 保留版权、专利、商标、署名通知；
-  - 源码形式再分发必须继续使用 Ms-PL；二进制分发必须使用符合 Ms-PL 的许可；
-  - 软件按 "as-is" 提供，无担保。
-- **不能把这条写成 "MIT 通过"**。是否接受 Ms-PL 需要用户确认。
+  - §3(A) 不授予商标许可：不得使用贡献者的名称、Logo、商标；
+  - §3(B) 专利报复终止：若对贡献者发起专利诉讼，依本许可获得的专利许可自动终止；
+  - §3(C) 保留版权、专利、商标、署名通知；
+  - §3(D) 源码形式再分发必须继续使用 Ms-PL；二进制分发必须使用符合 Ms-PL 的许可；
+  - §3(E) 软件按 "as-is" 提供，无担保。
+- **不能把这条写成 "MIT 通过"**。用户已口头接受 Ms-PL（2026-11-29），仍待书面确认。
 
 ### 结果汇总
 
@@ -195,6 +201,10 @@ spike/DockingProbe/bin/Release/net10.0-windows/DockingProbe.exe
    若以后要 VS 风格主题，再单独引入 `Dirkster.AvalonDock.Themes.*`，不要假设版本自动跟随。
 8. **`Float()` 的时序**：宿主窗口尚未显示时调用会被推迟到 `Loaded`（库内 issue #618 逻辑）。
    适配器要能接受"Float 是异步生效"的事实，不要用同步断言。
+9. **不要照搬探针的反射实现**：`SelfTestRunner` 通过反射读取 `FloatingWindowContentHost.ContentProperty`，
+   只是为了在一次性探针里定位嵌套 `HwndSource` 的根视觉树；这是探针实现细节，不是 AvalonDock 公共契约。
+   Task 5 不要在生产适配器里复制这段反射；生产代码应通过公开 API（布局模型、`PresentationSource`、
+   自有 `IWorkspaceDockHost` 契约）验证与操作。
 
 ---
 
@@ -213,7 +223,7 @@ spike/DockingProbe/bin/Release/net10.0-windows/DockingProbe.exe
 ## 7. 风险与待用户确认项
 
 1. **许可偏差**：任务背景假设 MIT，实际为 Ms-PL。Ms-PL 满足"闭源商用、无运行时费用"，
-   但义务与 MIT 不同。**需要用户确认接受 Ms-PL。**
+   但义务与 MIT 不同。**用户已口头接受 Ms-PL（2026-11-29），仍待书面确认。**
 2. **5.1.0 很新**：2026-11-26 发布，查询时下载量约 328；探针与 5.0.2 均通过全部自动化指标，
    但仍建议 Task 5 早期锁定一个回归用例，升级前重跑。
 3. **`Dock()` 的单窗格陷阱**：如果 Task 5 直接调用 `LayoutContent.Dock()`，表现为"点唤回没反应"，

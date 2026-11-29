@@ -403,7 +403,20 @@ internal static class SelfTestRunner
             floatDetail.ToString());
 
         // 指标 5：许可。读取实际消费包内的 LICENSE，并明确记录它不是 MIT。
-        var version = assembly.GetName().Version?.ToString(3) ?? "5.1.0";
+        var assemblyVersion = assembly.GetName().Version;
+        if (assemblyVersion is null)
+        {
+            // 不静默兜底成某个版本：版本拿不到就无法证明读的是实际消费包的 LICENSE。
+            report.AddTest(
+                "license",
+                "fail",
+                "AvalonDock assembly version is null; 无法定位实际消费包的 LICENSE，拒绝猜测版本。");
+            window.Close();
+            await PumpAsync(2);
+            return;
+        }
+
+        var version = assemblyVersion.ToString(3);
         var mainLicense = LicenseProbe.Inspect("Dirkster.AvalonDock", version);
         var coreLicense = LicenseProbe.Inspect("Dirkster.AvalonDock.Core", version);
         var licenseOk = mainLicense.Found

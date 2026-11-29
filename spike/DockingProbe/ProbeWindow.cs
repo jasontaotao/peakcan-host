@@ -58,7 +58,9 @@ public sealed class ProbeWindow : Window
         var floatButton = new Button { Content = "Float", Margin = new Thickness(6) };
         floatButton.Click += (_, _) => Anchorable.Float();
         var dockButton = new Button { Content = "Dock", Margin = new Thickness(6) };
-        dockButton.Click += (_, _) => Anchorable.Dock();
+        // LayoutContent.Dock() 在单窗格浮动后会把内容放回浮动窗自身（5.1.0 已知限制），
+        // 人工验收统一走 DockAllFloatingWindows()，与 SelfTestRunner 的结论一致。
+        dockButton.Click += (_, _) => Manager.DockAllFloatingWindows();
         bar.Children.Add(floatButton);
         bar.Children.Add(dockButton);
 

@@ -17,9 +17,19 @@ internal sealed class ProbeReport
 
     public List<ProbeTestResult> Tests { get; } = [];
 
-    public string Verdict => Tests.Any(t => t.Status == "fail") ? "fail" : "pass";
+    // unverified/partial 不能被当作 pass：多显示器未验证时整体只能是 partial。
+    public string Verdict => Tests.Any(t => t.Status == "fail")
+        ? "fail"
+        : Tests.Any(t => t.Status is "unverified" or "partial")
+            ? "partial"
+            : "pass";
 
-    public int ExitCode => Verdict == "fail" ? 2 : 0;
+    public int ExitCode => Verdict switch
+    {
+        "fail" => 2,
+        "partial" => 1,
+        _ => 0,
+    };
 
     public void AddTest(string id, string status, string detail)
         => Tests.Add(new ProbeTestResult(id, status, detail));
