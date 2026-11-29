@@ -27,7 +27,7 @@ v1 的核心链路（发送/周期/读回/持久化）成立，但有三处会�
 - ODX/UDS 侧操作面板（studio 已有 ODX→suite 生成，不重做）。
 - 脚本/AI 接口。
 - XCP 标定卡片的可自定义化（`XcpCardPanelViewModel` 定死布局是既定设计，不动）。
-- 自由摆放画布、仪表主题、趋势缩放（一期不做）。监视卡提供只读表盘/填充条/趋势，见 `2026-11-28-bench-instrument-controls-design.md`。
+- 自由摆放画布、仪表主题、趋势缩放（一期不做）。监视卡提供只读表盘/填充条/趋势，见 `2026-11-28-bench-instrument-controls-design.md`；仪表主题与趋势缩放在二期，见 `2026-11-29-bench-instrument-phase2-design.md`。
 - 卡片自由拖放画布（一期纵向分组流，不做任意摆位）。
 - 多面板文件切换（一期单面板）。
 - 用户自定义功能组（一期按 DBC 报文自动分组；跨报文的功能组留给二期多面板）。
@@ -540,3 +540,4 @@ DI 备注：`BenchPanelViewModel` singleton（关窗保留卡片与值；武装�
 | D10 | 启动周期 | 确认清单一次；通道切换/重载/失败停表不弹确认 |
 | D11 | 反馈时延 | 本机单调钟；停更阈值 `max(3 × (GenMsgCycleTimeMs ?? 1000), 150ms)` |
 | D12 | 读回键 | `(ChannelId, RawId, IsExtended)`；hub 不做 DBC 查表 |
+| D13 | 布局 schema | v2 → phase2 升 v3，新增 `overlaySignals` / `paletteName` / `trendWindowMs`；v2 文件可直接读取 |

@@ -22,8 +22,7 @@
 **非目标**
 
 - 不实现自由摆放画布、仪表缩放、跨报文功能组（沿用 §2 的既定范围）。
-- 不为控制卡提供图形控件：控制卡必须保留可写值控件。
-- 不实现仪表主题切换、趋势曲线的时间轴缩放/平移、多信号叠加。
+- 仪表主题切换、趋势曲线的时间轴缩放/平移、多信号叠加、控制卡图形形态：见 `2026-11-29-bench-instrument-phase2-design.md`。
 - 不引入第三方绘图库。
 - 不改动发送、武装、基线回填、周期调度任何语义。
 
@@ -62,6 +61,9 @@ public static bool IsWritable(BenchControlKind kind)
 public static bool IsGraphical(BenchControlKind kind)
     => kind is Gauge or Bar or Trend;
 ```
+
+> **phase2 修订**：这两个谓词与 `IsCompatible` 已合并为 `IsAllowedFor(role, kind)`；
+> `Gauge`/`Bar` 对两种角色都允许。见 phase2 spec §7.3。
 
 - **控制卡（`Role == Ctrl`）**：形态必须是 `IsWritable`。
 - **监视卡（`Role == Mon`）**：形态可以是 `IsGraphical`；「未选择」表示沿用现有的大号读回值区块，**不新增枚举值**。
@@ -152,6 +154,9 @@ public static bool HasUsableRange(Signal? signal)
 三个控件**不处理** `MouseLeftButtonDown` / `MouseMove` / `MouseWheel`，不设 `Cursor`，不调 `CaptureMouse()`。这一条必须在控件内部以注释固定，并由测试断言（§8）。
 
 唯一允许的鼠标交互是 `ToolTip`——`IsHitTestVisible` 保持 true 以承载 tooltip。
+
+> **phase2 修订**：本约束只针对 `BenchGauge`/`BenchBar`/`BenchTrendPlot` 三个只读控件。
+> 控制卡的可编辑形态是独立控件（`BenchEditableGauge`/`BenchEditableBar`），见 phase2 spec §7.1。
 
 ToolTip 内容按状态给出（B7 修订）：
 
@@ -480,6 +485,9 @@ var cards = _slots.Select(s => s.Card is { } c
 - `RefreshFeedback` 每拍为每张趋势卡做一次 `Append`（O(1)）与一次 `Revision++`。10 卡 ≈ 303 次/秒，本身可忽略。
 - **趋势数据不每拍复制**：VM 暴露 `BenchTrendBuffer` 引用（恒定不变）+ `TrendRevision`；控件在 `OnRender` 内 `CopyTo` 到自有复用数组。若按每拍新建 1024 元素数组实现，10 卡 × 30 Hz ≈ **7 MiB/s** 的无谓 Gen0 分配（数组 24,576 B + 对象头，约 303 次/秒）。
 
+> **phase2 修订**：本节的「零分配」准确范围是**样本拷贝与缓冲管理**。
+> 几何构建（每段 `StreamGeometry`、`Pen`、`List`）一期即每帧分配，phase2 不改变该口径。
+
 ### 9.3 渲染成本（这才是主要开销）
 
 - `Append` 是 O(1) **不能推出**「对 33 ms 节拍无影响」。真正新增的成本是每拍遍历可见样本、构建折线 `StreamGeometry`、以及表盘/填充条的弧线与文本创建。
@@ -545,7 +553,7 @@ var cards = _slots.Select(s => s.Card is { } c
 
 ## 13. 后续（不在本次范围）
 
-- 控制卡的图形化设值（可拖表盘/旋钮），需要先解决误触防护。
-- 仪表主题与配色方案。
-- 趋势曲线的时间轴缩放与游标读数。
-- 多信号叠加到同一张趋势图。
+- 控制卡的图形化设值（可拖表盘/旋钮），需要先解决误触防护。（见 `2026-11-29-bench-instrument-phase2-design.md`）
+- 仪表主题与配色方案。（见 `2026-11-29-bench-instrument-phase2-design.md`）
+- 趋势曲线的时间轴缩放与游标读数。（见 `2026-11-29-bench-instrument-phase2-design.md`）
+- 多信号叠加到同一张趋势图。（见 `2026-11-29-bench-instrument-phase2-design.md`）
