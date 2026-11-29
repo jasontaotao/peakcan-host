@@ -15,7 +15,7 @@ public sealed partial class BenchPanelStore
     /// <summary>与 HilPanelStateStore 一致的上限：超过即视为损坏，空面板 + 提示。</summary>
     public const long MaxLoadFileBytes = 1 * 1024 * 1024;
 
-    private const int CurrentVersion = 2;
+    private const int CurrentVersion = 3;
     private const int DefaultPeriodMs = 100;
     private const int MinPeriodMs = 1;
     private const int MaxPeriodMs = 60000;
@@ -93,7 +93,8 @@ public sealed partial class BenchPanelStore
                          && !string.IsNullOrWhiteSpace(c.SignalName))
                 .Select(c => new BenchPanelCard(
                     c.Role, c.MessageName, c.SignalName, c.OriginalMessageId,
-                    ParseControlKind(c, unrecognized)))
+                    ParseControlKind(c, unrecognized),
+                    c.OverlaySignals is { Count: > 0 } o ? o.ToArray() : null))
                 .ToArray();
             UnrecognizedControlKinds = unrecognized;
             // spec §6.3：日志必须点名具体是哪张卡被降级，否则用户不知道去改哪一行。
@@ -108,7 +109,9 @@ public sealed partial class BenchPanelStore
                 Cards: cards,
                 MuxBranches: file.MuxBranches ?? new Dictionary<string, ushort>(),
                 StoppedGroups: (file.StoppedGroups ?? new List<string>()).ToArray(),
-                CollapsedGroups: (file.CollapsedGroups ?? new List<string>()).ToArray());
+                CollapsedGroups: (file.CollapsedGroups ?? new List<string>()).ToArray(),
+                PaletteName: string.IsNullOrWhiteSpace(file.PaletteName) ? null : file.PaletteName,
+                TrendWindowMs: file.TrendWindowMs);
         }
         catch (Exception ex)
         {
@@ -170,6 +173,7 @@ public sealed partial class BenchPanelStore
         var tmp = _path + ".tmp";
         try
         {
+            BackupIfNewerOnDisk();
             var file = new LayoutFile
             {
                 Version = CurrentVersion,
@@ -181,10 +185,13 @@ public sealed partial class BenchPanelStore
                     SignalName = c.SignalName,
                     OriginalMessageId = c.OriginalMessageId,
                     ControlKind = c.ControlKind?.ToString(),
+                    OverlaySignals = c.OverlaySignals?.ToList(),
                 }).ToList(),
                 MuxBranches = new Dictionary<string, ushort>(layout.MuxBranches),
                 StoppedGroups = layout.StoppedGroups.ToList(),
                 CollapsedGroups = layout.CollapsedGroups.ToList(),
+                PaletteName = layout.PaletteName,
+                TrendWindowMs = layout.TrendWindowMs,
             };
             File.WriteAllText(tmp, JsonSerializer.Serialize(file, JsonOpts));
             File.Move(tmp, _path, overwrite: true);
@@ -193,6 +200,39 @@ public sealed partial class BenchPanelStore
         {
             LogSaveFailed(_logger, ex, _path);
             try { if (File.Exists(tmp)) File.Delete(tmp); } catch { /* best effort */ }
+        }
+    }
+
+    /// <summary>
+    /// 磁盘上的文件版本高于本程序时，先原样备份再覆盖。
+    /// <para>
+    /// 否则旧版程序读到新版文件会 <see cref="Load"/> 成空布局，随后任意一次保存就把新版配置
+    /// 永久覆盖。备份失败不阻断保存（保存本身更重要），但要记日志——这里只有读不出
+    /// version 字段或 JSON 损坏时静默返回，两者都由 <see cref="Load"/> 的告警覆盖。
+    /// </para>
+    /// </summary>
+    private void BackupIfNewerOnDisk()
+    {
+        if (!File.Exists(_path)) return;
+        try
+        {
+            using var doc = JsonDocument.Parse(File.ReadAllText(_path));
+            if (!doc.RootElement.TryGetProperty("version", out var v)
+                || !v.TryGetInt32(out var ver)) return;
+            if (ver <= CurrentVersion) return;
+
+            var backup = $"{_path}.v{ver}.bak";
+            File.Copy(_path, backup, overwrite: true);
+            LogBackedUpNewerFile(_logger, _path, backup, ver);
+        }
+        catch (JsonException)
+        {
+            // 损坏文件由 Load 负责重置并告警；保存不该因备份读不出来而失败。
+        }
+        catch (IOException ex)
+        {
+            // 备份写不进去（磁盘满/权限）不能连带让用户的正常保存失败，但必须留痕。
+            LogSaveFailed(_logger, ex, _path);
         }
     }
 
@@ -217,6 +257,9 @@ public sealed partial class BenchPanelStore
         [JsonPropertyName("muxBranches")] public Dictionary<string, ushort>? MuxBranches { get; set; } = new();
         [JsonPropertyName("stoppedGroups")] public List<string>? StoppedGroups { get; set; } = new();
         [JsonPropertyName("collapsedGroups")] public List<string>? CollapsedGroups { get; set; } = new();
+        // phase2 §3.1：v3 新增，缺失时按默认（null）处理，v2 文件天然兼容。
+        [JsonPropertyName("paletteName")] public string? PaletteName { get; set; }
+        [JsonPropertyName("trendWindowMs")] public long? TrendWindowMs { get; set; }
     }
 
     private sealed class CardFile
@@ -229,6 +272,8 @@ public sealed partial class BenchPanelStore
         [JsonPropertyName("controlKind")]
         [JsonConverter(typeof(LenientStringConverter))]
         public string? ControlKind { get; set; }
+        // phase2 §3.1：叠加信号名（不含主信号）。缺失 = 单信号趋势。
+        [JsonPropertyName("overlaySignals")] public List<string>? OverlaySignals { get; set; }
     }
 
     /// <summary>
@@ -287,4 +332,9 @@ public sealed partial class BenchPanelStore
         Message = "Bench panel layout has unrecognized controlKind on: {Cards} ({Path})")]
     private static partial void LogUnrecognizedControlKinds(
         ILogger logger, string path, string cards);
+
+    [LoggerMessage(Level = LogLevel.Warning,
+        Message = "Bench panel layout on disk is newer than this build; backed up to {Backup} before overwriting ({Path}, version {Version})")]
+    private static partial void LogBackedUpNewerFile(
+        ILogger logger, string path, string backup, int version);
 }

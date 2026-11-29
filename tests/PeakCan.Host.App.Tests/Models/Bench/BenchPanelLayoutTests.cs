@@ -36,4 +36,37 @@ public class BenchPanelLayoutTests
         typeof(BenchPanelCard).GetProperties().Select(p => p.Name)
             .Should().NotContain("Armed");
     }
+
+    // CA1861：常量数组只创建一次。
+    private static readonly string[] OverlaySample = { "Fault", "Temp" };
+
+    [Fact]
+    public void Card_Carries_Overlay_Signals()
+    {
+        var card = new BenchPanelCard(
+            BenchCardRole.Mon, "BMS_Status", "SOC", 0x3A1u,
+            BenchControlKind.Trend, OverlaySample);
+
+        card.OverlaySignals.Should().Equal("Fault", "Temp");
+    }
+
+    [Fact]
+    public void Card_Overlay_Defaults_To_Null_For_Single_Signal()
+    {
+        var card = new BenchPanelCard(BenchCardRole.Mon, "BMS_Status", "SOC", 0x3A1u);
+
+        card.OverlaySignals.Should().BeNull("v2 文件读进来天然是单信号");
+    }
+
+    [Fact]
+    public void Layout_Carries_Palette_And_Window()
+    {
+        var layout = new BenchPanelLayout(
+            100, Array.Empty<BenchPanelCard>(), new Dictionary<string, ushort>(),
+            Array.Empty<string>(), Array.Empty<string>(),
+            PaletteName: "InstrumentSoft", TrendWindowMs: 60_000);
+
+        layout.PaletteName.Should().Be("InstrumentSoft");
+        layout.TrendWindowMs.Should().Be(60_000);
+    }
 }

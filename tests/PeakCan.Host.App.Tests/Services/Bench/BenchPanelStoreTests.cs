@@ -89,10 +89,10 @@ public sealed class BenchPanelStoreTests : IDisposable
     [Fact]
     public void Unknown_Version_Is_Reset_Not_Thrown()
     {
-        // schema v2 起被支持，此用例改用 v3 表达「未知版本」。
-        File.WriteAllText(PathFor("v3.json"), """{"version":3,"periodMs":50,"cards":[]}""");
+        // schema v3 起被支持，此用例改用 v4 表达「未知版本」。
+        File.WriteAllText(PathFor("v4.json"), """{"version":4,"periodMs":50,"cards":[]}""");
 
-        var store = NewStore("v3.json");
+        var store = NewStore("v4.json");
         store.Load().PeriodMs.Should().Be(100);
         store.WasReset.Should().BeTrue();
     }
@@ -306,7 +306,7 @@ public sealed class BenchPanelStoreTests : IDisposable
     public void Unsupported_Version_Resets()
     {
         var (store, path) = NewIsolatedStore();
-        File.WriteAllText(path, """{ "version": 3, "periodMs": 100, "cards": [] }""");
+        File.WriteAllText(path, """{ "version": 4, "periodMs": 100, "cards": [] }""");
 
         var layout = store.Load();
 
@@ -409,6 +409,72 @@ public sealed class BenchPanelStoreTests : IDisposable
 
         var json = File.ReadAllText(path);
         using var doc = System.Text.Json.JsonDocument.Parse(json);
-        doc.RootElement.GetProperty("version").GetInt32().Should().Be(2, "保存必须写回当前版本");
+        doc.RootElement.GetProperty("version").GetInt32().Should().Be(3, "保存必须写回当前版本");
     }
+
+    [Fact]
+    public void V2_File_Loads_Without_Reset_And_Has_No_Overlay()
+    {
+        var (store, path) = NewIsolatedStore();
+        File.WriteAllText(path, """
+            { "version": 2, "periodMs": 100, "cards": [
+                { "role": "mon", "messageName": "BMS_Status", "signalName": "SOC",
+                  "originalMessageId": 929, "controlKind": "Trend" } ] }
+            """);
+
+        var layout = store.Load();
+
+        store.WasReset.Should().BeFalse("v2 仍在支持区间内");
+        layout.Cards.Should().ContainSingle();
+        layout.Cards[0].OverlaySignals.Should().BeNull();
+        layout.PaletteName.Should().BeNull();
+        layout.TrendWindowMs.Should().BeNull();
+    }
+
+    [Fact]
+    public void V3_Roundtrip_Preserves_Overlay_And_Palette()
+    {
+        var (store, path) = NewIsolatedStore();
+        store.Save(new BenchPanelLayout(
+            PeriodMs: 100,
+            Cards: new[]
+            {
+                new BenchPanelCard(BenchCardRole.Mon, "BMS_Status", "SOC", 0x3A1u,
+                    BenchControlKind.Trend, OverlaySample),
+            },
+            MuxBranches: new Dictionary<string, ushort>(),
+            StoppedGroups: Array.Empty<string>(),
+            CollapsedGroups: Array.Empty<string>(),
+            PaletteName: "InstrumentSoft",
+            TrendWindowMs: 60_000));
+
+        var loaded = new BenchPanelStore(
+            NullLogger<BenchPanelStore>.Instance, path).Load();
+
+        loaded.Cards[0].OverlaySignals.Should().Equal("Fault");
+        loaded.PaletteName.Should().Be("InstrumentSoft");
+        loaded.TrendWindowMs.Should().Be(60_000);
+    }
+
+    [Fact]
+    public void Save_Backs_Up_File_With_Higher_Version_Before_Overwriting()
+    {
+        // 用 version 99 模拟「比本程序更新的文件」，避免为测试伪造一个旧版程序。
+        var (store, path) = NewIsolatedStore();
+        const string newer = """
+            { "version": 99, "periodMs": 100, "cards": [
+                { "role": "mon", "messageName": "BMS_Status", "signalName": "SOC",
+                  "originalMessageId": 929 } ] }
+            """;
+        File.WriteAllText(path, newer);
+
+        store.Save(BenchPanelLayout.Empty);
+
+        var backup = path + ".v99.bak";
+        File.Exists(backup).Should().BeTrue("更高版本的文件必须先备份，否则用户升级回来配置全丢");
+        File.ReadAllText(backup).Should().Be(newer, "备份必须是原始内容的逐字副本");
+    }
+
+    // CA1861：常量数组只创建一次。
+    private static readonly string[] OverlaySample = { "Fault" };
 }
