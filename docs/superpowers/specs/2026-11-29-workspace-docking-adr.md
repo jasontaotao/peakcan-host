@@ -1,0 +1,278 @@
+# ADR: 工作台停靠库选型（AvalonDock）
+
+- **状态**: Accepted（附条件：许可为 Ms-PL 而非 MIT，需用户确认；多显示器人工验收待补）
+- **日期**: 2026-11-29
+- **决策范围**: 总 spec `2026-11-29-canoe-workspace-design.md` §4.2 Workspace Dock Controller 的技术底座
+- **相关任务**: Task 3（停靠库评估）、Task 5（`IWorkspaceDockHost` 适配器）
+- **探针工程**: `spike/DockingProbe/`（可丢弃，未加入 `PeakCan.Host.slnx`）
+
+---
+
+## 1. 决策
+
+选用 **Dirkster.AvalonDock `5.1.0`**，通过仓库集中包管理固定版本：
+
+```xml
+<!-- Directory.Packages.props -->
+<PackageVersion Include="Dirkster.AvalonDock" Version="5.1.0" />
+```
+
+消费端（Task 5 的 csproj）只写无版本引用：
+
+```xml
+<PackageReference Include="Dirkster.AvalonDock" />
+```
+
+> **注意**：仓库启用了 CPM（`ManagePackageVersionsCentrally=true`）。在
+> `PackageReference` 上再写 `Version` 会触发 NU1008，restore 直接失败。
+> 版本只能出现在 `Directory.Packages.props`。
+
+**许可实际为 Ms-PL，不是任务背景中假设的 MIT。** Ms-PL 允许闭源商用且无运行时费用，
+但这是一个需要用户显式确认的偏差（详见 §5 与 §7）。
+
+---
+
+## 2. 候选对比
+
+| 候选 | 许可 / 费用 | 与 `x86 + net10.0-windows + WPF` 的匹配 | 结论 |
+|---|---|---|---|
+| **Dirkster.AvalonDock 5.1.0** | **Ms-PL**，开源，无运行时费用 | 包内直接提供 `net10.0-windows7.0` 资产，纯托管、无原生依赖；支持 `LayoutContent.Float()` / `DockingManager.DockAllFloatingWindows()`、布局模型与主题 | **选定**，五条指标实测见 §4 |
+| Syncfusion WPF Docking | 商业授权，需付费订阅；社区版有营收/人数门槛 | 功能完整，但属于付费选项 | 用户已排除付费方案，未做工程验证 |
+| Actipro Docking & MDI | 商业授权，按开发者付费 | 功能完整，但属于付费选项 | 用户已排除付费方案，未做工程验证 |
+| 自研简化停靠器 | 无第三方许可成本 | 完全可控，但拖放、浮动窗、DPI、布局序列化和测试成本高 | 仅作为失败回退（§8），不作为首选 |
+
+不采用 Xceed 官方 AvalonDock 商业版：同样是付费路线，且不是用户指定的 Dirkster 分支。
+
+---
+
+## 3. 探针工程怎么建
+
+`spike/DockingProbe/` 是一个独立的 WPF `Exe` 工程：
+
+- `TargetFramework=net10.0-windows`、`PlatformTarget=x86`、`UseWPF=true`，与主程序一致。
+- `ApplicationManifest=app.manifest`，声明 **PerMonitorV2**；主程序目前没有 manifest，
+  默认只有 SystemAware（见 §4 指标 4）。
+- 引用 `Dirkster.AvalonDock`（版本来自 `Directory.Packages.props`）。
+- **没有加入 `PeakCan.Host.slnx`**：探针是一次性诊断工具，加入解决方案只会拖慢常规构建。
+  需要时单独构建：
+
+```bash
+dotnet build spike/DockingProbe/DockingProbe.csproj -c Release
+```
+
+两种运行模式：
+
+```bash
+# 自动化自检：跑五条指标，写 JSON，失败退出码 2
+spike/DockingProbe/bin/Release/net10.0-windows/DockingProbe.exe --selftest --out spike/DockingProbe/artifacts/selftest-report.json
+
+# 交互模式：带 Float / Dock 按钮，供人工做多显示器与 150% 拖拽验收
+spike/DockingProbe/bin/Release/net10.0-windows/DockingProbe.exe
+```
+
+自检内容不是"构建通过即认为兼容"，而是真实创建 WPF `Window`、`DockingManager`、
+`LayoutAnchorable`、`ProbeView`，并执行真实的浮动/停靠往返；结果写 JSON，失败时
+`Shutdown(2)`。看门狗 60 秒，避免 Dispatcher 卡死。
+
+---
+
+## 4. 五条硬指标实测
+
+测试环境（自检 JSON 记录）：
+
+- OS `Microsoft Windows 10.0.26300`（Windows 11）
+- Runtime `.NET 10.0.12`
+- 显示器 **1 台**，工作区 `2560x1528`，DPI `144`（150%）
+- 进程 DPI 感知：**PerMonitorAware**（探针带 PerMonitorV2 manifest）
+- AvalonDock assembly `5.1.0.0`，目标框架 `.NETCoreApp,Version=v10.0`
+
+### 指标 1：x86 构建 — ✅ 通过
+
+- `dotnet build spike/DockingProbe/DockingProbe.csproj -c Release`：**0 warning / 0 error**，
+  无 AnyCPU 回退、无 RID、无 NU1701/MSB3270 警告。
+- 运行期证明：`Is64BitProcess=False`、`ProcessArchitecture=X86`、`PointerSize=4`。
+- 产物 PE 头 `Machine=0x014C`（I386/x86）。
+- 主程序构建未受影响：`dotnet build src/PeakCan.Host.App/PeakCan.Host.App.csproj -c Debug`
+  仍然 **0 warning / 0 error**（约 21 秒）。
+
+### 指标 2：.NET 10 兼容 — ✅ 通过
+
+- `net10.0-windows` 探针成功加载 AvalonDock 的 `net10.0-windows7.0` 资产。
+- 反射枚举 **452 个类型**，无 `TypeLoadException` / `FileLoadException`。
+- 成功构造 `DockingManager`、`LayoutRoot`、`GenericTheme`。
+- 窗口真实出现：`IsVisible=True`、`PresentationSource` 非空、HWND 非零、
+  `IsWindowVisible=True`、内容 `Loaded=True`。
+- 主窗口 `DockingManager` 实测尺寸 `885.3 x 562.7`，`ProbeView` `879.3 x 535.7`。
+
+### 指标 3：同一 View 跨 Window 重挂载 — ✅ 通过
+
+两条路径都验证，且都用 `ReferenceEquals` 断言实例身份，而不是"看起来还在"：
+
+**3a. 停靠面板 ↔ 轻量外壳 Window（对应总 spec §4.2 的浮动外壳）**
+
+- 把同一个 `ProbeView` 从 `LayoutAnchorable.Content` 取出，挂到普通 WPF `Window.Content`，
+  再放回 `LayoutAnchorable.Content`。
+- 结果：`viewLoadedAfterDetach=False`（确实卸载）、`inShell=True`、`shellDpi=1.50`、
+  `backInDock=True`、`SameViewModel=True`、`Counter=42`、`MarkerSame=True`、
+  `Frames=3`、`Note=state-preserved`。
+
+**3b. AvalonDock 自身 Float / 停靠回主布局**
+
+- `LayoutAnchorable.Float()` 后：`IsFloating=True`，生成
+  `LayoutAnchorableFloatingWindowControl`，`IsVisible=True`、`IsLoaded=True`；
+  在浮动窗口的宿主内容树中找到**恰好 1 个**同一个 `ProbeView` 实例；
+  `Anchorable.Content`、`DataContext`、`Counter`、`Marker` 全部保持；
+  浮动窗口 DPI scale `1.50`。
+- 停靠回来：`IsFloating=False`，主窗口视觉树中**恰好 1 个**同一个 `ProbeView`；
+  `PresentationSource` 回到主窗口；实例与业务状态仍全部保持。
+- **重要限制（实测）**：单独调用 `LayoutContent.Dock()` **不会**把单窗格内容停靠回来
+  （`perContentDockWorked=False`）。AvalonDock 5.1.0 源码注释已承认该问题：浮动后原窗格
+  被回收，`Dock()` 的兜底搜索不排除浮动窗内的窗格，可能把内容放回浮动窗自身。
+  必须调用 `DockingManager.DockAllFloatingWindows()`，实测才成功停靠
+  （`dockedBack=True`、`sourceBackToMain=True`）。
+
+### 指标 4：DPI / 多显示器 — ⚠️ 部分验证
+
+**已验证（150% 单显示器）**
+
+- 探针进程为 PerMonitorV2；窗口 DPI 实测 `144`（150%），WPF `DpiScale=1.50x1.50`。
+- 在 150% 下完成布局、浮动、停靠往返，无异常、无空布局；浮动窗口 DPI scale 也是 `1.50`。
+- 主程序当前**没有** `app.manifest`；探针不带 manifest 时实测为 `SystemAware`。为了多显示器
+  DPI 正确性，Task 5 必须为主程序补 PerMonitorV2 manifest，并重新跑本指标。
+
+**未验证（必须人工补验）**
+
+- 本机只有 **1 台显示器**，无法验证"拖出到副屏再拖回"。
+- 未验证跨不同缩放比（例如主屏 150% + 副屏 100%）的 DPI 切换、文字清晰度、窗口边界钳制。
+- 未执行真实鼠标拖拽（UI Automation 或人工）。`Float()` 是程序化路径，不等于拖拽路径。
+
+人工验收步骤见 §9。
+
+### 指标 5：许可 — ⚠️ 通过但偏离任务假设（Ms-PL，非 MIT）
+
+- 实际消费的两个包（`Dirkster.AvalonDock`、`Dirkster.AvalonDock.Core` 5.1.0）的
+  `LICENSE` 文件首行为 **Ms-PL / Microsoft Public License**。
+- 两者 LICENSE 文件 SHA-256 相同：
+  `570DE0A164DF407BEAC57DEE70429E807B2A0AD14BCBB6F245AB2EEE28FA47F5`。
+- 实质条件满足：允许闭源商用、无运行时费用、无 license key / 激活服务。
+- 义务（Ms-PL §3）：
+  - 保留版权、专利、商标、署名通知；
+  - 源码形式再分发必须继续使用 Ms-PL；二进制分发必须使用符合 Ms-PL 的许可；
+  - 软件按 "as-is" 提供，无担保。
+- **不能把这条写成 "MIT 通过"**。是否接受 Ms-PL 需要用户确认。
+
+### 结果汇总
+
+| # | 指标 | 结果 | 关键证据 |
+|---|---|---|---|
+| 1 | x86 构建 | ✅ | 0 warning；PE `0x014C`；运行期 `X86` / `Is64BitProcess=False` |
+| 2 | .NET 10 兼容 | ✅ | 452 类型加载；窗口真实出现；无 TypeLoad/FileLoad |
+| 3 | 同 View 跨 Window 重挂载 | ✅ | 两条路径均 `ReferenceEquals` + 业务状态保持 |
+| 4 | DPI / 多显示器 | ⚠️ 部分 | 150% 实测通过；多显示器拖拽**未验证** |
+| 5 | 许可 | ⚠️ 通过但偏离 | **Ms-PL（非 MIT）**，闭源商用/无运行时费用成立 |
+
+---
+
+## 5. Task 5 必须遵守的实现约束
+
+这些是本次探针暴露出来的、会直接影响后续任务的约束：
+
+1. **版本只写在 `Directory.Packages.props`**，csproj 里不要写 `Version`（CPM）。
+2. **停靠回主布局用 `DockingManager.DockAllFloatingWindows()`**，不要依赖
+   `LayoutContent.Dock()` 的单内容路径；后者在单窗格布局下会把内容放回浮动窗自身。
+3. **同一实例语义**：移动时只移动 `Content` / 布局模型，不重建 `UserControl` 或
+   `DataContext`；测试必须用 `ReferenceEquals` 断言 View 与 ViewModel 身份。
+4. **浮动内容的视觉树在嵌套 `HwndSource` 里**（`LayoutFloatingWindowControl.FloatingWindowContentHost`，`HwndHost`）。
+   `Window.GetWindow(view)` **不能**用来判断当前宿主；应使用 `PresentationSource.FromVisual(view)`
+   或浮动控制宿主的 `Content` 根视觉树。
+5. **主程序补 PerMonitorV2 manifest**。没有 manifest 时进程是 SystemAware，
+   跨显示器缩放会不正确。
+6. **空浮动窗清理**：程序化 Float → DockAll 往返后，实测仍会残留一个**不可见**的
+   `LayoutAnchorableFloatingWindow` 模型和 `LayoutAnchorableFloatingWindowControl`
+   （800ms + `CollectGarbage()` 后仍在集合中）。布局保存前必须过滤空浮动窗，
+   或显式清理 `Layout.FloatingWindows`，否则可能写入幽灵窗口。
+7. **主题**：5.1.0 自带 `AvalonDock.Themes.GenericTheme`，探针已用；不需要额外主题包。
+   若以后要 VS 风格主题，再单独引入 `Dirkster.AvalonDock.Themes.*`，不要假设版本自动跟随。
+8. **`Float()` 的时序**：宿主窗口尚未显示时调用会被推迟到 `Loaded`（库内 issue #618 逻辑）。
+   适配器要能接受"Float 是异步生效"的事实，不要用同步断言。
+
+---
+
+## 6. 探针未覆盖的内容（明确列出，避免误以为已验证）
+
+- 真实鼠标拖拽 / 停靠预览层 / UI Automation。
+- 多显示器、跨 DPI、运行时修改缩放。
+- WebView2、ScottPlot 在浮动窗口中的输入与渲染（总 spec §12.1 要求）。
+- 布局序列化/恢复（`XmlLayoutSerializer` 或等价 API）与版本兼容。
+- 移动过程中的重复订阅、`Unloaded`/`Loaded` 幂等性（本探针只记录次数，不判定重复订阅）。
+- 大帧量 Trace 的移动性能（进程内无法构造百万行，按总 spec §12.1 需真实应用测）。
+- x86 发布（publish / single-file）产物，仅验证了 build 与直接运行。
+
+---
+
+## 7. 风险与待用户确认项
+
+1. **许可偏差**：任务背景假设 MIT，实际为 Ms-PL。Ms-PL 满足"闭源商用、无运行时费用"，
+   但义务与 MIT 不同。**需要用户确认接受 Ms-PL。**
+2. **5.1.0 很新**：2026-11-26 发布，查询时下载量约 328；探针与 5.0.2 均通过全部自动化指标，
+   但仍建议 Task 5 早期锁定一个回归用例，升级前重跑。
+3. **`Dock()` 的单窗格陷阱**：如果 Task 5 直接调用 `LayoutContent.Dock()`，表现为"点唤回没反应"，
+   且不抛异常。必须在适配器里封装成 `DockAllFloatingWindows()` 或显式放置。
+4. **残留空浮动模型**：影响布局保存，需在 Store 层过滤。
+5. **多显示器未验证**：这是唯一不能在本机闭环的硬指标，必须在真实双屏环境人工验收。
+
+---
+
+## 8. 失败 / 回退方案
+
+### 8.1 版本回退（首选，成本最低）
+
+1. 回退到 **5.0.2**：本次已实测，五条自动化指标与 5.1.0 结果一致（同为 Ms-PL、net10 资产、
+   Float/DockAll 可用）。只需改 `Directory.Packages.props` 一行并重跑探针。
+2. 再回退到 **4.74.1**：同样提供 `net10.0-windows7.0` 资产，但缺少
+   `LayoutContent.Float()` / `DockingManager.DockAllFloatingWindows()` 这组程序化 API；
+   需要改为拖拽路径或自管浮动窗口，Task 5 的成本会明显上升。此版本**未实测**，仅作为候选。
+
+### 8.2 技术路线回退（如果多显示器人工验收失败或 AvalonDock 无法满足同实例语义）
+
+修订总 spec §4.2，改为**自研简化停靠器**，并保留 `IWorkspaceDockHost` 适配器边界：
+
+- 纯内存布局树 + Tab 组合 + 四边停靠 + 轻量浮动 Window；
+- 先不做复杂拖拽预览，以"菜单/快捷键唤回 + 拖拽"最小闭环；
+- 布局 JSON 自管，便于版本化和未知字段往返；
+- 代价：浮动窗口吸附、DPI、拖拽体验、测试量全部自担；必须新增 §13.2 的真实 WPF 验收用例。
+
+这只是回退选项，不是当前决策。任何回退都必须显式修订 spec，不能静默切换。
+
+### 8.3 隔离原则
+
+无论选哪个库，AvalonDock 只能出现在 `IWorkspaceDockHost` 适配器实现里。领域
+`ViewModel`（Trace/Signal/Replay/AppShell）不得引用 `AvalonDock.*` 类型；否则替换库会
+波及业务层。本切片的五条指标只验证库本身，不改变这条架构约束。
+
+---
+
+## 9. 人工验收清单（Task 5 / 发布前）
+
+在双屏环境执行，至少一个屏幕为 150%，另一个为不同缩放比：
+
+1. 启动交互探针（无参数），确认窗口出现。
+2. 点 `Float`，把浮动窗口从主屏拖到副屏，再拖回主屏：文字清晰、无模糊、无越界、
+   能完整唤回屏幕内。
+3. 点 `Dock`，确认内容回到主窗口，且计数器/备注等状态未重置。
+4. 在真实应用里用鼠标把 Trace 标签拖出成浮动窗、再拖回 Tab 组：确认
+   `TraceViewModel` 实例未重建（订阅数不翻倍，过滤/滚动状态保留）。
+5. 在浮动窗口中加载 WebView2 编辑器与 ScottPlot 图表，确认输入、缩放、渲染正常。
+6. 保存并重新打开工作区：确认浮动窗位置/尺寸恢复，且没有残留空浮动窗。
+7. 运行中断开/重连显示器、修改缩放，确认不崩溃、窗口仍可唤回。
+
+---
+
+## 10. 参考
+
+- 探针源码：`spike/DockingProbe/`
+- 自检报告（本地生成，不提交）：`spike/DockingProbe/artifacts/selftest-report.json`
+- 总 spec：`docs/superpowers/specs/2026-11-29-canoe-workspace-design.md` §4.2、§12.1、§13
+- 实施计划：`docs/superpowers/plans/2026-11-29-workspace-docking-spike.md`
+- AvalonDock 源码（5.1.0 commit `b706128183a8edce302b1b633396e2c98d48ba32`）：
+  `LayoutContent.Dock()` 的单窗格限制见 `DockingManager.DockAllFloatingWindows` 注释。

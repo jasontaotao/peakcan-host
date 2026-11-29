@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- 可丢弃探针：验证 AvalonDock 在 x86 + net10.0-windows 下满足工作台停靠切片
+       的五条硬指标。刻意不加入 PeakCan.Host.slnx，避免拖慢常规构建；需要时用
+       `dotnet build spike/DockingProbe/DockingProbe.csproj -c Release` 单独构建。 -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <!-- 与主程序一致：zlgcan.dll 只有 32 位（PeakCan.Host.App.csproj）。 -->
+    <PlatformTarget>x86</PlatformTarget>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>DockingProbe</AssemblyName>
+    <RootNamespace>DockingProbe</RootNamespace>
+    <!-- PerMonitorV2：验证多显示器 DPI 场景下 AvalonDock 的布局表现。 -->
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- 探针只验证运行时兼容性，不承担生产代码风格门禁；关闭分析器避免
+         Recommended 规则把一次性诊断代码的告警当错误。 -->
+    <EnableNETAnalyzers>false</EnableNETAnalyzers>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- 版本由仓库根 Directory.Packages.props 集中管理（CPM）。 -->
+    <PackageReference Include="Dirkster.AvalonDock" />
+  </ItemGroup>
+
+</Project>

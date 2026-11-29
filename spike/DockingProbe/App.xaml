@@ -1,0 +1,6 @@
+<Application x:Class="DockingProbe.App"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <!-- 无 StartupUri：启动模式由 App.OnStartup 根据命令行参数决定。 -->
+  <Application.Resources />
+</Application>
