@@ -645,6 +645,232 @@ public class BenchTrendPlotTests
         });
     }
 
+    // ---- 时间轴换算与滚轮缩放（phase2 §5.2）----
+
+    private static BenchTrendBuffer FilledBuffer()
+    {
+        var b = new BenchTrendBuffer(64);
+        var now = 1_000_000L;
+        for (var i = 0; i < 60; i++) b.Append(now - (59 - i) * 500L, 20, true);
+        return b;
+    }
+
+    [Fact]
+    public void TimeAtX_Changes_Monotonically_With_X()
+    {
+        RunSta(() =>
+        {
+            var plot = SinglePlot(FilledBuffer(), min: 0, max: 100);
+
+            plot.TimeAtX(0).Should().NotBe(plot.TimeAtX(188),
+                "x→t 映射必须真的随 x 变化，否则缩放断言无意义");
+            plot.TimeAtX(0).Should().BeLessThan(plot.TimeAtX(188));
+        });
+    }
+
+    [Fact]
+    public void Wheel_Zoom_Keeps_Time_Under_Cursor_Fixed()
+    {
+        RunSta(() =>
+        {
+            var plot = SinglePlot(FilledBuffer(), min: 0, max: 100);
+            const double cursorX = 100;
+            var t0 = plot.TimeAtX(cursorX);
+            var windowBefore = plot.WindowMs;
+
+            plot.ApplyWheelAt(cursorX, delta: 120);   // 向上滚 = 放大
+
+            plot.WindowMs.Should().BeLessThan(windowBefore, "滚上必须缩小窗口");
+            plot.TimeAtX(cursorX).Should().Be(t0, "缩放时光标下的时间点必须不动");
+        });
+    }
+
+    [Fact]
+    public void Wheel_Zoom_Leaves_Follow_Mode()
+    {
+        RunSta(() =>
+        {
+            var plot = SinglePlot(FilledBuffer(), min: 0, max: 100);
+            plot.ViewEndMs.Should().BeNull("初始跟随最新");
+
+            plot.ApplyWheelAt(94, delta: 120);
+
+            plot.ViewEndMs.Should().NotBeNull(
+                "缩放必须退出跟随，否则下一拍又贴回最新，光标时间会漂移");
+        });
+    }
+
+    [Fact]
+    public void Window_Is_Clamped_To_Two_Seconds_And_Ten_Minutes()
+    {
+        RunSta(() =>
+        {
+            var plot = SinglePlot(FilledBuffer(), min: 0, max: 100);
+            for (var i = 0; i < 100; i++) plot.ApplyWheelAt(94, delta: 120);
+            plot.WindowMs.Should().Be(2_000);
+
+            for (var i = 0; i < 200; i++) plot.ApplyWheelAt(94, delta: -120);
+            plot.WindowMs.Should().Be(600_000);
+        });
+    }
+
+    // ---- 平移与边界（phase2 §5.3）----
+
+    [Fact]
+    public void Visible_Window_Leaves_Left_Padding_When_Data_Is_Shorter_Than_Window()
+    {
+        RunSta(() =>
+        {
+            var b = new BenchTrendBuffer(64);
+            var now = 1_000_000L;
+            // 只有 4 秒数据
+            for (var i = 0; i < 5; i++) b.Append(now - (4 - i) * 1000L, 20, true);
+            var plot = SinglePlot(b, min: 0, max: 100);
+            plot.WindowMs = 30_000;
+
+            var (start, end) = plot.VisibleWindow();
+
+            end.Should().Be(now);
+            (end - start).Should().Be(30_000, "窗口大小不因数据不足而缩小");
+            start.Should().BeLessThan(now - 4_000, "左侧必须留白，而不是把窗口压进数据区间");
+        });
+    }
+
+    [Fact]
+    public void Pan_Clamps_To_Available_Data()
+    {
+        RunSta(() =>
+        {
+            var plot = SinglePlot(FilledBuffer(), min: 0, max: 100);
+            plot.ApplyWheelAt(94, 120);   // 退出跟随
+
+            var latest = plot.VisibleWindow().End;
+            for (var i = 0; i < 20; i++) plot.PanBy(50);   // 一直往右拖
+
+            plot.VisibleWindow().End.Should().BeLessThanOrEqualTo(latest,
+                "右端不得越过最新样本");
+        });
+    }
+
+    [Fact]
+    public void Pan_Left_Leaves_Padding_When_Data_Is_Short()
+    {
+        RunSta(() =>
+        {
+            var plot = SinglePlot(FilledBuffer(), min: 0, max: 100);
+            plot.ApplyWheelAt(94, 120);
+
+            for (var i = 0; i < 20; i++) plot.PanBy(-50);   // 一直往左拖
+
+            var (start, _) = plot.VisibleWindow();
+            // 左端下限是 oldest + min(WindowMs, available)，不是 oldest——
+            // 否则整窗落在数据之前，用户看到一片空白还以为坏了。
+            start.Should().BeGreaterThan(0, "左端不得无限制往左，否则窗口完全脱离数据区间");
+        });
+    }
+
+    [Fact]
+    public void Reset_View_Returns_To_Follow()
+    {
+        RunSta(() =>
+        {
+            var plot = SinglePlot(FilledBuffer(), min: 0, max: 100);
+            plot.ApplyWheelAt(94, 120);
+            plot.ViewEndMs.Should().NotBeNull("前置条件：已退出跟随");
+
+            plot.ResetView();
+
+            plot.ViewEndMs.Should().BeNull("双击回到跟随最新");
+        });
+    }
+
+    // ---- 游标读数（phase2 §5.4）----
+
+    [Fact]
+    public void Cursor_Uses_Nearest_Timestamp_Not_Latest_Sample()
+    {
+        RunSta(() =>
+        {
+            var b = new BenchTrendBuffer(64);
+            var now = 1_000_000L;
+            for (var i = 0; i < 10; i++) b.Append(now - (9 - i) * 1000L, i * 10, true);
+            var plot = SinglePlot(b, min: 0, max: 100);
+            plot.WindowMs = 30_000;
+
+            // 游标放在窗口最左端：应读到最旧样本（值 0），不是最新样本（值 90）。
+            var oldestTs = plot.TimeAtX(0);
+            plot.ValueAt(0, oldestTs).Should().Be(0,
+                "读数取时间戳最接近的样本；取「最近一个样本」在缩放后会读错");
+        });
+    }
+
+    [Fact]
+    public void Cursor_Value_Is_Null_For_Gap_Samples()
+    {
+        RunSta(() =>
+        {
+            var b = new BenchTrendBuffer(16);
+            b.Append(1000, 0, false);
+            var plot = SinglePlot(b, min: 0, max: 100);
+
+            plot.ValueAt(0, 1000).Should().BeNull("缺口样本没有可信值");
+        });
+    }
+
+    [Fact]
+    public void Cursor_Outside_Visible_Window_Returns_Null()
+    {
+        RunSta(() =>
+        {
+            var plot = SinglePlot(FilledBuffer(), min: 0, max: 100);
+            plot.WindowMs = 5_000;
+
+            plot.ValueAt(0, plot.TimeAtX(0) - 100_000).Should().BeNull("窗外的时间点没有读数");
+        });
+    }
+
+    [Fact]
+    public void Legend_Shows_Cursor_Value_When_Cursor_Is_Set()
+    {
+        RunSta(() =>
+        {
+            var b = new BenchTrendBuffer(64);
+            var now = 1_000_000L;
+            // 10 个样本，值 0..90，间隔 1s。
+            for (var i = 0; i < 10; i++) b.Append(now - (9 - i) * 1000L, i * 10, true);
+            var plot = SinglePlot(b, min: 0, max: 100);
+            plot.WindowMs = 30_000;
+            plot.DisplayState = BenchDisplayState.Normal;
+
+            // 无游标：图例显示最新样本值 90。
+            plot.BuildTrendPlan(188, 56)!.Value.Legend[0].Value.Should().Be("90",
+                "无游标时图例显示最近读数");
+
+            // 游标移到窗口最左端（最旧样本处）：图例应改显 0，而不是仍写 90。
+            plot.CursorX = 0;
+            plot.BuildTrendPlan(188, 56)!.Value.Legend[0].Value.Should().Be("0",
+                "有游标时图例必须显示游标时刻的值；不随游标变就是没接线");
+        });
+    }
+
+    [Fact]
+    public void Legend_Row_Count_Does_Not_Change_With_Cursor()
+    {
+        // spec §5.4：图例常驻，鼠标进出只改「值」，不改行数与布局。
+        RunSta(() =>
+        {
+            var plot = MultiLinePlot(lineCount: 3);
+            plot.DisplayState = BenchDisplayState.Normal;
+
+            var withoutCursor = plot.BuildTrendPlan(188, 56)!.Value.Legend.Count;
+            plot.CursorX = 94;
+            var withCursor = plot.BuildTrendPlan(188, 56)!.Value.Legend.Count;
+
+            withCursor.Should().Be(withoutCursor,
+                "图例常驻：不能因游标出现/消失而改变行数");
+        });
+    }
+
     [Fact]
     public void Plan_Allocation_Scales_Linearly_Not_Quadratically()
     {

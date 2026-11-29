@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Windows;
+using System.Windows.Input;
 using System.Windows.Media;
 using PeakCan.Host.App.Models.Bench;
 
@@ -97,6 +98,16 @@ public sealed class BenchTrendPlot : FrameworkElement
         nameof(WindowMs), typeof(long), typeof(BenchTrendPlot),
         new FrameworkPropertyMetadata(30_000L, FrameworkPropertyMetadataOptions.AffectsRender));
 
+    // phase2 §5.2：视窗右端。null = 跟随最新样本；滚轮缩放后置为具体时刻以退出跟随。
+    public static readonly DependencyProperty ViewEndMsProperty = DependencyProperty.Register(
+        nameof(ViewEndMs), typeof(long?), typeof(BenchTrendPlot),
+        new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender));
+
+    // phase2 §5.3：游标横坐标。NaN = 没有游标。
+    public static readonly DependencyProperty CursorXProperty = DependencyProperty.Register(
+        nameof(CursorX), typeof(double), typeof(BenchTrendPlot),
+        new FrameworkPropertyMetadata(double.NaN, FrameworkPropertyMetadataOptions.AffectsRender));
+
     public static readonly DependencyProperty MinimumProperty = DependencyProperty.Register(
         nameof(Minimum), typeof(double), typeof(BenchTrendPlot),
         new FrameworkPropertyMetadata(0.0, FrameworkPropertyMetadataOptions.AffectsRender));
@@ -172,6 +183,18 @@ public sealed class BenchTrendPlot : FrameworkElement
     {
         get => (long)GetValue(WindowMsProperty);
         set => SetValue(WindowMsProperty, value);
+    }
+
+    public long? ViewEndMs
+    {
+        get => (long?)GetValue(ViewEndMsProperty);
+        set => SetValue(ViewEndMsProperty, value);
+    }
+
+    public double CursorX
+    {
+        get => (double)GetValue(CursorXProperty);
+        set => SetValue(CursorXProperty, value);
     }
 
     public double Minimum
@@ -280,16 +303,22 @@ public sealed class BenchTrendPlot : FrameworkElement
         if (_reused.Length < buffers.Count)
             Array.Resize(ref _reused, buffers.Count);
 
-        // 时间窗右端取「最新样本的时间戳」而非当前时间。这依赖采样契约：
+        // 时间窗右端：ViewEndMs 为 null 时跟随最新样本，否则用用户缩放/平移后的位置。
+        // 跟随模式下取「最新样本的时间戳」而非当前时间——这依赖采样契约：
         // RefreshFeedback 必须在每一拍（含无 DBC / 无通道 / 快照缺失三条提前返回路径）
         // 都 Append 一个缺口样本，使 latest ≈ now。若漏采样，停更期间 latest 会停在旧值，
         // 重开面板后旧曲线会被完整画出，违反 spec §5.4「>30 s 重开为空」。
-        // 多线共用同一右端：各线采样时刻相同（同一次 RefreshFeedback），取主信号即可。
         var mainSpan = CopyLine(buffers[0], 0);
-        var latest = mainSpan.Length > 0 ? mainSpan[^1].TimestampMs : 0L;
-        var windowStart = latest - WindowMs;
+        var windowEnd = ViewEndMs ?? (mainSpan.Length > 0 ? mainSpan[^1].TimestampMs : 0L);
+        var windowStart = windowEnd - WindowMs;
         var windowSpan = (double)WindowMs;
         if (!(windowSpan > 0)) windowSpan = 1;
+
+        // 有游标时图例显示游标时刻的值；无游标时显示窗内最后一个有效样本。
+        // 只有「值」变，行数与布局恒定（spec §5.4）。
+        var cursorX = CursorX;
+        var hasCursor = double.IsFinite(cursorX);
+        var cursorTime = hasCursor ? TimeAtX(cursorX) : 0L;
 
         var lines = new List<TrendLinePlan>(buffers.Count);
         var legendSource = new List<(string Name, double? Value, Brush Brush)>(buffers.Count);
@@ -304,12 +333,238 @@ public sealed class BenchTrendPlot : FrameworkElement
             totalPointCount += pointCount;
             lines.Add(new TrendLinePlan(brush, segments, pointCount));
 
-            // 图例值取「窗内最后一个有效样本」：无游标时这就是用户要看的最近读数。
-            legendSource.Add((NameAt(lineIndex), LastValue(span, windowStart), brush));
+            var legendValue = hasCursor
+                ? ValueAt(lineIndex, cursorTime)
+                : LastValue(span, windowStart);
+            legendSource.Add((NameAt(lineIndex), legendValue, brush));
         }
 
         var legend = BuildLegend(legendSource, height);
         return new TrendRenderPlan(lines, legend, totalPointCount);
+    }
+
+    private const long MinWindowMs = 2_000;
+    private const long MaxWindowMs = 600_000;
+
+    /// <summary>
+    /// 视窗右端。<see cref="ViewEndMs"/> 为 null 时跟随最新样本。
+    /// 与 <see cref="BuildTrendPlan"/> 共用同一份计算，否则「按 x 换算的时刻」与
+    /// 「实际画出的位置」会不一致，游标读数会偏。
+    /// </summary>
+    private long ResolveWindowEnd()
+    {
+        var buffers = Buffers;
+        if (buffers is null || buffers.Count == 0) return ViewEndMs ?? 0;
+        if (ViewEndMs is { } fixedEnd) return fixedEnd;
+
+        // 各线采样时刻相同（同一次 RefreshFeedback），取主信号即可；
+        // 主信号为空时退回任意非空线，避免退化成 0。
+        var main = LatestTimestamp(buffers[0]);
+        if (main > 0 || buffers[0].Count > 0) return main;
+        for (var i = 1; i < buffers.Count; i++)
+        {
+            var ts = LatestTimestamp(buffers[i]);
+            if (buffers[i].Count > 0) return ts;
+        }
+        return 0;
+    }
+
+    private static long LatestTimestamp(BenchTrendBuffer buffer)
+    {
+        if (buffer.Count == 0) return 0;
+        var span = new BenchTrendSample[buffer.Count];
+        buffer.CopyTo(span);
+        return span[^1].TimestampMs;
+    }
+
+    /// <summary>
+    /// 换算用的宽度。<see cref="ActualWidth"/> 只在完成布局后才有值；
+    /// 测试直接构造控件（未入视觉树）时退回显式 <see cref="FrameworkElement.Width"/>，
+    /// 两者在生产中相等（XAML 设了固定宽）。
+    /// </summary>
+    private double PlotWidth => ActualWidth > 0 ? ActualWidth : Width;
+
+    /// <summary>横坐标 → 绝对时间戳。与绘制用同一份窗口换算。</summary>
+    internal long TimeAtX(double x)
+    {
+        var width = PlotWidth;
+        if (!(width > 0)) return 0;
+        var end = ResolveWindowEnd();
+        var start = end - WindowMs;
+        // 四舍五入而非截断：缩放要 round-trip 一次（TimeAtX → ViewEndMs → TimeAtX），
+        // 每次截断都会单向丢不到 1ms，累积起来锚点会漂。
+        return start + (long)Math.Round(x / width * WindowMs);
+    }
+
+    /// <summary>绝对时间戳 → 横坐标。游标读数与刻度都要用它。</summary>
+    internal double XAtTime(long timestampMs)
+    {
+        var width = PlotWidth;
+        if (!(width > 0)) return 0;
+        if (WindowMs <= 0) return 0;
+        var end = ResolveWindowEnd();
+        var start = end - WindowMs;
+        return (double)(timestampMs - start) / WindowMs * width;
+    }
+
+    /// <summary>
+    /// 在横坐标 <paramref name="x"/> 处应用一次滚轮缩放。
+    /// 测试直接调它：STA 离屏窗口没有真实鼠标位置，构造 MouseWheelEventArgs 也拿不到坐标。
+    /// </summary>
+    internal void ApplyWheelAt(double x, int delta)
+    {
+        // 1. 先记下光标处的绝对时间：缩放后它必须仍落在同一个 x 上。
+        //    必须在改 WindowMs 之前算——否则 TimeAtX 已用新窗口，锚点就漂了。
+        var anchoredTime = TimeAtX(x);
+
+        // 2. 改窗口大小（每格 4/5 或 5/4，夹到 2s..10min）。
+        var next = delta > 0 ? WindowMs * 4 / 5 : WindowMs * 5 / 4;
+        WindowMs = Math.Clamp(next, MinWindowMs, MaxWindowMs);
+
+        // 3. 退出跟随，并按锚点反推新右端：x 占宽度的比例 r，右端 = t + (1 - r) * WindowMs。
+        var width = PlotWidth;
+        var ratio = width > 0 ? x / width : 0.5;
+        ViewEndMs = anchoredTime + (long)Math.Round((1 - ratio) * WindowMs);
+    }
+
+    protected override void OnMouseWheel(MouseWheelEventArgs e)
+    {
+        base.OnMouseWheel(e);
+        ApplyWheelAt(e.GetPosition(this).X, e.Delta);
+        e.Handled = true;
+    }
+
+    /// <summary>可见窗口 [start, end]。数据不足时左侧留白，窗口大小不压缩。</summary>
+    internal (long Start, long End) VisibleWindow()
+    {
+        var end = ResolveWindowEnd();
+        return (end - WindowMs, end);
+    }
+
+    /// <summary>
+    /// 按像素平移。右端夹到 [oldest + min(WindowMs, available), latest]：
+    /// 左边界保证窗口至少还压着一段数据（不是整窗落在数据之前），
+    /// 右边界保证不越过最新样本（那里没有数据，拖过去只有空白）。
+    /// </summary>
+    internal void PanBy(double deltaX)
+    {
+        var width = PlotWidth;
+        if (!(width > 0)) return;
+        var buffers = Buffers;
+        if (buffers is null || buffers.Count == 0) return;
+
+        var oldest = long.MaxValue;
+        var latest = long.MinValue;
+        for (var i = 0; i < buffers.Count; i++)
+        {
+            var buffer = buffers[i];
+            if (buffer.Count == 0) continue;
+            var earliest = EarliestTimestamp(buffer);
+            var last = LatestTimestamp(buffer);
+            if (earliest < oldest) oldest = earliest;
+            if (last > latest) latest = last;
+        }
+        if (oldest == long.MaxValue) return;   // 全部为空，无可平移
+
+        var available = latest - oldest;
+        var lower = oldest + Math.Min(WindowMs, available);
+
+        var end = (ViewEndMs ?? latest) - (long)Math.Round(deltaX / width * WindowMs);
+        ViewEndMs = Math.Clamp(end, Math.Min(lower, latest), latest);
+    }
+
+    private static long EarliestTimestamp(BenchTrendBuffer buffer)
+    {
+        if (buffer.Count == 0) return 0;
+        var span = new BenchTrendSample[buffer.Count];
+        buffer.CopyTo(span);
+        return span[0].TimestampMs;
+    }
+
+    /// <summary>回到跟随最新（双击左键）。</summary>
+    internal void ResetView() => ViewEndMs = null;
+
+    /// <summary>
+    /// 指定时间戳处某条线的值。取时间戳<b>最接近</b>的样本——不是「最近一个样本」：
+    /// 缩放后光标落在两个样本之间时，两者会读出不同的值。
+    /// 窗外、缓冲为空、缺口样本都返回 null（图例显示「—」）。
+    /// </summary>
+    internal double? ValueAt(int lineIndex, long timestampMs)
+    {
+        var buffers = Buffers;
+        if (buffers is null || lineIndex < 0 || lineIndex >= buffers.Count) return null;
+        var buffer = buffers[lineIndex];
+        if (buffer.Count == 0) return null;
+
+        var (start, end) = VisibleWindow();
+        if (timestampMs < start || timestampMs > end) return null;
+
+        var span = new BenchTrendSample[buffer.Count];
+        buffer.CopyTo(span);
+
+        var best = -1;
+        var bestDelta = long.MaxValue;
+        for (var i = 0; i < span.Length; i++)
+        {
+            var delta = Math.Abs(span[i].TimestampMs - timestampMs);
+            if (delta < bestDelta) { bestDelta = delta; best = i; }
+        }
+        return best < 0 || !span[best].HasValue ? null : span[best].Value;
+    }
+
+    // 右键拖拽平移。用右键是因为左键留给将来的选点/游标；在趋势控件上右键让位给平移，
+    // 卡片菜单仍可从卡头/读数行右键打开。
+    private Point? _panOrigin;
+
+    protected override void OnMouseRightButtonDown(MouseButtonEventArgs e)
+    {
+        base.OnMouseRightButtonDown(e);
+        _panOrigin = e.GetPosition(this);
+        CaptureMouse();
+        e.Handled = true;
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+
+        var position = e.GetPosition(this);
+        if (_panOrigin is { } origin && e.RightButton == MouseButtonState.Pressed)
+        {
+            PanBy(position.X - origin.X);
+            _panOrigin = position;
+            return;
+        }
+
+        // 非平移时更新游标：图例读数跟着走（spec §5.4）。
+        CursorX = position.X;
+    }
+
+    protected override void OnMouseLeave(MouseEventArgs e)
+    {
+        base.OnMouseLeave(e);
+        CursorX = double.NaN;
+    }
+
+    protected override void OnMouseRightButtonUp(MouseButtonEventArgs e)
+    {
+        base.OnMouseRightButtonUp(e);
+        // 只有真的进入过平移才吃掉 up：ContextMenuService 在 MouseRightButtonUp 上打开菜单，
+        // 不吃掉的话拖完立刻弹出卡片菜单，把平移结果盖住。
+        var wasPanning = _panOrigin is not null;
+        _panOrigin = null;
+        if (IsMouseCaptured) ReleaseMouseCapture();
+        if (wasPanning) e.Handled = true;
+    }
+
+    // FrameworkElement 没有 OnMouseDoubleClick（那是 Control 的成员），
+    // 双击要自己从 MouseLeftButtonDown 的 ClickCount 判断。
+    protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
+    {
+        base.OnMouseLeftButtonDown(e);
+        if (e.ClickCount != 2) return;
+        ResetView();
+        e.Handled = true;
     }
 
     /// <summary>把第 <paramref name="lineIndex"/> 条线的样本拷进该线的复用数组，返回有效切片。</summary>
