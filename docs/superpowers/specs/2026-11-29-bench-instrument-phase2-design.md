@@ -1,7 +1,7 @@
 # 台架面板仪表控件二期（Bench Instrument Controls Phase 2）设计
 
 - 日期：2026-11-29
-- 状态：草案（第 2 版，经 fable 三路审查修订）
+- 状态：已实现（第 2 版设计，按 `docs/superpowers/plans/2026-11-29-bench-instrument-phase2.md` 落地，18 个任务全部完成）
 - 目标项目：`peakcan-host`
 - 关联：`2026-11-28-bench-instrument-controls-design.md`（一期，已合入 main，`62bac53e`）
 - 前置：一期已交付 `BenchGauge` / `BenchBar` / `BenchTrendPlot` 三个只读图形控件、`BenchTextCache`、四态显示、命中测试全覆盖

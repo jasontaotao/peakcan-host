@@ -427,8 +427,8 @@ public sealed class BenchPanelStoreTests : IDisposable
         store.WasReset.Should().BeFalse("v2 仍在支持区间内");
         layout.Cards.Should().ContainSingle();
         layout.Cards[0].OverlaySignals.Should().BeNull();
-        layout.PaletteName.Should().BeNull();
-        layout.TrendWindowMs.Should().BeNull();
+        layout.PaletteName.Should().BeNull("v2 没有配色字段，回落默认方案");
+        layout.TrendWindowMs.Should().BeNull("v2 没有窗口字段，回落控件默认 30s");
     }
 
     [Fact]
@@ -473,6 +473,28 @@ public sealed class BenchPanelStoreTests : IDisposable
         var backup = path + ".v99.bak";
         File.Exists(backup).Should().BeTrue("更高版本的文件必须先备份，否则用户升级回来配置全丢");
         File.ReadAllText(backup).Should().Be(newer, "备份必须是原始内容的逐字副本");
+    }
+
+    [Fact]
+    public void Saved_File_Never_Contains_ViewEndMs()
+    {
+        // spec §10 第 6 条：平移位置不持久化，每次打开都回到跟随最新。
+        // 这一条只能靠「文件里根本没这个字段」证明——加了字段再断言「加载时忽略它」
+        // 会让旧程序读到不认识的键，且语义上仍是「记住了位置」。
+        var (store, path) = NewIsolatedStore();
+        store.Save(new BenchPanelLayout(
+            PeriodMs: 100,
+            Cards: Array.Empty<BenchPanelCard>(),
+            MuxBranches: new Dictionary<string, ushort>(),
+            StoppedGroups: Array.Empty<string>(),
+            CollapsedGroups: Array.Empty<string>(),
+            PaletteName: "InstrumentSoft",
+            TrendWindowMs: 60_000));
+
+        var json = File.ReadAllText(path);
+        json.Should().NotContain("viewEndMs", "平移位置不得持久化");
+        json.Should().NotContain("cursorX", "游标位置不得持久化");
+        json.Should().Contain("trendWindowMs", "窗口大小要持久化");
     }
 
     // CA1861：常量数组只创建一次。
