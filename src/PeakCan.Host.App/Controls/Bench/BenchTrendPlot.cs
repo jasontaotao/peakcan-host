@@ -56,7 +56,8 @@ public sealed class BenchTrendPlot : FrameworkElement
     /// </summary>
     internal readonly record struct LegendRow(
         string Name, string Value, Brush Brush, double Top,
-        bool IsMerged = false, IReadOnlyList<Brush>? MergedBrushes = null);
+        bool IsMerged = false, IReadOnlyList<Brush>? MergedBrushes = null,
+        string Unit = "", string MergedSummary = "");
 
     /// <summary>
     /// 一次绘制所需的全部决策结果。把「画几段、用什么色、图例写什么」从绘制动作里剥离，
@@ -77,7 +78,8 @@ public sealed class BenchTrendPlot : FrameworkElement
         int TotalPointCount,
         double? CursorLineX,
         double LegendNameMaxWidth = 0,
-        double LegendValueColumnWidth = 0);
+        double LegendValueColumnWidth = 0,
+        double LegendRowHeight = 0);
 
     /// <summary>
     /// 每条线的复用数组，按需扩到对应 <see cref="BenchTrendBuffer.Capacity"/>（默认 1024）。
@@ -102,6 +104,13 @@ public sealed class BenchTrendPlot : FrameworkElement
     // 与 Buffers 同序的显示名，只用于图例。
     public static readonly DependencyProperty SignalNamesProperty = DependencyProperty.Register(
         nameof(SignalNames), typeof(IReadOnlyList<string>), typeof(BenchTrendPlot),
+        new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender));
+
+    // 与 Buffers 同序的单位，只用于图例行悬停提示。
+    // 图例本身放不下单位（spec §5.4），而叠加线的单位没有别处可看——
+    // 大号读回值与卡片 ToolTip 都只显示主信号。
+    public static readonly DependencyProperty SignalUnitsProperty = DependencyProperty.Register(
+        nameof(SignalUnits), typeof(IReadOnlyList<string>), typeof(BenchTrendPlot),
         new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender));
 
     public static readonly DependencyProperty RevisionProperty = DependencyProperty.Register(
@@ -188,6 +197,13 @@ public sealed class BenchTrendPlot : FrameworkElement
     {
         get => (IReadOnlyList<string>?)GetValue(SignalNamesProperty);
         set => SetValue(SignalNamesProperty, value);
+    }
+
+    /// <summary>与 <see cref="Buffers"/> 同序的单位，仅用于图例行悬停提示。</summary>
+    public IReadOnlyList<string>? SignalUnits
+    {
+        get => (IReadOnlyList<string>?)GetValue(SignalUnitsProperty);
+        set => SetValue(SignalUnitsProperty, value);
     }
 
     public int Revision
@@ -341,7 +357,7 @@ public sealed class BenchTrendPlot : FrameworkElement
         var cursorTime = hasCursor ? TimeAtX(cursorX) : 0L;
 
         var lines = new List<TrendLinePlan>(buffers.Count);
-        var legendSource = new List<(string Name, double? Value, Brush Brush)>(buffers.Count);
+        var legendSource = new List<(string Name, double? Value, Brush Brush, string Unit)>(buffers.Count);
         var totalPointCount = 0;
 
         for (var lineIndex = 0; lineIndex < buffers.Count; lineIndex++)
@@ -356,15 +372,15 @@ public sealed class BenchTrendPlot : FrameworkElement
             var legendValue = hasCursor
                 ? ValueAt(lineIndex, cursorTime)
                 : LastValue(span, windowStart);
-            legendSource.Add((NameAt(lineIndex), legendValue, brush));
+            legendSource.Add((NameAt(lineIndex), legendValue, brush, UnitAt(lineIndex)));
         }
 
         var legend = BuildLegend(legendSource, width, height,
-            out var legendNameMaxWidth, out var legendValueColumnWidth);
+            out var legendNameMaxWidth, out var legendValueColumnWidth, out var legendRowHeight);
         // 游标竖线：夹进绘图区，不能画到邻居卡片上。
         var cursorLineX = hasCursor ? Math.Clamp(cursorX, 0, width) : (double?)null;
         return new TrendRenderPlan(lines, legend, totalPointCount, cursorLineX,
-            legendNameMaxWidth, legendValueColumnWidth);
+            legendNameMaxWidth, legendValueColumnWidth, legendRowHeight);
     }
 
     private const long MinWindowMs = 2_000;
@@ -576,12 +592,17 @@ public sealed class BenchTrendPlot : FrameworkElement
 
         // 非平移时更新游标：图例读数跟着走（spec §5.4）。
         CursorX = position.X;
+
+        // 悬停到图例某行时给出该信号的完整名与单位（图例本身放不下单位）。
+        UpdateLegendToolTip(position.Y);
+
     }
 
     protected override void OnMouseLeave(MouseEventArgs e)
     {
         base.OnMouseLeave(e);
         CursorX = double.NaN;
+        ToolTip = null;
     }
 
     /// <summary>
@@ -750,11 +771,13 @@ public sealed class BenchTrendPlot : FrameworkElement
     /// </list>
     /// </summary>
     private List<LegendRow> BuildLegend(
-        List<(string Name, double? Value, Brush Brush)> lines, double width, double height,
-        out double nameMaxWidth, out double valueColumnWidth)
+        List<(string Name, double? Value, Brush Brush, string Unit)> lines,
+        double width, double height,
+        out double nameMaxWidth, out double valueColumnWidth, out double rowHeightOut)
     {
         nameMaxWidth = 0;
         valueColumnWidth = 0;
+        rowHeightOut = 0;
         if (lines.Count == 0) return new List<LegendRow>(0);
 
         var typeface = LegendTypeface;
@@ -764,6 +787,7 @@ public sealed class BenchTrendPlot : FrameworkElement
         // 行高用实测值：DPI、字体回退、字号都会改变它，硬编码 12px 在 150% 缩放下会溢出。
         var lineHeight = Measure("Ag", typeface, size, dpi).Height;
         var rowHeight = Math.Max(1, lineHeight + 1);   // +1 给行间留一点呼吸
+        rowHeightOut = rowHeight;
         var maxRows = Math.Max(1, (int)(height / rowHeight));
 
         // 值列宽度按最宽的期望值实测，而不是拍一个常量。
@@ -779,28 +803,38 @@ public sealed class BenchTrendPlot : FrameworkElement
         {
             for (var i = 0; i < lines.Count; i++)
             {
-                var (name, value, brush) = lines[i];
-                rows.Add(new LegendRow(name, FormatLegendValue(value), brush, Top: i * rowHeight));
+                var (name, value, brush, unit) = lines[i];
+                rows.Add(new LegendRow(name, FormatLegendValue(value), brush, Top: i * rowHeight,
+                    Unit: unit));
             }
             return rows;
         }
 
         // 退化分支（spec §5.4 明文规定，不是暗开关）：
         // 主信号完整一行 + 其余线合并成一行彩色短标记。
-        var (mainName, mainValue, mainBrush) = lines[0];
-        rows.Add(new LegendRow(mainName, FormatLegendValue(mainValue), mainBrush, Top: 0));
+        var (mainName, mainValue, mainBrush, mainUnit) = lines[0];
+        rows.Add(new LegendRow(mainName, FormatLegendValue(mainValue), mainBrush, Top: 0,
+            Unit: mainUnit));
 
         if (maxRows >= 2)
         {
             var merged = new Brush[lines.Count - 1];
             for (var i = 1; i < lines.Count; i++) merged[i - 1] = lines[i].Brush;
+
+            // 合并行只画色块、不写名字（188px 放不下），所以要把被合并的信号名与单位
+            // 记进 MergedSummary，由悬停提示列出来——否则退化形态下用户完全无从得知
+            // 另外几条线是什么。ToolTip 不受宽度限制。
+            var summary = string.Join(" · ", lines.Skip(1).Select(l =>
+                string.IsNullOrWhiteSpace(l.Unit) ? l.Name : $"{l.Name} ({l.Unit})"));
+
             rows.Add(new LegendRow(
                 Name: $"+{merged.Length}",
                 Value: string.Empty,
                 Brush: mainBrush,
                 Top: rowHeight,
                 IsMerged: true,
-                MergedBrushes: merged));
+                MergedBrushes: merged,
+                MergedSummary: summary));
         }
         return rows;
     }
@@ -837,6 +871,65 @@ public sealed class BenchTrendPlot : FrameworkElement
         return index == 0 ? "主信号" : $"#{index + 1}";
     }
 
+    /// <summary>第 <paramref name="index"/> 条线的单位；没绑定或缺项时为空串。</summary>
+    private string UnitAt(int index)
+    {
+        var units = SignalUnits;
+        if (units is null || index >= units.Count) return string.Empty;
+        return units[index] ?? string.Empty;
+    }
+
+    /// <summary>
+    /// 悬停到图例某一行时，把该行的「完整名 + 单位」设成控件 ToolTip。
+    /// <para>
+    /// 为什么用控件自身的 ToolTip 而不是每行一个：图例是 <c>OnRender</c> 里画出来的，
+    /// 没有子元素，挂不上逐行 ToolTip。悬停判定按 y 落在哪一行算。
+    /// </para>
+    /// <para>
+    /// 为什么不带当前值：游标跟着鼠标走，值每秒变几十次，ToolTip 会不停重建并闪烁；
+    /// 值本来就在图例行里显示着，这里只补图例放不下的信息（单位）。
+    /// </para>
+    /// </summary>
+    private void UpdateLegendToolTip(double y)
+    {
+        var plan = _lastLegendPlan;
+        if (plan is null) return;
+
+        var rows = plan.Value.Legend;
+        for (var i = 0; i < rows.Count; i++)
+        {
+            var row = rows[i];
+            // 行高 = 下一行的 Top - 本行 Top；最后一行用实测行高兜底。
+            var bottom = i + 1 < rows.Count ? rows[i + 1].Top : row.Top + plan.Value.LegendRowHeight;
+            if (y < row.Top || y >= bottom) continue;
+
+            if (row.IsMerged)
+            {
+                // 合并行在图上只有色块，名字与单位全靠这里补出来。
+                var mergedText = string.IsNullOrWhiteSpace(row.MergedSummary)
+                    ? row.Name
+                    : row.MergedSummary;
+                if (!Equals(ToolTip, mergedText)) ToolTip = mergedText;
+                return;
+            }
+
+            // 先比较再赋值：鼠标移动每秒几十次，内容没变时不该反复写 DP。
+            var text = string.IsNullOrWhiteSpace(row.Unit)
+                ? row.Name
+                : $"{row.Name} ({row.Unit})";
+            if (!Equals(ToolTip, text)) ToolTip = text;
+            return;
+        }
+
+        ToolTip = null;
+    }
+
+    /// <summary>最近一次绘制的 plan，供悬停判定用（不参与渲染决策）。</summary>
+    private TrendRenderPlan? _lastLegendPlan;
+
+    /// <summary>测试钩子：模拟鼠标在控件内 y 坐标处的悬停。</summary>
+    internal void ApplyLegendHoverForTests(double y) => UpdateLegendToolTip(y);
+
     protected override void OnRender(DrawingContext drawingContext)
     {
         LastSegmentCount = 0;
@@ -849,7 +942,16 @@ public sealed class BenchTrendPlot : FrameworkElement
             new Rect(0, 0, ActualWidth, ActualHeight));
 
         var plan = BuildTrendPlan(ActualWidth, ActualHeight);
-        if (plan is not { } p) return;
+        if (plan is not { } p)
+        {
+            _lastLegendPlan = null;
+            return;
+        }
+
+        // 悬停判定需要知道每行的 Top 与行高。行高直接取 plan 里的实测值——
+        // 不靠「相邻两行 Top 之差」推算：只有 1 行时推不出来，大字号下最后一行
+        // 会留一段看得见却弹不出提示的死带。
+        _lastLegendPlan = p;
 
         // 量程上下限虚线：四态都画，颜色走 GridBrush；Pen 复用，避免每帧分配（spec §9.3）。
         var rangePen = RangePen();

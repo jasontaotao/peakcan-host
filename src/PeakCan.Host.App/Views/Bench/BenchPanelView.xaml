@@ -159,6 +159,7 @@
                 <benchctl:BenchTrendPlot Width="188" Height="56"
                                          Buffers="{Binding TrendBuffers}"
                                          SignalNames="{Binding TrendSignalNames}"
+                                         SignalUnits="{Binding TrendSignalUnits}"
                                          Revision="{Binding TrendRevision}"
                                          Minimum="{Binding Signal.Min, FallbackValue=0}"
                                          Maximum="{Binding Signal.Max, FallbackValue=1}"

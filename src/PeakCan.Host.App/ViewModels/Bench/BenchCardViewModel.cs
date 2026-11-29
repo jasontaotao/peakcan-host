@@ -102,6 +102,7 @@ public sealed partial class BenchCardViewModel : ObservableObject
         TrendBuffers = new[] { new BenchTrendBuffer() };
         TrendSignalNames = new[] { signalName };
         _trendSignals = new[] { signal };
+        _trendSignalUnits = new[] { signal?.Unit ?? string.Empty };
         // 生效形态必须在 _isMismatched 定稿之后再算：RefreshEffectiveControlKind 读 IsMismatched 属性。
         RefreshEffectiveControlKind();
         RebuildFeedbackText();
@@ -164,6 +165,16 @@ public sealed partial class BenchCardViewModel : ObservableObject
     /// <summary>与 <see cref="TrendBuffers"/> 同序的信号名（主信号在前）。</summary>
     public IReadOnlyList<string> TrendSignalNames { get; private set; }
 
+    /// <summary>
+    /// 与 <see cref="TrendBuffers"/> 同序的单位，供趋势图例的悬停提示用。
+    /// 图例本身放不下单位（spec §5.4），而叠加线的单位没有别处可看——
+    /// 大号读回值与卡片 ToolTip 都只显示主信号。
+    /// </summary>
+    public IReadOnlyList<string> TrendSignalUnits => _trendSignalUnits;
+
+    /// <summary>与 <see cref="TrendSignalNames"/> 同步更新；未解析到定义时该位为空串。</summary>
+    private IReadOnlyList<string> _trendSignalUnits = Array.Empty<string>();
+
     /// <summary>当前趋势线数量（含主信号）。</summary>
     public int TrendLineCount => TrendBuffers.Count;
 
@@ -197,11 +208,14 @@ public sealed partial class BenchCardViewModel : ObservableObject
         }
 
         _trendSignals = next;
+        // 单位跟着定义走：DBC 重载改了单位，图例提示必须跟着变。
+        _trendSignalUnits = next.Select(s => s?.Unit ?? string.Empty).ToArray();
 
         // spec §3.3：缺定义的叠加线不能静默丢弃，也不能重置整卡——槽位保留、持续写缺口，
         // 并在卡头写明「叠加信号 X 不在报文 Y 内」，否则用户只看到一条断线却不知道为什么。
         OverlayMismatchNote = BuildOverlayMismatchNote(next);
 
+        OnPropertyChanged(nameof(TrendSignalUnits));
         OnPropertyChanged(nameof(TrendRevision));
     }
 
@@ -238,6 +252,13 @@ public sealed partial class BenchCardViewModel : ObservableObject
         // 解码定义由调用方随后用 ResolveTrendSignals 填：本方法不知道当前报文。
         // 在此之前全为 null = 全部写缺口，绝不沿用主信号的定义去解叠加线。
         _trendSignals = new Signal?[names.Count];
+        // 叠加线的单位在定义解析前一律为空串：绝不用主信号的单位去顶替叠加线。
+        // 但主信号（索引 0）的单位此刻是已知的——它不随叠加配置变化，不能一起清掉，
+        // 否则「空叠加」路径（ApplyOverlaySignals 直接 return、不补 ResolveTrendSignals）
+        // 会让最常见的单线趋势卡永远显示不出主信号单位。
+        _trendSignalUnits = names
+            .Select((_, i) => i == 0 ? Signal?.Unit ?? string.Empty : string.Empty)
+            .ToArray();
         _trendLastValidAtMs = null;
         TrendLastValidAgeMs = null;
         // 换成空叠加时调用方不会再调 ResolveTrendSignals，提示必须在这里清掉，
@@ -246,6 +267,7 @@ public sealed partial class BenchCardViewModel : ObservableObject
 
         OnPropertyChanged(nameof(TrendBuffers));
         OnPropertyChanged(nameof(TrendSignalNames));
+        OnPropertyChanged(nameof(TrendSignalUnits));
         OnPropertyChanged(nameof(TrendLineCount));
         OnPropertyChanged(nameof(TrendBuffer));
         OnPropertyChanged(nameof(TrendRevision));

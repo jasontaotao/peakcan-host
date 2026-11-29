@@ -678,6 +678,63 @@ public sealed class BenchPanelFinalFixTests
     }
 
     [Fact]
+    public void Trend_Signal_Units_Track_The_Resolved_Definitions()
+    {
+        // 图例放不下单位（spec §5.4），叠加线的单位只能靠悬停提示读到。
+        // 这条守住 VM 侧：单位必须与 TrendSignalNames 同序同数，
+        // 且未解析到定义时是空串（不是 null——控件侧按空串判断要不要加括号）。
+        using var h = new BenchPanelHarness();
+        var card = h.AddTrendCardWithOverlay("SOC", "Fault");
+
+        card.TrendSignalNames.Should().Equal("SOC", "Fault");
+        card.TrendSignalUnits.Should().HaveCount(2, "单位必须与信号名同序同数");
+        card.TrendSignalUnits.Should().OnlyContain(u => u != null,
+            "未解析到单位时必须是空串，不能是 null");
+    }
+
+    [Fact]
+    public void Main_Signal_Unit_Survives_When_There_Are_No_Overlays()
+    {
+        // 最常见的情形：只有主信号的趋势卡。从布局文件重建时 ApplyOverlaySignals
+        // 走「空叠加」分支，只调 SetOverlaySignals 就返回，不补 ResolveTrendSignals。
+        // SetOverlaySignals 若把索引 0 的单位也重置成 null，主信号单位就永远丢了。
+        using var h = new BenchPanelHarness();
+        var card = h.AddMonitorCard(BenchControlKind.Trend);
+        card.TrendLineCount.Should().Be(1, "前置条件：只有主信号");
+
+        card.SetOverlaySignals(Array.Empty<string>());
+
+        card.TrendSignalUnits.Should().HaveCount(1);
+        card.TrendSignalUnits[0].Should().NotBeNull(
+            "空叠加不能把主信号单位清成 null——控件会显示成无单位");
+    }
+
+    [Fact]
+    public void Trend_Signal_Units_Follow_A_Dbc_Reload_That_Changes_Units()
+    {
+        // 单位是解码定义的一部分：DBC 重载改了单位，图例提示必须跟着变，
+        // 否则用户看到的仍是上一份 DBC 的单位。
+        using var h = new BenchPanelHarness();
+        var card = h.AddTrendCardWithOverlay("SOC", "Fault");
+        card.TrendSignalUnits[0].Should().Be(string.Empty, "前置条件：测试 DBC 未给单位");
+
+        var message = BenchPanelHarness.StatusMessage() with
+        {
+            Signals = new[]
+            {
+                BenchPanelHarness.Sig("SOC", 0, 16, factor: 0.1, max: 6553.5) with { Unit = "%" },
+                BenchPanelHarness.Sig("Fault", 16, 8) with { Unit = "flag" },
+            },
+        };
+        var doc = BenchPanelHarness.Doc(message);
+        h.SetDbc(doc);
+        h.Vm.HandleDbcLoaded(doc);
+
+        card.TrendSignalUnits.Should().Equal(UnitReloadExpectation,
+            "单位必须随 DBC 重载更新，主信号与叠加线各自取自己的定义");
+    }
+
+    [Fact]
     public void Overlay_Mismatch_Note_Is_Null_When_All_Overlays_Resolve()
     {
         using var h = new BenchPanelHarness();
@@ -848,4 +905,5 @@ public sealed class BenchPanelFinalFixTests
 
     // CA1861：常量数组只创建一次。
     private static readonly string[] OverlayFault = { "Fault" };
+    private static readonly string[] UnitReloadExpectation = { "%", "flag" };
 }

@@ -549,6 +549,13 @@ public class BenchTrendPlotTests
 
     // CA1861：常量数组只创建一次。
     private static readonly string[] GapLineNames = { "A", "B" };
+    // 单位提示测试用的固定数组（CA1861：常量数组只创建一次）。
+    private static readonly string[] UnitTestNames = { "SOC", "Voltage" };
+    private static readonly string[] UnitTestUnits = { "%", "V" };
+    private static readonly string[] NoUnitTestNames = { "Fault" };
+    private static readonly string[] NoUnitTestUnits = { "" };
+    private static readonly string[] ThreeLineNames = { "SOC", "Voltage", "Temp" };
+    private static readonly string[] ThreeLineUnits = { "%", "V", "C" };
 
     /// <summary>
     /// 多线趋势控件。<paramref name="capacity"/> 默认用生产的 <see cref="BenchTrendBuffer.DefaultCapacity"/>：
@@ -634,6 +641,218 @@ public class BenchTrendPlotTests
             plan.Legend.Select(r => r.Name).Should().Equal("S0", "S1", "S2");
             plan.Legend.Should().OnlyContain(r => r.Value.Length > 0);
         });
+    }
+
+    // ---- 叠加线的单位（图例放不下单位，靠 ToolTip 补）----
+
+    [Fact]
+    public void Legend_Row_Carries_Unit_For_ToolTip()
+    {
+        // 图例只有短名 + 数值（spec §5.4：单位不进图例，否则 188px 放不下 4 行）。
+        // 但叠加线没有别的地方能看单位——大号读回值与 ToolTip 都只显示主信号。
+        // 所以每行要带上单位，由控件的 ToolTip 在悬停到该行时给出。
+        RunSta(() =>
+        {
+            var plot = new BenchTrendPlot
+            {
+                Width = 188, Height = 56, Minimum = 0, Maximum = 100,
+                Buffers = new[] { Filled(1), Filled(2) },
+                SignalNames = UnitTestNames,
+                SignalUnits = UnitTestUnits,
+            };
+            plot.DisplayState = BenchDisplayState.Normal;
+
+            var plan = plot.BuildTrendPlan(188, 56)!.Value;
+
+            plan.Legend.Should().HaveCount(2);
+            plan.Legend[0].Unit.Should().Be("%");
+            plan.Legend[1].Unit.Should().Be("V", "叠加线的单位必须能读到，否则用户只能去 DBC 里查");
+        });
+    }
+
+    [Fact]
+    public void Legend_Row_Unit_Is_Empty_When_Signal_Has_No_Unit()
+    {
+        RunSta(() =>
+        {
+            var plot = new BenchTrendPlot
+            {
+                Width = 188, Height = 56, Minimum = 0, Maximum = 100,
+                Buffers = new[] { Filled(1) },
+                SignalNames = NoUnitTestNames,
+                SignalUnits = NoUnitTestUnits,
+            };
+            plot.DisplayState = BenchDisplayState.Normal;
+
+            var plan = plot.BuildTrendPlan(188, 56)!.Value;
+
+            plan.Legend[0].Unit.Should().BeEmpty("无单位的信号不能显示一个孤零零的空格");
+        });
+    }
+
+    [Fact]
+    public void Hovering_A_Legend_Row_Shows_Name_And_Unit_In_ToolTip()
+    {
+        // 自绘控件没有子元素，无法给每行挂 ToolTip；改为悬停时按行号设置控件自身的 ToolTip。
+        // ToolTip 不含当前值：游标跟着鼠标动，值每秒变几十次，ToolTip 会不停重建闪烁。
+        // 值已经在图例行里了。
+        RunSta(() =>
+        {
+            var plot = new BenchTrendPlot
+            {
+                Width = 188, Height = 56, Minimum = 0, Maximum = 100,
+                Buffers = new[] { Filled(1), Filled(2) },
+                SignalNames = UnitTestNames,
+                SignalUnits = UnitTestUnits,
+            };
+            plot.DisplayState = BenchDisplayState.Normal;
+            var (window, _) = Host(plot);
+            try
+            {
+                var plan = plot.BuildTrendPlan(188, 56)!.Value;
+                plan.Legend.Should().HaveCount(2, "前置条件");
+
+                // 悬停到第 2 行（叠加线 Voltage）。
+                plot.ApplyLegendHoverForTests(plan.Legend[1].Top + 2);
+                plot.ToolTip.Should().Be("Voltage (V)",
+                    "悬停在叠加线那一行时必须能看到它的单位");
+
+                // 悬停到第 1 行。
+                plot.ApplyLegendHoverForTests(plan.Legend[0].Top + 2);
+                plot.ToolTip.Should().Be("SOC (%)");
+
+                // 移出图例区：清空，不能残留上一行的提示。
+                plot.ApplyLegendHoverForTests(-50);
+                plot.ToolTip.Should().BeNull("离开图例区必须清掉提示");
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Fact]
+    public void Legend_Row_Height_Comes_From_Measured_Text_Even_With_One_Row()
+    {
+        // M1：行高原本靠「相邻两行 Top 之差」推算，只有 1 行时推不出来，
+        // 退回硬编码 12。大字号（DPI 缩放下真实存在）时最后一行判定边界会短一截，
+        // 行尾有一段看得见却弹不出提示的死带。
+        RunSta(() =>
+        {
+            var plot = new BenchTrendPlot
+            {
+                Width = 188, Height = 56, Minimum = 0, Maximum = 100,
+                Buffers = new[] { Filled(1) },
+                SignalNames = NoUnitTestNames,
+                SignalUnits = NoUnitTestUnits,
+                FontSize = 18,
+            };
+            plot.DisplayState = BenchDisplayState.Normal;
+
+            var plan = plot.BuildTrendPlan(188, 56)!.Value;
+
+            plan.Legend.Should().HaveCount(1, "前置条件：单行图例");
+            plan.LegendRowHeight.Should().BeGreaterThan(12,
+                "18px 字号的行高必须大于 12；停在硬编码 12 说明行高没从实测值来");
+        });
+    }
+
+    [Fact]
+    public void Real_Mouse_Move_Reaches_The_Legend_ToolTip_Update()
+    {
+        // M4：上面那条直接调 ApplyLegendHoverForTests，删掉 OnMouseMove 里的接线它照样绿。
+        // 这条走真实事件路由：先放一个哨兵 ToolTip，再抛 MouseMove。
+        // 离屏窗口拿不到图例内的坐标，事件会落到行外 → ToolTip 被改写成 null，
+        // 这就证明 OnMouseMove 真的转发到了判定逻辑（不接线时哨兵会原样留着）。
+        RunSta(() =>
+        {
+            var plot = new BenchTrendPlot
+            {
+                Width = 188, Height = 56, Minimum = 0, Maximum = 100,
+                Buffers = new[] { Filled(1) },
+                SignalNames = NoUnitTestNames,
+                SignalUnits = NoUnitTestUnits,
+            };
+            plot.DisplayState = BenchDisplayState.Normal;
+            var (window, _) = Host(plot);
+            try
+            {
+                plot.BuildTrendPlan(188, 56).Should().NotBeNull("前置条件：能算出 plan");
+                plot.ToolTip = "SENTINEL";
+
+                var source = PresentationSource.FromVisual(plot);
+                source.Should().NotBeNull("前置条件：控件在可视树里");
+                plot.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, 0)
+                    { RoutedEvent = UIElement.MouseMoveEvent });
+
+                plot.ToolTip.Should().NotBe("SENTINEL",
+                    "OnMouseMove 必须转发到图例判定；不接线时哨兵会原样留着");
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Fact]
+    public void Merged_Row_ToolTip_Lists_The_Hidden_Signals_With_Units()
+    {
+        // M3：退化分支里叠加线既没有名字（只画色块）也没有单位。
+        // ToolTip 不受 188px 限制，正好可以把被合并的信号名与单位都列出来——
+        // 否则退化形态下用户完全无从得知另外几条线是什么。
+        RunSta(() =>
+        {
+            var plot = new BenchTrendPlot
+            {
+                Width = 188, Height = 56, Minimum = 0, Maximum = 100,
+                Buffers = new[] { Filled(1), Filled(2), Filled(3) },
+                SignalNames = ThreeLineNames,
+                SignalUnits = ThreeLineUnits,
+                FontSize = 18,   // 撑高行高逼出退化分支
+            };
+            plot.DisplayState = BenchDisplayState.Normal;
+            var (window, _) = Host(plot);
+            try
+            {
+                var plan = plot.BuildTrendPlan(188, 56)!.Value;
+                plan.Legend.Should().HaveCount(2, "前置条件：已退化");
+                plan.Legend[1].IsMerged.Should().BeTrue("前置条件：第二行是合并行");
+
+                plot.ApplyLegendHoverForTests(plan.Legend[1].Top + 2);
+
+                var tip = plot.ToolTip as string;
+                tip.Should().NotBeNull("合并行必须有提示");
+                tip.Should().Contain("Voltage").And.Contain("V");
+                tip.Should().Contain("Temp").And.Contain("C");
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Fact]
+    public void ToolTip_Omits_Parentheses_When_Unit_Is_Empty()
+    {
+        RunSta(() =>
+        {
+            var plot = new BenchTrendPlot
+            {
+                Width = 188, Height = 56, Minimum = 0, Maximum = 100,
+                Buffers = new[] { Filled(1) },
+                SignalNames = NoUnitTestNames,
+                SignalUnits = NoUnitTestUnits,
+            };
+            plot.DisplayState = BenchDisplayState.Normal;
+            var (window, _) = Host(plot);
+            try
+            {
+                plot.ApplyLegendHoverForTests(2);
+                plot.ToolTip.Should().Be("Fault", "无单位时不能显示 `Fault ()`");
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    private static BenchTrendBuffer Filled(double value)
+    {
+        var buffer = new BenchTrendBuffer(16);
+        for (var i = 0; i < 5; i++) buffer.Append(i * 100L, value, true);
+        return buffer;
     }
 
     [Fact]
