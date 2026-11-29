@@ -1,6 +1,18 @@
 <Application x:Class="DockingProbe.App"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:conv="clr-namespace:PeakCan.Host.App.Composition.Converters;assembly=PeakCan.Host">
   <!-- 无 StartupUri：启动模式由 App.OnStartup 根据命令行参数决定。 -->
-  <Application.Resources />
+  <Application.Resources>
+    <ResourceDictionary>
+      <!-- Task 5：真实 TraceView 的 XAML 使用 StaticResource 引用主程序的
+           语义色板与转换器。探针引用主程序后，按 pack URI 合并同一份资源，
+           避免在探针里复制一份会漂移的颜色定义。 -->
+      <ResourceDictionary.MergedDictionaries>
+        <ResourceDictionary Source="pack://application:,,,/PeakCan.Host;component/Themes/Colors.xaml" />
+      </ResourceDictionary.MergedDictionaries>
+      <conv:NullToVisibilityConverter x:Key="NullToVisibilityConverter" />
+      <conv:BooleanToVisibilityConverter x:Key="BoolToVis" />
+    </ResourceDictionary>
+  </Application.Resources>
 </Application>

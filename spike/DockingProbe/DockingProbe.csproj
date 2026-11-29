@@ -25,4 +25,10 @@
     <PackageReference Include="Dirkster.AvalonDock" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- Task 5：用真实 TraceView + TraceViewModel 验证 Adapter 是否复用实例，
+         因此探针必须引用主程序；这一引用只用于一次性停靠验证。 -->
+    <ProjectReference Include="..\..\src\PeakCan.Host.App\PeakCan.Host.App.csproj" />
+  </ItemGroup>
+
 </Project>

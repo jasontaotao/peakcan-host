@@ -47,6 +47,10 @@
     <PackageReference Include="Microsoft.ClearScript.V8.Native.win-x86" />
     <!-- WebView2 for CodeMirror editor -->
     <PackageReference Include="Microsoft.Web.WebView2" />
+    <!-- 工作台停靠：Dirkster.AvalonDock（Ms-PL）。版本由仓库根
+         Directory.Packages.props 集中管理（CPM），此处不写 Version，否则 NU1008。
+         第三方类型只允许出现在 Workspace/Wpf/AvalonDockWorkspaceHost.cs。 -->
+    <PackageReference Include="Dirkster.AvalonDock" />
   </ItemGroup>
 
   <PropertyGroup>

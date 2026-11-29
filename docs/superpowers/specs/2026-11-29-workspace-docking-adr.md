@@ -70,6 +70,12 @@ spike/DockingProbe/bin/Release/net10.0-windows/DockingProbe.exe --selftest --out
 spike/DockingProbe/bin/Release/net10.0-windows/DockingProbe.exe
 ```
 
+Task 5 起增加第三种模式（真实 `TraceView` 实例保活，见 §5.1）：
+
+```bash
+spike/DockingProbe/bin/Release/net10.0-windows/DockingProbe.exe --trace-identity --out spike/DockingProbe/artifacts/trace-identity-report.json
+```
+
 自检内容不是"构建通过即认为兼容"，而是真实创建 WPF `Window`、`DockingManager`、
 `LayoutAnchorable`、`ProbeView`，并执行真实的浮动/停靠往返；结果写 JSON，失败时
 `Shutdown(2)`。看门狗 60 秒，避免 Dispatcher 卡死。
@@ -206,6 +212,31 @@ spike/DockingProbe/bin/Release/net10.0-windows/DockingProbe.exe
    Task 5 不要在生产适配器里复制这段反射；生产代码应通过公开 API（布局模型、`PresentationSource`、
    自有 `IWorkspaceDockHost` 契约）验证与操作。
 
+### 5.1 Task 5 探针实测：真实 `TraceView` 停靠实例保活（2026-11-29）
+
+验证对象不是内存宿主，而是生产适配器 `AvalonDockWorkspaceHost` + 真实
+`TraceView` / `TraceViewModel`。运行方式见 §3 的 `--trace-identity` 模式；结果写入
+`spike/DockingProbe/artifacts/trace-identity-report.json`（本地生成，不提交）。
+
+实测环境：Windows 11 build 26300；探针进程 x86；AvalonDock 5.1.0。
+
+| 阶段 | 同一 View / VM（`ReferenceEquals`） | `BatchAppended` 订阅数 | 宿主判定 |
+|---|---|---|---|
+| Attach | ✅ | 1 | 主窗口 `PresentationSource` |
+| Float | ✅ | 1 | 嵌套 `HwndSource`（`SourceIsMain=False`） |
+| DockAll 回停 | ✅ | 1 | 主窗口 `PresentationSource` |
+
+- 停回后主窗口视觉树中**恰好 1 个** `TraceView`，且与 Attach 时传入的实例 `ReferenceEquals`。
+- 浮动 / 停回过程中 `BatchAppended` 订阅数保持 **1**，没有翻倍——`TraceView.BindVm` 的
+  “先退订再订阅”幂等路径在 Float→DockAll 往返中成立。
+- `Float → DockAllFloatingWindows` 后 `Layout.FloatingWindows.Count == 0`、
+  `DockingManager.FloatingWindows.Count() == 0`；适配器通过公开 API 清掉了残留浮动窗模型（§5.6）。
+- 布局树中另有空的 `LayoutDocumentPaneGroup`；它在 Attach 后、任何浮动之前就已存在，
+  是 DockingManager 的默认文档区，**不是** Float→DockAll 的残留。
+- `Close` 后视图从主窗口视觉树移除、`GetView` 抛 `InvalidOperationException`，
+  主布局只剩 DockingManager 的默认文档区；调用方仍持有原 View / VM 实例。
+- 本结果只覆盖“程序化 Float → DockAll”路径。真实鼠标拖拽、多显示器 / 混合 DPI 仍未验证（§6、§9）。
+
 ---
 
 ## 6. 探针未覆盖的内容（明确列出，避免误以为已验证）
@@ -214,7 +245,8 @@ spike/DockingProbe/bin/Release/net10.0-windows/DockingProbe.exe
 - 多显示器、跨 DPI、运行时修改缩放。
 - WebView2、ScottPlot 在浮动窗口中的输入与渲染（总 spec §12.1 要求）。
 - 布局序列化/恢复（`XmlLayoutSerializer` 或等价 API）与版本兼容。
-- 移动过程中的重复订阅、`Unloaded`/`Loaded` 幂等性（本探针只记录次数，不判定重复订阅）。
+- 移动过程中的重复订阅、`Unloaded`/`Loaded` 幂等性。Task 5 已用真实 `TraceView`
+  验证程序化 Float→DockAll 往返的订阅数不增加（§5.1），但未覆盖真实鼠标拖拽路径。
 - 大帧量 Trace 的移动性能（进程内无法构造百万行，按总 spec §12.1 需真实应用测）。
 - x86 发布（publish / single-file）产物，仅验证了 build 与直接运行。
 

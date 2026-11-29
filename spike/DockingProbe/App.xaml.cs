@@ -21,6 +21,18 @@ public partial class App : Application
             return;
         }
 
+        if (e.Args.Any(a => string.Equals(a, "--trace-identity", StringComparison.OrdinalIgnoreCase)))
+        {
+            // Task 5：真实 TraceView + TraceViewModel 的停靠实例保活验证。
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            var outputPath = GetArgValue(e.Args, "--out")
+                ?? Path.Combine(AppContext.BaseDirectory, "trace-identity-report.json");
+
+            Console.WriteLine($"[DockingProbe] trace-identity starting; report -> {outputPath}");
+            _ = TraceDockIdentityRunner.RunAsync(outputPath);
+            return;
+        }
+
         // 交互模式：用于人工验证 150% 缩放和副屏拖出/拖回。
         var window = new ProbeWindow(interactive: true);
         MainWindow = window;
