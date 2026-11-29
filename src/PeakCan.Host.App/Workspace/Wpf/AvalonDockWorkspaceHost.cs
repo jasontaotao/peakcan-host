@@ -119,15 +119,17 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
                 $"view instance '{viewInstanceId}' was detached but is not floating yet; " +
                 "wait for the floating window before calling Reattach");
 
-        // I-4：只记录本次参与回停的浮动窗；不做全局扫描，避免动到别的视图的容器。
-        var floatingWindow = FindFloatingWindow(attachment.Anchorable);
+        // I-4：只记录本宿主浮动内容所在的窗口；不做全局扫描，避免动到别的视图的容器。
+        // 注意必须记录“全部”而不是只看目标：DockAll 是全局的，会把同宿主其它浮动窗
+        // 也一并停回；只清目标会漏下其它窗口的空模型（多视图回归）。
+        var floatingWindows = CaptureFloatingWindows();
 
         // 不要用 LayoutContent.Dock()：单窗格布局下原窗格被回收时，它会把内容
         // 放回浮动窗自身且不抛异常（AvalonDock 5.1.0 已知限制，ADR §5.2）。
         // DockAllFloatingWindows 是库对单内容回停给出的替代路径。
         _manager.DockAllFloatingWindows();
 
-        PruneFloatingWindow(floatingWindow);
+        PruneFloatingWindows(floatingWindows);
         RemovePaneIfEmpty(attachment.Pane);
         SyncDetachedState();
 
@@ -151,7 +153,9 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
             var anchorable = attachment.Anchorable;
             if (anchorable.IsFloating)
             {
-                var floatingWindow = FindFloatingWindow(anchorable);
+                // 同 Reattach：DockAll 前记录本宿主全部浮动窗，停回后逐个清理，
+                // 避免只清目标而漏掉被顺带停回的其它窗口的空模型。
+                var floatingWindows = CaptureFloatingWindows();
 
                 // 直接关闭浮动内容（或先 Hide 再关闭承载 control）都会触发
                 // AvalonDock 5.1.0 的 HwndSource 消息钩子 NRE：
@@ -159,7 +163,7 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
                 // 走已实测稳定的 DockAllFloatingWindows 把内容停回，再按普通停靠内容关闭；
                 // 这会顺带停回其它浮动窗（与 Reattach 的全局语义一致）。
                 _manager.DockAllFloatingWindows();
-                PruneFloatingWindow(floatingWindow);
+                PruneFloatingWindows(floatingWindows);
                 SyncDetachedState();
 
                 if (anchorable.IsFloating)
@@ -230,19 +234,42 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
     }
 
     /// <summary>
-    /// 只清理本次参与回停 / 关闭的浮动窗（I-4）：其它浮动窗不是本方法的副作用范围。
+    /// DockAll 前记录本宿主所有浮动内容所在的窗口（去重）。DockAll 是全局的，
+    /// 停回后这些窗口都可能变成空模型，必须全部清理（多视图回归修复）。
     /// </summary>
-    private void PruneFloatingWindow(LayoutFloatingWindow? window)
+    private List<LayoutFloatingWindow> CaptureFloatingWindows()
     {
-        if (window is null || _manager.Layout is null) return;
+        var windows = new List<LayoutFloatingWindow>();
+        foreach (var attachment in _attachments.Values)
+        {
+            if (!attachment.Anchorable.IsFloating) continue;
+            if (FindFloatingWindow(attachment.Anchorable) is { } window
+                && !windows.Contains(window))
+            {
+                windows.Add(window);
+            }
+        }
 
-        // 先让库回收已空的窗格/容器，再判断这个浮动窗是否还有内容。
+        return windows;
+    }
+
+    /// <summary>
+    /// 只清理本宿主在 DockAll 前记录下来的浮动窗（I-4）：不扫描、不删除无关窗口。
+    /// </summary>
+    private void PruneFloatingWindows(IReadOnlyList<LayoutFloatingWindow> windows)
+    {
+        if (windows.Count == 0 || _manager.Layout is null) return;
+
+        // 先让库回收已空的窗格/容器，再逐个判断记录的窗口是否还有内容。
         _manager.Layout.CollectGarbage();
 
-        if (ContainsContent(window)) return;
-        if (!_manager.Layout.FloatingWindows.Contains(window)) return;
+        foreach (var window in windows)
+        {
+            if (ContainsContent(window)) continue;
+            if (!_manager.Layout.FloatingWindows.Contains(window)) continue;
 
-        ((ILayoutContainer)_manager.Layout).RemoveChild(window);
+            ((ILayoutContainer)_manager.Layout).RemoveChild(window);
+        }
     }
 
     /// <summary>沿 Parent 链找到承载内容的浮动窗；不在浮动状态时返回 null。</summary>

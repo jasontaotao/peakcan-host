@@ -203,6 +203,11 @@ spike/DockingProbe/bin/Release/net10.0-windows/DockingProbe.exe --trace-identity
    `LayoutAnchorableFloatingWindow` 模型和 `LayoutAnchorableFloatingWindowControl`
    （800ms + `CollectGarbage()` 后仍在集合中）。布局保存前必须过滤空浮动窗，
    或显式清理 `Layout.FloatingWindows`，否则可能写入幽灵窗口。
+   **Task 5 补充实测（2026-11-29）**：该残留是在 `SelfTestRunner` 先调用
+   `LayoutContent.Dock()` 失败、再调用 `DockAllFloatingWindows()` 的序列后观察到的。
+   生产适配器从不调用 `Dock()`；直接 `DockAllFloatingWindows()` 时，单浮动窗与双浮动窗
+   场景实测停回后 `Layout.FloatingWindows.Count == 0`。适配器仍保留“DockAll 前记录本宿主
+   全部浮动窗、停回后逐个清理”的防御性清理，避免库行为或用户拖拽路径变化后漏剪。
 7. **主题**：5.1.0 自带 `AvalonDock.Themes.GenericTheme`，探针已用；不需要额外主题包。
    若以后要 VS 风格主题，再单独引入 `Dirkster.AvalonDock.Themes.*`，不要假设版本自动跟随。
 8. **`Float()` 的时序**：宿主窗口尚未显示时调用会被推迟到 `Loaded`（库内 issue #618 逻辑）。

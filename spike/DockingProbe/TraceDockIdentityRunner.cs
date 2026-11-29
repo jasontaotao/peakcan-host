@@ -221,15 +221,16 @@ internal static class TraceDockIdentityRunner
                       && CountAnchorablePanes(manager.Layout) == anchorablePanesBaseline,
                 TimeSpan.FromSeconds(12));
             await PumpAsync(6);
+            var floatingLookupThrew = ThrowsInvalidOperation(() => { _ = host.GetView("trace-a"); });
 
             report.AddTest(
                 "trace-close-while-floating",
-                floatedForClose && floatingCloseClean ? "pass" : "fail",
+                floatedForClose && floatingCloseClean && floatingLookupThrew ? "pass" : "fail",
                 $"floatedForClose={floatedForClose}; visibleWindowsWhileFloating={visibleWindowsWhileFloating}; " +
                 $"visibleWindowsAfterClose={CountVisibleWindows()}; visibleWindowsBaseline={visibleWindowsBaseline}; " +
                 $"floatingModelsAfterClose={manager.Layout.FloatingWindows.Count}; floatingControlsAfterClose={manager.FloatingWindows.Count()}; " +
                 $"anchorablePanesAfterClose={CountAnchorablePanes(manager.Layout)}; anchorablePanesBaseline={anchorablePanesBaseline}; " +
-                $"containsTraceA={LayoutContainsContentId(manager.Layout, "trace-a")}; " +
+                $"containsTraceA={LayoutContainsContentId(manager.Layout, "trace-a")}; lookupThrew={floatingLookupThrew}; " +
                 $"layoutTree={DescribeLayout(manager.Layout)}");
 
             // ---------- 停靠状态下 Close（非浮动路径回归） ----------
@@ -246,13 +247,15 @@ internal static class TraceDockIdentityRunner
                       && CountAnchorablePanes(manager.Layout) == anchorablePanesBaseline,
                 TimeSpan.FromSeconds(8));
 
+            var dockedLookupThrew = ThrowsInvalidOperation(() => { _ = host.GetView("trace-b"); });
+
             report.AddTest(
                 "trace-close-while-docked",
-                attachedForDockedClose && dockedCloseClean ? "pass" : "fail",
+                attachedForDockedClose && dockedCloseClean && dockedLookupThrew ? "pass" : "fail",
                 $"attachedForDockedClose={attachedForDockedClose}; dockedCloseClean={dockedCloseClean}; " +
                 $"visibleWindowsAfterClose={CountVisibleWindows()}; visibleWindowsBaseline={visibleWindowsBaseline}; " +
                 $"anchorablePanesAfterClose={CountAnchorablePanes(manager.Layout)}; anchorablePanesBaseline={anchorablePanesBaseline}; " +
-                $"containsTraceB={LayoutContainsContentId(manager.Layout, "trace-b")}; " +
+                $"containsTraceB={LayoutContainsContentId(manager.Layout, "trace-b")}; lookupThrew={dockedLookupThrew}; " +
                 $"layoutTree={DescribeLayout(manager.Layout)}");
 
             // ---------- Minor-1：同一个 View 对象挂两个 id 必须被拒绝 ----------
@@ -274,6 +277,70 @@ internal static class TraceDockIdentityRunner
                 $"duplicateViewRejected={duplicateViewRejected}; " +
                 $"traceDRegistered={LayoutContainsContentId(manager.Layout, "trace-d")}; " +
                 $"layoutTree={DescribeLayout(manager.Layout)}");
+
+            // ---------- 多浮动窗回归：关闭 A 不得漏剪 B 的幽灵浮动窗 ----------
+            Console.WriteLine("[phase] dual-floating");
+            var dualViewModelA = new TraceViewModel();
+            var dualViewA = new TraceView { DataContext = dualViewModelA };
+            var dualViewModelB = new TraceViewModel();
+            var dualViewB = new TraceView { DataContext = dualViewModelB };
+
+            host.Attach("dual-a", dualViewA, dualViewModelA);
+            host.Attach("dual-b", dualViewB, dualViewModelB);
+            host.Detach("dual-a");
+            host.Detach("dual-b");
+
+            var bothFloating = await WaitUntilAsync(
+                () => manager.Layout.FloatingWindows.Count == 2
+                      && manager.FloatingWindows.Count(control => control.IsVisible && control.IsLoaded) == 2
+                      && !ReferenceEquals(PresentationSource.FromVisual(dualViewA), mainSource)
+                      && !ReferenceEquals(PresentationSource.FromVisual(dualViewB), mainSource),
+                TimeSpan.FromSeconds(15));
+            await PumpAsync(8);
+
+            host.Close("dual-a");
+            var dualCloseClean = await WaitUntilAsync(
+                () => !LayoutContainsContentId(manager.Layout, "dual-a")
+                      && LayoutContainsContentId(manager.Layout, "dual-b")
+                      && manager.Layout.FloatingWindows.Count == 0
+                      && CountVisibleWindows() == visibleWindowsBaseline,
+                TimeSpan.FromSeconds(12));
+            await PumpAsync(6);
+
+            // B 被全局 DockAll 顺带停回，detached 标记必须同步清掉：
+            // 若仍标记为“已 Detach 但未浮动”，这里会抛 I-5 异常。
+            var reattachBThrew = false;
+            try
+            {
+                host.Reattach("dual-b");
+            }
+            catch (InvalidOperationException)
+            {
+                reattachBThrew = true;
+            }
+
+            var bSame = ReferenceEquals(host.GetView("dual-b"), dualViewB)
+                        && ReferenceEquals(host.GetViewModel("dual-b"), dualViewModelB);
+            var residualFloatingModels = manager.Layout.FloatingWindows.Count;
+            var residualFloatingControls = manager.FloatingWindows.Count();
+
+            report.AddTest(
+                "trace-dual-floating-close",
+                bothFloating && dualCloseClean && !reattachBThrew && bSame
+                    && residualFloatingModels == 0 ? "pass" : "fail",
+                $"bothFloating={bothFloating}; dualCloseClean={dualCloseClean}; " +
+                $"aInLayout={LayoutContainsContentId(manager.Layout, "dual-a")}; " +
+                $"bInLayout={LayoutContainsContentId(manager.Layout, "dual-b")}; " +
+                $"residualFloatingModels={residualFloatingModels}; residualFloatingControls={residualFloatingControls}; " +
+                $"reattachBThrew={reattachBThrew}; bSame={bSame}; " +
+                $"visibleWindows={CountVisibleWindows()}; visibleWindowsBaseline={visibleWindowsBaseline}; " +
+                $"layoutTree={DescribeLayout(manager.Layout)}");
+
+            host.Close("dual-b");
+            await WaitUntilAsync(
+                () => !LayoutContainsContentId(manager.Layout, "dual-b")
+                      && manager.Layout.FloatingWindows.Count == 0,
+                TimeSpan.FromSeconds(8));
         }
         finally
         {
@@ -285,6 +352,19 @@ internal static class TraceDockIdentityRunner
     private static bool SameInstances(IWorkspaceDockHost host, string viewInstanceId, object view, object viewModel)
         => ReferenceEquals(host.GetView(viewInstanceId), view)
            && ReferenceEquals(host.GetViewModel(viewInstanceId), viewModel);
+
+    private static bool ThrowsInvalidOperation(Action action)
+    {
+        try
+        {
+            action();
+            return false;
+        }
+        catch (InvalidOperationException)
+        {
+            return true;
+        }
+    }
 
     /// <summary>
     /// 读取编译器为 field-like event 生成的私有委托字段，统计订阅者数量。
