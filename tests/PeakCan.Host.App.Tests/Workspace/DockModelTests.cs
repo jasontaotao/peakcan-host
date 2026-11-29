@@ -1,3 +1,4 @@
+using System.IO;
 using FluentAssertions;
 using PeakCan.Host.App.Workspace.Docking;
 using Xunit;
@@ -158,5 +159,102 @@ public sealed class DockModelTests
         act.Should().Throw<InvalidOperationException>().WithMessage("*does-not-exist*");
         model.FloatingWindows.Should().ContainSingle()
             .Which.ViewInstanceId.Should().Be("trace-b");
+    }
+
+    // ---------- 评审回归：语义修复的固化测试 ----------
+
+    [Fact]
+    public void Close_Tab_Before_Active_Shifts_Active_Left()
+    {
+        // tabs[a,b,c] 且 b 活跃；关闭更靠前的 a 后，焦点必须仍留在 b 上（新索引 0）。
+        var model = DockModel.Deserialize(
+            """{"root":{"kind":"tabs","viewInstanceIds":["a","b","c"],"activeIndex":1},"floating":[]}""");
+
+        model.Close("a");
+
+        var tabs = model.Root.Should().BeOfType<DockTabs>().Subject;
+        tabs.ViewInstanceIds.Should().Equal("b", "c");
+        tabs.ActiveIndex.Should().Be(0);
+    }
+
+    [Fact]
+    public void Move_Within_Same_Tab_Group_Does_Not_Duplicate()
+    {
+        var model = new DockModel();
+        model.AddView("a", null, DockSide.Center);
+        model.AddView("b", "a", DockSide.Right);
+        model.MoveToTab("b", "a");
+        model.MoveToTab("a", "b");
+
+        var tabs = model.Root.Should().BeOfType<DockTabs>().Subject;
+        tabs.ViewInstanceIds.Should().Equal("b", "a");
+        tabs.ActiveIndex.Should().Be(1);
+    }
+
+    [Fact]
+    public void Move_View_Onto_Itself_Keeps_Tab_Order_And_Active()
+    {
+        var model = new DockModel();
+        model.AddView("a", null, DockSide.Center);
+        model.AddView("b", "a", DockSide.Right);
+        model.MoveToTab("b", "a");
+
+        model.MoveToTab("a", "a");
+
+        var tabs = model.Root.Should().BeOfType<DockTabs>().Subject;
+        tabs.ViewInstanceIds.Should().Equal("a", "b");
+        tabs.ActiveIndex.Should().Be(1);
+    }
+
+    [Fact]
+    public void Add_View_Beside_Tabbed_View_Keeps_Sibling_Tabs()
+    {
+        var model = new DockModel();
+        model.AddView("a", null, DockSide.Center);
+        model.AddView("b", "a", DockSide.Right);
+        model.MoveToTab("b", "a");
+
+        model.AddView("c", "a", DockSide.Right);
+
+        var split = model.Root.Should().BeOfType<DockSplit>().Subject;
+        split.First.Should().BeOfType<DockTabs>()
+            .Which.ViewInstanceIds.Should().Equal("a", "b");
+        split.Second.Should().BeOfType<DockLeaf>().Which.ViewInstanceId.Should().Be("c");
+    }
+
+    [Fact]
+    public void Tabbing_A_Floating_View_Removes_Its_Floating_State()
+    {
+        var model = new DockModel();
+        model.AddView("a", null, DockSide.Center);
+        model.AddView("b", "a", DockSide.Right);
+        model.Float("b", new FloatingState("b", 100, 100, 800, 600));
+
+        model.MoveToTab("b", "a");
+
+        model.FloatingWindows.Should().BeEmpty();
+        model.Root.Should().BeOfType<DockTabs>()
+            .Which.ViewInstanceIds.Should().Equal("a", "b");
+    }
+
+    [Fact]
+    public void Deserialize_Rejects_Non_Object_Root_And_Floating_Entries()
+    {
+        var rootAct = () => DockModel.Deserialize("""{"root":"oops","floating":[]}""");
+        rootAct.Should().Throw<InvalidDataException>();
+
+        var floatingAct = () => DockModel.Deserialize("""{"root":null,"floating":["oops"]}""");
+        floatingAct.Should().Throw<InvalidDataException>();
+    }
+
+    [Fact]
+    public void Deserialize_Rejects_Missing_Required_Fields()
+    {
+        var leafAct = () => DockModel.Deserialize("""{"root":{"kind":"leaf"},"floating":[]}""");
+        leafAct.Should().Throw<InvalidDataException>();
+
+        var splitAct = () => DockModel.Deserialize(
+            """{"root":{"kind":"split","orientation":"Horizontal","ratio":0.5,"first":{"kind":"leaf"},"second":{"kind":"leaf","viewInstanceId":"b"}},"floating":[]}""");
+        splitAct.Should().Throw<InvalidDataException>();
     }
 }

@@ -5,7 +5,8 @@ namespace PeakCan.Host.App.Workspace.Docking;
 
 /// <summary>
 /// 纯内存停靠树。不依赖 WPF 和任何停靠库——库只是它的渲染适配器。
-/// 非法输入一律抛 <see cref="InvalidOperationException"/>，不静默忽略。
+/// 树操作遇到非法输入抛 <see cref="InvalidOperationException"/>；
+/// 反序列化遇到非法 JSON 结构抛 <see cref="InvalidDataException"/>。
 /// 序列化手写（非 JsonSerializer 多态），以便未知节点原样保留。
 /// </summary>
 public sealed class DockModel
@@ -52,9 +53,6 @@ public sealed class DockModel
         // 移动到自身所在位置：已经是目标状态，保持不动（也避免把自己从树上摘掉）。
         if (viewInstanceId == targetInstanceId) return;
 
-        // 同一视图不能同时停靠与浮动：并回标签组时把浮动记录一并清掉。
-        _floating.RemoveAll(f => f.ViewInstanceId == viewInstanceId);
-
         // 先把移动项摘下来，再基于目标的“当前”形状重建标签组。若两者原本同组，
         // 用移除前的快照会生成重复 id 或把已消失的 tab 写回去。
         if (IsInDock(viewInstanceId))
@@ -70,6 +68,8 @@ public sealed class DockModel
                 $"cannot tab onto node kind '{targetNode.GetType().Name}'"),
         };
 
+        // 全部校验与构造完成后才改浮动列表：失败时模型保持原状。
+        _floating.RemoveAll(f => f.ViewInstanceId == viewInstanceId);
         Root = Replace(Root!, targetInstanceId, tabs);
     }
 
@@ -157,11 +157,11 @@ public sealed class DockModel
                     throw new InvalidDataException("dock 'floating' entries must be objects");
 
                 model._floating.Add(new FloatingState(
-                    window["viewInstanceId"]!.GetValue<string>(),
-                    window["left"]!.GetValue<double>(),
-                    window["top"]!.GetValue<double>(),
-                    window["width"]!.GetValue<double>(),
-                    window["height"]!.GetValue<double>()));
+                    ReadRequired<string>(window, "viewInstanceId"),
+                    ReadRequired<double>(window, "left"),
+                    ReadRequired<double>(window, "top"),
+                    ReadRequired<double>(window, "width"),
+                    ReadRequired<double>(window, "height")));
             }
         }
 
@@ -191,22 +191,77 @@ public sealed class DockModel
 
     private static DockNode FromJson(JsonObject obj)
     {
-        var kind = obj["kind"] is { } kindNode ? kindNode.GetValue<string>() : null;
+        var kind = obj["kind"] is { } kindNode
+            ? ReadValue<string>(kindNode, "dock node property 'kind'")
+            : null;
 
         return kind switch
         {
-            "leaf" => new DockLeaf(obj["viewInstanceId"]!.GetValue<string>()),
+            "leaf" => new DockLeaf(ReadRequired<string>(obj, "viewInstanceId")),
             "split" => new DockSplit(
-                Enum.Parse<DockOrientation>(obj["orientation"]!.GetValue<string>()),
-                obj["ratio"]!.GetValue<double>(),
-                FromJson(obj["first"]!.AsObject()),
-                FromJson(obj["second"]!.AsObject())),
+                ReadOrientation(obj),
+                ReadRequired<double>(obj, "ratio"),
+                FromJson(ReadRequiredObject(obj, "first")),
+                FromJson(ReadRequiredObject(obj, "second"))),
             "tabs" => new DockTabs(
-                obj["viewInstanceIds"]!.AsArray().Select(n => n!.GetValue<string>()).ToList(),
-                obj["activeIndex"]!.GetValue<int>()),
+                ReadIds(obj),
+                ReadRequired<int>(obj, "activeIndex")),
             // 未知 kind（含缺失 kind）：原样保留，写回时无损。
             _ => new UnknownDockNode(obj),
         };
+    }
+
+    private static JsonObject ReadRequiredObject(JsonObject obj, string name)
+        => obj[name] as JsonObject
+           ?? throw new InvalidDataException($"dock split property '{name}' must be an object");
+
+    private static DockOrientation ReadOrientation(JsonObject obj)
+    {
+        var text = ReadRequired<string>(obj, "orientation");
+        return Enum.TryParse<DockOrientation>(text, ignoreCase: false, out var orientation)
+            ? orientation
+            : throw new InvalidDataException($"dock split orientation '{text}' is not supported");
+    }
+
+    private static List<string> ReadIds(JsonObject obj)
+    {
+        if (obj["viewInstanceIds"] is not JsonArray ids)
+            throw new InvalidDataException("dock tabs property 'viewInstanceIds' must be an array");
+
+        var result = new List<string>(ids.Count);
+        foreach (var id in ids)
+        {
+            result.Add(ReadValue<string>(id, "dock tabs 'viewInstanceIds' entry"));
+        }
+
+        return result;
+    }
+
+    private static T ReadRequired<T>(JsonObject obj, string name) where T : notnull
+        => ReadValue<T>(obj[name], $"dock object property '{name}'");
+
+    /// <summary>读取必填标量；缺失或类型不符统一抛 <see cref="InvalidDataException"/>，不泄漏 NRE。</summary>
+    private static T ReadValue<T>(JsonNode? node, string context) where T : notnull
+    {
+        if (node is null)
+            throw new InvalidDataException($"{context} is required");
+
+        try
+        {
+            return node.GetValue<T>();
+        }
+        catch (InvalidOperationException ex)
+        {
+            throw new InvalidDataException($"{context} is not a valid {typeof(T).Name}", ex);
+        }
+        catch (FormatException ex)
+        {
+            throw new InvalidDataException($"{context} is not a valid {typeof(T).Name}", ex);
+        }
+        catch (OverflowException ex)
+        {
+            throw new InvalidDataException($"{context} is out of range for {typeof(T).Name}", ex);
+        }
     }
 
     // ---------- 树操作 ----------
@@ -266,12 +321,28 @@ public sealed class DockModel
 
     private static DockNode? CollapseTabs(DockTabs t, string removed)
     {
+        var removedIndex = -1;
+        for (var i = 0; i < t.ViewInstanceIds.Count; i++)
+        {
+            if (t.ViewInstanceIds[i] == removed)
+            {
+                removedIndex = i;
+                break;
+            }
+        }
+
         var left = t.ViewInstanceIds.Where(i => i != removed).ToList();
+        var active = t.ActiveIndex;
+
+        // 删除项在活动项之前时，活动索引要左移一位，否则焦点会跳到后一个 tab。
+        if (removedIndex >= 0 && removedIndex < active)
+            active--;
+
         return left.Count switch
         {
             0 => null,
             1 => new DockLeaf(left[0]),
-            _ => new DockTabs(left, Math.Min(t.ActiveIndex, left.Count - 1)),
+            _ => new DockTabs(left, Math.Min(active, left.Count - 1)),
         };
     }
 
