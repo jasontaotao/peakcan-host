@@ -1,0 +1,296 @@
+using System.IO;
+using System.Text.Json.Nodes;
+
+namespace PeakCan.Host.App.Workspace.Docking;
+
+/// <summary>
+/// 纯内存停靠树。不依赖 WPF 和任何停靠库——库只是它的渲染适配器。
+/// 非法输入一律抛 <see cref="InvalidOperationException"/>，不静默忽略。
+/// 序列化手写（非 JsonSerializer 多态），以便未知节点原样保留。
+/// </summary>
+public sealed class DockModel
+{
+    private readonly List<FloatingState> _floating = [];
+
+    public DockNode? Root { get; private set; }
+
+    public IReadOnlyList<FloatingState> FloatingWindows => _floating;
+
+    /// <summary>
+    /// 新增视图。空工作区直接成为根叶子；否则必须给出已停靠的目标视图，
+    /// 按 <paramref name="side"/> 在目标所在的容器旁切分。
+    /// </summary>
+    public void AddView(string viewInstanceId, string? target, DockSide side)
+    {
+        if (Root is null)
+        {
+            // 同一视图不能同时停靠与浮动：成为根叶子时把浮动记录一并清掉。
+            _floating.RemoveAll(f => f.ViewInstanceId == viewInstanceId);
+            Root = new DockLeaf(viewInstanceId);
+            return;
+        }
+
+        var targetId = target ?? throw new InvalidOperationException(
+            $"target is required when the dock is not empty (adding '{viewInstanceId}')");
+        var targetNode = RequireNode(targetId);
+
+        // 目标位于 tab 组内时，切分的是整组标签页而非单个 tab——否则同组的其它视图会被丢掉。
+        // 先完成切分（可能因 Center 等非法输入抛错），成功后才改浮动列表：
+        // 失败时模型必须保持原状，不能把视图从浮动状态里抹掉。
+        var replacement = Split(targetNode, viewInstanceId, side);
+
+        _floating.RemoveAll(f => f.ViewInstanceId == viewInstanceId);
+        Root = Replace(Root, targetId, replacement);
+    }
+
+    /// <summary>把 <paramref name="viewInstanceId"/> 并入目标视图所在的标签组。</summary>
+    public void MoveToTab(string viewInstanceId, string targetInstanceId)
+    {
+        if (FindNode(targetInstanceId) is null)
+            throw new InvalidOperationException($"view instance '{targetInstanceId}' is not in the dock");
+
+        // 移动到自身所在位置：已经是目标状态，保持不动（也避免把自己从树上摘掉）。
+        if (viewInstanceId == targetInstanceId) return;
+
+        // 同一视图不能同时停靠与浮动：并回标签组时把浮动记录一并清掉。
+        _floating.RemoveAll(f => f.ViewInstanceId == viewInstanceId);
+
+        // 先把移动项摘下来，再基于目标的“当前”形状重建标签组。若两者原本同组，
+        // 用移除前的快照会生成重复 id 或把已消失的 tab 写回去。
+        if (IsInDock(viewInstanceId))
+            Root = Remove(Root!, viewInstanceId);
+
+        var targetNode = RequireNode(targetInstanceId);
+
+        DockNode tabs = targetNode switch
+        {
+            DockTabs t => new DockTabs([.. t.ViewInstanceIds, viewInstanceId], t.ViewInstanceIds.Count),
+            DockLeaf l => new DockTabs([l.ViewInstanceId, viewInstanceId], 1),
+            _ => throw new InvalidOperationException(
+                $"cannot tab onto node kind '{targetNode.GetType().Name}'"),
+        };
+
+        Root = Replace(Root!, targetInstanceId, tabs);
+    }
+
+    /// <summary>把视图从停靠树移到浮动窗口。</summary>
+    public void Float(string viewInstanceId, FloatingState state)
+    {
+        RequireInDock(viewInstanceId);
+        Root = Remove(Root!, viewInstanceId);
+        _floating.Add(state with { ViewInstanceId = viewInstanceId });
+    }
+
+    /// <summary>把浮动视图重新停靠到目标视图旁。</summary>
+    public void DockBack(string viewInstanceId, string targetInstanceId, DockSide side)
+    {
+        var floating = _floating.SingleOrDefault(f => f.ViewInstanceId == viewInstanceId)
+            ?? throw new InvalidOperationException($"'{viewInstanceId}' is not floating");
+
+        if (Root is null)
+        {
+            _floating.Remove(floating);
+            Root = new DockLeaf(viewInstanceId);
+            return;
+        }
+
+        // 先校验目标并构造切分，成功后才摘掉浮动记录：失败时视图仍应留在浮动窗口里。
+        var targetNode = RequireNode(targetInstanceId);
+        var replacement = Split(targetNode, viewInstanceId, side);
+
+        _floating.Remove(floating);
+        Root = Replace(Root, targetInstanceId, replacement);
+    }
+
+    /// <summary>关闭视图：从停靠树和浮动列表中都移除；不存在时无副作用。</summary>
+    public void Close(string viewInstanceId)
+    {
+        if (IsInDock(viewInstanceId))
+            Root = Remove(Root!, viewInstanceId);
+        _floating.RemoveAll(f => f.ViewInstanceId == viewInstanceId);
+    }
+
+    /// <summary>按视图 id 查找其独占的叶子节点；视图位于标签组内时返回 null。</summary>
+    public DockLeaf? FindLeaf(string viewInstanceId) => Find(Root, viewInstanceId) as DockLeaf;
+
+    // ---------- 序列化 ----------
+
+    public string Serialize()
+    {
+        var root = new JsonObject
+        {
+            ["root"] = Root is null ? null : ToJson(Root),
+            ["floating"] = new JsonArray(_floating.Select(f => (JsonNode)new JsonObject
+            {
+                ["viewInstanceId"] = f.ViewInstanceId,
+                ["left"] = f.Left,
+                ["top"] = f.Top,
+                ["width"] = f.Width,
+                ["height"] = f.Height,
+            }).ToArray()),
+        };
+        return root.ToJsonString();
+    }
+
+    public static DockModel Deserialize(string json)
+    {
+        var document = JsonNode.Parse(json) as JsonObject
+                       ?? throw new InvalidDataException("dock json must be a JSON object");
+
+        DockNode? root = document["root"] switch
+        {
+            null => null,
+            JsonObject node => FromJson(node),
+            _ => throw new InvalidDataException("dock 'root' must be an object when present"),
+        };
+
+        var model = new DockModel { Root = root };
+
+        if (document["floating"] is { } floatingNode)
+        {
+            if (floatingNode is not JsonArray floating)
+                throw new InvalidDataException("dock 'floating' must be an array");
+
+            foreach (var item in floating)
+            {
+                if (item is not JsonObject window)
+                    throw new InvalidDataException("dock 'floating' entries must be objects");
+
+                model._floating.Add(new FloatingState(
+                    window["viewInstanceId"]!.GetValue<string>(),
+                    window["left"]!.GetValue<double>(),
+                    window["top"]!.GetValue<double>(),
+                    window["width"]!.GetValue<double>(),
+                    window["height"]!.GetValue<double>()));
+            }
+        }
+
+        return model;
+    }
+
+    private static JsonObject ToJson(DockNode node) => node switch
+    {
+        DockLeaf l => new JsonObject { ["kind"] = "leaf", ["viewInstanceId"] = l.ViewInstanceId },
+        DockSplit s => new JsonObject
+        {
+            ["kind"] = "split",
+            ["orientation"] = s.Orientation.ToString(),
+            ["ratio"] = s.Ratio,
+            ["first"] = ToJson(s.First),
+            ["second"] = ToJson(s.Second),
+        },
+        DockTabs t => new JsonObject
+        {
+            ["kind"] = "tabs",
+            ["viewInstanceIds"] = new JsonArray(t.ViewInstanceIds.Select(i => (JsonNode)i).ToArray()),
+            ["activeIndex"] = t.ActiveIndex,
+        },
+        UnknownDockNode u => (JsonObject)u.Raw.DeepClone(),
+        _ => throw new InvalidOperationException($"unhandled node kind {node.GetType().Name}"),
+    };
+
+    private static DockNode FromJson(JsonObject obj)
+    {
+        var kind = obj["kind"] is { } kindNode ? kindNode.GetValue<string>() : null;
+
+        return kind switch
+        {
+            "leaf" => new DockLeaf(obj["viewInstanceId"]!.GetValue<string>()),
+            "split" => new DockSplit(
+                Enum.Parse<DockOrientation>(obj["orientation"]!.GetValue<string>()),
+                obj["ratio"]!.GetValue<double>(),
+                FromJson(obj["first"]!.AsObject()),
+                FromJson(obj["second"]!.AsObject())),
+            "tabs" => new DockTabs(
+                obj["viewInstanceIds"]!.AsArray().Select(n => n!.GetValue<string>()).ToList(),
+                obj["activeIndex"]!.GetValue<int>()),
+            // 未知 kind（含缺失 kind）：原样保留，写回时无损。
+            _ => new UnknownDockNode(obj),
+        };
+    }
+
+    // ---------- 树操作 ----------
+
+    private bool IsInDock(string id) => FindNode(id) is not null;
+
+    private void RequireInDock(string id)
+    {
+        if (!IsInDock(id))
+            throw new InvalidOperationException($"view instance '{id}' is not in the dock");
+    }
+
+    private DockNode RequireNode(string id)
+        => FindNode(id) ?? throw new InvalidOperationException($"view instance '{id}' is not in the dock");
+
+    private DockNode? FindNode(string id) => Find(Root, id);
+
+    private static DockNode? Find(DockNode? node, string id) => node switch
+    {
+        DockLeaf l when l.ViewInstanceId == id => l,
+        DockSplit s => Find(s.First, id) ?? Find(s.Second, id),
+        DockTabs t when t.ViewInstanceIds.Contains(id) => t,
+        _ => null,
+    };
+
+    /// <summary>
+    /// 用 <paramref name="replacement"/> 替换“拥有” <paramref name="targetId"/> 的子树。
+    /// 拥有者是最小容器：叶子是其自身，标签组是整组（组内成员共享同一容器）。
+    /// </summary>
+    private static DockNode Replace(DockNode node, string targetId, DockNode replacement) => node switch
+    {
+        DockLeaf l when l.ViewInstanceId == targetId => replacement,
+        DockSplit s => new DockSplit(
+            s.Orientation,
+            s.Ratio,
+            Replace(s.First, targetId, replacement),
+            Replace(s.Second, targetId, replacement)),
+        DockTabs t when t.ViewInstanceIds.Contains(targetId) => replacement,
+        _ => node,
+    };
+
+    private static DockNode? Remove(DockNode node, string viewInstanceId) => node switch
+    {
+        DockLeaf l when l.ViewInstanceId == viewInstanceId => null,
+        DockSplit s => Collapse(s, Remove(s.First, viewInstanceId), Remove(s.Second, viewInstanceId)),
+        DockTabs t when t.ViewInstanceIds.Contains(viewInstanceId) => CollapseTabs(t, viewInstanceId),
+        _ => node,
+    };
+
+    private static DockNode? Collapse(DockSplit s, DockNode? first, DockNode? second) => (first, second) switch
+    {
+        (null, null) => null,
+        (null, _) => second,
+        (_, null) => first,
+        _ => new DockSplit(s.Orientation, s.Ratio, first, second),
+    };
+
+    private static DockNode? CollapseTabs(DockTabs t, string removed)
+    {
+        var left = t.ViewInstanceIds.Where(i => i != removed).ToList();
+        return left.Count switch
+        {
+            0 => null,
+            1 => new DockLeaf(left[0]),
+            _ => new DockTabs(left, Math.Min(t.ActiveIndex, left.Count - 1)),
+        };
+    }
+
+    /// <summary>
+    /// 以目标视图当前所在的容器（单个叶子或整组标签页）为既有侧，按方位切分。
+    /// 保留容器整体，避免目标位于 tab 组时丢失同组其它视图。
+    /// </summary>
+    private static DockNode Split(DockNode existing, string addedId, DockSide side) => side switch
+    {
+        DockSide.Right => new DockSplit(
+            DockOrientation.Horizontal, 0.5, existing, new DockLeaf(addedId)),
+        DockSide.Left => new DockSplit(
+            DockOrientation.Horizontal, 0.5, new DockLeaf(addedId), existing),
+        DockSide.Bottom => new DockSplit(
+            DockOrientation.Vertical, 0.5, existing, new DockLeaf(addedId)),
+        DockSide.Top => new DockSplit(
+            DockOrientation.Vertical, 0.5, new DockLeaf(addedId), existing),
+        DockSide.Center => throw new InvalidOperationException(
+            "DockSide.Center is only valid for the first view; use a tab to co-locate"),
+        _ => throw new ArgumentOutOfRangeException(nameof(side)),
+    };
+}
