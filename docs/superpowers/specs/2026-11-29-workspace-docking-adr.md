@@ -50,8 +50,8 @@
 `spike/DockingProbe/` 是一个独立的 WPF `Exe` 工程：
 
 - `TargetFramework=net10.0-windows`、`PlatformTarget=x86`、`UseWPF=true`，与主程序一致。
-- `ApplicationManifest=app.manifest`，声明 **PerMonitorV2**；主程序目前没有 manifest，
-  默认只有 SystemAware（见 §4 指标 4）。
+- `ApplicationManifest=app.manifest`，声明 **PerMonitorV2**。主程序原先没有 manifest
+  （默认 SystemAware），已于 2026-11-30 补齐同名声明（见 §4 指标 4）。
 - 引用 `Dirkster.AvalonDock`（版本来自 `Directory.Packages.props`）。
 - **没有加入 `PeakCan.Host.slnx`**：探针是一次性诊断工具，加入解决方案只会拖慢常规构建。
   需要时单独构建：
@@ -147,8 +147,10 @@ spike/DockingProbe/bin/Release/net10.0-windows/DockingProbe.exe --trace-identity
 
 - 探针进程为 PerMonitorV2；窗口 DPI 实测 `144`（150%），WPF `DpiScale=1.50x1.50`。
 - 在 150% 下完成布局、浮动、停靠往返，无异常、无空布局；浮动窗口 DPI scale 也是 `1.50`。
-- 主程序当前**没有** `app.manifest`；探针不带 manifest 时实测为 `SystemAware`。为了多显示器
-  DPI 正确性，Task 5 必须为主程序补 PerMonitorV2 manifest，并重新跑本指标。
+- 主程序原先**没有** `app.manifest`（探针不带 manifest 时实测为 `SystemAware`）。该缺口已于
+  2026-11-30 补齐：`src/PeakCan.Host.App/app.manifest` 声明 PerMonitorV2，csproj 通过
+  `<ApplicationManifest>` 引用，Release 构建产物内可检出 `PerMonitorV2` 字符串。主程序在
+  双屏/混合 DPI 下的**运行时行为仍未验证**（需 H4 人工执行）。
 
 **未验证（必须人工补验）**
 
@@ -198,7 +200,7 @@ spike/DockingProbe/bin/Release/net10.0-windows/DockingProbe.exe --trace-identity
    `Window.GetWindow(view)` **不能**用来判断当前宿主；应使用 `PresentationSource.FromVisual(view)`
    或浮动控制宿主的 `Content` 根视觉树。
 5. **主程序补 PerMonitorV2 manifest**。没有 manifest 时进程是 SystemAware，
-   跨显示器缩放会不正确。
+   跨显示器缩放会不正确。**已于 2026-11-30 补齐**（`src/PeakCan.Host.App/app.manifest`）。
 6. **空浮动窗清理**：`SelfTestRunner` 先调用 `LayoutContent.Dock()`（未成功）再调用
    `DockAllFloatingWindows()` 的序列后，实测会残留一个**不可见**的
    `LayoutAnchorableFloatingWindow` 模型和 `LayoutAnchorableFloatingWindowControl`
@@ -471,6 +473,8 @@ spike/DockingProbe/bin/Release/net10.0-windows/DockingProbe.exe --control-remoun
 的 H1–H9 当前人工项签字为 0/6、真实路径子项 0/5，其中多显示器 / 混合 DPI 与真实应用路径在
 `AppShell` 接入前无法执行。
 
-**下一步**：先接最小工作台（`DockModel` + `AvalonDockWorkspaceHost`）到 `AppShell` 并补
-PerMonitorV2 manifest，再在双屏环境完成 H3（混合 DPI）/ H4 与 H1 / H2 / H5 / H6 / H7 / H8 的真实路径；
-任一失败按 §8 回退（先 5.0.2，再自研简化停靠器并修订总 spec §4.2）。
+**下一步**：PerMonitorV2 manifest 已补（2026-11-30）。接着把最小工作台
+（`DockModel` + `AvalonDockWorkspaceHost`）接入 `AppShell`——注意现有主区/右栏是两套
+`TabControl`，靠绝对索引维持快捷键与可见性持久化，接入需先设计兼容或迁移路径（属总 spec
+§12.2 第 1 批）。接入后再在双屏环境完成 H3（混合 DPI）/ H4 与 H1 / H2 / H5 / H6 / H7 / H8
+的真实路径；任一失败按 §8 回退（先 5.0.2，再自研简化停靠器并修订总 spec §4.2）。

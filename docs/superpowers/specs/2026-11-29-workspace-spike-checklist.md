@@ -42,7 +42,7 @@
 | B2 | .NET 10 兼容（452 类型加载、窗口真实显示） | 已自动验证 | Task 3；HEAD `--selftest` PASS `net10-assembly-load` / `net10-window-shown` | — |
 | B3 | 同一 View 跨普通 Window 重挂载（`ReferenceEquals`） | 已自动验证 | Task 3；HEAD `--selftest` PASS `remount-direct-window-referenceequals` | 程序化路径，不含鼠标拖拽 |
 | B4 | AvalonDock Float → DockAll 同实例回停 | 已自动验证 | Task 3/5；HEAD `--selftest` PASS `float-dock-referenceequals` | 必须用 `DockAllFloatingWindows()`，单内容 `Dock()` 实测无效 |
-| B5 | DPI 150% 单屏（DpiScale 1.50、无异常） | 已自动验证 | Task 3；HEAD `--selftest` PASS `dpi-150-single-monitor` | **主程序无 PerMonitorV2 manifest**；真实应用 DPI 行为未覆盖 |
+| B5 | DPI 150% 单屏（DpiScale 1.50、无异常） | 已自动验证 | Task 3；HEAD `--selftest` PASS `dpi-150-single-monitor` | 探针带 PerMonitorV2 manifest；**主程序 manifest 已于 2026-11-30 补齐**（`src/PeakCan.Host.App/app.manifest` + csproj `ApplicationManifest`），但真实应用在双屏/混合 DPI 下的行为仍未人工验证 |
 | B6 | 多显示器拖出/拖回 | **未验证** | HEAD `--selftest` UNVERIFIED `multi-monitor-drag` | 本机仅 1 台显示器，需双屏环境 |
 | B7 | 许可为 Ms-PL（非 MIT） | 已自动验证（许可文本） | Task 3；HEAD `--selftest` PASS `license`，两包 LICENSE SHA-256 一致 | 用户已口头接受，**书面确认待补** |
 | B8 | 真实 `TraceView` Float/停回实例保活 | 已自动验证 | Task 5；HEAD `--trace-identity` PASS `trace-attach/float/dock-referenceidentity` | 程序化路径；真实鼠标拖拽仅人工 |
@@ -119,7 +119,8 @@
   - 拖动/拉伸时窗口尺寸连续变化，无突然跳变、无越界到不可见。
   - 停回后主窗口布局不塌陷、尺寸正常。
 - **当前状态**：150% 单屏程序化路径**已自动验证**（B5）；真实鼠标拖动 = **仅人工**。
-  **限定：主程序尚未补 PerMonitorV2 manifest**（Task 5 偏差），真实应用 DPI 行为**不在探针覆盖范围内**。
+  **主程序 PerMonitorV2 manifest 已于 2026-11-30 补齐**（Task 5 遗留缺口），但真实应用在
+  双屏/混合 DPI 下的行为**仍需人工验证**（H4），不在探针覆盖范围内。
 
 ### H4. 副屏拖出后断开副屏，窗口可唤回主屏
 

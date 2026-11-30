@@ -66,6 +66,10 @@
          Master SVG + per-size PNGs are siblings in Assets/ for
          other surfaces (README, OG card, vault placeholder). -->
     <ApplicationIcon>Assets\peakcan-host-logo.ico</ApplicationIcon>
+    <!-- 工作台停靠（总 spec §12.1）：多显示器 / 混合 DPI 下浮动窗必须按所在屏
+         缩放渲染。WPF 默认 SystemAware 会在副屏模糊或尺寸跳变，故声明
+         PerMonitorV2（内容见 app.manifest）。 -->
+    <ApplicationManifest>app.manifest</ApplicationManifest>
   </PropertyGroup>
 
   <!-- v3.48.2 PATCH: ship the brand assets for non-runtime uses (README
