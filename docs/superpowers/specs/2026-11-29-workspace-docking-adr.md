@@ -1,6 +1,6 @@
 # ADR: 工作台停靠库选型（AvalonDock）
 
-- **状态**: **Accepted (自动化部分)** — 自动化项按预期为 **20 PASS + 1 UNVERIFIED**，并非全线绿：定向单测 45/45 引用 Task 报告，**未在 HEAD `b37bb0c3` 重跑**；探针于 HEAD `b37bb0c3` 各跑一次，`--selftest` 8 PASS + 1 UNVERIFIED（`multi-monitor-drag`）、`--trace-identity` 8/8、`--control-remount` 4/4。**多显示器指标未验证**（本机仅 1 台显示器，需双屏人工验收）；Ms-PL 已获用户口头接受，待书面确认。完整切片通过仍需 `2026-11-29-workspace-spike-checklist.md` 的 H1–H9 验收（自动项按证据、人工项及真实路径子项签字）。
+- **状态**: **Accepted (自动化部分)** — 自动化项按预期为 **20 PASS + 1 UNVERIFIED**，并非全线绿：定向单测 45/45 引用 Task 报告，**未在 HEAD `b37bb0c3` 重跑**；探针于 HEAD `b37bb0c3` 各跑一次，`--selftest` 8 PASS + 1 UNVERIFIED（`multi-monitor-drag`）、`--trace-identity` 8/8、`--control-remount` 4/4。**多显示器指标未人工验收**（本机自 2026-11-30 起已具备双屏 150%/100%，程序化路径见 `--mixed-dpi-drag` 8/8，但真实鼠标拖拽仍待人工）；Ms-PL 已获用户口头接受，待书面确认。完整切片通过仍需 `2026-11-29-workspace-spike-checklist.md` 的 H1–H9 验收（自动项按证据、人工项及真实路径子项签字）。
 - **日期**: 2026-11-29
 - **决策范围**: 总 spec `2026-11-29-canoe-workspace-design.md` §4.2 Workspace Dock Controller 的技术底座
 - **相关任务**: Task 3（停靠库评估）、Task 5（`IWorkspaceDockHost` 适配器）、Task 6（WebView2 / ScottPlot 重挂载验证）
@@ -154,9 +154,25 @@ spike/DockingProbe/bin/Release/net10.0-windows/DockingProbe.exe --trace-identity
 
 **未验证（必须人工补验）**
 
-- 本机只有 **1 台显示器**，无法验证"拖出到副屏再拖回"。
-- 未验证跨不同缩放比（例如主屏 150% + 副屏 100%）的 DPI 切换、文字清晰度、窗口边界钳制。
-- 未执行真实鼠标拖拽（UI Automation 或人工）。`Float()` 是程序化路径，不等于拖拽路径。
+- 真实鼠标拖拽（UI Automation 或人工）仍未签字。`Float()` 是程序化路径，不等于拖拽路径。
+- 运行时修改缩放、断开副屏后的窗口唤回（H4）未验证。
+
+**环境变更（2026-11-30）**：本机已从单屏变为双屏——主屏 BOE 2560×1600 @150%，
+副屏 RTK2555 1920×1080 @100%（探针 PerMonitorV2 实测 `monitorCount=2`、`dpi=144x144` / `dpi=96x96`）。
+原先"本机只有 1 台显示器"的前提不再成立。
+
+**混合 DPI 程序化诊断（`--mixed-dpi-drag`，commit `130e2095`，8/8 PASS）**
+
+- 反射调用库 `DragService.UpdateMouseLocation`（真实拖拽走的同一条判定路径），
+  把浮动窗搬到 100% 副屏后测量主屏宿主命中、overlay 定位与 drop target 枚举。
+- baseline（浮动窗在主屏）与 mixed（浮动窗在副屏）结果**完全一致**：`managerHit=True`、
+  `overlayVisible=True`、overlay 对齐主窗客户区、5 个 drop target 矩形逐字节相同。
+- 决定性用例：浮动窗在副屏时，鼠标落在主屏 5 个图标中心（DIP×1.5 转物理），**5/5 命中 target**。
+- **限定**：程序化调用绕过了 Windows 的模态移动循环（`WM_ENTERSIZEMOVE`/`WM_MOVING`/`WM_EXITSIZEMOVE`），
+  因此该结果**不能**替代真实鼠标拖拽验收。库源码注释（issue #587）指出跨不同 DPI 显示器拖拽
+  可能让该模态循环异常结束，这条风险仍须人工路径确认。
+- 交互探针已加 `DragDiagnostics`：记录上述 Win32 消息与库内部状态。用户实测日志显示
+  消息序列完整、合并层跟随主窗口移动，**未复现缺陷**。
 
 人工验收步骤见 §9。
 
@@ -266,7 +282,7 @@ spike/DockingProbe/bin/Release/net10.0-windows/DockingProbe.exe --control-remoun
 ```
 
 实测环境：Windows 11 build 26300；探针 x86；AvalonDock 5.1.0；WebView2 Runtime
-`158.0.4370.45`；单显示器 150%。
+`158.0.4370.45`；主屏 150%（本节 Task 6 实测时本机为单显示器；2026-11-30 起为双屏 150%/100%）。
 
 #### 5.2.1 修复前实测
 

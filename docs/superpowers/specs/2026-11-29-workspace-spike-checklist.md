@@ -43,7 +43,7 @@
 | B3 | 同一 View 跨普通 Window 重挂载（`ReferenceEquals`） | 已自动验证 | Task 3；HEAD `--selftest` PASS `remount-direct-window-referenceequals` | 程序化路径，不含鼠标拖拽 |
 | B4 | AvalonDock Float → DockAll 同实例回停 | 已自动验证 | Task 3/5；HEAD `--selftest` PASS `float-dock-referenceequals` | 必须用 `DockAllFloatingWindows()`，单内容 `Dock()` 实测无效 |
 | B5 | DPI 150% 单屏（DpiScale 1.50、无异常） | 已自动验证 | Task 3；HEAD `--selftest` PASS `dpi-150-single-monitor` | 探针带 PerMonitorV2 manifest；**主程序 manifest 已于 2026-11-30 补齐**（`src/PeakCan.Host.App/app.manifest` + csproj `ApplicationManifest`），但真实应用在双屏/混合 DPI 下的行为仍未人工验证 |
-| B6 | 多显示器拖出/拖回 | **未验证** | HEAD `--selftest` UNVERIFIED `multi-monitor-drag` | 本机仅 1 台显示器，需双屏环境 |
+| B6 | 多显示器拖出/拖回 | **仅人工** | HEAD `--selftest` UNVERIFIED `multi-monitor-drag`；新增 `--mixed-dpi-drag` 程序化诊断 8/8 PASS | 本机已具备双屏（主 150% / 副 100%）；程序化路径见 B16，真实鼠标拖拽仍需人工（H4） |
 | B7 | 许可为 Ms-PL（非 MIT） | 已自动验证（许可文本） | Task 3；HEAD `--selftest` PASS `license`，两包 LICENSE SHA-256 一致 | 用户已口头接受，**书面确认待补** |
 | B8 | 真实 `TraceView` Float/停回实例保活 | 已自动验证 | Task 5；HEAD `--trace-identity` PASS `trace-attach/float/dock-referenceidentity` | 程序化路径；真实鼠标拖拽仅人工 |
 | B9 | `BatchAppended` 订阅数移动前后保持 1 | 已自动验证 | Task 5；HEAD `--trace-identity` PASS `trace-batchappended-subscriptions`（baseline/float/dock = 1/1/1） | 探针反射统计事件订阅者，仅诊断手段 |
@@ -53,9 +53,14 @@
 | B13 | WebView2 导航失败可重试、不假报就绪 | 已自动验证 | Task 6；HEAD `--control-remount` PASS `scriptview-navigation-failure-retry` | 仅覆盖 `NavigationCompleted(IsSuccess=false)`；渲染进程崩溃模态未覆盖 |
 | B14 | ScottPlot 裸控件移动后数据/缩放/渲染保留 | 已自动验证 | Task 6；HEAD `--control-remount` PASS `scottplot-remount-state`（引用、1/1/1、200/200/200、轴范围、PNG 哈希、彩色像素一致） | 裸 `WpfPlot` + 生产 `PopulatePlot`；**不是**完整 `TraceViewerView` 窗口 |
 | B15 | `PopulatePlot` 幂等（不新增曲线、不重置用户缩放） | 已自动验证 | Task 6；HEAD `--control-remount` PASS `scottplot-populate-idempotent` + 单测 | — |
+| B16 | 混合 DPI：浮动窗在 100% 副屏时，主屏宿主的命中/overlay/target | 已自动验证（程序化路径） | HEAD `--mixed-dpi-drag` 8/8 PASS（commit `130e2095`）：`hit-icon-centers` 5/5 命中 | 反射调用 `DragService.UpdateMouseLocation`，**不含**真实鼠标的模态移动循环；真实拖拽仍见 H4 |
 
 **探针小计：20 PASS / 21 checks，1 UNVERIFIED（B6 多显示器）。**
 `--selftest` 在本机**按设计退出码为 1（partial）**，因为 B6 未验证；这不等于失败。任何 PASS→FAIL 或 `--selftest` 退出码 2 才是失败。
+
+**环境变更（2026-11-30）**：本机已从单屏变为双屏——主屏 BOE 2560×1600 @150%，副屏 RTK2555
+1920×1080 @100%（探针 PerMonitorV2 实测 `monitorCount=2`、`dpi=144x144` / `dpi=96x96`）。
+因此 B6 的"环境不具备"前提已消失；但**真实鼠标拖拽路径仍未人工签字**，故 B6 状态改为「仅人工」而非「已自动验证」。
 
 ---
 
@@ -63,7 +68,7 @@
 
 > 执行载体分三类：
 > - **P = 交互探针**（现在可执行）：`spike/DockingProbe/bin/Release/net10.0-windows/DockingProbe.exe`（无参数）。
-> - **D = 双屏环境**（当前本机不可执行）：需至少 2 台显示器，其中一台 150%，另一台不同缩放比。
+> - **D = 双屏环境**（自 2026-11-30 起本机已具备）：2 台显示器，主屏 150%、副屏 100%。
 > - **R = 真实应用**（当前不可执行）：停靠壳尚未接入 `AppShell`，接入后按下列路径执行。
 >
 > 真实鼠标拖拽的空白：探针的 `Float` / `Dock` 按钮是程序化路径；`CanFloat=true` 时
@@ -135,7 +140,22 @@
   - 断开副屏后进程不崩溃、不无响应。
   - 浮动窗能出现在主屏可见区域内，或能通过 `Dock` 停回主窗口。
   - 重新连接副屏后窗口位置合理，不丢失内容与状态。
-- **当前状态**：**未验证，需双屏环境。** 本机只有 1 台显示器，`--selftest` 对应检查为 UNVERIFIED（B6）。
+- **当前状态**：**未验证（双屏环境现已具备，仍待人工执行）。** 本机自 2026-11-30 起为双屏
+  （主 150% / 副 100%），`--selftest` 的 `multi-monitor-drag` 因未执行人工步骤仍报 UNVERIFIED（B6）；
+  `--mixed-dpi-drag` 已覆盖程序化的"浮动窗在副屏 → 主屏命中判定"（B16，8/8），
+  但**不含**断开副屏、真实鼠标模态移动循环、运行时 DPI 切换，故不能替代本项。
+
+### H4a. 副屏浮动窗拖回主窗时合并图标不显示（用户实测反馈）
+
+- **载体**：P（交互探针，双屏环境，现已可执行）
+- **现象（2026-11-30 用户报告）**：浮动窗在 100% 副屏时，拖回 150% 主窗"无合并图标"。
+- **诊断结论**：**未复现为缺陷**。探针实测三次拖拽的 `WM_MOVING` / `WM_EXITSIZEMOVE` 序列完整，
+  合并层（overlay）始终跟随**主窗口**移动（主窗被拖到副屏时 overlay 也在副屏，尺寸 ÷1.5 属正常缩放），
+  最后一次松手命中 `DockingManagerDropTarget`。程序化诊断（B16）同样全绿。
+- **解释**：合并图标只画在**目标窗口**上。浮动窗在副屏、主窗在主屏时，须把鼠标移到主窗上方图标才出现。
+- **复验方式**：交互探针顶部有「保存日志」按钮；拖拽过程会记录 Win32 移动消息、库内部
+  `host/overlay/dropTarget` 状态、鼠标物理坐标与主窗矩形，写入
+  `bin/Release/net10.0-windows/drag-diagnostics.log`。
 
 ### H5. WebView2 编辑器移动后内容与光标保留
 
@@ -264,7 +284,8 @@ DockingProbe.exe --control-remount --out <json>   # 4/4 PASS；退出码 0
 - 现在可在交互探针执行、可签字：H3（150% 单屏）。H1 的**探针拖拽路径**只能签"库拖拽机制"——交互探针承载的是
   `ProbeView` / `ProbeViewModel`（`ProbeWindow.cs:28-35`），**不是** `TraceView` / `TraceViewModel`；
   H1 的"TraceViewModel 身份不变"判据只有 B8/B9 的程序化运行覆盖真实 `TraceView`，**不能**用探针拖拽签。
-- 需双屏环境：H4、H3 的混合 DPI 部分。
+- 需双屏环境：H4、H4a、H3 的混合 DPI 部分。**该环境自 2026-11-30 起已具备**（主 150% / 副 100%），
+  这些项从"环境阻塞"变为"待人工执行"。
 - 需真实应用接入后才能执行：H1（真实 Trace 鼠标拖拽）、H2、H5、H6、H7、H8（字面只读）。
 - H9 可直接按 JSON 往返执行，但核心断言已自动覆盖，人工只需扫一眼结果。
 
@@ -303,7 +324,8 @@ DockingProbe.exe --control-remount --out <json>   # 4/4 PASS；退出码 0
 - 真实应用工作台的停靠接入（`AppShell` 未改）——它阻塞 H1（真实 Trace）/ H2 / H5 / H6 / H7 / H8（字面只读）的真实路径。
 - 完整 `TraceViewerView`（顶级 `Window`）接入工作台——它阻塞 H6 的完整窗口路径。
 - 真实鼠标拖拽路径（H1 / H5 / H6）——本切片全部为程序化 Float→DockAll，真实拖拽仍须人工。
-- 多显示器 / 混合 DPI / 运行时修改缩放（H4、H3 混合 DPI 部分）。
+- 多显示器 / 混合 DPI / 运行时修改缩放（H4、H4a、H3 混合 DPI 部分）——环境已具备（双屏 150%/100%），
+  程序化路径已由 `--mixed-dpi-drag` 覆盖（B16），但真实鼠标拖拽与断屏唤回仍须人工。
 - 百万帧真实应用性能（H7）。
 
 **以下才是本切片明确不覆盖、也不属于当前验收必需项的范围：**
