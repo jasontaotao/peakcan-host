@@ -1,6 +1,6 @@
 # ADR: 工作台停靠库选型（AvalonDock）
 
-- **状态**: Proposed — 待用户确认 Ms-PL 与多显示器人工验收（Ms-PL 已获用户口头接受，待书面确认；多显示器指标未验证）
+- **状态**: **Accepted (自动化部分)** — 自动化项在 HEAD `b37bb0c3` 全绿（定向单测 45/45；探针 `--selftest` 8 PASS + 1 UNVERIFIED、`--trace-identity` 8/8、`--control-remount` 4/4）。**多显示器指标未验证**（本机仅 1 台显示器，需双屏人工验收）；Ms-PL 已获用户口头接受，待书面确认。完整切片通过仍需 `2026-11-29-workspace-spike-checklist.md` 的 H1–H9 人工签字。
 - **日期**: 2026-11-29
 - **决策范围**: 总 spec `2026-11-29-canoe-workspace-design.md` §4.2 Workspace Dock Controller 的技术底座
 - **相关任务**: Task 3（停靠库评估）、Task 5（`IWorkspaceDockHost` 适配器）、Task 6（WebView2 / ScottPlot 重挂载验证）
