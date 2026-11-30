@@ -14,7 +14,10 @@ public sealed record LayoutStateDto(
     // 非紧凑、全部主标签可见（行为与升级前一致）。
     [property: JsonPropertyName("compactTables")] bool CompactTables = false,
     // 可见主标签的 key 串（如 "TDR"）；null = 全部可见。
-    [property: JsonPropertyName("visibleMainTabs")] string? VisibleMainTabs = null);
+    [property: JsonPropertyName("visibleMainTabs")] string? VisibleMainTabs = null,
+    // 停靠树快照（§5.3）。null = 旧版 layout.json 或首次启动，走目录默认布局。
+    // 注意：本字段是布局快照，不是 §8 的版本化工作区文件（§8.3a）。
+    [property: JsonPropertyName("dockLayout")] string? DockLayoutJson = null);
 
 /// <summary>P2-6: AppShell 内布局持久化（右栏宽 / 主右 tab 选中项）到
 /// <c>%APPDATA%/PeakCan.Host/layout.json</c>。镜像 <see cref="WindowStateStore"/>

@@ -120,14 +120,15 @@ public sealed partial class AppShellViewModel
     // ====================================================================
 
     [RelayCommand]
-    private void ShowScript() => TrySelectMainTab(ScriptTabIndex);
+    private void ShowScript() => TryNavigate("script");
 
     /// <summary>Ctrl+5：未注入 XcpViewModel 时 MainTabs 只有 4 项，命令不可用。</summary>
     [RelayCommand(CanExecute = nameof(CanShowXcp))]
     private void ShowXcp()
     {
         if (!CanShowXcp()) return;
-        TrySelectMainTab(XcpTabIndex);
+        // 与其余导航同口径：按稳定 ID 解析，不写死下标（标签可重排）。
+        TryNavigate("xcp.realtime");
     }
 
     private bool CanShowXcp() => HasXcpTab;

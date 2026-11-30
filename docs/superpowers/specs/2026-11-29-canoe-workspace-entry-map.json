@@ -3,587 +3,733 @@
   "entries": [
     {
       "oldEntryId": "click:OnExit",
-      "sourceEvidence": "AppShell.xaml:85",
+      "sourceEvidence": "AppShell.xaml:86",
       "entryKind": "menu",
       "newLocation": "command:exit",
       "ownerSpec": "total",
-      "verification": "AppShellViewModelTests"
+      "verification": "AppLifecycleShutdownTests",
+      "currentLocation": "command:exit",
+      "migrationStatus": "migrated"
     },
     {
       "oldEntryId": "cmd:ActivateCommand",
-      "sourceEvidence": "AppShell.xaml:125",
+      "sourceEvidence": "AppShell.xaml:126",
       "entryKind": "menu",
       "newLocation": "command:window-activate",
       "ownerSpec": "total",
-      "verification": "WindowHostServiceTests"
+      "verification": "WindowHostServiceTests",
+      "currentLocation": "command:window-activate",
+      "migrationStatus": "migrated"
     },
     {
       "oldEntryId": "cmd:ClearRecentSessions",
-      "sourceEvidence": "AppShell.xaml:83",
+      "sourceEvidence": "AppShell.xaml:84",
       "entryKind": "menu",
       "newLocation": "command:clear-recent",
       "ownerSpec": "total",
-      "verification": "13.2#7"
+      "verification": "13.2#7",
+      "currentLocation": "command:clear-recent",
+      "migrationStatus": "migrated"
     },
     {
       "oldEntryId": "cmd:Connect",
-      "sourceEvidence": "AppShell.xaml:153",
+      "sourceEvidence": "AppShell.xaml:154",
       "entryKind": "toolbar",
       "newLocation": "command:connect",
       "ownerSpec": "total",
-      "verification": "13.2#8"
+      "verification": "13.2#8",
+      "currentLocation": "command:connect",
+      "migrationStatus": "migrated"
     },
     {
       "oldEntryId": "cmd:Disconnect",
-      "sourceEvidence": "AppShell.xaml:188",
+      "sourceEvidence": "AppShell.xaml:189",
       "entryKind": "toolbar",
       "newLocation": "command:disconnect",
       "ownerSpec": "total",
-      "verification": "13.2#8"
+      "verification": "13.2#8",
+      "currentLocation": "command:disconnect",
+      "migrationStatus": "migrated"
     },
     {
       "oldEntryId": "cmd:IsRecordingPanelOpen",
-      "sourceEvidence": "AppShell.xaml:190",
+      "sourceEvidence": "AppShell.xaml:191",
       "entryKind": "toolbar",
       "newLocation": "view:record",
       "ownerSpec": "total",
-      "verification": "13.2#4"
+      "verification": "13.2#4",
+      "currentLocation": "panel:recording",
+      "migrationStatus": "pending"
     },
     {
       "oldEntryId": "cmd:NewScript",
-      "sourceEvidence": "AppShell.xaml:68",
+      "sourceEvidence": "AppShell.xaml:69",
       "entryKind": "menu",
       "newLocation": "command:new-script",
       "ownerSpec": "total",
-      "verification": "13.2#8"
+      "verification": "AppShellShortcutTests",
+      "currentLocation": "command:new-script",
+      "migrationStatus": "migrated"
     },
     {
       "oldEntryId": "cmd:OpenConnectionSettings",
-      "sourceEvidence": "AppShell.xaml:134",
+      "sourceEvidence": "AppShell.xaml:135",
       "entryKind": "toolbar",
       "newLocation": "modal:connection",
       "ownerSpec": "total",
-      "verification": "13.2#13"
+      "verification": "13.2#13",
+      "currentLocation": "modal:connection",
+      "migrationStatus": "migrated"
     },
     {
       "oldEntryId": "cmd:OpenDbc",
-      "sourceEvidence": "AppShell.xaml:63",
+      "sourceEvidence": "AppShell.xaml:64",
       "entryKind": "menu",
       "newLocation": "command:open-dbc",
       "ownerSpec": "total",
-      "verification": "13.2#7"
+      "verification": "AppShellViewModelTests",
+      "currentLocation": "command:open-dbc",
+      "migrationStatus": "migrated"
     },
     {
       "oldEntryId": "cmd:OpenMultiFrame",
-      "sourceEvidence": "AppShell.xaml:115",
+      "sourceEvidence": "AppShell.xaml:116",
       "entryKind": "menu",
       "newLocation": "view:multiframe",
       "ownerSpec": "total",
-      "verification": "13.2#9"
+      "verification": "13.2#9",
+      "currentLocation": "window:MultiFrame",
+      "migrationStatus": "pending"
     },
     {
       "oldEntryId": "cmd:OpenRecentSessionCommand",
-      "sourceEvidence": "AppShell.xaml:76",
+      "sourceEvidence": "AppShell.xaml:77",
       "entryKind": "menu",
       "newLocation": "command:open-recent-session",
       "ownerSpec": "total",
-      "verification": "13.2#7"
+      "verification": "13.2#7",
+      "currentLocation": "command:open-recent-session",
+      "migrationStatus": "migrated"
     },
     {
       "oldEntryId": "cmd:OpenSecOcSettings",
-      "sourceEvidence": "AppShell.xaml:143",
+      "sourceEvidence": "AppShell.xaml:144",
       "entryKind": "toolbar",
       "newLocation": "modal:secoc",
       "ownerSpec": "total",
-      "verification": "13.2#13"
+      "verification": "13.2#13",
+      "currentLocation": "modal:secoc",
+      "migrationStatus": "migrated"
     },
     {
       "oldEntryId": "cmd:OpenSession",
-      "sourceEvidence": "AppShell.xaml:65",
+      "sourceEvidence": "AppShell.xaml:66",
       "entryKind": "menu",
       "newLocation": "command:open-session",
       "ownerSpec": "total",
-      "verification": "13.2#7"
+      "verification": "13.2#7",
+      "currentLocation": "command:open-session",
+      "migrationStatus": "migrated"
     },
     {
       "oldEntryId": "cmd:SaveCurrent",
-      "sourceEvidence": "AppShell.xaml:69",
+      "sourceEvidence": "AppShell.xaml:70",
       "entryKind": "menu",
       "newLocation": "command:save-current",
       "ownerSpec": "total",
-      "verification": "13.2#8"
+      "verification": "AppShellShortcutTests",
+      "currentLocation": "command:save-current",
+      "migrationStatus": "migrated"
     },
     {
       "oldEntryId": "cmd:SaveScriptAs",
-      "sourceEvidence": "AppShell.xaml:70",
+      "sourceEvidence": "AppShell.xaml:71",
       "entryKind": "menu",
       "newLocation": "command:save-script-as",
       "ownerSpec": "total",
-      "verification": "13.2#8"
+      "verification": "AppShellShortcutTests",
+      "currentLocation": "command:save-script-as",
+      "migrationStatus": "migrated"
     },
     {
       "oldEntryId": "cmd:SaveSession",
-      "sourceEvidence": "AppShell.xaml:72",
+      "sourceEvidence": "AppShell.xaml:73",
       "entryKind": "menu",
       "newLocation": "command:save-session",
       "ownerSpec": "total",
-      "verification": "13.2#7"
+      "verification": "13.2#7",
+      "currentLocation": "command:save-session",
+      "migrationStatus": "migrated"
     },
     {
       "oldEntryId": "cmd:ShowBenchPanel",
-      "sourceEvidence": "AppShell.xaml:97",
+      "sourceEvidence": "AppShell.xaml:98",
       "entryKind": "menu",
       "newLocation": "view:bench",
       "ownerSpec": "total",
-      "verification": "13.2#2"
+      "verification": "13.2#2",
+      "currentLocation": "window:BenchPanel",
+      "migrationStatus": "pending"
     },
     {
       "oldEntryId": "cmd:ShowDbc",
-      "sourceEvidence": "AppShell.xaml:91",
+      "sourceEvidence": "AppShell.xaml:92",
       "entryKind": "menu",
       "newLocation": "view:dbc",
       "ownerSpec": "total",
-      "verification": "AppShellShortcutTests"
+      "verification": "AppShellViewLayoutTests",
+      "currentLocation": "view:dbc",
+      "migrationStatus": "migrated"
     },
     {
       "oldEntryId": "cmd:ShowEcuScriptEditor",
-      "sourceEvidence": "AppShell.xaml:114",
+      "sourceEvidence": "AppShell.xaml:115",
       "entryKind": "menu",
       "newLocation": "view:ecu.editor",
       "ownerSpec": "total",
-      "verification": "13.2#12"
+      "verification": "13.2#12",
+      "currentLocation": "window:EcuScriptEditor",
+      "migrationStatus": "pending"
     },
     {
       "oldEntryId": "cmd:ShowHil",
-      "sourceEvidence": "AppShell.xaml:96",
+      "sourceEvidence": "AppShell.xaml:97",
       "entryKind": "menu",
       "newLocation": "view:hil",
       "ownerSpec": "total",
-      "verification": "13.2#8"
+      "verification": "AppShellViewModelTests",
+      "currentLocation": "window:Hil",
+      "migrationStatus": "pending"
     },
     {
       "oldEntryId": "cmd:ShowReplay",
-      "sourceEvidence": "AppShell.xaml:98",
+      "sourceEvidence": "AppShell.xaml:99",
       "entryKind": "menu",
       "newLocation": "view:replay",
       "ownerSpec": "total",
-      "verification": "AppShellShortcutTests"
+      "verification": "AppShellViewLayoutTests",
+      "currentLocation": "view:replay",
+      "migrationStatus": "migrated"
     },
     {
       "oldEntryId": "cmd:ShowScript",
-      "sourceEvidence": "AppShell.xaml:100",
+      "sourceEvidence": "AppShell.xaml:101",
       "entryKind": "menu",
       "newLocation": "view:script",
       "ownerSpec": "total",
-      "verification": "AppShellShortcutTests"
+      "verification": "AppShellShortcutTests",
+      "currentLocation": "view:script",
+      "migrationStatus": "migrated"
     },
     {
       "oldEntryId": "cmd:ShowSend",
-      "sourceEvidence": "AppShell.xaml:92",
+      "sourceEvidence": "AppShell.xaml:93",
       "entryKind": "menu",
       "newLocation": "view:send",
       "ownerSpec": "total",
-      "verification": "AppShellShortcutTests"
+      "verification": "AppShellViewModelTests",
+      "currentLocation": "view:send",
+      "migrationStatus": "migrated"
     },
     {
       "oldEntryId": "cmd:ShowSignals",
-      "sourceEvidence": "AppShell.xaml:93",
+      "sourceEvidence": "AppShell.xaml:94",
       "entryKind": "menu",
       "newLocation": "view:signal.data",
       "ownerSpec": "total",
-      "verification": "AppShellShortcutTests"
+      "verification": "AppShellViewModelTests",
+      "currentLocation": "view:signal.data",
+      "migrationStatus": "migrated"
     },
     {
       "oldEntryId": "cmd:ShowStats",
-      "sourceEvidence": "AppShell.xaml:94",
+      "sourceEvidence": "AppShell.xaml:95",
       "entryKind": "menu",
       "newLocation": "view:stats",
       "ownerSpec": "total",
-      "verification": "AppShellShortcutTests"
+      "verification": "AppShellViewModelTests",
+      "currentLocation": "view:stats",
+      "migrationStatus": "migrated"
     },
     {
       "oldEntryId": "cmd:ShowTrace",
-      "sourceEvidence": "AppShell.xaml:90",
+      "sourceEvidence": "AppShell.xaml:91",
       "entryKind": "menu",
       "newLocation": "view:trace",
       "ownerSpec": "total",
-      "verification": "AppShellShortcutTests"
+      "verification": "AppShellViewLayoutTests",
+      "currentLocation": "view:trace",
+      "migrationStatus": "migrated"
     },
     {
       "oldEntryId": "cmd:ShowTraceViewer",
-      "sourceEvidence": "AppShell.xaml:113",
+      "sourceEvidence": "AppShell.xaml:114",
       "entryKind": "menu",
       "newLocation": "view:traceviewer",
       "ownerSpec": "total",
-      "verification": "13.2#5"
+      "verification": "13.2#5",
+      "currentLocation": "window:TraceViewer",
+      "migrationStatus": "pending"
     },
     {
       "oldEntryId": "cmd:ShowUds",
-      "sourceEvidence": "AppShell.xaml:95",
+      "sourceEvidence": "AppShell.xaml:96",
       "entryKind": "menu",
       "newLocation": "view:uds.online",
       "ownerSpec": "total",
-      "verification": "13.2#3"
+      "verification": "13.2#3",
+      "currentLocation": "window:Uds",
+      "migrationStatus": "pending"
     },
     {
       "oldEntryId": "cmd:ShowXcp",
-      "sourceEvidence": "AppShell.xaml:101",
+      "sourceEvidence": "AppShell.xaml:102",
       "entryKind": "menu",
       "newLocation": "view:xcp.realtime",
       "ownerSpec": "total",
-      "verification": "AppShellShortcutTests"
+      "verification": "AppShellShortcutTests",
+      "currentLocation": "view:xcp.realtime",
+      "migrationStatus": "migrated"
     },
     {
       "oldEntryId": "key:Control+B",
-      "sourceEvidence": "AppShell.xaml:58",
+      "sourceEvidence": "AppShell.xaml:59",
       "entryKind": "shortcut",
       "newLocation": "view:replay#bookmark",
       "ownerSpec": "total",
-      "verification": "ReplayViewModelTests"
+      "verification": "AppShellShortcutLayoutTests",
+      "currentLocation": "view:replay#bookmark",
+      "migrationStatus": "migrated"
     },
     {
       "oldEntryId": "key:Control+D1",
-      "sourceEvidence": "AppShell.xaml:28",
+      "sourceEvidence": "AppShell.xaml:29",
       "entryKind": "shortcut",
       "newLocation": "view:trace",
       "ownerSpec": "total",
-      "verification": "AppShellShortcutTests"
+      "verification": "AppShellShortcutLayoutTests",
+      "currentLocation": "view:trace",
+      "migrationStatus": "migrated"
     },
     {
       "oldEntryId": "key:Control+D2",
-      "sourceEvidence": "AppShell.xaml:29",
+      "sourceEvidence": "AppShell.xaml:30",
       "entryKind": "shortcut",
       "newLocation": "view:dbc",
       "ownerSpec": "total",
-      "verification": "AppShellShortcutTests"
+      "verification": "AppShellShortcutLayoutTests",
+      "currentLocation": "view:dbc",
+      "migrationStatus": "migrated"
     },
     {
       "oldEntryId": "key:Control+D3",
-      "sourceEvidence": "AppShell.xaml:30",
+      "sourceEvidence": "AppShell.xaml:31",
       "entryKind": "shortcut",
       "newLocation": "view:replay",
       "ownerSpec": "total",
-      "verification": "AppShellShortcutTests"
+      "verification": "AppShellShortcutLayoutTests",
+      "currentLocation": "view:replay",
+      "migrationStatus": "migrated"
     },
     {
       "oldEntryId": "key:Control+D4",
-      "sourceEvidence": "AppShell.xaml:31",
+      "sourceEvidence": "AppShell.xaml:32",
       "entryKind": "shortcut",
       "newLocation": "view:script",
       "ownerSpec": "total",
-      "verification": "AppShellShortcutTests"
+      "verification": "AppShellShortcutLayoutTests",
+      "currentLocation": "view:script",
+      "migrationStatus": "migrated"
     },
     {
       "oldEntryId": "key:Control+D5",
-      "sourceEvidence": "AppShell.xaml:32",
+      "sourceEvidence": "AppShell.xaml:33",
       "entryKind": "shortcut",
       "newLocation": "view:xcp.realtime",
       "ownerSpec": "total",
-      "verification": "AppShellShortcutTests"
+      "verification": "AppShellShortcutLayoutTests",
+      "currentLocation": "view:xcp.realtime",
+      "migrationStatus": "migrated"
     },
     {
       "oldEntryId": "key:Control+E",
-      "sourceEvidence": "AppShell.xaml:40",
+      "sourceEvidence": "AppShell.xaml:41",
       "entryKind": "shortcut",
       "newLocation": "view:trace#export",
       "ownerSpec": "total",
-      "verification": "TraceViewModelTests"
+      "verification": "AppShellShortcutLayoutTests",
+      "currentLocation": "view:trace#export",
+      "migrationStatus": "migrated"
     },
     {
       "oldEntryId": "key:Control+L",
-      "sourceEvidence": "AppShell.xaml:38",
+      "sourceEvidence": "AppShell.xaml:39",
       "entryKind": "shortcut",
       "newLocation": "view:trace#clear",
       "ownerSpec": "total",
-      "verification": "TraceViewModelTests"
+      "verification": "AppShellShortcutLayoutTests",
+      "currentLocation": "view:trace#clear",
+      "migrationStatus": "migrated"
     },
     {
       "oldEntryId": "key:Control+Left",
-      "sourceEvidence": "AppShell.xaml:56",
+      "sourceEvidence": "AppShell.xaml:57",
       "entryKind": "shortcut",
       "newLocation": "view:replay#prev",
       "ownerSpec": "total",
-      "verification": "ReplayViewModelTests"
+      "verification": "AppShellShortcutLayoutTests",
+      "currentLocation": "view:replay#prev",
+      "migrationStatus": "migrated"
     },
     {
       "oldEntryId": "key:Control+N",
-      "sourceEvidence": "AppShell.xaml:49",
+      "sourceEvidence": "AppShell.xaml:50",
       "entryKind": "shortcut",
       "newLocation": "command:new-script",
       "ownerSpec": "total",
-      "verification": "AppShellShortcutTests"
+      "verification": "AppShellShortcutLayoutTests",
+      "currentLocation": "command:new-script",
+      "migrationStatus": "migrated"
     },
     {
       "oldEntryId": "key:Control+O",
-      "sourceEvidence": "AppShell.xaml:43",
+      "sourceEvidence": "AppShell.xaml:44",
       "entryKind": "shortcut",
       "newLocation": "command:open-session",
       "ownerSpec": "total",
-      "verification": "AppShellShortcutTests"
+      "verification": "AppShellShortcutLayoutTests",
+      "currentLocation": "command:open-session",
+      "migrationStatus": "migrated"
     },
     {
       "oldEntryId": "key:Control+P",
-      "sourceEvidence": "AppShell.xaml:39",
+      "sourceEvidence": "AppShell.xaml:40",
       "entryKind": "shortcut",
       "newLocation": "view:trace#pause",
       "ownerSpec": "total",
-      "verification": "TraceViewModelTests"
+      "verification": "AppShellShortcutLayoutTests",
+      "currentLocation": "view:trace#pause",
+      "migrationStatus": "migrated"
     },
     {
       "oldEntryId": "key:Control+R",
-      "sourceEvidence": "AppShell.xaml:42",
+      "sourceEvidence": "AppShell.xaml:43",
       "entryKind": "shortcut",
       "newLocation": "view:record#toggle",
       "ownerSpec": "total",
-      "verification": "13.2#4"
+      "verification": "AppShellShortcutLayoutTests",
+      "currentLocation": "panel:recording#toggle",
+      "migrationStatus": "pending"
     },
     {
       "oldEntryId": "key:Control+Right",
-      "sourceEvidence": "AppShell.xaml:57",
+      "sourceEvidence": "AppShell.xaml:58",
       "entryKind": "shortcut",
       "newLocation": "view:replay#next",
       "ownerSpec": "total",
-      "verification": "ReplayViewModelTests"
+      "verification": "AppShellShortcutLayoutTests",
+      "currentLocation": "view:replay#next",
+      "migrationStatus": "migrated"
     },
     {
       "oldEntryId": "key:Control+S",
-      "sourceEvidence": "AppShell.xaml:46",
+      "sourceEvidence": "AppShell.xaml:47",
       "entryKind": "shortcut",
       "newLocation": "command:save-current",
       "ownerSpec": "total",
-      "verification": "AppShellShortcutTests"
+      "verification": "AppShellShortcutLayoutTests",
+      "currentLocation": "command:save-current",
+      "migrationStatus": "migrated"
     },
     {
       "oldEntryId": "key:Control+Shift+D1",
-      "sourceEvidence": "AppShell.xaml:34",
+      "sourceEvidence": "AppShell.xaml:35",
       "entryKind": "shortcut",
       "newLocation": "view:send",
       "ownerSpec": "total",
-      "verification": "AppShellShortcutTests"
+      "verification": "AppShellShortcutLayoutTests",
+      "currentLocation": "view:send",
+      "migrationStatus": "migrated"
     },
     {
       "oldEntryId": "key:Control+Shift+D2",
-      "sourceEvidence": "AppShell.xaml:35",
+      "sourceEvidence": "AppShell.xaml:36",
       "entryKind": "shortcut",
       "newLocation": "view:signal.data",
       "ownerSpec": "total",
-      "verification": "AppShellShortcutTests"
+      "verification": "AppShellShortcutLayoutTests",
+      "currentLocation": "view:signal.data",
+      "migrationStatus": "migrated"
     },
     {
       "oldEntryId": "key:Control+Shift+D3",
-      "sourceEvidence": "AppShell.xaml:36",
+      "sourceEvidence": "AppShell.xaml:37",
       "entryKind": "shortcut",
       "newLocation": "view:stats",
       "ownerSpec": "total",
-      "verification": "AppShellShortcutTests"
+      "verification": "AppShellShortcutLayoutTests",
+      "currentLocation": "view:stats",
+      "migrationStatus": "migrated"
     },
     {
       "oldEntryId": "key:Control+Shift+S",
-      "sourceEvidence": "AppShell.xaml:47",
+      "sourceEvidence": "AppShell.xaml:48",
       "entryKind": "shortcut",
       "newLocation": "command:save-script-as",
       "ownerSpec": "total",
-      "verification": "AppShellShortcutTests"
+      "verification": "AppShellShortcutLayoutTests",
+      "currentLocation": "command:save-script-as",
+      "migrationStatus": "migrated"
     },
     {
       "oldEntryId": "pref:IsCompactTables",
-      "sourceEvidence": "AppShell.xaml:111",
+      "sourceEvidence": "AppShell.xaml:112",
       "entryKind": "menu",
       "newLocation": "pref:compact-tables",
       "ownerSpec": "total",
-      "verification": "AppShellViewLayoutTests"
+      "verification": "AppShellViewLayoutTests",
+      "currentLocation": "pref:compact-tables",
+      "migrationStatus": "migrated"
     },
     {
       "oldEntryId": "pref:ShowDbcTab",
-      "sourceEvidence": "AppShell.xaml:106",
-      "entryKind": "menu",
-      "newLocation": "pref:visible-main-tabs",
-      "ownerSpec": "total",
-      "verification": "AppShellViewLayoutTests"
-    },
-    {
-      "oldEntryId": "pref:ShowReplayTab",
       "sourceEvidence": "AppShell.xaml:107",
       "entryKind": "menu",
       "newLocation": "pref:visible-main-tabs",
       "ownerSpec": "total",
-      "verification": "AppShellViewLayoutTests"
+      "verification": "AppShellViewLayoutTests",
+      "currentLocation": "pref:visible-main-tabs",
+      "migrationStatus": "migrated"
     },
     {
-      "oldEntryId": "pref:ShowScriptTab",
+      "oldEntryId": "pref:ShowReplayTab",
       "sourceEvidence": "AppShell.xaml:108",
       "entryKind": "menu",
       "newLocation": "pref:visible-main-tabs",
       "ownerSpec": "total",
-      "verification": "AppShellViewLayoutTests"
+      "verification": "AppShellViewLayoutTests",
+      "currentLocation": "pref:visible-main-tabs",
+      "migrationStatus": "migrated"
     },
     {
-      "oldEntryId": "pref:ShowTraceTab",
-      "sourceEvidence": "AppShell.xaml:105",
-      "entryKind": "menu",
-      "newLocation": "pref:visible-main-tabs",
-      "ownerSpec": "total",
-      "verification": "AppShellViewLayoutTests"
-    },
-    {
-      "oldEntryId": "pref:ShowXcpTab",
+      "oldEntryId": "pref:ShowScriptTab",
       "sourceEvidence": "AppShell.xaml:109",
       "entryKind": "menu",
       "newLocation": "pref:visible-main-tabs",
       "ownerSpec": "total",
-      "verification": "AppShellViewLayoutTests"
+      "verification": "AppShellViewLayoutTests",
+      "currentLocation": "pref:visible-main-tabs",
+      "migrationStatus": "migrated"
+    },
+    {
+      "oldEntryId": "pref:ShowTraceTab",
+      "sourceEvidence": "AppShell.xaml:106",
+      "entryKind": "menu",
+      "newLocation": "pref:visible-main-tabs",
+      "ownerSpec": "total",
+      "verification": "AppShellViewLayoutTests",
+      "currentLocation": "pref:visible-main-tabs",
+      "migrationStatus": "migrated"
+    },
+    {
+      "oldEntryId": "pref:ShowXcpTab",
+      "sourceEvidence": "AppShell.xaml:110",
+      "entryKind": "menu",
+      "newLocation": "pref:visible-main-tabs",
+      "ownerSpec": "total",
+      "verification": "AppShellViewLayoutTests",
+      "currentLocation": "pref:visible-main-tabs",
+      "migrationStatus": "migrated"
     },
     {
       "oldEntryId": "righttab:信号",
-      "sourceEvidence": "AppShellViewModel.cs:542",
+      "sourceEvidence": "AppShellViewModel.cs:562",
       "entryKind": "tab",
       "newLocation": "view:signal.data",
       "ownerSpec": "total",
-      "verification": "AppShellShortcutTests"
+      "verification": "AppShellViewModelTests",
+      "currentLocation": "view:signal.data",
+      "migrationStatus": "migrated"
     },
     {
       "oldEntryId": "righttab:发送",
-      "sourceEvidence": "AppShellViewModel.cs:541",
+      "sourceEvidence": "AppShellViewModel.cs:561",
       "entryKind": "tab",
       "newLocation": "view:send",
       "ownerSpec": "total",
-      "verification": "AppShellShortcutTests"
+      "verification": "AppShellViewModelTests",
+      "currentLocation": "view:send",
+      "migrationStatus": "migrated"
     },
     {
       "oldEntryId": "righttab:统计",
-      "sourceEvidence": "AppShellViewModel.cs:543",
+      "sourceEvidence": "AppShellViewModel.cs:563",
       "entryKind": "tab",
       "newLocation": "view:stats",
       "ownerSpec": "total",
-      "verification": "AppShellShortcutTests"
+      "verification": "AppShellViewModelTests",
+      "currentLocation": "view:stats",
+      "migrationStatus": "migrated"
     },
     {
       "oldEntryId": "tab:DBC",
-      "sourceEvidence": "AppShellViewModel.cs:524",
+      "sourceEvidence": "AppShellViewModel.cs:544",
       "entryKind": "tab",
       "newLocation": "view:dbc",
       "ownerSpec": "total",
-      "verification": "13.2#1"
+      "verification": "13.2#1",
+      "currentLocation": "view:dbc",
+      "migrationStatus": "migrated"
     },
     {
       "oldEntryId": "tab:Dbc",
-      "sourceEvidence": "AppShellViewModel.cs:678",
+      "sourceEvidence": "AppShellViewModel.cs:698",
       "entryKind": "tab",
       "newLocation": "view:dbc",
       "ownerSpec": "total",
-      "verification": "13.2#1"
+      "verification": "13.2#1",
+      "currentLocation": "view:dbc",
+      "migrationStatus": "migrated"
     },
     {
       "oldEntryId": "tab:Replay",
-      "sourceEvidence": "AppShellViewModel.cs:679",
+      "sourceEvidence": "AppShellViewModel.cs:699",
       "entryKind": "tab",
       "newLocation": "view:replay",
       "ownerSpec": "total",
-      "verification": "13.2#8"
+      "verification": "13.2#8",
+      "currentLocation": "view:replay",
+      "migrationStatus": "migrated"
     },
     {
       "oldEntryId": "tab:Script",
-      "sourceEvidence": "AppShellViewModel.cs:680",
+      "sourceEvidence": "AppShellViewModel.cs:700",
       "entryKind": "tab",
       "newLocation": "view:script",
       "ownerSpec": "total",
-      "verification": "13.2#8"
+      "verification": "13.2#8",
+      "currentLocation": "view:script",
+      "migrationStatus": "migrated"
     },
     {
       "oldEntryId": "tab:Trace",
-      "sourceEvidence": "AppShellViewModel.cs:677",
+      "sourceEvidence": "AppShellViewModel.cs:697",
       "entryKind": "tab",
       "newLocation": "view:trace",
       "ownerSpec": "total",
-      "verification": "13.2#1"
+      "verification": "13.2#1",
+      "currentLocation": "view:trace",
+      "migrationStatus": "migrated"
     },
     {
       "oldEntryId": "tab:XCP",
-      "sourceEvidence": "AppShellViewModel.cs:536",
+      "sourceEvidence": "AppShellViewModel.cs:556",
       "entryKind": "tab",
       "newLocation": "view:xcp.realtime",
       "ownerSpec": "total",
-      "verification": "13.2#8"
+      "verification": "13.2#8",
+      "currentLocation": "view:xcp.realtime",
+      "migrationStatus": "migrated"
     },
     {
       "oldEntryId": "tab:Xcp",
-      "sourceEvidence": "AppShellViewModel.cs:681",
+      "sourceEvidence": "AppShellViewModel.cs:701",
       "entryKind": "tab",
       "newLocation": "view:xcp.realtime",
       "ownerSpec": "total",
-      "verification": "13.2#8"
+      "verification": "13.2#8",
+      "currentLocation": "view:xcp.realtime",
+      "migrationStatus": "migrated"
     },
     {
       "oldEntryId": "tab:回放",
-      "sourceEvidence": "AppShellViewModel.cs:525",
+      "sourceEvidence": "AppShellViewModel.cs:545",
       "entryKind": "tab",
       "newLocation": "view:replay",
       "ownerSpec": "total",
-      "verification": "13.2#8"
+      "verification": "13.2#8",
+      "currentLocation": "view:replay",
+      "migrationStatus": "migrated"
     },
     {
       "oldEntryId": "tab:脚本",
-      "sourceEvidence": "AppShellViewModel.cs:530",
+      "sourceEvidence": "AppShellViewModel.cs:550",
       "entryKind": "tab",
       "newLocation": "view:script",
       "ownerSpec": "total",
-      "verification": "13.2#8"
+      "verification": "13.2#8",
+      "currentLocation": "view:script",
+      "migrationStatus": "migrated"
     },
     {
       "oldEntryId": "tab:追踪",
-      "sourceEvidence": "AppShellViewModel.cs:523",
+      "sourceEvidence": "AppShellViewModel.cs:543",
       "entryKind": "tab",
       "newLocation": "view:trace",
       "ownerSpec": "total",
-      "verification": "13.2#1"
+      "verification": "13.2#1",
+      "currentLocation": "view:trace",
+      "migrationStatus": "migrated"
     },
     {
       "oldEntryId": "window:BenchPanel",
-      "sourceEvidence": "ViewSwitchFlow.cs:143",
+      "sourceEvidence": "ViewSwitchFlow.cs:144",
       "entryKind": "window",
       "newLocation": "view:bench",
       "ownerSpec": "total",
-      "verification": "13.2#2"
+      "verification": "13.2#2",
+      "currentLocation": "window:BenchPanel",
+      "migrationStatus": "pending"
     },
     {
       "oldEntryId": "window:EcuScriptEditor",
-      "sourceEvidence": "ViewSwitchFlow.cs:201",
+      "sourceEvidence": "ViewSwitchFlow.cs:202",
       "entryKind": "window",
       "newLocation": "view:ecu.editor",
       "ownerSpec": "total",
-      "verification": "13.2#12"
+      "verification": "13.2#12",
+      "currentLocation": "window:EcuScriptEditor",
+      "migrationStatus": "pending"
     },
     {
       "oldEntryId": "window:Hil",
-      "sourceEvidence": "ViewSwitchFlow.cs:126",
+      "sourceEvidence": "ViewSwitchFlow.cs:127",
       "entryKind": "window",
       "newLocation": "view:hil",
       "ownerSpec": "total",
-      "verification": "13.2#8"
+      "verification": "13.2#8",
+      "currentLocation": "window:Hil",
+      "migrationStatus": "pending"
     },
     {
       "oldEntryId": "window:MultiFrame",
-      "sourceEvidence": "ViewSwitchFlow.cs:111",
+      "sourceEvidence": "ViewSwitchFlow.cs:112",
       "entryKind": "window",
       "newLocation": "view:multiframe",
       "ownerSpec": "total",
-      "verification": "13.2#9"
+      "verification": "13.2#9",
+      "currentLocation": "window:MultiFrame",
+      "migrationStatus": "pending"
     },
     {
       "oldEntryId": "window:TraceViewer",
-      "sourceEvidence": "ViewSwitchFlow.cs:180",
+      "sourceEvidence": "ViewSwitchFlow.cs:181",
       "entryKind": "window",
       "newLocation": "view:traceviewer",
       "ownerSpec": "total",
-      "verification": "13.2#5"
+      "verification": "13.2#5",
+      "currentLocation": "window:TraceViewer",
+      "migrationStatus": "pending"
     },
     {
       "oldEntryId": "window:Uds",
-      "sourceEvidence": "ViewSwitchFlow.cs:68",
+      "sourceEvidence": "ViewSwitchFlow.cs:69",
       "entryKind": "window",
       "newLocation": "view:uds.online",
       "ownerSpec": "total",
-      "verification": "13.2#3"
+      "verification": "13.2#3",
+      "currentLocation": "window:Uds",
+      "migrationStatus": "pending"
     }
   ]
 }

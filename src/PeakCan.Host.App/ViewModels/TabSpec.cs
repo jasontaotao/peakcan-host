@@ -20,6 +20,11 @@ public sealed partial class TabSpec : ObservableObject
     /// <summary>持久化标识（主标签用单字母；右侧面板不需要，为空）。</summary>
     public string Key { get; }
 
+    /// <summary>
+    /// 稳定视图类型 ID（§4.1）。快捷键、入口基线、目录都以它为准，不得用下标。
+    /// </summary>
+    public string ViewTypeId { get; }
+
     /// <summary>是否显示在 TabControl 里（隐藏的标签仍保留索引，避免选中项错位）。</summary>
     [ObservableProperty]
     private bool _isVisible = true;
@@ -37,10 +42,11 @@ public sealed partial class TabSpec : ObservableObject
 
     public object View => _view ??= _factory();
 
-    public TabSpec(string header, Func<object> factory, string key = "")
+    public TabSpec(string header, Func<object> factory, string key = "", string viewTypeId = "")
     {
         Header = header;
         _factory = factory;
         Key = key;
+        ViewTypeId = viewTypeId;
     }
 }

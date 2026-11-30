@@ -39,4 +39,70 @@ public sealed class WorkspaceHostReferenceIdentityTests
         var act = () => host.Detach("nope");
         act.Should().Throw<InvalidOperationException>().WithMessage("*nope*");
     }
+
+    [Fact]
+    public void Activate_On_Unattached_Id_Throws()
+    {
+        // §5.2：激活未挂载的 id 必须显式失败，不得静默成功。
+        var host = new InMemoryWorkspaceDockHost();
+
+        var act = () => host.Activate("never-attached");
+
+        act.Should().Throw<InvalidOperationException>().WithMessage("*never-attached*");
+    }
+
+    [Fact]
+    public void IsAttached_Reports_Only_Anchor_Presence()
+    {
+        var host = new InMemoryWorkspaceDockHost();
+        host.IsAttached("x").Should().BeFalse();
+
+        host.Attach("x", new object(), new object());
+        host.IsAttached("x").Should().BeTrue();
+
+        host.SetVisible("x", visible: false);
+        host.IsAttached("x").Should().BeTrue(
+            "折叠不等于脱离承载树——IsAttached 只回答锚点在不在（§5.1）");
+    }
+
+    [Fact]
+    public void SetVisible_False_Then_True_Keeps_Same_Instances()
+    {
+        var host = new InMemoryWorkspaceDockHost();
+        var view = new object();
+        var vm = new object();
+        host.Attach("x", view, vm);
+
+        host.SetVisible("x", visible: false);
+        host.SetVisible("x", visible: true);
+
+        host.GetView("x").Should().BeSameAs(view);
+        host.GetViewModel("x").Should().BeSameAs(vm);
+    }
+
+    [Fact]
+    public void SetVisible_Actually_Toggles_Visibility()
+    {
+        // 只断言 View/VM 引用无法证明 SetVisible 有副作用（GetView 只读 _attached）；
+        // 用内存实现的 IsVisible 探针确认真实折叠/展开，空实现会在这里变红。
+        var host = new InMemoryWorkspaceDockHost();
+        host.Attach("x", new object(), new object());
+        host.IsVisible("x").Should().BeTrue();
+
+        host.SetVisible("x", visible: false);
+        host.IsVisible("x").Should().BeFalse("SetVisible(false) 必须真正折叠");
+
+        host.SetVisible("x", visible: true);
+        host.IsVisible("x").Should().BeTrue("SetVisible(true) 必须真正展开");
+    }
+
+    [Fact]
+    public void IsVisible_On_Unattached_Id_Throws()
+    {
+        var host = new InMemoryWorkspaceDockHost();
+
+        var act = () => host.IsVisible("never-attached");
+
+        act.Should().Throw<InvalidOperationException>().WithMessage("*never-attached*");
+    }
 }

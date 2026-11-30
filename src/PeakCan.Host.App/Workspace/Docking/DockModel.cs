@@ -8,6 +8,13 @@ namespace PeakCan.Host.App.Workspace.Docking;
 /// 树操作遇到非法输入抛 <see cref="InvalidOperationException"/>；
 /// 反序列化遇到非法 JSON 结构抛 <see cref="InvalidDataException"/>。
 /// 序列化手写（非 JsonSerializer 多态），以便未知节点与未知字段原样保留（ADR §8.3）。
+/// <para>
+/// <b>边界</b>：「未知节点与字段原样保留」只在一个**保存周期内**成立（§8.3a）。
+/// <c>Deserialize</c> 记住原始 envelope，内存中改树后 <c>Serialize</c> 写回未知字段；
+/// 但 <c>AppShell.SaveLayout</c> 每次都用真实树的 <c>Capture</c> 结果替换模型，
+/// 新模型没有 <c>_rawEnvelope</c>——所以未知内容**跨保存周期不保留**。
+/// 这条注释不得被读成 §8.3 合规。
+/// </para>
 /// </summary>
 public sealed class DockModel
 {
@@ -122,6 +129,16 @@ public sealed class DockModel
     /// <summary>按视图 id 查找其独占的叶子节点；视图位于标签组内时返回 null。</summary>
     public DockLeaf? FindLeaf(string viewInstanceId) => Find(Root, viewInstanceId) as DockLeaf;
 
+    /// <summary>
+    /// 整体替换根节点。仅供布局快照回写使用（§5.3）：捕获结果代表真实停靠树，
+    /// 直接覆盖旧快照，而不是逐节点合并。
+    /// </summary>
+    public void ReplaceRoot(DockNode node)
+    {
+        ArgumentNullException.ThrowIfNull(node);
+        Root = node;
+    }
+
     // ---------- 序列化 ----------
 
     public string Serialize()
@@ -182,7 +199,40 @@ public sealed class DockModel
             }
         }
 
+        // §5.1 实例身份在“停靠树 + 浮动列表”范围内必须唯一。反序列化是唯一入口：
+        // 在这里拒绝重复 id，坏快照会在启动恢复路径被捕获并回退默认布局；
+        // 否则重复 id 会一路存活到关闭时的 Capture（那里抛错 → 退出崩溃且坏文件清不掉）。
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        ValidateUniqueIds(root, seen);
+        foreach (var floating in model._floating)
+            AddUniqueId(floating.ViewInstanceId, seen);
+
         return model;
+    }
+
+    private static void ValidateUniqueIds(DockNode? node, HashSet<string> seen)
+    {
+        switch (node)
+        {
+            case DockLeaf leaf:
+                AddUniqueId(leaf.ViewInstanceId, seen);
+                break;
+            case DockTabs tabs:
+                foreach (var id in tabs.ViewInstanceIds) AddUniqueId(id, seen);
+                break;
+            case DockSplit split:
+                ValidateUniqueIds(split.First, seen);
+                ValidateUniqueIds(split.Second, seen);
+                break;
+        }
+    }
+
+    private static void AddUniqueId(string viewInstanceId, HashSet<string> seen)
+    {
+        if (!seen.Add(viewInstanceId))
+            throw new InvalidDataException(
+                $"dock view instance id '{viewInstanceId}' appears more than once; " +
+                "view instance ids must be unique across the dock tree and floating windows");
     }
 
     private static JsonObject ToJson(DockNode node) => node switch

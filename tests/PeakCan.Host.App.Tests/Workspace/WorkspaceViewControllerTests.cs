@@ -1,0 +1,315 @@
+using FluentAssertions;
+using PeakCan.Host.App.Workspace.Docking;
+using PeakCan.Host.App.Workspace.Registry;
+using PeakCan.Host.App.Workspace.Wpf;
+using Xunit;
+
+namespace PeakCan.Host.App.Tests.Workspace;
+
+public sealed class WorkspaceViewControllerTests
+{
+    private sealed class Harness
+    {
+        public WorkspaceViewRegistry Registry { get; } = new();
+        public InMemoryWorkspaceDockHost Host { get; } = new();
+        public int FactoryCalls { get; private set; }
+        public ViewClosePolicy ClosePolicy { get; set; } = ViewClosePolicy.Hide();
+        public bool ConfirmResult { get; set; } = true;
+        public int ConfirmCalls { get; private set; }
+        public int DomainStopCalls { get; private set; }
+        public Action? DomainStopHook { get; set; }
+
+        public Harness(params string[] viewTypeIds)
+        {
+            foreach (var id in viewTypeIds)
+            {
+                Registry.Register(new ViewDescriptor(
+                    id, $"标题-{id}", "main", ViewCapability.None,
+                    ViewInstancePolicy.Single, DefaultPlacement.Docked,
+                    () =>
+                    {
+                        FactoryCalls++;
+                        return new ViewInstance(new object(), new object());
+                    }));
+            }
+        }
+
+        public WorkspaceViewController CreateController() => new(
+            Registry, Host,
+            _ => ClosePolicy,
+            () => { DomainStopCalls++; DomainStopHook?.Invoke(); });
+
+        public bool Confirm(ViewClosePolicy _) { ConfirmCalls++; return ConfirmResult; }
+    }
+
+    /// <summary>测试替身基类：除 Close 外全部转发给内存宿主。</summary>
+    private abstract class HostProxy : IWorkspaceDockHost
+    {
+        protected InMemoryWorkspaceDockHost Inner { get; } = new();
+
+        public void Attach(string viewInstanceId, object view, object viewModel)
+            => Inner.Attach(viewInstanceId, view, viewModel);
+
+        public void Detach(string viewInstanceId) => Inner.Detach(viewInstanceId);
+
+        public void Reattach(string viewInstanceId) => Inner.Reattach(viewInstanceId);
+
+        public object GetView(string viewInstanceId) => Inner.GetView(viewInstanceId);
+
+        public object GetViewModel(string viewInstanceId) => Inner.GetViewModel(viewInstanceId);
+
+        public void Activate(string viewInstanceId) => Inner.Activate(viewInstanceId);
+
+        public bool IsAttached(string viewInstanceId) => Inner.IsAttached(viewInstanceId);
+
+        public void SetVisible(string viewInstanceId, bool visible)
+            => Inner.SetVisible(viewInstanceId, visible);
+
+        public abstract void Close(string viewInstanceId);
+    }
+
+    /// <summary>
+    /// 测试替身：Close 先真的从宿主脱离，再抛异常——模拟 AvalonDock 宿主
+    /// "浮动内容停不回主布局时已摘掉锚点但仍报错"的真实路径。
+    /// </summary>
+    private sealed class DetachingThenThrowingHost : HostProxy
+    {
+        public override void Close(string viewInstanceId)
+        {
+            Inner.Close(viewInstanceId);
+            throw new InvalidOperationException($"view instance '{viewInstanceId}' is still floating");
+        }
+    }
+
+    /// <summary>
+    /// 测试替身：Close 抛异常但保持挂载——模拟宿主拒绝关闭且锚点仍在的情况。
+    /// 控制器不得把这种"没关掉"误记为 Removed。
+    /// </summary>
+    private sealed class ThrowingWithoutDetachingHost : HostProxy
+    {
+        public override void Close(string viewInstanceId)
+            => throw new InvalidOperationException($"view instance '{viewInstanceId}' refused to close");
+    }
+
+    [Fact]
+    public void Activate_On_NotCreated_Instance_Materializes_First()
+    {
+        // Review Focus #1：先 Materialize 再 Activate，否则宿主对未知 id 抛异常。
+        var h = new Harness("trace");
+        var controller = h.CreateController();
+
+        controller.StateOf("trace").Should().Be(ViewInstanceState.NotCreated);
+
+        controller.Activate("trace");
+
+        controller.StateOf("trace").Should().Be(ViewInstanceState.Visible);
+        h.FactoryCalls.Should().Be(1);
+        h.Host.IsAttached("trace").Should().BeTrue();
+    }
+
+    [Fact]
+    public void Activate_Twice_Does_Not_Rebuild_Instance()
+    {
+        var h = new Harness("trace");
+        var controller = h.CreateController();
+
+        controller.Activate("trace");
+        var view = h.Host.GetView("trace");
+        controller.Activate("trace");
+
+        h.FactoryCalls.Should().Be(1, "重复激活只切换可见性，不得重建（§5.2 单例只激活）");
+        h.Host.GetView("trace").Should().BeSameAs(view);
+    }
+
+    [Fact]
+    public void Hidden_View_Reactivate_Reuses_Same_Instance()
+    {
+        // Review Focus #4：隐藏是折叠，唤回必须复用旧实例。
+        var h = new Harness("trace");
+        var controller = h.CreateController();
+        controller.Activate("trace");
+        var view = h.Host.GetView("trace");
+
+        controller.SetVisible("trace", visible: false);
+        controller.StateOf("trace").Should().Be(ViewInstanceState.Hidden);
+
+        controller.Activate("trace");
+
+        controller.StateOf("trace").Should().Be(ViewInstanceState.Visible);
+        h.FactoryCalls.Should().Be(1, "唤回隐藏视图不得重新执行工厂");
+        h.Host.GetView("trace").Should().BeSameAs(view);
+    }
+
+    [Fact]
+    public void Only_First_View_Is_Materialized_On_Startup()
+    {
+        // Review Focus #5：懒加载——启动只建首个视图。
+        var h = new Harness("trace", "dbc", "replay");
+        var controller = h.CreateController();
+
+        controller.Activate("trace");
+
+        h.FactoryCalls.Should().Be(1, "其余视图必须保持 NotCreated，否则启动即建全部（WebView2 延迟）");
+        controller.StateOf("dbc").Should().Be(ViewInstanceState.NotCreated);
+    }
+
+    [Fact]
+    public void Factory_Failure_Transitions_To_Failed_And_Retry_Succeeds()
+    {
+        var registry = new WorkspaceViewRegistry();
+        var attempts = 0;
+        registry.Register(new ViewDescriptor(
+            "boom", "坏视图", "main", ViewCapability.None,
+            ViewInstancePolicy.Single, DefaultPlacement.Docked,
+            () =>
+            {
+                attempts++;
+                if (attempts == 1) throw new InvalidOperationException("WebView2 Runtime 缺失");
+                return new ViewInstance(new object(), new object());
+            }));
+        var host = new InMemoryWorkspaceDockHost();
+        var controller = new WorkspaceViewController(registry, host, _ => ViewClosePolicy.Hide(), () => { });
+
+        var first = () => controller.Activate("boom");
+        first.Should().Throw<InvalidOperationException>().WithMessage("*WebView2*");
+        controller.StateOf("boom").Should().Be(ViewInstanceState.Failed);
+        controller.FailureReasonOf("boom").Should().Contain("WebView2");
+
+        controller.Activate("boom");
+        controller.StateOf("boom").Should().Be(ViewInstanceState.Visible);
+        attempts.Should().Be(2);
+    }
+
+    [Fact]
+    public void TryClose_Hide_Destination_Keeps_Instance()
+    {
+        var h = new Harness("trace");
+        h.ClosePolicy = ViewClosePolicy.Hide();
+        var controller = h.CreateController();
+        controller.Activate("trace");
+        var view = h.Host.GetView("trace");
+
+        var closed = controller.TryClose("trace", h.Confirm);
+
+        closed.Should().BeTrue();
+        controller.StateOf("trace").Should().Be(ViewInstanceState.Hidden);
+        h.Host.IsAttached("trace").Should().BeTrue("Hide 不脱离承载树");
+        h.Host.GetView("trace").Should().BeSameAs(view);
+    }
+
+    [Fact]
+    public void TryClose_Confirm_Cancelled_Has_No_Side_Effects()
+    {
+        // §5.4：取消确认必须回到"什么都没发生"。
+        var h = new Harness("replay");
+        h.ClosePolicy = ViewClosePolicy.RemoveWithStopAndConfirm();
+        h.ConfirmResult = false;
+        var controller = h.CreateController();
+        controller.Activate("replay");
+        var view = h.Host.GetView("replay");
+
+        var closed = controller.TryClose("replay", h.Confirm);
+
+        closed.Should().BeFalse();
+        h.ConfirmCalls.Should().Be(1);
+        h.DomainStopCalls.Should().Be(0, "确认被取消时不得执行领域停止");
+        controller.StateOf("replay").Should().Be(ViewInstanceState.Visible);
+        h.Host.GetView("replay").Should().BeSameAs(view);
+    }
+
+    [Fact]
+    public void TryClose_RemoveWithStop_Runs_DomainStop_Before_Removal()
+    {
+        var h = new Harness("bench");
+        h.ClosePolicy = ViewClosePolicy.RemoveWithStop();
+        var attachedWhenStopRan = false;
+        h.DomainStopHook = () => attachedWhenStopRan = h.Host.IsAttached("bench");
+        var controller = h.CreateController();
+        controller.Activate("bench");
+
+        controller.TryClose("bench", h.Confirm);
+
+        h.DomainStopCalls.Should().Be(1);
+        h.ConfirmCalls.Should().Be(0, "没有 Confirm 修饰时不弹确认");
+        attachedWhenStopRan.Should().BeTrue("DomainStop 必须在宿主移除之前执行，否则停领域任务时视图已不在承载树里");
+        controller.StateOf("bench").Should().Be(ViewInstanceState.Removed);
+        h.Host.IsAttached("bench").Should().BeFalse();
+    }
+
+    [Fact]
+    public void TryClose_Twice_Does_Not_Repeat_DomainStop()
+    {
+        // Removed 之后再关闭必须是无副作用的空操作，否则重复弹确认、重复停领域任务。
+        var h = new Harness("bench");
+        h.ClosePolicy = ViewClosePolicy.RemoveWithStopAndConfirm();
+        var controller = h.CreateController();
+        controller.Activate("bench");
+
+        controller.TryClose("bench", h.Confirm);
+        var confirmCallsAfterFirst = h.ConfirmCalls;
+
+        controller.TryClose("bench", h.Confirm);
+
+        h.DomainStopCalls.Should().Be(1, "第二次关闭不得重复执行领域停止");
+        h.ConfirmCalls.Should().Be(confirmCallsAfterFirst, "第二次关闭不得再解析策略或弹确认");
+        controller.StateOf("bench").Should().Be(ViewInstanceState.Removed);
+    }
+
+    [Fact]
+    public void Throwing_Close_After_Detach_Reconciles_To_Removed_And_Allows_Rematerialize()
+    {
+        // 宿主先脱离再抛异常时，控制器必须对账为 Removed；
+        // 否则后续 Activate 会走 Visible 快路径，撞宿主 "not attached" 且无法从菜单恢复。
+        var registry = new WorkspaceViewRegistry();
+        registry.Register(new ViewDescriptor(
+            "floating", "浮动视图", "main", ViewCapability.None,
+            ViewInstancePolicy.Single, DefaultPlacement.Floating,
+            () => new ViewInstance(new object(), new object())));
+        var host = new DetachingThenThrowingHost();
+        var controller = new WorkspaceViewController(registry, host, _ => ViewClosePolicy.Remove(), () => { });
+        controller.Activate("floating");
+
+        var close = () => controller.TryClose("floating", _ => true);
+        close.Should().Throw<InvalidOperationException>().WithMessage("*floating*");
+
+        host.IsAttached("floating").Should().BeFalse();
+        controller.StateOf("floating").Should().Be(ViewInstanceState.Removed);
+
+        // 重新唤回必须重建并成功激活，而不是抛 "is not attached"。
+        controller.Activate("floating");
+
+        controller.StateOf("floating").Should().Be(ViewInstanceState.Visible);
+        host.IsAttached("floating").Should().BeTrue();
+    }
+
+    [Fact]
+    public void Throwing_Close_While_Still_Attached_Leaves_State_Visible()
+    {
+        // 宿主抛异常但锚点仍在：没有真正关掉，控制器不得误记为 Removed，异常照常上抛。
+        var registry = new WorkspaceViewRegistry();
+        registry.Register(new ViewDescriptor(
+            "stuck", "无法关闭的视图", "main", ViewCapability.None,
+            ViewInstancePolicy.Single, DefaultPlacement.Floating,
+            () => new ViewInstance(new object(), new object())));
+        var host = new ThrowingWithoutDetachingHost();
+        var controller = new WorkspaceViewController(registry, host, _ => ViewClosePolicy.Remove(), () => { });
+        controller.Activate("stuck");
+
+        var close = () => controller.TryClose("stuck", _ => true);
+        close.Should().Throw<InvalidOperationException>().WithMessage("*stuck*");
+
+        controller.StateOf("stuck").Should().Be(ViewInstanceState.Visible);
+        host.IsAttached("stuck").Should().BeTrue("宿主未脱离，状态必须保持原样");
+    }
+
+    [Fact]
+    public void Materialize_Unknown_Id_Throws_With_Id_In_Message()
+    {
+        var h = new Harness("trace");
+        var controller = h.CreateController();
+
+        var act = () => controller.Materialize("ghost");
+
+        act.Should().Throw<InvalidOperationException>().WithMessage("*ghost*");
+    }
+}

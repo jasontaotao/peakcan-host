@@ -1,6 +1,9 @@
+using System.ComponentModel;
 using System.Windows;
+using System.Windows.Controls;
 using AvalonDock;
 using AvalonDock.Layout;
+using PeakCan.Host.App.Workspace.Docking;
 
 namespace PeakCan.Host.App.Workspace.Wpf;
 
@@ -27,6 +30,13 @@ namespace PeakCan.Host.App.Workspace.Wpf;
 /// </summary>
 public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
 {
+    /// <summary>
+    /// §5.2 失败占位内容的标记。空骨架与失败占位都算“可复用骨架”：视图工厂失败后
+    /// 锚点里不再是 null，若 Attach 只认 null 就会为同一 id 新建第二个锚点，
+    /// 失败重试会把视图挂到错误的标签上。
+    /// </summary>
+    public const string ViewFailurePlaceholderTag = "view-failure-placeholder";
+
     private readonly DockingManager _manager;
     private readonly Dictionary<string, Attachment> _attachments = new(StringComparer.Ordinal);
     private readonly HashSet<string> _detached = new(StringComparer.Ordinal);
@@ -35,6 +45,44 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
     {
         _manager = manager ?? throw new ArgumentNullException(nameof(manager));
         _manager.AllowFloatingWindows = true;
+    }
+
+    /// <summary>供布局快照捕获使用（§5.3）。</summary>
+    public DockingManager Manager => _manager;
+
+    /// <summary>测试探针：布局树里是否存在该 id 的空 anchorable。</summary>
+    public bool HasAnchorFor(string viewInstanceId)
+        => _manager.Layout?.Descendents()
+               .OfType<LayoutAnchorable>()
+               .Any(a => a.ContentId == viewInstanceId) == true;
+
+    /// <summary>
+    /// 用 <see cref="DockModel"/> 重建停靠骨架。只建空 anchorable
+    /// （<c>ContentId = viewInstanceId</c>、<c>Content = null</c>），不设置内容。
+    /// </summary>
+    /// <remarks>
+    /// 填充骨架锚点由 <see cref="Attach"/> 完成：它先按 <c>ContentId</c> 找
+    /// <c>Content is null</c> 的空锚点并就地填充；只有布局里没有对应骨架时才新建 anchorable。
+    /// <para>
+    /// 本方法也不写 <see cref="_attachments"/>：骨架里的空 anchorable 不算“已挂载”，
+    /// <see cref="IsAttached"/> 在首次 <see cref="Attach"/> 之前必须返回 false。
+    /// </para>
+    /// </remarks>
+    public void ApplyModel(DockModel model)
+    {
+        ArgumentNullException.ThrowIfNull(model);
+
+        // 已有附件时重建会丢弃 Anchorable.Content（以及里面挂着的 View），
+        // 属于调用方必须先 Close 的编程错误，不能静默覆盖。
+        if (_attachments.Count > 0)
+            throw new InvalidOperationException(
+                "ApplyModel 只能在挂载任何视图之前调用；已有附件时重建布局会丢内容");
+
+        var root = new LayoutPanel { Orientation = Orientation.Horizontal };
+        if (model.Root is not null)
+            root.Children.Add(BuildNode(model.Root));
+
+        _manager.Layout = new LayoutRoot { RootPanel = root };
     }
 
     public void Attach(string viewInstanceId, object view, object viewModel)
@@ -64,14 +112,39 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
         // 只设置 DataContext / 放内容，View 实例本身不重建。
         element.DataContext = viewModel;
 
+        // 优先填充 ApplyModel 建好的空骨架锚点；找不到骨架才新建（纯 Attach 场景，
+        // 例如宿主没有先调 ApplyModel 的既有调用方与测试）。
+        // 若这里一律新建，骨架里的空标签会永远空白，每激活一个视图再多切一列，
+        // Close 也删不掉那些幽灵标签（Task 8 评审 HIGH）。
+        var skeleton = _manager.Layout?
+            .Descendents()
+            .OfType<LayoutAnchorable>()
+            .FirstOrDefault(a => a.ContentId == viewInstanceId && IsReusableSkeletonContent(a.Content));
+
+        if (skeleton is not null)
+        {
+            // 骨架锚点按 ApplyModel 的约定一定在 LayoutAnchorablePane 里；不是则布局已损坏，
+            // 显式失败而不是把附件记到错误的容器上（Close / Reattach 依赖 Pane 引用）。
+            var skeletonPane = skeleton.Parent as LayoutAnchorablePane
+                ?? throw new InvalidOperationException(
+                    $"skeleton anchorable '{viewInstanceId}' is not hosted by an anchorable pane");
+
+            skeleton.Content = element;
+            skeleton.CanFloat = true;
+            ApplyLibraryGuards(skeleton);
+
+            _attachments.Add(viewInstanceId, new Attachment(element, viewModel, skeleton, skeletonPane));
+            return;
+        }
+
         var anchorable = new LayoutAnchorable
         {
             Title = viewInstanceId,
             ContentId = viewInstanceId,
             Content = element,
             CanFloat = true,
-            CanClose = true,
         };
+        ApplyLibraryGuards(anchorable);
 
         // 每个视图先各自落一个窗格；后续 Task 的 DockModel 绑定负责再切分/合并。
         // 记录窗格引用，Close / Reattach 只清理本宿主创建的容器（I-4）。
@@ -81,6 +154,45 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
 
         _attachments.Add(viewInstanceId, new Attachment(element, viewModel, anchorable, pane));
     }
+
+    /// <summary>
+    /// 骨架锚点是否可被 <see cref="Attach"/> 就地填充：空锚点，或上次工厂失败后
+    /// 写入的错误占位（§5.2 重试路径）。其它内容一律视为已占用，不覆盖。
+    /// </summary>
+    private static bool IsReusableSkeletonContent(object? content)
+        => content is null
+           || (content is FrameworkElement { Tag: string tag }
+               && string.Equals(tag, ViewFailurePlaceholderTag, StringComparison.Ordinal));
+
+    /// <summary>
+    /// 停靠库自带关闭/隐藏入口的单点守卫（评审 HIGH-3 + LOW-1）。
+    /// <para>
+    /// 必须在**创建** anchorable 时就装上，而不是等首次 <see cref="Attach"/>：空骨架标签
+    /// 也可能被用户点开，工厂失败后它成为当前显示内容，标题栏 X 仍会执行库的关闭路径，
+    /// 把骨架从布局里摘掉（之后 Attach 只能回退到根部新建，布局位置漂移）。
+    /// </para>
+    /// <para>
+    /// <c>CanClose=false</c> 会把标题栏 X 改成 <c>HideCommand</c>，因此 <c>CanHide=false</c>
+    /// 必须同时设置；控制器自己的 <c>SetVisible(false)</c> 走 <c>HideAnchorable</c>，
+    /// 不检查 <c>CanHide</c>，仍然可用。库的 <c>CloseAnchorable</c> 只检查 <c>Closing</c>，
+    /// 所以还要挂取消守卫。移除再订阅，保证重复调用不会叠加处理器。
+    /// </para>
+    /// </summary>
+    private static void ApplyLibraryGuards(LayoutAnchorable anchorable)
+    {
+        anchorable.CanClose = false;
+        anchorable.CanHide = false;
+        anchorable.Closing -= CancelLibraryClose;
+        anchorable.Closing += CancelLibraryClose;
+    }
+
+    /// <summary>
+    /// 取消停靠库自带的关闭请求（评审 HIGH-3）。<c>ExecuteCloseCommand</c> →
+    /// <c>CloseAnchorable</c> 只检查 <c>Closing</c> 事件，不检查 <c>CanClose</c>；
+    /// 若放行，锚点会被直接摘掉，而控制器状态仍是 Visible，后续激活作用于已脱离的视图。
+    /// 真正的关闭由控制器的 <see cref="Close"/> 编排（用户确认 / 领域停止在那一层）。
+    /// </summary>
+    private static void CancelLibraryClose(object? sender, CancelEventArgs e) => e.Cancel = true;
 
     /// <remarks>
     /// 浮动可能异步生效（ADR §5.8）。调用方必须等到目标视图真正
@@ -143,6 +255,57 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
     public object GetView(string viewInstanceId) => Require(viewInstanceId).View;
 
     public object GetViewModel(string viewInstanceId) => Require(viewInstanceId).ViewModel;
+
+    /// <remarks>
+    /// 停靠内容只需把 <c>IsActive</c> 置真，所在 Tab 组会切到该视图；浮动内容
+    /// 还必须前置承载窗口——仅置 <c>IsActive</c> 不会把后台浮动窗带到前台。
+    /// </remarks>
+    public void Activate(string viewInstanceId)
+    {
+        var attachment = Require(viewInstanceId);
+
+        if (attachment.Anchorable.IsFloating)
+        {
+            // 注意：LayoutContent.Root 是 ILayoutRoot，LayoutFloatingWindow 并不实现
+            // 它，因此不能用 Root 判定浮动；沿用 Reattach 已有的 Parent 链查找。
+            var windowModel = FindFloatingWindow(attachment.Anchorable);
+            var window = windowModel is null
+                ? null
+                : _manager.FloatingWindows.FirstOrDefault(w => ReferenceEquals(w.Model, windowModel));
+            if (window is null)
+                throw new InvalidOperationException(
+                    $"view instance '{viewInstanceId}' is floating but its window control was not found");
+
+            attachment.Anchorable.IsActive = true;
+            window.Activate();
+            return;
+        }
+
+        attachment.Anchorable.IsActive = true;
+    }
+
+    /// <remarks>
+    /// 只回答“锚点是否已登记在承载树里”，不区分折叠/浮动状态——实例生命周期由
+    /// 上层控制器维护（§5.1）。
+    /// </remarks>
+    public bool IsAttached(string viewInstanceId) => _attachments.ContainsKey(viewInstanceId);
+
+    /// <remarks>
+    /// AvalonDock 的折叠是 <c>Hide()</c> / <c>Show()</c>：内容在
+    /// <c>LayoutRoot.Hidden</c> 与布局之间往返，View/ViewModel 实例保持不变（§5.4）。
+    /// </remarks>
+    public void SetVisible(string viewInstanceId, bool visible)
+    {
+        var attachment = Require(viewInstanceId);
+        if (visible)
+        {
+            attachment.Anchorable.Show();
+        }
+        else
+        {
+            attachment.Anchorable.Hide();
+        }
+    }
 
     public void Close(string viewInstanceId)
     {
@@ -309,6 +472,132 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
                      .ToList())
         {
             _detached.Remove(id);
+        }
+    }
+
+    // ---------- DockModel → AvalonDock 骨架 ----------
+
+    /// <summary>
+    /// 把纯内存停靠节点翻译成 AvalonDock 布局元素。只建容器与空内容锚点，
+    /// 无法识别的节点类型直接抛错（不静默跳过，否则布局会悄悄缩水）。
+    /// </summary>
+    private static ILayoutPanelElement BuildNode(DockNode node) => node switch
+    {
+        DockLeaf leaf => BuildPane([leaf.ViewInstanceId]),
+        DockTabs tabs => BuildTabs(tabs),
+        DockSplit split => BuildSplit(split),
+        _ => throw new InvalidOperationException(
+            $"dock node kind '{node.GetType().Name}' cannot be built into the dock skeleton"),
+    };
+
+    /// <summary>标签组 = 同一窗格里的多个空 anchorable，选中 <see cref="DockTabs.ActiveIndex"/>。</summary>
+    private static LayoutAnchorablePane BuildTabs(DockTabs tabs)
+    {
+        if (tabs.ViewInstanceIds.Count == 0)
+            throw new InvalidOperationException("dock tabs group contains no view instances");
+
+        if (tabs.ActiveIndex < 0 || tabs.ActiveIndex >= tabs.ViewInstanceIds.Count)
+            throw new InvalidOperationException(
+                $"dock tabs active index {tabs.ActiveIndex} is out of range for " +
+                $"{tabs.ViewInstanceIds.Count} view instances");
+
+        var pane = BuildPane(tabs.ViewInstanceIds);
+        pane.SelectedContentIndex = tabs.ActiveIndex;
+        return pane;
+    }
+
+    /// <summary>单个叶子 = 单 anchorable 的窗格；每个视图先各自落一个窗格。</summary>
+    private static LayoutAnchorablePane BuildPane(IReadOnlyList<string> viewInstanceIds)
+    {
+        var pane = new LayoutAnchorablePane();
+        foreach (var id in viewInstanceIds)
+            pane.Children.Add(MakeAnchorable(id));
+
+        return pane;
+    }
+
+    /// <summary>
+    /// 空 anchorable：只登记实例身份（ContentId）与标题，不设 Content。
+    /// </summary>
+    private static LayoutAnchorable MakeAnchorable(string viewInstanceId)
+    {
+        // 空 ContentId 会生成无法寻址的幽灵 tab；模型非法时在构建期就失败。
+        ArgumentException.ThrowIfNullOrEmpty(viewInstanceId);
+
+        var anchorable = new LayoutAnchorable
+        {
+            Title = viewInstanceId,
+            ContentId = viewInstanceId,
+            Content = null,
+        };
+
+        // 守卫从创建时就有（LOW-1）：空骨架标签被点开且工厂失败时，X 也不能摘掉它。
+        ApplyLibraryGuards(anchorable);
+        return anchorable;
+    }
+
+    /// <summary>
+    /// 按 <see cref="DockOrientation"/> 建分屏面板。比例用星号权重表达：
+    /// AvalonDock 没有独立的 Ratio 属性，分隔比例由两个子元素的 DockWidth/DockHeight
+    /// 星号权重决定，因此 First 取 <c>ratio</c>、Second 取 <c>1 - ratio</c>。
+    /// </summary>
+    private static LayoutPanel BuildSplit(DockSplit split)
+    {
+        if (split.Ratio is <= 0 or >= 1)
+            throw new InvalidOperationException(
+                $"dock split ratio {split.Ratio} must be between 0 and 1 (exclusive)");
+
+        var orientation = split.Orientation == DockOrientation.Horizontal
+            ? Orientation.Horizontal
+            : Orientation.Vertical;
+
+        var panel = new LayoutPanel { Orientation = orientation };
+        var first = BuildNode(split.First);
+        var second = BuildNode(split.Second);
+
+        SetProportion(first, orientation, split.Ratio);
+        SetProportion(second, orientation, 1 - split.Ratio);
+
+        panel.Children.Add(first);
+        panel.Children.Add(second);
+        return panel;
+    }
+
+    /// <summary>水平分屏写 DockWidth，垂直分屏写 DockHeight；两者都是星号权重。</summary>
+    /// <remarks>
+    /// 约定：<paramref name="star"/> 是**传入元素自己**的占比；<see cref="BuildSplit"/>
+    /// 让 First 取 <c>split.Ratio</c>、Second 取 <c>1 - split.Ratio</c>
+    /// （即 <see cref="DockSplit.Ratio"/> 是 First/主区占比）。
+    /// <c>AppShell.SetPanelProportion</c> 直接改真实树时必须保持同一约定——
+    /// 两处是复制的换算逻辑，任何一侧改方向都要同步另一侧。
+    /// <para>
+    /// AvalonDock 5.1.0 的 <c>ILayoutPositionableElement</c> 是 internal，不能直接使用；
+    /// 本宿主只会产出窗格与面板两种元素，它们都继承公开的 <c>LayoutPositionableGroup&lt;T&gt;</c>。
+    /// </para>
+    /// </remarks>
+    private static void SetProportion(ILayoutPanelElement element, Orientation orientation, double star)
+    {
+        var length = new GridLength(star, GridUnitType.Star);
+
+        switch (element)
+        {
+            case LayoutPanel panel:
+                if (orientation == Orientation.Horizontal)
+                    panel.DockWidth = length;
+                else
+                    panel.DockHeight = length;
+                return;
+
+            case LayoutAnchorablePane pane:
+                if (orientation == Orientation.Horizontal)
+                    pane.DockWidth = length;
+                else
+                    pane.DockHeight = length;
+                return;
+
+            default:
+                throw new InvalidOperationException(
+                    $"layout element '{element.GetType().Name}' is not positionable; cannot apply split ratio");
         }
     }
 

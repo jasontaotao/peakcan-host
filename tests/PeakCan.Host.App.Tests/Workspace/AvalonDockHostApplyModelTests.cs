@@ -1,0 +1,360 @@
+using System;
+using System.Linq;
+using System.Threading;
+using System.Windows.Controls;
+using AvalonDock;
+using AvalonDock.Controls;
+using AvalonDock.Layout;
+using FluentAssertions;
+using PeakCan.Host.App.Tests.Collections;
+using PeakCan.Host.App.Workspace.Docking;
+using PeakCan.Host.App.Workspace.Wpf;
+using Xunit;
+
+namespace PeakCan.Host.App.Tests.Workspace;
+
+/// <summary>
+/// Task 7: <see cref="AvalonDockWorkspaceHost.ApplyModel"/> 用 <see cref="DockModel"/>
+/// 重建停靠骨架——只建空 anchorable，内容由控制器后续 <c>Attach</c> 挂入。
+/// </summary>
+/// <remarks>
+/// STA 约束：<see cref="DockingManager"/> 是 <see cref="System.Windows.FrameworkElement"/>，
+/// xunit 的 MTA 线程构造它会抛异常；每个测试体都走 <see cref="RunSta"/>。
+/// 构造 WPF 元素的测试类必须加入独占的 <see cref="WpfAppTestCollection"/>。
+/// </remarks>
+[Collection(WpfAppTestCollection.Name)]
+public sealed class AvalonDockHostApplyModelTests
+{
+    private static DockModel TwoLeafModel()
+    {
+        var model = new DockModel();
+        model.AddView("trace", target: null, DockSide.Center);
+        model.AddView("dbc", target: "trace", DockSide.Right);
+        return model;
+    }
+
+    private static DockModel TabsModel()
+    {
+        var model = new DockModel();
+        model.AddView("trace", target: null, DockSide.Center);
+        model.AddView("dbc", target: "trace", DockSide.Right);
+        model.MoveToTab("dbc", "trace");
+        return model;
+    }
+
+    [Fact]
+    public void ApplyModel_Creates_Anchorable_Per_Leaf_Without_Content()
+    {
+        RunSta(() =>
+        {
+            var host = new AvalonDockWorkspaceHost(new DockingManager());
+
+            host.ApplyModel(TwoLeafModel());
+
+            host.IsAttached("trace").Should().BeFalse(
+                "ApplyModel 只建骨架，内容由控制器在首次激活时 Attach（懒加载前提）");
+            host.IsAttached("dbc").Should().BeFalse(
+                "ApplyModel 不得把空 anchorable 当成已挂载实例");
+            host.HasAnchorFor("trace").Should().BeTrue();
+            host.HasAnchorFor("dbc").Should().BeTrue();
+
+            var anchorables = host.Manager.Layout!.Descendents()
+                .OfType<LayoutAnchorable>()
+                .ToList();
+            anchorables.Should().HaveCount(2);
+            anchorables.Should().OnlyContain(a => a.Content == null,
+                "骨架阶段只放 ContentId/Title，内容稍后由 Attach 填充");
+            anchorables.Should().OnlyContain(a => !a.CanClose && !a.CanHide,
+                "LOW-1：关闭/隐藏守卫必须在创建时就装上，不能等首次 Attach");
+            anchorables.Select(a => a.ContentId)
+                .Should().BeEquivalentTo("trace", "dbc");
+        });
+    }
+
+    [Fact]
+    public void Attach_Fills_Existing_Skeleton_Anchorable_Instead_Of_Appending_A_Duplicate()
+    {
+        // Task 8 评审 HIGH：ApplyModel 建好空骨架后，Attach 必须填充原锚点。
+        // 若继续新建 pane/anchorable，四个骨架标签会留成空白幽灵，每激活一个视图
+        // 再多切一列，Close 也删不掉旧标签。
+        RunSta(() =>
+        {
+            var host = new AvalonDockWorkspaceHost(new DockingManager());
+            host.ApplyModel(TwoLeafModel());
+
+            var before = host.Manager.Layout!.Descendents()
+                .OfType<LayoutAnchorable>()
+                .ToList();
+
+            var view = new Border();
+            var viewModel = new object();
+            host.Attach("trace", view, viewModel);
+
+            var after = host.Manager.Layout!.Descendents()
+                .OfType<LayoutAnchorable>()
+                .ToList();
+
+            after.Should().HaveCount(before.Count,
+                "Attach 必须复用骨架空锚点，追加新窗格会让锚点数量增长");
+            after.Select(a => a.ContentId).Should().OnlyHaveUniqueItems(
+                "重复 ContentId 会让停靠树里出现两个同 id 标签");
+
+            var skeleton = before.Single(a => a.ContentId == "trace");
+            skeleton.Content.Should().BeSameAs(view,
+                "视图必须挂进 ApplyModel 建的原骨架锚点，而不是旁边新建的窗格");
+
+            host.IsAttached("trace").Should().BeTrue();
+            host.GetView("trace").Should().BeSameAs(view);
+            host.GetViewModel("trace").Should().BeSameAs(viewModel);
+
+            // 未激活的兄弟锚点保持空骨架状态。
+            before.Single(a => a.ContentId == "dbc").Content.Should().BeNull();
+
+            // 工厂不幂等：两次激活必须仍是同一 View 实例。
+            host.Activate("trace");
+            host.Activate("trace");
+            host.GetView("trace").Should().BeSameAs(view);
+        });
+    }
+
+    [Fact]
+    public void Library_Close_Request_Is_Cancelled_So_It_Cannot_Bypass_The_Controller()
+    {
+        // 评审 HIGH-3：AvalonDock 自带的关闭路径（ExecuteCloseCommand → CloseAnchorable）
+        // 只检查 Closing 事件，不检查 CanClose。若放行，标签被摘掉而 WorkspaceViewController
+        // 仍报 Visible，之后按 Ctrl+4 会激活一个已脱离的视图。
+        RunSta(() =>
+        {
+            var host = new AvalonDockWorkspaceHost(new DockingManager());
+            host.ApplyModel(TwoLeafModel());
+
+            var view = new Border();
+            host.Attach("trace", view, new object());
+
+            var anchorable = host.Manager.Layout!.Descendents()
+                .OfType<LayoutAnchorable>()
+                .Single(a => a.ContentId == "trace");
+
+            anchorable.CanClose.Should().BeFalse(
+                "本批关闭编排未接线，停靠壳不得显示自己的关闭入口");
+
+            anchorable.Close();
+
+            host.IsAttached("trace").Should().BeTrue(
+                "库发起的关闭不得绕过控制器把视图摘掉");
+            anchorable.Parent.Should().BeOfType<LayoutAnchorablePane>(
+                "静默关闭会把锚点的 Parent 改成 LayoutRoot；它必须仍留在原窗格里");
+            anchorable.Content.Should().BeSameAs(view);
+            host.GetView("trace").Should().BeSameAs(view);
+        });
+    }
+
+    [Fact]
+    public void Library_Hide_Affordance_Is_Disabled_But_Controller_Hide_Still_Works()
+    {
+        // 评审 HIGH-3（续）：CanClose=false 会把标题栏 X 改成 HideCommand。隐藏同样把视图
+        // 移出可见布局，而控制器仍报 Visible（Ctrl+1/窗口菜单唤不回）。CanHide=false 必须
+        // 让库的隐藏路径不可执行；但控制器自己的 SetVisible(false) 走 HideAnchorable，
+        // 后者不检查 CanHide，必须保持可用（Task 10 的可见性桥依赖它）。
+        RunSta(() =>
+        {
+            var host = new AvalonDockWorkspaceHost(new DockingManager());
+            host.ApplyModel(TwoLeafModel());
+
+            var view = new Border();
+            host.Attach("trace", view, new object());
+
+            var anchorable = host.Manager.Layout!.Descendents()
+                .OfType<LayoutAnchorable>()
+                .Single(a => a.ContentId == "trace");
+
+            anchorable.CanClose.Should().BeFalse();
+            anchorable.CanHide.Should().BeFalse(
+                "CanClose=false 时标题栏 X 改走 HideCommand；CanHide=false 必须让这条路径不可执行");
+
+            var item = host.Manager.GetLayoutItemFromModel(anchorable)
+                .Should().BeOfType<LayoutAnchorableItem>().Which;
+
+            item.HideCommand.CanExecute(null).Should().BeFalse(
+                "库自带的隐藏入口不得把视图移出可见布局");
+            item.HideCommand.Execute(null);
+            anchorable.IsHidden.Should().BeFalse(
+                "命令 CanExecute=false 时即使被直接调用也不得隐藏");
+            host.IsAttached("trace").Should().BeTrue();
+
+            // 控制器自己的隐藏仍必须可用。
+            host.SetVisible("trace", visible: false);
+            anchorable.IsHidden.Should().BeTrue(
+                "控制器 SetVisible(false) 走 HideAnchorable，不检查 CanHide，必须继续工作");
+            host.SetVisible("trace", visible: true);
+            anchorable.IsHidden.Should().BeFalse();
+            host.GetView("trace").Should().BeSameAs(view);
+        });
+    }
+
+    [Fact]
+    public void Attach_Without_ApplyModel_Applies_Library_Guards_On_Created_Anchorable()
+    {
+        // LOW-1：回退分支（没有骨架、直接 Attach）新建的 anchorable 也必须带同样的守卫，
+        // 否则这条路径与骨架路径会漂移。
+        RunSta(() =>
+        {
+            var host = new AvalonDockWorkspaceHost(new DockingManager());
+            var view = new Border();
+            host.Attach("trace", view, new object());
+
+            var anchorable = host.Manager.Layout!.Descendents()
+                .OfType<LayoutAnchorable>()
+                .Single(a => a.ContentId == "trace");
+
+            anchorable.CanClose.Should().BeFalse("回退分支同样不接受库的关闭路径");
+            anchorable.CanHide.Should().BeFalse("CanClose=false 时 X 走 Hide，必须一起禁用");
+
+            var item = host.Manager.GetLayoutItemFromModel(anchorable)
+                .Should().BeOfType<LayoutAnchorableItem>().Which;
+            item.HideCommand.CanExecute(null).Should().BeFalse();
+
+            anchorable.Close();
+            host.IsAttached("trace").Should().BeTrue();
+            anchorable.Parent.Should().BeOfType<LayoutAnchorablePane>();
+            anchorable.Content.Should().BeSameAs(view);
+        });
+    }
+
+    [Fact]
+    public void ApplyModel_After_Attach_Throws()
+    {
+        RunSta(() =>
+        {
+            var host = new AvalonDockWorkspaceHost(new DockingManager());
+            host.ApplyModel(TwoLeafModel());
+            host.Attach("trace", new Border(), new object());
+
+            var act = () => host.ApplyModel(TwoLeafModel());
+
+            act.Should().Throw<InvalidOperationException>(
+                "已有附件时重建骨架会丢内容——必须先 Close 再重建");
+        });
+    }
+
+    [Fact]
+    public void ApplyModel_Builds_Tabs_Pane_With_Active_Index()
+    {
+        RunSta(() =>
+        {
+            var host = new AvalonDockWorkspaceHost(new DockingManager());
+
+            host.ApplyModel(TabsModel());
+
+            var pane = host.Manager.Layout!.Descendents()
+                .OfType<LayoutAnchorablePane>()
+                .Single(p => p.ChildrenCount == 2);
+            pane.SelectedContentIndex.Should().Be(1,
+                "DockTabs.ActiveIndex 必须成为窗格的选中项，否则恢复后看到的是错误的 tab");
+            pane.Children.OfType<LayoutAnchorable>()
+                .Select(a => a.ContentId)
+                .Should().BeEquivalentTo("trace", "dbc");
+            host.HasAnchorFor("trace").Should().BeTrue();
+            host.HasAnchorFor("dbc").Should().BeTrue();
+        });
+    }
+
+    [Fact]
+    public void ApplyModel_Builds_Split_Panel_With_Orientation_And_Ratio()
+    {
+        RunSta(() =>
+        {
+            var host = new AvalonDockWorkspaceHost(new DockingManager());
+            var model = DockModel.Deserialize("""
+                {
+                  "root": {
+                    "kind": "split",
+                    "orientation": "Vertical",
+                    "ratio": 0.3,
+                    "first": { "kind": "leaf", "viewInstanceId": "top" },
+                    "second": { "kind": "leaf", "viewInstanceId": "bottom" }
+                  }
+                }
+                """);
+
+            host.ApplyModel(model);
+
+            var split = host.Manager.Layout!.Descendents()
+                .OfType<LayoutPanel>()
+                .Single(p => p.Orientation == Orientation.Vertical);
+            split.Children.Should().HaveCount(2);
+
+            // 垂直分屏用 DockHeight 的星号权重表达比例：0.3 / 0.7。
+            var first = split.Children[0].Should().BeOfType<LayoutAnchorablePane>().Which;
+            var second = split.Children[1].Should().BeOfType<LayoutAnchorablePane>().Which;
+            first.DockHeight.Value.Should().BeApproximately(0.3, 0.001);
+            second.DockHeight.Value.Should().BeApproximately(0.7, 0.001);
+            host.HasAnchorFor("top").Should().BeTrue();
+            host.HasAnchorFor("bottom").Should().BeTrue();
+        });
+    }
+
+    [Fact]
+    public void ApplyModel_Unknown_Node_Kind_Throws()
+    {
+        RunSta(() =>
+        {
+            var host = new AvalonDockWorkspaceHost(new DockingManager());
+            var model = DockModel.Deserialize("""
+                { "root": { "kind": "future-node", "payload": 1 } }
+                """);
+
+            var act = () => host.ApplyModel(model);
+
+            act.Should().Throw<InvalidOperationException>()
+                .WithMessage("*UnknownDockNode*",
+                    "未知节点必须显式失败，不能静默跳过导致布局缩水");
+        });
+    }
+
+    [Fact]
+    public void ApplyModel_Empty_Leaf_Id_Throws()
+    {
+        RunSta(() =>
+        {
+            var host = new AvalonDockWorkspaceHost(new DockingManager());
+            var model = new DockModel();
+            model.AddView("", target: null, DockSide.Center);
+
+            var act = () => host.ApplyModel(model);
+
+            act.Should().Throw<ArgumentException>(
+                "空 ContentId 会生成无法寻址的幽灵 tab——必须在建骨架时显式失败");
+        });
+    }
+
+    /// <summary>
+    /// Run <paramref name="body"/> on an STA thread (DockingManager is a WPF
+    /// FrameworkElement). Cleans any Application leaked by a parallel test
+    /// collection around the thread.
+    /// </summary>
+    private static void RunSta(Action body)
+    {
+        if (Thread.CurrentThread.GetApartmentState() == ApartmentState.STA)
+        {
+            body();
+            return;
+        }
+
+        Exception? caught = null;
+        var thread = new Thread(() =>
+        {
+            try { body(); }
+            catch (Exception ex) { caught = ex; }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        LeakedApplicationReset.CleanupLeakedApplication();
+        thread.Start();
+        thread.Join(TimeSpan.FromSeconds(30));
+        LeakedApplicationReset.CleanupLeakedApplication();
+
+        if (thread.IsAlive)
+            throw new TimeoutException("STA thread did not complete within 30 s — likely a WPF dispatcher deadlock");
+        if (caught is not null) throw caught;
+    }
+}

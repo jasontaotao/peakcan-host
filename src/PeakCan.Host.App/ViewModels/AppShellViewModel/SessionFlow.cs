@@ -24,7 +24,8 @@ public sealed partial class AppShellViewModel
         // tab. The actual file-open dialog is owned by the per-view
         // Open button inside DbcViewModel.OpenAsync; the menu item
         // only navigates so the user sees the right surface.
-        TrySelectMainTab(DbcTabIndex);
+        // §4.1：按稳定视图 ID 导航，不按下标——插入新标签后下标会静默指向错误页面。
+        TryNavigate("dbc");
         LogOpenDbcInvoked(_logger);
     }
 

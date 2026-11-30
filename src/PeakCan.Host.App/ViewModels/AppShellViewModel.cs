@@ -193,6 +193,9 @@ public sealed partial class AppShellViewModel : ObservableObject, IConnectSettin
     // Task 18：台架面板 VM（DI singleton——卡片/武装/布局跨窗口开关保持）。
     // 可选注入：既有测试构造不传即 null，ShowBenchPanelCommand 安全空转。
     private readonly BenchPanelViewModel? _benchPanelViewModel;
+    // S3-T8（D1）：XCP 主 tab VM。可选注入——未注入时为 null，
+    // 与 MainTabs 的条件追加保持一致（不传就不出现 XCP 视图）。
+    private readonly XcpViewModel? _xcpViewModel;
 
     // Task 18: Nodes tab VM（DI singleton——运行状态跨 tab 切换保持）。可选注入：
     // 既有测试构造（AppShellViewModelTests 等）不传即 null，MainTabs 不追加"节点" tab。
@@ -349,6 +352,21 @@ public sealed partial class AppShellViewModel : ObservableObject, IConnectSettin
     /// </summary>
     public UdsViewModel Uds => _udsViewModel;
 
+    // ---- 视图目录装配用的只读 VM 投影（§4.1）----
+    // 目录是唯一注册点，工厂必须拿到与 AppShell 相同的 VM 单例，不得新建实例（§5.3）。
+
+    /// <summary>供视图目录装配工厂使用（§4.1）。</summary>
+    public TraceViewModel TraceViewModel => _traceViewModel;
+    public DbcViewModel DbcViewModel => _dbcViewModel;
+    public ReplayViewModel ReplayViewModel => _replayViewModel;
+    public ScriptViewModel ScriptViewModel => _scriptViewModel;
+    public SendViewModel SendViewModel => _sendViewModel;
+    public SignalViewModel SignalViewModel => _signalViewModel;
+    public StatsViewModel StatsViewModel => _statsViewModel;
+
+    /// <summary>XCP 可能未注入（与 MainTabs 的条件追加一致），未注入时为 null。</summary>
+    public XcpViewModel? XcpViewModel => _xcpViewModel;
+
     public AppShellViewModel(
         ChannelRouter router,
         ILogger<AppShellViewModel> logger,
@@ -490,6 +508,8 @@ public sealed partial class AppShellViewModel : ObservableObject, IConnectSettin
         // P1-2: device providers for the connection-settings panel.
         _deviceProviders = deviceProviders ?? Array.Empty<ICanDeviceProvider>();
         _benchPanelViewModel = benchPanelViewModel;
+        // XCP 是否出现由注入与否决定，MainTabs 追加逻辑与目录装配读同一字段。
+        _xcpViewModel = xcpViewModel;
         // Task 18: Nodes tab VM（null 安全——测试构造不传即不追加 tab）。
         // v1.5.0 MINOR: persist SelectedHandle across app restarts.
         // Configuration is optional for backwards compatibility with
@@ -520,27 +540,27 @@ public sealed partial class AppShellViewModel : ObservableObject, IConnectSettin
         // key 用于持久化可见子集（不能用索引，插标签时会把旧配置藏错页）。
         var mainTabs = new List<TabSpec>
         {
-            new("追踪", () => new TraceView { DataContext = _traceViewModel }, key: "T"),
-            new("DBC", () => new DbcView { DataContext = _dbcViewModel }, key: "D"),
-            new("回放", () => new ReplayView { DataContext = _replayViewModel }, key: "R"),
+            new("追踪", () => new TraceView { DataContext = _traceViewModel }, key: "T", viewTypeId: "trace"),
+            new("DBC", () => new DbcView { DataContext = _dbcViewModel }, key: "D", viewTypeId: "dbc"),
+            new("回放", () => new ReplayView { DataContext = _replayViewModel }, key: "R", viewTypeId: "replay"),
             // F1-3: the JS-scripting surface was orphaned — the VM was constructed
             // and injected into the shell but no tab/menu ever hosted ScriptView,
             // so the whole feature (WebView2 + CodeMirror + CAN/DBC script API) was
             // unreachable from the product.
-            new("脚本", () => new ScriptView { DataContext = _scriptViewModel }, key: "S"),
+            new("脚本", () => new ScriptView { DataContext = _scriptViewModel }, key: "S", viewTypeId: "script"),
         };
         // S3-T8（D1）：XCP 主 tab 追加（懒创建 TabSpec——ctor 不实例化 UserControl）。
         // 仅在注入了 XcpViewModel 时追加，保持既有测试构造点的 MainTabs 形状不变。
         if (xcpViewModel is not null)
         {
-            mainTabs.Add(new TabSpec("XCP", () => new Views.Xcp.XcpView { DataContext = xcpViewModel }, key: "X"));
+            mainTabs.Add(new TabSpec("XCP", () => new Views.Xcp.XcpView { DataContext = xcpViewModel }, key: "X", viewTypeId: "xcp.realtime"));
         }
         MainTabs = mainTabs;
         RightTabs = new[]
         {
-            new TabSpec("发送", () => new SendView { DataContext = _sendViewModel }),
-            new TabSpec("信号", () => new SignalView { DataContext = _signalViewModel }),
-            new TabSpec("统计", () => new StatsView { DataContext = _statsViewModel }),
+            new TabSpec("发送", () => new SendView { DataContext = _sendViewModel }, viewTypeId: "send"),
+            new TabSpec("信号", () => new SignalView { DataContext = _signalViewModel }, viewTypeId: "signal.data"),
+            new TabSpec("统计", () => new StatsView { DataContext = _statsViewModel }, viewTypeId: "stats"),
         };
 
         // 脚本页的未保存圆点。接线只此一处：TabSpec 不认识 VM，ScriptViewModel

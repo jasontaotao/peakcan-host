@@ -91,8 +91,16 @@
 | `replay` | 回放 | 控制 | 单实例 | 停靠 | DomainStop + Confirm | ASC/BLF 或 bundle |
 
 - `trace` 多实例上限 4，超限时「窗口」菜单给出明确拒绝原因，不静默忽略。上限理由见 §3.3 内存约束。
-- `replay` 的关闭动作：停止播放 → 若 `IsLoaded` 且正在播放，确认「停止回放」→ `IReplayService.Stop()`（保留文件与游标按领域规则）。**不使用 Hide 冒充**：回放是写总线任务，隐藏不等于停止。
+- **多实例是最终形态，但落地在本子 spec 的实现批次，不是骨架批次。** 骨架批次把 `trace` 按 `Single` 注册、工厂返回现有单例 `TraceViewModel`；只有 `ITraceFrameSink` 扇出（§3.2）落地后，才切换为 `Multiple`。在扇出未实现前注册 `Multiple`，界面能开两个实例但数据串在一起，是假实现——见总 spec §5.1 的同名约束。
+- `replay` 的关闭动作（顺序不可颠倒）：**捕获当前运行状态 → 若正在播放则确认「停止回放」；用户取消则无任何副作用，视图保留、播放继续 → 执行 `IReplayService.Stop()`（保留文件与游标按领域规则）→ 从工作区移除**。**不使用 Hide 冒充**：回放是写总线任务，隐藏不等于停止。
+  - 早期措辞"停止播放 → 若正在播放则确认"不可执行：第一步执行完，"正在播放"这个前提已经不成立，确认分支永远进不去。必须先捕获状态、再确认、最后停止。
 - `signal.graphics` / `signal.data` 共用同一个 `SignalViewModel` 单例，见 §4.2。
+
+**过渡期约定（骨架批次 → 本子 spec 批次）：** 本子 spec 要求 Signal 拆成 `signal.graphics` + `signal.data` 两个视图，但拆分本身属于本子 spec 的实现批次。骨架批次只做外壳替换、不拆视图，因此：
+
+- 骨架批次**用 `signal.data` 这个最终 ID 承载尚未拆分的 `SignalView`**（当前 `SignalView` 的内容整体视为"数据"部分）。不另造 `signal` 这种中间 ID——那会让入口基线、快捷键映射和目录各改一次，且第 2 批还要再改回。
+- 拆分落地时，新增 `signal.graphics`，`signal.data` 保留原 ID 与位置。入口基线里指向 `signal.data` 的记录不需要改动。
+- 骨架批次必须在该视图的目录项注释里写明"暂未拆分，`signal.graphics` 待本子 spec 批次落地"，避免后人误以为拆分已完成。
 
 ### 3.2 Trace 多实例的架构改动（本子 spec 的硬前置）
 

@@ -7,6 +7,7 @@
         xmlns:views="clr-namespace:PeakCan.Host.App.Views"
         xmlns:icons="clr-namespace:PeakCan.Host.App.Composition.Icons"
         xmlns:conv="clr-namespace:PeakCan.Host.App.Composition.Converters"
+        xmlns:avalonDock="https://github.com/Dirkster99/AvalonDock"
         mc:Ignorable="d"
         Title="{Binding WindowTitle}" Height="720" Width="1280">
     <Window.Resources>
@@ -251,57 +252,35 @@
                   IsExpanded="{Binding IsRecordingPanelOpen}">
             <views:RecordView DataContext="{Binding RecordingPanel}" />
         </Expander>
-        <!-- P1-5: 主内容区 = 主区域 TabControl（追踪/DBC/脚本/回放）+
-             右侧常驻实时面板 TabControl（发送/信号/统计）。ContentTemplate 惰性，
-             只有选中 tab 才实例化视图（TabSpec 懒工厂）。 -->
-        <Grid>
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="3*" MinWidth="400" />
-                <ColumnDefinition Width="5" />
-                <!-- P2-6: named so AppShell.SaveLayout/RestoreLayout can read/write
-                     the splitter position (RightPanelColumn.Width). -->
-                <ColumnDefinition x:Name="RightPanelColumn" Width="300" MinWidth="220" />
-            </Grid.ColumnDefinitions>
-            <TabControl Grid.Column="0" ItemsSource="{Binding MainTabs}"
-                        SelectedIndex="{Binding SelectedMainTabIndex}">
-                <!-- P2 主标签可隐藏：隐藏项只是折叠（索引不变），所以选中索引、
-                     快捷键与持久化语义都不需要重映射。 -->
-                <TabControl.ItemContainerStyle>
-                    <Style TargetType="TabItem">
-                        <Setter Property="Visibility"
-                                Value="{Binding IsVisible, Converter={StaticResource BoolToVis}}" />
-                    </Style>
-                </TabControl.ItemContainerStyle>
-                <!-- 标题 + 未保存圆点。点放在文字**之后**：出现/消失不会推动标题本身。
-                     目前只有脚本页会点亮（AppShellViewModel 订阅脚本 VM 的 HasUnsavedChanges）。 -->
-                <TabControl.ItemTemplate>
-                    <DataTemplate>
-                        <StackPanel Orientation="Horizontal" Margin="6,2">
-                            <TextBlock Text="{Binding Header}" />
-                            <TextBlock Text="●"
-                                       Margin="3,0,0,0"
-                                       FontSize="10"
-                                       VerticalAlignment="Center"
-                                       Foreground="{StaticResource WarnText}"
-                                       ToolTip="有未保存的改动"
-                                       Visibility="{Binding IsDirty, Converter={StaticResource BoolToVis}}" />
-                        </StackPanel>
-                    </DataTemplate>
-                </TabControl.ItemTemplate>
-                <TabControl.ContentTemplate>
-                    <DataTemplate><ContentControl Content="{Binding View}" /></DataTemplate>
-                </TabControl.ContentTemplate>
-            </TabControl>
-            <GridSplitter Grid.Column="1" Width="5" HorizontalAlignment="Stretch" Background="{StaticResource BorderSubtle}" />
-            <TabControl Grid.Column="2" ItemsSource="{Binding RightTabs}"
-                        SelectedIndex="{Binding SelectedRightTabIndex}">
-                <TabControl.ItemTemplate>
-                    <DataTemplate><TextBlock Text="{Binding Header}" Margin="6,2" /></DataTemplate>
-                </TabControl.ItemTemplate>
-                <TabControl.ContentTemplate>
-                    <DataTemplate><ContentControl Content="{Binding View}" /></DataTemplate>
-                </TabControl.ContentTemplate>
-            </TabControl>
-        </Grid>
+        <!-- Task 10：主内容区 = 同一棵停靠树（主区域 + 右栏实时面板）。左右两个宿主
+             会让布局保存出现两份真相，所以旧的右栏 TabControl / GridSplitter / 像素列宽
+             全部移除；右栏宽度改由停靠树的分隔比例承载（旧值见 LegacyLayoutMigration）。
+             停靠树里的视图仍由控制器在首次激活时懒创建（工厂不幂等，绝不直接调用工厂）。 -->
+        <avalonDock:DockingManager x:Name="MainDock"
+                                   AllowFloatingWindows="True">
+            <avalonDock:DockingManager.Theme>
+                <avalonDock:GenericTheme />
+            </avalonDock:DockingManager.Theme>
+            <!-- 标签条标题模板：GenericTheme 用它渲染每个 anchorable 的标签头
+                 （不是 AnchorableTitleTemplate——那是浮动窗标题）。与原主 TabControl 的
+                 ItemTemplate 对等：标题 + 未保存圆点。
+                 DataContext 是 LayoutAnchorable 本身；圆点绑定 anchorable 自己的附加属性
+                 AnchorableDirtyState.IsDirty，由 AppShellViewModel 的 TabSpec.IsDirty 驱动，
+                 **不依赖视图是否已创建**（恢复草稿的脚本在首次激活前也要显示圆点）。 -->
+            <avalonDock:DockingManager.AnchorableHeaderTemplate>
+                <DataTemplate>
+                    <StackPanel Orientation="Horizontal" Margin="4,2">
+                        <TextBlock Text="{Binding Title}" />
+                        <TextBlock Text="●"
+                                   Margin="3,0,0,0"
+                                   FontSize="10"
+                                   VerticalAlignment="Center"
+                                   Foreground="{StaticResource WarnText}"
+                                   ToolTip="有未保存的改动"
+                                   Visibility="{Binding (local:AnchorableDirtyState.IsDirty), Converter={StaticResource BoolToVis}}" />
+                    </StackPanel>
+                </DataTemplate>
+            </avalonDock:DockingManager.AnchorableHeaderTemplate>
+        </avalonDock:DockingManager>
     </DockPanel>
 </Window>

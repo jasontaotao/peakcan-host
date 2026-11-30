@@ -1,0 +1,88 @@
+using PeakCan.Host.App.ViewModels;
+using PeakCan.Host.App.Views;
+using PeakCan.Host.App.Views.Xcp;
+using PeakCan.Host.App.Workspace.Wpf;
+
+namespace PeakCan.Host.App.Workspace.Registry;
+
+/// <summary>
+/// 把 AppShell 现有视图装配成目录（§4.1）。这是全应用唯一的注册点——
+/// 新增视图必须在这里登记，否则菜单、快捷键、布局预设都看不到它。
+/// </summary>
+public static class WorkspaceViewCatalog
+{
+    public static WorkspaceViewRegistry Build(AppShellViewModel shell)
+    {
+        ArgumentNullException.ThrowIfNull(shell);
+        var registry = new WorkspaceViewRegistry();
+
+        // ---- 主区域（左列）。顺序即默认 Tab 顺序，也是 Ctrl+1..5 的目标。----
+        registry.Register(new ViewDescriptor(
+            "trace", "追踪", WorkspaceDockLayoutBuilder.MainCategory,
+            // 子 spec A3：Trace 只做实时；离线日志查看归 TraceViewer（窗口），不是本视图。
+            ViewCapability.Online | ViewCapability.ReadOnly,
+            // 本批按 Single：TraceService 仍是单 VM，Multiple 要求扇出（子 spec §3.2，第 2 批）。
+            ViewInstancePolicy.Single, DefaultPlacement.Docked,
+            () => new ViewInstance(new TraceView { DataContext = shell.TraceViewModel }, shell.TraceViewModel),
+            MenuOrder: 10));
+
+        registry.Register(new ViewDescriptor(
+            "dbc", "DBC", WorkspaceDockLayoutBuilder.MainCategory,
+            ViewCapability.Offline | ViewCapability.ReadOnly,
+            ViewInstancePolicy.Single, DefaultPlacement.Docked,
+            () => new ViewInstance(new DbcView { DataContext = shell.DbcViewModel }, shell.DbcViewModel),
+            MenuOrder: 20));
+
+        registry.Register(new ViewDescriptor(
+            "replay", "回放", WorkspaceDockLayoutBuilder.MainCategory,
+            // 子 spec §5：Replay 回放会驱动总线（写），能力位必须允许 Write。
+            ViewCapability.Offline | ViewCapability.Write,
+            ViewInstancePolicy.Single, DefaultPlacement.Docked,
+            () => new ViewInstance(new ReplayView { DataContext = shell.ReplayViewModel }, shell.ReplayViewModel),
+            MenuOrder: 30));
+
+        registry.Register(new ViewDescriptor(
+            "script", "脚本", WorkspaceDockLayoutBuilder.MainCategory,
+            ViewCapability.Offline | ViewCapability.Write,
+            ViewInstancePolicy.Single, DefaultPlacement.Docked,
+            () => new ViewInstance(new ScriptView { DataContext = shell.ScriptViewModel }, shell.ScriptViewModel),
+            MenuOrder: 40));
+
+        // ---- 右栏（右列）。----
+        registry.Register(new ViewDescriptor(
+            "send", "发送", WorkspaceDockLayoutBuilder.RightCategory,
+            ViewCapability.Online | ViewCapability.Write,
+            ViewInstancePolicy.Single, DefaultPlacement.Docked,
+            () => new ViewInstance(new SendView { DataContext = shell.SendViewModel }, shell.SendViewModel),
+            MenuOrder: 50));
+
+        // 过渡期：Signal 尚未拆成 graphics/data（子 spec §3.1 过渡期约定）。
+        // 本批用最终 ID signal.data 承载整体 SignalView，拆分时新增 signal.graphics。
+        registry.Register(new ViewDescriptor(
+            "signal.data", "信号", WorkspaceDockLayoutBuilder.RightCategory,
+            ViewCapability.Offline | ViewCapability.ReadOnly,
+            ViewInstancePolicy.Single, DefaultPlacement.Docked,
+            () => new ViewInstance(new SignalView { DataContext = shell.SignalViewModel }, shell.SignalViewModel),
+            MenuOrder: 60));
+
+        registry.Register(new ViewDescriptor(
+            "stats", "统计", WorkspaceDockLayoutBuilder.RightCategory,
+            ViewCapability.Offline | ViewCapability.ReadOnly,
+            ViewInstancePolicy.Single, DefaultPlacement.Docked,
+            () => new ViewInstance(new StatsView { DataContext = shell.StatsViewModel }, shell.StatsViewModel),
+            MenuOrder: 70));
+
+        // XCP 仅在注入时存在（与 MainTabs 的追加条件一致）。
+        if (shell.XcpViewModel is { } xcp)
+        {
+            registry.Register(new ViewDescriptor(
+                "xcp.realtime", "XCP", WorkspaceDockLayoutBuilder.MainCategory,
+                ViewCapability.Online | ViewCapability.Write,
+                ViewInstancePolicy.Single, DefaultPlacement.Docked,
+                () => new ViewInstance(new XcpView { DataContext = xcp }, xcp),
+                MenuOrder: 45));
+        }
+
+        return registry;
+    }
+}

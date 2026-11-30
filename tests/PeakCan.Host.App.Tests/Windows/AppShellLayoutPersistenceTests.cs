@@ -234,8 +234,6 @@ public class AppShellLayoutPersistenceTests
             shell.Show();
             Pump();
 
-            shell.RightPanelColumn.Width.Value.Should().BeApproximately(420.0, 0.01,
-                "RestoreLayout 必须把右栏宽恢复为上次保存的值");
             var vm = (AppShellViewModel)shell.DataContext!;
             vm.SelectedMainTabIndex.Should().Be(2,
                 "RestoreLayout 在 ShowTrace 之后执行 —— 保存的主区域 tab 必须胜出");
@@ -243,5 +241,11 @@ public class AppShellLayoutPersistenceTests
                 "RestoreLayout 必须恢复右侧常驻面板的选中 tab");
             shell.Close();
         });
+
+        // Task 10：RightPanelColumn 已随换壳删除。第二次关闭会把恢复后的停靠树再回写成
+        // 旧字段，值必须原样往返（420），不得因为列消失退化为 0（评审 B2）。
+        store.Get().Should().NotBeNull();
+        store.Get()!.RightPanelWidth.Should().BeApproximately(420.0, 0.01,
+            "旧宽度字段是迁移输入；重启后从停靠树比例回写时必须保持原值");
     }
 }

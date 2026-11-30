@@ -1,0 +1,200 @@
+using System.Windows;
+using FluentAssertions;
+using PeakCan.Host.App.Composition.Converters;
+using PeakCan.Host.App.Tests.Collections;
+using PeakCan.Host.App.Tests.ViewModels;
+using PeakCan.Host.App.Workspace.Docking;
+using PeakCan.Host.App.Workspace.Registry;
+using PeakCan.Host.App.Workspace.Wpf;
+using Xunit;
+
+namespace PeakCan.Host.App.Tests.Workspace;
+
+// 本类在 STA 线程上创建 WPF Application + UserControl，必须与其它 WPF 应用
+// 测试同属排他集合——AppDomain 只能有一个 Application（见 WpfAppTestCollection）。
+[Collection(WpfAppTestCollection.Name)]
+public sealed class WorkspaceDockLayoutBuilderTests
+{
+    private static readonly string[] ExpectedDockedIds =
+    {
+        "trace", "dbc", "replay", "script", "send", "signal.data", "stats",
+    };
+
+    [Fact]
+    public void Catalog_Registers_All_Seven_Docked_Views()
+    {
+        var shell = AppShellViewModelTests.NewVm();
+        var registry = WorkspaceViewCatalog.Build(shell);
+
+        registry.All.Select(d => d.ViewTypeId).Should().BeEquivalentTo(
+            ExpectedDockedIds,
+            "主区域四项 + 右栏三项；XCP 未注入时不出现");
+    }
+
+    [Fact]
+    public void Catalog_Uses_Final_Signal_Id_Not_Intermediate()
+    {
+        // 评审 B1：基线里已是 signal.data，不得用 signal 这种中间 ID。
+        var shell = AppShellViewModelTests.NewVm();
+        var registry = WorkspaceViewCatalog.Build(shell);
+
+        registry.TryGet("signal", out _).Should().BeFalse("signal 不是最终 ID，子 spec 定为 signal.data");
+        registry.TryGet("signal.data", out _).Should().BeTrue();
+    }
+
+    [Fact]
+    public void Catalog_Registers_Trace_As_Single_Until_FanOut_Lands()
+    {
+        // 评审 A2：本批 TraceService 仍是单 VM，注册 Multiple 是假实现。
+        var shell = AppShellViewModelTests.NewVm();
+        var registry = WorkspaceViewCatalog.Build(shell);
+
+        registry.TryGet("trace", out var trace).Should().BeTrue();
+        trace!.InstancePolicy.Should().Be(ViewInstancePolicy.Single,
+            "多实例要求 TraceService 扇出（子 spec §3.2），那是第 2 批");
+    }
+
+    [Fact]
+    public void Catalog_Factories_Return_The_Shells_Own_ViewModels()
+    {
+        var shell = AppShellViewModelTests.NewVm();
+        var registry = WorkspaceViewCatalog.Build(shell);
+        registry.TryGet("trace", out var trace).Should().BeTrue();
+
+        // 工厂会实例化 WPF UserControl，必须在 STA + 生产资源字典的线程上调用
+        // （与 ScriptViewTests 同先例）。
+        var instance = RunStaWithViewResources(() => trace!.Factory());
+
+        instance.ViewModel.Should().BeSameAs(shell.TraceViewModel,
+            "目录工厂必须复用 AppShell 的 VM 单例，不得新建（§5.3 不得重建实例）");
+    }
+
+    [Fact]
+    public void Build_Produces_Tree_Containing_Every_Docked_View_Id()
+    {
+        var shell = AppShellViewModelTests.NewVm();
+        var registry = WorkspaceViewCatalog.Build(shell);
+
+        var model = WorkspaceDockLayoutBuilder.Build(registry);
+
+        WorkspaceDockLayoutBuilder.FlattenIds(model.Root).Should().BeEquivalentTo(
+            ExpectedDockedIds);
+    }
+
+    [Fact]
+    public void Build_First_Leaf_Is_Trace_So_Startup_Activates_It()
+    {
+        // 启动只 Materialize 首个视图（Review Focus #5）；首项必须是默认视图。
+        var shell = AppShellViewModelTests.NewVm();
+        var registry = WorkspaceViewCatalog.Build(shell);
+
+        var model = WorkspaceDockLayoutBuilder.Build(registry);
+
+        WorkspaceDockLayoutBuilder.FlattenIds(model.Root)[0].Should().Be("trace");
+    }
+
+    [Fact]
+    public void Build_Preserves_Menu_Order_Inside_Each_Tab_Group()
+    {
+        // 上面那条用的是 BeEquivalentTo（忽略顺序），所以标签顺序从来没被钉住。
+        // 用户在真实应用里看到的是「追踪 / DBC / 回放 / 脚本」，MenuOrder 10/20/30/40
+        // 就是这个顺序；顺序漂移会让 Ctrl+2 之类的肌肉记忆指向别的页。
+        var shell = AppShellViewModelTests.NewVm();
+        var registry = WorkspaceViewCatalog.Build(shell);
+
+        var model = WorkspaceDockLayoutBuilder.Build(registry);
+        var split = model.Root.Should().BeOfType<DockSplit>().Which;
+
+        var mainTabs = split.First.Should().BeOfType<DockTabs>().Which;
+        mainTabs.ViewInstanceIds.Should().Equal("trace", "dbc", "replay", "script");
+
+        var rightTabs = split.Second.Should().BeOfType<DockTabs>().Which;
+        rightTabs.ViewInstanceIds.Should().Equal("send", "signal.data", "stats");
+    }
+
+    [Fact]
+    public void Build_Uses_View_Type_Id_As_Instance_Id_For_Single_Views()
+    {
+        // 单实例视图的实例 ID 约定等于类型 ID（§5.1）。本批所有视图都是单实例。
+        // 默认树里主区域四项叠成一个 Tab 组，DockModel.FindLeaf 对组内成员按设计
+        // 返回 null（见 DockModel.FindLeaf 注释），所以从 FlattenIds 取实例 ID。
+        var shell = AppShellViewModelTests.NewVm();
+        var registry = WorkspaceViewCatalog.Build(shell);
+
+        var model = WorkspaceDockLayoutBuilder.Build(registry);
+        var instanceIds = WorkspaceDockLayoutBuilder.FlattenIds(model.Root);
+        var registeredIds = registry.All.Select(d => d.ViewTypeId).ToHashSet(StringComparer.Ordinal);
+
+        instanceIds.Should().OnlyContain(id => registeredIds.Contains(id),
+            "单实例视图的实例 ID 必须等于注册的类型 ID，不得出现派生实例 ID");
+        instanceIds.Should().OnlyHaveUniqueItems("同一实例 ID 不得在树中出现两次（§5.1）");
+    }
+
+    [Fact]
+    public void Build_Honors_Floating_Default_Placement()
+    {
+        // 目录里暂时没有 Floating 视图，用合成目录钉住第二遍浮动逻辑：
+        // DockModel.Float 要求视图已在停靠树中，构建器必须先放置再摘出。
+        var registry = new WorkspaceViewRegistry();
+        registry.Register(new ViewDescriptor(
+            "anchor", "锚点", WorkspaceDockLayoutBuilder.MainCategory,
+            ViewCapability.Offline, ViewInstancePolicy.Single, DefaultPlacement.Docked,
+            () => new ViewInstance(new object(), new object())));
+        registry.Register(new ViewDescriptor(
+            "float.view", "浮动", WorkspaceDockLayoutBuilder.MainCategory,
+            ViewCapability.Offline, ViewInstancePolicy.Single, DefaultPlacement.Floating,
+            () => new ViewInstance(new object(), new object()),
+            MenuOrder: 1));
+
+        var model = WorkspaceDockLayoutBuilder.Build(registry);
+
+        model.FloatingWindows.Select(f => f.ViewInstanceId).Should().Contain("float.view",
+            "DefaultPlacement.Floating 的视图必须进浮动列表");
+        WorkspaceDockLayoutBuilder.FlattenIds(model.Root).Should().NotContain("float.view",
+            "浮动视图不得同时留在停靠树里（§5.1 身份唯一）");
+        WorkspaceDockLayoutBuilder.FlattenIds(model.Root).Should().Contain("anchor",
+            "其余停靠视图不受浮动放置影响");
+    }
+
+    /// <summary>
+    /// 在 STA 线程上创建生产资源的 WPF Application 后执行 <paramref name="body"/>。
+    /// 视图工厂实例化 UserControl，MTA 线程会抛；TraceView 的 XAML 还引用
+    /// App.xaml 里注册的两个转换器，测试没有 App.xaml 时必须手工补上。
+    /// </summary>
+    private static T RunStaWithViewResources<T>(Func<T> body)
+    {
+        if (Thread.CurrentThread.GetApartmentState() == ApartmentState.STA)
+        {
+            return RunWithResources(body);
+        }
+
+        T? result = default;
+        Exception? captured = null;
+        var thread = new Thread(() =>
+        {
+            try { result = RunWithResources(body); }
+            catch (Exception ex) { captured = ex; }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        LeakedApplicationReset.CleanupLeakedApplication();
+        thread.Start();
+        thread.Join(TimeSpan.FromSeconds(30));
+        LeakedApplicationReset.CleanupLeakedApplication();
+        if (thread.IsAlive)
+        {
+            throw new TimeoutException("STA thread did not complete within 30 s — likely a WPF dispatcher deadlock");
+        }
+        if (captured is not null) throw captured;
+        return result!;
+    }
+
+    private static T RunWithResources<T>(Func<T> body)
+        => LeakedApplicationReset.RunWithTokenResources(() =>
+        {
+            // TraceView.xaml 的 StaticResource 转换器来自 App.xaml，测试进程里没有，
+            // 不补会直接 XamlParseException（不是业务断言失败）。
+            Application.Current.Resources["NullToVisibilityConverter"] = new NullToVisibilityConverter();
+            Application.Current.Resources["BoolToVis"] = new BooleanToVisibilityConverter();
+            return body();
+        });
+}

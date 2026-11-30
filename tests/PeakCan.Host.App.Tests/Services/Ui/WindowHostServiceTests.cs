@@ -3,6 +3,7 @@ using System.Windows;
 using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using PeakCan.Host.App.Services.Ui;
+using PeakCan.Host.App.Tests.Collections;
 using Xunit;
 
 namespace PeakCan.Host.App.Tests.Services.Ui;
@@ -18,9 +19,24 @@ namespace PeakCan.Host.App.Tests.Services.Ui;
 /// <item>SetActive flips the entry's IsActive (menu check-state driver).</item>
 /// </list>
 /// WPF Window construction + events require an STA thread; the per-test
-/// helper runs the body on one. No Application is created (tests run
-/// Application-less, so Owner/IsAlive branches fall through defensively).
+/// helper runs the body on one. The class joins <see cref="WpfAppTestCollection"/>
+/// and <see cref="RunSta"/> clears any leaked <c>Application.Current</c> before
+/// each body, because these cases assume the Application-less form of
+/// <see cref="WindowHostService.IsAlive"/> (with an <c>Application.Current</c>
+/// present it takes the strict <c>Application.Windows</c> branch, under which a
+/// freshly built window — not yet in any Application — is treated as dead and
+/// <c>Activate</c> silently no-ops).
+/// <para>
+/// The regression this guards is measured, not theorised: solo green, red once
+/// WPF test classes have run first. <b>The mechanism is not fully established</b> —
+/// <c>xunit.runner.json</c> sets <c>parallelizeTestCollections: false</c>, so there
+/// is no parallel overlap for the collection attribute to remove; execution is
+/// sequential and the failure depends on ordering plus leaked Application state.
+/// Treat "join the collection + clear the leak" as the empirically green
+/// configuration, not as a proof of the causal chain.
+/// </para>
 /// </summary>
+[Collection(WpfAppTestCollection.Name)]
 public sealed class WindowHostServiceTests : IDisposable
 {
     private readonly string _tempDir = Path.Combine(Path.GetTempPath(), $"winhost-{Guid.NewGuid():N}");
@@ -49,6 +65,9 @@ public sealed class WindowHostServiceTests : IDisposable
     {
         if (Thread.CurrentThread.GetApartmentState() == ApartmentState.STA)
         {
+            // 套件顺序泄漏：前序 WPF 测试类创建的 Application 会让 IsAlive 走
+            // 严格分支，把本类新建的 Window 误判为死窗口。回到 Application-less。
+            LeakedApplicationReset.CleanupLeakedApplication();
             body();
             return;
         }
@@ -59,8 +78,10 @@ public sealed class WindowHostServiceTests : IDisposable
             catch (Exception ex) { caught = ex; }
         });
         thread.SetApartmentState(ApartmentState.STA);
+        LeakedApplicationReset.CleanupLeakedApplication();
         thread.Start();
         thread.Join(TimeSpan.FromSeconds(30));
+        LeakedApplicationReset.CleanupLeakedApplication();
         if (thread.IsAlive)
             throw new TimeoutException("STA thread did not complete within 30 s");
         if (caught is not null) throw caught;
@@ -154,6 +175,30 @@ public sealed class WindowHostServiceTests : IDisposable
             entry.IsActive.Should().BeTrue();
             host.SetActive(WindowKey.TraceViewer, false);
             entry.IsActive.Should().BeFalse();
+        });
+    }
+
+    /// <summary>
+    /// §9.4 入口 <c>cmd:ActivateCommand</c>（「窗口」菜单每行的唤回命令，
+    /// 定义在 <see cref="WindowEntry"/> 上）必须真的执行到宿主：窗口被缓存但
+    /// 尚未显示时，Execute 该命令应让它可见。此前基线把它挂在只测几何/登记的
+    /// 用例上，属于假覆盖。
+    /// </summary>
+    [Fact]
+    public void ActivateCommand_Shows_And_Activates_The_Cached_Window()
+    {
+        RunSta(() =>
+        {
+            var host = new WindowHostService();
+            var win = host.Show(WindowKey.Hil, () => new Window());
+            win.Should().NotBeNull();
+            var entry = host.OpenWindows.Single(e => e.Key == WindowKey.Hil);
+            win!.IsVisible.Should().BeFalse("Show 只建窗口并登记菜单项，显示由调用方负责");
+
+            entry.ActivateCommand.Execute(null);
+
+            win.IsVisible.Should().BeTrue("窗口菜单的唤回命令必须把缓存窗口显示出来");
+            win.Close();
         });
     }
 

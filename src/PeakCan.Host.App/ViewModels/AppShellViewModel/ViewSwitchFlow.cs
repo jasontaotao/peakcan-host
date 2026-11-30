@@ -30,21 +30,22 @@ public sealed partial class AppShellViewModel
     //
     // [RelayCommand] attributes MUST travel with their methods.
 
-    // 主区域索引用 AppShellViewModel.cs 里的常量（与快捷键共用同一份定义）。
+    // 主区域按稳定视图 ID 导航（§4.1）；索引只作为内部实现细节存在于
+    // FindMainTabIndexByViewTypeId 里。
     [RelayCommand]
-    private void ShowTrace() => TrySelectMainTab(TraceTabIndex);
+    private void ShowTrace() => TryNavigate("trace");
 
     [RelayCommand]
-    private void ShowDbc() => TrySelectMainTab(DbcTabIndex);
+    private void ShowDbc() => TryNavigate("dbc");
 
     [RelayCommand]
-    private void ShowSend() => SelectedRightTabIndex = 0;
+    private void ShowSend() => SelectedRightTabIndex = FindRightTabIndexByViewTypeId("send");
 
     [RelayCommand]
-    private void ShowSignals() => SelectedRightTabIndex = 1;
+    private void ShowSignals() => SelectedRightTabIndex = FindRightTabIndexByViewTypeId("signal.data");
 
     [RelayCommand]
-    private void ShowStats() => SelectedRightTabIndex = 2;
+    private void ShowStats() => SelectedRightTabIndex = FindRightTabIndexByViewTypeId("stats");
 
     [RelayCommand]
     private void ShowUds()
@@ -86,7 +87,7 @@ public sealed partial class AppShellViewModel
     }
 
     [RelayCommand]
-    private void ShowReplay() => TrySelectMainTab(ReplayTabIndex);
+    private void ShowReplay() => TryNavigate("replay");
 
     [RelayCommand]
     private void OpenMultiFrame()

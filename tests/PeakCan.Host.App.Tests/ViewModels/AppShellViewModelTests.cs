@@ -8,10 +8,12 @@ using PeakCan.Host.App.Services;
 using PeakCan.Host.App.Services.MultiFrame;
 using PeakCan.Host.App.Services.Scripting;
 using PeakCan.Host.App.Services.Trace;
+using PeakCan.Host.App.Services.Ui;
 using PeakCan.Host.App.Tests.Collections;
 using PeakCan.Host.App.Tests.Windows;
 using PeakCan.Host.App.ViewModels;
 using PeakCan.Host.App.ViewModels.Uds;
+using PeakCan.Host.App.ViewModels.Xcp;
 using PeakCan.Host.App.ViewModels.Uds.FlashPipeline;
 using PeakCan.Host.App.ViewModels.Uds.Rows;
 using PeakCan.Host.App.Views;
@@ -143,7 +145,10 @@ public class AppShellViewModelTests
         ScriptViewModel? scriptVm = null,
         // Ctrl+S 分流测试要能断言"非脚本页确实走了会话保存"（脚本侧另有一个
         // 对话框替身，共用替身就分不清是谁发起的）。
-        IFileDialogService? shellDialogs = null)
+        IFileDialogService? shellDialogs = null,
+        // 工作台视图目录（§4.1）在生产 DI 里一定注入 XCP VM；不注入时目录只有
+        // 7 个视图。对账测试需要真实生产形状（8 个视图），因此允许按需注入。
+        XcpViewModel? xcpVm = null)
     {
         // v3.6.0 MINOR T3: RecentSessionsService + IFileDialogService
         // added to AppShellViewModel ctor. Both have no on-disk side
@@ -193,7 +198,8 @@ public class AppShellViewModelTests
                 prompt ?? Substitute.For<PeakCan.Host.App.Services.Trace.IMessageBoxPrompt>(),
                 // Phase 4: HilViewModel ctor arg
                 new HilViewModel(Substitute.For<IHilRunnerService>(), NullLogger<HilViewModel>.Instance, Substitute.For<IFileDialogService>(), Substitute.For<IHilAnalysisService>(), Substitute.For<IHilReportService>()),
-                new EcuScriptEditorViewModel(Substitute.For<IFileDialogService>(), Substitute.For<IMessageBoxPrompt>(), NullLogger<EcuScriptEditorViewModel>.Instance));
+                new EcuScriptEditorViewModel(Substitute.For<IFileDialogService>(), Substitute.For<IMessageBoxPrompt>(), NullLogger<EcuScriptEditorViewModel>.Instance),
+                xcpViewModel: xcpVm);
     }
 
     /// <summary>
@@ -395,12 +401,15 @@ public class AppShellViewModelTests
     }
 
     [Fact]
-    public void OpenDbcCommand_Selects_MainTab1()
+    public void OpenDbcCommand_Selects_The_Dbc_Tab_By_Stable_Id()
     {
         // The Open DBC menu item navigates to the DBC tab.
+        // §4.1：断言的是「落到 DBC 这个视图」，不是「落到下标 1」——
+        // 后者在插入新标签后会假绿（下标 1 变成了别的页）。
         var vm = NewVm();
         vm.OpenDbcCommand.Execute(null);
-        vm.SelectedMainTabIndex.Should().Be(1);
+        vm.SelectedMainTabIndex.Should().Be(vm.FindMainTabIndexByViewTypeId("dbc"));
+        vm.MainTabs[vm.SelectedMainTabIndex].ViewTypeId.Should().Be("dbc");
     }
 
     [Fact]
@@ -1778,6 +1787,37 @@ public class AppShellViewModelTests
             "P0-3: AppShellViewModel must expose the WindowHostService seam");
         shell.ShowTraceViewerCommand.Should().NotBeNull();
         shell.ShowTraceViewerCommand.CanExecute(null).Should().BeTrue();
+    }
+
+    /// <summary>
+    /// §9.4 入口 <c>cmd:ShowHil</c> 的唯一执行证明：命令必须真的把 HIL 窗口
+    /// 登记进窗口菜单。此前基线把它挂在只断言 <c>WindowKey.Hil</c> 几何持久化的
+    /// 用例上，正文里没有 <c>ShowHilCommand</c>，属于假覆盖。
+    /// </summary>
+    [Fact]
+    public void ShowHilCommand_Opens_The_Hil_Window()
+    {
+        RunSta(() =>
+        {
+            var shell = NewVm();
+
+            // HilView 的两个 StaticResource 来自 App.xaml（测试 Application 只并入了
+            // Colors.xaml）；不补齐的话窗口构造会在窗口代码之前就抛 XamlParseException，
+            // 测到的不是命令接线。
+            System.Windows.Application.Current!.Resources["EmptyStringToVisibilityConverter"] =
+                new PeakCan.Host.App.Composition.Converters.EmptyStringToVisibilityConverter();
+            System.Windows.Application.Current.Resources["BoolToVis"] =
+                new PeakCan.Host.App.Composition.Converters.BooleanToVisibilityConverter();
+
+            shell.ShowHilCommand.Execute(null);
+
+            shell.WindowHost.OpenWindows.Should().Contain(
+                e => e.Key == WindowKey.Hil,
+                "视图 → HIL 测试必须真正打开窗口并登记菜单项");
+
+            // 关闭窗口让 Closed-reset 清掉缓存，避免窗口残留影响后续用例。
+            shell.WindowHost.GetCached(WindowKey.Hil)?.Close();
+        });
     }
 
     // ── Task 2: IConnectSettingsSink 列表契约 + ConnectionConfig（A-1）──────────

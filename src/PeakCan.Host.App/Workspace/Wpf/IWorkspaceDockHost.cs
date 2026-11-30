@@ -41,6 +41,28 @@ public interface IWorkspaceDockHost
     /// <summary>取回接入时的同一个 ViewModel 实例。</summary>
     object GetViewModel(string viewInstanceId);
 
+    /// <summary>
+    /// 激活已挂载的视图（切换 Tab 或聚焦浮动窗）。
+    /// <para>
+    /// <b>未挂载的 id 必须抛 <see cref="InvalidOperationException"/>。</b>
+    /// 不得用“激活即隐式创建”代替显式 Materialize——那会让懒加载顺序变成
+    /// 隐式约定，换库或升级时静默失效（§5.2）。
+    /// </para>
+    /// </summary>
+    void Activate(string viewInstanceId);
+
+    /// <summary>
+    /// 承载树里是否已有该 id 的锚点。
+    /// <para>
+    /// <b>这不是实例状态机。</b>它不区分“从未创建”“已折叠”“创建失败”——
+    /// 这三种状态由控制器自己维护（§5.1）。调用方不得用本方法反推“该不该懒创建”。
+    /// </para>
+    /// </summary>
+    bool IsAttached(string viewInstanceId);
+
+    /// <summary>折叠或展开视图，不销毁 View/ViewModel（§5.4 Hide）。</summary>
+    void SetVisible(string viewInstanceId, bool visible);
+
     /// <summary>关闭视图：从布局和宿主登记中移除；未知 id 无副作用。</summary>
     /// <remarks>
     /// 关闭浮动内容时，底层库可能要求先把内容停回主布局；实现可能因此顺带改变
