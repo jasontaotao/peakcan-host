@@ -600,8 +600,13 @@ Shell 层测试从 AppShell 的 Command/KeyBinding、MainTabs/RightTabs 和 Wind
 
 ### 12.2 垂直迁移顺序
 
-1. 停靠骨架、视图目录和功能映射基线；只验收通用外壳，不验收尚未迁移的领域行为。
-2. Trace、Graphics、Data 与共享选中/时间光标；先获批 Trace/Replay/Signal 子 spec，验收 Trace 过滤/滚动和 Signal 绘图/数值状态保留。
+1. 停靠骨架、视图目录和功能映射基线；只验收通用外壳，不验收尚未迁移的领域行为。（已完成，commit `6bed89ae`）
+2. Trace、Graphics、Data 与共享选中/时间光标。**2026-11-30 拆为三个可独立验收的子批**（理由：Trace 多实例是横切改动，与 Signal 拆分、共享上下文无代码耦合，混在一起任何失败都无法归因）：
+   - **2a**：Signal 拆分为 `signal.data` + `signal.graphics`，补齐三处复合入口。验收 §13.2#2 的 Signal 部分、#3 的 Trace↔Graphics 子项。
+   - **2b**：`WorkspaceContext` 最小实现 + 选中证据双向定位（含 Trace/Signal 的 `SelectedEntry` 与证据元数据）。验收 §13.2#3 完整双向、#14 的共享光标部分。
+   - **2c**：Trace 多实例（上限 4）：四路径扇出 + 实例 ID 分配器 + 布局恢复按实例解析 + 快捷键按活动实例分派 + Remove 生命周期。验收 §13.2#9、#11 的「不重复实例」子项。
+
+   三者前置关系：2a 独立 → 2b 依赖 2a → 2c 依赖 2b。子 spec 见 `2026-11-29-workspace-trace-replay-signal-design.md` §1.1。
 3. Trace/Replay、数据来源和全局测量；依赖同一子 spec，验收采集/记录真停止、Replay 写总线对照和游标语义。
 4. UDS 与 AI Handoff；先获批 UDS 与 TraceViewer/NM/AI 子 spec，再验收 UDS 组合关闭动作、证据关联和 AI 往返定位。
 5. XCP 采集、记录、写回和离线视图；先获批 XCP 子 spec，并在本批验收 XCP 移动状态与写回守卫。
@@ -627,22 +632,22 @@ Shell 层测试从 AppShell 的 Command/KeyBinding、MainTabs/RightTabs 和 Wind
 
 ### 13.2 真实 WPF 操作验收
 
-至少验证：
+至少验证。**每条标注所属批次**（2026-11-30 补注）——未到该批次前不得声称该条已通过：
 
-1. 从空工作区添加 Trace、Graphics、Data，组成 Tab 后再拆为浮动并停回。
-2. 移动视图后，Trace 数据、过滤、滚动位置和 Graphics 数据不重置；XCP/UDS 分别在所属迁移批次补验。Bench 图形锁允许按安全规则锁回，但卡片值与配置不丢。
-3. Trace 选中帧联动 Graphics/Data/UDS；Graphics 反向定位 Trace；UDS 证据定位原始帧。
-4. 后台记录继续时查看历史帧，顶部状态明确且可回到实时。
-5. 离线 ASC/BLF 下所有写操作在服务层不可达。
-6. AI 从 UDS/NM/Trace 接收正确证据，切换选中后旧讨论上下文不被改写。
-7. 保存并重启恢复布局；缺失或替换资源时出现明确恢复选择。
-8. 全局 Start/Stop 按第 6 节执行，刷写和未保存内容不被粗暴中断。
-9. 采集时关闭全部视图再重开 Trace，数据续接；两个 Trace 实例关闭其一时，另一个过滤/滚动不受影响。
-10. 全局 Stop 确认取消时无任何任务提前停止，重复 Stop 幂等，部分失败显示真实分项结果。
-11. 浮动窗口被拖出屏幕或次屏断开后可唤回可视区域；连续快速切换 Tab 不堆积 Dispatcher 或重复实例。
-12. 磁盘满时保存保留原文件与 dirty；WebView2 Runtime 缺失时 Script/Editor 在原视图位置降级，不影响其他窗口。
-13. 离线只读下分别尝试 Send、Bench、MultiFrame、Script、UDS、XCP 写入均被服务层拒绝；连接状态下显式 Replay 写总线作为对照通过。Trace 视图打开离线日志时，另一视图的在线 Send 和用户显式启动的 Replay 仍可写总线（证明只读是视图级，不是全局开关）。
-14. 当前源被卸载或外部删除后，AI 证据链接与共享光标进入 unresolved；重新定位后可恢复。
+1. 从空工作区添加 Trace、Graphics、Data，组成 Tab 后再拆为浮动并停回。〔2a 起逐步；浮动几何持久化属工作区批次〕
+2. 移动视图后，Trace 数据、过滤、滚动位置和 Graphics 数据不重置；XCP/UDS 分别在所属迁移批次补验。Bench 图形锁允许按安全规则锁回，但卡片值与配置不丢。〔Signal 部分 2a；Trace 部分 2c〕
+3. Trace 选中帧联动 Graphics/Data/UDS；Graphics 反向定位 Trace；UDS 证据定位原始帧。〔Trace↔Graphics 子项 2b；UDS 子项第 4 批〕
+4. 后台记录继续时查看历史帧，顶部状态明确且可回到实时。〔第 3 批〕
+5. 离线 ASC/BLF 下所有写操作在服务层不可达。〔第 3 批〕
+6. AI 从 UDS/NM/Trace 接收正确证据，切换选中后旧讨论上下文不被改写。〔第 4 批〕
+7. 保存并重启恢复布局；缺失或替换资源时出现明确恢复选择。〔实例存在与布局位置：2c；缺失资源恢复选择：工作区批次〕
+8. 全局 Start/Stop 按第 6 节执行，刷写和未保存内容不被粗暴中断。〔第 3 批〕
+9. 采集时关闭全部视图再重开 Trace，数据续接；两个 Trace 实例关闭其一时，另一个过滤/滚动不受影响。〔2c〕
+10. 全局 Stop 确认取消时无任何任务提前停止，重复 Stop 幂等，部分失败显示真实分项结果。〔第 3 批〕
+11. 浮动窗口被拖出屏幕或次屏断开后可唤回可视区域；连续快速切换 Tab 不堆积 Dispatcher 或重复实例。〔后半句 2c；前半句浮动几何属工作区批次〕
+12. 磁盘满时保存保留原文件与 dirty；WebView2 Runtime 缺失时 Script/Editor 在原视图位置降级，不影响其他窗口。〔**不属第 2 批任何子批**：前半句工作区批次，后半句 HIL/Script 批次〕
+13. 离线只读下分别尝试 Send、Bench、MultiFrame、Script、UDS、XCP 写入均被服务层拒绝；连接状态下显式 Replay 写总线作为对照通过。Trace 视图打开离线日志时，另一视图的在线 Send 和用户显式启动的 Replay 仍可写总线（证明只读是视图级，不是全局开关）。〔第 3 批〕
+14. 当前源被卸载或外部删除后，AI 证据链接与共享光标进入 unresolved；重新定位后可恢复。〔共享光标部分 2b；AI 链接部分第 4 批〕
 
 §13.2 中进程内 STA 可覆盖真实 WPF 创建、布局、状态和视觉树断言；涉及实际鼠标拖动的场景至少由 UI Automation 自动执行一次，未引入 UI Automation 前作为人工 checklist，不得标记为自动测试通过。
 

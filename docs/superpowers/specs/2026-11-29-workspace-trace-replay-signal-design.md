@@ -1,7 +1,7 @@
 # Trace / Replay / Signal 领域子 spec
 
 - 日期：2026-11-29
-- 状态：草案，待用户评审（§10 两个决策已于 2026-11-29 拍板：A3、B1）
+- 状态：**§12.2 第 2 批已拆为 2a/2b/2c 三批并界定完毕，待评审**（见 §1.1）。§12.2 第 3 批（数据来源与全局测量）仍未界定。§10 两个决策已于 2026-11-29 拍板：A3、B1
 - 上级：`2026-11-29-canoe-workspace-design.md`（总 spec）
 - 目标项目：`peakcan-host`
 - 覆盖视图：Trace（在线原始帧）、Replay（受控写总线回放）、Signal Graphics / Signal Data、J1939 在线会话事件面板
@@ -17,6 +17,25 @@
 - 总 spec §4（View Registry / Dock Controller / Context / Measurement Coordinator / Layout Store）。
 - 总 spec §5.3「移动不重建实例」、§6（Start/Stop 边界）、§7（证据引用）。
 - 停靠技术验证切片通过（总 spec §12.1）。本子 spec 不选停靠库。
+- 第 1 批（停靠骨架 + 视图目录）已落地，commit `6bed89ae`。
+
+### 1.1 批次切分（2026-11-30 修订）
+
+原定「第 2 批 = Trace/Graphics/Data + 共享上下文」一次性交付。2026-11-30 回源码复核后确认**该范围不可一次交付**：Trace 多实例是横切改动（同时动 DI、工厂签名、布局恢复、快捷键分派、关闭生命周期、入口基线），与 Signal 拆分、共享上下文无代码耦合，混在一批里任何失败都无法归因。
+
+拆为三批：
+
+| 批 | 主题 | 失败面 | 验收（总 spec §13.2） | 前置 |
+|---|---|---|---|---|
+| **2a** | Signal 拆分为 `signal.data` + `signal.graphics`，补齐复合入口 | XAML 结构、控件归属、测试迁移 | #2、#3 的 Trace↔Graphics 子项 | 无 |
+| **2b** | 共享上下文 + 选中证据双向定位 | 事件订阅生命周期、回环抑制、证据失效 | #3 完整双向、#14 的共享光标部分 | 2a |
+| **2c** | Trace 多实例（上限 4）：扇出 + 分配器 + 布局恢复 + 快捷键分派 + Remove 生命周期 | 横切：DI、恢复、快捷键、关闭 | #9、#11 的「不重复实例」部分 | 2b |
+
+**§13.2#12 不由本子 spec 任一批认领。** 该条原文是「磁盘满时保存保留原文件与 dirty；WebView2 Runtime 缺失时 Script/Editor 在原视图位置降级」——属工作区文件批次与 HIL/Script 批次，与 Trace/Replay/Signal 的领域行为无关。早期草稿把它算进第 2 批是错的。
+
+**#11 只部分由 2c 认领。** 原文含「浮动窗口被拖出屏幕或次屏断开后可唤回可视区域」——浮动几何持久化是 §8.3a 的既定边界，本批不做。#11 的「连续快速切换 Tab 不堆积 Dispatcher 或重复实例」由 2c 认领。
+
+**§13.2#3 的 UDS 子项**（UDS 证据定位原始帧）归第 4 批；**#13 的离线写守卫**归第 3 批。
 
 ## 2. 现状入口盘点
 
@@ -65,7 +84,7 @@
 
 | 类型 | 位置 | 事实 |
 |---|---|---|
-| 视图 | `Views/SignalView.xaml` | 单 `UserControl`，表格 + OxyPlot 图 + 统计条（`:36-170`） |
+| 视图 | `Views/SignalView.xaml` | 单 `UserControl`；两个 `DockPanel.Dock="Top"` 的 StackPanel（绘图工具条 `:16-26`、搜索栏 `:28-34`）+ 三行 `Grid`（DataGrid `:45-89` / GridSplitter `:129-134` / PlotView `:137-139`）+ 底部统计条 `:142-170`。2a 拆分见 §4.2.1 |
 | ViewModel | `ViewModels/SignalViewModel.cs` + 4 个 partial | 持有 `SignalChartViewModel`（`:134-142`） |
 | DI | `ViewModelsBatch2Flow.cs:209-210` | `SignalChartViewModel` 与 `SignalViewModel` 均 `AddSingleton` |
 | 数据入口 | `Services/DbcDecodeBackgroundService.cs:167` | 解码后调用 `_signalVm.ApplyFrame(frame, msg)`；33 ms 批量落地 |
@@ -83,28 +102,45 @@
 
 ### 3.1 注册项
 
-| viewTypeId | 标题 | 类别 | 实例 | 默认承载 | 关闭语义 | 资源 |
-|---|---|---|---|---|---|---|
-| `trace` | 追踪 | 分析 | **多实例（上限 4，决策 B1）** | 停靠 | Hide | 无（实时流） |
-| `signal.graphics` | 信号曲线 | 分析 | 单实例 | 停靠 | Hide | DBC |
-| `signal.data` | 信号数据 | 分析 | 单实例 | 停靠 | Hide | DBC |
-| `replay` | 回放 | 控制 | 单实例 | 停靠 | DomainStop + Confirm | ASC/BLF 或 bundle |
+| viewTypeId | 标题 | 类别 | 实例 | 默认承载 | 关闭语义 | 资源 | 落地批次 |
+|---|---|---|---|---|---|---|---|
+| `trace` | 追踪 | 分析 | **多实例（上限 4，决策 B1）** | 停靠 | Hide（隐藏）/ Remove（移除，见 §3.6） | 无（实时流） | 2c（2a/2b 期间保持 Single） |
+| `signal.graphics` | 信号曲线 | 分析 | 单实例 | 停靠 | Hide | DBC | 2a |
+| `signal.data` | 信号数据 | 分析 | 单实例 | 停靠 | Hide | DBC | 2a |
+| `replay` | 回放 | 控制 | 单实例 | 停靠 | DomainStop + Confirm | ASC/BLF 或 bundle | 后续批 |
 
-- `trace` 多实例上限 4，超限时「窗口」菜单给出明确拒绝原因，不静默忽略。上限理由见 §3.3 内存约束。
-- **多实例是最终形态，但落地在本子 spec 的实现批次，不是骨架批次。** 骨架批次把 `trace` 按 `Single` 注册、工厂返回现有单例 `TraceViewModel`；只有 `ITraceFrameSink` 扇出（§3.2）落地后，才切换为 `Multiple`。在扇出未实现前注册 `Multiple`，界面能开两个实例但数据串在一起，是假实现——见总 spec §5.1 的同名约束。
+- `trace` 多实例上限 4，超限时「窗口」菜单给出明确拒绝原因，不静默忽略。上限理由见 §3.8 内存约束。
+- **多实例是最终形态，但落在 2c，不是 2a/2b。** 骨架批次（第 1 批）与 2a/2b 期间 `trace` 按 `Single` 注册、工厂返回现有单例 `TraceViewModel`；只有 §3.2 的四路径扇出与 §3.3 的实例分配器落地后，2c 才切换为 `Multiple`。在扇出未实现前注册 `Multiple`，界面能开两个实例但数据串在一起，是假实现——见总 spec §5.1 的同名约束。
 - `replay` 的关闭动作（顺序不可颠倒）：**捕获当前运行状态 → 若正在播放则确认「停止回放」；用户取消则无任何副作用，视图保留、播放继续 → 执行 `IReplayService.Stop()`（保留文件与游标按领域规则）→ 从工作区移除**。**不使用 Hide 冒充**：回放是写总线任务，隐藏不等于停止。
   - 早期措辞"停止播放 → 若正在播放则确认"不可执行：第一步执行完，"正在播放"这个前提已经不成立，确认分支永远进不去。必须先捕获状态、再确认、最后停止。
 - `signal.graphics` / `signal.data` 共用同一个 `SignalViewModel` 单例，见 §4.2。
 
-**过渡期约定（骨架批次 → 本子 spec 批次）：** 本子 spec 要求 Signal 拆成 `signal.graphics` + `signal.data` 两个视图，但拆分本身属于本子 spec 的实现批次。骨架批次只做外壳替换、不拆视图，因此：
+**过渡期约定（骨架批次 → 2a）：** 骨架批次（第 1 批，已完成）只做外壳替换、不拆视图，因此它**用 `signal.data` 这个最终 ID 承载尚未拆分的 `SignalView`**（当前 `SignalView` 的内容整体视为"数据"部分）。不另造 `signal` 这种中间 ID——那会让入口基线、快捷键映射和目录各改一次，且 2a 还要再改回。骨架批次已在该视图的目录项注释里写明「暂未拆分，`signal.graphics` 待本子 spec 批次落地」（`WorkspaceViewCatalog.cs:59-60`）。
 
-- 骨架批次**用 `signal.data` 这个最终 ID 承载尚未拆分的 `SignalView`**（当前 `SignalView` 的内容整体视为"数据"部分）。不另造 `signal` 这种中间 ID——那会让入口基线、快捷键映射和目录各改一次，且第 2 批还要再改回。
-- 拆分落地时，新增 `signal.graphics`，`signal.data` 保留原 ID 与位置。入口基线里指向 `signal.data` 的记录不需要改动。
-- 骨架批次必须在该视图的目录项注释里写明"暂未拆分，`signal.graphics` 待本子 spec 批次落地"，避免后人误以为拆分已完成。
+2a 落地时：
 
-### 3.2 Trace 多实例的架构改动（本子 spec 的硬前置）
+- 新增 `signal.graphics` 注册项，`signal.data` 保留原 ID 与位置。
+- 入口基线里指向 `signal.data` 的记录**需要**补 `signal.graphics`——见 §3.7。早期版本写「不需要改动」，只对 ID 稳定性成立，对功能可达性不成立：`SignalView` 拆走后，绘图工具条与曲线导出在 data 侧不存在了。
+- `WorkspaceViewCatalog.cs` 里「暂未拆分」的注释随 2a 删除。
 
-现状 `TraceService` 只绑定一个 `TraceViewModel`（`TraceService.cs:54`），无法支撑多实例。必须改为扇出：
+### 3.2 Trace 多实例的架构改动（2c 的硬前置）
+
+**早期版本只把扇出写成一个点（`TraceService._vm`），这是不完整的。** 回源码复核（2026-11-30）确认：单 VM 耦合有**三条服务路径 + 一个 VM 属性**，只改第一条会让第二个实例成为半成品——有原始帧，但解码列为空、J1939 面板为空、导出缺最近解码窗口。
+
+| # | 位置 | 现状 | 只改 TraceService 的症状 |
+|---|---|---|---|
+| 1 | `TraceService.cs:54,145` | `_vm.AppendBatchAsync(buf)` | 第二实例收不到帧 |
+| 2 | `DbcDecodeBackgroundService.cs:185` | `_traceVm.TryCompletePending(key, out entry)` | 第二实例 `Decoded` 列永远空 |
+| 3 | `J1939TpSessionEventSink.cs:121` | `_vm.AddJ1939SessionEvents(batch)` | 第二实例无 J1939 会话事件 |
+| 4 | `ExportFlow.cs:13,22` | `FlushDecodedBeforeExport` 单值 `Action` | 后注册者覆盖前者，导出缺最近 33 ms 解码 |
+
+另需处理（不属扇出，但同属 2c 硬前置）：
+
+- **DI 单例**：`ViewModelsBatch2Flow.cs:156-162` 创建唯一 `TraceViewModel` 并只给这一份设置 `SecOcBadgeResolver`；`AppServicesFlow.cs:54-57` 与 `AppHostBuilder.cs:166-172` 都显式解析这一份。多实例需要「每实例一份 VM + 每实例一份 resolver」。
+- **目录工厂返回同一份 VM**：`WorkspaceViewCatalog.cs:20-27` 的 `() => new ViewInstance(...)` 闭包捕获 `shell.TraceViewModel`。即使把 `Single` 改成 `Multiple`，所有实例仍共享 `Entries`、过滤和选中——这是**假多实例**，与总 spec §5.1 的 A2 缺陷同类。
+- **DBC 事件无实例级退订**：`DbcBindingFlow.cs:15-19` 的 `dbc.DbcLoaded += OnDbcLoaded` 没有对应的 `-=`。真正 Remove 后实例无法回收。
+
+#### 扇出契约
 
 ```csharp
 // 设计名，实施时按项目命名规范调整
@@ -115,10 +151,110 @@ public interface ITraceFrameSink
 ```
 
 - `TraceService` 维护 `IReadOnlyList<ITraceFrameSink>`，每 200 ms 批次广播给全部 sink。
-- 每个 `trace` 实例的 `TraceViewModel` 实现该接口并注册；Hide 不注销，UserClose 才注销。
+- 每个 `trace` 实例的 `TraceViewModel` 实现该接口并注册；**Hide 不注销，Remove 才注销**（见 §3.6）。
 - 扇出顺序与失败隔离：单个 sink 抛异常只记录并继续广播其余 sink，不中断采集。
 
-### 3.3 多实例的状态归属与内存
+#### 解码「一次、分发」（第 2 条的关键约束）
+
+**DBC lookup 与 `FormatDecoded` 每帧最多执行一次**，不得每实例各跑一份解码——解码是 CPU 热点，4 实例会放大 4 倍。
+
+契约：
+
+1. `DbcDecodeBackgroundService` 对每个帧只做一次 DBC 查表与解码。
+2. 解码结果分发给**所有**等待该 `TraceEntryKey` 的实例，不得「首个 sink 命中即停」。每个实例的 pending 表独立，同一 key 在多个实例里各有一行。
+3. pending 回填缓冲仍按行引用管理（`TraceEntry` 未重写 `Equals`），淘汰行不保留。
+4. 测试必须覆盖：两个 VM 持有**同 key、不同 `TraceEntry` 引用**时，两行都得到解码；一个实例 `Clear` 或 Remove 不影响另一个。
+
+#### 导出 flush 的归属
+
+`FlushDecodedBeforeExport` 是单值 `Action`，多实例下后注册者覆盖前者。二选一，实施时定：
+
+- **方案 A**：改为每实例独立注册的委托列表，导出时只 flush 自己的。
+- **方案 B**：改为全局 flush 一次（`DbcDecodeBackgroundService.FlushPendingDecoded` 本就是全局的，所有实例的 pending 一次清空）。
+
+**不得保留「后注册者覆盖」的单值语义**——那会让除最后一个实例外的导出静默缺数据。选哪个方案须在计划里写明并加对应测试。
+
+### 3.3 实例 ID 分配（2c）
+
+现状 `WorkspaceViewController.cs:152-162` 把 `viewInstanceId` 直接当 `viewTypeId` 查目录，`ViewDescriptor.cs:49` 的工厂是 `Func<ViewInstance>` 无参。多实例需要：
+
+- **分配器**：`Allocate(viewTypeId)` 返回唯一实例 ID。单实例视图返回 type ID 本身（与现状一致）；多实例返回 `trace#2`、`trace#3`…
+- **工厂签名**：`Func<ViewInstance>` → `Func<string, ViewInstance>`，接收实例 ID 以便按实例建 VM。
+- **实例元数据**：`trace#2` 是**不透明持久化 ID**，类型归属由控制器/分配器的显式映射维护，**不得靠字符串前缀临时猜类型**。所有「按 ID 查目录」的地方改为「先查实例元数据得 typeId，再查目录」。
+
+上限语义：
+
+- 检查上限与预留 ID 是**原子操作**。
+- 工厂失败后释放预留，不占名额。
+- 恢复已有 `trace#4` 后，新实例不得分到冲突 ID。
+- 上限按**当前活动实例数**判断，不按历史最大序号。
+- 第 5 个实例的拒绝结果要能直接给菜单显示（明确原因），不只是泛化异常文本。
+
+**改工厂签名的既有测试影响**（机械迁移，不可遗漏）：`WorkspaceViewControllerTests.cs`、`ViewRegistryTests.cs`、`WorkspaceDockLayoutBuilderTests.cs`。
+
+### 3.4 布局恢复按实例解析（2c）
+
+**这是 2c 最容易翻车的点：当前恢复链路多处假定 `instanceId == typeId`，`trace#2` 会在重启时被静默删除。**
+
+| 位置 | 现状 | 后果 |
+|---|---|---|
+| `AppShell.xaml.cs:312-321` `PruneRestoredViewsOutsideCatalog` | `_viewRegistry.TryGet(id, out _)` 直接按实例 ID 查目录 | `trace#2` 查不到 → `model.Close("trace#2")` |
+| `:338-368` `UnionMissingDockedViews` | 按 descriptor 的 `ViewTypeId` 补缺失视图 | 只补回一个 `trace` |
+| `:745-756` 标题解析 | 按实例 ID 查目录 | 多实例标题解析失败 |
+| `:865-915` 锚点激活 | 按 typeId 回写 Tab 下标 | 无法识别活动 Trace 实例 |
+| `:919-927` 激活入口 | 先按 typeId 查目录 | 同上 |
+
+必须建立显式的 **instanceId → descriptor/typeId** 解析，贯穿 Materialize、恢复、标题、激活、关闭和快捷键。**这是「多实例重启后实例还在」的唯一保证**，不是可选优化。
+
+`LayoutStateStore` 只保存 `DockLayoutJson` 字符串、不解释 ID，可继续作为骨架快照载体。但 §7 要求的每实例过滤/高亮/MaxRows/滚动、Signal 搜索/Plot/窗口秒数，当前**没有任何 `views[].state` 承载**——2c 必须明确这些是「本批实现」还是「显式批次缺口」，不得声称 §9.1#7 已覆盖。
+
+### 3.5 快捷键按活动实例分派（2c）
+
+`ShortcutFlow.cs:38,51,59,69` 的 `ToggleTracePause`/`ClearTraceFrames`/`ExportTraceCsv` 固定操作 `_traceViewModel` 字段（`AppShellViewModel.cs:121`），判据是 `SelectedMainTabIndex == TraceTabIndex`。
+
+多实例下 Ctrl+P/L/E 会作用在第一个 Trace 上，无论用户在看哪个。必须改为按**活动 `viewInstanceId`** 分派到该实例的 VM。总 spec §4.3「活动 `viewInstanceId` 供快捷键按稳定 ID 和能力分派，不再用 Tab 下标判断活动页面」即指此。
+
+### 3.6 隐藏与移除的区分（2c）
+
+子 spec §3.2 写「Hide 不注销，UserClose 才注销」，但当前代码**没有可执行的 UserClose 入口**：
+
+- `AvalonDockWorkspaceHost.cs:181-195` 禁用了承载库自己的 Close/Hide。
+- `AppShell.xaml.cs:986-993` 的关闭策略是实例 ID switch，未知多实例落默认 `Hide`。
+- `:995-1000` 的 `DomainStop` 是无参占位。
+
+必须明确两个语义不同的动作：
+
+| 动作 | 实例状态 | 订阅 | 布局位置 | 触发 |
+|---|---|---|---|---|
+| **隐藏** | `Hidden` | 保留（继续收帧） | 保留（可唤回） | 关闭按钮的默认行为 |
+| **从工作区移除** | `Removed` | **注销** frame sink / decoded sink / J1939 sink / publisher / `DbcLoaded` 事件 | 不占 | 显式「移除」命令或「关闭全部」 |
+
+**移除后的资源释放是必须的**，否则旧实例继续收帧、继续占内存，且 `DbcLoaded` 事件持有引用导致无法回收。
+
+### 3.7 入口基线的复合入口（2a）
+
+拆分后 `signal.graphics` 是独立视图，但三处旧入口当前只指向 `view:signal.data`，拆分会让绘图工具条、曲线导出、统计**失去旧入口**：
+
+| 入口 | 基线位置 | 现指向 |
+|---|---|---|
+| `cmd:ShowSignals` | entry-map :235-241 | `view:signal.data` |
+| `key:Control+Shift+D2` | entry-map :458-461 | `view:signal.data` |
+| `righttab:信号` | entry-map :548-551 | `view:signal.data` |
+
+处理：三处改为**同时打开 `signal.data` + `signal.graphics`**（多目标激活），并新增 `signal.graphics` 独立菜单项供单独打开。不能只把 `currentLocation` 改成 data 就宣称迁移完成——那只是 ID 稳定，不是功能可达。
+
+多目标激活需要在 `WorkspaceViewController` 增加「按类型 ID 打开全部匹配视图」的能力，与单实例 `Activate` 并存。
+
+**入口基线的 schema 缺口（2a 必须裁决）**：`WorkspaceEntry.NewLocation` 是单个字符串，无法表达「一个入口打开两个视图」。现有测试 `Migrated_Entries_Record_Their_Target_As_Current_Location` 要求 `CurrentLocation == NewLocation`，`Every_View_Location_In_The_Entry_Map_Exists_In_The_View_Catalog` 按 `newLocation["view:".Length..].Split('#')[0]` 解析视图 ID——两者都会因多目标写法而红。二选一：
+
+- **A**：`newLocation` 保持 `view:signal.data`，`verification` 改为断言「两个视图都被打开」。简单，但基线读起来仍像只开 Data。
+- **B**：扩展 schema 支持多目标（如 `newLocation` 允许数组），并同步改上述两个测试。表达准确，但动到已提交的基线结构。
+
+本子 spec 不预判哪个，但**要求 2a 的计划明确选一个并写明**，不得沿用现状假装复合入口已完整迁移。
+
+**当前 JSON 不动**：`signal.graphics` 尚未存在，基线描述的是现状。上述改动属 2a 实施内容，不在本次 spec 修订内。
+
+### 3.8 多实例的状态归属与内存
 
 按总 spec §5.1 的三层拆分：
 
@@ -131,11 +267,20 @@ public interface ITraceFrameSink
 - 行缓冲每实例独立，受各自 `MaxRows` 约束。内存上界 = 实例数 × MaxRows × 单行大小；4 × 50 000 行按当前 `TraceEntry` 估算约数十 MB，需在技术切片中实测并记录，超出预算则下调实例上限或 MaxRows 默认值。
 - **禁止**共享 `Entries` 再用切换 `ListCollectionView.Filter` 伪装多实例——那会让两个视图的过滤互相污染，且滚动位置无法独立。
 
-### 3.4 移动与关闭
+### 3.9 移动与关闭
 
 - 移动（Detach / 停靠 / Tab）只换承载壳，`TraceViewModel` 与 `TraceView` 实例必须 `ReferenceEquals` 保持不变（总 spec §5.3）。
 - `TraceView` 的 `Loaded`/`Unloaded` 已做幂等订阅（`TraceView.xaml.cs:40-52`），移动触发 Unloaded→Loaded 时必须重连 `BatchAppended`，验收覆盖。
 - `signal.graphics` / `signal.data` 任一关闭只移除该视图，不 Dispose 共享 `SignalViewModel`。
+
+**`Loaded`/`Unloaded` 不能承担实例销毁。** 它只管 `BatchAppended` 的 UI 重订阅，不覆盖以下四项，这些必须在 §3.6 的 Remove 路径里做：
+
+- `TraceSelectionPublisher` 的实例级退订（§6.4）
+- frame sink / decoded sink / J1939 sink 注销
+- `dbc.DbcLoaded` 事件退订（`DbcBindingFlow.cs:15-19` 没有对应 `-=`）
+- 实例资源释放
+
+把新增的实例级订阅挂在 `Loaded`/`Unloaded` 上，会在浮动/停回时重复订阅（一次选中广播多次），并在真正 Remove 后继续持有 VM 引用。
 
 ## 4. 页面内部布局与控件去留
 
@@ -164,8 +309,37 @@ public interface ITraceFrameSink
 - `signal.data` 视图：搜索框 + `DataGrid`（Plot 勾选、消息、信号、原始、物理值、值表、单位）。
 - `signal.graphics` 视图：绘图工具条（全部绘图/取消绘图/导出 CSV/已绘图数）+ OxyPlot + 统计条。
 - Plot 勾选在 Data 视图操作、在 Graphics 视图生效——这是有意的跨视图联动，通过共享 VM 的 `IsSelected` 实现，不属于「共享证据」。
-- 两个视图同时打开时，`SignalView.xaml.cs:26` 的 `CellEditEnding` / `OnPlotCheckboxClick` 只挂在 Data 视图；Graphics 不重复挂载。
+- 两个视图同时打开时，`SignalView.xaml.cs:30` 的 `CellEditEnding` / `:61` 的 `OnPlotCheckboxClick` 只挂在 Data 视图；Graphics 不重复挂载。
 - 迁移后原「信号」右栏 Tab 由这两个注册视图替代；总 spec §9.1 的「Signal → Graphics/Data」映射以此为准。
+
+#### 4.2.1 拆分文件与控件归属（2a）
+
+现状 `SignalView.xaml` 是单个 `DockPanel`：两个 `DockPanel.Dock="Top"` 的 StackPanel（绘图工具条、搜索栏）+ 一个三行 `Grid`（DataGrid / GridSplitter / PlotView）+ 一个 `DockPanel.Dock="Bottom"` 的统计条。**拆成两个 UserControl 要动 XAML 结构，不是复制粘贴。**
+
+| 新文件 | 迁入内容 | 原 `SignalView.xaml` 行 |
+|---|---|---|
+| `Views/SignalDataView.xaml` | 搜索栏（`SearchText` + `FilteredSignals.Count`） | 28-34 |
+| | DataGrid（`ItemsSource=FilteredSignals`，含 Plot 勾选列与全部数据列） | 45-89 |
+| | 两个空态面板（「还没有解码出信号」/「没有匹配的信号」） | 93-127 |
+| `Views/SignalGraphicsView.xaml` | 绘图工具条（全部绘图/取消绘图/导出 CSV/已绘图数） | 16-26 |
+| | `oxy:PlotView`（`Model={Binding ChartModel}`） | 137-139 |
+| | 统计条（`ChartStatistics`） | 142-170 |
+| **删除** | 三行 `Grid` 的行定义 | 36-41 |
+| | 表图之间的 `GridSplitter` | 129-134 |
+
+- `SignalView.xaml` / `SignalView.xaml.cs` **删除**。两个新视图各自是 `UserControl`，由目录工厂创建。
+- **两个空态面板随表格迁到 Data 侧**——它们描述的是「有没有数据行」，不是「有没有曲线」。早期草稿把 28-128 整体算作 Data 边界、把 splitter 算进 Graphics，是错的。
+- Graphics 独立打开时需要一个**自己的空态**：无 `ChartModel`（未注入 chart VM）或「尚未选择信号绘图」。这条是新增，不是迁移。
+- 两个视图共享 `shell.SignalViewModel` 单例（`WorkspaceViewCatalog.cs:65` 的引用保留），**不要为了拆视图拆掉这个单例引用**。
+- Data 未打开时，Graphics 的「全部绘图 / 导出 CSV / 统计」仍须可操作——它们只依赖 `SignalViewModel`，不依赖 Data 视图存在。
+
+#### 4.2.2 测试迁移（2a）
+
+`SignalViewLayoutTests.cs` 按文件路径加载 `SignalView.xaml`（`LoadXaml()` 拼 `Views/SignalView.xaml`），拆分后必须改为加载 `SignalDataView.xaml`，并新增：
+
+- Graphics 侧的空态与工具条可见性测试
+- 两个视图共享同一 `SignalViewModel` 实例的断言
+- `SignalViewModelClickHandlerTests` 的 `OnPlotCheckboxClick` 仍挂在 Data 侧
 
 ### 4.3 Replay
 
@@ -219,6 +393,62 @@ public interface ITraceFrameSink
 - Replay 发布 `sourceId = 当前 bundle/文件标识` + `timestamp`，**不**发布为实时证据；回放帧带来源标记，Trace 不接收。
 - 源卸载/文件删除 → 引用进入 `unresolved`，不自动换主源（总 spec §7.1）。
 
+### 6.4 WorkspaceContext 的实现形态（2b）
+
+总 spec §4.3 定义了 `WorkspaceContext` 的职责，仓库里**没有任何实现**（2026-11-30 复核：App 与 App.Tests 均无该类型）。2b 建立最小可用版本。
+
+#### 依赖方向（硬约束）
+
+`TraceViewModel` 与 `SignalViewModel` **不得引用 `WorkspaceContext`**。工作台概念塞进领域 VM 会让 VM 无法脱离工作台单独测试，也违反总 spec §4.3「Context 不拥有数据来源」。
+
+采用适配器：VM 只暴露选中变化，适配器在**组合根**订阅并转发。
+
+```
+Workspace/Context/
+  WorkspaceContext.cs            纯广播：SelectedEvidenceChanged / TimeCursorChanged
+                                 + 联动组订阅表 + unresolved 集合
+  EvidenceRef.cs                 证据引用值对象（sourceId + fingerprint + channelId
+                                 + timestamp + frameRef/signalRef）
+  TraceSelectionPublisher.cs     订阅 TraceViewModel.SelectedEntry → context
+  SignalSelectionPublisher.cs    订阅 SignalViewModel.SelectedEntry → context
+  EvidenceLocator.cs             反向：context.SelectedEvidenceChanged → 对方 VM 定位
+```
+
+#### 2b 必须先补的数据缺口
+
+| 缺口 | 现状 | 2b 要加 |
+|---|---|---|
+| Trace 选中不进 VM | `TraceView.xaml.cs:82,88,99,128` 直接读写 `TraceGrid.SelectedItem`，VM 无该属性 | `TraceViewModel.SelectedEntry` + 变化通知 |
+| Signal 选中不进 VM | `SignalView.xaml` 的 DataGrid 无行选中绑定；`SignalViewModel` 无 `SelectedSignalEntry` | 行选中属性 + 变化通知 |
+| Signal 证据元数据缺失 | `SignalEntry.cs:24-40` 只有名称与显示值，无通道/帧时间戳/frameRef | 补齐证据所需字段，或由 `SignalViewModel` 在选中时从当前帧补齐 |
+| 回环抑制 | 无 | `EvidenceLocator` 写 `SelectedEntry` 时不得再次发布 |
+
+**没有前三项，§13.2#3 的「Graphics 反向定位 Trace」做不完整**——只能单向广播一个对象，不能双向定位。
+
+#### 生命周期契约（2b 建立，2c 复用）
+
+发布者订阅必须在**实例销毁**时退订，**不得挂在 `Loaded`/`Unloaded` 上**：
+
+- AvalonDock 的浮动/停回会触发多次 `Unloaded → Loaded`（`TraceView.xaml.cs:40-52` 的 `BatchAppended` 幂等重订阅正为此）。
+- 若发布者也挂同一生命周期，一次用户选中会广播多次，并触发多轮定位。
+- 2b 先建 `IDisposable` 边界（发布者/定位器实现 `Dispose`），2c 的 Remove 生命周期直接复用。
+
+#### 证据清除语义
+
+| 场景 | 行为 |
+|---|---|
+| 选中行被 FIFO 淘汰（`MaxRows`） | 证据进 `unresolved`，不自动改选其它行 |
+| `Clear` 清空 | 证据清空，不发布空证据冒充「无选中」 |
+| 视图 Hide | 证据保留（实例还在，可唤回） |
+| 视图 Remove | 证据进 `unresolved` |
+| 源卸载/文件删除 | 进 `unresolved`，不自动换主源（§7.1） |
+
+#### sourceId 与 viewInstanceId 的区别
+
+- `sourceId` 是**证据来源**的标识（实时会话 ID 或文件指纹）。
+- `viewInstanceId` 是**发布者**的标识（哪个视图实例发的）。
+- 二者不得混用。多实例下两个 Trace 订阅同一实时流，`sourceId` 相同而 `viewInstanceId` 不同——这正是「同一帧在两个视图里都是合法证据」的表达方式。
+
 ## 7. 持久化边界
 
 | 内容 | 归属 | 是否进 `.pcworkspace.json` |
@@ -236,6 +466,21 @@ public interface ITraceFrameSink
 - 相对路径相对 workspace 文件目录；指纹 SHA-256；读取失败按缺失处理。
 - **不复用** `LayoutStateStore`/`WindowStateStore` 的保存路径（失败吞异常并删 tmp）。新 Store 返回结构化结果。
 
+### 7.1 每实例状态当前无载体（2c 必须裁决）
+
+上表「Trace 每实例过滤/高亮/MaxRows/滚动 → 工作区 `views[].state`」「Signal 搜索/Plot/窗口秒数 → `views[].state`」两行，**当前没有任何实现**：
+
+- 骨架批次（第 1 批）只做 `LayoutStateDto.DockLayoutJson` 这一个字段，保存的是停靠树形状。
+- 仓库中不存在 `views[].state` 的读写路径（2026-11-30 复核）。
+- 因此 §9.1#7 原「工作区往返…序列化后恢复一致」在 2c 范围内**无法成立**。
+
+2c 必须在计划里二选一并写明：
+
+- **A**：本批实现每实例展示状态的持久化（需新增 `views[].state` 载体，工作量不小）。
+- **B**：显式记为工作区文件批次的缺口，2c 只保证「实例存在与布局位置恢复」，不保证「过滤/滚动恢复」。§9.1#7 相应改为后续批。
+
+**不得**把「实例恢复了但过滤丢了」汇报成「工作区往返通过」。
+
 ## 8. 错误、空态、不可判定与危险操作
 
 | 场景 | 行为 |
@@ -247,6 +492,9 @@ public interface ITraceFrameSink
 | 多实例超上限 | 明确拒绝原因，不静默忽略 |
 | 视图创建失败 | 局部占位 + 重试，其余视图不受影响 |
 | 移动失败 | 恢复原位置，不销毁 VM |
+| 多实例恢复时目录不认实例 ID | **不得静默 `Close`**；按 instanceId→typeId 解析后恢复，解析失败才降级并留日志 |
+| 移除视图后订阅未退订 | 视为缺陷：旧实例继续收帧/占内存，必须修，不得当已知限制 |
+| 证据指向已淘汰行 | 进 `unresolved`，不自动改选其它行，不显示为当前真值 |
 | 回放文件缺失/损坏 | 明确错误 + 保留当前已加载内容，不置为「已加载」 |
 | 回放中关闭视图 | 确认停止；取消则视图保留、播放继续 |
 | 离线只读下播放 | 服务层拒绝并提示原因，不静默失败 |
@@ -258,27 +506,68 @@ public interface ITraceFrameSink
 
 ### 9.1 单元 / 集成（进程内，可自动化）
 
-1. `TraceService` 扇出：两个 sink 收到同一批次；一个 sink 抛异常时另一个仍收到。
-2. 两个 `TraceViewModel` 实例过滤互不影响：实例 A 加 ID 过滤后，实例 B 的 `EntriesView.Count` 不变。
-3. 实例上限：第 5 个 `trace` 注册被拒绝，返回明确原因。
-4. Trace 移动模拟：Detach→重新挂载后 `TraceViewModel` 与 `TraceView` 均 `ReferenceEquals`；`BatchAppended` 仍只订阅一次（防重复订阅）。
-5. Signal 拆分：`signal.data` 勾选 Plot 后 `signal.graphics` 的 `ChartModel` 新增 series；两个视图共享同一 `SignalViewModel` 实例。
-6. Replay 写守卫：离线只读上下文调用 `Play` 被服务层拒绝；同一进程中另一在线 Replay 仍可 `Play`。
-7. 工作区往返：Trace 两实例的过滤/高亮/MaxRows/滚动序列化后恢复一致；Replay 只保存引用不保存帧。
-8. 证据引用：Trace 发布 → Signal 定位到对应信号行；源删除后进入 `unresolved`。
-9. 现有测试全绿：§2 列出的全部测试类不得回归。
+按批次分组。每项标注它归哪一批——**未完成批次的项不得计入「已通过」**。
+
+**2a — Signal 拆分**
+
+1. 拆分后 `signal.data` 与 `signal.graphics` 共享**同一** `SignalViewModel` 实例（`ReferenceEquals`）。
+2. `signal.data` 勾选 Plot 后 `signal.graphics` 的 `ChartModel` 新增 series。
+3. Data 侧两个空态（无信号 / 搜索无命中）随表格迁移，仍与 DataGrid 同格叠放且排在表格之后。
+4. Graphics 独立打开时显示自己的空态（无 chart VM / 未选信号）。
+5. 三处复合入口（`cmd:ShowSignals`、`key:Control+Shift+D2`、`righttab:信号`）各打开两个视图。
+6. `SignalViewLayoutTests` 迁移到 `SignalDataView.xaml` 后仍绿。
+
+**2b — 共享上下文与双向定位**
+
+7. Trace 选中帧 → context 广播 → Signal 定位到对应信号行。
+8. Signal 选中行 → context 广播 → Trace 定位到对应帧。
+9. 反向定位写 `SelectedEntry` 时**不再触发**新一轮广播（回环抑制）。
+10. 发布者 `Dispose` 后不再广播；重复 `Loaded` 不产生重复订阅。
+11. 选中行被 FIFO 淘汰 / `Clear` / 视图 Remove 后证据进 `unresolved`，不自动换源。
+12. `sourceId` 与 `viewInstanceId` 分别正确，多实例同源不混淆。
+
+**2c — Trace 多实例**
+
+13. `TraceService` 扇出：两个 sink 收到同一批次；一个 sink 抛异常时另一个仍收到。
+14. 解码一次分发：两个 VM 持有同 key、不同 `TraceEntry` 引用时，两行都得到解码；一个 `Clear` 不影响另一个。
+15. 两个 `TraceViewModel` 实例过滤互不影响：实例 A 加 ID 过滤后，实例 B 的 `EntriesView.Count` 不变。
+16. 实例上限：第 5 个 `trace` 注册被拒绝，返回明确原因；工厂失败不占名额；恢复 `trace#4` 后新实例不冲突。
+17. **布局恢复**：含 `trace#2` 的快照重启后实例仍在（`PruneRestoredViewsOutsideCatalog` 不得删它）。
+18. **快捷键分派**：活动实例为 `trace#2` 时 Ctrl+P/L/E 作用于 `trace#2`，不作用于 `trace`。
+19. Trace 移动模拟：Detach→重新挂载后 `TraceViewModel` 与 `TraceView` 均 `ReferenceEquals`；`BatchAppended` 仍只订阅一次。
+20. Remove 生命周期：移除后 frame/decoded/J1939 sink、publisher、`DbcLoaded` 事件全部退订，实例可回收。
+21. 导出 flush 不覆盖：多实例导出时各自拿到最新解码（按 §3.2 选定方案断言）。
+
+**后续批（本子 spec 不认领，记录待办）**
+
+- Replay 写守卫（第 3 批）
+- 工作区往返的每实例状态持久化（工作区文件批次）
+- Replay 关闭顺序（Replay 接入批次）
+
+**回归**：§2 列出的全部测试类不得回归。
 
 ### 9.2 真实 WPF 操作验收
 
-1. 空工作区添加两个 Trace，分别设不同过滤，关闭其一后另一个过滤与滚动不受影响。
-2. 把 Trace 拖成浮动再停回；数据、过滤、滚动位置、列宽均不重置。
-3. 打开 Signal Graphics 与 Signal Data 并排；在 Data 勾选 Plot，Graphics 立即出现曲线；在 Graphics 导出 CSV 内容与统计一致。
-4. 在线接收时查看历史位置，顶部显示「记录中｜查看 …」，可「回到实时」；后台采集不中断。
-5. 连接状态下 Replay 播放写总线；断开后播放被拒并给出原因。
-6. 全局 Stop 时 Replay 走 Pause 保留游标；在 Replay 内显式 Stop 仍归零。
-7. 全局 Stop 确认框取消 → 任何任务都未提前停止；重复 Stop 幂等。
-8. 保存并重启：两个 Trace 实例与 Signal 双视图恢复；缺失 DBC 时给出重新定位选项。
-9. 保存失败（模拟磁盘只读）→ 原文件保留、dirty 保留、退出时仍提示。
+按批次标注。
+
+**2a**
+
+1. 打开 Signal Graphics 与 Signal Data 并排；在 Data 勾选 Plot，Graphics 立即出现曲线；在 Graphics 导出 CSV 内容与统计一致。
+2. 把 Signal Data 拖成浮动再停回；搜索文本、Plot 勾选、滚动位置均不重置（§13.2#2 的 Signal 部分）。
+
+**2b**
+
+3. 在 Trace 选中一帧，Graphics 与 Data 定位到对应信号；反向在 Signal 选中一行，Trace 滚到对应帧。
+4. 选中后关闭源视图，证据显示 `unresolved` 且不自动换源。
+
+**2c**
+
+5. 空工作区添加两个 Trace，分别设不同过滤，关闭其一后另一个过滤与滚动不受影响（§13.2#9）。
+6. 保存并重启：两个 Trace 实例都恢复（不是只剩一个）。
+7. 在两个 Trace 间快速切换，Ctrl+P/L/E 始终作用于当前活动的那个。
+8. 连续快速切换 Tab 不堆积 Dispatcher、不重复创建实例（§13.2#11 的子项）。
+
+**明确不属本子 spec 的验收**：§13.2#12（磁盘满保存 / WebView2 降级）、#11 的浮动窗唤回、#7 的缺失资源恢复选择。
 
 ## 10. 已拍板的决策（2026-11-29）
 
@@ -298,4 +587,13 @@ public interface ITraceFrameSink
 
 ### 因此
 
-本子 spec 的 §2–§9 在 A3/B1 下自洽，可以进入实施计划编写。唯一仍需技术验证的是停靠库选型（总 spec §12.1），与本子 spec 的领域契约无关。
+本子 spec 的 §2–§9 在 A3/B1 下自洽。停靠库选型（总 spec §12.1）已由第 1 批完成（Dirkster.AvalonDock 5.1.0），不再是待验项。
+
+**实施计划可以开始编写，但按批次分别写**：2a 可以立即进入 writing-plans；2b 依赖 2a 落地；2c 依赖 2b。三批各自走「计划 → 评审 → 实施 → 验收」，不得合并成一个大计划。
+
+### 修订记录
+
+| 日期 | 变更 | 触发 |
+|---|---|---|
+| 2026-11-29 | 初版草案，A3/B1 拍板 | 总 spec 第 2 轮评审 |
+| 2026-11-30 | §12.2 第 2 批拆为 2a/2b/2c；扇出从 1 点修正为 3 路径 + 1 属性；新增 §3.3–§3.7、§6.4、§7.1、§4.2.1–4.2.2；验收按批分组；撤回 §13.2#12 的认领 | 回源码复核 + fable 审核（发现布局恢复按实例、快捷键固定单例、Remove 生命周期缺失、Signal 证据元数据缺失、复合入口失效五类漏项） |
