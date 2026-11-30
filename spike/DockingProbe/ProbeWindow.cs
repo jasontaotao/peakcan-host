@@ -1,3 +1,4 @@
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using AvalonDock;
@@ -61,14 +62,39 @@ public sealed class ProbeWindow : Window
         // LayoutContent.Dock() 在单窗格浮动后会把内容放回浮动窗自身（5.1.0 已知限制），
         // 人工验收统一走 DockAllFloatingWindows()，与 SelfTestRunner 的结论一致。
         dockButton.Click += (_, _) => Manager.DockAllFloatingWindows();
+
+        // 真实拖拽诊断：记录 Win32 移动消息与库内部拖拽状态，用于定位
+        // "副屏浮动窗拖不回主窗、无合并图标"。日志文件落在 artifacts 下。
+        var logPath = Path.Combine(AppContext.BaseDirectory, "drag-diagnostics.log");
+        Diagnostics = new DragDiagnostics(Manager, line => Console.WriteLine($"[diag] {line}"), logPath);
+
+        var logButton = new Button { Content = "保存日志", Margin = new Thickness(6) };
+        logButton.Click += (_, _) =>
+        {
+            Diagnostics.Flush();
+            Status.Text = $"诊断日志已写入 {logPath}";
+        };
+
         bar.Children.Add(floatButton);
         bar.Children.Add(dockButton);
+        bar.Children.Add(logButton);
+
+        Status = new TextBlock
+        {
+            Margin = new Thickness(6, 0, 6, 4),
+            TextWrapping = TextWrapping.Wrap,
+            Text = $"诊断已开启。把浮动窗拖到 100% 副屏再拖回主窗，然后点「保存日志」。日志：{logPath}",
+        };
 
         var root = new DockPanel();
         DockPanel.SetDock(bar, Dock.Top);
         root.Children.Add(bar);
+        DockPanel.SetDock(Status, Dock.Top);
+        root.Children.Add(Status);
         root.Children.Add(Manager);
         Content = root;
+
+        Closed += (_, _) => Diagnostics.Flush();
     }
 
     public DockingManager Manager { get; }
@@ -78,4 +104,8 @@ public sealed class ProbeWindow : Window
     public ProbeView View { get; }
 
     public ProbeViewModel ViewModel { get; }
+
+    internal DragDiagnostics? Diagnostics { get; }
+
+    private TextBlock Status { get; } = new();
 }

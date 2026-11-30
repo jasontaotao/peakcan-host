@@ -52,6 +52,19 @@ public partial class App : Application
             return;
         }
 
+        if (e.Args.Any(a => string.Equals(a, "--mixed-dpi-drag", StringComparison.OrdinalIgnoreCase)))
+        {
+            // H4 诊断：浮动窗在 100% 副屏时，库的拖拽命中判定为何不命中主屏宿主。
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            var outputPath = GetArgValue(e.Args, "--out")
+                ?? Path.Combine(AppContext.BaseDirectory, "mixed-dpi-drag-report.json");
+            _crashReportPath = outputPath;
+
+            Console.WriteLine($"[DockingProbe] mixed-dpi-drag starting; report -> {outputPath}");
+            _ = MixedDpiDragRunner.RunAsync(outputPath);
+            return;
+        }
+
         // 交互模式：用于人工验证 150% 缩放和副屏拖出/拖回。
         var window = new ProbeWindow(interactive: true);
         MainWindow = window;
