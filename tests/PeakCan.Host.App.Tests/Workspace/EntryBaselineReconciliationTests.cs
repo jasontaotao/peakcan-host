@@ -104,14 +104,26 @@ public sealed class EntryBaselineReconciliationTests
             {
                 failures.Add(
                     $"'{entry.OldEntryId}': 无法解析该入口应出现的标识"
-                    + "（key:* 手势在 AppShell.xaml 里没有对应 KeyBinding）");
+                    + "（key:* 手势在 AppShell.xaml 里没有对应 KeyBinding，"
+                    + "或 tab:* 标签名不在 TabCommandName 映射表里）");
                 continue;
             }
 
-            if (!source.Contains(needle, StringComparison.Ordinal))
+            // cmd: 前缀的条目多数是 [RelayCommand] 生成的 XxxCommand，但少数其实是
+            // 属性（cmd:IsRecordingPanelOpen 绑在 ToggleButton.IsChecked 上）。
+            // 两种都接受：正文出现任一形式即算命中。
+            var accepted = new[] { needle };
+            if (entry.OldEntryId.StartsWith("cmd:", StringComparison.Ordinal)
+                && needle.EndsWith("Command", StringComparison.Ordinal))
+            {
+                accepted = [needle, needle[..^"Command".Length]];
+            }
+
+            if (!accepted.Any(n => source.Contains(n, StringComparison.Ordinal)))
             {
                 failures.Add(
-                    $"'{entry.OldEntryId}': 指向 {v}，但该测试类正文没有出现 '{needle}'——"
+                    $"'{entry.OldEntryId}': 指向 {v}，但该测试类正文没有出现 "
+                    + $"'{string.Join("' 或 '", accepted)}'——"
                     + "verification 必须指向真正执行该入口的测试（§9.4）");
             }
         }
@@ -181,12 +193,20 @@ public sealed class EntryBaselineReconciliationTests
         {
             case "cmd":
                 // Style Setter 生成的入口（cmd:ActivateCommand）本身就以 Command 结尾。
+                // 少数 cmd: 条目其实是**属性**而非命令（cmd:IsRecordingPanelOpen 绑在
+                // ToggleButton.IsChecked 上），给它加 Command 后缀会指向不存在的符号。
+                // 无法凭 ID 区分时，调用方会拿到一个不存在的 needle 并报错——宁可报错，
+                // 也不要放过假覆盖。
                 return rest.EndsWith("Command", StringComparison.Ordinal) ? rest : rest + "Command";
             case "pref":
             case "click":
+                return rest;
+            // tab / righttab 的旧 ID 是中文标签名（"追踪"、"脚本"）或缩写（"Dbc"）。
+            // 直接用标签名做 needle 会命中几百处无关文本（"Dbc" 在测试里出现 200+ 次），
+            // 等于没校验。真正能证明"这个标签被打开过"的是它绑定的命令名。
             case "tab":
             case "righttab":
-                return rest;
+                return TabCommandName(rest);
             case "window":
                 return "WindowKey." + rest;
             case "key":
@@ -199,6 +219,25 @@ public sealed class EntryBaselineReconciliationTests
                 return null;
         }
     }
+
+    /// <summary>
+    /// 标签名 → 打开它的命令名。旧基线的标签 ID 有三种写法：
+    /// 英文缩写（<c>Dbc</c>）、全大写（<c>XCP</c>）、中文标签（<c>追踪</c>）。
+    /// 三者最终都对应 <c>Show{Name}Command</c>。
+    /// </summary>
+    private static string? TabCommandName(string raw) => raw switch
+    {
+        "追踪" or "Trace" => "ShowTraceCommand",
+        "DBC" or "Dbc" => "ShowDbcCommand",
+        "回放" or "Replay" => "ShowReplayCommand",
+        "脚本" or "Script" => "ShowScriptCommand",
+        "XCP" or "Xcp" => "ShowXcpCommand",
+        "发送" or "Send" => "ShowSendCommand",
+        "信号" or "Signals" or "Signal" => "ShowSignalsCommand",
+        "统计" or "Stats" => "ShowStatsCommand",
+        // 未知标签名：返回 null 让调用方报「无法解析」，而不是退回裸词做假覆盖。
+        _ => null,
+    };
 
     [Fact]
     public void Load_Throws_When_Entries_Key_Is_Missing()
@@ -294,6 +333,68 @@ public sealed class EntryBaselineReconciliationTests
     }
 
     [Fact]
+    public void Every_Catalog_View_Has_A_Menu_Entry_That_Opens_It()
+    {
+        // §4.1 的「菜单由目录生成」在本批是豁免项（菜单仍手写）。豁免的代价是
+        // 没有任何机制阻止「注册了新视图但忘记加菜单项」——用户从「视图」菜单
+        // 打不开它，而所有测试照绿。这条守卫补上单向检查：
+        // 目录里的每个视图，XAML 菜单里必须有打开它的命令。
+        //
+        // 不检查反方向：菜单里还有 UDS/HIL/台架/编辑器/多帧/追踪查看器等
+        // 窗口类入口，它们还不是停靠视图（后续批次），目录里本来就没有。
+        var catalog = WorkspaceViewCatalog.Build(AppShellViewModelTests.NewVm(xcpVm: new XcpViewModel()));
+
+        var doc = XDocument.Load(AppShellXaml);
+        var menuCommands = doc.Descendants(PresentationNamespace + "MenuItem")
+            .Select(m => (string?)m.Attribute("Command") ?? "")
+            .Select(c =>
+            {
+                var match = Regex.Match(c, @"^\{Binding\s+([A-Za-z_][A-Za-z0-9_]*)\s*\}$");
+                return match.Success ? match.Groups[1].Value : "";
+            })
+            .Where(c => c.Length > 0)
+            .ToHashSet(StringComparer.Ordinal);
+
+        // 视图 ID → 打开它的菜单命令。新增视图时必须同时更新这里与菜单；
+        // 漏改菜单会让下面的断言红，这正是守卫的意图。
+        var openCommandByView = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["trace"] = "ShowTraceCommand",
+            ["dbc"] = "ShowDbcCommand",
+            ["replay"] = "ShowReplayCommand",
+            ["script"] = "ShowScriptCommand",
+            ["xcp.realtime"] = "ShowXcpCommand",
+            ["send"] = "ShowSendCommand",
+            ["signal.data"] = "ShowSignalsCommand",
+            ["stats"] = "ShowStatsCommand",
+        };
+
+        var missing = new List<string>();
+        foreach (var viewId in catalog.All.Select(d => d.ViewTypeId))
+        {
+            if (!openCommandByView.TryGetValue(viewId, out var command))
+            {
+                missing.Add(
+                    $"目录新增了视图 '{viewId}'，但本守卫没有登记它的菜单命令——"
+                    + "请同时加菜单项并更新 openCommandByView");
+                continue;
+            }
+
+            if (!menuCommands.Contains(command))
+            {
+                missing.Add(
+                    $"视图 '{viewId}' 的菜单命令 {command} 不在 AppShell.xaml 里——"
+                    + "用户从「视图」菜单打不开它");
+            }
+        }
+
+        Assert.True(
+            missing.Count == 0,
+            "§4.1 菜单豁免的前提是「目录里的视图都能从菜单打开」。\n"
+            + string.Join("\n", missing));
+    }
+
+    [Fact]
     public void Pending_Entries_Keep_Their_View_Target_And_Record_Current_Location()
     {
         var baseline = EntryBaselineStore.Load(EntryMapJson);
@@ -381,38 +482,91 @@ public sealed class EntryBaselineReconciliationTests
             "migrated 的新目标只允许命令/模态/偏好或已注册视图");
     }
 
+    /// <summary>
+    /// §13.2 每一项的语义主题，以及允许挂在该项下的入口 ID 片段。
+    /// <para>
+    /// 评审 B3 要求「指向 §13.2 验收项时，该项必须与该入口语义相关」。
+    /// 原实现只对 #7/#8/#10 三项做黑名单，其余 7 项仅校验「编号在 1..14」——
+    /// 那正是 B3 明令禁止的存在性检查。这里改成**显式白名单**：每个验收项
+    /// 声明它管什么，入口必须命中该项的主题词才允许挂上去。
+    /// </para>
+    /// <para>
+    /// 白名单是人工映射表，spec §9.4 明确允许这种实现方式
+    /// （「校验实现可以是显式的人工映射表」），前提是不得退化成范围检查。
+    /// </para>
+    /// </summary>
+    private static readonly Dictionary<string, string[]> Section132Topics = new(StringComparer.Ordinal)
+    {
+        // 1. 从空工作区添加 Trace/Graphics/Data，组成 Tab 后拆浮动再停回。
+        //    注意：主题词必须来自验收项正文的语义，不能是入口 ID 的类型前缀
+        //    （"tab:" 之类）——那等于对任何 tab 条目无条件放行，是假校验。
+        ["13.2#1"] = new[] { "Trace", "Graphics", "Data" },
+        // 2. 移动视图后数据/过滤/滚动不重置（含 Bench 图形锁回）
+        ["13.2#2"] = new[] { "Bench", "bench" },
+        // 3. Trace 选中帧联动 Graphics/Data/UDS
+        ["13.2#3"] = new[] { "Uds", "uds" },
+        // 4. 后台记录继续时查看历史帧
+        ["13.2#4"] = new[] { "Recording", "Record", "record" },
+        // 5. 离线 ASC/BLF 下写操作在服务层不可达
+        ["13.2#5"] = new[] { "TraceViewer", "Asc", "Blf", "Offline" },
+        // 6. AI 证据来源正确
+        ["13.2#6"] = new[] { "Ai", "AI" },
+        // 7. 保存并重启恢复布局（含资源恢复选择）
+        ["13.2#7"] = new[] { "Session", "session", "Recent", "Layout" },
+        // 8. 全局 Start/Stop
+        ["13.2#8"] = new[] { "Connect", "Disconnect", "Start", "Stop" },
+        // 9. 采集时关闭全部视图再重开 Trace，数据续接
+        ["13.2#9"] = new[] { "Trace", "MultiFrame" },
+        // 10. 全局 Stop 确认取消/幂等/部分失败
+        ["13.2#10"] = new[] { "Stop" },
+        // 11. 浮动窗口拖出屏幕可唤回
+        ["13.2#11"] = new[] { "Float", "Window" },
+        // 12. 磁盘满保留原文件；WebView2 缺失时 Script/Editor 降级
+        ["13.2#12"] = new[] { "Script", "Editor", "Ecu" },
+        // 13. 离线只读下各写入入口被拒
+        ["13.2#13"] = new[] { "Send", "Bench", "MultiFrame", "Script", "Uds", "Xcp", "Write" },
+        // 14. 源卸载后 AI 证据链接进入 unresolved
+        ["13.2#14"] = new[] { "Ai", "AI" },
+    };
+
     [Fact]
     public void Verification_Is_Semantically_Related_To_The_Entry()
     {
-        // 评审 B3：只验名字存在不够。禁止把非连接类入口挂到 §13.2 的
-        // Start/Stop（#8）或资源恢复（#7）这类全局项上。
-        // 注意：本测试**不按 migrationStatus 过滤**——挂错全局项与是否已迁移无关。
+        // 评审 B3：只验名字存在不够，也不允许只验编号范围。
+        // 每个挂 §13.2 的入口都必须命中该项的主题白名单。
         var baseline = EntryBaselineStore.Load(EntryMapJson);
-        var globalOnlyItems = new[] { "13.2#7", "13.2#8", "13.2#10" };
-
-        static bool IsExempt(string id)
-            => id.Contains("Connect", StringComparison.OrdinalIgnoreCase)
-               || id.Contains("Disconnect", StringComparison.OrdinalIgnoreCase)
-               || id.Contains("Session", StringComparison.OrdinalIgnoreCase);
-
-        // 与 offenders 共用同一条过滤链：先取"挂在全局项上的 menu/toolbar/shortcut"，
-        // 再分豁免/非豁免两类。守卫断言的是**豁免类非空**——若 kind 过滤或
-        // globalOnlyItems 被改坏，两类会同时为空，下面两条断言都会红，
-        // 而不是"offenders 为空 → 恒真通过"。
-        var candidates = baseline
-            .Where(e => e.EntryKind is "menu" or "toolbar" or "shortcut")
-            .Where(e => globalOnlyItems.Contains(e.Verification))
+        var sectionEntries = baseline
+            .Where(e => e.Verification.StartsWith("13.2#", StringComparison.Ordinal))
             .ToList();
 
-        var exempt = candidates.Where(e => IsExempt(e.OldEntryId)).ToList();
-        var offenders = candidates.Where(e => !IsExempt(e.OldEntryId)).ToList();
+        sectionEntries.Should().NotBeEmpty(
+            "过滤链自身必须命中数据；为空说明 verification 字段格式已漂移，"
+            + "下面的『零错配』会退化成恒真");
 
-        exempt.Should().NotBeEmpty(
-            "过滤链自身必须仍然命中数据：Connect/Disconnect/Session 仍合法挂全局 13.2 项。"
-            + "两类同时为空说明 kind 或 globalOnlyItems 条件写坏，'offenders 为空'会变成恒真");
-        offenders.Should().BeEmpty(
-            "这些入口与全局 Start/Stop 或资源恢复无关，挂到对应 13.2 项是假覆盖；"
-            + "应改指具体测试类或语义相符的验收项");
+        var offenders = new List<string>();
+        foreach (var entry in sectionEntries)
+        {
+            if (!Section132Topics.TryGetValue(entry.Verification, out var topics))
+            {
+                offenders.Add(
+                    $"'{entry.OldEntryId}': §13.2 项 '{entry.Verification}' 没有登记语义主题，"
+                    + "新增验收项必须同时在 Section132Topics 里声明它管什么");
+                continue;
+            }
+
+            if (!topics.Any(t => entry.OldEntryId.Contains(t, StringComparison.Ordinal)))
+            {
+                offenders.Add(
+                    $"'{entry.OldEntryId}': 挂 {entry.Verification}"
+                    + $"（{string.Join("/", topics)}），入口 ID 与该项主题无关——这是假覆盖，"
+                    + "应改指具体测试类或语义相符的验收项");
+            }
+        }
+
+        Assert.True(
+            offenders.Count == 0,
+            "§9.4：§13.2 映射必须语义相关，不得只做编号范围检查。\n"
+            + string.Join("\n", offenders));
     }
 
     [Fact]

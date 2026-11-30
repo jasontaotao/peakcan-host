@@ -27,7 +27,7 @@
       "entryKind": "menu",
       "newLocation": "command:clear-recent",
       "ownerSpec": "total",
-      "verification": "13.2#7",
+      "verification": "ReplayViewModelTests",
       "currentLocation": "command:clear-recent",
       "migrationStatus": "migrated"
     },
@@ -57,7 +57,7 @@
       "entryKind": "toolbar",
       "newLocation": "view:record",
       "ownerSpec": "total",
-      "verification": "13.2#4",
+      "verification": "AppShellShortcutTests",
       "currentLocation": "panel:recording",
       "migrationStatus": "pending"
     },
@@ -77,7 +77,7 @@
       "entryKind": "toolbar",
       "newLocation": "modal:connection",
       "ownerSpec": "total",
-      "verification": "13.2#13",
+      "verification": "AppShellViewModelTests",
       "currentLocation": "modal:connection",
       "migrationStatus": "migrated"
     },
@@ -97,7 +97,7 @@
       "entryKind": "menu",
       "newLocation": "view:multiframe",
       "ownerSpec": "total",
-      "verification": "13.2#9",
+      "verification": "AppShellViewModelTests",
       "currentLocation": "window:MultiFrame",
       "migrationStatus": "pending"
     },
@@ -107,7 +107,7 @@
       "entryKind": "menu",
       "newLocation": "command:open-recent-session",
       "ownerSpec": "total",
-      "verification": "13.2#7",
+      "verification": "AppShellViewModelMessageBoxPromptTests",
       "currentLocation": "command:open-recent-session",
       "migrationStatus": "migrated"
     },
@@ -117,7 +117,7 @@
       "entryKind": "toolbar",
       "newLocation": "modal:secoc",
       "ownerSpec": "total",
-      "verification": "13.2#13",
+      "verification": "AppShellViewModelTests",
       "currentLocation": "modal:secoc",
       "migrationStatus": "migrated"
     },
@@ -127,7 +127,7 @@
       "entryKind": "menu",
       "newLocation": "command:open-session",
       "ownerSpec": "total",
-      "verification": "13.2#7",
+      "verification": "AppShellViewModelMessageBoxPromptTests",
       "currentLocation": "command:open-session",
       "migrationStatus": "migrated"
     },
@@ -157,7 +157,7 @@
       "entryKind": "menu",
       "newLocation": "command:save-session",
       "ownerSpec": "total",
-      "verification": "13.2#7",
+      "verification": "AppShellViewModelMessageBoxPromptTests",
       "currentLocation": "command:save-session",
       "migrationStatus": "migrated"
     },
@@ -167,7 +167,7 @@
       "entryKind": "menu",
       "newLocation": "view:bench",
       "ownerSpec": "total",
-      "verification": "13.2#2",
+      "verification": "AppShellViewModelTests",
       "currentLocation": "window:BenchPanel",
       "migrationStatus": "pending"
     },
@@ -187,7 +187,7 @@
       "entryKind": "menu",
       "newLocation": "view:ecu.editor",
       "ownerSpec": "total",
-      "verification": "13.2#12",
+      "verification": "AppShellViewModelTests",
       "currentLocation": "window:EcuScriptEditor",
       "migrationStatus": "pending"
     },
@@ -267,7 +267,7 @@
       "entryKind": "menu",
       "newLocation": "view:traceviewer",
       "ownerSpec": "total",
-      "verification": "13.2#5",
+      "verification": "AppShellViewModelTests",
       "currentLocation": "window:TraceViewer",
       "migrationStatus": "pending"
     },
@@ -277,7 +277,7 @@
       "entryKind": "menu",
       "newLocation": "view:uds.online",
       "ownerSpec": "total",
-      "verification": "13.2#3",
+      "verification": "UdsWindowTests",
       "currentLocation": "window:Uds",
       "migrationStatus": "pending"
     },
@@ -577,7 +577,7 @@
       "entryKind": "tab",
       "newLocation": "view:dbc",
       "ownerSpec": "total",
-      "verification": "13.2#1",
+      "verification": "AppShellViewLayoutTests",
       "currentLocation": "view:dbc",
       "migrationStatus": "migrated"
     },
@@ -587,7 +587,7 @@
       "entryKind": "tab",
       "newLocation": "view:dbc",
       "ownerSpec": "total",
-      "verification": "13.2#1",
+      "verification": "AppShellViewLayoutTests",
       "currentLocation": "view:dbc",
       "migrationStatus": "migrated"
     },
@@ -597,7 +597,7 @@
       "entryKind": "tab",
       "newLocation": "view:replay",
       "ownerSpec": "total",
-      "verification": "13.2#8",
+      "verification": "AppShellViewLayoutTests",
       "currentLocation": "view:replay",
       "migrationStatus": "migrated"
     },
@@ -607,7 +607,7 @@
       "entryKind": "tab",
       "newLocation": "view:script",
       "ownerSpec": "total",
-      "verification": "13.2#8",
+      "verification": "AppShellViewLayoutTests",
       "currentLocation": "view:script",
       "migrationStatus": "migrated"
     },
@@ -617,7 +617,7 @@
       "entryKind": "tab",
       "newLocation": "view:trace",
       "ownerSpec": "total",
-      "verification": "13.2#1",
+      "verification": "AppShellViewLayoutTests",
       "currentLocation": "view:trace",
       "migrationStatus": "migrated"
     },
@@ -627,7 +627,7 @@
       "entryKind": "tab",
       "newLocation": "view:xcp.realtime",
       "ownerSpec": "total",
-      "verification": "13.2#8",
+      "verification": "AppShellViewLayoutTests",
       "currentLocation": "view:xcp.realtime",
       "migrationStatus": "migrated"
     },
@@ -637,7 +637,7 @@
       "entryKind": "tab",
       "newLocation": "view:xcp.realtime",
       "ownerSpec": "total",
-      "verification": "13.2#8",
+      "verification": "AppShellViewLayoutTests",
       "currentLocation": "view:xcp.realtime",
       "migrationStatus": "migrated"
     },
@@ -647,7 +647,7 @@
       "entryKind": "tab",
       "newLocation": "view:replay",
       "ownerSpec": "total",
-      "verification": "13.2#8",
+      "verification": "AppShellViewLayoutTests",
       "currentLocation": "view:replay",
       "migrationStatus": "migrated"
     },
@@ -657,7 +657,7 @@
       "entryKind": "tab",
       "newLocation": "view:script",
       "ownerSpec": "total",
-      "verification": "13.2#8",
+      "verification": "AppShellViewLayoutTests",
       "currentLocation": "view:script",
       "migrationStatus": "migrated"
     },
@@ -667,7 +667,7 @@
       "entryKind": "tab",
       "newLocation": "view:trace",
       "ownerSpec": "total",
-      "verification": "13.2#1",
+      "verification": "AppShellViewLayoutTests",
       "currentLocation": "view:trace",
       "migrationStatus": "migrated"
     },
@@ -677,7 +677,7 @@
       "entryKind": "window",
       "newLocation": "view:bench",
       "ownerSpec": "total",
-      "verification": "13.2#2",
+      "verification": "AppShellViewModelTests",
       "currentLocation": "window:BenchPanel",
       "migrationStatus": "pending"
     },
@@ -687,7 +687,7 @@
       "entryKind": "window",
       "newLocation": "view:ecu.editor",
       "ownerSpec": "total",
-      "verification": "13.2#12",
+      "verification": "AppShellViewModelTests",
       "currentLocation": "window:EcuScriptEditor",
       "migrationStatus": "pending"
     },
@@ -697,7 +697,7 @@
       "entryKind": "window",
       "newLocation": "view:hil",
       "ownerSpec": "total",
-      "verification": "13.2#8",
+      "verification": "AppShellViewModelTests",
       "currentLocation": "window:Hil",
       "migrationStatus": "pending"
     },
@@ -707,7 +707,7 @@
       "entryKind": "window",
       "newLocation": "view:multiframe",
       "ownerSpec": "total",
-      "verification": "13.2#9",
+      "verification": "AppShellViewModelTests",
       "currentLocation": "window:MultiFrame",
       "migrationStatus": "pending"
     },
@@ -717,7 +717,7 @@
       "entryKind": "window",
       "newLocation": "view:traceviewer",
       "ownerSpec": "total",
-      "verification": "13.2#5",
+      "verification": "AppShellViewModelTests",
       "currentLocation": "window:TraceViewer",
       "migrationStatus": "pending"
     },
@@ -727,7 +727,7 @@
       "entryKind": "window",
       "newLocation": "view:uds.online",
       "ownerSpec": "total",
-      "verification": "13.2#3",
+      "verification": "UdsWindowTests",
       "currentLocation": "window:Uds",
       "migrationStatus": "pending"
     }

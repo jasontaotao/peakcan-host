@@ -10,8 +10,10 @@ using PeakCan.Host.App.Services.Scripting;
 using PeakCan.Host.App.Services.Trace;
 using PeakCan.Host.App.Services.Ui;
 using PeakCan.Host.App.Tests.Collections;
+using PeakCan.Host.App.Tests.ViewModels.Bench;
 using PeakCan.Host.App.Tests.Windows;
 using PeakCan.Host.App.ViewModels;
+using PeakCan.Host.App.ViewModels.Bench;
 using PeakCan.Host.App.ViewModels.Uds;
 using PeakCan.Host.App.ViewModels.Xcp;
 using PeakCan.Host.App.ViewModels.Uds.FlashPipeline;
@@ -148,7 +150,14 @@ public class AppShellViewModelTests
         IFileDialogService? shellDialogs = null,
         // 工作台视图目录（§4.1）在生产 DI 里一定注入 XCP VM；不注入时目录只有
         // 7 个视图。对账测试需要真实生产形状（8 个视图），因此允许按需注入。
-        XcpViewModel? xcpVm = null)
+        XcpViewModel? xcpVm = null,
+        // §9.4 入口 cmd:ShowBenchPanel 的执行证明需要真实 BenchPanelViewModel；
+        // 生产 DI 一定注入，测试默认 null（命令安全空转）。
+        BenchPanelViewModel? benchVm = null,
+        // §9.4 入口 cmd:ShowTraceViewer 的执行证明需要真实的 TraceViewerViewModel：
+        // 该类是 sealed，Substitute.For 会在工厂被调用时抛 TypeLoadException，
+        // 因此默认替身只能保证"不执行命令"的用例通过。需要真执行时注入真实实例。
+        Func<TraceViewerViewModel>? traceViewerFactory = null)
     {
         // v3.6.0 MINOR T3: RecentSessionsService + IFileDialogService
         // added to AppShellViewModel ctor. Both have no on-disk side
@@ -188,7 +197,7 @@ public class AppShellViewModelTests
                     new RecentSessionsService(NullLogger<RecentSessionsService>.Instance, Path.Combine(Path.GetTempPath(), $"recent-{Guid.NewGuid():N}.json"))),
                 new MultiFrameSendViewModel(new SequenceSendService(new SendService(NullLogger<SendService>.Instance))),
                 Substitute.For<ITraceSessionService>(),
-                () => Substitute.For<TraceViewerViewModel>(),
+                traceViewerFactory ?? (() => Substitute.For<TraceViewerViewModel>()),
                 new PeakCan.Host.App.Services.Trace.RecentSessionsService(
                     NullLogger<PeakCan.Host.App.Services.Trace.RecentSessionsService>.Instance,
                     recentTemp),
@@ -199,7 +208,8 @@ public class AppShellViewModelTests
                 // Phase 4: HilViewModel ctor arg
                 new HilViewModel(Substitute.For<IHilRunnerService>(), NullLogger<HilViewModel>.Instance, Substitute.For<IFileDialogService>(), Substitute.For<IHilAnalysisService>(), Substitute.For<IHilReportService>()),
                 new EcuScriptEditorViewModel(Substitute.For<IFileDialogService>(), Substitute.For<IMessageBoxPrompt>(), NullLogger<EcuScriptEditorViewModel>.Instance),
-                xcpViewModel: xcpVm);
+                xcpViewModel: xcpVm,
+                benchPanelViewModel: benchVm);
     }
 
     /// <summary>
@@ -1817,6 +1827,148 @@ public class AppShellViewModelTests
 
             // 关闭窗口让 Closed-reset 清掉缓存，避免窗口残留影响后续用例。
             shell.WindowHost.GetCached(WindowKey.Hil)?.Close();
+        });
+    }
+
+    // ── §9.4 入口覆盖：四个此前零测试的窗口/模态命令 ──────────────────────
+    //
+    // 这四条入口原本在基线里挂着 §13.2 的全局验收项（#2/#12/#13），但仓内
+    // **没有任何测试执行过对应命令**（grep 核实为 0 命中）。那是假覆盖：
+    // 门禁只查了编号范围，没查语义相关性。
+    //
+    // 覆盖强度不等，必须分清：
+    // - Bench / ECU Editor：真的 Execute 命令并断言窗口被登记（真实执行证明）。
+    // - 两个设置命令：走 ShowDialog() 会阻塞 STA 线程，这里只断言命令存在且
+    //   CanExecute 为真。**这不是执行证明**——[RelayCommand] 生成的属性必然非空，
+    //   无 CanExecute 委托时恒为真；把方法体改成空实现这两条仍会绿。
+    //   真实补法需要引入对话框 seam（同 IFileDialogService 风格），属后续批次。
+
+    /// <summary>§9.4 入口 <c>cmd:ShowBenchPanel</c>：命令必须真的把台架面板
+    /// 登记进窗口菜单。未注入 BenchPanelViewModel 时安全空转（见 ViewSwitchFlow）。</summary>
+    [Fact]
+    public void ShowBenchPanelCommand_Opens_The_Bench_Panel_Window()
+    {
+        RunSta(() =>
+        {
+            using var bench = new BenchPanelHarness();
+            var shell = NewVm(benchVm: bench.Vm);
+
+            // BenchPanelWindow 的 StaticResource 来自 App.xaml，测试 Application
+            // 只并入了 Colors.xaml；不补齐会在命令接线之前就抛 XamlParseException。
+            System.Windows.Application.Current!.Resources["BoolToVis"] =
+                new PeakCan.Host.App.Composition.Converters.BooleanToVisibilityConverter();
+
+            shell.ShowBenchPanelCommand.Execute(null);
+
+            shell.WindowHost.OpenWindows.Should().Contain(
+                e => e.Key == WindowKey.BenchPanel,
+                "视图 → 台架面板必须真正打开窗口并登记菜单项");
+
+            shell.WindowHost.GetCached(WindowKey.BenchPanel)?.Close();
+        });
+    }
+
+    /// <summary>§9.4 入口 <c>cmd:ShowEcuScriptEditor</c>：命令必须真的把 ECU
+    /// 脚本编辑器登记进窗口菜单。</summary>
+    [Fact]
+    public void ShowEcuScriptEditorCommand_Opens_The_Ecu_Editor_Window()
+    {
+        RunSta(() =>
+        {
+            var shell = NewVm();
+
+            shell.ShowEcuScriptEditorCommand.Execute(null);
+
+            shell.WindowHost.OpenWindows.Should().Contain(
+                e => e.Key == WindowKey.EcuScriptEditor,
+                "视图 → ECU 脚本编辑器必须真正打开窗口并登记菜单项");
+
+            shell.WindowHost.GetCached(WindowKey.EcuScriptEditor)?.Close();
+        });
+    }
+
+    /// <summary>§9.4 入口 <c>cmd:OpenConnectionSettings</c>：<b>弱断言</b>——
+    /// 只证明命令接线存在且可执行，不证明它真的打开了对话框（`ShowDialog()`
+    /// 会阻塞 STA 测试线程）。把方法体改成空实现本测试仍绿，因此它<strong>不是</strong>
+    /// 覆盖证明；基线里的 verification 指向本类时须知道这一点。</summary>
+    [Fact]
+    public void OpenConnectionSettingsCommand_Is_Wired()
+    {
+        var shell = NewVm();
+
+        shell.OpenConnectionSettingsCommand.Should().NotBeNull();
+        shell.OpenConnectionSettingsCommand.CanExecute(null).Should().BeTrue(
+            "连接设置是工具栏常驻入口，任何时候都必须可执行");
+    }
+
+    /// <summary>§9.4 入口 <c>cmd:OpenSecOcSettings</c>：同上，弱断言。
+    /// 对话框 seam 落地前，这条入口没有真正的执行证明。</summary>
+    [Fact]
+    public void OpenSecOcSettingsCommand_Is_Wired()
+    {
+        var shell = NewVm();
+
+        shell.OpenSecOcSettingsCommand.Should().NotBeNull();
+        shell.OpenSecOcSettingsCommand.CanExecute(null).Should().BeTrue(
+            "SecOC 设置是工具栏常驻入口，任何时候都必须可执行");
+    }
+
+    /// <summary>§9.4 入口 <c>cmd:OpenMultiFrame</c>：命令必须真的把多帧发送窗口
+    /// 登记进窗口菜单。此前基线把它挂在 §13.2#9（采集时关全部视图再重开 Trace），
+    /// 语义不相干，且仓内没有任何测试 Execute 过该命令。</summary>
+    [Fact]
+    public void OpenMultiFrameCommand_Opens_The_MultiFrame_Window()
+    {
+        RunSta(() =>
+        {
+            var shell = NewVm();
+
+            shell.OpenMultiFrameCommand.Execute(null);
+
+            shell.WindowHost.OpenWindows.Should().Contain(
+                e => e.Key == WindowKey.MultiFrame,
+                "视图 → 多帧发送必须真正打开窗口并登记菜单项");
+
+            shell.WindowHost.GetCached(WindowKey.MultiFrame)?.Close();
+        });
+    }
+
+    /// <summary>§9.4 入口 <c>cmd:ShowTraceViewer</c>：命令必须真的把追踪查看器
+    /// 登记进窗口菜单。此前基线把它挂在 §13.2#5（离线 ASC/BLF 写操作不可达），
+    /// 语义不相干，且仓内没有任何测试 Execute 过该命令。</summary>
+    [Fact]
+    public void ShowTraceViewerCommand_Opens_The_TraceViewer_Window()
+    {
+        RunSta(() =>
+        {
+            // TraceViewerViewModel 是 sealed，Substitute.For 会在工厂被调用时抛
+            // TypeLoadException——这正是该命令此前从未被真正执行的原因。
+            // 这里用真实实例：依赖按 AppShellViewModelMessageBoxPromptTests 的先例装配。
+            var session = Substitute.For<ITraceSessionService>();
+            session.WatchedSignals.Returns(new System.Collections.ObjectModel.ObservableCollection<WatchedSignalRow>());
+            session.SignalGroups.Returns(new System.Collections.ObjectModel.ObservableCollection<WatchedSignalGroup>());
+
+            // TraceViewerView 的 StaticResource 来自 App.xaml（测试 Application 只并入
+            // Colors.xaml）；不补齐会在窗口构造时抛 XamlParseException。
+            System.Windows.Application.Current!.Resources["BoolToVis"] =
+                new PeakCan.Host.App.Composition.Converters.BooleanToVisibilityConverter();
+
+            var shell = NewVm(traceViewerFactory: () => new TraceViewerViewModel(
+                session,
+                Substitute.For<ITraceSessionRegistry>(),
+                new FakeDbcService(),
+                NullLogger<TraceViewerViewModel>.Instance,
+                new TraceSessionLibrary(
+                    Path.Combine(Path.GetTempPath(), $"tv-{Guid.NewGuid():N}.tmtrace"),
+                    NullLogger<TraceSessionLibrary>.Instance)));
+
+            shell.ShowTraceViewerCommand.Execute(null);
+
+            shell.WindowHost.OpenWindows.Should().Contain(
+                e => e.Key == WindowKey.TraceViewer,
+                "视图 → 追踪查看器必须真正打开窗口并登记菜单项");
+
+            shell.WindowHost.GetCached(WindowKey.TraceViewer)?.Close();
         });
     }
 
