@@ -50,25 +50,35 @@ public partial class TraceViewerView : Window
     /// <summary>v3.62.0: 取消所有 OnCompleted 订阅（防止内存泄漏）。</summary>
     private void UnsubscribeAllCompletedHandlers() => _completedHandlers.Clear();
 
-    /// <summary>移除一个 key 的完成回调，退订它当时登记的那个 source。</summary>
-    private void DetachCompletedHandler(string signalKey) => _completedHandlers.Detach(signalKey);
-
     /// <summary>
-    /// TraceChartViewModel.RemoveSeries 走集合变更；视图在这里清掉对应的完成回调，
-    /// 避免 handler 留在已删除的 series/source 上。
+    /// 把集合变更映射到完成回调登记表。
+    /// <para>
+    /// 只处理 <see cref="NotifyCollectionChangedAction.Remove"/> 和
+    /// <see cref="NotifyCollectionChangedAction.Reset"/>。
+    /// <b>忽略 Replace</b>：<c>RecomputeHeights</c> 用索引器赋值更新
+    /// <c>AdaptiveHeight</c>，会产生 Replace 事件；handler 闭包捕获的旧 record 里
+    /// <c>Signal</c>/<c>EffectiveKey</c>/<c>ProgressiveSource</c> 不随该 with 表达式变化，
+    /// 若把 Replace 当 Remove 处理，会在 resize/GridSplitter/AddSeries 时误退订完成回调，
+    /// 导致填充完成后不拟合轴，或重挂载时重复挂接并重置用户缩放。
+    /// </para>
     /// </summary>
-    private void OnChartSeriesCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
+    internal static void ApplySeriesCollectionChange(
+        ChartCompletionRegistry registry,
+        NotifyCollectionChangedEventArgs e)
     {
         if (e.Action == NotifyCollectionChangedAction.Reset)
         {
-            UnsubscribeAllCompletedHandlers();
+            registry.Clear();
             return;
         }
 
-        if (e.OldItems is null) return;
+        if (e.Action != NotifyCollectionChangedAction.Remove || e.OldItems is null) return;
         foreach (TraceChartSeries series in e.OldItems)
-            DetachCompletedHandler(series.EffectiveKey);
+            registry.Detach(series.EffectiveKey);
     }
+
+    private void OnChartSeriesCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
+        => ApplySeriesCollectionChange(_completedHandlers, e);
 
     public TraceViewerView(TraceViewerViewModel vm) : this()
     {

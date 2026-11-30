@@ -13,11 +13,12 @@ using Xunit;
 namespace PeakCan.Host.App.Tests.Views;
 
 /// <summary>
-/// v1.2.13 PATCH Item 6: the async void <c>OnLoaded</c> handler must not
-/// write to the VM if the view has been Unloaded between the await and
-/// the continuation, and <c>Unloaded</c> must dispose the WebView2 host
-/// so its <c>CoreWebView2</c> process does not leak across tab
-/// navigations.
+/// v1.2.13 PATCH Item 6 + v2.0.7 PATCH Bug-5: the async void <c>OnLoaded</c>
+/// handler must not write to the VM if the view was Unloaded between the
+/// await and the continuation. Unloaded no longer disposes the WebView2
+/// (v2.0.7 reversed that: disposal broke the second tab entry); it only
+/// resets <c>_isLoaded</c> and unsubscribes handlers. These tests pin the
+/// post-await guard and the safe/idempotent Unloaded behavior.
 /// </summary>
 [Collection(WpfAppTestCollection.Name)]
 public class ScriptViewTests

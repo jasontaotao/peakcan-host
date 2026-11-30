@@ -31,6 +31,9 @@ public partial class ScriptView : UserControl
     // 记录已导航的 CoreWebView2 实例。若 WebView2 被重建（崩溃恢复等），
     // 实例会变，此时必须重新建立页面而不是向空白文档推送文本。
     private CoreWebView2? _navigatedCore;
+    // 最近一次发起的导航 id。用于忽略被后续导航取代的旧 NavigationCompleted，
+    // 避免“导航 A 被取消的失败事件”清掉导航 B 的 pending / 误报错误。
+    private ulong _pendingNavigationId;
 
     public ScriptView()
     {
@@ -70,6 +73,7 @@ public partial class ScriptView : UserControl
         _navigationPending = false;
         // VM 是 DI 单例：不注销就是永久引用，而且下次 Loaded 会重复订阅。
         _viewModel?.EditorTextReplaceRequested -= OnEditorTextReplaceRequested;
+        EditorWebView.NavigationStarting -= OnEditorNavigationStarting;
         EditorWebView.NavigationCompleted -= OnEditorNavigationCompleted;
     }
 
@@ -79,14 +83,27 @@ public partial class ScriptView : UserControl
     private void OnEditorTextReplaceRequested(string text) => PostEditorText(text);
 
     /// <summary>
+    /// 记录最近一次导航的 id；完成事件用它过滤被取代的旧导航。
+    /// </summary>
+    private void OnEditorNavigationStarting(object? sender, CoreWebView2NavigationStartingEventArgs e)
+        => _pendingNavigationId = e.NavigationId;
+
+    /// <summary>
     /// 每次导航完成都把 VM 里的权威文本推一遍，并在成功时把编辑器标记为就绪。
     /// 失败时清除“已导航”标记并写入 <see cref="ScriptViewModel.EditorError"/>：
     /// 这样切 tab / 停靠往返会重新发起导航，而不是对着空白页面显示“就绪”。
+    /// <para>
+    /// 注意：这里只覆盖 NavigationCompleted 失败（DNS/连接拒绝等）。渲染进程崩溃
+    /// 可能根本不触发本事件，那种模态下 pending 会保留到下一次 Unloaded；未覆盖。
+    /// </para>
     /// </summary>
     private void OnEditorNavigationCompleted(object? sender, CoreWebView2NavigationCompletedEventArgs e)
     {
-        if (_viewModel is null) return;
+        // 被更新的导航取代的旧完成事件不能清掉新导航的 pending / 误报错误。
+        if (_pendingNavigationId != 0 && e.NavigationId != _pendingNavigationId) return;
+
         _navigationPending = false;
+        if (_viewModel is null) return;
 
         if (!e.IsSuccess)
         {
@@ -161,6 +178,8 @@ public partial class ScriptView : UserControl
             // 导航完成后补推一次权威文本：页面里的 message 监听器是在文档解析后
             // 才注册的，导航途中发出的 setText 会被丢掉（用户切回本 tab 后立刻
             // 点「打开」就能撞上）。这一推把初值与运行期回灌统一成一条路径。
+            EditorWebView.NavigationStarting -= OnEditorNavigationStarting;
+            EditorWebView.NavigationStarting += OnEditorNavigationStarting;
             EditorWebView.NavigationCompleted -= OnEditorNavigationCompleted;
             EditorWebView.NavigationCompleted += OnEditorNavigationCompleted;
 

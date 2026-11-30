@@ -292,7 +292,7 @@ spike/DockingProbe/bin/Release/net10.0-windows/DockingProbe.exe --control-remoun
 | `ScriptView`（WebView2） | 内容、选区 `5–9`、页面标记 `marker-abc`、`CoreWebView2` 引用 A | 全部原样保留：选区仍 `5–9`、标记仍 `marker-abc`、`CoreWebView2` 仍为 A；移动中 `NavigationCompleted=0`、初始化事件计数 0 | **否** | 浮动 ≈ 0.4–0.7 s；停回 ≈ 0.06–0.09 s |
 | ScottPlot `WpfPlot` | 引用 P；Scatter 1；200 点；轴 `X[0.05, 1.25] × Y[-8, 8]`；PNG 哈希 H；彩色像素 2453 | 全部保持（引用、Scatter、点数、轴范围、PNG 哈希、彩色像素一致），无白屏 | **否** | 浮动 ≈ 0.15 s；停回 ≈ 0.04 s |
 | `PopulatePlot` 幂等性 | 第一次调用后 Scatter=1；随后用户缩放到 `X[2,3] × Y[-1,1]` | 第二次调用后 Scatter 仍为 1；轴范围保持 `X[2,3] × Y[-1,1]` | **否** | — |
-| 导航失败重试（M1） | 强制一次真实导航失败（`http://127.0.0.1:1/`） | `EditorError` 已设置、`IsEditorReady=false`；Detach/Reattach 后重新建页、`EditorError` 清空、文本恢复 | 失败后按预期重建 | — |
+| 导航失败重试（M1） | 强制一次真实导航失败（`http://127.0.0.1:1/` → `NavigationCompleted(IsSuccess=false, ConnectionRefused)`） | `EditorError` 已设置、`IsEditorReady=false`；Detach/Reattach 后重新建页、`EditorError` 清空、文本恢复 | 失败后按预期重建 | — |
 
 > **范围说明（M3）**：ScottPlot 用例挂的是**裸 `WpfPlot` + 生产 `PopulatePlot`**，
 > **没有**挂 `TraceViewerView.OnChartPlotLoaded`。表中的 `scatterCount 1/1/1` 只证明
@@ -333,7 +333,12 @@ spike/DockingProbe/bin/Release/net10.0-windows/DockingProbe.exe --control-remoun
 6. **L2：完成回调登记表按登记时的 source 退订**：
    - 抽出 `ChartCompletionRegistry`，存 `(source, handler)` 对；`Attach` 同 key 覆盖时
      先退订旧对，`Detach`/`Clear` 只用登记时的 source。
-   - 视图监听 `ChartViewModel.Series.CollectionChanged`，`RemoveSeries` 时清理对应 key。
+   - 视图监听 `ChartViewModel.Series.CollectionChanged`，但**只处理 Remove 和 Reset**：
+     `RecomputeHeights()` 用索引器赋值更新 `AdaptiveHeight`，产生 Replace 事件且
+     `OldItems` 非空；把 Replace 当 Remove 会误退订完成回调（填充完成后不拟合轴 /
+     重挂载重复挂接并重置用户缩放）。接线逻辑抽成
+     `TraceViewerView.ApplySeriesCollectionChange`，由 `TraceViewerViewSeriesChangeTests`
+     钉住“Replace 保留、Remove 清理、Reset 清空”。
 
 反向验证（去掉修复即变红）：
 
@@ -345,6 +350,7 @@ spike/DockingProbe/bin/Release/net10.0-windows/DockingProbe.exe --control-remoun
 | `ApplyCompletionFit` 只 `SetLimitsY`（M2） | 单测 FAIL：`fitted.Right=0.0945`，完整数据 X 最大值 `1.99` 不在视口 |
 | `ShouldAttachCompletion` 恒返回 true（M3） | 2 个单测 FAIL：`(false,true)` 真值表与“第二次 Loaded 不重复挂接” |
 | `ChartCompletionRegistry.Attach` 不先退订旧 source（L2） | 单测 FAIL：旧 source 的 handler 在换绑后仍触发（`firedA=2`） |
+| 集合监听把 Replace 当 Remove（L2 接线回归） | 单测 FAIL：`Replace_KeepsCompletionHandlerRegistered`（Replace 后 handler 被误退订） |
 
 补充事实与限制：
 
@@ -356,6 +362,10 @@ spike/DockingProbe/bin/Release/net10.0-windows/DockingProbe.exe --control-remoun
    放进 `LayoutAnchorable.Content`。完整窗口接入工作台属于后续迁移任务。
 3. WebView2 的“移动耗时”包含探针最多 2 秒的“观察是否重新导航”窗口；宿主稳定耗时
    （`floatSettleMs`/`dockSettleMs`）才是移动本身的开销。
+4. M1 的失败重试用例覆盖的是 **`NavigationCompleted(IsSuccess=false)` 分支**
+   （ConnectionRefused）。**渲染进程崩溃可能根本不触发 `NavigationCompleted`**；
+   那种模态下 `_navigationPending` 会保留到下一次 Unloaded，失败不会以 `EditorError`
+   呈现。该崩溃模态**未覆盖**。
 
 ---
 
