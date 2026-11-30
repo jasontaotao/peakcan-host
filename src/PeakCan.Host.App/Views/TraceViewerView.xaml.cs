@@ -53,13 +53,16 @@ public partial class TraceViewerView : Window
     /// <summary>
     /// 把集合变更映射到完成回调登记表。
     /// <para>
-    /// 只处理 <see cref="NotifyCollectionChangedAction.Remove"/> 和
-    /// <see cref="NotifyCollectionChangedAction.Reset"/>。
-    /// <b>忽略 Replace</b>：<c>RecomputeHeights</c> 用索引器赋值更新
-    /// <c>AdaptiveHeight</c>，会产生 Replace 事件；handler 闭包捕获的旧 record 里
-    /// <c>Signal</c>/<c>EffectiveKey</c>/<c>ProgressiveSource</c> 不随该 with 表达式变化，
-    /// 若把 Replace 当 Remove 处理，会在 resize/GridSplitter/AddSeries 时误退订完成回调，
-    /// 导致填充完成后不拟合轴，或重挂载时重复挂接并重置用户缩放。
+    /// 处理 <see cref="NotifyCollectionChangedAction.Remove"/> / <c>Reset</c> / <c>Replace</c>。
+    /// Replace 细分两种语义：
+    /// <list type="bullet">
+    /// <item><b>高度更新</b>：<c>RecomputeHeights</c> 用索引器赋值刷新 <c>AdaptiveHeight</c>，
+    /// old/new 引用同一 <c>ProgressiveSource</c>；此时保留订阅，否则会在 resize/GridSplitter/AddSeries
+    /// 时误退订，导致填充完成后不拟合轴。</item>
+    /// <item><b>真正替换</b>：例如 <c>PlotSignal</c> 用 built series 替换 placeholder，或切换
+    /// ProgressiveSource 实例。此时把旧项按 Remove 处理（detach 旧 source），新项的挂接由
+    /// <c>OnChartPlotLoaded</c> 的常规路径负责。</item>
+    /// </list>
     /// </para>
     /// </summary>
     internal static void ApplySeriesCollectionChange(
@@ -72,9 +75,32 @@ public partial class TraceViewerView : Window
             return;
         }
 
-        if (e.Action != NotifyCollectionChangedAction.Remove || e.OldItems is null) return;
-        foreach (TraceChartSeries series in e.OldItems)
-            registry.Detach(series.EffectiveKey);
+        if (e.Action == NotifyCollectionChangedAction.Remove && e.OldItems is not null)
+        {
+            foreach (TraceChartSeries series in e.OldItems)
+                registry.Detach(series.EffectiveKey);
+            return;
+        }
+
+        if (e.Action == NotifyCollectionChangedAction.Replace
+            && e.OldItems is not null
+            && e.NewItems is not null)
+        {
+            var count = Math.Min(e.OldItems.Count, e.NewItems.Count);
+            for (var i = 0; i < count; i++)
+            {
+                if (e.OldItems[i] is not TraceChartSeries oldSeries) continue;
+                if (e.NewItems[i] is not TraceChartSeries newSeries) continue;
+
+                // 仅当 old/new 的 EffectiveKey 与 ProgressiveSource 都相同，才是"高度更新"，
+                // 保留订阅；否则视为真正的替换，按 Remove 退订旧项。
+                var sameKey = string.Equals(oldSeries.EffectiveKey, newSeries.EffectiveKey, StringComparison.Ordinal);
+                var sameSource = ReferenceEquals(oldSeries.ProgressiveSource, newSeries.ProgressiveSource);
+                if (sameKey && sameSource) continue;
+
+                registry.Detach(oldSeries.EffectiveKey);
+            }
+        }
     }
 
     private void OnChartSeriesCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)

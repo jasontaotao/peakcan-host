@@ -1,6 +1,6 @@
 # ADR: 工作台停靠库选型（AvalonDock）
 
-- **状态**: **Accepted (自动化部分)** — 自动化项在 HEAD `b37bb0c3` 全绿（定向单测 45/45；探针 `--selftest` 8 PASS + 1 UNVERIFIED、`--trace-identity` 8/8、`--control-remount` 4/4）。**多显示器指标未验证**（本机仅 1 台显示器，需双屏人工验收）；Ms-PL 已获用户口头接受，待书面确认。完整切片通过仍需 `2026-11-29-workspace-spike-checklist.md` 的 H1–H9 人工签字。
+- **状态**: **Accepted (自动化部分)** — 自动化项按预期为 **20 PASS + 1 UNVERIFIED**，并非全线绿：定向单测 45/45 引用 Task 报告，**未在 HEAD `b37bb0c3` 重跑**；探针于 HEAD `b37bb0c3` 各跑一次，`--selftest` 8 PASS + 1 UNVERIFIED（`multi-monitor-drag`）、`--trace-identity` 8/8、`--control-remount` 4/4。**多显示器指标未验证**（本机仅 1 台显示器，需双屏人工验收）；Ms-PL 已获用户口头接受，待书面确认。完整切片通过仍需 `2026-11-29-workspace-spike-checklist.md` 的 H1–H9 验收（自动项按证据、人工项及真实路径子项签字）。
 - **日期**: 2026-11-29
 - **决策范围**: 总 spec `2026-11-29-canoe-workspace-design.md` §4.2 Workspace Dock Controller 的技术底座
 - **相关任务**: Task 3（停靠库评估）、Task 5（`IWorkspaceDockHost` 适配器）、Task 6（WebView2 / ScottPlot 重挂载验证）
@@ -450,3 +450,27 @@ spike/DockingProbe/bin/Release/net10.0-windows/DockingProbe.exe --control-remoun
 - 实施计划：`docs/superpowers/plans/2026-11-29-workspace-docking-spike.md`
 - AvalonDock 源码（5.1.0 commit `b706128183a8edce302b1b633396e2c98d48ba32`）：
   `LayoutContent.Dock()` 的单窗格限制见 `DockingManager.DockAllFloatingWindows` 注释。
+
+---
+
+## 11. 结论（Task 9 追加，2026-11-30）
+
+> 本节按实施计划 Task 9 的要求追加结论，**不改写前文各节的实测记录**；状态与证据分开陈述，
+> 避免把"自动化部分通过"读成"切片通过"。
+
+**决策**：选用 **Dirkster.AvalonDock 5.1.0**（纯托管、`net10.0-windows7.0` 资产、x86 兼容）。
+五条硬指标中 1（x86）、2（.NET 10）、3（同实例重挂载）实测通过；4（DPI / 多显示器）只完成
+150% 单屏，多显示器与混合 DPI **未验证**；5（许可）为 **Ms-PL（非 MIT）**，须用户书面确认。
+
+**证据边界（不得省略）**：真实应用**尚未接入停靠壳**（`AppShell.xaml` 未改），本 ADR 与探针的全部
+结果来自**程序化 Float→DockAll** 与定向单测，不是真实鼠标拖拽、也不是真实工作台路径；百万帧
+（`TraceViewModel.Entries` 受 `MaxRows` 截断）性能尚未测量。
+
+**切片状态**：自动化部分可作为选型依据（`Accepted (自动化部分)`，自动项 20 PASS + 1 UNVERIFIED；
+单测引用 Task 报告、未在 HEAD 重跑）；**完整切片未通过**——`2026-11-29-workspace-spike-checklist.md`
+的 H1–H9 当前人工项签字为 0/6、真实路径子项 0/5，其中多显示器 / 混合 DPI 与真实应用路径在
+`AppShell` 接入前无法执行。
+
+**下一步**：先接最小工作台（`DockModel` + `AvalonDockWorkspaceHost`）到 `AppShell` 并补
+PerMonitorV2 manifest，再在双屏环境完成 H3（混合 DPI）/ H4 与 H1 / H2 / H5 / H6 / H7 / H8 的真实路径；
+任一失败按 §8 回退（先 5.0.2，再自研简化停靠器并修订总 spec §4.2）。

@@ -17,11 +17,18 @@ public static class EntryBaselineStore
     };
 
     /// <summary>Loads the entry map baseline from <paramref name="path"/>.</summary>
+    /// <remarks>
+    /// §9.4 入口基线门禁：缺失 entries 键或空数组都是拒绝信号——它们意味着基线未编写
+    /// 或被错误清空，必须大声失败，而不是让对账测试在空集上 vacuous pass。
+    /// </remarks>
     public static IReadOnlyList<WorkspaceEntry> Load(string path)
     {
         var json = File.ReadAllText(path);
-        return JsonSerializer.Deserialize<Envelope>(json, JsonOpts)?.Entries
+        var entries = JsonSerializer.Deserialize<Envelope>(json, JsonOpts)?.Entries
                ?? throw new InvalidDataException($"Entry map has no 'entries' array: {path}");
+        if (entries.Count == 0)
+            throw new InvalidDataException($"Entry map 'entries' array is empty: {path}");
+        return entries;
     }
 
     /// <summary>Writes <paramref name="entries"/> atomically (temp file + move).</summary>

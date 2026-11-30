@@ -7,7 +7,7 @@ namespace PeakCan.Host.App.Workspace.Docking;
 /// 纯内存停靠树。不依赖 WPF 和任何停靠库——库只是它的渲染适配器。
 /// 树操作遇到非法输入抛 <see cref="InvalidOperationException"/>；
 /// 反序列化遇到非法 JSON 结构抛 <see cref="InvalidDataException"/>。
-/// 序列化手写（非 JsonSerializer 多态），以便未知节点原样保留。
+/// 序列化手写（非 JsonSerializer 多态），以便未知节点与未知字段原样保留（ADR §8.3）。
 /// </summary>
 public sealed class DockModel
 {
@@ -17,16 +17,21 @@ public sealed class DockModel
 
     public IReadOnlyList<FloatingState> FloatingWindows => _floating;
 
+    // 顶层 envelope 的原始 JSON（含未知字段）。内存中新建的 model 为 null。
+    private JsonObject? _rawEnvelope;
+
     /// <summary>
     /// 新增视图。空工作区直接成为根叶子；否则必须给出已停靠的目标视图，
     /// 按 <paramref name="side"/> 在目标所在的容器旁切分。
     /// </summary>
     public void AddView(string viewInstanceId, string? target, DockSide side)
     {
+        // §5.1 实例身份：viewInstanceId 在整个 model（停靠树 + 浮动列表）内必须唯一。
+        // 在任何变更前先校验，避免产生重复 id 后 Find/Replace/Close 行为随树形漂移。
+        EnsureNotDuplicate(viewInstanceId);
+
         if (Root is null)
         {
-            // 同一视图不能同时停靠与浮动：成为根叶子时把浮动记录一并清掉。
-            _floating.RemoveAll(f => f.ViewInstanceId == viewInstanceId);
             Root = new DockLeaf(viewInstanceId);
             return;
         }
@@ -40,7 +45,6 @@ public sealed class DockModel
         // 失败时模型必须保持原状，不能把视图从浮动状态里抹掉。
         var replacement = Split(targetNode, viewInstanceId, side);
 
-        _floating.RemoveAll(f => f.ViewInstanceId == viewInstanceId);
         Root = Replace(Root, targetId, replacement);
     }
 
@@ -62,7 +66,8 @@ public sealed class DockModel
 
         DockNode tabs = targetNode switch
         {
-            DockTabs t => new DockTabs([.. t.ViewInstanceIds, viewInstanceId], t.ViewInstanceIds.Count),
+            DockTabs t => new DockTabs([.. t.ViewInstanceIds, viewInstanceId], t.ViewInstanceIds.Count)
+                { RawJson = t.RawJson },
             DockLeaf l => new DockTabs([l.ViewInstanceId, viewInstanceId], 1),
             _ => throw new InvalidOperationException(
                 $"cannot tab onto node kind '{targetNode.GetType().Name}'"),
@@ -77,6 +82,10 @@ public sealed class DockModel
     public void Float(string viewInstanceId, FloatingState state)
     {
         RequireInDock(viewInstanceId);
+        // 同一视图不能既在停靠树又在浮动列表（§5.1）。
+        if (_floating.Any(f => f.ViewInstanceId == viewInstanceId))
+            throw new InvalidOperationException(
+                $"view instance '{viewInstanceId}' is already floating");
         Root = Remove(Root!, viewInstanceId);
         _floating.Add(state with { ViewInstanceId = viewInstanceId });
     }
@@ -117,19 +126,24 @@ public sealed class DockModel
 
     public string Serialize()
     {
-        var root = new JsonObject
+        // 顶层 envelope 保留原始未知字段，覆盖 root / floating 两个被管理字段（ADR §8.3）。
+        var envelope = _rawEnvelope is null
+            ? new JsonObject()
+            : (JsonObject)_rawEnvelope.DeepClone();
+
+        envelope["root"] = Root is null ? null : ToJson(Root);
+        envelope["floating"] = new JsonArray(_floating.Select(f =>
         {
-            ["root"] = Root is null ? null : ToJson(Root),
-            ["floating"] = new JsonArray(_floating.Select(f => (JsonNode)new JsonObject
-            {
-                ["viewInstanceId"] = f.ViewInstanceId,
-                ["left"] = f.Left,
-                ["top"] = f.Top,
-                ["width"] = f.Width,
-                ["height"] = f.Height,
-            }).ToArray()),
-        };
-        return root.ToJsonString();
+            var o = f.Raw is null ? new JsonObject() : (JsonObject)f.Raw.DeepClone();
+            o["viewInstanceId"] = f.ViewInstanceId;
+            o["left"] = f.Left;
+            o["top"] = f.Top;
+            o["width"] = f.Width;
+            o["height"] = f.Height;
+            return (JsonNode)o;
+        }).ToArray());
+
+        return envelope.ToJsonString();
     }
 
     public static DockModel Deserialize(string json)
@@ -144,7 +158,7 @@ public sealed class DockModel
             _ => throw new InvalidDataException("dock 'root' must be an object when present"),
         };
 
-        var model = new DockModel { Root = root };
+        var model = new DockModel { Root = root, _rawEnvelope = document };
 
         if (document["floating"] is { } floatingNode)
         {
@@ -161,7 +175,10 @@ public sealed class DockModel
                     ReadRequired<double>(window, "left"),
                     ReadRequired<double>(window, "top"),
                     ReadRequired<double>(window, "width"),
-                    ReadRequired<double>(window, "height")));
+                    ReadRequired<double>(window, "height"))
+                {
+                    Raw = window,
+                });
             }
         }
 
@@ -170,24 +187,36 @@ public sealed class DockModel
 
     private static JsonObject ToJson(DockNode node) => node switch
     {
-        DockLeaf l => new JsonObject { ["kind"] = "leaf", ["viewInstanceId"] = l.ViewInstanceId },
-        DockSplit s => new JsonObject
+        DockLeaf l => WithRaw(l.RawJson, o =>
         {
-            ["kind"] = "split",
-            ["orientation"] = s.Orientation.ToString(),
-            ["ratio"] = s.Ratio,
-            ["first"] = ToJson(s.First),
-            ["second"] = ToJson(s.Second),
-        },
-        DockTabs t => new JsonObject
+            o["kind"] = "leaf";
+            o["viewInstanceId"] = l.ViewInstanceId;
+        }),
+        DockSplit s => WithRaw(s.RawJson, o =>
         {
-            ["kind"] = "tabs",
-            ["viewInstanceIds"] = new JsonArray(t.ViewInstanceIds.Select(i => (JsonNode)i).ToArray()),
-            ["activeIndex"] = t.ActiveIndex,
-        },
+            o["kind"] = "split";
+            o["orientation"] = s.Orientation.ToString();
+            o["ratio"] = s.Ratio;
+            o["first"] = ToJson(s.First);
+            o["second"] = ToJson(s.Second);
+        }),
+        DockTabs t => WithRaw(t.RawJson, o =>
+        {
+            o["kind"] = "tabs";
+            o["viewInstanceIds"] = new JsonArray(t.ViewInstanceIds.Select(i => (JsonNode)i).ToArray());
+            o["activeIndex"] = t.ActiveIndex;
+        }),
         UnknownDockNode u => (JsonObject)u.Raw.DeepClone(),
         _ => throw new InvalidOperationException($"unhandled node kind {node.GetType().Name}"),
     };
+
+    /// <summary>以 <paramref name="raw"/> 为底，应用受管字段的当前值；raw 为 null 时新建对象。</summary>
+    private static JsonObject WithRaw(JsonObject? raw, Action<JsonObject> write)
+    {
+        var o = raw is null ? new JsonObject() : (JsonObject)raw.DeepClone();
+        write(o);
+        return o;
+    }
 
     private static DockNode FromJson(JsonObject obj)
     {
@@ -197,15 +226,17 @@ public sealed class DockModel
 
         return kind switch
         {
-            "leaf" => new DockLeaf(ReadRequired<string>(obj, "viewInstanceId")),
+            "leaf" => new DockLeaf(ReadRequired<string>(obj, "viewInstanceId")) { RawJson = obj },
             "split" => new DockSplit(
                 ReadOrientation(obj),
                 ReadRequired<double>(obj, "ratio"),
                 FromJson(ReadRequiredObject(obj, "first")),
-                FromJson(ReadRequiredObject(obj, "second"))),
+                FromJson(ReadRequiredObject(obj, "second")))
+            { RawJson = obj },
             "tabs" => new DockTabs(
                 ReadIds(obj),
-                ReadRequired<int>(obj, "activeIndex")),
+                ReadRequired<int>(obj, "activeIndex"))
+            { RawJson = obj },
             // 未知 kind（含缺失 kind）：原样保留，写回时无损。
             _ => new UnknownDockNode(obj),
         };
@@ -288,6 +319,20 @@ public sealed class DockModel
     };
 
     /// <summary>
+    /// §5.1 实例身份守卫：viewInstanceId 已存在于停靠树或浮动列表时立即抛错。
+    /// 在任何树/列表变更之前调用，保证失败时模型原状不动。
+    /// </summary>
+    private void EnsureNotDuplicate(string viewInstanceId)
+    {
+        if (IsInDock(viewInstanceId))
+            throw new InvalidOperationException(
+                $"view instance '{viewInstanceId}' is already docked");
+        if (_floating.Any(f => f.ViewInstanceId == viewInstanceId))
+            throw new InvalidOperationException(
+                $"view instance '{viewInstanceId}' is already floating");
+    }
+
+    /// <summary>
     /// 用 <paramref name="replacement"/> 替换“拥有” <paramref name="targetId"/> 的子树。
     /// 拥有者是最小容器：叶子是其自身，标签组是整组（组内成员共享同一容器）。
     /// </summary>
@@ -298,7 +343,8 @@ public sealed class DockModel
             s.Orientation,
             s.Ratio,
             Replace(s.First, targetId, replacement),
-            Replace(s.Second, targetId, replacement)),
+            Replace(s.Second, targetId, replacement))
+        { RawJson = s.RawJson },
         DockTabs t when t.ViewInstanceIds.Contains(targetId) => replacement,
         _ => node,
     };
@@ -316,7 +362,7 @@ public sealed class DockModel
         (null, null) => null,
         (null, _) => second,
         (_, null) => first,
-        _ => new DockSplit(s.Orientation, s.Ratio, first, second),
+        _ => new DockSplit(s.Orientation, s.Ratio, first, second) { RawJson = s.RawJson },
     };
 
     private static DockNode? CollapseTabs(DockTabs t, string removed)
@@ -342,7 +388,7 @@ public sealed class DockModel
         {
             0 => null,
             1 => new DockLeaf(left[0]),
-            _ => new DockTabs(left, Math.Min(active, left.Count - 1)),
+            _ => new DockTabs(left, Math.Min(active, left.Count - 1)) { RawJson = t.RawJson },
         };
     }
 

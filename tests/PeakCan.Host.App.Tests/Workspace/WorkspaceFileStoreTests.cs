@@ -53,6 +53,53 @@ public sealed class WorkspaceFileStoreTests
     }
 
     [Fact]
+    public void Load_When_Path_Is_A_Directory_Returns_Error()
+    {
+        // 目录不是缺失：必须返回明确错误，不能当作"没有文件"静默成功。
+        var dir = Directory.CreateTempSubdirectory();
+
+        var result = new WorkspaceFileStore().Load(dir.FullName);
+
+        result.Json.Should().BeNull();
+        result.Error.Should().NotBeNullOrWhiteSpace();
+    }
+
+    [Fact]
+    public void Load_When_Path_Is_Invalid_Returns_Error_Not_Exception()
+    {
+        // Windows 不允许的字符（< > | " 等）会让 FileInfo/ReadAllText 抛 ArgumentException。
+        // 期望结构化错误而不是抛出。
+        var invalid = "C:\\bad<>|path.json";
+        var act = () => new WorkspaceFileStore().Load(invalid);
+        var result = act.Should().NotThrow().Subject;
+        result.Json.Should().BeNull();
+        result.Error.Should().NotBeNullOrWhiteSpace();
+    }
+
+    [Fact]
+    public void Save_Replace_Failure_Preserves_Original_File_Bytes()
+    {
+        // Minor-3 反向锚点：目标存在真实文件、且替换阶段失败时，原文件字节必须一字不差。
+        // 用 FileShare.None 独占锁目标文件 —— Windows 下 File.Move(overwrite:true) 会因目标
+        // 被占用而抛 IOException，确定性触发"替换阶段失败"，无需引入生产端 mock 钩子。
+        var dir = Directory.CreateTempSubdirectory();
+        var path = Path.Combine(dir.FullName, "ws.json");
+        var originalBytes = new byte[] { 0x7B, 0x22, 0x61, 0x22, 0x3A, 0x31, 0x7D }; // {"a":1}
+        File.WriteAllBytes(path, originalBytes);
+
+        using var lockStream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None);
+        var result = new WorkspaceFileStore().Save(path, "{\"new\":true}");
+
+        result.Ok.Should().BeFalse("目标被独占时保存必须失败");
+        result.Error.Should().NotBeNullOrWhiteSpace("失败必须给出诊断");
+
+        // 释放锁后核对原文件 SHA-256 完全未变。
+        lockStream.Dispose();
+        var afterBytes = File.ReadAllBytes(path);
+        afterBytes.Should().Equal(originalBytes, "替换阶段失败不得修改原文件");
+    }
+
+    [Fact]
     public void Save_Does_Not_Leave_Temp_File_On_Failure()
     {
         var dir = Directory.CreateTempSubdirectory();

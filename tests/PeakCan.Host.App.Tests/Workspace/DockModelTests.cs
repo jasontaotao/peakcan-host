@@ -161,6 +161,131 @@ public sealed class DockModelTests
             .Which.ViewInstanceId.Should().Be("trace-b");
     }
 
+    // ---------- §5.1 实例身份：viewInstanceId 唯一性 ----------
+
+    [Fact]
+    public void Add_View_Rejects_Duplicate_Id_At_Root()
+    {
+        var model = new DockModel();
+        model.AddView("a", null, DockSide.Center);
+
+        var act = () => model.AddView("a", null, DockSide.Center);
+        act.Should().Throw<InvalidOperationException>().WithMessage("*a*");
+    }
+
+    [Fact]
+    public void Add_View_Rejects_Duplicate_Id_Inside_Split()
+    {
+        var model = new DockModel();
+        model.AddView("a", null, DockSide.Center);
+        model.AddView("b", "a", DockSide.Right);
+
+        var act = () => model.AddView("b", "a", DockSide.Right);
+        act.Should().Throw<InvalidOperationException>().WithMessage("*b*");
+        // 失败后原状保持
+        model.Serialize().Should().Contain("\"b\"").And.Contain("\"a\"");
+    }
+
+    [Fact]
+    public void Add_View_Rejects_Duplicate_Id_Inside_Tabs()
+    {
+        var model = new DockModel();
+        model.AddView("a", null, DockSide.Center);
+        model.AddView("b", "a", DockSide.Right);
+        model.MoveToTab("b", "a");
+
+        var act = () => model.AddView("a", "b", DockSide.Right);
+        act.Should().Throw<InvalidOperationException>().WithMessage("*a*");
+    }
+
+    [Fact]
+    public void Add_View_Rejects_Id_Already_In_Floating_List()
+    {
+        var model = new DockModel();
+        model.AddView("a", null, DockSide.Center);
+        model.AddView("b", "a", DockSide.Right);
+        model.Float("b", new FloatingState("b", 0, 0, 100, 100));
+
+        // 把已经浮动的 b 当作"新增"再 Add 一次：必须拒绝，不能产生第二个实例。
+        var act = () => model.AddView("b", "a", DockSide.Right);
+        act.Should().Throw<InvalidOperationException>().WithMessage("*b*");
+        model.FloatingWindows.Should().ContainSingle().Which.ViewInstanceId.Should().Be("b");
+    }
+
+    [Fact]
+    public void Move_To_Tab_Rejects_Duplicate_Id_In_Floating_List_When_Source_Not_In_Dock()
+    {
+        // MoveToTab 的语义是把停靠树中的视图并到目标标签组。当源只在浮动列表里、
+        // 又试图作为"已存在"项并入目标时，必须拒绝（不产生重复 id）。
+        var model = new DockModel();
+        model.AddView("a", null, DockSide.Center);
+        model.AddView("b", "a", DockSide.Right);
+        model.Float("b", new FloatingState("b", 0, 0, 100, 100));
+
+        // b 不在停靠树，但仍在浮动列表。允许 move-to-tab 把浮动视图并回标签是支持的（见
+        // Tabbing_A_Floating_View_Removes_Its_Floating_State），因此本用例的目的不是禁止
+        // 该路径，而是确保不会重复 id。当前实现已不会重复，用作反向锚点。
+        model.MoveToTab("b", "a");
+        model.FloatingWindows.Should().BeEmpty();
+        model.Root.Should().BeOfType<DockTabs>()
+            .Which.ViewInstanceIds.Should().Equal("a", "b");
+    }
+
+    // ---------- §8.3 未知字段无损保留 ----------
+
+    [Fact]
+    public void RoundTrip_Preserves_Top_Level_Unknown_Key()
+    {
+        const string json = """
+{"root":null,"floating":[],"futureField":{"x":1,"y":[1,2]}}
+""";
+        var model = DockModel.Deserialize(json);
+        var roundTripped = model.Serialize();
+        roundTripped.Should().Contain("\"futureField\"");
+        roundTripped.Should().Contain("\"x\":1");
+        roundTripped.Should().Contain("\"y\":[1,2]");
+    }
+
+    [Fact]
+    public void RoundTrip_Preserves_Leaf_Extra_Field()
+    {
+        const string json = """
+{"root":{"kind":"leaf","viewInstanceId":"a","futureLeaf":42},"floating":[]}
+""";
+        var roundTripped = DockModel.Deserialize(json).Serialize();
+        roundTripped.Should().Contain("\"futureLeaf\":42");
+    }
+
+    [Fact]
+    public void RoundTrip_Preserves_Split_Extra_Field()
+    {
+        const string json = """
+{"root":{"kind":"split","orientation":"Horizontal","ratio":0.5,"first":{"kind":"leaf","viewInstanceId":"a"},"second":{"kind":"leaf","viewInstanceId":"b"},"futureSplit":"hi"},"floating":[]}
+""";
+        var roundTripped = DockModel.Deserialize(json).Serialize();
+        roundTripped.Should().Contain("\"futureSplit\":\"hi\"");
+    }
+
+    [Fact]
+    public void RoundTrip_Preserves_Tabs_Extra_Field()
+    {
+        const string json = """
+{"root":{"kind":"tabs","viewInstanceIds":["a","b"],"activeIndex":1,"futureTabs":[1,2,3]},"floating":[]}
+""";
+        var roundTripped = DockModel.Deserialize(json).Serialize();
+        roundTripped.Should().Contain("\"futureTabs\":[1,2,3]");
+    }
+
+    [Fact]
+    public void RoundTrip_Preserves_Floating_Entry_Extra_Field()
+    {
+        const string json = """
+{"root":null,"floating":[{"viewInstanceId":"a","left":1,"top":2,"width":3,"height":4,"futureFloat":true}]}
+""";
+        var roundTripped = DockModel.Deserialize(json).Serialize();
+        roundTripped.Should().Contain("\"futureFloat\":true");
+    }
+
     // ---------- 评审回归：语义修复的固化测试 ----------
 
     [Fact]

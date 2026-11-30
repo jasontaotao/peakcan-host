@@ -18,11 +18,14 @@ internal sealed class ProbeReport
     public List<ProbeTestResult> Tests { get; } = [];
 
     // unverified/partial 不能被当作 pass：多显示器未验证时整体只能是 partial。
-    public string Verdict => Tests.Any(t => t.Status == "fail")
+    // 空测试集不能当作 pass：runner 提前 return 时必须显式失败，否则空跑会给出成功退出码。
+    public string Verdict => Tests.Count == 0
         ? "fail"
-        : Tests.Any(t => t.Status is "unverified" or "partial")
-            ? "partial"
-            : "pass";
+        : Tests.Any(t => t.Status == "fail")
+            ? "fail"
+            : Tests.Any(t => t.Status is "unverified" or "partial")
+                ? "partial"
+                : "pass";
 
     public int ExitCode => Verdict switch
     {

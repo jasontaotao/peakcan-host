@@ -22,8 +22,14 @@ public enum DockOrientation
 /// <summary>
 /// 停靠树节点。刻意不用 System.Text.Json 的多态反序列化——未知 kind 必须
 /// 保留原始 JSON 以便无损写回，多态映射遇到未知 discriminator 会直接抛。
+/// 已知节点也保留原始 <see cref="RawJson"/>：旧版本打开新工作区时，新版本添加的
+/// 字段不会因读写而丢失（ADR §8.3）。
 /// </summary>
-public abstract record DockNode;
+public abstract record DockNode
+{
+    /// <summary>原始 JSON 子树（未知字段的原样存档）。内存中新建的节点为 null。</summary>
+    public JsonObject? RawJson { get; init; }
+}
 
 /// <summary>单个视图独占一个叶子节点。</summary>
 public sealed record DockLeaf(string ViewInstanceId) : DockNode;
@@ -38,4 +44,8 @@ public sealed record DockTabs(IReadOnlyList<string> ViewInstanceIds, int ActiveI
 public sealed record UnknownDockNode(JsonObject Raw) : DockNode;
 
 /// <summary>浮动窗口的屏幕位置与尺寸（设备无关单位，由停靠适配器解释）。</summary>
-public sealed record FloatingState(string ViewInstanceId, double Left, double Top, double Width, double Height);
+public sealed record FloatingState(string ViewInstanceId, double Left, double Top, double Width, double Height)
+{
+    /// <summary>原始 JSON 子树（浮动项上的未知字段，ADR §8.3）。</summary>
+    public JsonObject? Raw { get; init; }
+}

@@ -68,6 +68,74 @@ public class TraceViewerViewSeriesChangeTests
         registry.Contains("sig").Should().BeFalse();
     }
 
+    [Fact]
+    public void Replace_PlaceholderWithBuilt_DetachesOldHandler()
+    {
+        // PlotSignal 用 built series 替换 placeholder 时，ProgressiveSource 换了实例：
+        // 必须把 Replace 视为"删旧 + 添新"，退订旧 source 的 handler，避免新 source 还没 attach
+        // 时旧 source 上的残留 handler 把轴拟合错对象。
+        var registry = new ChartCompletionRegistry();
+        var oldSource = new ProgressiveScatterSource();
+        var fired = 0;
+        registry.Attach("sig", oldSource, _ => fired++);
+
+        var oldSeries = MakeSeries("sig") with { ProgressiveSource = oldSource };
+        var newSource = new ProgressiveScatterSource();
+        var built = MakeSeries("sig") with { ProgressiveSource = newSource };
+        var replace = new NotifyCollectionChangedEventArgs(
+            NotifyCollectionChangedAction.Replace, built, oldSeries, 0);
+
+        TraceViewerView.ApplySeriesCollectionChange(registry, replace);
+
+        registry.Contains("sig").Should().BeFalse(
+            "ProgressiveSource 换了实例，旧 source 的 handler 必须退订");
+        oldSource.MarkCompleted();
+        fired.Should().Be(0, "旧 source 完成后不应再触发回调");
+    }
+
+    [Fact]
+    public void Replace_LiveSourceWithDifferentSource_DetachesOldHandler()
+    {
+        // 活动曲线被 Replace 成另一个 source 的场景：必须 detach 旧 source。
+        var registry = new ChartCompletionRegistry();
+        var oldSource = new ProgressiveScatterSource();
+        var fired = 0;
+        registry.Attach("sig", oldSource, _ => fired++);
+
+        var oldSeries = MakeSeries("sig") with { ProgressiveSource = oldSource };
+        var newSource = new ProgressiveScatterSource();
+        var newSeries = MakeSeries("sig") with { ProgressiveSource = newSource };
+        var replace = new NotifyCollectionChangedEventArgs(
+            NotifyCollectionChangedAction.Replace, newSeries, oldSeries, 0);
+
+        TraceViewerView.ApplySeriesCollectionChange(registry, replace);
+
+        registry.Contains("sig").Should().BeFalse();
+        oldSource.MarkCompleted();
+        fired.Should().Be(0);
+    }
+
+    [Fact]
+    public void Replace_SameSourceSameKey_KeepsHandler()
+    {
+        // 仅高度变更：ProgressiveSource 引用不变，仍然保留订阅。
+        var registry = new ChartCompletionRegistry();
+        var source = new ProgressiveScatterSource();
+        var fired = 0;
+        registry.Attach("sig", source, _ => fired++);
+
+        var oldSeries = MakeSeries("sig") with { ProgressiveSource = source };
+        var resized = oldSeries with { AdaptiveHeight = 320.0 };
+        var replace = new NotifyCollectionChangedEventArgs(
+            NotifyCollectionChangedAction.Replace, resized, oldSeries, 0);
+
+        TraceViewerView.ApplySeriesCollectionChange(registry, replace);
+
+        registry.Contains("sig").Should().BeTrue();
+        source.MarkCompleted();
+        fired.Should().Be(1);
+    }
+
     private static TraceChartSeries MakeSeries(string signalKey) => new(
         SignalKey: signalKey,
         DisplayName: signalKey,
