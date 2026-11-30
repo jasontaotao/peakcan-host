@@ -62,15 +62,15 @@ public class ScriptViewTests
     }
 
     /// <summary>
-    /// v1.2.13 PATCH Item 6: <c>EditorWebView.CoreWebView2</c> must be
-    /// disposed when the view is Unloaded; otherwise the WebView2
-    /// process leaks across tab navigations. The Unloaded hook calls
-    /// <c>Dispose()</c> via null-conditional so a not-yet-initialized
-    /// <c>EditorWebView</c> (XAML field may be null in test
-    /// instantiation) does not throw.
+    /// v2.0.7 PATCH Bug-5 superseded v1.2.13 Item 6: Unloaded must NOT dispose
+    /// the WebView2 (disposal nuked its CoreWebView2 process and broke the second
+    /// tab entry). It only resets <c>_isLoaded</c> and unsubscribes handlers.
+    /// This test verifies the Unloaded hook is safe and idempotent when
+    /// <c>EditorWebView</c> is not yet initialized (XAML field may be null in
+    /// test instantiation).
     /// </summary>
     [Fact]
-    public void Unloaded_Disposes_EditorWebView()
+    public void Unloaded_Is_Safe_And_Idempotent()
     {
         RunSta(() =>
         {

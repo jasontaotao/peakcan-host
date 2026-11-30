@@ -354,6 +354,58 @@ internal static class ControlRemountRunner
             $"visibleWindows whileFloating={visibleWindowsBeforeFloat} afterDock={CountVisibleWindows()} baseline={visibleWindowsBaseline}; " +
             $"failureReasons={(failureReasons.Count == 0 ? "(none)" : string.Join(" / ", failureReasons))}");
 
+        // ---------- M1：导航失败后必须能被下一次 Loaded 重试 ----------
+        // 触发一次确定性的真实导航失败（localhost:1 连接被拒），断言：
+        // 失败时不再显示“就绪”，且 Detach/Reattach 会重新建页并恢复文本。
+        Console.WriteLine("[phase] script-navigation-failure-retry");
+        var navBeforeFailure = navigationCount;
+        webView.CoreWebView2.Navigate("http://127.0.0.1:1/");
+        var failureObserved = await WaitUntilAsync(
+            () => scriptVm.EditorError is not null && !scriptVm.IsEditorReady,
+            TimeSpan.FromSeconds(15));
+        var readyAfterFailure = scriptVm.IsEditorReady;
+        var errorAfterFailure = scriptVm.EditorError ?? "(null)";
+
+        host.Detach(ScriptViewId);
+        var floatedForRetry = await WaitUntilAsync(
+            () =>
+            {
+                var source = PresentationSource.FromVisual(scriptView);
+                return manager.Layout.FloatingWindows.Count > 0
+                       && source is not null
+                       && !ReferenceEquals(source, mainSource);
+            },
+            TimeSpan.FromSeconds(15));
+        host.Reattach(ScriptViewId);
+        var dockedForRetry = await WaitUntilAsync(
+            () =>
+            {
+                var source = PresentationSource.FromVisual(scriptView);
+                return manager.Layout.FloatingWindows.Count == 0
+                       && source is not null
+                       && ReferenceEquals(source, mainSource)
+                       && scriptView.IsLoaded;
+            },
+            TimeSpan.FromSeconds(15));
+
+        var recovered = await WaitUntilAsync(
+            async () => scriptVm.IsEditorReady
+                        && scriptVm.EditorError is null
+                        && await EvaluateBoolAsync(webView, "document.readyState === 'complete' && !!document.querySelector('textarea')"),
+            TimeSpan.FromSeconds(20));
+        var retryNavigationCount = navigationCount - navBeforeFailure;
+        var recoveredState = EditorState.Parse(await EvaluateStringAsync(webView, ReadScriptStateScript));
+        var retryTextRestored = string.Equals(recoveredState.Value, injectedText, StringComparison.Ordinal);
+        var retryPassed = failureObserved && !readyAfterFailure && recovered && retryTextRestored;
+
+        report.AddTest(
+            "scriptview-navigation-failure-retry",
+            retryPassed ? "pass" : "fail",
+            $"failureObserved={failureObserved}; readyAfterFailure={readyAfterFailure}; " +
+            $"errorAfterFailure={errorAfterFailure}; floatedForRetry={floatedForRetry}; dockedForRetry={dockedForRetry}; " +
+            $"recovered={recovered}; retryNavigationCount={retryNavigationCount}; retryTextRestored={retryTextRestored}; " +
+            $"recoveredState=[{recoveredState.Describe()}]");
+
         webView.NavigationCompleted -= OnNavigationCompleted;
         webView.CoreWebView2InitializationCompleted -= OnInitializationCompleted;
 

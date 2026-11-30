@@ -285,20 +285,28 @@ spike/DockingProbe/bin/Release/net10.0-windows/DockingProbe.exe --control-remoun
 
 #### 5.2.2 修复后实测（2026-11-30）
 
-修复两处生产缺陷后，同一探针 3/3 通过（`verdict=pass`，退出码 0）：
+修复两处生产缺陷后，同一探针 4/4 通过（`verdict=pass`，退出码 0）：
 
 | 控件 | 移动前状态 | 移动后状态（浮动 / 停回） | 是否重建 | 耗时（Detach / Reattach 到宿主稳定） |
 |---|---|---|---|---|
 | `ScriptView`（WebView2） | 内容、选区 `5–9`、页面标记 `marker-abc`、`CoreWebView2` 引用 A | 全部原样保留：选区仍 `5–9`、标记仍 `marker-abc`、`CoreWebView2` 仍为 A；移动中 `NavigationCompleted=0`、初始化事件计数 0 | **否** | 浮动 ≈ 0.4–0.7 s；停回 ≈ 0.06–0.09 s |
 | ScottPlot `WpfPlot` | 引用 P；Scatter 1；200 点；轴 `X[0.05, 1.25] × Y[-8, 8]`；PNG 哈希 H；彩色像素 2453 | 全部保持（引用、Scatter、点数、轴范围、PNG 哈希、彩色像素一致），无白屏 | **否** | 浮动 ≈ 0.15 s；停回 ≈ 0.04 s |
 | `PopulatePlot` 幂等性 | 第一次调用后 Scatter=1；随后用户缩放到 `X[2,3] × Y[-1,1]` | 第二次调用后 Scatter 仍为 1；轴范围保持 `X[2,3] × Y[-1,1]` | **否** | — |
+| 导航失败重试（M1） | 强制一次真实导航失败（`http://127.0.0.1:1/`） | `EditorError` 已设置、`IsEditorReady=false`；Detach/Reattach 后重新建页、`EditorError` 清空、文本恢复 | 失败后按预期重建 | — |
+
+> **范围说明（M3）**：ScottPlot 用例挂的是**裸 `WpfPlot` + 生产 `PopulatePlot`**，
+> **没有**挂 `TraceViewerView.OnChartPlotLoaded`。表中的 `scatterCount 1/1/1` 只证明
+> 控件与 `Plot` 对象在停靠/浮动中保活，**不能**读成“视图守卫已生效”。视图守卫
+> （`ShouldAttachCompletion`）、首帧 X/Y 拟合（`ApplyCompletionFit`）和完成回调登记表
+> （`ChartCompletionRegistry`）由 `TraceViewerViewCompletionGuardTests` /
+> `ChartCompletionRegistryTests` 单测覆盖。
 
 修复内容：
 
 1. **`ScriptView` 首次加载幂等**（`Views/ScriptView.xaml.cs`）：
-   - 新增 `_hasNavigated` + `_navigatedCore`。首次 Loaded（或 `CoreWebView2` 实例被重建时）
-     才 `NavigateToString`；后续 Loaded 不重新导航，只 `PostEditorText(ScriptText)` 推一次
-     权威文本，覆盖隐藏期间“打开脚本文件”造成的替换。
+   - 新增 `_hasNavigated` + `_navigationPending` + `_navigatedCore`。首次 Loaded（或
+     `CoreWebView2` 实例被重建时）才 `NavigateToString`；后续 Loaded 不重新导航，只
+     `PostEditorText(ScriptText)` 推一次权威文本，覆盖隐藏期间“打开脚本文件”造成的替换。
    - `OnUnloaded` 仍退订、`OnLoaded` 仍重订阅事件；若首次导航尚未完成就再次 Loaded，
      `OnEditorNavigationCompleted` 会在导航完成后补推文本。
 2. **`PopulatePlot` 幂等**（`ViewModels/TraceViewerViewModel/ChartSeriesFlow.cs`）：
@@ -306,8 +314,26 @@ spike/DockingProbe/bin/Release/net10.0-windows/DockingProbe.exe --control-remoun
      已存在时不再 `Add.Scatter`，`AutoScale()` 只在首次新增时调用。
    - 返回 `bool added`，让视图知道是否首次填充。
    - `TraceViewerView.OnChartPlotLoaded` 只在首次新增（或 handler 缺失）时挂接
-     “填充完成”回调并做初始 Y 轴适配；并先退订同一 key 的旧 handler，避免重复 Loaded
+     “填充完成”回调并做初始轴适配；并先退订同一 key 的旧 handler，避免重复 Loaded
      叠加订阅、把用户缩放重置。
+3. **M1 / L1：导航失败必须可重试，且不能假报“就绪”**：
+   - `_hasNavigated` 只在 `NavigationCompleted` 且 `IsSuccess == true` 时置位，不在发起
+     `NavigateToString` 前预置。
+   - 失败分支设置 `EditorError` + `IsEditorReady = false`，并清除 `_hasNavigated`；
+     下次 Loaded（切 tab / 停靠往返）会重新建页。`navigationPending` 防止重复导航。
+   - `OnUnloaded` 清 `_navigationPending`，避免“导航中卸载 → 完成事件丢失 → 永远 pending”。
+   - `CoreWebView2` 为 null 时也写入 `EditorError`（L1），不再静默 return。
+4. **M2：首次填充完成时同时拟合 X/Y**（`ApplyCompletionFit`）：
+   - 初始 `PopulatePlot` 可能只看到前缀点，X 会锁在前缀范围；完成回调现在
+     `plot.Axes.AutoScale()` 后用精确 Y 覆盖，保证完整 X 进入视口。
+   - 该回调只在首次建立曲线时挂接一次，重挂载不执行，因此不会重置用户缩放。
+5. **M3：视图守卫可测**：抽出
+   `TraceViewerView.ShouldAttachCompletion(addedScatter, alreadyTracked)` 纯函数，并由
+   `TraceViewerViewCompletionGuardTests` 钉住真值表与“第二次 Loaded 不重复挂接”。
+6. **L2：完成回调登记表按登记时的 source 退订**：
+   - 抽出 `ChartCompletionRegistry`，存 `(source, handler)` 对；`Attach` 同 key 覆盖时
+     先退订旧对，`Detach`/`Clear` 只用登记时的 source。
+   - 视图监听 `ChartViewModel.Series.CollectionChanged`，`RemoveSeries` 时清理对应 key。
 
 反向验证（去掉修复即变红）：
 
@@ -315,6 +341,10 @@ spike/DockingProbe/bin/Release/net10.0-windows/DockingProbe.exe --control-remoun
 |---|---|
 | 让 `ScriptView` 恢复“每次 Loaded 都导航”（条件强制 false） | `verdict=fail`；`scriptview-remount-state` FAIL：`navigationDuringMove=2`、选区 `5–9→31–31`、marker 丢失 |
 | 让 `PopulatePlot` 恢复无条件新增（`existing=null`） | `verdict=fail`；`scottplot-populate-idempotent` FAIL：Scatter `1→2`、轴 `X[2,3]×Y[-1,1]` 被重置为 `X[-0.0995,2.0895]×Y[-11.4992,11.4999]` |
+| 把导航失败分支恢复为静默 `return`（M1） | `verdict=fail`；`scriptview-navigation-failure-retry` FAIL：`failureObserved=False`、`readyAfterFailure=True`、`recovered=False`（错误页无法恢复） |
+| `ApplyCompletionFit` 只 `SetLimitsY`（M2） | 单测 FAIL：`fitted.Right=0.0945`，完整数据 X 最大值 `1.99` 不在视口 |
+| `ShouldAttachCompletion` 恒返回 true（M3） | 2 个单测 FAIL：`(false,true)` 真值表与“第二次 Loaded 不重复挂接” |
+| `ChartCompletionRegistry.Attach` 不先退订旧 source（L2） | 单测 FAIL：旧 source 的 handler 在换绑后仍触发（`firedA=2`） |
 
 补充事实与限制：
 

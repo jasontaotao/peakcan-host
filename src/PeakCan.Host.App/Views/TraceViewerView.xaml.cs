@@ -1,3 +1,4 @@
+using System.Collections.Specialized;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -14,8 +15,11 @@ namespace PeakCan.Host.App.Views;
 
 public partial class TraceViewerView : Window
 {
-    /// <summary>v3.62.0: 保存 OnCompleted 处理器引用以便取消订阅。</summary>
-    private readonly Dictionary<string, Action<ProgressiveScatterSource>> _completedHandlers = new();
+    /// <summary>
+    /// Task 6 复审 L2：OnCompleted 登记表存 (source, handler) 对，
+    /// 退订时使用登记时的 source，避免“新 source 退订旧 handler”。
+    /// </summary>
+    private readonly ChartCompletionRegistry _completedHandlers = new();
 
     private Popup? _tooltipPopup;
     private TextBlock? _tooltipName;
@@ -31,26 +35,46 @@ public partial class TraceViewerView : Window
         Closed += (_, _) =>
         {
             UnsubscribeAllCompletedHandlers();
-            if (DataContext is IDisposable d) d.Dispose();
+            if (DataContext is TraceViewerViewModel vm)
+            {
+                vm.ChartViewModel.Series.CollectionChanged -= OnChartSeriesCollectionChanged;
+                vm.Dispose();
+            }
+            else if (DataContext is IDisposable disposable)
+            {
+                disposable.Dispose();
+            }
         };
     }
 
     /// <summary>v3.62.0: 取消所有 OnCompleted 订阅（防止内存泄漏）。</summary>
-    private void UnsubscribeAllCompletedHandlers()
+    private void UnsubscribeAllCompletedHandlers() => _completedHandlers.Clear();
+
+    /// <summary>移除一个 key 的完成回调，退订它当时登记的那个 source。</summary>
+    private void DetachCompletedHandler(string signalKey) => _completedHandlers.Detach(signalKey);
+
+    /// <summary>
+    /// TraceChartViewModel.RemoveSeries 走集合变更；视图在这里清掉对应的完成回调，
+    /// 避免 handler 留在已删除的 series/source 上。
+    /// </summary>
+    private void OnChartSeriesCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
-        if (DataContext is not TraceViewerViewModel vm) return;
-        foreach (var (signalKey, handler) in _completedHandlers)
+        if (e.Action == NotifyCollectionChangedAction.Reset)
         {
-            var series = vm.ChartViewModel.Series.FirstOrDefault(s => s.EffectiveKey == signalKey);
-            if (series?.ProgressiveSource is not null)
-                series.ProgressiveSource.OnCompleted -= handler;
+            UnsubscribeAllCompletedHandlers();
+            return;
         }
-        _completedHandlers.Clear();
+
+        if (e.OldItems is null) return;
+        foreach (TraceChartSeries series in e.OldItems)
+            DetachCompletedHandler(series.EffectiveKey);
     }
 
     public TraceViewerView(TraceViewerViewModel vm) : this()
     {
         DataContext = vm;
+        if (vm is not null)
+            vm.ChartViewModel.Series.CollectionChanged += OnChartSeriesCollectionChanged;
     }
 
     // v3.9.2 PATCH H2: OnAddTraceClick was deleted — v3.9.1 PATCH Bug #2
@@ -383,19 +407,14 @@ public partial class TraceViewerView : Window
             fillRequest.RefreshCallback = () => plot.Refresh();
         }
 
-        // 方案 C-2: 填充完成后基于实际数据重新适配 Y 轴（只扩大不缩小）。
+        // 方案 C-2: 填充完成后基于实际数据重新拟合 X/Y 轴。
         // Task 6 修复：只在首次建立该曲线时挂接。AvalonDock 的 Float/DockAll 会再次
         // 触发 Loaded；若重复订阅，既会泄漏 handler，也会用数据范围把用户当前
         // 缩放重置掉。重挂载时保持已有轴范围。
+        var alreadyTracked = _completedHandlers.Contains(series.EffectiveKey);
         if (series.ProgressiveSource is not null
-            && (addedScatter || !_completedHandlers.ContainsKey(series.EffectiveKey)))
+            && ShouldAttachCompletion(addedScatter, alreadyTracked))
         {
-            // 先退订同一 key 的旧处理，避免重复 Loaded 叠加订阅。
-            if (_completedHandlers.Remove(series.EffectiveKey, out var previousHandler))
-            {
-                series.ProgressiveSource.OnCompleted -= previousHandler;
-            }
-
             Action<ProgressiveScatterSource> handler = source =>
             {
                 var (actualMin, actualMax) = source.GetActualYRange();
@@ -431,17 +450,16 @@ public partial class TraceViewerView : Window
                 {
                     if (plot.Plot is not null)
                     {
-                        plot.Plot.Axes.SetLimitsY(yMin, yMax);
+                        ApplyCompletionFit(plot.Plot, yMin, yMax);
                         plot.Refresh();
                     }
                 });
             };
 
-            // 保存引用以便后续取消订阅
-            _completedHandlers[series.EffectiveKey] = handler;
-            series.ProgressiveSource.OnCompleted += handler;
+            // 保存 source + handler 对；Attach 遇到同 key 会先退订旧登记项的 source。
+            _completedHandlers.Attach(series.EffectiveKey, series.ProgressiveSource, handler);
 
-            // 修复竞态条件：若填充已在订阅前完成，立即触发 Y 轴适配
+            // 修复竞态条件：若填充已在订阅前完成，立即触发 X/Y 轴适配
             if (series.ProgressiveSource.IsCompleted)
                 handler(series.ProgressiveSource);
         }
@@ -601,6 +619,30 @@ public partial class TraceViewerView : Window
             IsHitTestVisible = false,
             Child = border,
         };
+    }
+
+    /// <summary>
+    /// Task 6 修复：判断本次 Loaded 是否需要挂接“填充完成”回调。
+    /// 首次新增 Scatter（<paramref name="addedScatter"/>）必须挂接；
+    /// 重挂载时曲线已存在且已登记（<paramref name="alreadyTracked"/>）则跳过，
+    /// 避免重复订阅与缩放重置。抽成纯函数以便单测（M3）。
+    /// </summary>
+    internal static bool ShouldAttachCompletion(bool addedScatter, bool alreadyTracked)
+        => addedScatter || !alreadyTracked;
+
+    /// <summary>
+    /// Task 6 修复：首次填充完成时同时拟合 X 与 Y。
+    /// <para>
+    /// 初始 <c>PopulatePlot</c> 可能只看到前缀点，X 会锁在前缀范围；完成回调只设 Y
+    /// 会让后续点画在视口外。这里用完整数据 AutoScale 重设 X，再用精确 Y 覆盖
+    /// （AutoScale 也会设置 Y）。只在填充完成时调用一次，不在每次重挂载时调用。
+    /// </para>
+    /// </summary>
+    internal static void ApplyCompletionFit(Plot plot, double yMin, double yMax)
+    {
+        ArgumentNullException.ThrowIfNull(plot);
+        plot.Axes.AutoScale();
+        plot.Axes.SetLimitsY(yMin, yMax);
     }
 
     private void ConfigurePlotInteractivity(WpfPlot plot, TraceChartSeries series, TraceViewerViewModel vm)

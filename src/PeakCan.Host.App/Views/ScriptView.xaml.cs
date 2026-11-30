@@ -23,8 +23,11 @@ public partial class ScriptView : UserControl
     private bool _isLoaded;
     // Task 6 修复：记录页面是否已经建立。AvalonDock 的 Float/DockAll 会触发
     // Unloaded→Loaded；若每次 Loaded 都 NavigateToString，整页 DOM（光标、选区、
-    // 撤销历史、页面内状态）都会被重建。首次导航后只推送权威文本，不重新导航。
+    // 撤销历史、页面内状态）都会被重建。首次导航成功后只推送权威文本，不重新导航。
     private bool _hasNavigated;
+    // 已经发起、尚未收到 NavigationCompleted 的导航。避免 Loaded 重入时重复建页，
+    // 也避免导航失败后卡在“进行中”。
+    private bool _navigationPending;
     // 记录已导航的 CoreWebView2 实例。若 WebView2 被重建（崩溃恢复等），
     // 实例会变，此时必须重新建立页面而不是向空白文档推送文本。
     private CoreWebView2? _navigatedCore;
@@ -61,6 +64,10 @@ public partial class ScriptView : UserControl
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
         _isLoaded = false;
+        // 导航完成事件已退订，隐藏期间收不到 NavigationCompleted。若此时仍把
+        // _navigationPending 留在 true，下次 Loaded 会误以为导航还在进行而永不重试。
+        // 导航中卸载没有用户状态可保，下次 Loaded 重新建页即可。
+        _navigationPending = false;
         // VM 是 DI 单例：不注销就是永久引用，而且下次 Loaded 会重复订阅。
         _viewModel?.EditorTextReplaceRequested -= OnEditorTextReplaceRequested;
         EditorWebView.NavigationCompleted -= OnEditorNavigationCompleted;
@@ -72,13 +79,28 @@ public partial class ScriptView : UserControl
     private void OnEditorTextReplaceRequested(string text) => PostEditorText(text);
 
     /// <summary>
-    /// 每次导航完成都把 VM 里的权威文本推一遍。页面重建（切 tab）与
-    /// "导航途中点了打开"两种时序都靠它兜底；WebView 未就绪时 <c>CoreWebView2</c>
-    /// 为 null，直接跳过——<see cref="OnLoaded"/> 会用 <c>ScriptText</c> 重建页面。
+    /// 每次导航完成都把 VM 里的权威文本推一遍，并在成功时把编辑器标记为就绪。
+    /// 失败时清除“已导航”标记并写入 <see cref="ScriptViewModel.EditorError"/>：
+    /// 这样切 tab / 停靠往返会重新发起导航，而不是对着空白页面显示“就绪”。
     /// </summary>
     private void OnEditorNavigationCompleted(object? sender, CoreWebView2NavigationCompletedEventArgs e)
     {
-        if (!e.IsSuccess || _viewModel is null) return;
+        if (_viewModel is null) return;
+        _navigationPending = false;
+
+        if (!e.IsSuccess)
+        {
+            _hasNavigated = false;
+            _viewModel.OnWebView2InitFailed(
+                new InvalidOperationException($"编辑器页面导航失败: {e.WebErrorStatus}"),
+                $"WebView2 页面加载失败（{e.WebErrorStatus}）。切换标签页或重新停靠会重试；" +
+                "持续失败请检查 WebView2 Runtime。");
+            return;
+        }
+
+        _hasNavigated = true;
+        _viewModel.IsEditorReady = true;
+        _viewModel.EditorError = null;
         PostEditorText(_viewModel.ScriptText);
     }
 
@@ -119,7 +141,22 @@ public partial class ScriptView : UserControl
             if (!_isLoaded) return;
 
             var core = EditorWebView.CoreWebView2;
-            if (core is null) return;
+            if (core is null)
+            {
+                // L1：Ensure 成功但 CoreWebView2 仍不可用——不能静默保留“就绪”假象。
+                _viewModel.OnWebView2InitFailed(
+                    new InvalidOperationException("CoreWebView2 is null after EnsureCoreWebView2Async."),
+                    "WebView2 未就绪：CoreWebView2 初始化后仍为 null。请重启应用或重装 WebView2 Runtime。");
+                return;
+            }
+
+            if (!ReferenceEquals(core, _navigatedCore))
+            {
+                // CoreWebView2 被重建（崩溃恢复等）：旧页面已失效，必须重新建页。
+                _navigatedCore = core;
+                _hasNavigated = false;
+                _navigationPending = false;
+            }
 
             // 导航完成后补推一次权威文本：页面里的 message 监听器是在文档解析后
             // 才注册的，导航途中发出的 setText 会被丢掉（用户切回本 tab 后立刻
@@ -127,30 +164,46 @@ public partial class ScriptView : UserControl
             EditorWebView.NavigationCompleted -= OnEditorNavigationCompleted;
             EditorWebView.NavigationCompleted += OnEditorNavigationCompleted;
 
-            if (_hasNavigated && ReferenceEquals(core, _navigatedCore))
+            if (_hasNavigated)
             {
                 // 页面已建立（切 tab / 停靠浮动往返）：不重新导航，保住编辑器
                 // 光标、选区与页面内状态。只推一次权威文本，覆盖隐藏期间
-                // “打开脚本文件”这类 C# 侧替换。若页面仍在首次导航中，
-                // 这条消息可能被丢弃，导航完成后的 OnEditorNavigationCompleted 会再推一次。
+                // “打开脚本文件”这类 C# 侧替换。
+                _viewModel.IsEditorReady = true;
+                _viewModel.EditorError = null;
                 PostEditorText(_viewModel.ScriptText);
-            }
-            else
-            {
-                // 首次加载，或 CoreWebView2 被重建：用嵌入初值建立页面。
-                _hasNavigated = true;
-                _navigatedCore = core;
-                EditorWebView.NavigateToString(ScriptEditorHtml.Build(_viewModel.ScriptText));
+                return;
             }
 
-            if (!_isLoaded) return;
-            _viewModel.IsEditorReady = true;
-            _viewModel.EditorError = null;
+            if (_navigationPending)
+            {
+                // 首次导航尚未完成：不要重复 NavigateToString。成功/失败由
+                // OnEditorNavigationCompleted 收口；成功后会把就绪状态写好。
+                return;
+            }
+
+            // 首次加载，或上次导航失败 / CoreWebView2 被重建：用嵌入初值建立页面。
+            // _hasNavigated 只在 NavigationCompleted 成功时置位，失败后下次 Loaded 会重试。
+            _navigationPending = true;
+            try
+            {
+                EditorWebView.NavigateToString(ScriptEditorHtml.Build(_viewModel.ScriptText));
+            }
+            catch
+            {
+                _navigationPending = false;
+                _hasNavigated = false;
+                throw;
+            }
         }
         catch (Exception ex)
         {
             // v1.2.13 PATCH Item 6: guard post-await VM writes.
             if (!_isLoaded) return;
+            // 初始化/导航抛异常后必须清除进行中与已导航标记：下次 Loaded 重新尝试，
+            // 而不是对着空白页面显示“就绪”。
+            _navigationPending = false;
+            _hasNavigated = false;
             // v1.2.12 PATCH Item 7 review I-2/I-3: route through VM so the
             // exception is logged via [LoggerMessage] LogWebView2InitFailed
             // (EventId 4001). View stays free of logger plumbing.
