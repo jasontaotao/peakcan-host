@@ -257,4 +257,88 @@ public class SendServiceTests
         var assertion = await act.Should().ThrowAsync<OperationCanceledException>();
         assertion.Which.CancellationToken.Should().Be(unrelatedCt);
     }
+
+    // ---- 总 spec §6.3 / §2.3：全局写闸门 ----
+    //
+    // §2.3 原文要求守卫必须存在于「命令/服务层，不能只靠按钮状态」，
+    // 并点名 Send、SequenceSend、周期发送、Replay、UDS、XCP、Bench、Script/HIL
+    // 等写入入口。这些入口最终都经 SendService 写总线，因此闸门装在这一层。
+
+    private static CanFrame Frame() => new(
+        new CanId(0x100, FrameFormat.Standard),
+        new byte[] { 0x01 },
+        FrameFlags.None,
+        ChannelId.None,
+        default);
+
+    [Fact]
+    public async Task SendAsync_Is_Rejected_When_The_Write_Gate_Is_Closed()
+    {
+        var channel = new FakeChannel(new ChannelId(0x51));
+        var gate = new PeakCan.Host.App.Services.Measurement.WriteGate();
+        var svc = new SendService(NullLogger<SendService>.Instance, gate);
+        svc.ActiveChannel = channel;
+
+        gate.Close();
+        var result = await svc.SendAsync(Frame());
+
+        result.IsSuccess.Should().BeFalse("闸门关闭时新写请求必须被拒绝（§6.3）");
+        result.Error!.Code.Should().Be(ErrorCode.InvalidState);
+        result.Error.Message.Should().Contain("停止");
+        channel.Written.Should().BeEmpty("被拒绝的写不得到达硬件");
+    }
+
+    [Fact]
+    public async Task SendAsync_With_ChannelId_Is_Also_Rejected_When_Gate_Closed()
+    {
+        // 第二条重载也必须走闸门——多通道发送不能绕过。
+        var channel = new FakeChannel(new ChannelId(0x51));
+        var gate = new PeakCan.Host.App.Services.Measurement.WriteGate();
+        var svc = new SendService(NullLogger<SendService>.Instance, gate);
+        svc.SetChannels(new Dictionary<ChannelId, ICanChannel> { [new ChannelId(0x51)] = channel });
+
+        gate.Close();
+        var result = await svc.SendAsync(Frame(), new ChannelId(0x51));
+
+        result.IsSuccess.Should().BeFalse();
+        channel.Written.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task SendAsync_Works_Again_After_The_Gate_Reopens()
+    {
+        var channel = new FakeChannel(new ChannelId(0x51));
+        var gate = new PeakCan.Host.App.Services.Measurement.WriteGate();
+        var svc = new SendService(NullLogger<SendService>.Instance, gate);
+        svc.ActiveChannel = channel;
+
+        gate.Close();
+        (await svc.SendAsync(Frame())).IsSuccess.Should().BeFalse();
+        gate.Open();
+        var result = await svc.SendAsync(Frame());
+
+        result.IsSuccess.Should().BeTrue("Stop 完成后必须恢复写，否则用户再也发不出帧");
+        channel.Written.Should().HaveCount(1);
+    }
+
+    [Fact]
+    public async Task SendAsync_Allows_The_Safe_Stop_Flow_Through_The_Suspend_Lease()
+    {
+        // 安全停止流程自己也要写总线（刷写中止、UDS 收尾）。
+        // 若不给它豁免，停止流程被自己的闸门锁死——与「安全中止」相反。
+        var channel = new FakeChannel(new ChannelId(0x51));
+        var gate = new PeakCan.Host.App.Services.Measurement.WriteGate();
+        var svc = new SendService(NullLogger<SendService>.Instance, gate);
+        svc.ActiveChannel = channel;
+
+        gate.Close();
+        using (gate.Suspend())
+        {
+            var result = await svc.SendAsync(Frame());
+            result.IsSuccess.Should().BeTrue("安全停止流程必须能写总线");
+        }
+
+        channel.Written.Should().HaveCount(1);
+        (await svc.SendAsync(Frame())).IsSuccess.Should().BeFalse("豁免结束后回到拒绝");
+    }
 }

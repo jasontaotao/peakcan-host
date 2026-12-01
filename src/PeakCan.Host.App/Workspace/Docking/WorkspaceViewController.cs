@@ -1,3 +1,4 @@
+using PeakCan.Host.App.Workspace.Context;
 using PeakCan.Host.App.Workspace.Registry;
 using PeakCan.Host.App.Workspace.Wpf;
 
@@ -91,6 +92,47 @@ public sealed class WorkspaceViewController
             return _registry.TryGet(alloc.ViewTypeId, out _) ? alloc.ViewTypeId : null;
 
         return _registry.TryGet(instanceId, out _) ? instanceId : null;
+    }
+
+    /// <summary>
+    /// 视图实例的数据来源（3a-1）。解析不出类型时返回 null——顶部据此显示「—」，
+    /// <b>不得</b>默认成 <see cref="ViewDataSource.Realtime"/>。
+    /// <para>
+    /// 本方法只回答「这个视图看的是什么数据」，不回答「它该不该影响顶部」。
+    /// 右栏视图（发送/信号/统计）也是实时数据，所以这里如实返回 Realtime；
+    /// 它是否参与顶部显示由 <see cref="IsRightPanelView"/> 决定。
+    /// </para>
+    /// </summary>
+    public ViewDataSource? ResolveDataSource(string instanceId)
+    {
+        var typeId = ResolveTypeId(instanceId);
+        if (typeId is null) return null;
+
+        // 本批规则刻意最小：只有 replay 是回放，其余一律实时。
+        // 数据来源由视图类型决定，不由运行时状态决定——所以这里没有事件、
+        // 没有 IViewDataSourceProvider。造一个没人触发的事件等于给 3a-2 造假扩展点。
+        return string.Equals(typeId, "replay", StringComparison.Ordinal)
+            ? ViewDataSource.Replay
+            : ViewDataSource.Realtime;
+    }
+
+    /// <summary>
+    /// 该实例是否属于右栏。右栏与主区域在同一个停靠树里，激活「发送」/「统计」这类
+    /// 右栏视图同样会触发宿主的 ActiveViewChanged。
+    /// <para>
+    /// <b>调用方必须据此「忽略」而不是「清空」</b>：顶部描述的是<b>主区域</b>正在看什么，
+    /// 用户点右栏不该让它跳。这与「未知实例」是两回事——未知实例才该清空成「—」。
+    /// 把两者混成一个 null 会让调用方无法执行正确的动作。
+    /// </para>
+    /// </summary>
+    public bool IsRightPanelView(string instanceId)
+    {
+        var typeId = ResolveTypeId(instanceId);
+        if (typeId is null) return false;
+
+        return _registry.TryGet(typeId, out var descriptor)
+            && string.Equals(descriptor?.Category, WorkspaceDockLayoutBuilder.RightCategory,
+                StringComparison.Ordinal);
     }
 
     /// <summary>实例序号（标题用）；未知实例返回 false。</summary>

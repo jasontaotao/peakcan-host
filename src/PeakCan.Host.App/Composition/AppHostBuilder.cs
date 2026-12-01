@@ -707,7 +707,12 @@ public partial class AppHostBuilder
             // S3-T8（D1）：XCP 主 tab VM——显式工厂必须显式转发可选参（见上注）。
             xcpViewModel: sp.GetRequiredService<PeakCan.Host.App.ViewModels.Xcp.XcpViewModel>(),
             // Task 18：台架面板 VM（独立窗口；显式工厂转发可选参）。
-            benchPanelViewModel: sp.GetRequiredService<PeakCan.Host.App.ViewModels.Bench.BenchPanelViewModel>()));
+            benchPanelViewModel: sp.GetRequiredService<PeakCan.Host.App.ViewModels.Bench.BenchPanelViewModel>(),
+            // 3b：全局测量协调器。真正消费它的是 VM（`_measurement`），不是 AppShell 窗口属性。
+            // 这里漏转发 → 顶部永远显示「无采集控制」、开始/停止永远置灰，且无编译错。
+            // AppShell 工厂同时注入同一个 DI 单例，两处指向同一实例。
+            measurementCoordinator: sp.GetRequiredService<
+                PeakCan.Host.App.Services.Measurement.GlobalMeasurementCoordinator>()));
 
         // === Flow G: Window + hosted services extracted to AppHostBuilder/WindowAndHostedServicesFlow.cs (W11 Task 6 — LAST extraction) ===
         RegisterWindowAndHostedServices(builder.Services);

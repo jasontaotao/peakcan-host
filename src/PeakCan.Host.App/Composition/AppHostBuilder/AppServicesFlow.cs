@@ -2,14 +2,21 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using PeakCan.Host.App.Services;
+using PeakCan.Host.App.Services.J1939;
+using PeakCan.Host.App.Services.Measurement;
+using PeakCan.Host.App.Services.Scripting;
 using PeakCan.Host.App.Services.Ui;
 using PeakCan.Host.App.ViewModels;
+using PeakCan.Host.App.ViewModels.Bench;
 using PeakCan.Host.App.ViewModels.Uds;
+using PeakCan.Host.App.ViewModels.Uds.FlashPipeline;
+using PeakCan.Host.App.ViewModels.Xcp;
 using PeakCan.HIL.Core;
 using PeakCan.HIL.Core.Dbc;
 using PeakCan.Host.Core.Devices;
 using PeakCan.HIL.Core.Path;
 using PeakCan.Host.Core.Replay;
+using PeakCan.Host.Infrastructure.Channel;
 using PeakCan.Host.Infrastructure.Composition;
 using PeakCan.Host.Infrastructure.Peak;
 using PeakCan.Host.Infrastructure.Zlg;
@@ -69,7 +76,16 @@ public partial class AppHostBuilder
         // CyclicSendService, CyclicDbcSendService) resolve SendService
         // via C# polymorphism and receive the decorator; Replay +
         // IsoTp resolve CoreSendService directly (see below).
-        services.AddSingleton<CoreSendService>();
+        // 总 spec §6.3 / §2.3：全局写闸门。Stop 执行期间关闭它，
+        // SendService 的两条重载据此拒绝新写请求。必须是单例——
+        // 协调器关的那个闸门，必须就是发送路径看的那个。
+        services.AddSingleton<PeakCan.Host.App.Services.Measurement.WriteGate>();
+        // 闸门装在 CoreSendService（最底层）：Replay 与 IsoTp 直接解析它、
+        // 绕过 RateLimitedSendService 装饰器，正是 §2.3 点名的写入入口。
+        // 装在上层会让这两个入口绕过闸门。
+        services.AddSingleton<CoreSendService>(sp => new CoreSendService(
+            sp.GetRequiredService<ILogger<PeakCan.Host.App.Services.SendService>>(),
+            sp.GetRequiredService<PeakCan.Host.App.Services.Measurement.WriteGate>()));
         services.AddSingleton<SendService>(sp => new RateLimitedSendService(
             inner: sp.GetRequiredService<CoreSendService>(),
             maxFramesPerSecond: sp.GetRequiredService<IConfiguration>()
@@ -122,6 +138,45 @@ public partial class AppHostBuilder
         // Without this, ExecuteAsync never starts and frames never reach disk.
         services.AddHostedService(sp => sp.GetRequiredService<RecordService>());
         services.AddSingleton<CyclicSendService>();
+        // 3b：全局测量协调器。参与者清单的唯一来源是 MeasurementParticipantFactory，
+        // 集中在一处才有一条测试能钉住「漏掉一个领域」。
+        //
+        // 依赖分散在 4 个 flow 文件里注册（J1939/Flash/Xcp/Bench/Session 都不在本方法），
+        // 但这不构成顺序问题：DI 容器在全部 flow 跑完后才 Build()，而这里所有
+        // GetRequiredService 都在工厂闭包里，延迟到解析时才执行。
+        services.AddSingleton<GlobalMeasurementCoordinator>(sp =>
+        {
+            var deps = new MeasurementParticipantDependencies(
+                sp.GetRequiredService<ChannelRouter>(),
+                sp.GetRequiredService<RecordService>(),
+                sp.GetRequiredService<RecordViewModel>(),
+                sp.GetRequiredService<XcpAcquisitionPanelViewModel>(),
+                sp.GetRequiredService<IReplayService>(),
+                sp.GetRequiredService<ReplayViewModel>(),
+                sp.GetRequiredService<BenchPanelViewModel>(),
+                sp.GetRequiredService<CyclicSendService>(),
+                sp.GetRequiredService<SendViewModel>(),
+                sp.GetRequiredService<CyclicDbcSendService>(),
+                sp.GetRequiredService<DbcSendViewModel>(),
+                sp.GetRequiredService<J1939CyclicSendService>(),
+                sp.GetRequiredService<MultiFrameSendViewModel>(),
+                sp.GetRequiredService<ScriptEngine>(),
+                sp.GetRequiredService<ScriptViewModel>(),
+                sp.GetRequiredService<HilViewModel>(),
+                sp.GetRequiredService<SessionPanelViewModel>(),
+                sp.GetRequiredService<FlashPanelViewModel>(),
+                // 「是否在采集」要看连接：门默认开，但没有已连接通道时帧不会到。
+                // SendService.ActiveChannel 在连接成功时被 coordinator 设置、断开时清空。
+                () => sp.GetRequiredService<SendService>().ActiveChannel is not null);
+
+            return new GlobalMeasurementCoordinator(
+                MeasurementParticipantFactory.Build(deps),
+                sp.GetRequiredService<PeakCan.Host.App.Services.Trace.IMessageBoxPrompt>(),
+                // owner 取主窗口：协调器不持有 Window 引用，延迟到弹框时才取。
+                () => System.Windows.Application.Current?.MainWindow,
+                // §6.3：Stop 执行期间关闭它，拒绝新的写请求。
+                sp.GetRequiredService<PeakCan.Host.App.Services.Measurement.WriteGate>());
+        });
         // v1.2.11 PATCH Item 3: register cyclic service as its interface
         // so SendViewModel can be tested with a fake via ICyclicSendService.
         services.AddSingleton<ICyclicSendService>(sp =>

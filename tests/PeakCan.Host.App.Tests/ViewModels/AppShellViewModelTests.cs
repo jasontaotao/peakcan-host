@@ -1,4 +1,4 @@
-using System.IO;
+﻿using System.IO;
 using System.Reflection;
 using FluentAssertions;
 using Microsoft.Extensions.Configuration;
@@ -157,7 +157,9 @@ public class AppShellViewModelTests
         // §9.4 入口 cmd:ShowTraceViewer 的执行证明需要真实的 TraceViewerViewModel：
         // 该类是 sealed，Substitute.For 会在工厂被调用时抛 TypeLoadException，
         // 因此默认替身只能保证"不执行命令"的用例通过。需要真执行时注入真实实例。
-        Func<TraceViewerViewModel>? traceViewerFactory = null)
+        Func<TraceViewerViewModel>? traceViewerFactory = null,
+        // Task 10：顶部测量命令与状态文字需要协调器；不传即 null（命令置灰）。
+        PeakCan.Host.App.Services.Measurement.GlobalMeasurementCoordinator? measurementCoordinator = null)
     {
         // v3.6.0 MINOR T3: RecentSessionsService + IFileDialogService
         // added to AppShellViewModel ctor. Both have no on-disk side
@@ -209,7 +211,8 @@ public class AppShellViewModelTests
                 new HilViewModel(Substitute.For<IHilRunnerService>(), NullLogger<HilViewModel>.Instance, Substitute.For<IFileDialogService>(), Substitute.For<IHilAnalysisService>(), Substitute.For<IHilReportService>()),
                 new EcuScriptEditorViewModel(Substitute.For<IFileDialogService>(), Substitute.For<IMessageBoxPrompt>(), NullLogger<EcuScriptEditorViewModel>.Instance),
                 xcpViewModel: xcpVm,
-                benchPanelViewModel: benchVm);
+                benchPanelViewModel: benchVm,
+                measurementCoordinator: measurementCoordinator);
     }
 
     /// <summary>
@@ -607,7 +610,8 @@ public class AppShellViewModelTests
     /// <see cref="AppShellViewModel.ConnectAsync"/> / <c>DisconnectAsync</c>
     /// can run without PEAK hardware.
     /// </summary>
-    private sealed class FakeChannelFactory : PeakCan.Host.Core.IChannelFactory
+    // internal：AppShellViewModelMeasurementTests 的「已连接」用例要复用这个工厂。
+    internal sealed class FakeChannelFactory : PeakCan.Host.Core.IChannelFactory
     {
         public int CreatedCount { get; private set; }
         public FakeCanChannel? LastCreated { get; private set; }
@@ -661,7 +665,7 @@ public class AppShellViewModelTests
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
-    private sealed class FakeCanChannel : ICanChannel
+    internal sealed class FakeCanChannel : ICanChannel
     {
         public ChannelId Id { get; }
         public bool IsConnected { get; private set; }
@@ -689,7 +693,12 @@ public class AppShellViewModelTests
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
-    private static AppShellViewModel NewVmWithFactory(IChannelFactory factory, UdsViewModel? uds = null)
+    // internal：AppShellViewModelMeasurementTests 需要「已连接 + 有协调器」的形状
+    // 来验证 §6.2 的「当前无在线采集源」文案在连接后消失。默认 null 保持既有调用点不变。
+    internal static AppShellViewModel NewVmWithFactory(
+        IChannelFactory factory,
+        UdsViewModel? uds = null,
+        PeakCan.Host.App.Services.Measurement.GlobalMeasurementCoordinator? measurementCoordinator = null)
     {
         var isoTp = new IsoTpLayer(new CanIdConfig { RequestId = 0x7E0, ResponseId = 0x7E8 }, _ => { });
         var udsClient = new UdsClient(isoTp);
@@ -734,7 +743,8 @@ public class AppShellViewModelTests
                 Substitute.For<PeakCan.Host.App.Services.Trace.IMessageBoxPrompt>(),
                 // Phase 4: HilViewModel ctor arg
                 new HilViewModel(Substitute.For<IHilRunnerService>(), NullLogger<HilViewModel>.Instance, Substitute.For<IFileDialogService>(), Substitute.For<IHilAnalysisService>(), Substitute.For<IHilReportService>()),
-                new EcuScriptEditorViewModel(Substitute.For<IFileDialogService>(), Substitute.For<IMessageBoxPrompt>(), NullLogger<EcuScriptEditorViewModel>.Instance));
+                new EcuScriptEditorViewModel(Substitute.For<IFileDialogService>(), Substitute.For<IMessageBoxPrompt>(), NullLogger<EcuScriptEditorViewModel>.Instance),
+                measurementCoordinator: measurementCoordinator);
     }
 
     [Fact]

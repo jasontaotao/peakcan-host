@@ -38,9 +38,20 @@ public sealed partial class ChannelRouter
         //     when in fact AttachSink/DetachSink were plain stores.
         // Both ends now have matching fences via Volatile.Read/Write.
         var sinks = Volatile.Read(ref _sinks) ?? EmptySinks;
+
+        // 采集门（总 spec §2.3）：关着时跳过测量类 sink，诊断类继续。
+        // 按「帧」记一次丢弃，不按 sink 记——读数是「有多少帧没进测量管线」。
+        var open = _acquisitionOpen;
+        var droppedThisFrame = false;
+
         for (var i = 0; i < sinks.Length; i++)
         {
             var s = sinks[i];
+            if (!open && s is IMeasurementSink)
+            {
+                droppedThisFrame = true;
+                continue;
+            }
             try
             {
                 s.OnFrame(frame);
@@ -98,5 +109,11 @@ public sealed partial class ChannelRouter
                 }
             }
         }
+
+        // 口径：DroppedWhileClosed 只在「门关且跳过了测量类 sink」时 +1；
+        // DeliveredWhileOpen 只在「门开」时 +1。门关但无测量 sink（只剩诊断类）时
+        // 两个计数都不动——那两个读数衡量的是测量管线的吞吐/丢弃，不是 router 的总吞吐。
+        if (droppedThisFrame) Interlocked.Increment(ref _droppedWhileClosed);
+        else if (open) Interlocked.Increment(ref _deliveredWhileOpen);
     }
 }

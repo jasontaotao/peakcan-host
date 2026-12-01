@@ -44,7 +44,7 @@ public sealed record BusStatistics(
 /// act on errors — it is a downstream consumer, not a failure source.
 /// </para>
 /// </summary>
-public sealed class BusStatisticsCollector : IFrameSink
+public sealed class BusStatisticsCollector : IFrameSink, IMeasurementSink
 {
     private long _total;
     private long _err;

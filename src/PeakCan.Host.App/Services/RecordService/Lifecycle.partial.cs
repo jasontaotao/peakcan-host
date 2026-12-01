@@ -35,6 +35,7 @@ public sealed partial class RecordService
                 RecordFormat.Csv => "CSV",
                 _ => format.ToString()
             });
+            RecordingStateChanged?.Invoke();
         }
         catch (Exception ex)
         {
@@ -91,6 +92,10 @@ public sealed partial class RecordService
     {
         if (!_isRecording) return;
         _isRecording = false;
+        // 状态翻转的精确时刻：进了这里一定是从「录制中」翻出去（上面的幂等短路已排除
+        // 本来就没录的情况）。不放到 finally：代次守卫早退路径表示等待期间已有新录制
+        // 开启，本次停止不算状态翻转，放 finally 会在那条路径上误报。
+        RecordingStateChanged?.Invoke();
         var gen = Volatile.Read(ref _recordingGeneration);
 
         // The background drain task (ExecuteAsync) is the SOLE channel reader.

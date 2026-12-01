@@ -57,6 +57,10 @@ public partial class AppHostBuilder
                     PeakCan.Host.App.Services.Trace.TraceInstanceFactory>(),
                 TraceInstanceHub = sp.GetRequiredService<
                     PeakCan.Host.App.Services.Trace.TraceInstanceHub>(),
+                // 3b：全局测量协调器。漏了它按钮永远置灰，且没有任何编译错——
+                // 与 2c 的 TraceInstanceFactory 同款陷阱，所以这里显式接上并配一条断言。
+                MeasurementCoordinator = sp.GetRequiredService<
+                    PeakCan.Host.App.Services.Measurement.GlobalMeasurementCoordinator>(),
             };
         });
 

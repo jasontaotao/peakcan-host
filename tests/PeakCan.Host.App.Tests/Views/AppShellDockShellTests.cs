@@ -105,6 +105,28 @@ public sealed class AppShellDockShellTests
     }
 
     [Fact]
+    public void Toolbar_Has_Global_Start_And_Stop_With_Status_Text()
+    {
+        var doc = Shell();
+
+        var toolbar = doc.Descendants(P + "ToolBar").Single();
+        var commands = toolbar.Descendants(P + "Button")
+            .Select(b => (string?)b.Attribute("Command"))
+            .Where(c => c is not null)
+            .ToArray();
+
+        commands.Should().Contain("{Binding StartMeasurementCommand}",
+            "工具栏必须有全局开始采集入口（总 spec §6.4 / 子 spec §11.8）");
+        commands.Should().Contain("{Binding StopMeasurementCommand}",
+            "工具栏必须有全局停止采集入口");
+
+        toolbar.Descendants(P + "TextBlock")
+            .Select(t => (string?)t.Attribute("Text"))
+            .Should().Contain("{Binding MeasurementStatusText}",
+                "顶部状态文字必须绑到协调器的状态，不能是静态文案");
+    }
+
+    [Fact]
     public void Dock_Tab_Header_Template_Sources_Dirty_From_The_Anchorable_Itself()
     {
         // 评审 HIGH-1：GenericTheme 的标签条用 AnchorableHeaderTemplate

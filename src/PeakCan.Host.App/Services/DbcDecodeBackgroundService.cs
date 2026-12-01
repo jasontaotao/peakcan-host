@@ -29,7 +29,7 @@ namespace PeakCan.Host.App.Services;
 /// thread starts on <see cref="BackgroundService.StartAsync"/>).
 /// </para>
 /// </summary>
-public sealed partial class DbcDecodeBackgroundService : BackgroundService, IFrameSink
+public sealed partial class DbcDecodeBackgroundService : BackgroundService, IFrameSink, IMeasurementSink
 {
     /// <summary>Bounded capacity; matches TraceService's drop semantics.</summary>
     private const int DecodeQueueCapacity = 10_000;

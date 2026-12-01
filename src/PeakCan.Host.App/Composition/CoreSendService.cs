@@ -32,4 +32,17 @@ internal sealed partial class CoreSendService : SendService
     public CoreSendService(ILogger<SendService> logger) : base(logger)
     {
     }
+
+    /// <summary>
+    /// 带全局写闸门的构造（总 spec §6.3 / §2.3）。
+    /// <para>
+    /// 闸门装在<b>这一层</b>而不是 <see cref="RateLimitedSendService"/> 装饰器上，
+    /// 因为 Replay 与 IsoTp 直接解析本类型绕过装饰器——而它们正是 §2.3
+    /// 点名的写入入口。装在上层会让这两个入口绕过闸门。
+    /// </para>
+    /// </summary>
+    public CoreSendService(ILogger<SendService> logger, Services.Measurement.WriteGate? writeGate)
+        : base(logger, writeGate)
+    {
+    }
 }

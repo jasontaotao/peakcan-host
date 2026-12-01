@@ -459,7 +459,8 @@ public sealed class EntryBaselineReconciliationTests
         // 后续批次把某个入口改成 wontfix 时，精确计数会变成假红（本测试第一版就犯了这个错）。
         // 2a：Signal 拆分后新增 cmd:ShowSignalGraphics 一条，73 → 74。
         // 2c：Trace 多实例新增 cmd:AddTraceInstance / cmd:RemoveActiveTraceInstance，74 → 76。
-        baseline.Should().HaveCount(76, "入口基线是 76 条机器可读记录（§9.4），增删必须同步改这里");
+        // 3a/3b：工具栏新增全局 cmd:StartMeasurement / cmd:StopMeasurement，76 → 78。
+        baseline.Should().HaveCount(78, "入口基线是 78 条机器可读记录（§9.4），增删必须同步改这里");
         baseline.Should().Contain(e => e.MigrationStatus == "migrated",
             "必须至少有一条已迁入记录，否则 migrated 相关断言全部空转");
         baseline.Should().Contain(e => e.MigrationStatus == "pending",

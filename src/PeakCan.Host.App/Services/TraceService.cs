@@ -46,7 +46,7 @@ namespace PeakCan.Host.App.Services;
 /// frame forwarder with respect to the trace VM.
 /// </para>
 /// </summary>
-public sealed partial class TraceService : BackgroundService, IFrameSink
+public sealed partial class TraceService : BackgroundService, IFrameSink, IMeasurementSink
 {
     /// <summary>Bounded channel capacity. At 1 Mbps / 8 byte classic, 10 000 frames ≈ 1.25 s of buffering.</summary>
     private const int BatchCapacity = 10_000;

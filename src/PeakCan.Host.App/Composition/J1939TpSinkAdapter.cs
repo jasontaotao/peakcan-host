@@ -45,7 +45,7 @@ namespace PeakCan.Host.App.Composition;
 /// still surface via <see cref="OnError"/>.
 /// </para>
 /// </summary>
-internal sealed partial class J1939TpSinkAdapter : IFrameSink
+internal sealed partial class J1939TpSinkAdapter : IFrameSink, IMeasurementSink
 {
     private readonly J1939TpLayer _layer;
     private readonly ILogger<J1939TpSinkAdapter> _logger;

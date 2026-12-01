@@ -10,6 +10,7 @@ using Microsoft.Extensions.Logging;
 using NSubstitute;
 using PeakCan.Host.App.Composition;
 using PeakCan.Host.App.Services;
+using PeakCan.Host.App.Services.Measurement;
 using PeakCan.Host.App.Services.Trace;
 using PeakCan.Host.App.Services.Uds;
 using PeakCan.Host.Core.Analysis.Uds;
@@ -153,7 +154,16 @@ public class AppHostBuilderTests
         // bypasses the factory (e.g. `new AppShell { DataContext = ... }` in
         // App.OnStartup) leaves both null in production and silently kills
         // restore-on-startup — this assertion pins the wiring.
-        var appShell = RunSta(() => new AppHostBuilder().Build().Services.GetService<AppShell>());
+        // 3b：真正消费协调器的是 DataContext 上的 VM，不是窗口属性本身。
+        // 只断言窗口属性非空，将来 VM 工厂漏转发时这里仍全绿而生产按钮置灰。
+        // DataContext 是 WPF DependencyProperty，必须在 STA 线程上读——所以这半边
+        // 放在 STA body 里取快照，回到测试线程后再断言。
+        var (appShell, shellVm, statusText) = RunSta(() =>
+        {
+            var shell = new AppHostBuilder().Build().Services.GetService<AppShell>();
+            var vm = shell?.DataContext as AppShellViewModel;
+            return (shell, vm, vm?.MeasurementStatusText);
+        });
         appShell.Should().NotBeNull();
         appShell!.WindowStateStore.Should().NotBeNull(
             "AppShell must receive WindowStateStore from the DI factory (P0-5)");
@@ -167,7 +177,100 @@ public class AppHostBuilderTests
             "AppShell must receive TraceInstanceFactory from the DI factory (2c §3.2)");
         appShell.TraceInstanceHub.Should().NotBeNull(
             "AppShell must receive TraceInstanceHub from the DI factory (2c §3.2)");
+        // 3b：协调器漏注入没有编译错——AppShellViewModel 的可选参数为 null，
+        // 全局开始/停止按钮永远置灰。2c 的 TraceInstanceFactory 就是这样漏过一轮的。
+        appShell.MeasurementCoordinator.Should().NotBeNull(
+            "AppShell must receive GlobalMeasurementCoordinator from the DI factory (3b)");
+        // 3b：真正消费协调器的是 DataContext 上的 VM，不是窗口属性本身。
+        // 只断言窗口属性非空，将来 VM 工厂漏转发时这里仍全绿而生产按钮置灰。
+        shellVm.Should().NotBeNull(
+            "AppShell's DataContext must be a real AppShellViewModel");
+        // 注意：这里**不**断言 StartMeasurementCommand.CanExecute ——
+        // Start 的可用性还要求「有已连接的通道」（§6.2），而测试宿主没连任何线，
+        // 所以它本来就该是 false。用「状态文字不含『无采集控制』」来判断
+        // VM 是否真的拿到了协调器：没拿到时那段文案就是「无采集控制」。
+        statusText.Should().NotContain("无采集控制",
+            "有协调器时顶部不得再显示「无采集控制」；显示它说明 VM 工厂漏转发了协调器");
     }
+
+    [Fact]
+    public void Build_Registers_GlobalMeasurementCoordinator_As_Singleton()
+    {
+        using var host = new AppHostBuilder().Build();
+        var a = host.Services.GetService<GlobalMeasurementCoordinator>();
+        var b = host.Services.GetService<GlobalMeasurementCoordinator>();
+
+        a.Should().NotBeNull("协调器必须由 DI 注册");
+        a.Should().BeSameAs(b, "必须是单例——两个协调器会各自维护一份参与者状态");
+    }
+
+    [Fact]
+    public async Task Build_Wires_The_Same_Write_Gate_Into_Coordinator_And_Send_Path()
+    {
+        // 总 spec §6.3 / §2.3：协调器 Stop 时关的那个闸门，必须就是发送路径看的
+        // 那个。注册成两个不同实例不会有任何编译错——协调器关自己的闸门，
+        // SendService 看另一个，生产表现是「Stop 期间照样能写总线」。
+        // 这条断言是唯一盯得住该装配的地方。
+        using var host = new AppHostBuilder().Build();
+
+        var gate = host.Services.GetRequiredService<WriteGate>();
+        var coreSend = host.Services.GetRequiredService<CoreSendService>();
+
+        // 必须先装一个可用的通道，否则「无通道」也会返回 InvalidState——
+        // 那样即使闸门没接上，测试照样绿（反向验证实测过这个坑）。
+        // 装了通道之后，唯一能让写失败的就是闸门。
+        coreSend.ActiveChannel = new RecordingChannel();
+
+        gate.Close();
+        try
+        {
+            // CoreSendService 是 Replay / IsoTp 绕过装饰器后直接解析的类型，
+            // 也是 §2.3 点名的入口。它必须看到同一个闸门。
+            var result = await coreSend.SendAsync(Frame());
+            result.IsSuccess.Should().BeFalse(
+                "闸门关闭后底层发送必须被拒绝；若这里成功，说明 DI 给了它另一个闸门实例");
+            result.Error!.Message.Should().Contain("停止",
+                "拒绝原因必须是「全局停止中」，而不是「无通道」——后者说明闸门根本没接上");
+        }
+        finally
+        {
+            gate.Open();
+        }
+
+        // 闸门打开后同一通道必须可写：证明上面的失败确实来自闸门。
+        (await coreSend.SendAsync(Frame())).IsSuccess.Should().BeTrue(
+            "闸门恢复后必须能写；否则上面的拒绝可能另有原因");
+    }
+
+    /// <summary>最小可写通道：记录写入并恒返回成功。</summary>
+    private sealed class RecordingChannel : PeakCan.Host.Core.ICanChannel
+    {
+        public PeakCan.HIL.Core.ChannelId Id { get; } = new(0x51);
+        public bool IsConnected => true;
+        public int WriteCount { get; private set; }
+#pragma warning disable CS0067 // 测试替身不触发这两个事件
+        public event Action<PeakCan.HIL.Core.CanFrame>? FrameReceived;
+        public event Action<PeakCan.Host.Core.ReadLoopError>? ReadLoopError;
+#pragma warning restore CS0067
+        public Task<PeakCan.HIL.Core.Result<PeakCan.HIL.Core.Unit>> ConnectAsync(
+            PeakCan.HIL.Core.BaudRate baud, bool fd, CancellationToken ct = default)
+            => Task.FromResult(PeakCan.HIL.Core.Result<PeakCan.HIL.Core.Unit>.Ok(default));
+        public Task DisconnectAsync(CancellationToken ct = default) => Task.CompletedTask;
+        public ValueTask<PeakCan.HIL.Core.Result<PeakCan.HIL.Core.Unit>> WriteAsync(
+            PeakCan.HIL.Core.CanFrame frame, CancellationToken ct = default)
+        {
+            WriteCount++;
+            return ValueTask.FromResult(PeakCan.HIL.Core.Result<PeakCan.HIL.Core.Unit>.Ok(default));
+        }
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private static PeakCan.HIL.Core.CanFrame Frame() => new(
+        new PeakCan.HIL.Core.CanId(0x100, PeakCan.HIL.Core.FrameFormat.Standard),
+        new byte[] { 0x01 },
+        PeakCan.HIL.Core.FrameFlags.None,
+        PeakCan.HIL.Core.ChannelId.None,
+        default);
 
     [Fact]
     public void Script_ViewModel_Receives_The_Draft_Store()

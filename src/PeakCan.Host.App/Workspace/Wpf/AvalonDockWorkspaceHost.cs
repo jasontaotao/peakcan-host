@@ -45,7 +45,23 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
     {
         _manager = manager ?? throw new ArgumentNullException(nameof(manager));
         _manager.AllowFloatingWindows = true;
+
+        // 用户点标签时底层库直接改 ActiveContent，不经过控制器 Activate；
+        // 必须由宿主自己把这次变化翻译成实例 ID 上报（3a-1）。
+        _manager.ActiveContentChanged += OnActiveContentChanged;
     }
+
+    /// <summary>
+    /// 当前活动视图的实例 ID；无活动内容时为 null。
+    /// <para>
+    /// 用户点标签页改变激活时，<b>不经过</b> <see cref="WorkspaceViewController.Activate"/>——
+    /// 底层库直接改自己的 <c>ActiveContent</c>。所以这里必须由宿主自己上报。
+    /// </para>
+    /// </summary>
+    public string? ActiveViewInstanceId => ResolveInstanceId(_manager.ActiveContent);
+
+    /// <summary>活动视图变化。参数是新的实例 ID；无活动内容时为 null。</summary>
+    public event Action<string?>? ActiveViewChanged;
 
     /// <summary>供布局快照捕获使用（§5.3）。</summary>
     public DockingManager Manager => _manager;
@@ -605,6 +621,28 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
         => _attachments.TryGetValue(viewInstanceId, out var attachment)
             ? attachment
             : throw new InvalidOperationException($"view instance '{viewInstanceId}' is not attached");
+
+    /// <summary>
+    /// 把 <c>DockingManager.ActiveContent</c>（一个 FrameworkElement）映射回它的实例 ID。
+    /// <para>
+    /// 映射靠 <c>_attachments</c> 里的 View 引用；骨架锚点（Content=null）与失败占位
+    /// 不在映射表里，因此它们被激活时报 null——上层据此显示「—」，不默认成「实时」。
+    /// </para>
+    /// </summary>
+    private string? ResolveInstanceId(object? content)
+    {
+        if (content is null) return null;
+
+        foreach (var (id, attachment) in _attachments)
+        {
+            if (ReferenceEquals(attachment.View, content)) return id;
+        }
+
+        return null;
+    }
+
+    private void OnActiveContentChanged(object? sender, EventArgs e)
+        => ActiveViewChanged?.Invoke(ResolveInstanceId(_manager.ActiveContent));
 
     private sealed record Attachment(
         object View,

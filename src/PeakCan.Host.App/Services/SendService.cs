@@ -34,6 +34,16 @@ public partial class SendService
     private ICanChannel? _activeChannel;
 
     /// <summary>
+    /// 全局写闸门（总 spec §6.3 / §2.3）。null = 不设闸门（既有测试与无协调器场景）。
+    /// <para>
+    /// 装在这一层是因为 §2.3 点名的全部写入入口（Send、SequenceSend、周期发送、
+    /// Replay、UDS、XCP、Bench、Script/HIL）最终都经 <see cref="SendAsync"/> 写总线。
+    /// 放在服务层而不是按钮层，正是 §2.3 的要求：「不能只靠按钮状态」。
+    /// </para>
+    /// </summary>
+    private readonly Measurement.WriteGate? _writeGate;
+
+    /// <summary>
     /// Task 3 (phase 2 A-4): multi-channel snapshot — key = ChannelId (readonly
     /// record struct, value-equality, safe as dict key), value = the live
     /// ICanChannel. Replaced wholesale on shell connect/disconnect via
@@ -71,8 +81,19 @@ public partial class SendService
     }
 
     public SendService(ILogger<SendService> logger)
+        : this(logger, null)
+    {
+    }
+
+    /// <param name="logger">日志。</param>
+    /// <param name="writeGate">
+    /// 全局写闸门；null = 不设闸门。生产 DI 注入同一单例（全局 Stop 关闭它），
+    /// 测试可传 null 保持既有行为。
+    /// </param>
+    public SendService(ILogger<SendService> logger, Measurement.WriteGate? writeGate)
     {
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        _writeGate = writeGate;
     }
 
     /// <summary>
@@ -91,6 +112,14 @@ public partial class SendService
     /// </summary>
     public virtual ValueTask<Result<Unit>> SendAsync(CanFrame frame, CancellationToken ct = default)
     {
+        // 全局 Stop 期间拒绝新写请求（总 spec §6.3 / §2.3）。
+        // 安全停止流程经 WriteGate.Suspend() 豁免，见 WriteGate 的类注释。
+        if (_writeGate is { AllowsWrite: false })
+        {
+            return ValueTask.FromResult(Result<Unit>.Fail(
+                ErrorCode.InvalidState, "全局停止执行中，新的写请求被拒绝"));
+        }
+
         // M3 fix: use the ActiveChannel property (Volatile.Read) instead
         // of the backing field directly. Without this, the JIT may cache
         // _activeChannel in a register, causing SendAsync to see a stale
@@ -112,6 +141,13 @@ public partial class SendService
     /// </summary>
     public virtual ValueTask<Result<Unit>> SendAsync(CanFrame frame, ChannelId channelId, CancellationToken ct = default)
     {
+        // 第二条重载同样走闸门——多通道发送不能绕过 §6.3。
+        if (_writeGate is { AllowsWrite: false })
+        {
+            return ValueTask.FromResult(Result<Unit>.Fail(
+                ErrorCode.InvalidState, "全局停止执行中，新的写请求被拒绝"));
+        }
+
         var map = Volatile.Read(ref _channels);
         if (map is not null && map.TryGetValue(channelId, out var ch))
             return ch.WriteAsync(frame, ct);

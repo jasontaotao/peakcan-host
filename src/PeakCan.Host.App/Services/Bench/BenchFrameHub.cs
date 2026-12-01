@@ -20,7 +20,7 @@ public readonly record struct BenchFrameSnapshot(
 /// 不做 DBC 查表——查表与解码在 UI tick 里用 <c>DbcService.Current</c> 做，
 /// 避免与 <c>DbcDecodeBackgroundService</c> 的裸键回退口径分裂。
 /// </summary>
-public sealed class BenchFrameHub : IFrameSink
+public sealed class BenchFrameHub : IFrameSink, IMeasurementSink
 {
     private readonly object _gate = new();
     private readonly Dictionary<BenchFrameKey, BenchFrameSnapshot> _snapshots = new();

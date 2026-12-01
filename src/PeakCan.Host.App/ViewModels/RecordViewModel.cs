@@ -38,6 +38,16 @@ public sealed partial class RecordViewModel : ObservableObject, IHostedService, 
     [ObservableProperty]
     private bool _isRecording;
 
+    /// <summary>
+    /// 记录武装：下次全局 Start 时自动开录（总 spec §6.2）。
+    /// <para>
+    /// <b>会话级，不持久化</b>——§6.2 明令「武装状态不跨应用重启恢复」。
+    /// 不得写进 layout.json 或任何设置文件。
+    /// </para>
+    /// </summary>
+    [ObservableProperty]
+    private bool _isArmed;
+
     [ObservableProperty]
     private long _frameCount;
 

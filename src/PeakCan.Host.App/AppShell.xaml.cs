@@ -57,6 +57,12 @@ public partial class AppShell : Window, IDisposable
     /// <summary>2c：扇出中枢。移除实例时要在这里注销。</summary>
     public Services.Trace.TraceInstanceHub? TraceInstanceHub { get; set; }
 
+    /// <summary>
+    /// 3b：全局测量协调器。由 DI 工厂注入；null 表示生产组合根漏接线。
+    /// 用 <c>{ get; set; }</c> 是因为工厂用对象初始化器赋值。
+    /// </summary>
+    public Services.Measurement.GlobalMeasurementCoordinator? MeasurementCoordinator { get; set; }
+
     // Task 8：停靠树的三件套。视图创建一律走控制器（工厂不幂等，直接调工厂会建出
     // 两个 TraceView）；_dockModel 只是初始骨架，Task 9 会在保存前用真实树回写。
     private WorkspaceViewController? _viewController;
@@ -717,6 +723,12 @@ public partial class AppShell : Window, IDisposable
         // 实例移除 → 发布者 Dispose。挂在控制器的移除事件上，不挂 Loaded/Unloaded。
         _viewController.ViewInstanceRemoved += OnViewInstanceRemoved;
 
+        // 3a-1：活动视图变化 → 顶部数据来源。用户点标签页时激活不经过控制器的 Activate，
+        // 所以必须订阅宿主的 ActiveContentChanged（Task 9 已接好）。
+        // 立刻上报一次初始状态：否则窗口打开后顶部「实时/回放」一直是「—」，直到用户点标签页。
+        host.ActiveViewChanged += OnActiveViewChanged;
+        OnActiveViewChanged(host.ActiveViewInstanceId);
+
         // 连接/断开时起停会话，sourceId 与连接同生命周期。会话结束时把旧 id
         // 标成 unresolved——这是 §9.1#12 在产品里唯一的触发点。
         shell.AttachEvidenceSourceIdProvider(
@@ -781,6 +793,29 @@ public partial class AppShell : Window, IDisposable
             _signalPublisher?.Dispose();
             _signalPublisher = null;
         }
+    }
+
+    /// <summary>
+    /// 3a-1：活动视图变化时刷新顶部数据来源。
+    /// <para>
+    /// 数据来源由 <see cref="WorkspaceViewController.ResolveDataSource"/> 按视图类型解析——
+    /// 本窗口（壳）持有控制器，VM 不持有，所以解析在这里做、结果传给 VM。
+    /// </para>
+    /// <para>
+    /// <b>右栏激活必须被忽略</b>：右栏并入同一棵停靠树后，点「发送」/「统计」同样会触发
+    /// <c>ActiveViewChanged</c>。顶部描述的是<b>主区域</b>正在看什么，点右栏不该让它跳。
+    /// 注意这与「未知实例」是两回事——未知实例才该清空成「—」。
+    /// </para>
+    /// </summary>
+    private void OnActiveViewChanged(string? instanceId)
+    {
+        if (DataContext is not AppShellViewModel shell) return;
+
+        // 右栏：忽略（保留上一个主区域来源），不清空。
+        if (instanceId is not null && _viewController?.IsRightPanelView(instanceId) == true) return;
+
+        var dataSource = instanceId is null ? null : _viewController?.ResolveDataSource(instanceId);
+        shell.SetActiveViewInstance(instanceId, dataSource);
     }
 
     /// <summary>

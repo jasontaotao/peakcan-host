@@ -12,6 +12,13 @@ public sealed class InMemoryWorkspaceDockHost : IWorkspaceDockHost
     private readonly Dictionary<string, (object View, object Vm)> _attached = new(StringComparer.Ordinal);
     private readonly HashSet<string> _detached = new(StringComparer.Ordinal);
     private readonly HashSet<string> _hidden = new(StringComparer.Ordinal);
+    private string? _activeViewInstanceId;
+
+    /// <summary>当前活动视图的实例 ID；无活动内容时为 null。</summary>
+    public string? ActiveViewInstanceId => _activeViewInstanceId;
+
+    /// <summary>活动视图变化。参数是新的实例 ID；无活动内容时为 null。</summary>
+    public event Action<string?>? ActiveViewChanged;
 
     public void Attach(string viewInstanceId, object view, object viewModel)
     {
@@ -45,6 +52,13 @@ public sealed class InMemoryWorkspaceDockHost : IWorkspaceDockHost
 
         // 激活隐含展开：折叠状态下一旦被显式激活就应可见。
         _hidden.Remove(viewInstanceId);
+
+        // 只有活动视图真的变了才广播；重复激活同一视图不算变化。
+        if (!string.Equals(_activeViewInstanceId, viewInstanceId, StringComparison.Ordinal))
+        {
+            _activeViewInstanceId = viewInstanceId;
+            ActiveViewChanged?.Invoke(viewInstanceId);
+        }
     }
 
     public bool IsAttached(string viewInstanceId) => _attached.ContainsKey(viewInstanceId);
@@ -77,6 +91,13 @@ public sealed class InMemoryWorkspaceDockHost : IWorkspaceDockHost
         _attached.Remove(viewInstanceId);
         _detached.Remove(viewInstanceId);
         _hidden.Remove(viewInstanceId);
+        // 关掉活动视图后就没有活动内容了，必须复位——否则 ActiveViewInstanceId
+        // 会一直返回已关闭实例的 id，违反接口契约「无活动内容时为 null」。
+        if (string.Equals(_activeViewInstanceId, viewInstanceId, StringComparison.Ordinal))
+        {
+            _activeViewInstanceId = null;
+            ActiveViewChanged?.Invoke(null);
+        }
     }
 
     private (object View, object Vm) Lookup(string id) =>

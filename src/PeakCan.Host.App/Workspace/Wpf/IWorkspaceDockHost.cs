@@ -69,4 +69,16 @@ public interface IWorkspaceDockHost
     /// 其它浮动窗的位置（与 <see cref="Reattach"/> 的全局限制同源）。
     /// </remarks>
     void Close(string viewInstanceId);
+
+    /// <summary>
+    /// 当前活动视图的实例 ID；无活动内容时为 null。
+    /// <para>
+    /// 用户点标签页改变激活时，<b>不经过</b> <c>WorkspaceViewController.Activate</c>——
+    /// 底层库直接改自己的 ActiveContent。所以这里必须由宿主自己上报。
+    /// </para>
+    /// </summary>
+    string? ActiveViewInstanceId { get; }
+
+    /// <summary>活动视图变化。参数是新的实例 ID；无活动内容时为 null。</summary>
+    event Action<string?>? ActiveViewChanged;
 }

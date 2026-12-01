@@ -193,6 +193,16 @@
                 </Button>
                 <Button Content="断开" Command="{Binding DisconnectCommand}" Padding="6,2" />
                 <Separator />
+                <!-- 总 spec §6.4 / 子 spec §11.8：全局开始/停止 + 协调器状态文字。 -->
+                <Button Content="▶ 开始" Command="{Binding StartMeasurementCommand}" Padding="6,2"
+                        AutomationProperties.Name="开始采集"
+                        ToolTip="按当前配置开始 CAN / XCP 采集与已武装的记录" />
+                <Button Content="■ 停止" Command="{Binding StopMeasurementCommand}" Padding="6,2"
+                        AutomationProperties.Name="停止采集"
+                        ToolTip="停止全部在跑的采集任务（会先列出清单让你确认）" />
+                <TextBlock Text="{Binding MeasurementStatusText}" VerticalAlignment="Center"
+                           Margin="6,0" FontWeight="SemiBold" />
+                <Separator />
                 <ToggleButton IsChecked="{Binding IsRecordingPanelOpen, Mode=TwoWay}"
                               Padding="6,2"
                               ToolTip="显示/隐藏录制面板 (Ctrl+R)"

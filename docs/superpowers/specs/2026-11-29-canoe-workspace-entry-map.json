@@ -53,7 +53,7 @@
     },
     {
       "oldEntryId": "cmd:IsRecordingPanelOpen",
-      "sourceEvidence": "AppShell.xaml:196",
+      "sourceEvidence": "AppShell.xaml:206",
       "entryKind": "toolbar",
       "newLocation": "view:record",
       "ownerSpec": "total",
@@ -573,7 +573,7 @@
     },
     {
       "oldEntryId": "righttab:信号",
-      "sourceEvidence": "AppShellViewModel.cs:618",
+      "sourceEvidence": "AppShellViewModel.cs:621",
       "entryKind": "tab",
       "newLocation": "view:signal.data",
       "ownerSpec": "total",
@@ -583,7 +583,7 @@
     },
     {
       "oldEntryId": "righttab:发送",
-      "sourceEvidence": "AppShellViewModel.cs:615",
+      "sourceEvidence": "AppShellViewModel.cs:618",
       "entryKind": "tab",
       "newLocation": "view:send",
       "ownerSpec": "total",
@@ -593,7 +593,7 @@
     },
     {
       "oldEntryId": "righttab:统计",
-      "sourceEvidence": "AppShellViewModel.cs:619",
+      "sourceEvidence": "AppShellViewModel.cs:622",
       "entryKind": "tab",
       "newLocation": "view:stats",
       "ownerSpec": "total",
@@ -603,7 +603,7 @@
     },
     {
       "oldEntryId": "tab:DBC",
-      "sourceEvidence": "AppShellViewModel.cs:598",
+      "sourceEvidence": "AppShellViewModel.cs:601",
       "entryKind": "tab",
       "newLocation": "view:dbc",
       "ownerSpec": "total",
@@ -613,7 +613,7 @@
     },
     {
       "oldEntryId": "tab:Dbc",
-      "sourceEvidence": "AppShellViewModel.cs:754",
+      "sourceEvidence": "AppShellViewModel.cs:761",
       "entryKind": "tab",
       "newLocation": "view:dbc",
       "ownerSpec": "total",
@@ -623,7 +623,7 @@
     },
     {
       "oldEntryId": "tab:Replay",
-      "sourceEvidence": "AppShellViewModel.cs:755",
+      "sourceEvidence": "AppShellViewModel.cs:762",
       "entryKind": "tab",
       "newLocation": "view:replay",
       "ownerSpec": "total",
@@ -633,7 +633,7 @@
     },
     {
       "oldEntryId": "tab:Script",
-      "sourceEvidence": "AppShellViewModel.cs:756",
+      "sourceEvidence": "AppShellViewModel.cs:763",
       "entryKind": "tab",
       "newLocation": "view:script",
       "ownerSpec": "total",
@@ -643,7 +643,7 @@
     },
     {
       "oldEntryId": "tab:Trace",
-      "sourceEvidence": "AppShellViewModel.cs:753",
+      "sourceEvidence": "AppShellViewModel.cs:760",
       "entryKind": "tab",
       "newLocation": "view:trace",
       "ownerSpec": "total",
@@ -653,7 +653,7 @@
     },
     {
       "oldEntryId": "tab:XCP",
-      "sourceEvidence": "AppShellViewModel.cs:610",
+      "sourceEvidence": "AppShellViewModel.cs:613",
       "entryKind": "tab",
       "newLocation": "view:xcp.realtime",
       "ownerSpec": "total",
@@ -663,7 +663,7 @@
     },
     {
       "oldEntryId": "tab:Xcp",
-      "sourceEvidence": "AppShellViewModel.cs:757",
+      "sourceEvidence": "AppShellViewModel.cs:764",
       "entryKind": "tab",
       "newLocation": "view:xcp.realtime",
       "ownerSpec": "total",
@@ -673,7 +673,7 @@
     },
     {
       "oldEntryId": "tab:回放",
-      "sourceEvidence": "AppShellViewModel.cs:599",
+      "sourceEvidence": "AppShellViewModel.cs:602",
       "entryKind": "tab",
       "newLocation": "view:replay",
       "ownerSpec": "total",
@@ -683,7 +683,7 @@
     },
     {
       "oldEntryId": "tab:脚本",
-      "sourceEvidence": "AppShellViewModel.cs:604",
+      "sourceEvidence": "AppShellViewModel.cs:607",
       "entryKind": "tab",
       "newLocation": "view:script",
       "ownerSpec": "total",
@@ -693,7 +693,7 @@
     },
     {
       "oldEntryId": "tab:追踪",
-      "sourceEvidence": "AppShellViewModel.cs:597",
+      "sourceEvidence": "AppShellViewModel.cs:600",
       "entryKind": "tab",
       "newLocation": "view:trace",
       "ownerSpec": "total",
@@ -760,6 +760,26 @@
       "verification": "UdsWindowTests",
       "currentLocation": "window:Uds",
       "migrationStatus": "pending"
+    },
+    {
+      "oldEntryId": "cmd:StartMeasurement",
+      "sourceEvidence": "AppShell.xaml:197",
+      "entryKind": "toolbar",
+      "newLocation": "command:start-measurement",
+      "ownerSpec": "total",
+      "verification": "AppShellDockShellTests",
+      "currentLocation": "command:start-measurement",
+      "migrationStatus": "migrated"
+    },
+    {
+      "oldEntryId": "cmd:StopMeasurement",
+      "sourceEvidence": "AppShell.xaml:200",
+      "entryKind": "toolbar",
+      "newLocation": "command:stop-measurement",
+      "ownerSpec": "total",
+      "verification": "AppShellDockShellTests",
+      "currentLocation": "command:stop-measurement",
+      "migrationStatus": "migrated"
     }
   ]
 }

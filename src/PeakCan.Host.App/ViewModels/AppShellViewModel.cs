@@ -487,7 +487,10 @@ public sealed partial class AppShellViewModel : ObservableObject, IConnectSettin
         XcpViewModel? xcpViewModel = null,
         // Task 18：台架面板 VM（独立窗口，DI singleton）。可选注入保持既有测试
         // 构造点零改动；null 时菜单命令安全空转。
-        BenchPanelViewModel? benchPanelViewModel = null)
+        BenchPanelViewModel? benchPanelViewModel = null,
+        // 3b：全局测量协调器。可选注入——既有测试构造点不传即 null，命令置灰。
+        // 生产组合根必须显式转发（Task 12），否则功能到不了线上且无编译错。
+        Services.Measurement.GlobalMeasurementCoordinator? measurementCoordinator = null)
     {
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _traceViewModel = traceViewModel ?? throw new ArgumentNullException(nameof(traceViewModel));
@@ -622,6 +625,10 @@ public sealed partial class AppShellViewModel : ObservableObject, IConnectSettin
         // 脚本页的未保存圆点。接线只此一处：TabSpec 不认识 VM，ScriptViewModel
         // 也不认识 TabSpec——两边各自可测，桥由 shell 负责。
         _scriptViewModel.PropertyChanged += OnScriptViewModelPropertyChanged;
+
+        // 3b：全局测量协调器接线（Task 10）。放在构造末尾——命令与状态文字
+        // 依赖前面所有字段就位；null 时命令保持置灰（见 MeasurementFlow.cs）。
+        AttachMeasurement(measurementCoordinator);
     }
 
     private void OnScriptViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)

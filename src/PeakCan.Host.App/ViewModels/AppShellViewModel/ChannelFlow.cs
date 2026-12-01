@@ -230,6 +230,8 @@ public sealed partial class AppShellViewModel
         OnPropertyChanged(nameof(IsDisconnected));
         ConnectCommand.NotifyCanExecuteChanged();
         DisconnectCommand.NotifyCanExecuteChanged();
+        // 全局 Start 的可用性依赖 IsConnected（未连接时没有采集源，置灰）。
+        RefreshMeasurementCommandState();
         PublishConnectedChannels();
         // 缺口 3：连接/断开后刷新 SecOC 状态（断开即状态可能失效）。
         RefreshSecOcStatus();

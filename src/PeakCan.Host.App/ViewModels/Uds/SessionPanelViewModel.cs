@@ -314,13 +314,36 @@ public sealed partial class SessionPanelViewModel : ObservableObject, IUdsPanel,
     /// <summary>
     /// 停掉保活循环（cancel + dispose + 复位标志）。幂等：没在跑时调用是安全的，
     /// 只是什么都不做——TesterPresentActive 本来就已经是 false。
+    /// <para>
+    /// <c>internal</c>：全局测量的 TesterPresent 参与者（batch 3）需要从
+    /// <c>MeasurementParticipantFactory</c> 调用它。方法体不对外公开是刻意的——
+    /// 外部只该通过全局 Stop 停保活，不该绕开协调器单点开关。
+    /// </para>
     /// </summary>
-    private void StopTesterPresentLoop()
+    internal void StopTesterPresentLoop()
     {
         _testerPresentCts?.Cancel();
         _testerPresentCts?.Dispose();
         _testerPresentCts = null;
         TesterPresentActive = false;
+    }
+
+    /// <summary>
+    /// 保活被全局 Stop 停掉后，会话/安全等级的展示不再可信。
+    /// <para>
+    /// ECU 在 S3 超时后会自己回到默认会话。界面继续宣称「扩展会话 / 已解锁」，
+    /// 用户之后的写操作会被 ECU 拒绝而 UI 没有任何解释（总 spec §6.3）。
+    /// </para>
+    /// <para>
+    /// <b>只复位展示，不动 UdsClient</b>——与 <see cref="ResetForConnectionChange"/> 的区别：
+    /// 后者是「换了 ECU」，要连客户端状态一起重置；这里 ECU 还在，只是保活停了。
+    /// </para>
+    /// </summary>
+    internal void InvalidateSessionDisplayAfterKeepAliveStopped()
+    {
+        CurrentSession = UdsDisplayText.Session(0x01);
+        _currentSessionType = 0x01;
+        InvalidateSecurityAccess();
     }
 
     /// <summary>

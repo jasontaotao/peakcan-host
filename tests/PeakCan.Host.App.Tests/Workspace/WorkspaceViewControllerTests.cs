@@ -171,6 +171,14 @@ public sealed class WorkspaceViewControllerTests
         public void SetVisible(string viewInstanceId, bool visible)
             => Inner.SetVisible(viewInstanceId, visible);
 
+        public string? ActiveViewInstanceId => Inner.ActiveViewInstanceId;
+
+        public event Action<string?>? ActiveViewChanged
+        {
+            add => Inner.ActiveViewChanged += value;
+            remove => Inner.ActiveViewChanged -= value;
+        }
+
         public abstract void Close(string viewInstanceId);
     }
 

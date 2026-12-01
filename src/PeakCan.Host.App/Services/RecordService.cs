@@ -98,6 +98,17 @@ public sealed partial class RecordService : BackgroundService, IFrameSink
     /// <summary>True when actively recording to a file.</summary>
     public bool IsRecording => _isRecording;
 
+    /// <summary>
+    /// 录制开关翻转（含「已录制中再次 StartRecording 导致的重开」）。
+    /// 全局测量的记录参与者据此刷新 <c>ActiveChanged</c>，不靠 200 ms 轮询——
+    /// 轮询意味着用户按下 Stop 后按钮最多还亮 200 ms，且期间再按一次会重复执行。
+    /// <para>
+    /// <b>订阅者约束</b>：事件在 <see cref="StartRecording"/> 的 try 块内触发且不隔离异常，
+    /// 处理器必须只做轻量转发、不得抛异常——否则会被当成「启动录制失败」并回收 writer。
+    /// </para>
+    /// </summary>
+    public event Action? RecordingStateChanged;
+
     /// <summary>Number of frames written to disk since the last <see cref="StartRecording"/>.</summary>
     public long FrameCount => Interlocked.Read(ref _frameCount);
 

@@ -192,6 +192,14 @@ internal sealed partial class ChannelConnectionCoordinator
         _sendService.SetChannels(connected.ToDictionary(c => c.Channel.Id, c => c.Channel));
         _sendService.ActiveChannel = connected.FirstOrDefault()?.Channel;
 
+        // 子 spec §11.5 恢复触发点之二：重连成功后必须打开采集门。
+        // 否则用户按过一次全局 Stop 之后，重连也拿不回采集——Trace 永久冻结，
+        // 且没有任何异常可抓（帧到了 router 就被门挡掉，读循环一切正常）。
+        if (connected.Count > 0)
+        {
+            _router.OpenAcquisition();
+        }
+
         return new ConnectRunResult(connected.Count, lastFailureText);
     }
 
