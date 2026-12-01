@@ -1,7 +1,7 @@
 # Trace / Replay / Signal 领域子 spec
 
 - 日期：2026-11-29
-- 状态：**2a 已提交（`8b464635`）、2b 已提交（`cbe4d74f`）、2c 已提交（`35eafa38`），三批的人工冒烟均未执行**（2b/2c 无 CAN 硬件，用户决定跳过；§9.2#5–8 同样未执行）。**§12.2 第 3 批已界定并拆为 3a-1 / 3a-2 / 3b**（决策 C 与 §11）：3a-1（视图级数据来源 + 顶部状态）与 3b（全局测量）本阶段实现；3a-2（离线只读写守卫）搁置，解冻条件见决策 C。§10 三个决策已拍板：A3、B1、C
+- 状态：**2a 已提交（`8b464635`）、2b 已提交（`cbe4d74f`）、2c 已提交（`35eafa38`）、3a-1 + 3b 已提交（`2730999f`），人工冒烟均未执行**（2b/2c 无 CAN 硬件，用户决定跳过；§9.2#5–8 同样未执行）。**§12.2 第 3 批已拆为 3a-1 / 3a-2 / 3b**（决策 C 与 §11）：3a-1（视图级数据来源 + 顶部状态）与 3b（全局测量）**已实施**；3a-2（离线只读写守卫）搁置，解冻条件见决策 C。§10 三个决策已拍板：A3、B1、C
 - 上级：`2026-11-29-canoe-workspace-design.md`（总 spec）
 - 目标项目：`peakcan-host`
 - 覆盖视图：Trace（在线原始帧）、Replay（受控写总线回放）、Signal Graphics / Signal Data、J1939 在线会话事件面板
@@ -901,7 +901,28 @@ if (_vm.SelectedEntry is not { } entry) return;   // ← 错
 
 本子 spec 的 §2–§9 在 A3/B1 下自洽。停靠库选型（总 spec §12.1）已由第 1 批完成（Dirkster.AvalonDock 5.1.0），不再是待验项。
 
-**实施计划按批次分别写**：2a / 2b / 2c 均已实施并提交。3a-1 与 3b 已按决策 C 界定（§11），可进入 writing-plans；3a-2 搁置。每批各自走「计划 → 评审 → 实施 → 验收」，不得合并成一个大计划。
+**实施计划按批次分别写**：2a / 2b / 2c / 3a-1 + 3b 均已实施并提交。3a-2 搁置。每批各自走「计划 → 评审 → 实施 → 验收」，不得合并成一个大计划。
+
+### 3a-1 + 3b 落地形态（2026-12-01，commit `2730999f`）
+
+本节记录**实际落地的形状**，与 §11 的规格描述有出入处以本节为准。
+
+| §11 的规格 | 实际落地 | 差异原因 |
+|---|---|---|
+| `IMeasurementParticipant` 无 `StopOrder` | **加了 `int StopOrder`** | §11.6 的 DAG 分层需要它；规格漏了这个成员，实现时必须补 |
+| `StopOutcome` / `StartOutcome` 定义在 `GlobalMeasurementCoordinator.cs` | 落在 `IMeasurementParticipant.cs` | 与接口同文件，避免循环依赖 |
+| 3a-1 的来源提供者接口 `IViewDataSourceProvider` | **未建**；改为 `WorkspaceViewController.ResolveDataSource(instanceId)` 集中解析 | 本批只有 2 个来源，建一套每视图实现的接口是给 3a-2 造空壳。视图目录已持有类型→视图的映射，解析集中在目录侧即可 |
+| CAN 采集参与者 `HasResidualAfterStop = true` | **`HasResidualAfterStop => _hasConnectedChannel()`**（动态） | 静态 `true` 会在「未连接」时也报残余。残余的本质是「硬件还连着」，必须读连接真值 |
+| `StopReport` 只有 `Outcomes` | 加了 `Cancelled` 静态实例 + `WasCancelled` 标志 | 取消若返回 `Empty`，文案是「没有需要停止的任务」——有任务却被取消时是假话（终审 M1） |
+| `Faulted` 由参与者翻转推导 | **`Faulted` 早退 + 显式 `ClearFault()`** | 参与者一翻转就 `RecomputeState` 会把故障态盖掉，用户永远看不到出过故障（终审 M3） |
+| §6.3「禁止新的写请求」未在 §11 展开 | **新增 `WriteGate`**，装在 `CoreSendService`（Replay / IsoTp 直接解析它，绕过装饰器），安全停止流程走 `Suspend()` 豁免 | 规格只写了这句话没写机制。闸门若装在装饰器上，Replay 与 IsoTp 两个 §2.3 点名的入口会绕过它；不给安全停止流程豁免，闸门会锁死它要保护的那次关停 |
+| §11.8 顶部状态 4 项 | 实现了「采集态 + 在跑任务 + 实时/回放」；**未做**「刷写 / TesterPresent / SecOC 异常」的顶部聚合 | 那三项在既有状态栏已有常驻徽章（总 spec §2.1 要求「迁移后不得丢失」），重复搬到顶部测量文字里会产生两个真相源。属未认领的缺口，不是已实现 |
+
+**测试**：新增 `Services/Measurement/` 下 8 个测试文件（协调器 Start/Stop/状态推导、三态汇总、写闸门、记录参与者、参与者工厂）、`Workspace/ViewDataSourceTests`、`Workspace/AvalonDockHostActiveViewTests`、`Services/MeasurementSinkClassificationTests`（Roslyn 语法树扫描全仓库 `IFrameSink` 实现，防止新增 sink 忘记分类）、`Services/ChannelConnectionCoordinatorAcquisitionTests`、`Views/RecordViewArmingTests`、`ViewModels/AppShellViewModelMeasurementTests`。
+
+**已知遗留**（不在本批）：
+- `Views.ScriptViewTests.Dirty_Marker_Is_Bound_To_A_Real_TabSpec_Property` 是**既有红测试**，与 3b 无关：断言 `AppShell.xaml` 含 `{Binding IsDirty, ...}`，实际绑定是 `{Binding (local:AnchorableDirtyState.IsDirty), ...}`；`35eafa38`（2c）改绑定时未同步改断言。
+- §13.2#4 的「查看历史帧 / 回顶部实时入口」仍未做（见 §11.9）。
 
 ### 修订记录
 
@@ -914,6 +935,7 @@ if (_vm.SelectedEntry is not { } entry) return;   // ← 错
 | 2026-12-01 | **§12.2 第 3 批拆为 3a-1 / 3a-2 / 3b**（决策 C）；新增 §11 定义 3a-1 与 3b 的范围、契约与验收映射；3a-2 搁置并写明解冻条件。**审核后重写**：CAN 改用 `ChannelRouter` 应用层采集门 + 服务层读数（原稿只 detach `TraceService`，「仅停止显示」是假话——Signal/Stats/J1939 仍在更新）；参与者清单补全 MultiFrame/Script/HIL/TesterPresent/刷写；`StopOutcome` 改三态（原 `bool` 表达不了部分停止）；刷写由 `CanStop=false` 改为「可安全停止 + 需确认」；XCP 纳入全局 Start（原稿把 §6.2 的澄清句读成反对句）；执行顺序改 DAG（原线性顺序与 XCP 的 `BeforeStopAsync` 冲突）；Start 加幂等保护（原会截断正在录的文件）；3a 拆出 3a-1（Replay 是工作区视图，顶部状态不能对它说谎）；§5 矩阵修正 Replay 拒绝规则（与总 spec §7.3/#13 矛盾）；总 spec §12.2/§13.2 同步拆分 | 界定第 3 批时回源码复核 + 独立审核（opus，回源码核实）发现 3 Blocking / 7 Important / 5 Minor |
 
 | 2026-12-01 | **§12.2 第 3 批拆为 3a-1 / 3a-2 / 3b**（决策 C）；新增 §11 定义 3a-1 与 3b 的范围、契约与验收映射。3a-2（离线只读写守卫）搁置并写明解冻条件 | 界定第 3 批时回源码复核，并经独立审核：原稿把 3a 整体搁置，但 Replay 是工作区视图，顶部状态不能对它说谎 |
+| 2026-12-01 | **3a-1 + 3b 落地形态回写**（commit `2730999f`）：新增「落地形态」小节，列出与 §11 规格的 8 处出入（补 `StopOrder`、来源解析改集中式、残余改读连接真值、`StopReport.Cancelled`、`Faulted` 早退 + `ClearFault`、新增 `WriteGate`、顶部状态未做 3 项聚合）；状态行改为已提交；记录既有红测试 | 3b 实施完成 + 用户质疑 spec 收紧后复核，按 2c 的收尾惯例执行 |
 
 ## 11. §12.2 第 3 批 a-1 与 b — 范围与契约
 
