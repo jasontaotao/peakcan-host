@@ -1,13 +1,14 @@
 # Trace / Replay / Signal 领域子 spec
 
 - 日期：2026-11-29
-- 状态：**2a 已实施（未提交、待人工冒烟）；2b 已按源码复核收紧，可进入 writing-plans；2c 未界定**（见 §1.1）。§12.2 第 3 批（数据来源与全局测量）仍未界定。§10 两个决策已于 2026-11-29 拍板：A3、B1
+- 状态：**2a 已提交（`8b464635`），人工冒烟未勾选；2b 已收紧并写出计划（`2026-12-01-workspace-batch2b-shared-context.md`），未实施；2c 未界定**（见 §1.1）。§12.2 第 3 批（数据来源与全局测量）仍未界定。§10 两个决策已于 2026-11-29 拍板：A3、B1
 - 上级：`2026-11-29-canoe-workspace-design.md`（总 spec）
 - 目标项目：`peakcan-host`
 - 覆盖视图：Trace（在线原始帧）、Replay（受控写总线回放）、Signal Graphics / Signal Data、J1939 在线会话事件面板
 - 不覆盖：TraceViewer 多源/图表/NM/AI（`2026-11-29-workspace-traceviewer-nm-ai-design.md`）；Send/Bench（`2026-11-29-workspace-send-bench-design.md`）
 
 > 本文所有「现状事实」均于 2026-11-29 回源码核实，行号对应当时 HEAD。
+> **2b 相关事实于 2026-12-01 在 2a 落地后重新核实**（§6.4 缺口表、§9.1#7–16、§9.2#3–4）。其余章节的行号仍对应 2026-11-29 的 HEAD，改动前请重新核对。
 
 ## 1. 范围与依赖
 
