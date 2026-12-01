@@ -1,7 +1,7 @@
 # Trace / Replay / Signal 领域子 spec
 
 - 日期：2026-11-29
-- 状态：**§12.2 第 2 批已拆为 2a/2b/2c 三批并界定完毕，待评审**（见 §1.1）。§12.2 第 3 批（数据来源与全局测量）仍未界定。§10 两个决策已于 2026-11-29 拍板：A3、B1
+- 状态：**2a 已实施（未提交、待人工冒烟）；2b 已按源码复核收紧，可进入 writing-plans；2c 未界定**（见 §1.1）。§12.2 第 3 批（数据来源与全局测量）仍未界定。§10 两个决策已于 2026-11-29 拍板：A3、B1
 - 上级：`2026-11-29-canoe-workspace-design.md`（总 spec）
 - 目标项目：`peakcan-host`
 - 覆盖视图：Trace（在线原始帧）、Replay（受控写总线回放）、Signal Graphics / Signal Data、J1939 在线会话事件面板
@@ -27,8 +27,8 @@
 
 | 批 | 主题 | 失败面 | 验收（总 spec §13.2） | 前置 |
 |---|---|---|---|---|
-| **2a** | Signal 拆分为 `signal.data` + `signal.graphics`，补齐复合入口 | XAML 结构、控件归属、测试迁移 | #2、#3 的 Trace↔Graphics 子项 | 无 |
-| **2b** | 共享上下文 + 选中证据双向定位 | 事件订阅生命周期、回环抑制、证据失效 | #3 完整双向、#14 的共享光标部分 | 2a |
+| **2a** | Signal 拆分为 `signal.data` + `signal.graphics`，补齐复合入口 | XAML 结构、控件归属、测试迁移 | #2 的 Signal 部分 | 无 |
+| **2b** | 共享上下文 + 选中证据双向定位（**Trace ↔ Signal Data**） | 事件订阅生命周期、回环抑制、证据失效、行身份稳定 | #3 的 Trace↔Data 双向、#14 的共享光标部分（**#3 的 Graphics 子项见下**） | 2a |
 | **2c** | Trace 多实例（上限 4）：扇出 + 分配器 + 布局恢复 + 快捷键分派 + Remove 生命周期 | 横切：DI、恢复、快捷键、关闭 | #9、#11 的「不重复实例」部分 | 2b |
 
 **§13.2#12 不由本子 spec 任一批认领。** 该条原文是「磁盘满时保存保留原文件与 dirty；WebView2 Runtime 缺失时 Script/Editor 在原视图位置降级」——属工作区文件批次与 HIL/Script 批次，与 Trace/Replay/Signal 的领域行为无关。早期草稿把它算进第 2 批是错的。
@@ -36,6 +36,13 @@
 **#11 只部分由 2c 认领。** 原文含「浮动窗口被拖出屏幕或次屏断开后可唤回可视区域」——浮动几何持久化是 §8.3a 的既定边界，本批不做。#11 的「连续快速切换 Tab 不堆积 Dispatcher 或重复实例」由 2c 认领。
 
 **§13.2#3 的 UDS 子项**（UDS 证据定位原始帧）归第 4 批；**#13 的离线写守卫**归第 3 批。
+
+**§13.2#3 的「Graphics 反向定位 Trace」子项不由 2b 认领。** 2026-12-01 复核：`SignalGraphicsView.xaml`
+只有工具条按钮、统计条 `ItemsControl` 和 `oxy:PlotView`，**没有任何行/系列选中入口**——`PlotView`
+的 `Model` 是 `PlotModel`，未订阅鼠标事件。让曲线点击可定位需要给 OxyPlot 挂 `Series.MouseDown` /
+`TrackerHitResult`，是独立工作量，与「共享上下文」不是同一件事。2b 做的是 **Trace ↔ Signal Data**
+双向定位；Graphics 侧的反向定位列为后续待办（与 §9.2#3 的注一致）。**2b 验收时不得声称
+「Trace↔Graphics 双向通过」。**
 
 ## 2. 现状入口盘点
 
@@ -92,7 +99,8 @@
 
 控件：全部绘图/取消绘图/导出 CSV/已绘图计数；搜索框 + 计数；`DataGrid`（Plot 勾选、消息、信号、原始、物理值、值表、单位）；`GridSplitter`；OxyPlot；统计条（min/max/avg/n）。
 
-测试：`SignalViewModelTests`、`SignalChartViewModelTests`、`SignalViewModelClickHandlerTests`、`SignalViewLayoutTests`。
+测试：`SignalViewModelTests`、`SignalChartViewModelTests`、`SignalViewModelClickHandlerTests`；
+布局契约在 2a 拆成 `SignalDataViewLayoutTests` / `SignalGraphicsViewLayoutTests`（原 `SignalViewLayoutTests` 已删）。
 
 ### 2.4 J1939 在线事件
 
@@ -245,6 +253,20 @@ public interface ITraceFrameSink
 
 多目标激活需要在 `WorkspaceViewController` 增加「按类型 ID 打开全部匹配视图」的能力，与单实例 `Activate` 并存。
 
+**2a 实施时的修正（2026-11-30）：`righttab:信号` 不适用多目标激活。** 上表把三处并列，但第三处的
+语义已经变了——右栏 `TabControl` 在第 1 批被删除，`signal.data` 现在是一个**独立的停靠标签**。
+用户点「信号数据」标签表达的是「我要看数据」，不是「我要打开信号功能」；此时强行弹出曲线视图
+违背用户意图，且会把 Data 挤到后台（两者同属一个标签组）。因此：
+
+- `cmd:ShowSignals`、`key:Control+Shift+D2` → 多目标（已实现，`ShowSignals` 先 graphics 后 data）。
+- `righttab:信号` → 单目标 `view:signal.data`（点标签只激活该视图），基线 `verification` 保持
+  `AppShellViewModelTests`，语义由 `MainTabs_RightTabs_ExposeExpectedHeaders` 与
+  `ShowSignalsCommand_Selects_RightTab1` 共同覆盖。
+- 曲线视图的可达性由两条路径保证：复合入口（同时打开）与独立菜单项「信号曲线」（单独打开）。
+
+这条修正只改语义说明，不改基线数据——`righttab:信号` 的 `newLocation` 本来就是 `view:signal.data`，
+现在它是准确的，不再是"假装迁移完成"。
+
 **入口基线的 schema 缺口（2a 必须裁决）**：`WorkspaceEntry.NewLocation` 是单个字符串，无法表达「一个入口打开两个视图」。现有测试 `Migrated_Entries_Record_Their_Target_As_Current_Location` 要求 `CurrentLocation == NewLocation`，`Every_View_Location_In_The_Entry_Map_Exists_In_The_View_Catalog` 按 `newLocation["view:".Length..].Split('#')[0]` 解析视图 ID——两者都会因多目标写法而红。二选一：
 
 - **A**：`newLocation` 保持 `view:signal.data`，`verification` 改为断言「两个视图都被打开」。简单，但基线读起来仍像只开 Data。
@@ -252,7 +274,13 @@ public interface ITraceFrameSink
 
 本子 spec 不预判哪个，但**要求 2a 的计划明确选一个并写明**，不得沿用现状假装复合入口已完整迁移。
 
-**当前 JSON 不动**：`signal.graphics` 尚未存在，基线描述的是现状。上述改动属 2a 实施内容，不在本次 spec 修订内。
+**2a 裁决（2026-11-30 实施时）：选 A。** `newLocation` 保持单字符串，基线只记主视图；复合语义由
+`AppShellViewModelTests.ShowSignals_Opens_Both_Data_And_Graphics` 钉住。理由：方案 B 要动已提交的
+`WorkspaceEntry.NewLocation` 类型与 4 个解析测试，收益（表达准确）不抵本批成本。代价：单看基线
+`cmd:ShowSignals → view:signal.data` 会以为只开一个视图，必须连同 `verification` 指向的测试一起读。
+
+2a 实施时同步新增一条独立入口 `cmd:ShowSignalGraphics`（`newLocation: view:signal.graphics`），
+使「信号曲线」可从菜单单独打开。
 
 ### 3.8 多实例的状态归属与内存
 
@@ -407,23 +435,42 @@ public interface ITraceFrameSink
 Workspace/Context/
   WorkspaceContext.cs            纯广播：SelectedEvidenceChanged / TimeCursorChanged
                                  + 联动组订阅表 + unresolved 集合
+                                 + 实例移除事件（由 WorkspaceViewController 触发，见缺口表）
   EvidenceRef.cs                 证据引用值对象（sourceId + fingerprint + channelId
                                  + timestamp + frameRef/signalRef）
   TraceSelectionPublisher.cs     订阅 TraceViewModel.SelectedEntry → context
-  SignalSelectionPublisher.cs    订阅 SignalViewModel.SelectedEntry → context
+  SignalSelectionPublisher.cs    订阅 SignalViewModel.SelectedSignalKey → context
+                                 ★ 不是 SelectedSignalEntry——行对象每 33 ms 换新
   EvidenceLocator.cs             反向：context.SelectedEvidenceChanged → 对方 VM 定位
 ```
 
+**选中属性的类型由数据流决定，不能自由选：**
+
+| 侧 | 选中属性 | 类型 | 为什么 |
+|---|---|---|---|
+| Trace | `SelectedEntry` | `TraceEntry?` **引用** | `Entries` 是 FIFO 集合，行对象入列后不变；引用可长期持有，淘汰时由 `MarkEvicted` 判定 |
+| Signal | `SelectedSignalKey` | `(string Message, string Signal)?` **键** | `Upsert` 每 33 ms 用 `Latest[i] = newEntry` 整个替换；持有引用会在下一 drain 后指向已脱离集合的孤儿对象 |
+
+两侧不对称是**事实决定的**，不是风格不一致。把 Signal 侧也做成引用类型，选中状态会在 33 ms 后指向一个不在 `Latest` 里的对象——`DataGrid.SelectedItem` 会显示为空，用户看到「刚点的行自己掉选了」。
+
 #### 2b 必须先补的数据缺口
 
-| 缺口 | 现状 | 2b 要加 |
-|---|---|---|
-| Trace 选中不进 VM | `TraceView.xaml.cs:82,88,99,128` 直接读写 `TraceGrid.SelectedItem`，VM 无该属性 | `TraceViewModel.SelectedEntry` + 变化通知 |
-| Signal 选中不进 VM | `SignalView.xaml` 的 DataGrid 无行选中绑定；`SignalViewModel` 无 `SelectedSignalEntry` | 行选中属性 + 变化通知 |
-| Signal 证据元数据缺失 | `SignalEntry.cs:24-40` 只有名称与显示值，无通道/帧时间戳/frameRef | 补齐证据所需字段，或由 `SignalViewModel` 在选中时从当前帧补齐 |
-| 回环抑制 | 无 | `EvidenceLocator` 写 `SelectedEntry` 时不得再次发布 |
+下表于 2026-12-01 逐条回源码复核（2a 落地后）。**带 ★ 的三项是设计前提错误，2b 的计划必须按修正后的写法做，照原稿写会做出跑不通的东西。**
 
-**没有前三项，§13.2#3 的「Graphics 反向定位 Trace」做不完整**——只能单向广播一个对象，不能双向定位。
+| 缺口 | 现状（回源码核实） | 2b 要加 |
+|---|---|---|
+| Trace 选中不进 VM | `TraceView.xaml.cs:82,88,99,128` 直接读写 `TraceGrid.SelectedItem`，`TraceViewModel` 无该属性 | `TraceViewModel.SelectedEntry` + 变化通知 |
+| Signal 选中不进 VM | `SignalDataView.xaml` 的 DataGrid 无行选中绑定；`SignalViewModel` 无选中属性 | 行选中属性 + 变化通知 |
+| ★ Signal 证据元数据缺失 | `SignalEntry` 只有 `Message`/`Signal`/`Raw`/`Physical`/`Unit`/`ValueTableName`/`IsSelected`，无 channel / 帧时间戳 / frameRef。`ApplyFrame(CanFrame frame, Message msg)` **手里有** `frame.Channel`、`frame.Timestamp`、`frame.Id`，却全部丢弃 | **改数据流**：`ApplyFrame` 把 channel / timestamp / id 写进 entry。早期草稿写「由 `SignalViewModel` 在选中时从当前帧补齐」是**错的**——`SignalViewModel` 里没有「当前帧」这个概念，帧在 `ApplyFrame` 里就被降解成 `SignalEntry` 了 |
+| ★ Signal 行身份不稳定 | `FrameIngestFlow.Upsert` 每帧执行 `Latest[i] = entry`（**整个对象替换成新的**），drain 周期 33 ms；`ApplyFilter` 每 100 ms 做一次 `FilteredSignals.Clear()` + 全量重加 | 选中态与证据**只能存 `(Message, Signal)` 键**，**不得持有 `SignalEntry` 引用**——33 ms 后即悬空。早期草稿的 `SelectedSignalEntry` 若实现成引用类型，是错的 |
+| ★ Trace 侧无消息名 | `TraceEntry` 只有 `CanId Id`，没有 DBC 消息名；`TraceViewModel._dbcService` 是 private | Trace→Signal 定位需 `CanId` → DBC 查 `Message` → 信号名列表。须在 VM 上暴露只读查询或投影，不能让适配器直接摸 `_dbcService` |
+| 实时会话无标识 | 全仓库无 `SessionId`/`SourceId`。§6.3 要求 `sourceId = 实时会话标识`，但**这个东西不存在** | 2b 需在连接建立时生成会话标识（如 `Guid`），或在 `WorkspaceContext` 里定义「同一连接 = 同一 sourceId」的判定。不得用 `channelId` 冒充——多通道共属一个会话 |
+| 回环抑制 | 无 | `EvidenceLocator` 写选中属性时不得再次发布 |
+| 实例销毁无事件 | `WorkspaceViewController` 有 `Removed` 状态，但**没有「实例已移除」事件**。`TryClose` 只改内部字典 | 发布者的 `Dispose` 需要触发点。2b 须在控制器（或宿主适配器）加实例移除事件；否则「Remove 后证据进 unresolved」没有挂载点 |
+
+**没有前四项，§13.2#3 的双向定位做不完整**——只能单向广播一个对象，不能双向定位。
+
+**DBC 未加载时 Trace→Signal 不可判定**：`TraceEntry` 没有消息名，DBC 未加载时 `CanId` 无法映射到 `Message`，定位无法完成。这不是「没找到信号」，是「不知道要找什么」——须按 §8 的错误表处理（已补），不得静默不定位。
 
 #### 生命周期契约（2b 建立，2c 复用）
 
@@ -435,19 +482,34 @@ Workspace/Context/
 
 #### 证据清除语义
 
-| 场景 | 行为 |
-|---|---|
-| 选中行被 FIFO 淘汰（`MaxRows`） | 证据进 `unresolved`，不自动改选其它行 |
-| `Clear` 清空 | 证据清空，不发布空证据冒充「无选中」 |
-| 视图 Hide | 证据保留（实例还在，可唤回） |
-| 视图 Remove | 证据进 `unresolved` |
-| 源卸载/文件删除 | 进 `unresolved`，不自动换主源（§7.1） |
+**Trace 侧与 Signal 侧的触发条件不同，不得照搬。** `SignalViewModel.Latest` 是 upsert（每 `(Message,Signal)` 只留一行），没有 FIFO 淘汰；`TraceViewModel.Entries` 才是 FIFO。
+
+| 场景 | Trace 侧 | Signal 侧 |
+|---|---|---|
+| 行被 FIFO 淘汰（`MaxRows`） | 进 `unresolved`，不自动改选 | **不适用**——Signal 表无 FIFO |
+| 行被搜索过滤移出 `FilteredSignals` | 不适用 | 进 `unresolved`，但**选中键保留**：清空搜索后同一行回来仍应处于选中态 |
+| `Clear` 清空 | 证据清空，不发布空证据冒充「无选中」 | 同左 |
+| `Reset`（换 DBC） | 不适用 | 同 `Clear` |
+| 视图 Hide | 证据保留（实例还在，可唤回） | 同左 |
+| 视图 Remove | 证据进 `unresolved` | 同左 |
+| 源卸载/文件删除 | 进 `unresolved`，不自动换主源（§7.1） | 同左 |
 
 #### sourceId 与 viewInstanceId 的区别
 
 - `sourceId` 是**证据来源**的标识（实时会话 ID 或文件指纹）。
 - `viewInstanceId` 是**发布者**的标识（哪个视图实例发的）。
 - 二者不得混用。多实例下两个 Trace 订阅同一实时流，`sourceId` 相同而 `viewInstanceId` 不同——这正是「同一帧在两个视图里都是合法证据」的表达方式。
+
+**`sourceId` 当前不存在，2b 必须先造出来。** 全仓库无实时会话标识（`TraceService` 也没有）。
+落地方式二选一，写进 2b 计划：
+
+- **A（推荐）**：连接建立时由 `WorkspaceContext` 生成一个会话 `Guid`，该连接的整个生命周期内不变；
+  断连重连产生新 `sourceId`，旧证据因此进 `unresolved`（符合 §7.1 的「源卸载」语义）。
+- **B**：`sourceId` = `(通道集合 + 连接建立时间)` 的确定性哈希。好处是重启后可重建，坏处是
+  同机同通道重连会被误判为同一会话。
+
+**不得用 `channelId` 冒充 `sourceId`**——一个会话可跨多个通道，用通道 ID 会让同一会话的不同通道
+被当成不同源，多通道联动直接失效。
 
 ## 7. 持久化边界
 
@@ -495,6 +557,9 @@ Workspace/Context/
 | 多实例恢复时目录不认实例 ID | **不得静默 `Close`**；按 instanceId→typeId 解析后恢复，解析失败才降级并留日志 |
 | 移除视图后订阅未退订 | 视为缺陷：旧实例继续收帧/占内存，必须修，不得当已知限制 |
 | 证据指向已淘汰行 | 进 `unresolved`，不自动改选其它行，不显示为当前真值 |
+| Trace 选中帧但 DBC 未加载 | 无法把 `CanId` 映射到信号行。显示「未加载 DBC，无法定位信号」并给出加载入口，**不静默不定位**、不假装「没有对应信号」 |
+| Trace 选中帧的 `CanId` 不在 DBC 中 | 显示「该报文不在当前 DBC 中」，区别于上一条（DBC 有但没这个 ID） |
+| Signal 选中行在 Trace 中已不在窗口内 | 证据进 `unresolved` 并说明「原帧已被 `MaxRows` 淘汰」，**不滚动到错误的近似帧** |
 | 回放文件缺失/损坏 | 明确错误 + 保留当前已加载内容，不置为「已加载」 |
 | 回放中关闭视图 | 确认停止；取消则视图保留、播放继续 |
 | 离线只读下播放 | 服务层拒绝并提示原因，不静默失败 |
@@ -513,18 +578,47 @@ Workspace/Context/
 1. 拆分后 `signal.data` 与 `signal.graphics` 共享**同一** `SignalViewModel` 实例（`ReferenceEquals`）。
 2. `signal.data` 勾选 Plot 后 `signal.graphics` 的 `ChartModel` 新增 series。
 3. Data 侧两个空态（无信号 / 搜索无命中）随表格迁移，仍与 DataGrid 同格叠放且排在表格之后。
-4. Graphics 独立打开时显示自己的空态（无 chart VM / 未选信号）。
-5. 三处复合入口（`cmd:ShowSignals`、`key:Control+Shift+D2`、`righttab:信号`）各打开两个视图。
-6. `SignalViewLayoutTests` 迁移到 `SignalDataView.xaml` 后仍绿。
+4. Graphics 独立打开时显示自己的提示，且**两种情形文案不同**：
+   - 有 chart VM、未勾选任何信号 → 「还没有选择要绘制的信号」+ 指引去 Data 勾 Plot；
+   - 未注入 chart VM → 「绘图组件不可用」（工具条与曲线都不可用，不能只留空白）。
+   两条空态互斥（`HasChart` 一真一假），不会同时出现。
+5. **两处**复合入口（`cmd:ShowSignals`、`key:Control+Shift+D2`）各打开两个视图。
+   `righttab:信号` 只打开 `signal.data`——理由见 §3.7 的 2a 修正（点标签表达「看数据」，
+   强行弹曲线会把 Data 挤到后台）。曲线可达性由复合入口与独立菜单项「信号曲线」保证。
+6. 原 `SignalViewLayoutTests` 的**三条**断言逐条迁入 `SignalDataViewLayoutTests`
+   （`Empty_State_Panels_Overlay_The_Grid` → `Data_View_Keeps_Both_Empty_States`，
+   另两条同名保留），不是重写；Graphics 侧另建 `SignalGraphicsViewLayoutTests`
+   覆盖工具条、曲线、统计模板与自身空态。
 
 **2b — 共享上下文与双向定位**
 
 7. Trace 选中帧 → context 广播 → Signal 定位到对应信号行。
+   **定位按 `(MessageName, SignalName)` 键**，不是对象引用（§6.4 的 ★ 行）。
 8. Signal 选中行 → context 广播 → Trace 定位到对应帧。
+   **Trace 侧定位按 `(CanId, TimestampMicroseconds, ChannelHandle)` 三元组**（`TraceEntryKey` 同构）。
 9. 反向定位写 `SelectedEntry` 时**不再触发**新一轮广播（回环抑制）。
 10. 发布者 `Dispose` 后不再广播；重复 `Loaded` 不产生重复订阅。
-11. 选中行被 FIFO 淘汰 / `Clear` / 视图 Remove 后证据进 `unresolved`，不自动换源。
+    **前置**：2b 须先给 `WorkspaceViewController` 加实例移除事件——当前只有 `Removed` 状态，没有事件，
+    `Dispose` 无挂载点（§6.4 缺口表末行）。没有这个事件，本条无法测。
+11. 证据进入 `unresolved` 的三种触发，**分别有测试**：
+    - Signal 行因搜索过滤离开 `FilteredSignals`（**不是** FIFO 淘汰——Signal 表没有 FIFO，见下）；
+    - `Clear` 清空 / `Reset` 换 DBC；
+    - 视图 Remove。
+    三者都**不自动改选其它行**。
+    <br/>**注**：早期草稿写「选中行被 FIFO 淘汰」是**照搬 Trace 的语义**。`SignalViewModel` 的
+    `Latest` 是 upsert 而非 FIFO（每 `(Message,Signal)` 只留一行），不存在淘汰。Trace 侧的 FIFO
+    淘汰由 `MaxRows` 触发，那条属 2c 的多实例断言，2b 只测 Signal 侧三种。
 12. `sourceId` 与 `viewInstanceId` 分别正确，多实例同源不混淆。
+    **前置**：`sourceId` 目前不存在（全仓库无实时会话标识）。2b 须先定义并落地：
+    同一连接 = 同一 `sourceId`，由 `WorkspaceContext` 在连接建立时生成。
+    **不得用 `channelId` 冒充 `sourceId`**——一个会话可跨多个通道。
+    多实例部分 2b 只验「两个 Trace 视图订阅同一 `sourceId`，`viewInstanceId` 不同」；
+    真正的多实例属 2c。
+13. **DBC 未加载时 Trace→Signal 不可判定**：`TraceEntry` 无消息名，`CanId` 无法映射到 `Message`。
+    此时**不得静默不定位**，须给出可判定的原因（§8 错误表）。
+14. **Signal 行身份跨 drain 稳定**：`Upsert` 每 33 ms 把 `Latest[i]` 换成新对象。
+    证据与选中态以 `(Message, Signal)` 键存活，**跨 drain 仍能定位到同一逻辑行**。
+    反向验证：若实现持有 `SignalEntry` 引用，本测试必红。
 
 **2c — Trace 多实例**
 
@@ -552,13 +646,27 @@ Workspace/Context/
 
 **2a**
 
-1. 打开 Signal Graphics 与 Signal Data 并排；在 Data 勾选 Plot，Graphics 立即出现曲线；在 Graphics 导出 CSV 内容与统计一致。
+1. 打开 Signal Graphics 与 Signal Data（默认同属右栏标签组，可拖成并排或浮动）；在 Data 勾选 Plot，
+   Graphics 立即出现曲线；在 Graphics 导出 CSV 内容与统计一致。
+   <br/>**注**：两者同属 `RightCategory`，`WorkspaceDockLayoutBuilder` 默认把它们叠成同一标签组，
+   不是并排。要并排需用户手动拖动——这属 §13.2#1 的浮动/拆分操作，不在 2a 自动验收范围。
+   2a 只要求：**从 Data 勾选后切到 Graphics 标签能看到曲线**（跨视图联动在切换标签后仍成立）。
 2. 把 Signal Data 拖成浮动再停回；搜索文本、Plot 勾选、滚动位置均不重置（§13.2#2 的 Signal 部分）。
 
 **2b**
 
-3. 在 Trace 选中一帧，Graphics 与 Data 定位到对应信号；反向在 Signal 选中一行，Trace 滚到对应帧。
+3. 在 Trace 选中一帧，Signal Data 定位到对应信号行；反向在 Signal 选中一行，Trace 滚到对应帧。
+   <br/>**注**：Graphics 侧**没有行选中入口**（`SignalGraphicsView.xaml` 只有工具条按钮、统计条和
+   `PlotView`，`PlotView` 的 `Model` 是 `PlotModel`，未订阅鼠标事件）。「Graphics 反向定位 Trace」
+   本批**做不到**——曲线点击定位需要给 OxyPlot 挂 `Series.MouseDown` / `TrackerHitResult`，
+   是独立工作量。2b 的双向定位在 **Trace ↔ Signal Data** 之间完成。
+   §13.2#3 的「Graphics 反向定位 Trace」子项因此**降级为待办**，需在 2b 计划里明确写出，
+   不得在验收时声称「Trace↔Graphics 双向通过」。
 4. 选中后关闭源视图，证据显示 `unresolved` 且不自动换源。
+   <br/>**注**：当前**没有任何 UI 关闭视图入口**（`AvalonDockWorkspaceHost.ApplyLibraryGuards`
+   设了 `CanClose=false` / `CanHide=false`，`AppShell` 里也没有关闭命令）。
+   `WorkspaceViewController.TryClose` 只有测试在调。本条验收前须先有 UI 入口，
+   或改为「在测试里调 `TryClose` 后证据进 unresolved」的进程内验收。
 
 **2c**
 
@@ -589,7 +697,7 @@ Workspace/Context/
 
 本子 spec 的 §2–§9 在 A3/B1 下自洽。停靠库选型（总 spec §12.1）已由第 1 批完成（Dirkster.AvalonDock 5.1.0），不再是待验项。
 
-**实施计划可以开始编写，但按批次分别写**：2a 可以立即进入 writing-plans；2b 依赖 2a 落地；2c 依赖 2b。三批各自走「计划 → 评审 → 实施 → 验收」，不得合并成一个大计划。
+**实施计划按批次分别写**：2a 已实施；2b 依赖 2a 落地（已完成），可进入 writing-plans；2c 依赖 2b。三批各自走「计划 → 评审 → 实施 → 验收」，不得合并成一个大计划。
 
 ### 修订记录
 
@@ -597,3 +705,4 @@ Workspace/Context/
 |---|---|---|
 | 2026-11-29 | 初版草案，A3/B1 拍板 | 总 spec 第 2 轮评审 |
 | 2026-11-30 | §12.2 第 2 批拆为 2a/2b/2c；扇出从 1 点修正为 3 路径 + 1 属性；新增 §3.3–§3.7、§6.4、§7.1、§4.2.1–4.2.2；验收按批分组；撤回 §13.2#12 的认领 | 回源码复核 + fable 审核（发现布局恢复按实例、快捷键固定单例、Remove 生命周期缺失、Signal 证据元数据缺失、复合入口失效五类漏项） |
+| 2026-12-01 | 2b 收紧：Signal 选中改键而非引用（`Upsert` 每 33 ms 换对象）；`sourceId` 不存在需 2b 先造；`SignalGraphicsView` 无行选中入口 → #3 的 Graphics 子项不归 2b；证据清除语义按 Trace/Signal 分列；`WorkspaceViewController` 无实例移除事件 → 发布者 `Dispose` 无挂载点；补 3 条错误态（DBC 未加载 / ID 不在 DBC / 原帧已淘汰） | 2a 落地后回源码复核 |

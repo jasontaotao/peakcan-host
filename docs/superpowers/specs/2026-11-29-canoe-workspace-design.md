@@ -602,8 +602,8 @@ Shell 层测试从 AppShell 的 Command/KeyBinding、MainTabs/RightTabs 和 Wind
 
 1. 停靠骨架、视图目录和功能映射基线；只验收通用外壳，不验收尚未迁移的领域行为。（已完成，commit `6bed89ae`）
 2. Trace、Graphics、Data 与共享选中/时间光标。**2026-11-30 拆为三个可独立验收的子批**（理由：Trace 多实例是横切改动，与 Signal 拆分、共享上下文无代码耦合，混在一起任何失败都无法归因）：
-   - **2a**：Signal 拆分为 `signal.data` + `signal.graphics`，补齐三处复合入口。验收 §13.2#2 的 Signal 部分、#3 的 Trace↔Graphics 子项。
-   - **2b**：`WorkspaceContext` 最小实现 + 选中证据双向定位（含 Trace/Signal 的 `SelectedEntry` 与证据元数据）。验收 §13.2#3 完整双向、#14 的共享光标部分。
+   - **2a**：Signal 拆分为 `signal.data` + `signal.graphics`，补齐复合入口（两处多目标 + 一处单目标，见子 spec §3.7）。验收 §13.2#2 的 Signal 部分。**不认领 #3**——选中帧联动依赖共享上下文，属 2b。
+   - **2b**：`WorkspaceContext` 最小实现 + 选中证据双向定位（含 Trace 的 `SelectedEntry` 与 Signal 的 `SelectedSignalKey` + 证据元数据）。验收 §13.2#3 的 **Trace↔Data** 双向、#14 的共享光标部分。**不认领 #3 的 Graphics 子项**——`SignalGraphicsView` 无行选中入口，曲线点击定位需给 OxyPlot 挂鼠标事件，属独立工作量（见子 spec §1.1 与 §9.2#3 注）。
    - **2c**：Trace 多实例（上限 4）：四路径扇出 + 实例 ID 分配器 + 布局恢复按实例解析 + 快捷键按活动实例分派 + Remove 生命周期。验收 §13.2#9、#11 的「不重复实例」子项。
 
    三者前置关系：2a 独立 → 2b 依赖 2a → 2c 依赖 2b。子 spec 见 `2026-11-29-workspace-trace-replay-signal-design.md` §1.1。
@@ -636,7 +636,7 @@ Shell 层测试从 AppShell 的 Command/KeyBinding、MainTabs/RightTabs 和 Wind
 
 1. 从空工作区添加 Trace、Graphics、Data，组成 Tab 后再拆为浮动并停回。〔2a 起逐步；浮动几何持久化属工作区批次〕
 2. 移动视图后，Trace 数据、过滤、滚动位置和 Graphics 数据不重置；XCP/UDS 分别在所属迁移批次补验。Bench 图形锁允许按安全规则锁回，但卡片值与配置不丢。〔Signal 部分 2a；Trace 部分 2c〕
-3. Trace 选中帧联动 Graphics/Data/UDS；Graphics 反向定位 Trace；UDS 证据定位原始帧。〔Trace↔Graphics 子项 2b；UDS 子项第 4 批〕
+3. Trace 选中帧联动 Graphics/Data/UDS；Graphics 反向定位 Trace；UDS 证据定位原始帧。〔Trace↔**Data** 双向 2b；Graphics 反向定位为后续待办（`SignalGraphicsView` 无行选中入口，需给 OxyPlot 挂鼠标事件）；UDS 子项第 4 批〕
 4. 后台记录继续时查看历史帧，顶部状态明确且可回到实时。〔第 3 批〕
 5. 离线 ASC/BLF 下所有写操作在服务层不可达。〔第 3 批〕
 6. AI 从 UDS/NM/Trace 接收正确证据，切换选中后旧讨论上下文不被改写。〔第 4 批〕
