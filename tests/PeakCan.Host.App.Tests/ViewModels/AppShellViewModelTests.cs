@@ -284,6 +284,52 @@ public class AppShellViewModelTests
         vm.ChannelList.Should().Contain("Probe");
     }
 
+    /// <summary>
+    /// 2b C2：断开连接必须把旧 sourceId 报给组合根（→ MarkUnresolved），
+    /// 否则 §9.1#12 的「源卸载进 unresolved」在产品里没有触发点，
+    /// <c>WorkspaceContext.Unresolved</c> 永远是空集。
+    /// </summary>
+    [Fact]
+    public void Disconnect_Ends_The_Session_And_Reports_The_Old_Source_Id()
+    {
+        var vm = NewVm();
+        var provider = new PeakCan.Host.App.Workspace.Context.EvidenceSourceIdProvider();
+        var ended = new List<string>();
+        vm.AttachEvidenceSourceIdProvider(provider, ended.Add);
+
+        vm.UpdateEvidenceSessionForTest(connected: true);
+        var live = provider.Current;
+        live.Should().NotBeNullOrEmpty("连接后应有会话标识");
+
+        vm.UpdateEvidenceSessionForTest(connected: false);
+
+        provider.Current.Should().BeEmpty("断开后会话结束");
+        ended.Should().ContainSingle().Which.Should().Be(live,
+            "断连必须把旧 sourceId 报出去，组合根据此标 unresolved");
+    }
+
+    /// <summary>
+    /// 2b C2：已连接时再连一个通道（多通道）会重进 BeginSession。
+    /// 旧 sourceId 不能悄悄丢掉——它承载的证据必须一起失效。
+    /// </summary>
+    [Fact]
+    public void Reconnecting_While_Connected_Reports_The_Previous_Source_Id()
+    {
+        var vm = NewVm();
+        var provider = new PeakCan.Host.App.Workspace.Context.EvidenceSourceIdProvider();
+        var ended = new List<string>();
+        vm.AttachEvidenceSourceIdProvider(provider, ended.Add);
+
+        vm.UpdateEvidenceSessionForTest(connected: true);
+        var first = provider.Current;
+
+        vm.UpdateEvidenceSessionForTest(connected: true);   // 再连一个通道
+
+        ended.Should().ContainSingle().Which.Should().Be(first,
+            "旧会话的证据必须失效，不能因为新会话开始就悄悄留着");
+        provider.Current.Should().NotBe(first, "新会话是新 id");
+    }
+
     [Fact]
     public void ConnectCommand_Is_Disabled_Before_Probe_Succeeds()
     {

@@ -1,3 +1,5 @@
+using System.Collections.Specialized;
+using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
@@ -39,16 +41,56 @@ public partial class TraceView : UserControl
     /// </summary>
     private void BindVm()
     {
-        if (_boundVm is not null) _boundVm.BatchAppended -= OnBatchAppended;
+        if (_boundVm is not null)
+        {
+            _boundVm.BatchAppended -= OnBatchAppended;
+            _boundVm.PropertyChanged -= OnVmPropertyChanged;
+            ((INotifyCollectionChanged)_boundVm.EntriesView).CollectionChanged -= OnEntriesViewChanged;
+        }
         _boundVm = DataContext as TraceViewModel;
-        if (_boundVm is not null) _boundVm.BatchAppended += OnBatchAppended;
+        if (_boundVm is not null)
+        {
+            _boundVm.BatchAppended += OnBatchAppended;
+            // 2b C1：反向定位写 VM 后，表格要跟着选中并滚动。
+            _boundVm.PropertyChanged += OnVmPropertyChanged;
+            // 2b 复审 Important：过滤/淘汰后把表格拉回证据所指的那一行。
+            ((INotifyCollectionChanged)_boundVm.EntriesView).CollectionChanged += OnEntriesViewChanged;
+        }
     }
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
         if (_boundVm is null) return;
+        // 三处订阅必须一起退订。只退 BatchAppended 会让 PropertyChanged 与
+        // EntriesView 的 CollectionChanged 永远挂在单例 VM 上（复审 Minor），
+        // 而且 _boundVm 置 null 后 BindVm 的幂等退订就再也够不着它们。
         _boundVm.BatchAppended -= OnBatchAppended;
+        _boundVm.PropertyChanged -= OnVmPropertyChanged;
+        ((INotifyCollectionChanged)_boundVm.EntriesView).CollectionChanged -= OnEntriesViewChanged;
         _boundVm = null;
+    }
+
+    /// <summary>
+    /// 2b 复审 Important：集合视图重建后，把表格选中拉回 VM 的证据。
+    /// <para>
+    /// 过滤隐藏或 FIFO 淘汰选中行时，WPF 会把 <c>SelectedItem</c> 挪到别的行；
+    /// 我们不让那次挪动写回证据（<see cref="OnTraceSelectionChanged"/> 的抑制），
+    /// 但表格上仍高亮着错误的一行。这里按证据重新对齐：证据行可见就选中它，
+    /// 不可见就清空选中——宁可没有高亮，也不能高亮一行与证据无关的帧。
+    /// </para>
+    /// <para>与 Signal 侧 <c>OnFilteredSignalsChanged</c> 同一模式。</para>
+    /// </summary>
+    private void OnEntriesViewChanged(object? sender, NotifyCollectionChangedEventArgs e)
+    {
+        if (DataContext is not TraceViewModel vm) return;
+
+        var entry = vm.SelectedEntry;
+        if (ReferenceEquals(TraceGrid.SelectedItem, entry)) return;
+
+        // 证据行不在当前视图里（被过滤/被淘汰）时 SelectedItem 置 null：
+        // DataGrid 不接受不在 Items 里的对象，赋值会被忽略或立即回滚。
+        var visible = entry is not null && vm.EntriesView.Contains(entry);
+        TraceGrid.SelectedItem = visible ? entry : null;
     }
 
     /// <summary>
@@ -88,6 +130,51 @@ public partial class TraceView : UserControl
             TraceGrid.SelectedItem = null;
         }
     }
+
+    /// <summary>
+    /// 2b：把 DataGrid 的行选中同步到 VM。右键菜单的 OnGridPreviewMouseRightButtonDown
+    /// 也写 SelectedItem，会一并走这里——那正是我们要的（右键选中的行也是当前证据）。
+    /// <para>
+    /// 空白区/表头右键会把 SelectedItem 置 null，这里同样广播「无选中」，
+    /// 让共享上下文不留着一条早已不成立的旧证据。
+    /// </para>
+    /// </summary>
+    private void OnTraceSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (DataContext is not TraceViewModel vm) return;
+
+        // 2b 复审 Important：过滤隐藏选中行、FIFO 淘汰选中行时，WPF 会自作主张
+        // 把 SelectedItem 换成另一行并触发本事件。那不是用户改选——照单全收会把
+        // 共享证据改写到无关帧上。VM 在引发这类副作用的代码块里立了标志。
+        if (vm.IsCollectionSideEffect) return;
+
+        vm.SelectedEntry = TraceGrid.SelectedItem as TraceEntry;
+    }
+
+    /// <summary>
+    /// 2b C1：VM 的 <see cref="TraceViewModel.SelectedEntry"/> 变化 → 表格选中并滚动。
+    /// <para>
+    /// 反向定位（<c>EvidenceLocator</c>）只写 VM。没有这条同步，Signal 选中一行后
+    /// 用户在 Trace 表格上看不到任何变化、也不会滚到那一帧——§9.1#8 与人工冒烟
+    /// 第 2 条依赖它。
+    /// </para>
+    /// <para>
+    /// 写入 <c>SelectedItem</c> 会再触发 <see cref="OnTraceSelectionChanged"/>，
+    /// 但那次读出来的对象与 VM 当前值相同，<c>SetProperty</c> 的等值短路不再发通知。
+    /// </para>
+    /// </summary>
+    private void OnVmPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName != nameof(TraceViewModel.SelectedEntry)) return;
+        if (DataContext is not TraceViewModel vm) return;
+
+        var entry = vm.SelectedEntry;
+        if (ReferenceEquals(TraceGrid.SelectedItem, entry)) return;
+
+        TraceGrid.SelectedItem = entry;
+        if (entry is not null) TraceGrid.ScrollIntoView(entry);
+    }
+
 
     /// <summary>
     /// P0-2：只在右键命中真实帧行时弹出菜单。空白区/表头/滚动条右键已被

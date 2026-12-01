@@ -1,0 +1,22 @@
+namespace PeakCan.Host.App.Workspace.Context;
+
+/// <summary>
+/// 证据引用值对象（总 spec §7.1）。不可变——证据一旦发布就不该被后续选中改写。
+/// </summary>
+/// <param name="SourceId">来源标识：实时会话 ID 或文件指纹。</param>
+/// <param name="ChannelHandle">实际通道。</param>
+/// <param name="TimestampMicroseconds">源时间轴上的位置。</param>
+/// <param name="ViewInstanceId">发布者实例标识（哪个视图发的），与 SourceId 不同域。</param>
+/// <param name="FrameIdRaw">Trace 侧帧标识；Signal 侧证据没有帧引用时为 null。</param>
+/// <param name="FrameIsExtended">帧是标准还是扩展格式，配合 FrameIdRaw 定位。</param>
+/// <param name="MessageName">Signal 侧证据的 DBC 消息名。</param>
+/// <param name="SignalName">Signal 侧证据的信号名。</param>
+public sealed record EvidenceRef(
+    string SourceId,
+    ushort ChannelHandle,
+    ulong TimestampMicroseconds,
+    string ViewInstanceId,
+    uint? FrameIdRaw = null,
+    bool? FrameIsExtended = null,
+    string? MessageName = null,
+    string? SignalName = null);

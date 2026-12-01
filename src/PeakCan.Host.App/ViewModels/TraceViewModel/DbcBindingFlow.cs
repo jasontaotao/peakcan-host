@@ -20,6 +20,42 @@ public sealed partial class TraceViewModel
     }
 
     /// <summary>
+    /// 按帧 ID 查 DBC 消息（2b：Trace→Signal 定位用）。
+    /// <para>
+    /// <see cref="DbcDocument.MessagesById"/> 的键是合并了 IDE 位的 32 位 ID
+    /// （扩展帧 bit31 为 1）。裸 29 位 ID 必须先补位，否则永远查不到。
+    /// </para>
+    /// <para>
+    /// <b>两种失败必须分开报</b>（子 spec §8）：「DBC 未加载」与「ID 不在 DBC 中」
+    /// 是用户能采取不同行动的两件事——前者去加载 DBC，后者去检查选错了哪一帧。
+    /// 合并成一句「找不到」等于没说。
+    /// </para>
+    /// </summary>
+    /// <param name="failureReason">失败原因；成功时为 null。</param>
+    public bool TryResolveMessage(
+        uint frameIdRaw, bool isExtended, out Message message, out string? failureReason)
+    {
+        message = null!;
+        var doc = _dbcService?.Current;
+        if (doc is null)
+        {
+            failureReason = "未加载 DBC，无法把帧映射到信号";
+            return false;
+        }
+
+        var key = isExtended ? frameIdRaw | 0x80000000u : frameIdRaw;
+        if (!doc.MessagesById.TryGetValue(key, out var found))
+        {
+            failureReason = $"帧 ID 0x{frameIdRaw:X} 不在当前 DBC 中";
+            return false;
+        }
+
+        message = found;
+        failureReason = null;
+        return true;
+    }
+
+    /// <summary>
     /// DBC 消息名下拉投影（<c>_dbcService.Current?.Messages</c> 名称列表）。
     /// </summary>
     private void RefreshDbcMessageNames()

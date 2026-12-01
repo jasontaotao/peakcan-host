@@ -27,10 +27,11 @@
 
 1. **搜索过滤下表格每 33 ms 全量重建** —— `ApplyFilter` 的节流条件第三条是 `FilteredSignals.Count == Latest.Count`（`FilterFlow.cs:44`）。搜索过滤掉任何一行时该条件永远为假，节流失效，`Clear()` + 全量重加每 drain 执行一次。**这是 2b 的头号阻塞**：不修行选中在搜索下根本稳不住。对应 Task 1。
 2. **Signal 选中存了对象引用** —— 若 `SelectedSignalEntry` 是 `SignalEntry` 类型，33 ms 后指向已脱离 `Latest` 的孤儿对象，`DataGrid.SelectedItem` 显示为空。对应 Task 4 的 `Selected_Key_Survives_Drain`。
-3. **回环广播** —— `EvidenceLocator` 写对方 VM 的选中属性会再次触发 Publisher 广播，形成 A→B→A 无限循环。必须有抑制标志。对应 Task 6 的 `Reverse_Locate_Does_Not_Rebroadcast`。
-4. **DBC 未加载时静默不定位** —— `TraceEntry` 无消息名，`CanId` 无法映射到 `Message`。此时必须给出可判定的原因，不能假装「没有对应信号」。对应 Task 7 的 `Locate_Without_Dbc_Reports_Reason`。
-5. **发布者订阅挂在 Loaded/Unloaded** —— AvalonDock 浮动/停回触发多次 `Unloaded → Loaded`，挂在那里会让一次选中广播多次。必须挂实例生命周期。对应 Task 2 的 `Repeated_Load_Does_Not_Duplicate_Subscription`。
-6. **`sourceId` 用 channelId 冒充** —— 一个会话可跨多通道，用通道 ID 会让同一会话的不同通道被当成不同源，多通道联动直接失效。对应 Task 3 的 `Source_Id_Is_Session_Scoped_Not_Channel_Scoped`。
+3. **回环广播** —— `EvidenceLocator` 写对方 VM 的选中属性会再次触发 Publisher 广播，形成 A→B→A 无限循环。抑制点必须在 `WorkspaceContext.Publish` 的出口。对应 Task 6 的 `Reverse_Locate_Does_Not_Rebroadcast`。
+4. **帧级失败被写成源级 unresolved** —— `MarkUnresolved(sourceId)` 会让同源**全部**证据失效。DBC 未加载、ID 不在 DBC、行被过滤都是帧级/行级，只能走 `ReportLocateFailure`。对应 Task 9 的四条 `Locate_*` 测试。
+5. **`SelectedEntry` 变 null 时静默 return** —— `Clear()` 和右键空白区（`TraceView.xaml.cs:88`）都会置 null。发布者若不广播「无选中」，context 留着旧证据，两边脱节。对应 Task 9 的 `Clearing_Trace_Selection_Clears_Context_Evidence`。
+6. **发布者订阅挂在 Loaded/Unloaded** —— AvalonDock 浮动/停回触发多次 `Unloaded → Loaded`，挂在那里会让一次选中广播多次。必须挂实例生命周期。对应 Task 6 的 `Publisher_Stops_Broadcasting_After_Dispose`。
+7. **`sourceId` 用 channelId 冒充** —— 一个会话可跨多通道，用通道 ID 会让同一会话的不同通道被当成不同源，多通道联动直接失效。对应 Task 3 的 `Source_Id_Is_Session_Scoped_Not_Channel_Scoped`。
 
 ---
 
@@ -59,7 +60,7 @@
 | `src/PeakCan.Host.App/ViewModels/SignalViewModel/FrameIngestFlow.cs` | `ApplyFrame` 把帧身份写进 entry（Task 4） |
 | `src/PeakCan.Host.App/ViewModels/SignalViewModel/SelectionFlow.cs` | 新增 `SelectedSignalKey` 属性（Task 4） |
 | `src/PeakCan.Host.App/ViewModels/TraceViewModel/FilterStateFlow.cs` | 新增 `SelectedEntry` 属性（Task 5） |
-| `src/PeakCan.Host.App/ViewModels/TraceViewModel/DbcBindingFlow.cs` | 新增 `TryResolveMessage(CanId, out Message)` 只读查询（Task 7） |
+| `src/PeakCan.Host.App/ViewModels/TraceViewModel/DbcBindingFlow.cs` | 新增 `TryResolveMessage(uint, bool, out Message, out string?)` 只读查询（Task 7） |
 | `src/PeakCan.Host.App/Workspace/Docking/WorkspaceViewController.cs` | 新增 `ViewInstanceRemoved` 事件（Task 2） |
 | `src/PeakCan.Host.App/Views/TraceView.xaml` + `.xaml.cs` | DataGrid 选中同步到 VM（Task 5） |
 | `src/PeakCan.Host.App/Views/SignalDataView.xaml` + `.xaml.cs` | DataGrid 选中同步到 VM（Task 4） |
@@ -69,13 +70,35 @@
 
 ### Task 1: 修掉搜索过滤下的表格全量重建
 
+> **2026-12-01 实施修正（R-1，已实证）：** 本任务原先的修法是「把 `ApplyFilter` 的
+> 全量重建改成只对变化的行发 `Replace`」，理由是 Reset 会清空 DataGrid 选中。
+> **实测证伪**：`DataGrid` 在**被选中的那一行**发生 Replace 时同样清空 `SelectedItem`。
+> 真正可行的修法是**行对象跨 drain 稳定**——`Upsert` 原地改值不换对象。
+> 探针证据（已固化为 `tests/PeakCan.Host.App.Tests/Views/DataGridRowStabilityTests.cs`）：
+>
+> | 操作 | 选中 |
+> |---|---|
+> | `Clear()` + 重加（Reset） | 丢 |
+> | 替换**被选中**的行对象（Replace） | **丢** |
+> | 替换**未选中**的行对象 | 保留 |
+> | 行对象不变、只改值 + `PropertyChanged` | **保留（10 次刷新）** |
+>
+> 下面 Step 3 的代码已按此修正更新。
+
 **Files:**
+- Modify: `src/PeakCan.Host.App/ViewModels/SignalEntry.cs`（值字段改为可变 + `UpdateFrom`）
 - Modify: `src/PeakCan.Host.App/ViewModels/SignalViewModel/FilterFlow.cs:31-67`
+- Modify: `src/PeakCan.Host.App/ViewModels/SignalViewModel/FrameIngestFlow.cs`（`Upsert`）
+- Modify: `src/PeakCan.Host.App/ViewModels/SignalViewModel.cs`（删两个字段）
 - Test: `tests/PeakCan.Host.App.Tests/ViewModels/SignalViewModelTests.cs`（追加）
+- Test: `tests/PeakCan.Host.App.Tests/Views/DataGridRowStabilityTests.cs`（新建，前提探针）
 
 **Interfaces:**
 - Consumes: 无
-- Produces: `ApplyFilter` 的行为契约——过滤生效时只对变化的行发 `Replace`，不发 `Reset`。后续 Task 4 的行选中依赖它。
+- Produces:
+  - `SignalEntry` 的行身份（`Message`/`Signal`）不变，显示字段可变并发通知
+  - `SignalEntry.UpdateFrom(SignalEntry)`（`internal`）——原地搬运显示字段
+  - `ApplyFilter` 的行为契约：可见键序未变时**不发任何集合事件**；纯追加时只 `Add`；只有删行或顺序变化才发 `Reset`
 
 **为什么这是第一个任务：** 不修它，后面所有「选中一行」的测试在搜索场景下都会假绿或假红。它是 2b 的地基。
 
@@ -126,6 +149,28 @@ Expected: FAIL，`resets` 为 3（每次 drain 一次 Reset）。
 
 - [ ] **Step 3: 改 `ApplyFilter` 为按键原地更新**
 
+**先改 `SignalEntry`**：把 `Raw` / `Physical` / `Unit` / `ValueTableName` 从 `init`
+改成可变属性（保留 `Message` / `Signal` 为 `init` 行身份），加 `UpdateFrom`：
+
+```csharp
+    /// <summary>
+    /// 把 <paramref name="source"/> 的显示字段原地搬进本行，逐字段发变更通知。
+    /// <b>不复制 <see cref="IsSelected"/>：</b>勾选态属于本行，来源对象每帧新建、
+    /// <c>IsSelected</c> 恒为 false；行对象不变后勾选自然保留。
+    /// </summary>
+    internal void UpdateFrom(SignalEntry source)
+    {
+        Raw = source.Raw;
+        Physical = source.Physical;
+        Unit = source.Unit;
+        ValueTableName = source.ValueTableName;
+    }
+```
+
+**再改 `Upsert`**（`FrameIngestFlow.cs`）：命中已有行时 `Latest[i].UpdateFrom(entry)`，
+不再 `Latest[i] = entry`。删掉手工回填 `entry.IsSelected = Latest[i].IsSelected` 那一行
+（不再需要）。
+
 替换 `FilterFlow.cs:31-67` 整个方法：
 
 ```csharp
@@ -134,10 +179,10 @@ Expected: FAIL，`resets` 为 3（每次 drain 一次 Reset）。
         var pattern = SearchText.AsSpan().Trim();
         var trimmed = pattern.IsEmpty ? "" : pattern.ToString();
 
-        // 2b：判据从「计数相等」改为「可见键序列未变」。
-        // 旧判据在搜索过滤掉任何一行时永远为假，节流彻底失效——实时采集下
-        // 每 33 ms 走一次 Clear + 全量重加，DataGrid 的 SelectedItem 因此每
-        // 33 ms 被清空。行选中语义（2b）在这个前提下无法成立。
+        // 2b：判据从「计数相等 + 时间窗」改为「可见键序列未变」。
+        // 旧判据的第三条是 FilteredSignals.Count == Latest.Count，只要搜索
+        // 过滤掉任何一行就永远为假，整个 AND 短路——节流彻底失效。
+        // 新判据只看「哪些行可见、顺序如何」是否变了。
         var visible = new List<SignalEntry>(Latest.Count);
         foreach (var e in Latest)
         {
@@ -149,23 +194,32 @@ Expected: FAIL，`resets` 为 3（每次 drain 一次 Reset）。
             }
         }
 
-        if (trimmed == _lastFilterPattern && SameKeysInOrder(visible, FilteredSignals))
+        var patternUnchanged = trimmed == _lastFilterPattern;
+
+        if (patternUnchanged && SameKeysInOrder(visible, FilteredSignals))
         {
-            // 键序未变：只把值变化的行原地替换。发 Replace 而不是 Reset，
-            // DataGrid 保留选中与滚动位置。
-            for (var i = 0; i < visible.Count; i++)
-            {
-                if (!ReferenceEquals(visible[i], FilteredSignals[i]))
-                    FilteredSignals[i] = visible[i];
-            }
+            // 键序未变：什么都不做。值更新由 Upsert 原地改行对象 + 属性通知
+            // 完成，表格不需要任何集合级事件，选中与滚动位置原样保留。
             return;
         }
 
         _lastFilterPattern = trimmed;
-        _lastFilterRebuildUtc = DateTime.UtcNow;
+
+        // 只有「在末尾追加」是安全的增量：既有的行对象一个都不动，选中不会丢。
+        if (patternUnchanged
+            && visible.Count > FilteredSignals.Count
+            && SameKeysInOrder(visible.GetRange(0, FilteredSignals.Count), FilteredSignals))
+        {
+            for (var i = FilteredSignals.Count; i < visible.Count; i++)
+                FilteredSignals.Add(visible[i]);
+
+            NotifyEmptyStateChanged();
+            return;
+        }
+
         FilterRebuildCount++;
 
-        // 键序变了（搜索词变化 / 行增删）：全量重建。这是唯一发 Reset 的路径。
+        // 键序变了（搜索词变化 / 行被删 / 顺序变化）：全量重建。这是唯一发 Reset 的路径。
         FilteredSignals.Clear();
         foreach (var e in visible) FilteredSignals.Add(e);
 
@@ -173,8 +227,8 @@ Expected: FAIL，`resets` 为 3（每次 drain 一次 Reset）。
     }
 
     /// <summary>
-    /// 两个序列的 (Message, Signal) 键是否逐个相同。用于判断表格结构是否变化——
-    /// SignalEntry 每 33 ms 被 Upsert 换成新对象，不能比引用。
+    /// 两个序列的 (Message, Signal) 键是否逐个相同。只比键不比引用：行对象现在
+    /// 跨 drain 稳定，但搜索词变化时两个集合仍可能持有不同实例的等价行。
     /// </summary>
     private static bool SameKeysInOrder(
         IReadOnlyList<SignalEntry> a, IReadOnlyList<SignalEntry> b)
@@ -216,26 +270,34 @@ grep -rn "_lastFilterRebuildUtc\|FilterRebuildInterval" src/ tests/
 - [ ] **Step 4: 跑测试确认通过**
 
 Run: `dotnet test tests/PeakCan.Host.App.Tests/PeakCan.Host.App.Tests.csproj --filter "FullyQualifiedName~SignalViewModelTests"`
-Expected: 全部 PASS，包括既有的 `ApplyFilter_Throttles_When_Pattern_Unchanged_And_Window_Not_Elapsed` 与 `ApplyFilter_Rebuilds_After_SearchText_Change`。
+Expected: 全部 PASS。
 
-若既有的节流测试变红，说明新判据改变了它的语义——按 §6.4 ★★ 行的裁决，旧测试钉的是错误行为，应改写该测试为「键序未变时只发 Replace」，并在 SDD 台账记 `Ruling:`。
+2026-12-01 实测：41 条中 40 条直接通过，1 条 `ApplyFilter_SearchText_Changed_Triggers_Rebuild` 变红。
+**该红是预期的语义变更**——它断言「首次 ApplyFilter 的 `FilterRebuildCount` 为 1」，
+钉的是实现细节：新实现首帧走纯追加路径（`Add`，不发 Reset），计数为 0，但用户可见行为
+（首帧后三行全部可见）不变。按 §6.4 ★★ 行裁决，改写为行为级断言（首帧 3 行 → 搜索后 1 行）。
+台账记 `Ruling:`。
 
 - [ ] **Step 5: 反向验证**
 
-把 `SameKeysInOrder(visible, FilteredSignals)` 改回 `FilteredSignals.Count == Latest.Count`，跑 Step 2 的命令，确认新测试变红。改回来，确认绿。
+把 `Latest[i].UpdateFrom(entry)` 改回 `Latest[i] = entry`，跑 Step 2 的命令，确认
+`Row_Object_Survives_Drain_When_Only_Value_Changes` 变红。改回来，确认绿。
+
+2026-12-01 实测：改回后该测试红（40/41），恢复后 41/41 绿。
 
 - [ ] **Step 6: Commit**
 
 ```bash
-git add src/PeakCan.Host.App/ViewModels/SignalViewModel/FilterFlow.cs tests/PeakCan.Host.App.Tests/ViewModels/SignalViewModelTests.cs
-git commit -m "fix(signal): stop rebuilding the filtered grid on every drain
+git add src/PeakCan.Host.App/ViewModels/SignalEntry.cs src/PeakCan.Host.App/ViewModels/SignalViewModel/FilterFlow.cs src/PeakCan.Host.App/ViewModels/SignalViewModel/FrameIngestFlow.cs src/PeakCan.Host.App/ViewModels/SignalViewModel.cs tests/PeakCan.Host.App.Tests/ViewModels/SignalViewModelTests.cs tests/PeakCan.Host.App.Tests/Views/DataGridRowStabilityTests.cs
+git commit -m "fix(signal): keep row objects stable across drains
 
 搜索过滤生效时，ApplyFilter 的节流判据 FilteredSignals.Count == Latest.Count
 永远为假，每 33 ms 全量 Clear + 重加，DataGrid 的 SelectedItem 因此每 33 ms
 被清空。2b 引入行选中后这直接让「选中一行」稳不住。
 
-判据改为按 (Message, Signal) 键序比较：键序未变只对变化的行发 Replace，
-键序变化才全量重建。"
+实测还发现：把全量重建改成 Replace 不够——DataGrid 在被选中的那一行对象被
+替换时同样清空选中。真正可行的是行对象跨 drain 稳定：Upsert 原地改值并逐字段
+发 PropertyChanged，ApplyFilter 键序未变时不发任何集合事件，纯追加时只 Add。"
 ```
 
 ---
@@ -358,7 +420,7 @@ git commit -m "feat(workspace): expose instance removal event on the controller
 **Interfaces:**
 - Consumes: 无
 - Produces:
-  - `public sealed record EvidenceRef(string SourceId, ushort ChannelHandle, ulong TimestampMicroseconds, string? ViewInstanceId, uint? FrameIdRaw = null, bool? FrameIsExtended = null, string? MessageName = null, string? SignalName = null)`
+  - `public sealed record EvidenceRef(string SourceId, ushort ChannelHandle, ulong TimestampMicroseconds, string ViewInstanceId, uint? FrameIdRaw = null, bool? FrameIsExtended = null, string? MessageName = null, string? SignalName = null)`
   - `public sealed class EvidenceSourceIdProvider { public string Current { get; } public void BeginSession(); public void EndSession(); }`
 
 - [ ] **Step 1: 写失败测试**
@@ -460,7 +522,7 @@ public sealed record EvidenceRef(
     string SourceId,
     ushort ChannelHandle,
     ulong TimestampMicroseconds,
-    string? ViewInstanceId,
+    string ViewInstanceId,
     uint? FrameIdRaw = null,
     bool? FrameIsExtended = null,
     string? MessageName = null,
@@ -495,7 +557,9 @@ git commit -m "feat(workspace): add session-scoped evidence source id and eviden
 - Produces:
   - `SignalEntry.ChannelHandle` (`ushort`)、`TimestampMicroseconds` (`ulong`)、`FrameIdRaw` (`uint`)、`FrameIsExtended` (`bool`)
   - `SignalViewModel.SelectedSignalKey` (`(string Message, string Signal)?`)，带变化通知
-  - `SignalViewModel.SelectSignalByKey(string message, string signal)` —— 供 `EvidenceLocator` 反向写，**不触发** `SelectedSignalKey` 的发布路径（抑制标志由调用方持有，见 Task 6）
+  - `SignalViewModel.SelectSignalByKey(string message, string signal)` → `bool` —— 供 `EvidenceLocator` 反向写；false 表示行级失败，调用方必须上报
+  - `SignalViewModel.ExistsInLatest(string message, string signal)` → `bool` —— 区分「被过滤」与「已不存在」
+  - `SignalViewModel.Reset()` 清空 `SelectedSignalKey`（与 `Clear` 同档）
 
 - [ ] **Step 1: 写失败测试**
 
@@ -524,6 +588,23 @@ git commit -m "feat(workspace): add session-scoped evidence source id and eviden
         vm.SelectedSignalKey.Should().Be(("M1", "Speed"),
             "选中是逻辑行，不随行对象替换而丢失");
         vm.Latest.Should().ContainSingle(e => e.Message == "M1" && e.Signal == "Speed");
+    }
+
+    /// <summary>
+    /// 2b Task 4：Reset（换 DBC）必须清掉选中键（§6.4 证据清除语义：Reset 与 Clear 同档）。
+    /// 不清的话，选中键指向上一份 DBC 才有的信号，发布者会一直报「已不存在」。
+    /// </summary>
+    [Fact]
+    public void Reset_Clears_Selected_Signal_Key()
+    {
+        var vm = new SignalViewModel();
+        var msg = Msg(0x100, "M1", Sig("Speed"));
+        vm.ApplyFrame(MakeFrame(0x100, 0x01), msg); DrainPending_ForTest(vm);
+        vm.SelectedSignalKey = ("M1", "Speed");
+
+        vm.Reset();
+
+        vm.SelectedSignalKey.Should().BeNull("换 DBC 后旧选中键指向的文档已经没了");
     }
 
     /// <summary>
@@ -574,7 +655,7 @@ Expected: 编译失败——`SelectedSignalKey`、`ChannelHandle` 等不存在�
 
 - [ ] **Step 4: `ApplyFrame` 写入帧身份**
 
-`FrameIngestFlow.cs` 里三处 `new SignalEntry { ... }`（multiplexor 一处、普通信号一处）都要补。把构造改为先取局部变量：
+`FrameIngestFlow.cs` 里**两处** `new SignalEntry { ... }`（multiplexor 一处 `:104`、普通信号一处 `:134`）都要补。把构造改为先取局部变量：
 
 ```csharp
         var channelHandle = frame.Channel.Handle;
@@ -609,6 +690,17 @@ Expected: 编译失败——`SelectedSignalKey`、`ChannelHandle` 等不存在�
     private (string Message, string Signal)? _selectedSignalKey;
 
     /// <summary>
+    /// 2b：<see cref="Reset"/>（换 DBC）必须同时清掉选中键。
+    /// <para>
+    /// 不清的话，选中键会指向上一份 DBC 里才有的信号——新 DBC 的表格里
+    /// 找不到它，发布者会报「已不存在」，但用户看到的是「我明明清空了表格，
+    /// 为什么还提示上一个信号的问题」。子 spec §6.4 证据清除语义表：
+    /// `Reset` 与 `Clear` 同档。
+    /// </para>
+    /// </summary>
+    private void ClearSelectionOnReset() => SelectedSignalKey = null;
+
+    /// <summary>
     /// 按选中键查找当前行。找不到返回 null（行可能被搜索过滤移出，或被 Reset 清掉）。
     /// 视图用它把 <see cref="SelectedSignalKey"/> 同步回 <c>DataGrid.SelectedItem</c>。
     /// </summary>
@@ -637,6 +729,26 @@ Expected: 编译失败——`SelectedSignalKey`、`ChannelHandle` 等不存在�
         }
         return false;
     }
+
+    /// <summary>
+    /// 该键对应的信号是否还在 <see cref="Latest"/> 里（但可能被搜索过滤掉）。
+    /// 定位失败时用它区分「被过滤」与「已不存在」——两种给用户的文案不同。
+    /// </summary>
+    public bool ExistsInLatest(string message, string signal)
+    {
+        foreach (var e in Latest)
+            if (e.Message == message && e.Signal == signal) return true;
+        return false;
+    }
+```
+
+`SelectSignalByKey` 返回 false 表示**行级失败**，调用方必须上报原因、不得静默丢弃返回值（子 spec §8）。
+
+**`Reset()` 里要调 `ClearSelectionOnReset()`。** 在 `SelectionFlow.cs` 的 `Reset()` 方法末尾（`NotifyEmptyStateChanged()` 之后）加一行：
+
+```csharp
+        // 2b：换 DBC 后旧的选中键指向上一份文档才有的信号，必须一并清掉。
+        ClearSelectionOnReset();
 ```
 
 - [ ] **Step 6: 视图把 DataGrid 选中同步到 VM**
@@ -1039,11 +1151,60 @@ public sealed class WorkspaceContext
     /// <summary>已进入 unresolved 的 sourceId 集合（源卸载/删除）。</summary>
     public IReadOnlyCollection<string> Unresolved => _unresolved;
 
+    /// <summary>
+    /// 最近一次定位失败的原因；null 表示上次定位成功或还没定位过。
+    /// <para>
+    /// <b>与 <see cref="Unresolved"/> 是两个层级。</b><see cref="Unresolved"/> 是源级
+    /// （会话断开、文件删除，影响该源全部证据）；本属性是帧级/行级（DBC 未加载、
+    /// ID 不在 DBC、行被过滤掉），只影响这一次定位。把帧级失败写进 unresolved
+    /// 会让同源其它合法证据一起失效（子 spec §6.4「定位失败的两个层级」）。
+    /// </para>
+    /// </summary>
+    public string? LastLocateFailure { get; private set; }
+
+    /// <summary>定位失败原因变化。参数为新的原因；定位成功时传 null。</summary>
+    public event Action<string?>? LocateFailureChanged;
+
     /// <summary>发布 Trace 侧选中。发布者调用。</summary>
     public void PublishTraceEvidence(EvidenceRef evidence) => Publish(evidence);
 
     /// <summary>发布 Signal 侧选中。发布者调用。</summary>
     public void PublishSignalEvidence(EvidenceRef evidence) => Publish(evidence);
+
+    /// <summary>
+    /// 广播「无选中」。视图侧清空选中（`Clear`、右键空白区）时必须调用，
+    /// 不能靠发布者静默跳过——那会让 context 留着旧证据，两边脱节。
+    /// <para>
+    /// <b>不受 <see cref="SuppressBroadcast"/> 抑制。</b>抑制是为了打断
+    /// 「定位器写选中 → 发布者再发 → 定位器再写」的循环；而「无选中」这条
+    /// 不可能成环——定位器收到 null 直接 return（见 <c>OnSelectedEvidenceChanged</c>
+    /// 的首行）。把它也抑制掉，等于在定位过程中让清空信号丢失，留下
+    /// 「对方还亮着」的残留状态。
+    /// </para>
+    /// </summary>
+    public void ClearSelectedEvidence()
+    {
+        SelectedEvidence = null;
+        // 选中都没了，上一次定位失败的文案也不该继续挂着——它描述的是
+        // 「为什么这条选中没定位成功」，选中没了就失去所指。
+        ClearLocateFailure();
+        SelectedEvidenceChanged?.Invoke(null);
+    }
+
+    /// <summary>上报一次帧级/行级定位失败。不写 unresolved。</summary>
+    public void ReportLocateFailure(string reason)
+    {
+        LastLocateFailure = reason;
+        LocateFailureChanged?.Invoke(reason);
+    }
+
+    /// <summary>定位成功，清掉上次的失败原因。</summary>
+    public void ClearLocateFailure()
+    {
+        if (LastLocateFailure is null) return;
+        LastLocateFailure = null;
+        LocateFailureChanged?.Invoke(null);
+    }
 
     /// <summary>
     /// 在抑制广播的范围内执行 <paramref name="action"/>。
@@ -1079,8 +1240,16 @@ public sealed class WorkspaceContext
 
     private void Publish(EvidenceRef evidence)
     {
-        SelectedEvidence = evidence;
+        // 抑制期间整条广播「当作没发生」——连状态都不写。
+        // 若只吞事件仍写 SelectedEvidence，定位器写对方 VM 触发的那次
+        // 回环广播会把 context 的证据方向覆盖成对方侧，与「这次写入不算数」
+        // 的语义相反（子 spec §9.1#9）。
         if (_broadcastSuppressed > 0) return;
+
+        // 注意这里**不检查** IsUnresolved：源失效后用户仍可选中它的帧，
+        // 那条选中就是「当前证据」，只是定位器不会拿它去定位。
+        // 源失效 ≠ 证据不可产生，只等于「不要再跟着它跳」（§6.4 裁决）。
+        SelectedEvidence = evidence;
         SelectedEvidenceChanged?.Invoke(evidence);
     }
 }
@@ -1127,7 +1296,15 @@ public sealed class TraceSelectionPublisher : IDisposable
     private void OnVmPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (_disposed || e.PropertyName != nameof(TraceViewModel.SelectedEntry)) return;
-        if (_vm.SelectedEntry is not { } entry) return;
+
+        // null 也必须广播。Clear()、右键空白区（TraceView.xaml.cs:88）都会把
+        // SelectedEntry 置 null；若在这里静默 return，context 会留着上一条证据，
+        // Signal 侧仍显示已定位，而 Trace 侧其实已经没有选中——两边脱节。
+        if (_vm.SelectedEntry is not { } entry)
+        {
+            _context.ClearSelectedEvidence();
+            return;
+        }
 
         // Trace 侧证据只有帧坐标，没有信号名——Signal 侧定位时由定位器查 DBC 补全。
         _context.PublishTraceEvidence(new EvidenceRef(
@@ -1182,9 +1359,28 @@ public sealed class SignalSelectionPublisher : IDisposable
     private void OnVmPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (_disposed || e.PropertyName != nameof(SignalViewModel.SelectedSignalKey)) return;
-        if (_vm.SelectedSignalKey is not { } key) return;
-        if (_vm.FindByKey(key) is not { } row) return;
 
+        // null 也必须广播，理由同 TraceSelectionPublisher：Reset（换 DBC）会清空
+        // 选中，静默跳过会让 context 留着旧证据。
+        if (_vm.SelectedSignalKey is not { } key)
+        {
+            _context.ClearSelectedEvidence();
+            return;
+        }
+
+        // 键在 Latest 里但不在 FilteredSignals 里（被搜索过滤掉）：这是行级失败，
+        // 上报原因但不动 unresolved。键连 Latest 里都没有（Reset 刚清过）：同样是
+        // 行级失败，文案不同。
+        if (_vm.FindByKey(key) is not { } row)
+        {
+            _context.ReportLocateFailure(
+                _vm.ExistsInLatest(key.Message, key.Signal)
+                    ? $"信号 {key.Message}.{key.Signal} 被搜索过滤掉，不在当前表格中"
+                    : $"信号 {key.Message}.{key.Signal} 已不存在（DBC 可能已更换）");
+            return;
+        }
+
+        _context.ClearLocateFailure();
         _context.PublishSignalEvidence(new EvidenceRef(
             _sourceId.Current,
             row.ChannelHandle,
@@ -1238,13 +1434,25 @@ public sealed class EvidenceLocator : IDisposable
 
     private void OnSelectedEvidenceChanged(EvidenceRef? evidence)
     {
-        if (_disposed || evidence is null) return;
+        if (_disposed) return;
+
+        // null = 源视图清空了选中（Clear / 右键空白区 / Reset）。
+        // 必须把对方的选中一起清掉，否则界面上还亮着上一行，用户以为还在定位。
+        if (evidence is null)
+        {
+            _context.SuppressBroadcast(() =>
+            {
+                _trace.SelectedEntry = null;
+                _signal.SelectedSignalKey = null;
+            });
+            _context.ClearLocateFailure();
+            return;
+        }
+
         if (_context.IsUnresolved(evidence)) return;
 
-        // 证据是否已带信号名，决定方向。注意：不能只看 MessageName——
-        // LocateSignal 补全后写回的证据两个字段都有，若再触发一次会被
-        // 误判成 Signal→Trace 方向，把 Trace 选中改成刚定位的那一帧。
-        // 用 TimestampMicroseconds 与当前选中做同值判断，见下。
+        // 方向按 SignalName 有无判定。LocateSignal 补全后不会再写回带信号名的证据，
+        // 所以不存在「补全证据再被当成 Signal→Trace」的循环。
         if (evidence.SignalName is not null)
         {
             LocateTrace(evidence);
@@ -1257,21 +1465,41 @@ public sealed class EvidenceLocator : IDisposable
     private void LocateSignal(EvidenceRef evidence)
     {
         // Trace 侧只给了帧坐标，要靠 DBC 把 CanId 映射成消息名。
-        // DBC 未加载时无法判定——按 §8 错误表显式记录，不静默跳过。
+        // 失败是**帧级**，不是源级——不能写 unresolved（那会让同源的其它帧一起失效）。
         if (!_trace.TryResolveMessage(evidence.FrameIdRaw ?? 0, evidence.FrameIsExtended ?? false,
-                                      out var message))
+                                      out var message, out var dbcFailure))
         {
-            _context.MarkUnresolved(evidence.SourceId);
+            // TryResolveMessage 契约：返回 false 时 failureReason 必非 null。
+            // 用 ?? 兜底而不是 !，避免契约被破坏时抛 NullReferenceException 掩盖真因。
+            _context.ReportLocateFailure(dbcFailure ?? "无法把帧映射到 DBC 消息");
             return;
         }
 
         // 消息里的第一个信号作为落点（本批只做单信号定位，多信号选择属后续）。
-        if (message.Signals.Count == 0) return;
+        if (message.Signals.Count == 0)
+        {
+            _context.ReportLocateFailure($"报文 {message.Name} 没有信号，无法定位");
+            return;
+        }
         var signalName = message.Signals[0].Name;
 
         // 抑制放在 context 的 Publish 出口：写 VM 选中会触发 SignalSelectionPublisher
         // → context.Publish，不抑制就是 A→B→A。
-        _context.SuppressBroadcast(() => _signal.SelectSignalByKey(message.Name, signalName));
+        bool found = false;
+        _context.SuppressBroadcast(() => found = _signal.SelectSignalByKey(message.Name, signalName));
+
+        if (!found)
+        {
+            // 行级失败。两种情形文案必须不同——「被过滤」用户去清搜索词就好，
+            // 「还没解码」用户要等帧或检查连接（子 spec §6.4 三档表）。
+            _context.ReportLocateFailure(
+                _signal.ExistsInLatest(message.Name, signalName)
+                    ? $"信号 {message.Name}.{signalName} 被搜索过滤掉，不在当前表格中"
+                    : $"信号 {message.Name}.{signalName} 尚未出现在表格中（可能还没收到对应帧）");
+            return;
+        }
+
+        _context.ClearLocateFailure();
     }
 
     private void LocateTrace(EvidenceRef evidence)
@@ -1285,14 +1513,31 @@ public sealed class EvidenceLocator : IDisposable
 
             // 同值不写：SelectedEntry 已经是它时，赋值不会发 PropertyChanged，
             // 但更关键的是不要制造「定位器写回 = 新选中」的假象。
-            if (ReferenceEquals(_trace.SelectedEntry, entry)) return;
+            // 短路前也要清失败原因——这次定位其实是成功的，上次的失败文案不该留着。
+            if (ReferenceEquals(_trace.SelectedEntry, entry))
+            {
+                _context.ClearLocateFailure();
+                return;
+            }
 
             _context.SuppressBroadcast(() => _trace.SelectedEntry = entry);
+            _context.ClearLocateFailure();
             return;
         }
 
-        // 找不到：原帧已被 MaxRows 淘汰，证据进 unresolved，不滚到近似帧（§8）。
-        _context.MarkUnresolved(evidence.SourceId);
+        // 找不到：帧级失败，不写 unresolved，不滚到近似帧（§8）。
+        // 「已被淘汰」和「尚未收到」要分开说——前者等不回来，后者等等就有。
+        // 判据：Entries 里同 ID + 同通道的行还在，且它们的时间戳都比目标新，
+        // 说明目标帧曾经存在过、被 FIFO 挤掉了；否则是还没到。
+        var evicted = _trace.Entries.Any(e =>
+            !e.IsEvicted
+            && e.Id.Raw == (evidence.FrameIdRaw ?? 0)
+            && e.Channel.Handle == evidence.ChannelHandle
+            && e.Timestamp.TotalMicroseconds > evidence.TimestampMicroseconds);
+
+        _context.ReportLocateFailure(evicted
+            ? "原帧已被 MaxRows 淘汰，不在 Trace 窗口中"
+            : "原帧尚未出现在 Trace 窗口中（可能还没收到）");
     }
 
     public void Dispose()
@@ -1335,7 +1580,7 @@ VM 不引用 WorkspaceContext——适配器在组合根接线。"
 
 **Interfaces:**
 - Consumes: Task 6 的 `EvidenceLocator`
-- Produces: `TraceViewModel.TryResolveMessage(uint frameIdRaw, bool isExtended, out Message message)`
+- Produces: `TraceViewModel.TryResolveMessage(uint frameIdRaw, bool isExtended, out Message message, out string? failureReason)` —— `failureReason` 区分「DBC 未加载」与「ID 不在 DBC 中」两种帧级失败
 
 - [ ] **Step 1: 写失败测试**
 
@@ -1372,15 +1617,17 @@ VM 不引用 WorkspaceContext——适配器在组合根接线。"
 
         var vm = new TraceViewModel(dbc);
 
-        vm.TryResolveMessage(0x100, isExtended: false, out var msg).Should().BeTrue();
+        vm.TryResolveMessage(0x100, isExtended: false, out var msg, out var reason).Should().BeTrue();
         msg.Name.Should().Be("M1");
+        reason.Should().BeNull("成功时没有失败原因");
     }
 
     [Fact]
     public void TryResolveMessage_Returns_False_When_Dbc_Missing()
     {
         var vm = new TraceViewModel(dbc: null);
-        vm.TryResolveMessage(0x100, isExtended: false, out _).Should().BeFalse();
+        vm.TryResolveMessage(0x100, isExtended: false, out _, out var reason).Should().BeFalse();
+        reason.Should().Contain("未加载 DBC");
     }
 
     /// <summary>
@@ -1394,7 +1641,7 @@ VM 不引用 WorkspaceContext——适配器在组合根接线。"
         dbc.SetCurrentForTests(Doc(Message(0x18FF50E5u | 0x80000000u, "Ext", Sig("X"))));
 
         var vm = new TraceViewModel(dbc);
-        vm.TryResolveMessage(0x18FF50E5u, isExtended: true, out var msg).Should().BeTrue();
+        vm.TryResolveMessage(0x18FF50E5u, isExtended: true, out var msg, out _).Should().BeTrue();
         msg.Name.Should().Be("Ext");
     }
 ```
@@ -1417,17 +1664,60 @@ Expected: 编译失败。
     /// <see cref="DbcDocument.MessagesById"/> 的键是合并了 IDE 位的 32 位 ID
     /// （扩展帧 bit31 为 1）。裸 29 位 ID 必须先补位，否则永远查不到。
     /// </para>
+    /// <para>
+    /// <b>两种失败必须分开报</b>（子 spec §8）：「DBC 未加载」与「ID 不在 DBC 中」
+    /// 是用户能采取不同行动的两件事——前者去加载 DBC，后者去检查选错了哪一帧。
+    /// 合并成一句「找不到」等于没说。
+    /// </para>
     /// </summary>
-    public bool TryResolveMessage(uint frameIdRaw, bool isExtended, out Message message)
+    /// <param name="failureReason">失败原因；成功时为 null。</param>
+    public bool TryResolveMessage(
+        uint frameIdRaw, bool isExtended, out Message message, out string? failureReason)
     {
         message = null!;
         var doc = _dbcService?.Current;
-        if (doc is null) return false;
+        if (doc is null)
+        {
+            failureReason = "未加载 DBC，无法把帧映射到信号";
+            return false;
+        }
 
         var key = isExtended ? frameIdRaw | 0x80000000u : frameIdRaw;
-        if (!doc.MessagesById.TryGetValue(key, out var found)) return false;
+        if (!doc.MessagesById.TryGetValue(key, out var found))
+        {
+            failureReason = $"帧 ID 0x{frameIdRaw:X} 不在当前 DBC 中";
+            return false;
+        }
+
         message = found;
+        failureReason = null;
         return true;
+    }
+```
+
+**改签名会波及 Task 6 的调用点**——`LocateSignal` 里要接 `out var dbcFailure`。两者一起改，不要留半截。
+
+- [ ] **Step 3b: 补两种失败各自的测试**
+
+```csharp
+    /// <summary>
+    /// 2b §9.1#11：两种 DBC 失败原因必须不同。合并成一句等于没说——
+    /// 「去加载 DBC」和「检查选错了哪一帧」是两个完全不同的用户动作。
+    /// </summary>
+    [Fact]
+    public void TryResolveMessage_Reports_Distinct_Reasons()
+    {
+        var noDbc = new TraceViewModel(dbc: null);
+        noDbc.TryResolveMessage(0x100, false, out _, out var r1).Should().BeFalse();
+        r1.Should().Contain("未加载 DBC");
+
+        var dbc = new DbcService();
+        dbc.SetCurrentForTests(Doc(Message(0x200, "Other", Sig("X"))));
+        var withDbc = new TraceViewModel(dbc);
+        withDbc.TryResolveMessage(0x100, false, out _, out var r2).Should().BeFalse();
+        r2.Should().Contain("0x100").And.Contain("不在当前 DBC 中");
+
+        r1.Should().NotBe(r2);
     }
 ```
 
@@ -1637,13 +1927,14 @@ git commit -m "feat(workspace): wire shared context into the shell composition r
 追加到 `EvidenceLocatorTests.cs`（复用 Task 6 里已建的 `Rig` / `NewRig` / `Doc` / `Msg` / `Sig` / `Frame` / `Entry`）：
 
 ```csharp
+    // ============ §9.1#11：帧级/行级失败不得写进 unresolved ============
+
     /// <summary>
-    /// 2b §9.1#13：DBC 未加载时 Trace→Signal 不可判定，必须显式标记，不静默跳过。
-    /// 注意：这里必须绕过 TraceSelectionPublisher 直接发证据——发布者本身不查 DBC，
-    /// 它只转坐标；查表失败发生在定位器里。
+    /// 2b §9.1#11-a：DBC 未加载 → 帧级失败，给出原因，**不写 unresolved**。
+    /// 写 unresolved 会让同源的其它合法证据一起失效。
     /// </summary>
     [Fact]
-    public void Locate_Without_Dbc_Reports_Reason()
+    public void Locate_Without_Dbc_Reports_Reason_But_Not_Unresolved()
     {
         using var rig = NewRig();   // 无 DBC
 
@@ -1652,31 +1943,226 @@ git commit -m "feat(workspace): wire shared context into the shell composition r
             FrameIdRaw: 0x100, FrameIsExtended: false));
 
         rig.Signal.SelectedSignalKey.Should().BeNull("DBC 未加载，不知道要定位到哪个信号");
-        rig.Context.Unresolved.Should().Contain(rig.SourceId.Current,
-            "不可判定必须显式记录，不得静默");
+        rig.Context.LastLocateFailure.Should().Contain("未加载 DBC");
+        rig.Context.Unresolved.Should().BeEmpty(
+            "帧级失败不得写源级 unresolved——同源其它帧还是好的");
     }
 
     /// <summary>
-    /// 2b §9.1#11：原帧被 FIFO 淘汰后，Signal→Trace 定位进 unresolved，不滚到近似帧。
+    /// 2b §9.1#11-b：ID 不在 DBC 中 → 帧级失败，原因与「未加载 DBC」不同。
     /// </summary>
     [Fact]
-    public void Locate_Trace_When_Frame_Evicted_Goes_Unresolved()
+    public void Locate_With_Unknown_Id_Reports_Distinct_Reason()
+    {
+        using var rig = NewRig(Doc(Msg(0x200, "Other", Sig("X"))));
+
+        rig.Context.PublishTraceEvidence(new EvidenceRef(
+            rig.SourceId.Current, 0x51, 1_000_000UL, "trace",
+            FrameIdRaw: 0x100, FrameIsExtended: false));
+
+        rig.Context.LastLocateFailure.Should().Contain("0x100").And.Contain("不在当前 DBC 中");
+        rig.Context.LastLocateFailure.Should().NotContain("未加载");
+        rig.Context.Unresolved.Should().BeEmpty();
+    }
+
+    /// <summary>
+    /// 2b §9.1#11-c：DBC 里有这个报文，但报文没有任何信号 → 帧级失败。
+    /// 与「ID 不在 DBC」不同：ID 是认识的，只是它解不出信号。
+    /// </summary>
+    [Fact]
+    public void LocateSignal_Message_Without_Signals_Reports_Frame_Level_Failure()
+    {
+        using var rig = NewRig(Doc(Msg(0x100, "Empty", Array.Empty<Signal>())));
+
+        rig.Context.PublishTraceEvidence(new EvidenceRef(
+            rig.SourceId.Current, 0x51, 1_000_000UL, "trace",
+            FrameIdRaw: 0x100, FrameIsExtended: false));
+
+        rig.Signal.SelectedSignalKey.Should().BeNull();
+        rig.Context.LastLocateFailure.Should().Contain("Empty").And.Contain("没有信号");
+        rig.Context.Unresolved.Should().BeEmpty();
+    }
+
+    /// <summary>
+    /// 2b §9.1#11-c：**走 Trace → Signal 定位路径**，目标行被搜索过滤掉。
+    /// <para>
+    /// 这条必须从 <see cref="EvidenceLocator.LocateSignal"/> 进入——它测的是
+    /// <c>SelectSignalByKey</c> 返回 false 那一支。若写成「Signal 自己选了一个
+    /// 被过滤的行」，走的是 SignalSelectionPublisher，覆盖的是另一条分支，
+    /// 定位器里的行级失败分支就零覆盖了。
+    /// </para>
+    /// </summary>
+    [Fact]
+    public void LocateSignal_Target_Row_Filtered_Out_Reports_Row_Level_Failure()
+    {
+        using var rig = NewRig(Doc(Msg(0x100, "M1", Sig("Speed"), Sig("Rpm"))));
+
+        var msg = Msg(0x100, "M1", Sig("Speed"), Sig("Rpm"));
+        rig.Signal.ApplyFrame(Frame(0x100, 1), msg);
+        rig.Signal.DrainPendingForTest();
+
+        // 过滤掉 Rpm，只留 Speed。定位器会选中消息里的第一个信号（Speed），
+        // 所以要让 Speed 被过滤掉才能命中失败分支——改成过滤 Speed。
+        rig.Signal.SearchText = "Rpm";
+
+        rig.Context.PublishTraceEvidence(new EvidenceRef(
+            rig.SourceId.Current, 0x51, 1_000_000UL, "trace",
+            FrameIdRaw: 0x100, FrameIsExtended: false));
+
+        rig.Signal.SelectedSignalKey.Should().BeNull("目标行不在 FilteredSignals 里");
+        rig.Context.LastLocateFailure.Should().Contain("被搜索过滤");
+        rig.Context.LastLocateFailure.Should().NotContain("尚未出现在表格中",
+            "被过滤和还没解码是两回事，文案不能混");
+        rig.Context.Unresolved.Should().BeEmpty("行级失败不得写源级 unresolved");
+    }
+
+    /// <summary>
+    /// 2b §9.1#11-d：**走 Trace → Signal 定位路径**，DBC 有该消息但表格里还没有该行
+    /// （帧还没解码出来）。文案与「被过滤」不同。
+    /// </summary>
+    [Fact]
+    public void LocateSignal_Target_Row_Not_Yet_Decoded_Reports_Distinct_Failure()
     {
         using var rig = NewRig(Doc(Msg(0x100, "M1", Sig("Speed"))));
 
-        // 不给 Trace 放帧——证据指向的时间戳在 Entries 里找不到
+        // 不给 Signal 推任何帧——表格是空的，但 DBC 里有 M1.Speed
+        rig.Context.PublishTraceEvidence(new EvidenceRef(
+            rig.SourceId.Current, 0x51, 1_000_000UL, "trace",
+            FrameIdRaw: 0x100, FrameIsExtended: false));
+
+        rig.Signal.SelectedSignalKey.Should().BeNull();
+        rig.Context.LastLocateFailure.Should().Contain("尚未出现在表格中");
+        rig.Context.Unresolved.Should().BeEmpty();
+    }
+
+    /// <summary>
+    /// 2b §9.1#11-f：**Trace 侧帧级失败**——Signal 选中行反查 Trace，但目标帧不在
+    /// Entries 里。「尚未收到」与「已被淘汰」文案必须不同（子 spec §6.4 三档表）。
+    /// </summary>
+    [Fact]
+    public void LocateTrace_Missing_Frame_Reports_Not_Yet_Received()
+    {
+        using var rig = NewRig(Doc(Msg(0x100, "M1", Sig("Speed"))));
+
+        // Trace 里没有任何帧
         rig.Context.PublishSignalEvidence(new EvidenceRef(
-            rig.SourceId.Current, 0x51, 999_999UL, "signal.data",
+            rig.SourceId.Current, 0x51, 1_000_000UL, "signal.data",
             FrameIdRaw: 0x100, FrameIsExtended: false,
             MessageName: "M1", SignalName: "Speed"));
 
-        rig.Trace.SelectedEntry.Should().BeNull("原帧不在 Entries 里，不得选近似帧");
+        rig.Trace.SelectedEntry.Should().BeNull();
+        rig.Context.LastLocateFailure.Should().Contain("尚未出现在 Trace 窗口中");
+        rig.Context.LastLocateFailure.Should().NotContain("已被 MaxRows 淘汰");
+        rig.Context.Unresolved.Should().BeEmpty("帧级失败不得写源级 unresolved");
+    }
+
+    /// <summary>
+    /// 2b §9.1#11-g：目标帧**已被淘汰**——Trace 里有同 ID 同通道、但时间戳更新的行，
+    /// 说明目标帧曾经存在过、被 FIFO 挤掉了。文案区别于「尚未收到」。
+    /// </summary>
+    [Fact]
+    public void LocateTrace_Evicted_Frame_Reports_Eviction()
+    {
+        using var rig = NewRig(Doc(Msg(0x100, "M1", Sig("Speed"))));
+
+        // Trace 里放一帧更新的（时间戳 2s），证据指向更早的 1s —— 说明 1s 那帧已被挤掉
+        rig.Trace.AppendBatchCore(new[]
+        {
+            new CanFrame(new CanId(0x100, FrameFormat.Standard), new byte[] { 0x02 },
+                         FrameFlags.None, new ChannelId(0x51),
+                         Timestamp.FromMicroseconds(2_000_000UL)),
+        });
+
+        rig.Context.PublishSignalEvidence(new EvidenceRef(
+            rig.SourceId.Current, 0x51, 1_000_000UL, "signal.data",
+            FrameIdRaw: 0x100, FrameIsExtended: false,
+            MessageName: "M1", SignalName: "Speed"));
+
+        rig.Trace.SelectedEntry.Should().BeNull("不得滚到近似帧");
+        rig.Context.LastLocateFailure.Should().Contain("已被 MaxRows 淘汰");
+        rig.Context.Unresolved.Should().BeEmpty();
+    }
+
+    /// <summary>
+    /// 2b §9.1#11-e：Signal 行被 Reset（换 DBC）清掉 → 行级失败，文案与「被过滤」不同。
+    /// <para>
+    /// 这条测的是 Signal 侧发布者自身的检测（Reset 后选中键指向的文档已没了），
+    /// 与上面两条的定位器路径互补。
+    /// </para>
+    /// </summary>
+    [Fact]
+    public void Locate_Signal_Row_After_Reset_Reports_Distinct_Failure()
+    {
+        using var rig = NewRig();
+
+        var msg = Msg(0x100, "M1", Sig("Speed"));
+        rig.Signal.ApplyFrame(Frame(0x100, 1), msg);
+        rig.Signal.DrainPendingForTest();
+
+        rig.Signal.Reset();                  // 换 DBC 走 Reset
+        rig.Signal.SelectedSignalKey = ("M1", "Speed");
+
+        rig.Context.LastLocateFailure.Should().Contain("已不存在");
+        rig.Context.Unresolved.Should().BeEmpty();
+    }
+
+    // ============ §9.1#12：源级 unresolved 只由源卸载触发 ============
+
+    /// <summary>
+    /// 2b §9.1#12：源级 unresolved 只由源卸载/删除触发，与帧级失败严格分开。
+    /// <para>
+    /// 断言用「广播前后 LastLocateFailure 不变」而不是「为 null」——后者在一个
+    /// 新装置里恒真，证不了「这次没产生帧级失败」。这里先制造一次真实的帧级失败，
+    /// 再证明源级跳过不会覆盖它。
+    /// </para>
+    /// </summary>
+    [Fact]
+    public void Source_Unload_Marks_Unresolved_And_Blocks_Locating()
+    {
+        // 先用一个没有 DBC 的装置制造一次帧级失败
+        using var rig = NewRig();
+
+        rig.Context.PublishTraceEvidence(new EvidenceRef(
+            rig.SourceId.Current, 0x51, 1_000_000UL, "trace",
+            FrameIdRaw: 0x100, FrameIsExtended: false));
+        rig.Context.LastLocateFailure.Should().Contain("未加载 DBC");
+        var failureBefore = rig.Context.LastLocateFailure;
+
+        // 源卸载后再发证据：locator 应直接跳过，不改动失败原因
+        rig.Context.MarkUnresolved(rig.SourceId.Current);
         rig.Context.Unresolved.Should().Contain(rig.SourceId.Current);
+
+        rig.Context.PublishTraceEvidence(new EvidenceRef(
+            rig.SourceId.Current, 0x51, 2_000_000UL, "trace",
+            FrameIdRaw: 0x101, FrameIsExtended: false));
+
+        rig.Context.LastLocateFailure.Should().Be(failureBefore,
+            "源级 unresolved 的证据直接跳过定位，不产生也不清除帧级失败");
+    }
+
+    /// <summary>
+    /// 2b §6.4「源失效时证据保留」：`MarkUnresolved` 不得清空 `SelectedEvidence`。
+    /// §7.1 的原文是「停止跟随」，不是「忘掉」——用户还要能追查「我上次选的是哪一帧」。
+    /// </summary>
+    [Fact]
+    public void MarkUnresolved_Keeps_Selected_Evidence()
+    {
+        using var rig = NewRig(Doc(Msg(0x100, "M1", Sig("Speed"))));
+
+        rig.Trace.SelectedEntry = Entry(0x100, 0x51, 1_000_000UL);
+        var evidence = rig.Context.SelectedEvidence;
+        evidence.Should().NotBeNull();
+
+        rig.Context.MarkUnresolved(rig.SourceId.Current);
+
+        rig.Context.SelectedEvidence.Should().BeSameAs(evidence,
+            "源失效只是停止跟随，证据本身要留着供用户追查");
+        rig.Context.IsUnresolved(evidence!).Should().BeTrue("但要能查出来它已失效");
     }
 
     /// <summary>
     /// 2b §9.1#12：sourceId 与 viewInstanceId 不同域。
-    /// 同一 sourceId 下两个视图发的证据，viewInstanceId 各自正确。
+    /// 同一 sourceId 下 Trace 与 Signal 两个视图发的证据，viewInstanceId 各自正确。
     /// </summary>
     [Fact]
     public void Evidence_Carries_Source_Id_And_View_Instance_Id_Separately()
@@ -1699,6 +2185,35 @@ git commit -m "feat(workspace): wire shared context into the shell composition r
         seen[1].SourceId.Should().Be(rig.SourceId.Current, "同一连接 = 同一 sourceId");
         seen[1].ViewInstanceId.Should().Be("signal.data", "发布者身份不同");
     }
+
+    // ============ §9.1#13：Clear / 右键空白区必须广播「无选中」 ============
+
+    /// <summary>
+    /// 2b §9.1#13：Trace 选中被清空时 context 必须同步清空。
+    /// 发布者若写成 `if (SelectedEntry is not { } e) return;`，这里会红——
+    /// context 留着旧证据，Signal 侧仍显示已定位，两边脱节。
+    /// </summary>
+    [Fact]
+    public void Clearing_Trace_Selection_Clears_Context_Evidence()
+    {
+        using var rig = NewRig(Doc(Msg(0x100, "M1", Sig("Speed"))));
+
+        var msg = Msg(0x100, "M1", Sig("Speed"));
+        rig.Signal.ApplyFrame(Frame(0x100, 1), msg);
+        rig.Signal.DrainPendingForTest();
+
+        rig.Trace.SelectedEntry = Entry(0x100, 0x51, 1_000_000UL);
+        rig.Context.SelectedEvidence.Should().NotBeNull();
+        rig.Signal.SelectedSignalKey.Should().Be(("M1", "Speed"), "Trace 选中已把 Signal 定位过去");
+
+        // 等价于 Clear() 或右键空白区：视图把 SelectedItem 置 null → VM 置 null
+        rig.Trace.SelectedEntry = null;
+
+        rig.Context.SelectedEvidence.Should().BeNull(
+            "Trace 侧选中没了，context 必须同步清空，否则 Signal 侧仍显示已定位");
+        rig.Signal.SelectedSignalKey.Should().BeNull(
+            "对方视图的选中也要一起清掉——只清 context 不清对方，界面上还亮着");
+    }
 ```
 
 - [ ] **Step 2: 跑测试，逐条确认**
@@ -1720,6 +2235,31 @@ Expected: 0 warnings / 0 errors。
 
 在 SDD 台账写一张表：spec 条目 → 对应测试方法名 → 绿/红。**任何一条没有对应测试的，标「未覆盖」并说明原因**，不得含糊带过。
 
+对照表必须覆盖这 10 条（#7–#16），特别注意：
+
+- **#11 有八个场景**，对应八条测试：
+  - 帧级（Trace→Signal）：`Locate_Without_Dbc_Reports_Reason_But_Not_Unresolved`、
+    `Locate_With_Unknown_Id_Reports_Distinct_Reason`、
+    `LocateSignal_Message_Without_Signals_Reports_Frame_Level_Failure`。
+  - 行级（Trace→Signal）：`LocateSignal_Target_Row_Filtered_Out_Reports_Row_Level_Failure`、
+    `LocateSignal_Target_Row_Not_Yet_Decoded_Reports_Distinct_Failure`。
+  - 帧级（Signal→Trace）：`LocateTrace_Missing_Frame_Reports_Not_Yet_Received`、
+    `LocateTrace_Evicted_Frame_Reports_Eviction`。
+  - 行级（Signal 侧）：`Locate_Signal_Row_After_Reset_Reports_Distinct_Failure`。
+  **七条都要在，且每条断言 `Unresolved.Should().BeEmpty()`。**
+- **#12 有两条**（源卸载进 unresolved / sourceId 与 viewInstanceId 分域），
+  对应 `Source_Unload_Marks_Unresolved_And_Blocks_Locating`、
+  `Evidence_Carries_Source_Id_And_View_Instance_Id_Separately`。
+- **#13** 对应 `Clearing_Trace_Selection_Clears_Context_Evidence`。
+- **#14** 对应 `Selected_Key_Survives_Drain`（Task 4）。
+- **#15/#16** 对应 Task 1 的 `FilteredSignals_Does_Not_Reset_When_Filter_Is_Active_Across_Drains`
+  与 Task 4 的 `Selected_Key_Survives_Drain`（后者同时覆盖 #14 与 #16 的行为侧）。
+
+**2026-12-01 实施结果**：覆盖对照表已写入 SDD 台账（`progress.md` 的「Task 9: 覆盖对照表」节）。
+18 条逐项绿，两处缺口显式标注：R-7（#8 无独立的 Signal→Trace 正向落点断言，本批不补）、
+R-6（`OnViewInstanceRemoved` 的两个 case 当前无产品触发点，已用 `Publisher_Bearing_Views_Currently_Have_No_Remove_Policy`
+钉成缺口断言）。行号漂移 13 条按提取器实际输出批量更新，未手算。
+
 - [ ] **Step 6: Commit**
 
 ```bash
@@ -1736,6 +2276,9 @@ git commit -m "test(workspace): cover 2b acceptance items end to end"
 3. [ ] 反向定位后，两端选中都稳定（不再互相触发、不闪烁）。
 4. [ ] 在 Signal Data 输入搜索词过滤掉部分行，选中一行，观察 5 秒 → 选中不消失（Task 1 的修复）。
 5. [ ] 不加载 DBC 时在 Trace 选中一帧 → 界面明确说明「未加载 DBC，无法定位信号」，不是静默无反应。
+   随后加载一个**不含该帧 ID** 的 DBC 再试 → 提示变成「该报文不在当前 DBC 中」，两句文案不同。
 6. [ ] 断开连接 → 证据进 unresolved，界面显示缺失原因；重连后重新选中可恢复。
+7. [ ] 在 Trace 选中一帧后，**在表头或空白区右键** → 两端选中同时清空（不是只有 Trace 侧没了、Signal 侧还亮着）。
 
-**第 4 条是 Task 1 的验收，第 5 条是 §9.1#13 的验收。** 这两条在 2b 之前做不到，是 2b 的核心价值。
+**第 4 条是 Task 1 的验收；第 5 条是 §9.1#11 的两种帧级失败；第 7 条是 §9.1#13 的验收。**
+这三条在 2b 之前做不到，是 2b 的核心价值。

@@ -108,23 +108,19 @@ public sealed partial class SignalViewModel : ObservableObject, IHostedService, 
     // called once per DBC-decoded frame (up to 8 kfps), and every call
     // did a FilteredSignals.Clear() + N Adds — 8 000 CollectionChanged
     // events per second saturated the WPF UI dispatcher and starved
-    // sibling 1 Hz VMs (e.g. StatsViewModel) of any pump time. The
-    // throttle below coalesces consecutive ApplyFilter calls when the
-    // SearchText has not changed AND the throttle window has not
-    // elapsed, while still guaranteeing a rebuild when the user types
-    // (or the window elapses).
-    private static readonly TimeSpan FilterRebuildInterval = TimeSpan.FromMilliseconds(100);
+    // sibling 1 Hz VMs (e.g. StatsViewModel) of any pump time.
+    //
+    // 2b：节流判据改为「可见键序列未变则直接返回」，不再用时间窗。
+    // 旧的第三条件是 FilteredSignals.Count == Latest.Count——搜索过滤掉
+    // 任何一行就永远为假，整个 AND 短路，时间窗从来不起作用（每 drain
+    // 都全量重建）。现在键序未变时连一次集合事件都不发。
     private string _lastFilterPattern = "";
-    private DateTime _lastFilterRebuildUtc = DateTime.MinValue;
 
     /// <summary>
     /// Test-visible counter for <see cref="ApplyFilter"/> rebuilds.
-    /// Each call to <c>FilteredSignals.Clear</c> increments this by
-    /// one; throttled (skipped) calls do not. The contract under
-    /// test: at 8 kfps, this counter must advance at most every
-    /// <see cref="FilterRebuildInterval"/>, not every frame.
-    /// <c>internal</c> + <c>InternalsVisibleTo</c> keeps the public
-    /// XAML surface clean.
+    /// Only the full-rebuild path (Reset) increments this; the in-place
+    /// value update and the append-only path do not. <c>internal</c> +
+    /// <c>InternalsVisibleTo</c> keeps the public XAML surface clean.
     /// </summary>
     internal int FilterRebuildCount { get; private set; }
 

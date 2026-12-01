@@ -9,6 +9,22 @@
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
              mc:Ignorable="d">
     <DockPanel LastChildFill="False">
+        <!-- 2b 定位失败提示（子 spec §6.4：UI 必须在定位目标视图的页头显示该文案）。
+             空串时整条折叠，不占版面。 -->
+        <Border DockPanel.Dock="Top" Margin="4,4,4,0" Padding="8,4"
+                Background="{StaticResource WarnBg}" BorderBrush="{StaticResource WarnBorder}" BorderThickness="1"
+                Visibility="{Binding LocateFailureText, Converter={StaticResource NonEmptyStringToVis}}">
+            <TextBlock Text="{Binding LocateFailureText}" TextWrapping="Wrap" Foreground="{StaticResource WarnText}" />
+        </Border>
+
+        <!-- 2b 源失效提示（§6.4「源失效时证据保留」）：与上面的帧级/行级失败是
+             两个层级，所以独立一条，不共用文案通道。证据不清、仍显示，只是标明不可信。 -->
+        <Border DockPanel.Dock="Top" Margin="4,4,4,0" Padding="8,4"
+                Background="{StaticResource WarnBg}" BorderBrush="{StaticResource WarnBorder}" BorderThickness="1"
+                Visibility="{Binding EvidenceStaleText, Converter={StaticResource NonEmptyStringToVis}}">
+            <TextBlock Text="{Binding EvidenceStaleText}" TextWrapping="Wrap" Foreground="{StaticResource WarnText}" />
+        </Border>
+
         <!-- 工具栏：只留高频动作。过滤条件统一走下面的条件条（+ 条件 / 行右键），
              批量输入仍在「高级过滤」里（默认折叠）。 -->
         <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="4,4,4,4">
@@ -307,6 +323,7 @@
               ItemsSource="{Binding EntriesView}"
               AutoGenerateColumns="False"
               IsReadOnly="True"
+              SelectionChanged="OnTraceSelectionChanged"
               EnableRowVirtualization="True"
               EnableColumnVirtualization="True"
               VirtualizingPanel.IsVirtualizing="True"

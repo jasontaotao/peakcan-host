@@ -707,10 +707,15 @@ public class SignalViewModelTests
         // v1.2.3: changing SearchText must immediately rebuild
         // FilteredSignals (the throttle is only for "no-op" rebuilds
         // when the pattern is unchanged and the window has not elapsed).
+        //
+        // 2b 改写：原断言是「首次 ApplyFilter 的 FilterRebuildCount 为 1」，
+        // 钉的是实现细节而非行为。新实现首帧走纯追加路径（Add，不发 Reset），
+        // 计数为 0；但用户可见行为——首帧后表格有 3 行——完全一样。改为断言
+        // 行为：搜索词变化后表格内容随之收窄。
         var vm = new SignalViewModel();
         var msg = Msg(0x100, "M1", Sig("Speed"), Sig("Rpm"), Sig("Temp"));
         vm.ApplyFrame(MakeFrame(0x100, 0x01), msg); DrainPending_ForTest(vm);
-        FilteredSignalsRebuildCount(vm).Should().Be(1, "first ApplyFilter rebuilds");
+        vm.FilteredSignals.Should().HaveCount(3, "首帧后三行全部可见");
 
         vm.SearchText = "Rpm";
         ApplyFilter_ForTest(vm);
@@ -791,6 +796,239 @@ public class SignalViewModelTests
         vm.FilteredSignals.Should().ContainSingle(e => e.Signal == "RpmMap",
             "after a real rebuild FilteredSignals reflects Latest under the new pattern");
         vm.FilteredSignals.Select(e => e.Signal).Should().NotContain("Speed");
+    }
+
+    /// <summary>
+    /// 2b Task 1：搜索过滤生效时，连续 drain 不得全量重建 FilteredSignals。
+    /// 旧实现的节流第三条件是 `FilteredSignals.Count == Latest.Count`，
+    /// 搜索过滤掉任何一行就永远为假 → 每 33 ms Clear + 全量重加 → 行选中每 33 ms 丢失。
+    /// </summary>
+    [Fact]
+    public void FilteredSignals_Does_Not_Reset_When_Filter_Is_Active_Across_Drains()
+    {
+        var vm = new SignalViewModel();
+        var msg = Msg(0x100, "M1", Sig("Speed"), Sig("Rpm"), Sig("Temp"));
+        vm.ApplyFrame(MakeFrame(0x100, 0x01), msg); DrainPending_ForTest(vm);
+
+        vm.SearchText = "Sp";          // 只留 Speed，Rpm/Temp 被过滤
+        ApplyFilter_ForTest(vm);
+
+        var resets = 0;
+        vm.FilteredSignals.CollectionChanged += (_, e) =>
+        {
+            if (e.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Reset)
+                resets++;
+        };
+
+        // 再推 3 帧（值变了，行集合没变）
+        for (var i = 0; i < 3; i++)
+        {
+            vm.ApplyFrame(MakeFrame(0x100, (byte)(i + 2)), msg);
+            DrainPending_ForTest(vm);
+        }
+
+        resets.Should().Be(0,
+            "搜索过滤生效时表格不得每 drain 全量重建，否则 DataGrid 的 SelectedItem 每 33 ms 被清空");
+        vm.FilteredSignals.Should().ContainSingle(e => e.Signal == "Speed");
+    }
+
+    /// <summary>
+    /// 2b Task 1（2026-12-01 实测修正）：行对象必须跨 drain 保持同一实例。
+    /// <para>
+    /// 原计划认为「改发 Replace 就能保住 DataGrid 选中」，实测证伪：
+    /// <c>DataGrid</c> 在<b>被选中的那一行</b>发生 Replace 时同样清空
+    /// <c>SelectedItem</c>（替换未选中行才保留）。因此唯一可行的修法是
+    /// <see cref="SignalViewModel.Latest"/> 里的行对象原地改值、不换实例。
+    /// </para>
+    /// </summary>
+    [Fact]
+    public void Row_Object_Survives_Drain_When_Only_Value_Changes()
+    {
+        var vm = new SignalViewModel();
+        var msg = Msg(0x100, "M1", Sig("Speed"));
+        vm.ApplyFrame(MakeFrame(0x100, 0x01), msg); DrainPending_ForTest(vm);
+
+        var row = vm.Latest.Single();
+        var filtered = vm.FilteredSignals.Single();
+        filtered.Should().BeSameAs(row, "先决条件：FilteredSignals 与 Latest 持有同一实例");
+
+        vm.ApplyFrame(MakeFrame(0x100, 0x7F), msg); DrainPending_ForTest(vm);
+
+        vm.Latest.Single().Should().BeSameAs(row,
+            "行对象必须原地更新；换实例会让 DataGrid 的 SelectedItem 在下一 drain 被清空");
+        vm.FilteredSignals.Single().Should().BeSameAs(row);
+        vm.Latest.Single().Physical.Should().Be("127", "值确实更新了（不是跳过刷新）");
+    }
+
+    /// <summary>
+    /// 2b Task 1：新信号出现时只做 Add，不做 Reset——Reset 会清掉用户已有的行选中。
+    /// </summary>
+    [Fact]
+    public void New_Row_Is_Added_Without_Reset()
+    {
+        var vm = new SignalViewModel();
+        var msg1 = Msg(0x100, "M1", Sig("Speed"));
+        vm.ApplyFrame(MakeFrame(0x100, 0x01), msg1); DrainPending_ForTest(vm);
+
+        var resets = 0;
+        var adds = 0;
+        vm.FilteredSignals.CollectionChanged += (_, e) =>
+        {
+            if (e.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Reset) resets++;
+            if (e.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Add) adds++;
+        };
+
+        var msg2 = Msg(0x200, "M2", Sig("Rpm"));
+        vm.ApplyFrame(MakeFrame(0x200, 0x02), msg2); DrainPending_ForTest(vm);
+
+        resets.Should().Be(0, "新行只应插入，不得整表重建——重建会清掉用户已有的行选中");
+        adds.Should().Be(1);
+        vm.FilteredSignals.Should().HaveCount(2);
+    }
+
+    /// <summary>
+    /// 2b I1 回归：搜索词变了但可见行没变时，不得全量重建。
+    /// <para>
+    /// 早退条件曾多加了 <c>patternUnchanged</c>——用户把 "Sp" 敲成 "Spe"，
+    /// 可见行仍是同一行，却照样 Clear + 重加，DataGrid 选中每敲一个字掉一次。
+    /// 计划 Task 1 的 Produces 写的是「可见键序未变时**不发任何集合事件**」，
+    /// 没有「搜索词也不能变」这个前提。
+    /// </para>
+    /// </summary>
+    [Fact]
+    public void FilteredSignals_Does_Not_Reset_When_Pattern_Changes_But_Visible_Rows_Do_Not()
+    {
+        var vm = new SignalViewModel();
+        var msg = Msg(0x100, "M1", Sig("Speed"), Sig("Rpm"));
+        vm.ApplyFrame(MakeFrame(0x100, 0x01), msg); DrainPending_ForTest(vm);
+
+        vm.SearchText = "Sp";
+        ApplyFilter_ForTest(vm);
+        vm.FilteredSignals.Should().ContainSingle(e => e.Signal == "Speed");
+
+        var resets = 0;
+        vm.FilteredSignals.CollectionChanged += (_, e) =>
+        {
+            if (e.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Reset)
+                resets++;
+        };
+
+        // "Sp" -> "Spe"：可见行仍是 Speed 一行，集合结构没变
+        vm.SearchText = "Spe";
+        ApplyFilter_ForTest(vm);
+
+        resets.Should().Be(0,
+            "可见键序未变时不得发 Reset——否则用户每敲一个字符，行选中就掉一次");
+        vm.FilteredSignals.Should().ContainSingle(e => e.Signal == "Speed");
+    }
+
+    /// <summary>
+    /// 2b M4 回归：搜索词先于帧到达时，空态判据要随 <c>Latest</c> 增长而刷新。
+    /// 早退分支曾直接 return，不发通知，界面会一直停在「还没有解码出信号」，
+    /// 而实际状态已经是「没有匹配的信号」。
+    /// </summary>
+    [Fact]
+    public void Empty_State_Refreshes_When_Rows_Arrive_But_All_Filtered_Out()
+    {
+        var vm = new SignalViewModel();
+        vm.SearchText = "zzz";          // 先有搜索词，此时 Latest 为空
+        ApplyFilter_ForTest(vm);
+        vm.IsSignalEmpty.Should().BeTrue("还没有任何信号");
+
+        var changed = new List<string?>();
+        vm.PropertyChanged += (_, e) => changed.Add(e.PropertyName);
+
+        var msg = Msg(0x100, "M1", Sig("Speed"));
+        vm.ApplyFrame(MakeFrame(0x100, 0x01), msg); DrainPending_ForTest(vm);
+
+        vm.IsSignalEmpty.Should().BeFalse("Latest 已有行");
+        vm.IsSignalFilteredEmpty.Should().BeTrue("但全被搜索过滤掉了");
+        changed.Should().Contain(nameof(SignalViewModel.IsSignalFilteredEmpty),
+            "空态判据变了必须发通知，否则界面文案不刷新");
+    }
+
+    /// <summary>
+    /// 2b Task 4：选中态存键不存引用。
+    /// <para>
+    /// <b>2026-12-01 理由修正（R-3）：</b>Task 1 之后行对象已跨 drain 稳定，
+    /// 「引用会在下一 drain 悬空」对当前实现不再成立。键仍然是对的选择——
+    /// 它不依赖行对象身份，对未来的多实例、重建、再次引入的行替换都成立。
+    /// </para>
+    /// </summary>
+    [Fact]
+    public void Selected_Key_Survives_Drain()
+    {
+        var vm = new SignalViewModel();
+        var msg = Msg(0x100, "M1", Sig("Speed"), Sig("Rpm"));
+        vm.ApplyFrame(MakeFrame(0x100, 0x01), msg); DrainPending_ForTest(vm);
+
+        vm.SelectedSignalKey = ("M1", "Speed");
+
+        for (var i = 0; i < 10; i++)
+        {
+            vm.ApplyFrame(MakeFrame(0x100, (byte)(i + 2)), msg);
+            DrainPending_ForTest(vm);
+        }
+
+        vm.SelectedSignalKey.Should().Be(("M1", "Speed"),
+            "选中是逻辑行，不随行对象刷新而丢失");
+        vm.Latest.Should().ContainSingle(e => e.Message == "M1" && e.Signal == "Speed");
+    }
+
+    /// <summary>
+    /// 2b Task 4：Reset（换 DBC）必须清掉选中键（§6.4 证据清除语义：Reset 与 Clear 同档）。
+    /// 不清的话，选中键指向上一份 DBC 才有的信号，发布者会一直报「已不存在」。
+    /// </summary>
+    [Fact]
+    public void Reset_Clears_Selected_Signal_Key()
+    {
+        var vm = new SignalViewModel();
+        var msg = Msg(0x100, "M1", Sig("Speed"));
+        vm.ApplyFrame(MakeFrame(0x100, 0x01), msg); DrainPending_ForTest(vm);
+        vm.SelectedSignalKey = ("M1", "Speed");
+
+        vm.Reset();
+
+        vm.SelectedSignalKey.Should().BeNull("换 DBC 后旧选中键指向的文档已经没了");
+    }
+
+    /// <summary>
+    /// 2b Task 4：ApplyFrame 必须把帧身份写进 entry，否则 Signal→Trace 定位没有坐标。
+    /// <para>
+    /// <b>2026-12-01 修正（R-4）：必须推两帧。</b>Task 1 之后行对象跨 drain 复用，
+    /// 帧身份只在第一帧构造时写入。若 <see cref="SignalEntry.UpdateFrom"/> 漏搬这
+    /// 4 个字段，第二帧的身份就永远停在第一帧——单帧测试测不出这个 bug。
+    /// </para>
+    /// </summary>
+    [Fact]
+    public void ApplyFrame_Carries_Frame_Identity_Into_Entry()
+    {
+        var vm = new SignalViewModel();
+        var msg = Msg(0x100, "M1", Sig("Speed"));
+
+        var first = new CanFrame(new CanId(0x100, FrameFormat.Standard),
+                                 new byte[] { 0x2A }, FrameFlags.None,
+                                 new ChannelId(0x51),
+                                 Timestamp.FromMicroseconds(7_000_000UL));
+        vm.ApplyFrame(first, msg); DrainPending_ForTest(vm);
+
+        var e = vm.Latest.Single();
+        e.ChannelHandle.Should().Be(0x51);
+        e.TimestampMicroseconds.Should().Be(7_000_000UL);
+        e.FrameIdRaw.Should().Be(0x100);
+        e.FrameIsExtended.Should().BeFalse();
+
+        // 第二帧：同一行对象被原地更新，帧身份必须跟着走。
+        var second = new CanFrame(new CanId(0x100, FrameFormat.Standard),
+                                  new byte[] { 0x2B }, FrameFlags.None,
+                                  new ChannelId(0x52),
+                                  Timestamp.FromMicroseconds(9_000_000UL));
+        vm.ApplyFrame(second, msg); DrainPending_ForTest(vm);
+
+        var same = vm.Latest.Single();
+        same.Should().BeSameAs(e, "行对象跨 drain 稳定（Task 1 契约）");
+        same.ChannelHandle.Should().Be(0x52, "帧身份必须随帧更新，不能停在第一帧");
+        same.TimestampMicroseconds.Should().Be(9_000_000UL);
     }
 
     /// <summary>

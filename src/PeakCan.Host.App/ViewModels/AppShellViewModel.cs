@@ -118,6 +118,60 @@ public sealed partial class AppShellViewModel : ObservableObject, IConnectSettin
     // 路由注册、SendService 接线、波特率接线、行集合）移交给
     // ChannelConnectionCoordinator；本类保留工具栏 UI（探测/枚举/文本/命令）。
     private readonly ChannelConnectionCoordinator _coordinator;
+
+    // 2b：会话标识。由 AppShell 在接线时回填；为 null 表示未接线（单元测试路径）。
+    private Workspace.Context.EvidenceSourceIdProvider? _evidenceSourceId;
+
+    /// <summary>
+    /// 2b：由组合根回填会话标识来源。
+    /// <para>
+    /// <paramref name="onSessionEnded"/> 在会话结束时带着<b>旧 sourceId</b> 调用，
+    /// 组合根用它把该源的全部证据标成 unresolved（§7.1 源卸载语义）。
+    /// VM 不认识 <c>WorkspaceContext</c>，所以走回调而不是直接引用。
+    /// </para>
+    /// </summary>
+    internal void AttachEvidenceSourceIdProvider(
+        Workspace.Context.EvidenceSourceIdProvider provider,
+        Action<string>? onSessionEnded = null)
+    {
+        _evidenceSourceId = provider;
+        _onSessionEnded = onSessionEnded;
+    }
+
+    private Action<string>? _onSessionEnded;
+
+    /// <summary>
+    /// 2b：连接成功起新会话，断开结束。
+    /// <para>
+    /// 会话结束时<b>必须把旧 sourceId 报给组合根</b>——只把 <c>Current</c> 置空，
+    /// 旧证据仍然带着那个 id 挂在 <c>SelectedEvidence</c> 上，却查不出「已失效」。
+    /// 重连时同样先结束旧会话：多通道连接会再次进这个分支，旧 id 不能悄悄丢掉。
+    /// </para>
+    /// </summary>
+    /// <summary>
+    /// 测试接缝：直接驱动会话起停，不必走真实连接（后者依赖 PEAK 硬件）。
+    /// 生产路径由 <see cref="UpdateEvidenceSession"/> 在连接/断开时调用。
+    /// </summary>
+    internal void UpdateEvidenceSessionForTest(bool connected) => UpdateEvidenceSession(connected);
+
+    private void UpdateEvidenceSession(bool connected)
+    {
+        if (_evidenceSourceId is null) return;
+
+        if (connected)
+        {
+            // 已有会话时再连通道：先把旧会话结束掉，旧证据进 unresolved。
+            if (!string.IsNullOrEmpty(_evidenceSourceId.Current))
+                _onSessionEnded?.Invoke(_evidenceSourceId.Current);
+            _evidenceSourceId.BeginSession();
+            return;
+        }
+
+        var ending = _evidenceSourceId.Current;
+        _evidenceSourceId.EndSession();
+        if (!string.IsNullOrEmpty(ending)) _onSessionEnded?.Invoke(ending);
+    }
+
     private readonly TraceViewModel _traceViewModel;
     private readonly DbcViewModel _dbcViewModel;
     private readonly SendViewModel _sendViewModel;

@@ -359,4 +359,140 @@ public class TraceViewModelTests
     // `PassesFilters` 方法消亡（入口过滤 → 视图层过滤）。通道/复合过滤语义改由
     // `TraceFilterSpec.Matches`（TraceFilterSpecTests）与视图层断言
     // （TraceViewModelFilterTests，见新文件）覆盖。
+
+    /// <summary>
+    /// 2b Task 5：Trace 选中进 VM。此前 TraceView.xaml.cs 直接读写
+    /// TraceGrid.SelectedItem，VM 完全不知道选了什么，共享上下文无从订阅。
+    /// </summary>
+    [Fact]
+    public void SelectedEntry_Is_Observable_On_The_Vm()
+    {
+        var vm = new TraceViewModel();
+        var entry = new TraceEntry
+        {
+            Timestamp = Timestamp.FromMicroseconds(1_000_000UL),
+            Channel = new ChannelId(0x51),
+            Id = new CanId(0x100, FrameFormat.Standard),
+            Dlc = 1,
+            DataHex = "01",
+            Data = new byte[] { 0x01 },
+        };
+
+        var changes = 0;
+        vm.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(TraceViewModel.SelectedEntry)) changes++;
+        };
+
+        vm.SelectedEntry = entry;
+        vm.SelectedEntry.Should().BeSameAs(entry);
+        changes.Should().Be(1);
+
+        vm.SelectedEntry = null;
+        vm.SelectedEntry.Should().BeNull();
+        changes.Should().Be(2);
+    }
+
+    /// <summary>
+    /// 2b M6：<c>Clear()</c> 必须一并清掉选中行。不清的话「无选中」广播只能
+    /// 依赖视图的 <c>SelectionChanged</c>，VM 契约就建立在 WPF 行为之上。
+    /// </summary>
+    [Fact]
+    public void Clear_Clears_The_Selected_Entry()
+    {
+        var vm = new TraceViewModel();
+        vm.AppendBatchCore(new[]
+        {
+            new CanFrame(new CanId(0x100, FrameFormat.Standard), new byte[] { 0x01 },
+                         FrameFlags.None, new ChannelId(0x51),
+                         Timestamp.FromMicroseconds(1_000_000UL)),
+        });
+        vm.SelectedEntry = vm.Entries[0];
+        vm.SelectedEntry.Should().NotBeNull("先决条件：选中了一行");
+
+        vm.ClearCommand.Execute(null);
+
+        vm.SelectedEntry.Should().BeNull("清空帧之后不应还挂着一条指向已删行的选中");
+    }
+
+    // ── Task 7：TryResolveMessage 的三条（实现随 Task 6 的 R-5 提前落地） ──
+
+    private static PeakCan.HIL.Core.Dbc.DbcDocument Doc(
+        params PeakCan.HIL.Core.Dbc.Message[] messages)
+        => new("test", Array.Empty<PeakCan.HIL.Core.Dbc.Node>(), messages,
+               messages.ToDictionary(m => m.Id),
+               new Dictionary<string, PeakCan.HIL.Core.Dbc.ValueTable>());
+
+    private static PeakCan.HIL.Core.Dbc.Signal Sig(string name)
+        => new(name, StartBit: 0, Length: 8, Order: PeakCan.HIL.Core.Dbc.ByteOrder.LittleEndian,
+               ValueType: PeakCan.HIL.Core.Dbc.ValueType.Unsigned, Factor: 1.0, Offset: 0.0,
+               Min: 0, Max: 0, Unit: "", Receivers: Array.Empty<string>(),
+               IsMultiplexor: false, IsMultiplexed: false, MultiplexValue: null);
+
+    private static PeakCan.HIL.Core.Dbc.Message Message(
+        uint id, string name, params PeakCan.HIL.Core.Dbc.Signal[] signals)
+        => new(id, name, Dlc: 8, Sender: "ECU1", Signals: signals,
+               IsMultiplexed: false, MultiplexorSignalIndex: null);
+
+    private static PeakCan.Host.App.Services.DbcService NewDbc(
+        PeakCan.HIL.Core.Dbc.DbcDocument doc)
+    {
+        var service = new PeakCan.Host.App.Services.DbcService(
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<PeakCan.Host.App.Services.DbcService>.Instance);
+        service.SetCurrentForTests(doc);
+        return service;
+    }
+
+    /// <summary>
+    /// 2b Task 7：Trace→Signal 定位要靠 DBC 把 CanId 映射到消息。
+    /// </summary>
+    [Fact]
+    public void TryResolveMessage_Maps_Frame_Id_Through_Dbc()
+    {
+        var vm = new TraceViewModel(NewDbc(Doc(Message(0x100, "M1", Sig("Speed")))));
+
+        vm.TryResolveMessage(0x100, isExtended: false, out var msg, out var reason).Should().BeTrue();
+        msg.Name.Should().Be("M1");
+        reason.Should().BeNull("成功时没有失败原因");
+    }
+
+    [Fact]
+    public void TryResolveMessage_Returns_False_When_Dbc_Missing()
+    {
+        var vm = new TraceViewModel(dbc: null);
+        vm.TryResolveMessage(0x100, isExtended: false, out _, out var reason).Should().BeFalse();
+        reason.Should().Contain("未加载 DBC");
+    }
+
+    /// <summary>
+    /// 扩展帧：MessagesById 的键是合并了 IDE 位的 32 位 ID。
+    /// 裸 29 位 ID 查表必须 OR 0x80000000，否则永远查不到。
+    /// </summary>
+    [Fact]
+    public void TryResolveMessage_Ors_Ide_Bit_For_Extended_Frames()
+    {
+        var vm = new TraceViewModel(
+            NewDbc(Doc(Message(0x18FF50E5u | 0x80000000u, "Ext", Sig("X")))));
+
+        vm.TryResolveMessage(0x18FF50E5u, isExtended: true, out var msg, out _).Should().BeTrue();
+        msg.Name.Should().Be("Ext");
+    }
+
+    /// <summary>
+    /// 2b §9.1#11：两种 DBC 失败原因必须不同。合并成一句等于没说——
+    /// 「去加载 DBC」和「检查选错了哪一帧」是两个完全不同的用户动作。
+    /// </summary>
+    [Fact]
+    public void TryResolveMessage_Reports_Distinct_Reasons()
+    {
+        var noDbc = new TraceViewModel(dbc: null);
+        noDbc.TryResolveMessage(0x100, false, out _, out var r1).Should().BeFalse();
+        r1.Should().Contain("未加载 DBC");
+
+        var withDbc = new TraceViewModel(NewDbc(Doc(Message(0x200, "Other", Sig("X")))));
+        withDbc.TryResolveMessage(0x100, false, out _, out var r2).Should().BeFalse();
+        r2.Should().Contain("0x100").And.Contain("不在当前 DBC 中");
+
+        r1.Should().NotBe(r2);
+    }
 }

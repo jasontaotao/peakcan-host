@@ -8,6 +8,7 @@ using Serilog;
 using PeakCan.Host.App.Services.Trace;
 using PeakCan.Host.App.Services.Ui;
 using PeakCan.Host.App.ViewModels;
+using PeakCan.Host.App.Workspace.Context;
 using PeakCan.Host.App.Workspace.Docking;
 using PeakCan.Host.App.Workspace.Registry;
 using PeakCan.Host.App.Workspace.Wpf;
@@ -33,7 +34,7 @@ namespace PeakCan.Host.App;
 /// persisted inside <see cref="WindowHostService"/> instead.
 /// </para>
 /// </summary>
-public partial class AppShell : Window
+public partial class AppShell : Window, IDisposable
 {
     /// <summary>P0-5: injected at startup by AppHostBuilder — drives the
     /// main shell's window-geometry persistence.</summary>
@@ -78,6 +79,25 @@ public partial class AppShell : Window
 
     /// <summary>测试探针：当前视图控制器；<see cref="InitializeDockShell"/> 运行前为 null。</summary>
     internal WorkspaceViewController? ViewController => _viewController;
+
+    // 2b：共享上下文与双向定位的接线。VM 不认识 context，适配器在这里订阅。
+    private WorkspaceContext? _workspaceContext;
+    private TraceSelectionPublisher? _tracePublisher;
+    private SignalSelectionPublisher? _signalPublisher;
+    private EvidenceLocator? _evidenceLocator;
+    private readonly EvidenceSourceIdProvider _sourceIdProvider = new();
+
+    /// <summary>测试探针：共享上下文；接线前为 null。</summary>
+    internal WorkspaceContext? WorkspaceContext => _workspaceContext;
+
+    /// <summary>测试探针：Trace 侧发布者；接线前或被移除后为 null。</summary>
+    internal TraceSelectionPublisher? TraceSelectionPublisher => _tracePublisher;
+
+    /// <summary>测试探针：Signal 侧发布者；接线前或被移除后为 null。</summary>
+    internal SignalSelectionPublisher? SignalSelectionPublisher => _signalPublisher;
+
+    /// <summary>测试探针：反向定位器；接线前为 null。</summary>
+    internal EvidenceLocator? EvidenceLocator => _evidenceLocator;
 
     public AppShell()
     {
@@ -187,6 +207,34 @@ public partial class AppShell : Window
         }
         // P2-6: persist the current layout before the window closes.
         SaveLayout();
+    }
+
+    /// <summary>
+    /// 2b：关窗时释放共享上下文相关的适配器。它们订阅了 VM 的 <c>PropertyChanged</c>，
+    /// 不释放会让 VM 通过事件反向持有窗口。CA1001 要求持有可释放字段的类型自身可释放。
+    /// </summary>
+    protected override void OnClosed(EventArgs e)
+    {
+        Dispose();
+        base.OnClosed(e);
+    }
+
+    /// <summary>释放工作台上下文适配器。幂等——<see cref="OnClosed"/> 与调用方都可能触发。</summary>
+    public void Dispose()
+    {
+        DisposeWorkspaceContext();
+        GC.SuppressFinalize(this);
+    }
+
+    private void DisposeWorkspaceContext()
+    {
+        _evidenceLocator?.Dispose();
+        _evidenceLocator = null;
+        _tracePublisher?.Dispose();
+        _tracePublisher = null;
+        _signalPublisher?.Dispose();
+        _signalPublisher = null;
+        _workspaceContext = null;
     }
 
     /// <summary>当前是否正在刷写。DataContext 不是真实 VM（设计器/测试 shim）时视为否。</summary>
@@ -577,6 +625,24 @@ public partial class AppShell : Window
         _viewController = new WorkspaceViewController(
             _viewRegistry, host, ResolveClosePolicy, DomainStopForClose);
 
+        // 2b：共享上下文与双向定位的接线点。VM 不认识 context，适配器在这里订阅。
+        _workspaceContext = new WorkspaceContext();
+        _tracePublisher = new TraceSelectionPublisher(
+            _workspaceContext, shell.TraceViewModel, _sourceIdProvider, "trace");
+        _signalPublisher = new SignalSelectionPublisher(
+            _workspaceContext, shell.SignalViewModel, _sourceIdProvider, "signal.data");
+        _evidenceLocator = new EvidenceLocator(
+            _workspaceContext, shell.TraceViewModel, shell.SignalViewModel);
+
+        // 实例移除 → 发布者 Dispose。挂在控制器的移除事件上，不挂 Loaded/Unloaded。
+        _viewController.ViewInstanceRemoved += OnViewInstanceRemoved;
+
+        // 连接/断开时起停会话，sourceId 与连接同生命周期。会话结束时把旧 id
+        // 标成 unresolved——这是 §9.1#12 在产品里唯一的触发点。
+        shell.AttachEvidenceSourceIdProvider(
+            _sourceIdProvider,
+            endedSourceId => _workspaceContext?.MarkUnresolved(endedSourceId));
+
         // §5.2：先建骨架，再解析首个视图，Materialize，最后激活。
         _dockModel = WorkspaceDockLayoutBuilder.Build(_viewRegistry);
         // §8.4：旧右栏像素宽度 → 默认骨架的分隔比例（有停靠快照时稍后会被快照替换）。
@@ -591,6 +657,25 @@ public partial class AppShell : Window
         SubscribeViewActivation(shell);
         // 首次激活留给 RestoreLayout 之后的 EnsureMainViewActivated：恢复停靠树必须
         // 在“还没有任何视图被 Attach”时进行，否则 ApplyModel 会拒绝重建骨架。
+    }
+
+    /// <summary>
+    /// 2b：视图被移除后释放它的发布者。当前 trace / signal.data 都是单例视图，
+    /// 移除即整个工作台不再有该来源；多实例（2c）改为按 viewInstanceId 分派。
+    /// </summary>
+    private void OnViewInstanceRemoved(string viewInstanceId)
+    {
+        switch (viewInstanceId)
+        {
+            case "trace":
+                _tracePublisher?.Dispose();
+                _tracePublisher = null;
+                break;
+            case "signal.data":
+                _signalPublisher?.Dispose();
+                _signalPublisher = null;
+                break;
+        }
     }
 
     /// <summary>

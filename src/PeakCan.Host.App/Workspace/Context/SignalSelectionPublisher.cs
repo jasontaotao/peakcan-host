@@ -1,0 +1,72 @@
+using System.ComponentModel;
+using PeakCan.Host.App.ViewModels;
+
+namespace PeakCan.Host.App.Workspace.Context;
+
+/// <summary>
+/// 把 <see cref="SignalViewModel.SelectedSignalKey"/> 转成证据引用发给上下文（2b）。
+/// 选中是键不是引用（子 spec §6.4 ★ 行），证据坐标从当前行取。
+/// </summary>
+public sealed class SignalSelectionPublisher : IDisposable
+{
+    private readonly WorkspaceContext _context;
+    private readonly SignalViewModel _vm;
+    private readonly EvidenceSourceIdProvider _sourceId;
+    private readonly string _viewInstanceId;
+    /// <summary>是否已释放（测试探针：移除视图后发布者必须停止广播）。</summary>
+    internal bool IsDisposed { get; private set; }
+
+    public SignalSelectionPublisher(
+        WorkspaceContext context, SignalViewModel vm,
+        EvidenceSourceIdProvider sourceId, string viewInstanceId)
+    {
+        _context = context ?? throw new ArgumentNullException(nameof(context));
+        _vm = vm ?? throw new ArgumentNullException(nameof(vm));
+        _sourceId = sourceId ?? throw new ArgumentNullException(nameof(sourceId));
+        _viewInstanceId = viewInstanceId;
+        _vm.PropertyChanged += OnVmPropertyChanged;
+    }
+
+    private void OnVmPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (IsDisposed || e.PropertyName != nameof(SignalViewModel.SelectedSignalKey)) return;
+
+        // null 也必须广播，理由同 TraceSelectionPublisher：Reset（换 DBC）会清空
+        // 选中，静默跳过会让 context 留着旧证据。
+        if (_vm.SelectedSignalKey is not { } key)
+        {
+            _context.ClearSelectedEvidence();
+            return;
+        }
+
+        // 键在 Latest 里但不在 FilteredSignals 里（被搜索过滤掉）：这是行级失败，
+        // 上报原因但不动 unresolved。键连 Latest 里都没有（Reset 刚清过）：同样是
+        // 行级失败，文案不同。
+        if (_vm.FindByKey(key) is not { } row)
+        {
+            _context.ReportLocateFailure(
+                _vm.ExistsInLatest(key.Message, key.Signal)
+                    ? $"信号 {key.Message}.{key.Signal} 被搜索过滤掉，不在当前表格中"
+                    : $"信号 {key.Message}.{key.Signal} 已不存在（DBC 可能已更换）");
+            return;
+        }
+
+        _context.ClearLocateFailure();
+        _context.PublishSignalEvidence(new EvidenceRef(
+            _sourceId.Current,
+            row.ChannelHandle,
+            row.TimestampMicroseconds,
+            _viewInstanceId,
+            FrameIdRaw: row.FrameIdRaw,
+            FrameIsExtended: row.FrameIsExtended,
+            MessageName: key.Message,
+            SignalName: key.Signal));
+    }
+
+    public void Dispose()
+    {
+        if (IsDisposed) return;
+        IsDisposed = true;
+        _vm.PropertyChanged -= OnVmPropertyChanged;
+    }
+}

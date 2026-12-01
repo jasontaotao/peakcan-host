@@ -553,7 +553,7 @@
     },
     {
       "oldEntryId": "righttab:信号",
-      "sourceEvidence": "AppShellViewModel.cs:564",
+      "sourceEvidence": "AppShellViewModel.cs:618",
       "entryKind": "tab",
       "newLocation": "view:signal.data",
       "ownerSpec": "total",
@@ -563,7 +563,7 @@
     },
     {
       "oldEntryId": "righttab:发送",
-      "sourceEvidence": "AppShellViewModel.cs:561",
+      "sourceEvidence": "AppShellViewModel.cs:615",
       "entryKind": "tab",
       "newLocation": "view:send",
       "ownerSpec": "total",
@@ -573,7 +573,7 @@
     },
     {
       "oldEntryId": "righttab:统计",
-      "sourceEvidence": "AppShellViewModel.cs:565",
+      "sourceEvidence": "AppShellViewModel.cs:619",
       "entryKind": "tab",
       "newLocation": "view:stats",
       "ownerSpec": "total",
@@ -583,7 +583,7 @@
     },
     {
       "oldEntryId": "tab:DBC",
-      "sourceEvidence": "AppShellViewModel.cs:544",
+      "sourceEvidence": "AppShellViewModel.cs:598",
       "entryKind": "tab",
       "newLocation": "view:dbc",
       "ownerSpec": "total",
@@ -593,7 +593,7 @@
     },
     {
       "oldEntryId": "tab:Dbc",
-      "sourceEvidence": "AppShellViewModel.cs:700",
+      "sourceEvidence": "AppShellViewModel.cs:754",
       "entryKind": "tab",
       "newLocation": "view:dbc",
       "ownerSpec": "total",
@@ -603,7 +603,7 @@
     },
     {
       "oldEntryId": "tab:Replay",
-      "sourceEvidence": "AppShellViewModel.cs:701",
+      "sourceEvidence": "AppShellViewModel.cs:755",
       "entryKind": "tab",
       "newLocation": "view:replay",
       "ownerSpec": "total",
@@ -613,7 +613,7 @@
     },
     {
       "oldEntryId": "tab:Script",
-      "sourceEvidence": "AppShellViewModel.cs:702",
+      "sourceEvidence": "AppShellViewModel.cs:756",
       "entryKind": "tab",
       "newLocation": "view:script",
       "ownerSpec": "total",
@@ -623,7 +623,7 @@
     },
     {
       "oldEntryId": "tab:Trace",
-      "sourceEvidence": "AppShellViewModel.cs:699",
+      "sourceEvidence": "AppShellViewModel.cs:753",
       "entryKind": "tab",
       "newLocation": "view:trace",
       "ownerSpec": "total",
@@ -633,7 +633,7 @@
     },
     {
       "oldEntryId": "tab:XCP",
-      "sourceEvidence": "AppShellViewModel.cs:556",
+      "sourceEvidence": "AppShellViewModel.cs:610",
       "entryKind": "tab",
       "newLocation": "view:xcp.realtime",
       "ownerSpec": "total",
@@ -643,7 +643,7 @@
     },
     {
       "oldEntryId": "tab:Xcp",
-      "sourceEvidence": "AppShellViewModel.cs:703",
+      "sourceEvidence": "AppShellViewModel.cs:757",
       "entryKind": "tab",
       "newLocation": "view:xcp.realtime",
       "ownerSpec": "total",
@@ -653,7 +653,7 @@
     },
     {
       "oldEntryId": "tab:回放",
-      "sourceEvidence": "AppShellViewModel.cs:545",
+      "sourceEvidence": "AppShellViewModel.cs:599",
       "entryKind": "tab",
       "newLocation": "view:replay",
       "ownerSpec": "total",
@@ -663,7 +663,7 @@
     },
     {
       "oldEntryId": "tab:脚本",
-      "sourceEvidence": "AppShellViewModel.cs:550",
+      "sourceEvidence": "AppShellViewModel.cs:604",
       "entryKind": "tab",
       "newLocation": "view:script",
       "ownerSpec": "total",
@@ -673,7 +673,7 @@
     },
     {
       "oldEntryId": "tab:追踪",
-      "sourceEvidence": "AppShellViewModel.cs:543",
+      "sourceEvidence": "AppShellViewModel.cs:597",
       "entryKind": "tab",
       "newLocation": "view:trace",
       "ownerSpec": "total",

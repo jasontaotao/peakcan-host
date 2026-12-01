@@ -1089,6 +1089,96 @@ public sealed class AppShellDockShellTests
             .OfType<LayoutAnchorable>()
             .Single(a => string.Equals(a.ContentId, contentId, StringComparison.Ordinal));
 
+    // ---- 2b Task 8：组合根接线 ----
+
+    /// <summary>
+    /// 2b Task 8：组合根必须把 context / 发布者 / 定位器接起来。
+    /// 只建类型不接线，§9.1#7 的端到端定位走不通。
+    /// </summary>
+    [Fact]
+    public void Shell_Wires_Context_And_Publishers()
+    {
+        RunSta(() =>
+        {
+            var shell = NewShell(NewStore());
+            try
+            {
+                ShowShell(shell);
+                shell.WorkspaceContext.Should().NotBeNull();
+                shell.TraceSelectionPublisher.Should().NotBeNull();
+                shell.SignalSelectionPublisher.Should().NotBeNull();
+                shell.EvidenceLocator.Should().NotBeNull();
+            }
+            finally { shell.Close(); }
+        });
+    }
+
+    /// <summary>
+    /// 2b Task 8：确认「移除 → 释放发布者」这条链当前没有产品触发点。
+    /// <para>
+    /// <b>这是一个缺口断言，不是功能测试。</b><c>AppShell.ResolveClosePolicy</c>
+    /// 给 trace / signal.data 的都是 <c>Hide</c>，只有 replay / script 走
+    /// <c>Remove</c>，而那两个视图没有发布者。所以 <c>OnViewInstanceRemoved</c>
+    /// 的两个 case 目前不可达。
+    /// </para>
+    /// <para>
+    /// 钉住它是为了让缺口可见：等 2c 给多实例接上 Remove 策略时，这条会红，
+    /// 提醒把这里的断言连同 R-6 一起更新，而不是让一段死代码悄悄留着。
+    /// </para>
+    /// </summary>
+    [Fact]
+    public void Publisher_Bearing_Views_Currently_Have_No_Remove_Policy()
+    {
+        RunSta(() =>
+        {
+            var shell = NewShell(NewStore());
+            try
+            {
+                ShowShell(shell);
+                var vm = (AppShellViewModel)shell.DataContext;
+                vm.ShowSignalsCommand.Execute(null);
+                Pump();
+
+                // 关闭后两个视图都还在（Hide 语义），发布者也因此都必须活着。
+                shell.ViewController!.TryClose("trace", _ => true);
+                shell.ViewController.TryClose("signal.data", _ => true);
+
+                shell.TraceSelectionPublisher!.IsDisposed.Should().BeFalse(
+                    "trace 当前是 Hide 策略，实例还在");
+                shell.SignalSelectionPublisher!.IsDisposed.Should().BeFalse(
+                    "signal.data 当前是 Hide 策略，实例还在");
+            }
+            finally { shell.Close(); }
+        });
+    }
+
+    /// <summary>
+    /// 2b Task 8：Hide 不得释放发布者——实例还能唤回，它的订阅必须保留。
+    /// 这条钉住「移除才释放」的边界，防止把 Dispose 挂到 Hide 路径上。
+    /// </summary>
+    [Fact]
+    public void Hiding_A_View_Keeps_Its_Publisher_Alive()
+    {
+        RunSta(() =>
+        {
+            var shell = NewShell(NewStore());
+            try
+            {
+                ShowShell(shell);
+                var vm = (AppShellViewModel)shell.DataContext;
+                vm.ShowSignalsCommand.Execute(null);
+                Pump();
+
+                var publisher = shell.SignalSelectionPublisher;
+                publisher.Should().NotBeNull("先决条件：接线后发布者存在");
+                shell.ViewController!.TryClose("signal.data", _ => true);
+
+                publisher!.IsDisposed.Should().BeFalse("Hide 只是折叠，实例还能唤回");
+            }
+            finally { shell.Close(); }
+        });
+    }
+
     // ---- STA helpers（照 AppShellViewLayoutTests）----
 
     private static void Pump()

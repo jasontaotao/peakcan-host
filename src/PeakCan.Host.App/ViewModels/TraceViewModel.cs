@@ -163,6 +163,10 @@ public sealed partial class TraceViewModel : ObservableObject
         // 清空后这些行不会再出现在表里：标记淘汰，让解码回填跳过它们。
         foreach (var entry in Entries) entry.MarkEvicted();
         Entries.Clear();
+        // 2b：选中行也在被清之列。不清的话「无选中」广播只能靠视图的
+        // SelectionChanged 兜底——VM 契约依赖 WPF 行为，测试与非 UI 路径
+        // 就都测不到（子 spec §6.4 的 Clear 语义要求必须发一次「无选中」）。
+        SelectedEntry = null;
         // J1939TP 会话事件随清空一并丢弃（与 Entries 同生命周期；桥接层后续新事件仍会入列）。
         J1939SessionEvents.Clear();
         TotalFrameCount = 0;

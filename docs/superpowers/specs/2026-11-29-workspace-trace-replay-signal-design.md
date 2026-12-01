@@ -463,8 +463,8 @@ Workspace/Context/
 | Trace 选中不进 VM | `TraceView.xaml.cs:82,88,99,128` 直接读写 `TraceGrid.SelectedItem`，`TraceViewModel` 无该属性 | `TraceViewModel.SelectedEntry` + 变化通知 |
 | Signal 选中不进 VM | `SignalDataView.xaml` 的 DataGrid 无行选中绑定；`SignalViewModel` 无选中属性 | 行选中属性 + 变化通知 |
 | ★ Signal 证据元数据缺失 | `SignalEntry` 只有 `Message`/`Signal`/`Raw`/`Physical`/`Unit`/`ValueTableName`/`IsSelected`，无 channel / 帧时间戳 / frameRef。`ApplyFrame(CanFrame frame, Message msg)` **手里有** `frame.Channel`、`frame.Timestamp`、`frame.Id`，却全部丢弃 | **改数据流**：`ApplyFrame` 把 channel / timestamp / id 写进 entry。早期草稿写「由 `SignalViewModel` 在选中时从当前帧补齐」是**错的**——`SignalViewModel` 里没有「当前帧」这个概念，帧在 `ApplyFrame` 里就被降解成 `SignalEntry` 了 |
-| ★ Signal 行身份不稳定 | `FrameIngestFlow.Upsert` 每帧执行 `Latest[i] = entry`（**整个对象替换成新的**），drain 周期 33 ms；`ApplyFilter` 每 100 ms 做一次 `FilteredSignals.Clear()` + 全量重加 | 选中态与证据**只能存 `(Message, Signal)` 键**，**不得持有 `SignalEntry` 引用**——33 ms 后即悬空。早期草稿的 `SelectedSignalEntry` 若实现成引用类型，是错的 |
-| ★★ **搜索过滤生效时每 33 ms 全量重建表格** | `ApplyFilter` 的节流第三条件是 `FilteredSignals.Count == Latest.Count`（`FilterFlow.cs:44`）。**只要搜索过滤掉任何一行，这个条件永远为假**，节流完全失效——实时采集时每 drain（33 ms）执行一次 `Clear()` + 全量重加。`DataGrid.SelectedItem` 因此每 33 ms 被清空一次 | **这是 2b 的头号阻塞，必须先修数据流**：把 `FilteredSignals` 的重建改成**按 `(Message,Signal)` 键原地更新**（只 Replace 变化的项，不发 Reset），或把节流判据从「计数相等」改为「可见键集合未变」。**不修则行选中在搜索过滤下永远稳不住**——用户点一行，33 ms 后视觉选中消失，§9.2#3 的「在 Signal 选中一行」根本做不到。既有缺陷（2a 前就有），但 2a 前没有行选中语义所以没暴露；2b 引入行选中即成为验收阻塞 |
+| ★ Signal 行身份不稳定 | `FrameIngestFlow.Upsert` 每次 drain（33 ms）执行 `Latest[i] = entry`（**整个对象替换成新的**） | 选中态与证据**只能存 `(Message, Signal)` 键**，**不得持有 `SignalEntry` 引用**——33 ms 后即悬空。早期草稿的 `SelectedSignalEntry` 若实现成引用类型，是错的 |
+| ★★ **搜索过滤生效时每 33 ms 全量重建表格** | `ApplyFilter` 的节流第三条件是 `FilteredSignals.Count == Latest.Count`（`FilterFlow.cs:44`）。**只要搜索过滤掉任何一行，这个条件永远为假**，节流完全失效——实时采集时每 drain（33 ms）执行一次 `Clear()` + 全量重加。`DataGrid.SelectedItem` 因此每 33 ms 被清空一次 | **这是 2b 的头号阻塞，必须先修数据流**。**2026-12-01 实测修正**：原定的「改成只发 `Replace`」不够——`DataGrid` 在**被选中的那一行对象**发生 `Replace` 时同样清空 `SelectedItem`（替换未选中行才保留）。真正的修法是**行对象跨 drain 稳定**：`Upsert` 原地改值 + 逐字段 `PropertyChanged`，`ApplyFilter` 键序未变时不发任何集合事件、纯追加时只 `Add`、只有删行/顺序变化才 `Reset`。**不修则行选中在搜索过滤下永远稳不住**——用户点一行，33 ms 后视觉选中消失，§9.2#3 的「在 Signal 选中一行」根本做不到。既有缺陷（2a 前就有），但 2a 前没有行选中语义所以没暴露；2b 引入行选中即成为验收阻塞 |
 | ★ Trace 侧无消息名 | `TraceEntry` 只有 `CanId Id`，没有 DBC 消息名；`TraceViewModel._dbcService` 是 private | Trace→Signal 定位需 `CanId` → DBC 查 `Message` → 信号名列表。须在 VM 上暴露只读查询或投影，不能让适配器直接摸 `_dbcService` |
 | 实时会话无标识 | 全仓库无 `SessionId`/`SourceId`。§6.3 要求 `sourceId = 实时会话标识`，但**这个东西不存在** | 2b 需在连接建立时生成会话标识（如 `Guid`），或在 `WorkspaceContext` 里定义「同一连接 = 同一 sourceId」的判定。不得用 `channelId` 冒充——多通道共属一个会话 |
 | 回环抑制 | 无 | `EvidenceLocator` 写选中属性时不得再次发布 |
@@ -473,6 +473,39 @@ Workspace/Context/
 **没有前四项，§13.2#3 的双向定位做不完整**——只能单向广播一个对象，不能双向定位。
 
 **DBC 未加载时 Trace→Signal 不可判定**：`TraceEntry` 没有消息名，DBC 未加载时 `CanId` 无法映射到 `Message`，定位无法完成。这不是「没找到信号」，是「不知道要找什么」——须按 §8 的错误表处理（已补），不得静默不定位。
+
+#### 定位失败的两个层级，不得混用（2026-12-01 补）
+
+`unresolved` 是**源级**状态（§7.1：源卸载/文件删除）。定位失败大多数情况下是**帧级或行级**的，不是源级。把帧级失败写成 `unresolved` 会让同源的全部合法证据一起失效——用户选中的其它帧明明好好的，却因为这一帧找不到而全部标成失效。
+
+| 层级 | 情形 | 处置 |
+|---|---|---|
+| **源级** | 会话断开、文件被删、源被替换 | 进 `unresolved`（§7.1 语义），影响该 `sourceId` 的**全部**证据 |
+| **帧级** | DBC 未加载；`CanId` 不在 DBC 中；命中的报文没有任何信号；目标帧已被 `MaxRows` 淘汰；目标帧尚未进入 Trace 窗口 | **不进** `unresolved`。给出该帧专属的原因，其它证据不受影响 |
+| **行级** | Signal 侧找不到该行：被搜索过滤掉、被 `Reset` 清掉、DBC 换了导致该信号不存在、**该行还没解码出来**（帧刚到、drain 还没跑） | **不进** `unresolved`。给出该行专属的原因 |
+
+**同一档内的不同情形也要文案不同。** 「帧还没到」和「帧被淘汰了」对用户是两个完全不同的处境——前者等一会儿就有，后者等多久都没有。合并成一句「找不到」等于没说。同理「行被过滤掉」和「行还没解码出来」也不能合并。§8 的空态区分原则在这里同样适用。
+
+帧级/行级失败需要一个**独立的失败原因通道**，不能借用 `unresolved`。最小形态：`WorkspaceContext` 暴露 `LastLocateFailure`（`string?`，可空表示上次定位成功）与 `LocateFailureChanged` 事件；UI 在定位目标视图的页头显示该文案。**不得**用「什么都不发生」冒充成功——那正是 §8 反复禁止的静默。
+
+**`LastLocateFailure` 的生命周期跟着「当前选中」走，不跟着「上一次操作」走。** 选中被清空（`Clear` / 右键空白区 / `Reset`）时一并清掉——它描述的是「为什么这条选中没定位成功」，选中没了就失去所指。成功定位（包括短路命中同一个已选中行）也要清，否则会卡在上一次的失败文案上。
+
+**同一帧可能同时有多个失败原因**（例如 DBC 未加载且目标行被过滤）。按上表自上而下取第一个可判定的：源级 > 帧级 > 行级。这是「说清楚最根本的那个原因」，不是「全列出来」。
+
+#### 源失效时证据保留，不清空（2026-12-01 裁决）
+
+源被标 `unresolved` 后，`SelectedEvidence` **保留原引用，不清空**。
+
+理由：§7.1 的原文是「共享选中**停止跟随**……原始引用保留到用户重新定位或明确移除」。停止跟随说的是「不要再拿它去定位」，不是「把它忘掉」。证据本身仍是一条合法记录——用户可能正想看到「我上次选的是哪一帧，为什么现在定位不了了」。清空反而让用户失去追查的线索。
+
+落地要求：
+
+- `MarkUnresolved(sourceId)` **不动** `SelectedEvidence`。
+- 定位器（`EvidenceLocator`）收到属于 unresolved 源的证据时直接跳过，**不定位、不产生帧级失败**（`LastLocateFailure` 保持原值）。
+- 视图层据此把该证据显示为「失效」样式（灰显/带失效标记），但内容仍在。
+- 用户重新选中别的证据、或显式清空选中时，它才被替换/清掉。
+
+**不得**把「停止跟随」实现成「静默丢弃」——那会让用户看到选中突然消失却没有任何解释。
 
 #### 生命周期契约（2b 建立，2c 复用）
 
@@ -488,13 +521,25 @@ Workspace/Context/
 
 | 场景 | Trace 侧 | Signal 侧 |
 |---|---|---|
-| 行被 FIFO 淘汰（`MaxRows`） | 进 `unresolved`，不自动改选 | **不适用**——Signal 表无 FIFO |
-| 行被搜索过滤移出 `FilteredSignals` | 不适用 | 进 `unresolved`，但**选中键保留**：清空搜索后同一行回来仍应处于选中态 |
-| `Clear` 清空 | 证据清空，不发布空证据冒充「无选中」 | 同左 |
+| 行被 FIFO 淘汰（`MaxRows`） | 帧级失败（不进 `unresolved`），不自动改选 | **不适用**——Signal 表无 FIFO |
+| 行被搜索过滤移出 `FilteredSignals` | 不适用 | 行级失败（不进 `unresolved`），但**选中键保留**：清空搜索后同一行回来仍应处于选中态 |
+| `Clear` 清空 | **必须发一次「无选中」**，见下 | 同左 |
 | `Reset`（换 DBC） | 不适用 | 同 `Clear` |
 | 视图 Hide | 证据保留（实例还在，可唤回） | 同左 |
 | 视图 Remove | 证据进 `unresolved` | 同左 |
 | 源卸载/文件删除 | 进 `unresolved`，不自动换主源（§7.1） | 同左 |
+
+**`Clear` 时必须主动广播「无选中」，不能靠 `SelectedEntry` 变 null 后发布者静默 `return`。**
+
+这是 2b 的一个具体陷阱：`TraceViewModel.Clear()` 会清空 `Entries`，视图的 `DataGrid.SelectedItem` 随之变 null，`SelectionChanged` 触发，`SelectedEntry` 变成 null。若发布者写成
+
+```csharp
+if (_vm.SelectedEntry is not { } entry) return;   // ← 错
+```
+
+则 context 里**上一条证据原样留着**，Signal 侧仍显示已定位，但 Trace 侧已经没有选中了——两边脱节，且用户无从察觉。正确做法是 null 也广播（发一条「无选中」通知），由 context 清空 `SelectedEvidence`，定位器据此清空对方的选中。
+
+同一陷阱还出现在**右键空白区/表头**：`TraceView.xaml.cs:88` 在那里执行 `TraceGrid.SelectedItem = null`（防止右键菜单误作用于上一行）。这是既有行为，不改；但发布者必须正确处理 null，否则用户右键一下空白区就把两边状态搞散。
 
 #### sourceId 与 viewInstanceId 的区别
 
@@ -558,10 +603,10 @@ Workspace/Context/
 | 移动失败 | 恢复原位置，不销毁 VM |
 | 多实例恢复时目录不认实例 ID | **不得静默 `Close`**；按 instanceId→typeId 解析后恢复，解析失败才降级并留日志 |
 | 移除视图后订阅未退订 | 视为缺陷：旧实例继续收帧/占内存，必须修，不得当已知限制 |
-| 证据指向已淘汰行 | 进 `unresolved`，不自动改选其它行，不显示为当前真值 |
+| 证据指向已淘汰行 | **帧级失败**（不进 `unresolved`），不自动改选其它行，不显示为当前真值。2026-12-01 与 §6.4 对齐 |
 | Trace 选中帧但 DBC 未加载 | 无法把 `CanId` 映射到信号行。显示「未加载 DBC，无法定位信号」并给出加载入口，**不静默不定位**、不假装「没有对应信号」 |
 | Trace 选中帧的 `CanId` 不在 DBC 中 | 显示「该报文不在当前 DBC 中」，区别于上一条（DBC 有但没这个 ID） |
-| Signal 选中行在 Trace 中已不在窗口内 | 证据进 `unresolved` 并说明「原帧已被 `MaxRows` 淘汰」，**不滚动到错误的近似帧** |
+| Signal 选中行在 Trace 中已不在窗口内 | **帧级失败**（不进 `unresolved`）并说明「原帧已被 `MaxRows` 淘汰」，**不滚动到错误的近似帧**。2026-12-01 与 §6.4 对齐 |
 | 回放文件缺失/损坏 | 明确错误 + 保留当前已加载内容，不置为「已加载」 |
 | 回放中关闭视图 | 确认停止；取消则视图保留、播放继续 |
 | 离线只读下播放 | 服务层拒绝并提示原因，不静默失败 |
@@ -602,45 +647,71 @@ Workspace/Context/
 10. 发布者 `Dispose` 后不再广播；重复 `Loaded` 不产生重复订阅。
     **前置**：2b 须先给 `WorkspaceViewController` 加实例移除事件——当前只有 `Removed` 状态，没有事件，
     `Dispose` 无挂载点（§6.4 缺口表末行）。没有这个事件，本条无法测。
-11. 证据进入 `unresolved` 的三种触发，**分别有测试**：
-    - Signal 行因搜索过滤离开 `FilteredSignals`（**不是** FIFO 淘汰——Signal 表没有 FIFO，见下）；
-    - `Clear` 清空 / `Reset` 换 DBC；
-    - 视图 Remove。
-    三者都**不自动改选其它行**。
-    <br/>**注**：早期草稿写「选中行被 FIFO 淘汰」是**照搬 Trace 的语义**。`SignalViewModel` 的
-    `Latest` 是 upsert 而非 FIFO（每 `(Message,Signal)` 只留一行），不存在淘汰。Trace 侧的 FIFO
-    淘汰由 `MaxRows` 触发，那条属 2c 的多实例断言，2b 只测 Signal 侧三种。
-12. `sourceId` 与 `viewInstanceId` 分别正确，多实例同源不混淆。
+11. **帧级/行级定位失败不得写进 `unresolved`**，且每种情形文案**各不相同**
+    （§6.4「定位失败的两个层级」）。以下场景**分别有测试**：
+    - **帧级**（Trace 发证据，定位到 Signal）：
+      - DBC 未加载；
+      - `CanId` 不在 DBC 中；
+      - 命中的报文没有任何信号。
+    - **行级**（Trace 发证据，定位到 Signal）：
+      - 目标行被搜索过滤移出 `FilteredSignals`；
+      - 目标行还没解码出来（DBC 有、表格里还没有）。
+    - **帧级**（Signal 发证据，反查 Trace）：
+      - 目标帧尚未收到；
+      - 目标帧已被 `MaxRows` 淘汰。
+    - **行级**（Signal 侧自身）：行被 `Reset` 清掉。
+    <br/>**注 1**：早期草稿把「选中行被 FIFO 淘汰」算进 Signal 侧，是照搬 Trace 语义——
+    `SignalViewModel.Latest` 是 upsert 而非 FIFO（每 `(Message,Signal)` 只留一行），不存在淘汰。
+    Trace 侧的 `MaxRows` FIFO 淘汰是上面「帧级」那条。
+    <br/>**注 2**：「被过滤」与「还没解码」必须文案不同——前者用户去清搜索词，后者要等帧。
+    同理「尚未收到」与「已被淘汰」：前者等等就有，后者等多久都没有。合并成一句等于没说（§8）。
+12. **源级 `unresolved` 只由源卸载/删除触发**，与上一条的帧级失败严格分开：
+    断开连接 → 该 sourceId 进 `unresolved`，同源全部证据失效；重连产生新 sourceId。
+    `sourceId` 与 `viewInstanceId` 分别正确，互不冒充。
     **前置**：`sourceId` 目前不存在（全仓库无实时会话标识）。2b 须先定义并落地：
     同一连接 = 同一 `sourceId`，由 `WorkspaceContext` 在连接建立时生成。
     **不得用 `channelId` 冒充 `sourceId`**——一个会话可跨多个通道。
-    多实例部分 2b 只验「两个 Trace 视图订阅同一 `sourceId`，`viewInstanceId` 不同」；
-    真正的多实例属 2c。
-13. **DBC 未加载时 Trace→Signal 不可判定**：`TraceEntry` 无消息名，`CanId` 无法映射到 `Message`。
-    此时**不得静默不定位**，须给出可判定的原因（§8 错误表）。
-14. **Signal 行身份跨 drain 稳定**：`Upsert` 每 33 ms 把 `Latest[i]` 换成新对象。
+    本条只验「同一 `sourceId` 下，Trace 与 Signal 两个不同 `viewInstanceId` 的发布者各自正确」；
+    两个 Trace 实例同源属 2c（本批 `trace` 仍是 `Single`，见 §3.1）。
+13. **`Clear` 与右键空白区必须广播「无选中」**：`TraceViewModel.Clear()` 或
+    `TraceView.xaml.cs:88` 把 `SelectedEntry` 置 null 后，context 的 `SelectedEvidence`
+    **必须被清空**，对方视图的选中同时清掉。
+    反向验证：把发布者写成 `if (SelectedEntry is not { } e) return;` → 红
+    （context 里留着旧证据，两边脱节）。
+14. **Signal 行身份跨 drain 稳定**：`Upsert` 每 33 ms 把 `Latest[i]` 换成新对象（2b 前）。
     证据与选中态以 `(Message, Signal)` 键存活，**跨 drain 仍能定位到同一逻辑行**。
-    反向验证：若实现持有 `SignalEntry` 引用，本测试必红。
+    **2026-12-01 修正**：2b Task 1 之后行对象本身也稳定了（原地改值），但键仍是选中的
+    正确载体——键不依赖行对象身份，对未来的多实例/重建都成立。
+    反向验证：临时让实现额外持有 `_selectedEntryRef` 并在断言里检查它已不在 `Latest` 中——
+    证明引用方案会失效。**不要把属性类型改成引用类型**：那会让整个 VM 编译失败，
+    「编译错 = 红」不是行为验证。
 15. **搜索过滤下表格不再每 33 ms 全量重建**（§6.4 的 ★★ 行，2b 的**第一个任务**）：
-    `SearchText` 非空且过滤掉部分行时，连续两次 drain 之间 `FilteredSignals` **不得发 `Reset`**，
-    只有值变化的行收到 `Replace`。断言方式：订阅 `FilteredSignals.CollectionChanged`，
-    两次 `ApplyFrame` + drain 后累计 `NotifyCollectionChangedAction.Reset` 计数为 0。
-    反向验证：把节流判据改回 `FilteredSignals.Count == Latest.Count` → 红。
+    `SearchText` 非空且过滤掉部分行时，连续两次 drain 之间 `FilteredSignals` **不得发 `Reset`**。
+    断言方式：订阅 `FilteredSignals.CollectionChanged`，三次 `ApplyFrame` + drain 后累计
+    `NotifyCollectionChangedAction.Reset` 计数为 0。
+    **2026-12-01 实测修正**：这条只测「没发 Reset」，不足以证明行选中稳得住——`Replace`
+    被选中的行同样清空 `SelectedItem`。因此 15 的通过条件是必要条件而非充分条件，必须配 15a。
+15a. **行对象跨 drain 稳定**（新增，2026-12-01）：同一 `(Message, Signal)` 的行对象在
+    连续 drain 后仍是**同一实例**，且 `FilteredSignals` 与 `Latest` 持有同一实例。
+    前置事实（已固化为 `Views/DataGridRowStabilityTests.cs`）：`Clear()` 丢选中、替换被选中行丢选中、
+    替换未选中行保留、行对象不变只改值 + 通知则保留。
+    反向验证：把 `Upsert` 改回 `Latest[i] = entry` → 红。
+    新行出现时只 `Add`、不发 `Reset` 也要单独钉（`New_Row_Is_Added_Without_Reset`）。
 16. **搜索过滤下行选中跨 drain 保持**：`SelectedSignalKey` 在 10 次连续 drain 后不变，
     且 `FilteredSignals` 中仍能找到该键对应的行。
-    这条是 15 的行为侧断言——15 测「没重建」，16 测「用户看到的那一行还在」。
+    这条是 15 + 15a 的行为侧断言——15 测「没重建」，15a 测「行对象没被换」，16 测「用户看到的那一行还在」。
 
 **2c — Trace 多实例**
 
-13. `TraceService` 扇出：两个 sink 收到同一批次；一个 sink 抛异常时另一个仍收到。
-14. 解码一次分发：两个 VM 持有同 key、不同 `TraceEntry` 引用时，两行都得到解码；一个 `Clear` 不影响另一个。
-15. 两个 `TraceViewModel` 实例过滤互不影响：实例 A 加 ID 过滤后，实例 B 的 `EntriesView.Count` 不变。
-16. 实例上限：第 5 个 `trace` 注册被拒绝，返回明确原因；工厂失败不占名额；恢复 `trace#4` 后新实例不冲突。
-17. **布局恢复**：含 `trace#2` 的快照重启后实例仍在（`PruneRestoredViewsOutsideCatalog` 不得删它）。
-18. **快捷键分派**：活动实例为 `trace#2` 时 Ctrl+P/L/E 作用于 `trace#2`，不作用于 `trace`。
-19. Trace 移动模拟：Detach→重新挂载后 `TraceViewModel` 与 `TraceView` 均 `ReferenceEquals`；`BatchAppended` 仍只订阅一次。
-20. Remove 生命周期：移除后 frame/decoded/J1939 sink、publisher、`DbcLoaded` 事件全部退订，实例可回收。
-21. 导出 flush 不覆盖：多实例导出时各自拿到最新解码（按 §3.2 选定方案断言）。
+17. `TraceService` 扇出：两个 sink 收到同一批次；一个 sink 抛异常时另一个仍收到。
+18. 解码一次分发：两个 VM 持有同 key、不同 `TraceEntry` 引用时，两行都得到解码；一个 `Clear` 不影响另一个。
+19. 两个 `TraceViewModel` 实例过滤互不影响：实例 A 加 ID 过滤后，实例 B 的 `EntriesView.Count` 不变。
+20. 实例上限：第 5 个 `trace` 注册被拒绝，返回明确原因；工厂失败不占名额；恢复 `trace#4` 后新实例不冲突。
+21. **布局恢复**：含 `trace#2` 的快照重启后实例仍在（`PruneRestoredViewsOutsideCatalog` 不得删它）。
+22. **快捷键分派**：活动实例为 `trace#2` 时 Ctrl+P/L/E 作用于 `trace#2`，不作用于 `trace`。
+23. Trace 移动模拟：Detach→重新挂载后 `TraceViewModel` 与 `TraceView` 均 `ReferenceEquals`；`BatchAppended` 仍只订阅一次。
+24. Remove 生命周期：移除后 frame/decoded/J1939 sink、publisher、`DbcLoaded` 事件全部退订，实例可回收。
+25. 导出 flush 不覆盖：多实例导出时各自拿到最新解码（按 §3.2 选定方案断言）。
 
 **后续批（本子 spec 不认领，记录待办）**
 

@@ -1,4 +1,5 @@
 using System.Threading.Tasks;
+using CommunityToolkit.Mvvm.ComponentModel;
 using Microsoft.Extensions.Hosting;
 
 namespace PeakCan.Host.App.ViewModels;
@@ -38,6 +39,94 @@ public sealed partial class SignalViewModel
     }
 
     /// <summary>
+    /// 当前选中的信号行，以 <c>(Message, Signal)</c> 键表示（2b）。
+    /// <para>
+    /// <b>存键，不存 <see cref="SignalEntry"/> 引用。</b>键不依赖行对象身份——
+    /// 无论行对象是否被替换（2b Task 1 之前是每 drain 换、之后是原地更新），
+    /// 键都指向同一逻辑行；未来的多实例与重建也一样成立。
+    /// </para>
+    /// </summary>
+    [ObservableProperty]
+    private (string Message, string Signal)? _selectedSignalKey;
+
+    /// <summary>
+    /// 2b：<see cref="Reset"/>（换 DBC）必须同时清掉选中键。
+    /// <para>
+    /// 不清的话，选中键会指向上一份 DBC 里才有的信号——新 DBC 的表格里
+    /// 找不到它，发布者会报「已不存在」，但用户看到的是「我明明清空了表格，
+    /// 为什么还提示上一个信号的问题」。子 spec §6.4 证据清除语义表：
+    /// <c>Reset</c> 与 <c>Clear</c> 同档。
+    /// </para>
+    /// </summary>
+    private void ClearSelectionOnReset() => SelectedSignalKey = null;
+
+    /// <summary>
+    /// 按选中键查找当前行。找不到返回 null（行可能被搜索过滤移出，或被 Reset 清掉）。
+    /// 视图用它把 <see cref="SelectedSignalKey"/> 同步回 <c>DataGrid.SelectedItem</c>。
+    /// </summary>
+    public SignalEntry? FindByKey((string Message, string Signal)? key)
+    {
+        if (key is not { } k) return null;
+        foreach (var e in FilteredSignals)
+            if (e.Message == k.Message && e.Signal == k.Signal) return e;
+        return null;
+    }
+
+    /// <summary>
+    /// 反向定位入口（2b）：按证据的 <c>(Message, Signal)</c> 选中该行。
+    /// <para>
+    /// 调用方（<c>Workspace.Context.EvidenceLocator</c>）负责抑制回环广播；
+    /// 本方法只改状态，不知道广播的存在。
+    /// </para>
+    /// </summary>
+    /// <returns>true 表示找到了该行并已选中；false 是行级失败，调用方必须上报原因。</returns>
+    public bool SelectSignalByKey(string message, string signal)
+    {
+        foreach (var e in FilteredSignals)
+        {
+            if (e.Message != message || e.Signal != signal) continue;
+            SelectedSignalKey = (message, signal);
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// 定位失败的原因，供视图页头显示（子 spec §6.4：UI 在定位目标视图的页头
+    /// 显示该文案，不得用「什么都不发生」冒充成功）。
+    /// <para>
+    /// 由 <c>EvidenceLocator</c> 经组合根写入；VM 不知道 <c>WorkspaceContext</c> 的存在。
+    /// 空串表示上次定位成功或还没定位过。
+    /// </para>
+    /// </summary>
+    [ObservableProperty]
+    private string _locateFailureText = "";
+
+    /// <summary>
+    /// 当前共享证据所属的源已失效时的提示（子 spec §6.4「源失效时证据保留」：
+    /// 视图层据此把该证据显示为失效样式）。
+    /// <para>
+    /// 与 <see cref="LocateFailureText"/> 是**两个层级**：那个说「这次为什么没定位成功」
+    /// （帧级/行级），这个说「这条证据本身已经不可信了」（源级）。§6.4 明确要求
+    /// 源失效时 <c>LastLocateFailure</c> 保持原值，所以不能共用一条文案通道。
+    /// </para>
+    /// <para>空串表示当前没有失效证据。</para>
+    /// </summary>
+    [ObservableProperty]
+    private string _evidenceStaleText = "";
+
+    /// <summary>
+    /// 该键对应的信号是否还在 <see cref="Latest"/> 里（但可能被搜索过滤掉）。
+    /// 定位失败时用它区分「被过滤」与「已不存在」——两种给用户的文案不同。
+    /// </summary>
+    public bool ExistsInLatest(string message, string signal)
+    {
+        foreach (var e in Latest)
+            if (e.Message == message && e.Signal == signal) return true;
+        return false;
+    }
+
+    /// <summary>
     /// Clear the decoded-signal table. Called by
     /// <see cref="DbcViewModel"/> after a fresh DBC load so the grid
     /// does not display stale entries from a previous parse.
@@ -60,6 +149,9 @@ public sealed partial class SignalViewModel
         // P0 空态判据走的是"Latest 为空"——这里不补通知，换 DBC 后
         // "还没有解码出信号"面板就永远不会出现。
         NotifyEmptyStateChanged();
+
+        // 2b：换 DBC 后旧的选中键指向上一份文档才有的信号，必须一并清掉。
+        ClearSelectionOnReset();
     }
 
     /// <summary>

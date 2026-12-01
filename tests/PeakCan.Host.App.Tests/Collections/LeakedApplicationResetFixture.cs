@@ -97,16 +97,22 @@ public static class LeakedApplicationReset
     /// <summary>
     /// Run <paramref name="body"/> on the CURRENT thread with a fresh WPF
     /// Application whose resources include the production Colors.xaml token
-    /// dictionary, then shut the Application down. Must run on an STA thread
-    /// (the Application binds to that thread's dispatcher). Cleans any leaked
-    /// Application first so <c>new Application()</c> cannot trip the
-    /// AppDomain creation guard.
+    /// dictionary <b>and the App.xaml converters</b>, then shut the Application
+    /// down. Must run on an STA thread (the Application binds to that thread's
+    /// dispatcher). Cleans any leaked Application first so <c>new Application()</c>
+    /// cannot trip the AppDomain creation guard.
+    /// <para>
+    /// 转换器也一并补上：真实视图（SignalDataView / TraceView 等）的 XAML 用
+    /// <c>{StaticResource EmptyStringToVisibilityConverter}</c> 之类引用 App 级资源，
+    /// 只合并主题令牌时构造这些视图会抛 <c>XamlParseException</c>。
+    /// </para>
     /// </summary>
     public static void RunWithTokenResources(Action body)
     {
         CleanupLeakedApplication();
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         MergeTokenResources(app);
+        AppConverterResources.Merge(app);
         try
         {
             body();
@@ -125,6 +131,7 @@ public static class LeakedApplicationReset
         CleanupLeakedApplication();
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         MergeTokenResources(app);
+        AppConverterResources.Merge(app);
         try
         {
             return body();

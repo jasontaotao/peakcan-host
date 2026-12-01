@@ -42,6 +42,33 @@ public sealed class WorkspaceViewControllerTests
         public bool Confirm(ViewClosePolicy _) { ConfirmCalls++; return ConfirmResult; }
     }
 
+    /// <summary>
+    /// 2b Task 2：实例真正被移除时控制器要发事件，发布者的 Dispose 才有挂载点。
+    /// Hide 不触发——实例还在，可唤回。
+    /// </summary>
+    [Fact]
+    public void ViewInstanceRemoved_Fires_On_Remove_But_Not_On_Hide()
+    {
+        // 复用本文件既有的 Harness（内嵌类，ctor 接受 viewTypeIds）。
+        var h = new Harness("trace", "replay");
+        var controller = h.CreateController();
+
+        var removed = new List<string>();
+        controller.ViewInstanceRemoved += id => removed.Add(id);
+
+        h.ClosePolicy = ViewClosePolicy.Hide();
+        controller.Materialize("trace");
+        controller.TryClose("trace", _ => true);
+
+        removed.Should().BeEmpty("Hide 只是折叠，实例还在");
+
+        h.ClosePolicy = ViewClosePolicy.Remove();
+        controller.Materialize("replay");
+        controller.TryClose("replay", _ => true);
+
+        removed.Should().ContainSingle().Which.Should().Be("replay");
+    }
+
     /// <summary>测试替身基类：除 Close 外全部转发给内存宿主。</summary>
     private abstract class HostProxy : IWorkspaceDockHost
     {

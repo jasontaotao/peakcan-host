@@ -202,6 +202,8 @@ public sealed partial class AppShellViewModel
         //   count==0 且有失败槽 → 保留最后一个失败槽的诊断文本；
         //   count==0 且无失败槽（全 null 组）→ 不覆盖"正在连接..."。
         var count = result.ConnectedCount;
+        // 2b：连接成功起新会话，sourceId 因此与连接同生命周期。
+        UpdateEvidenceSession(count > 0);
         ConnectionState = count > 0 ? $"已连接 {count} 路" : "已断开";
         if (count > 0)
             StatusMessage = $"已连接 {count} 路";
@@ -288,6 +290,8 @@ public sealed partial class AppShellViewModel
         // 通道断开后 ECU 侧状态不可知：安全等级按"未解锁"处理
         //（状态栏徽章常驻可见，错报"已解锁"会误导后续写操作）。
         _udsViewModel.Session.ResetForConnectionChange();
+        // 2b：断开结束会话，旧 sourceId 的全部证据因此进 unresolved。
+        UpdateEvidenceSession(false);
         ConnectionState = "已断开";
         StatusMessage = "已断开";
         NotifyConnectionStateChanged();

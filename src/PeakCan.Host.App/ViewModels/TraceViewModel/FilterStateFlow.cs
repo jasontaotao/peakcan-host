@@ -67,6 +67,19 @@ public sealed partial class TraceViewModel
     [ObservableProperty]
     private string? _filterErrorText;
 
+    /// <summary>
+    /// 当前共享证据所属的源已失效时的提示（子 spec §6.4「源失效时证据保留」：
+    /// 视图层据此把该证据显示为失效样式）。
+    /// <para>
+    /// 与 <see cref="LocateFailureText"/> 是**两个层级**：那个说「这次为什么没定位成功」
+    /// （帧级/行级），这个说「这条证据本身已经不可信了」（源级）。§6.4 明确要求
+    /// 源失效时 <c>LastLocateFailure</c> 保持原值，所以不能共用一条文案通道。
+    /// </para>
+    /// <para>空串表示当前没有失效证据。</para>
+    /// </summary>
+    [ObservableProperty]
+    private string _evidenceStaleText = "";
+
     /// <summary>DBC 消息名下拉投影（来自 <see cref="_dbcService"/>）。</summary>
     public ObservableCollection<string> DbcMessageNames { get; } = new();
 
@@ -133,13 +146,55 @@ public sealed partial class TraceViewModel
     /// </summary>
     private void ApplyActiveSpec()
     {
-        // ListCollectionView.Filter 是 Predicate<object>，需包一层（Entries 元素都是 TraceEntry）。
-        EntriesView.Filter = _activeSpec.IsEmpty
-            ? null
-            : o => o is TraceEntry e && _activeSpec.Matches(e);
-        EntriesView.Refresh();
+        // 换过滤谓词 + Refresh 会让 WPF 把「选中行被藏起来」当成一次用户改选，
+        // 自动选中第一个可见行并触发 SelectionChanged。那会把共享证据改写到
+        // 无关报文上（复审 Important）。这里声明「接下来的选择变化是副作用」，
+        // 视图侧的处理器据此不写 SelectedEntry。
+        //
+        // Refresh() 是同步的——探针实测：设完 IdListText 尚未 Pump，SelectionChanged
+        // 已经触发过一次。所以用 try/finally 包住整个调用是可靠的，不存在
+        // 「事件晚于标志复位」的窗口。
+        BeginCollectionSideEffect();
+        try
+        {
+            // ListCollectionView.Filter 是 Predicate<object>，需包一层（Entries 元素都是 TraceEntry）。
+            EntriesView.Filter = _activeSpec.IsEmpty
+                ? null
+                : o => o is TraceEntry e && _activeSpec.Matches(e);
+            EntriesView.Refresh();
+        }
+        finally
+        {
+            EndCollectionSideEffect();
+        }
         UpdateStatusText();
         RebuildFilterChips();
+    }
+
+    /// <summary>
+    /// 集合/过滤副作用造成的选中变化**不是用户意图**（2b 复审 Important）。
+    /// <para>
+    /// 子 spec §6.4：过滤把选中行藏起来时「选中键保留」，FIFO 淘汰时「不自动改选
+    /// 其它行」。WPF 不提供「这次 SelectionChanged 是我自己造成的」的信号，
+    /// 所以在引发副作用的代码块外面立一个标志，视图侧据此跳过写回。
+    /// </para>
+    /// <para>
+    /// 用计数器而非 bool：过滤可能与批量追加嵌套（<c>ApplyBatch</c> 内部的 Reset
+    /// 同样会让选中失效）。
+    /// </para>
+    /// </summary>
+    private int _collectionSideEffectDepth;
+
+    /// <summary>当前是否处于集合副作用中（视图侧选择处理器据此忽略写回）。</summary>
+    internal bool IsCollectionSideEffect => _collectionSideEffectDepth > 0;
+
+    /// <summary>进入集合副作用区间（与 <see cref="EndCollectionSideEffect"/> 成对，必须放 finally）。</summary>
+    internal void BeginCollectionSideEffect() => _collectionSideEffectDepth++;
+
+    /// <summary>离开集合副作用区间。</summary>
+    internal void EndCollectionSideEffect()
+    {
+        if (_collectionSideEffectDepth > 0) _collectionSideEffectDepth--;
     }
 
     /// <summary>
@@ -231,6 +286,28 @@ public sealed partial class TraceViewModel
     /// <summary>状态文本：`显示 X / 共 Y（上限 Z）｜总收 N`；有排除时追加 `｜已排除 M 个 ID`（spec §5.8）。</summary>
     [ObservableProperty]
     private string _statusText = "";
+
+    /// <summary>
+    /// 当前选中的 Trace 行（2b）。共享上下文的发布者订阅它。
+    /// <para>
+    /// 与 Signal 侧不同，这里可以是引用：<see cref="Entries"/> 是 FIFO 集合，
+    /// 行对象入列后不再改变；被淘汰时由 <see cref="TraceEntry.IsEvicted"/> 判定，
+    /// 不需要靠引用失效来发现问题。
+    /// </para>
+    /// </summary>
+    [ObservableProperty]
+    private TraceEntry? _selectedEntry;
+
+    /// <summary>
+    /// 定位失败的原因，供视图页头显示（子 spec §6.4：UI 在定位目标视图的页头
+    /// 显示该文案，不得用「什么都不发生」冒充成功）。
+    /// <para>
+    /// 由 <c>EvidenceLocator</c> 经组合根写入；VM 不知道 <c>WorkspaceContext</c> 的存在。
+    /// 空串表示上次定位成功或还没定位过。
+    /// </para>
+    /// </summary>
+    [ObservableProperty]
+    private string _locateFailureText = "";
 
     private void UpdateStatusText()
     {

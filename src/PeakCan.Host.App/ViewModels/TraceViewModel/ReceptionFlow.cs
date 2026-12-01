@@ -175,7 +175,20 @@ public sealed partial class TraceViewModel
         }
 
         // 一次性应用：头部移除 + 尾部追加，只发一条 Reset。
-        Entries.ApplyBatch(fromExisting, appended);
+        //
+        // 2b 复审 Important：这一条 Reset 会让 WPF 在「选中行被 FIFO 裁掉」时
+        // 自动改选另一行并触发 SelectionChanged。子 spec §6.4 要求淘汰时
+        // 「不自动改选其它行」，所以把它声明为集合副作用——视图侧不写回证据。
+        // 被淘汰的帧仍留在 SelectedEntry 上，定位时报「已被 MaxRows 淘汰」。
+        BeginCollectionSideEffect();
+        try
+        {
+            Entries.ApplyBatch(fromExisting, appended);
+        }
+        finally
+        {
+            EndCollectionSideEffect();
+        }
 
         // v1.2.11: register the just-appended entries so DbcDecodeBackgroundService
         // can fill Decoded when it looks up the same CanFrame in DBC.

@@ -6,8 +6,25 @@
              d:DataContext="{d:DesignInstance Type=vm:SignalViewModel}"
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-             mc:Ignorable="d">
+             mc:Ignorable="d"
+             DataContextChanged="OnDataContextChanged">
     <DockPanel>
+        <!-- 2b 定位失败提示（子 spec §6.4：UI 必须在定位目标视图的页头显示该文案）。
+             空串时整条折叠，不占版面。 -->
+        <Border DockPanel.Dock="Top" Margin="4,4,4,0" Padding="8,4"
+                Background="{StaticResource WarnBg}" BorderBrush="{StaticResource WarnBorder}" BorderThickness="1"
+                Visibility="{Binding LocateFailureText, Converter={StaticResource NonEmptyStringToVis}}">
+            <TextBlock Text="{Binding LocateFailureText}" TextWrapping="Wrap" Foreground="{StaticResource WarnText}" />
+        </Border>
+
+        <!-- 2b 源失效提示（§6.4「源失效时证据保留」）：与上面的帧级/行级失败是
+             两个层级，所以独立一条，不共用文案通道。证据不清、仍显示，只是标明不可信。 -->
+        <Border DockPanel.Dock="Top" Margin="4,4,4,0" Padding="8,4"
+                Background="{StaticResource WarnBg}" BorderBrush="{StaticResource WarnBorder}" BorderThickness="1"
+                Visibility="{Binding EvidenceStaleText, Converter={StaticResource NonEmptyStringToVis}}">
+            <TextBlock Text="{Binding EvidenceStaleText}" TextWrapping="Wrap" Foreground="{StaticResource WarnText}" />
+        </Border>
+
         <!-- Signal search bar -->
         <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="4,4,4,4">
             <TextBlock Text="搜索:" VerticalAlignment="Center" Margin="0,0,4,0" />
@@ -19,7 +36,8 @@
         <!-- Signal DataGrid with checkbox column for chart selection.
              外层 Grid 只用于叠放空态面板（面板排在表格之后 → 画在上层）。 -->
         <Grid>
-            <DataGrid ItemsSource="{Binding FilteredSignals}"
+            <DataGrid x:Name="SignalGrid"
+                      ItemsSource="{Binding FilteredSignals}"
                       AutoGenerateColumns="False"
                       IsReadOnly="True"
                       EnableRowVirtualization="True"
@@ -29,6 +47,7 @@
                       VirtualizingPanel.ScrollUnit="Pixel"
                       ScrollViewer.CanContentScroll="True"
                       AlternatingRowBackground="{StaticResource RowAlternate}"
+                      SelectionChanged="OnSignalSelectionChanged"
                       CellEditEnding="OnCellEditEnding">
                 <DataGrid.Columns>
                     <!-- v1.2.7: was DataGridCheckBoxColumn, but

@@ -83,6 +83,13 @@ public sealed partial class SignalViewModel
         var span = frame.Data.Span;
         var pending = new List<SignalEntry>(msg.Signals.Count);
 
+        // 2b：帧身份随每一行一起落地，Signal→Trace 定位靠它找到来源帧。
+        // 在方法入口取一次，两处 new SignalEntry 共用。
+        var channelHandle = frame.Channel.Handle;
+        var timestampMicros = frame.Timestamp.TotalMicroseconds;
+        var frameIdRaw = frame.Id.Raw;
+        var frameIsExtended = frame.Id.Format == FrameFormat.Extended;
+
         // v0.6.0: extract multiplexor value if present.
         //
         // v1.2.8: multiplexor matching must use the wire-level raw
@@ -114,6 +121,10 @@ public sealed partial class SignalViewModel
                 Physical = muxPhysical.ToString("0.###", CultureInfo.InvariantCulture),
                 Unit = muxSig.Unit,
                 ValueTableName = ResolveValueTableName(muxSig, (long)muxRawBits),
+                ChannelHandle = channelHandle,
+                TimestampMicroseconds = timestampMicros,
+                FrameIdRaw = frameIdRaw,
+                FrameIsExtended = frameIsExtended,
             });
         }
 
@@ -139,6 +150,10 @@ public sealed partial class SignalViewModel
                 Physical = physical.ToString("0.###", CultureInfo.InvariantCulture),
                 Unit = sig.Unit,
                 ValueTableName = ResolveValueTableName(sig, (long)rawBits),
+                ChannelHandle = channelHandle,
+                TimestampMicroseconds = timestampMicros,
+                FrameIdRaw = frameIdRaw,
+                FrameIsExtended = frameIsExtended,
             });
         }
         if (pending.Count == 0) return;
@@ -257,19 +272,18 @@ public sealed partial class SignalViewModel
     // fine. If a future task pushes this to thousands of signals,
     // promote to a Dictionary<string,int> index alongside the
     // ObservableCollection (mirror the TraceViewModel FIFO-trim pattern).
+    //
+    // 2b：命中已有行时**原地改值，不换对象**。DataGrid 在「被选中的那一行
+    // 被替换成新对象」时会清空 SelectedItem——实测，不是推测。旧实现在
+    // 这里做 Latest[i] = entry，实时采集下每 33 ms 就把用户的选中清掉一次。
+    // 行对象稳定后，勾选态（IsSelected）也自然保留，不再需要手工回填。
     private void Upsert(SignalEntry entry)
     {
         for (var i = 0; i < Latest.Count; i++)
         {
             if (Latest[i].Message == entry.Message && Latest[i].Signal == entry.Signal)
             {
-                // v0.8.0: preserve the chart checkbox state across
-                // frame updates. The new entry is built fresh by
-                // ApplyFrame with IsSelected=false; carry over the
-                // user's selection so the chart doesn't lose signals
-                // on every frame.
-                entry.IsSelected = Latest[i].IsSelected;
-                Latest[i] = entry;
+                Latest[i].UpdateFrom(entry);
                 return;
             }
         }

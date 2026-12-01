@@ -31,6 +31,15 @@ public sealed class WorkspaceViewController
         _domainStop = domainStop ?? throw new ArgumentNullException(nameof(domainStop));
     }
 
+    /// <summary>
+    /// 实例已从工作区移除（转入 <see cref="ViewInstanceState.Removed"/>）。
+    /// <para>
+    /// Hide 不触发——隐藏的实例还能唤回，它的订阅必须保留。
+    /// 发布者/定位器据此 <c>Dispose</c>（子 spec §6.4 生命周期契约）。
+    /// </para>
+    /// </summary>
+    public event Action<string>? ViewInstanceRemoved;
+
     public ViewInstanceState StateOf(string viewInstanceId)
         => _states.TryGetValue(viewInstanceId, out var s) ? s : ViewInstanceState.NotCreated;
 
@@ -135,6 +144,7 @@ public sealed class WorkspaceViewController
             {
                 _states[viewInstanceId] = ViewInstanceState.Removed;
                 _failures.Remove(viewInstanceId);
+                ViewInstanceRemoved?.Invoke(viewInstanceId);
             }
 
             throw;
@@ -142,6 +152,7 @@ public sealed class WorkspaceViewController
 
         _states[viewInstanceId] = ViewInstanceState.Removed;
         _failures.Remove(viewInstanceId);
+        ViewInstanceRemoved?.Invoke(viewInstanceId);
         return true;
     }
 
