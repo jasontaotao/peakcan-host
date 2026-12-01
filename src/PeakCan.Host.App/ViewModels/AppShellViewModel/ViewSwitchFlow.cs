@@ -39,13 +39,43 @@ public sealed partial class AppShellViewModel
     private void ShowDbc() => TryNavigate("dbc");
 
     [RelayCommand]
-    private void ShowSend() => SelectedRightTabIndex = FindRightTabIndexByViewTypeId("send");
+    private void ShowSend()
+    {
+        // 2a：先改下标（会触发 OnShellPropertyChanged → 激活 send），再显式发一次意图。
+        // 后者是必需的：若 SelectedRightTabIndex 恰好已经是 0（例如刚打开过信号曲线，
+        // 下标停在发送上），赋值同值不发 PropertyChanged，光靠下标就切不过去。
+        // Activate 对 Visible 状态幂等，多激活一次没有副作用。
+        SelectedRightTabIndex = FindRightTabIndexByViewTypeId("send");
+        ViewActivated?.Invoke("send");
+    }
 
     [RelayCommand]
-    private void ShowSignals() => SelectedRightTabIndex = FindRightTabIndexByViewTypeId("signal.data");
+    private void ShowSignals()
+    {
+        // §3.7：信号菜单 / Ctrl+Shift+2 是复合入口——2a 把 Signal 拆成 data/graphics 后，
+        // 必须同时打开两个视图，否则「全部绘图 / 取消绘图 / 导出 CSV / 统计」失去旧入口。
+        //
+        // 顺序有讲究：两个视图同属右栏标签组，**最后激活的那个成为可见标签**。
+        // 必须先 graphics 后 data——data 是右栏 Tab 序列里的那一项，
+        // SelectedRightTabIndex 指向它；若 graphics 最后激活，停靠树显示的标签
+        // 与 VM 的选中索引就分叉了（graphics 不在 RightTabs 里，激活回写找不到它，
+        // 索引会停在 data 上），菜单与界面各说各话。
+        SelectedRightTabIndex = FindRightTabIndexByViewTypeId("signal.data");
+        ViewActivated?.Invoke("signal.graphics");
+        ViewActivated?.Invoke("signal.data");
+    }
+
+    /// <summary>只打开曲线视图（2a 新增的独立菜单项）。</summary>
+    [RelayCommand]
+    private void ShowSignalGraphics() => ViewActivated?.Invoke("signal.graphics");
 
     [RelayCommand]
-    private void ShowStats() => SelectedRightTabIndex = FindRightTabIndexByViewTypeId("stats");
+    private void ShowStats()
+    {
+        // 与 ShowSend 同理：下标赋值同值时不发通知，必须显式发一次意图。
+        SelectedRightTabIndex = FindRightTabIndexByViewTypeId("stats");
+        ViewActivated?.Invoke("stats");
+    }
 
     [RelayCommand]
     private void ShowUds()

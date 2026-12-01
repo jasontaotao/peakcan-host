@@ -232,4 +232,47 @@ public sealed class AppShellShortcutLayoutTests
             .Should().NotContain(g => windowGestures.Contains(g),
                 "视图级与窗口级不得定义同一个手势");
     }
+
+    /// <summary>
+    /// 同一菜单下不得有两个项共用同一个助记键（<c>Header="…(_C)"</c>）。
+    /// <para>
+    /// WPF 对重复助记符不报错：按 Alt+键时只有**第一个**匹配项被激活，
+    /// 第二个永远按不到。这是静默缺陷——2a 新增「信号曲线(_C)」时抢掉了
+    /// 「脚本(_C)」，所有既有测试仍全绿。
+    /// </para>
+    /// </summary>
+    [Fact]
+    public void Menu_Mnemonics_Are_Unique_Within_Each_Submenu()
+    {
+        var doc = LoadXaml("src", "PeakCan.Host.App", "AppShell.xaml");
+        var mnemonic = new Regex(@"\(_(?<key>[A-Za-z])\)");
+
+        var offenders = new List<string>();
+        foreach (var submenu in doc.Descendants(P + "MenuItem")
+                     .Where(m => m.Elements(P + "MenuItem").Any()))
+        {
+            var seen = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var item in submenu.Elements(P + "MenuItem"))
+            {
+                var header = (string?)item.Attribute("Header") ?? "";
+                var match = mnemonic.Match(header);
+                if (!match.Success) continue;
+
+                var key = match.Groups["key"].Value;
+                if (seen.TryGetValue(key, out var first))
+                {
+                    offenders.Add(
+                        $"「{(string?)submenu.Attribute("Header")}」下 Alt+{key} 撞车："
+                        + $"'{first}' 与 '{header}'——第二个永远按不到");
+                }
+                else
+                {
+                    seen[key] = header;
+                }
+            }
+        }
+
+        offenders.Should().BeEmpty(
+            "同一菜单内的助记键必须唯一，否则重复项静默不可达");
+    }
 }

@@ -1,11 +1,18 @@
+using System.Threading;
+using System.Windows;
 using FluentAssertions;
+using PeakCan.Host.App.Tests.Collections;
 using PeakCan.Host.App.Tests.ViewModels;
 using PeakCan.Host.App.ViewModels.Xcp;
 using PeakCan.Host.App.Workspace.Registry;
+using PeakCan.Host.App.Workspace.Wpf;
 using Xunit;
 
 namespace PeakCan.Host.App.Tests.Workspace;
 
+// 目录工厂会实例化 WPF UserControl，MTA 线程构造 FrameworkElement 会抛；
+// 本类里凡是调用 Factory() 的用例都必须在 STA + 生产资源字典下运行。
+[Collection(WpfAppTestCollection.Name)]
 public sealed class ViewRegistryTests
 {
     private static ViewDescriptor Descriptor(string id, string category = "main", int order = 0) =>
@@ -104,5 +111,67 @@ public sealed class ViewRegistryTests
         replay!.Capabilities.Should().Be(
             ViewCapability.Offline | ViewCapability.Write,
             "子 spec §5：Replay 回放会写总线，不能标成 ReadOnly");
+    }
+
+    /// <summary>
+    /// §4.2.1：Signal 拆成 graphics/data 两个视图，各自注册、同属右栏、
+    /// 且共享同一个 <see cref="PeakCan.Host.App.ViewModels.SignalViewModel"/> 单例——
+    /// 拆视图不得拆数据链。
+    /// </summary>
+    [Fact]
+    public void Catalog_Registers_Signal_Graphics_And_Data_As_Separate_Views()
+    {
+        var shell = AppShellViewModelTests.NewVm(xcpVm: new XcpViewModel());
+        var catalog = WorkspaceViewCatalog.Build(shell);
+
+        catalog.TryGet("signal.data", out var data).Should().BeTrue();
+        catalog.TryGet("signal.graphics", out var graphics).Should().BeTrue();
+
+        data!.Category.Should().Be(WorkspaceDockLayoutBuilder.RightCategory);
+        graphics!.Category.Should().Be(WorkspaceDockLayoutBuilder.RightCategory);
+
+        // 两个视图的标题必须可区分——都叫「信号」时用户分不清菜单项。
+        data.Title.Should().Be("信号数据");
+        graphics.Title.Should().Be("信号曲线");
+
+        // 工厂会实例化 UserControl：必须在 STA + 生产资源字典下调用。
+        var (dataVm, graphicsVm) = RunStaWithViewResources(() =>
+        {
+            var d = data.Factory();
+            var g = graphics.Factory();
+            return (d.ViewModel, g.ViewModel);
+        });
+
+        dataVm.Should().BeSameAs(graphicsVm,
+            "§4.2：两个视图共享同一 SignalViewModel 单例");
+        dataVm.Should().BeSameAs(shell.SignalViewModel);
+    }
+
+    /// <summary>
+    /// 在 STA 线程上创建生产资源的 WPF Application 后执行 <paramref name="body"/>。
+    /// 与 <c>WorkspaceDockLayoutBuilderTests.RunStaWithViewResources</c> 同一先例。
+    /// </summary>
+    private static T RunStaWithViewResources<T>(Func<T> body)
+    {
+        if (Thread.CurrentThread.GetApartmentState() == ApartmentState.STA)
+            return LeakedApplicationReset.RunWithTokenResources(body);
+
+        T? result = default;
+        Exception? captured = null;
+        var thread = new Thread(() =>
+        {
+            try { result = LeakedApplicationReset.RunWithTokenResources(body); }
+            catch (Exception ex) { captured = ex; }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        LeakedApplicationReset.CleanupLeakedApplication();
+        thread.Start();
+        thread.Join(TimeSpan.FromSeconds(30));
+        LeakedApplicationReset.CleanupLeakedApplication();
+        if (thread.IsAlive)
+            throw new TimeoutException("STA thread did not complete within 30 s");
+        if (captured is not null)
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(captured).Throw();
+        return result!;
     }
 }

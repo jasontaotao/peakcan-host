@@ -29,7 +29,8 @@ namespace PeakCan.Host.App.Tests.Workspace;
 [Collection(WpfAppTestCollection.Name)]
 public sealed class AvalonDockLayoutSnapshotTests
 {
-    private static readonly string[] RightViewIds = { "send", "signal.data", "stats" };
+    // 2a：Signal 拆成 data/graphics 两项（子 spec §4.2.1）。
+    private static readonly string[] RightViewIds = { "send", "signal.data", "signal.graphics", "stats" };
 
     private static DockModel TwoLeafModel()
     {

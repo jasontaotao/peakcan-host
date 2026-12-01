@@ -105,6 +105,13 @@ public sealed partial class AppShellViewModel
     /// </summary>
     internal event Action<string, bool>? MainTabVisibilityChanged;
 
+    /// <summary>
+    /// 视图激活意图（§3.7）。停靠壳换壳后，<c>ShowSignals</c> 这类复合命令要打开多个视图，
+    /// 而实际激活发生在 AppShell（它持有 <c>WorkspaceViewController</c>）。
+    /// VM 只发意图，壳负责执行——这样 VM 不依赖 AvalonDock。
+    /// </summary>
+    internal event Action<string>? ViewActivated;
+
     private void RaiseMainTabVisibilityChanged(string viewTypeId, bool visible)
         => MainTabVisibilityChanged?.Invoke(viewTypeId, visible);
 

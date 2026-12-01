@@ -235,7 +235,7 @@ public class AppShellViewModelTests
     /// to MTA, which throws on every <c>FrameworkElement</c> ctor. Same
     /// pattern as <c>AppHostBuilderTests.RunSta</c>. Join uses a 30 s
     /// timeout so a stuck dispatcher never freezes the test runner.
-    /// Tokenized views (SignalView etc.) resolve
+    /// Tokenized views (SignalDataView etc.) resolve
     /// <c>{StaticResource}</c> from a fresh Application with the production
     /// Colors.xaml merged, created on the STA thread via
     /// <see cref="LeakedApplicationReset.RunWithTokenResources(Action)"/>.
@@ -383,7 +383,7 @@ public class AppShellViewModelTests
             var first = vm.RightTabs[1].View;
             var second = vm.RightTabs[1].View;
             second.Should().BeSameAs(first,
-                "P1-5: SignalView must be cached across tab round-trips");
+                "P1-5: SignalDataView must be cached across tab round-trips");
         });
     }
 
@@ -2122,6 +2122,43 @@ public class AppShellViewModelTests
         shell.ChannelConnections.Should().BeEmpty();
         shell.IsConnected.Should().BeFalse();
         shell.ConnectionState.Should().Be("已断开");
+    }
+
+    // ---- 2a：Signal 拆成 graphics/data 后的复合入口（子 spec §3.7）----
+
+    [Fact]
+    public void ShowSignals_Opens_Both_Data_And_Graphics()
+    {
+        // §3.7：三处复合入口拆分后必须同时打开两个视图——
+        // 只开 Data 会让「全部绘图/导出 CSV/统计」失去旧入口。
+        var vm = NewVm();
+        var opened = new List<string>();
+        vm.ViewActivated += id => opened.Add(id);
+
+        vm.ShowSignalsCommand.Execute(null);
+
+        opened.Should().Contain("signal.data");
+        opened.Should().Contain("signal.graphics",
+            "Ctrl+Shift+2 / 信号菜单 必须同时打开曲线视图（§3.7）");
+
+        // 顺序不是实现细节：两个视图同属右栏标签组，最后激活的成为可见标签。
+        // SelectedRightTabIndex 指向 data（graphics 不在 RightTabs 里），
+        // 若 graphics 最后激活，停靠树显示的标签与 VM 的选中索引就分叉了。
+        opened.Last().Should().Be("signal.data",
+            "data 必须最后激活——它是右栏 Tab 里那一项，选中索引指向它");
+    }
+
+    [Fact]
+    public void ShowSignalGraphicsCommand_Opens_Only_The_Graphics_View()
+    {
+        var vm = NewVm();
+        var opened = new List<string>();
+        vm.ViewActivated += id => opened.Add(id);
+
+        vm.ShowSignalGraphicsCommand.Execute(null);
+
+        opened.Should().ContainSingle().Which.Should().Be("signal.graphics",
+            "独立菜单项只开曲线视图");
     }
 }
 

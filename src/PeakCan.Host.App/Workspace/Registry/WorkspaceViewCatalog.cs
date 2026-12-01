@@ -56,14 +56,23 @@ public static class WorkspaceViewCatalog
             () => new ViewInstance(new SendView { DataContext = shell.SendViewModel }, shell.SendViewModel),
             MenuOrder: 50));
 
-        // 过渡期：Signal 尚未拆成 graphics/data（子 spec §3.1 过渡期约定）。
-        // 本批用最终 ID signal.data 承载整体 SignalView，拆分时新增 signal.graphics。
+        // 2a：Signal 已拆成 graphics/data 两个视图（子 spec §4.2.1）。
+        // signal.data 保留原 ID 与位置，signal.graphics 是新增（Task 5 注册）。
         registry.Register(new ViewDescriptor(
-            "signal.data", "信号", WorkspaceDockLayoutBuilder.RightCategory,
+            "signal.data", "信号数据", WorkspaceDockLayoutBuilder.RightCategory,
             ViewCapability.Offline | ViewCapability.ReadOnly,
             ViewInstancePolicy.Single, DefaultPlacement.Docked,
-            () => new ViewInstance(new SignalView { DataContext = shell.SignalViewModel }, shell.SignalViewModel),
+            () => new ViewInstance(new SignalDataView { DataContext = shell.SignalViewModel }, shell.SignalViewModel),
             MenuOrder: 60));
+
+        // 2a：Signal 拆分的曲线侧（子 spec §4.2.1）。与 signal.data 共享同一 VM。
+        // MenuOrder 65 紧跟 signal.data(60)，在 stats(70) 之前。
+        registry.Register(new ViewDescriptor(
+            "signal.graphics", "信号曲线", WorkspaceDockLayoutBuilder.RightCategory,
+            ViewCapability.Offline | ViewCapability.ReadOnly,
+            ViewInstancePolicy.Single, DefaultPlacement.Docked,
+            () => new ViewInstance(new SignalGraphicsView { DataContext = shell.SignalViewModel }, shell.SignalViewModel),
+            MenuOrder: 65));
 
         registry.Register(new ViewDescriptor(
             "stats", "统计", WorkspaceDockLayoutBuilder.RightCategory,

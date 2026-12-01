@@ -586,6 +586,9 @@ public partial class AppShell : Window
         WireDockSkeleton(shell);
         SubscribeMainTabSelection(shell);
         SubscribeMainTabVisibility(shell);
+        // §3.7：VM 发激活意图，壳执行。多目标命令（ShowSignals）需要打开两个视图，
+        // 单靠 SelectedRightTabIndex 只能激活一个。
+        SubscribeViewActivation(shell);
         // 首次激活留给 RestoreLayout 之后的 EnsureMainViewActivated：恢复停靠树必须
         // 在“还没有任何视图被 Attach”时进行，否则 ApplyModel 会拒绝重建骨架。
     }
@@ -762,7 +765,12 @@ public partial class AppShell : Window
     /// TabControl 承接，这里把它们转成停靠树的激活调用。
     /// </summary>
     private void SubscribeMainTabSelection(AppShellViewModel shell)
-        => shell.PropertyChanged += OnShellPropertyChanged;
+    {
+        // 幂等：若将来 InitializeDockShell 在骨架重建时被重入，重复订阅会让
+        // 一次索引变化触发两次 ActivateMainView。
+        shell.PropertyChanged -= OnShellPropertyChanged;
+        shell.PropertyChanged += OnShellPropertyChanged;
+    }
 
     private void OnShellPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
@@ -859,6 +867,49 @@ public partial class AppShell : Window
         {
             anchorable.IsActiveChanged -= OnAnchorableIsActiveChanged;
             anchorable.IsActiveChanged += OnAnchorableIsActiveChanged;
+            // 2a：空骨架锚点（Content=null）被点击时，AvalonDock **只发 IsSelectedChanged**，
+            // IsActive 不会变真（库拒绝激活空内容），IsActiveChanged 因此永远不触发。
+            // 这是所有标签的可靠入口，见 OnAnchorableIsSelectedChanged 的说明。
+            anchorable.IsSelectedChanged -= OnAnchorableIsSelectedChanged;
+            anchorable.IsSelectedChanged += OnAnchorableIsSelectedChanged;
+        }
+    }
+
+    /// <summary>
+    /// 用户点标签时补齐内容。这是**所有**停靠标签真正可靠的入口。
+    /// <para>
+    /// 为什么不能只靠 <see cref="OnAnchorableIsActiveChanged"/>：骨架锚点初始 <c>Content = null</c>，
+    /// AvalonDock 对空内容拒绝激活——点标签时 <c>IsActive</c> 保持 false，`IsActiveChanged`
+    /// 根本不触发。而靠「回写选中索引 → 索引变化 → 激活」那条路也不可靠：索引可能本来就是
+    /// 目标值（默认选中项），赋值同值不发 <c>PropertyChanged</c>。
+    /// </para>
+    /// <para>
+    /// 这里同时做两件事：先补齐内容（Materialize），再回写选中索引（让菜单/快捷键/持久化
+    /// 与用户看到的一致）。两步都是幂等的。
+    /// </para>
+    /// </summary>
+    private void OnAnchorableIsSelectedChanged(object? sender, EventArgs e)
+    {
+        if (sender is not LayoutAnchorable { IsSelected: true, ContentId: { Length: > 0 } id }) return;
+        if (DataContext is not AppShellViewModel shell) return;
+        if (_viewController is null || _viewRegistry is null) return;
+        if (!_viewRegistry.TryGet(id, out _)) return;
+
+        // 内容缺失就补上。已在 Visible 的视图这一步是空操作。
+        ActivateMainView(id);
+
+        // 回写选中索引：主标签优先，其次右栏。都不在序列里（如 signal.graphics）则不写。
+        if (TryResolveMainTabIndexForActivation(shell, id, out var mainIndex))
+        {
+            if (shell.SelectedMainTabIndex != mainIndex) shell.SelectedMainTabIndex = mainIndex;
+            return;
+        }
+
+        for (var i = 0; i < shell.RightTabs.Count; i++)
+        {
+            if (!string.Equals(shell.RightTabs[i].ViewTypeId, id, StringComparison.Ordinal)) continue;
+            if (shell.SelectedRightTabIndex != i) shell.SelectedRightTabIndex = i;
+            return;
         }
     }
 
@@ -883,6 +934,15 @@ public partial class AppShell : Window
 
             if (shell.SelectedRightTabIndex != i) shell.SelectedRightTabIndex = i;
             return;
+        }
+
+        // 2a：目录里注册、但不在 MainTabs/RightTabs 序列中的视图（如 signal.graphics）。
+        // 骨架给它建的是 Content=null 的空锚点，靠下标回写间接 Materialize 的那条路对
+        // 它不存在——不在这里显式激活，用户点标签只会得到一整页空白。
+        // 注意：_viewController.Activate 对 Visible 状态是幂等的，不会重复建视图。
+        if (_viewRegistry?.TryGet(id, out _) == true)
+        {
+            ActivateMainView(id);
         }
     }
 
@@ -914,6 +974,23 @@ public partial class AppShell : Window
         index = -1;
         return false;
     }
+
+    /// <summary>
+    /// §3.7：订阅 VM 的视图激活意图。复合命令（<c>ShowSignals</c>）要打开多个视图，
+    /// 而 <see cref="OnShellPropertyChanged"/> 只跟 <c>SelectedRightTabIndex</c> 的单值变化。
+    /// 幂等（先 <c>-=</c> 再 <c>+=</c>）：与 <see cref="SubscribeMainTabSelection"/> 同款。
+    /// </summary>
+    private void SubscribeViewActivation(AppShellViewModel shell)
+    {
+        shell.ViewActivated -= OnViewActivated;
+        shell.ViewActivated += OnViewActivated;
+    }
+
+    /// <summary>
+    /// 接收 VM 的激活意图并落到停靠壳。与 <see cref="OnShellPropertyChanged"/> 的区别：
+    /// 这里按 <b>viewTypeId</b> 激活，调用方已经解析好 ID，不再查 Tab 下标。
+    /// </summary>
+    private void OnViewActivated(string viewTypeId) => ActivateMainView(viewTypeId);
 
     /// <summary>激活停靠树里的视图（主区域与右栏共用同一条路径）。</summary>
     private void ActivateMainView(string viewTypeId)

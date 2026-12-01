@@ -318,11 +318,11 @@ public sealed class EntryBaselineReconciliationTests
         // D4 非空守卫：不是"集合非空"了事，而是断言 8 个已注册视图都至少有一条
         // migrated 入口——status 拼错或过滤条件写错时循环会空转，测试恒绿。
         string[] expectedViewIds =
-            ["dbc", "replay", "script", "send", "signal.data", "stats", "trace", "xcp.realtime"];
+            ["dbc", "replay", "script", "send", "signal.data", "signal.graphics", "stats", "trace", "xcp.realtime"];
         known.Should().BeEquivalentTo(expectedViewIds,
-            "生产形状的视图目录恰好是 8 个已注册视图（含 XCP）");
+            "生产形状的视图目录恰好是 9 个已注册视图（含 XCP；2a 起 Signal 拆成 data/graphics）");
         migratedViewIds.Should().Contain(expectedViewIds,
-            "8 个已注册视图都必须至少有一条标记 migrated 的入口，否则本测试的循环是空转的");
+            "9 个已注册视图都必须至少有一条标记 migrated 的入口，否则本测试的循环是空转的");
 
         foreach (var raw in migratedViewIds)
         {
@@ -366,6 +366,7 @@ public sealed class EntryBaselineReconciliationTests
             ["xcp.realtime"] = "ShowXcpCommand",
             ["send"] = "ShowSendCommand",
             ["signal.data"] = "ShowSignalsCommand",
+            ["signal.graphics"] = "ShowSignalGraphicsCommand",
             ["stats"] = "ShowStatsCommand",
         };
 
@@ -439,7 +440,7 @@ public sealed class EntryBaselineReconciliationTests
     [Fact]
     public void Every_Entry_Has_A_Migration_Status_And_Current_Location()
     {
-        // 覆盖性守卫：73 条入口必须逐条归类；任何一条留空都意味着
+        // 覆盖性守卫：每条入口必须逐条归类；任何一条留空都意味着
         // "已覆盖"的合计是算出来的、不是记录下来的。
         var baseline = EntryBaselineStore.Load(EntryMapJson);
 
@@ -452,11 +453,12 @@ public sealed class EntryBaselineReconciliationTests
         baseline.Should().OnlyContain(e => !string.IsNullOrWhiteSpace(e.CurrentLocation),
             "每条入口都要记录它当前真实所在");
 
-        // 覆盖性守卫：73 条入口一条都不能漏。上面两条 OnlyContain 只证明"每条的取值合法"，
+        // 覆盖性守卫：入口一条都不能漏。上面两条 OnlyContain 只证明"每条的取值合法"，
         // 若整个文件被误清空或整体重标，它们仍可能通过；这里钉住条目总数与"两种主要状态
         // 都真实存在"。**不钉死各状态的精确条数**——`wontfix` 是 spec 允许的合法状态，
         // 后续批次把某个入口改成 wontfix 时，精确计数会变成假红（本测试第一版就犯了这个错）。
-        baseline.Should().HaveCount(73, "入口基线是 73 条机器可读记录（§9.4），增删必须同步改这里");
+        // 2a：Signal 拆分后新增 cmd:ShowSignalGraphics 一条，73 → 74。
+        baseline.Should().HaveCount(74, "入口基线是 74 条机器可读记录（§9.4），增删必须同步改这里");
         baseline.Should().Contain(e => e.MigrationStatus == "migrated",
             "必须至少有一条已迁入记录，否则 migrated 相关断言全部空转");
         baseline.Should().Contain(e => e.MigrationStatus == "pending",

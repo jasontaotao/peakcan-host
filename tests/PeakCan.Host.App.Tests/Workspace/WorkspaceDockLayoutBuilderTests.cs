@@ -17,18 +17,19 @@ public sealed class WorkspaceDockLayoutBuilderTests
 {
     private static readonly string[] ExpectedDockedIds =
     {
-        "trace", "dbc", "replay", "script", "send", "signal.data", "stats",
+        // 2a：Signal 拆成 data/graphics 两项（子 spec §4.2.1）。
+        "trace", "dbc", "replay", "script", "send", "signal.data", "signal.graphics", "stats",
     };
 
     [Fact]
-    public void Catalog_Registers_All_Seven_Docked_Views()
+    public void Catalog_Registers_All_Eight_Docked_Views()
     {
         var shell = AppShellViewModelTests.NewVm();
         var registry = WorkspaceViewCatalog.Build(shell);
 
         registry.All.Select(d => d.ViewTypeId).Should().BeEquivalentTo(
             ExpectedDockedIds,
-            "主区域四项 + 右栏三项；XCP 未注入时不出现");
+            "主区域四项 + 右栏四项（Signal 已拆成 data/graphics）；XCP 未注入时不出现");
     }
 
     [Fact]
@@ -109,7 +110,8 @@ public sealed class WorkspaceDockLayoutBuilderTests
         mainTabs.ViewInstanceIds.Should().Equal("trace", "dbc", "replay", "script");
 
         var rightTabs = split.Second.Should().BeOfType<DockTabs>().Which;
-        rightTabs.ViewInstanceIds.Should().Equal("send", "signal.data", "stats");
+        // MenuOrder 50/60/65/70：signal.graphics 紧跟 signal.data，在 stats 之前。
+        rightTabs.ViewInstanceIds.Should().Equal("send", "signal.data", "signal.graphics", "stats");
     }
 
     [Fact]

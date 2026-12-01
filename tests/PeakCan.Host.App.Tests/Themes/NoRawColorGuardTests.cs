@@ -18,7 +18,9 @@ public class NoRawColorGuardTests
         "AppShell.xaml",
         "Views/DbcTreePickerWindow.xaml", "Views/DbcView.xaml",
         "Views/HilView.xaml", "Views/RecordView.xaml", "Views/ReplayView.xaml",
-        "Views/ScriptView.xaml", "Views/SendView.xaml", "Views/SignalView.xaml",
+        "Views/ScriptView.xaml", "Views/SendView.xaml",
+        // 2a：SignalView 拆成 graphics/data 两个视图（子 spec §4.2.1），两者都必须纳入守卫。
+        "Views/SignalDataView.xaml", "Views/SignalGraphicsView.xaml",
         "Views/TraceView.xaml", "Views/TraceViewerView.xaml",
         // 台架面板的仪表控件全部走令牌（含 ToolTip/停更转灰），纳入守卫防止回退成裸色。
         "Views/Bench/BenchPanelView.xaml",

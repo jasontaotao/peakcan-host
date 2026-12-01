@@ -92,7 +92,7 @@ public sealed partial class SignalChartViewModel : ObservableObject
 
     private DispatcherTimer? _renderTimer;
 
-    /// <summary>OxyPlot model bound to the chart in SignalView.xaml.</summary>
+    /// <summary>OxyPlot model bound to the chart in SignalGraphicsView.xaml.</summary>
     public PlotModel PlotModel { get; }
 
     /// <summary>

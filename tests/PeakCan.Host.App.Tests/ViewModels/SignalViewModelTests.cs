@@ -1,4 +1,5 @@
 using FluentAssertions;
+using OxyPlot.Series;
 using PeakCan.Host.App.ViewModels;
 using PeakCan.Host.App.Tests.Collections;
 using PeakCan.HIL.Core;
@@ -790,6 +791,54 @@ public class SignalViewModelTests
         vm.FilteredSignals.Should().ContainSingle(e => e.Signal == "RpmMap",
             "after a real rebuild FilteredSignals reflects Latest under the new pattern");
         vm.FilteredSignals.Select(e => e.Signal).Should().NotContain("Speed");
+    }
+
+    /// <summary>
+    /// §4.2：拆成 graphics/data 两个视图后，它们共享同一个 <see cref="SignalViewModel"/> 单例。
+    /// 勾选 Plot 走 VM 的 <see cref="SignalViewModel.HandlePlotCheckboxClick"/>，改的是共享
+    /// chart VM 的状态——两个视图绑的是同一个 <c>ChartModel</c>，所以对两者同时可见。
+    /// 这条钉住的是「拆视图没有拆数据链」。
+    /// </summary>
+    [Fact]
+    public void Plot_Selection_Is_Shared_Between_Two_Views_Of_The_Same_Vm()
+    {
+        var chartVm = new SignalChartViewModel();
+        var vm = new SignalViewModel(chartVm);
+        // SignalEntry 没有构造参数——全部是 init-only 属性。
+        var entry = new SignalEntry { Message = "MsgA", Signal = "SigA" };
+
+        chartVm.HasSignals.Should().BeFalse("初始未选任何信号");
+        vm.ChartModel!.Series.Should().BeEmpty("初始 PlotModel 没有任何 series");
+
+        vm.HandlePlotCheckboxClick(entry, isChecked: true);
+
+        // §9.1#2 要求的是「ChartModel 新增 series」，不是「标志位变真」。
+        // 只断言 HasSignals 会漏掉「记了标志位却没往 PlotModel.Series 加」的实现。
+        vm.ChartModel.Series.Should().ContainSingle(
+            "勾选后 PlotModel 必须真的多出一条曲线（Graphics 视图绑的就是它）");
+        ((LineSeries)vm.ChartModel.Series[0]).Title.Should().Be("SigA",
+            "series 标题用信号名，否则用户在图例里认不出");
+        chartVm.HasSignals.Should().BeTrue(
+            "勾选后曲线 VM 必须有信号——拆分不得切断这条链（§4.2）");
+        vm.HasChartedSignals.Should().BeTrue("Graphics 侧的空态判据来自同一个派生属性");
+    }
+
+    /// <summary>
+    /// <c>OnPlotCheckboxClick</c> 是勾选的**主路径**（v1.2.7：只读 DataGrid 下
+    /// CellEditEnding 不可靠）。拆分后它只挂在 Data 视图上，必须仍然转发到 chart VM。
+    /// </summary>
+    [Fact]
+    public void Plot_Checkbox_Click_Still_Reaches_The_Chart_Vm()
+    {
+        var chartVm = new SignalChartViewModel();
+        var vm = new SignalViewModel(chartVm);
+        var entry = new SignalEntry { Message = "MsgB", Signal = "SigB" };
+
+        vm.HandlePlotCheckboxClick(entry, isChecked: true);
+        chartVm.HasSignals.Should().BeTrue("勾选后应有曲线");
+
+        vm.HandlePlotCheckboxClick(entry, isChecked: false);
+        chartVm.HasSignals.Should().BeFalse("取消勾选后曲线应移除");
     }
 
     // --- v1.2.3 test helpers ---

@@ -92,6 +92,8 @@
                 <MenuItem Header="DBC" Command="{Binding ShowDbcCommand}" InputGestureText="Ctrl+2" />
                 <MenuItem Header="发送(_S)" Command="{Binding ShowSendCommand}" InputGestureText="Ctrl+Shift+1" />
                 <MenuItem Header="信号(_G)" Command="{Binding ShowSignalsCommand}" InputGestureText="Ctrl+Shift+2" />
+                <!-- 2a：Signal 拆成数据/曲线后，曲线需要独立入口（§3.7）。 -->
+                <MenuItem Header="信号曲线(_Q)" Command="{Binding ShowSignalGraphicsCommand}" />
                 <MenuItem Header="统计(_A)" Command="{Binding ShowStatsCommand}" InputGestureText="Ctrl+Shift+3" />
                 <MenuItem Header="UDS 诊断(_U)" Command="{Binding ShowUdsCommand}" />
                 <MenuItem Header="HIL 测试(_I)" Command="{Binding ShowHilCommand}" />

@@ -13,7 +13,8 @@ using PeakCan.HIL.Core.Dbc;
 namespace PeakCan.Host.App.ViewModels;
 
 /// <summary>
-/// Backing view model for the Signal tab (<c>SignalView.xaml</c>). Owns
+/// Backing view model shared by the Signal data and graphics views
+/// (<c>SignalDataView.xaml</c> / <c>SignalGraphicsView.xaml</c>). Owns
 /// the <see cref="Latest"/> collection bound to the DataGrid and an
 /// upsert path keyed by <c>(Message, Signal)</c> so the grid stays
 /// stable as frames stream in.
@@ -60,7 +61,7 @@ public sealed partial class SignalViewModel : ObservableObject, IHostedService, 
     public ObservableCollection<SignalEntry> Latest { get; } = new();
 
     /// <summary>
-    /// OxyPlot model exposed for the chart in SignalView.xaml.
+    /// OxyPlot model exposed for the chart in SignalGraphicsView.xaml.
     /// Delegates to the injected <see cref="SignalChartViewModel"/>.
     /// Null when no chart VM is injected (test context).
     /// </summary>

@@ -86,7 +86,7 @@ MainTabs = mainTabs;
 RightTabs = new[]
 {
     new TabSpec("发送", () => new SendView { DataContext = _sendViewModel }),
-    new TabSpec("信号", () => new SignalView { DataContext = _signalViewModel }),
+    new TabSpec("信号", () => new SignalDataView { DataContext = _signalViewModel }),
 };
 """;
 

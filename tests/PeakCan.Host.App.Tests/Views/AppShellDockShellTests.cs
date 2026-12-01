@@ -43,7 +43,8 @@ public sealed class AppShellDockShellTests
     private static readonly string[] AllMainViews = { "trace", "dbc", "replay", "script" };
 
     // Task 10：右栏并入同一停靠树，默认骨架与恢复并集都必须覆盖它们。
-    private static readonly string[] RightViews = { "send", "signal.data", "stats" };
+    // 2a：Signal 拆成 data/graphics 两项（子 spec §4.2.1）。
+    private static readonly string[] RightViews = { "send", "signal.data", "signal.graphics", "stats" };
 
     private static readonly string[] AllDockedViews = [.. AllMainViews, .. RightViews];
 
@@ -216,12 +217,14 @@ public sealed class AppShellDockShellTests
         model.AddView("dbc", target: "trace", DockSide.Right);
         model.AddView("replay", target: "dbc", DockSide.Right);
         model.AddView("script", target: "replay", DockSide.Bottom);
-        // Task 10：右栏三个视图也在这棵树里。快照若缺了它们，恢复并集会把它们补进来，
+        // Task 10：右栏视图也在这棵树里。快照若缺了它们，恢复并集会把它们补进来，
         // 下面的“原样应用”断言就不再是在验证快照本身。
         // 插入顺序让 ActiveIndex 落在 "send"（= VM 默认的右侧选中项），
         // 这样启动时 EnsureRightViewActivated 激活 send 不会改变活动索引。
+        // 2a：Signal 拆成 data/graphics，两者都必须在快照里（否则并集会把 graphics 补到末尾）。
         model.AddView("stats", target: "trace", DockSide.Right);
         model.MoveToTab("signal.data", "stats");
+        model.MoveToTab("signal.graphics", "stats");
         model.MoveToTab("send", "stats");
         return model.Serialize();
     }
@@ -263,6 +266,142 @@ public sealed class AppShellDockShellTests
             .OfType<LayoutAnchorable>()
             .Select(a => a.ContentId!)
             .ToList();
+
+    // ---- 2a：复合入口与目录外标签的壳侧行为（评审 Critical / Important）----
+
+    [Fact]
+    public void Composite_Entry_Actually_Materializes_Both_Signal_Views()
+    {
+        // 评审 Important-3：VM 侧测试只证明 ViewActivated 被 raise 了两次，
+        // 删掉 AppShell 的订阅它们照样全绿。这条走真实壳，断言两个视图真的被挂载。
+        RunSta(() =>
+        {
+            var shell = NewShell(NewStore());
+
+            try
+            {
+                ShowShell(shell);
+                var vm = (AppShellViewModel)shell.DataContext;
+
+                vm.ShowSignalsCommand.Execute(null);
+                Pump();
+
+                shell.ViewController!.StateOf("signal.data").Should().Be(
+                    ViewInstanceState.Visible, "数据视图必须真的被 Materialize");
+                shell.ViewController.StateOf("signal.graphics").Should().Be(
+                    ViewInstanceState.Visible, "曲线视图必须真的被 Materialize");
+            }
+            finally
+            {
+                shell.Close();
+            }
+        });
+    }
+
+    [Fact]
+    public void Clicking_The_Graphics_Tab_Directly_Materializes_It()
+    {
+        // 评审 Critical：signal.graphics 不在 MainTabs/RightTabs 序列里，
+        // 点标签时没有下标可回写。不显式激活的话，骨架的空锚点（Content=null）
+        // 永远不会被填充——用户看到一整页空白。
+        RunSta(() =>
+        {
+            var shell = NewShell(NewStore());
+
+            try
+            {
+                ShowShell(shell);
+
+                var anchorable = shell.MainDock.Layout!.Descendents()
+                    .OfType<LayoutAnchorable>()
+                    .Single(a => a.ContentId == "signal.graphics");
+
+                // 模拟用户点标签。AvalonDock 对 Content=null 的空锚点只发
+                // IsSelectedChanged（IsActive 保持 false），所以这是唯一能触达
+                // 「目录里有、Tab 序列里没有」这类视图的入口。
+                anchorable.IsSelected = true;
+                Pump();
+
+                shell.ViewController!.StateOf("signal.graphics").Should().Be(
+                    ViewInstanceState.Visible,
+                    "点击目录外的标签必须就地 Materialize，否则是空白页");
+                anchorable.Content.Should().NotBeNull(
+                    "空骨架锚点必须被真实视图填充");
+            }
+            finally
+            {
+                shell.Close();
+            }
+        });
+    }
+
+    [Fact]
+    public void Clicking_The_Data_Tab_Does_Not_Open_Graphics()
+    {
+        // spec §3.7（2a 修正）：righttab:信号 是单目标入口——点「信号数据」标签
+        // 表达「我要看数据」，不应把曲线视图也弹出来（两者同属一个标签组，
+        // 多开会把 Data 挤到后台）。曲线有独立菜单项与复合入口两条路径。
+        RunSta(() =>
+        {
+            var shell = NewShell(NewStore());
+
+            try
+            {
+                ShowShell(shell);
+
+                var dataTab = shell.MainDock.Layout!.Descendents()
+                    .OfType<LayoutAnchorable>()
+                    .Single(a => a.ContentId == "signal.data");
+
+                dataTab.IsSelected = true;
+                Pump();
+
+                shell.ViewController!.StateOf("signal.data").Should().Be(
+                    ViewInstanceState.Visible, "点数据标签必须激活数据视图");
+                shell.ViewController.StateOf("signal.graphics").Should().Be(
+                    ViewInstanceState.NotCreated,
+                    "点数据标签不得顺带创建曲线视图（§3.7 2a 修正）");
+            }
+            finally
+            {
+                shell.Close();
+            }
+        });
+    }
+
+    [Fact]
+    public void Send_Command_Still_Switches_After_Graphics_Was_Activated()
+    {
+        // 评审 Important-2：打开信号曲线后 SelectedRightTabIndex 仍停在「发送」，
+        // 此时再按 Ctrl+Shift+1 赋值同值不发 PropertyChanged，界面会卡在曲线上。
+        RunSta(() =>
+        {
+            var shell = NewShell(NewStore());
+
+            try
+            {
+                ShowShell(shell);
+                var vm = (AppShellViewModel)shell.DataContext;
+
+                vm.ShowSignalGraphicsCommand.Execute(null);
+                Pump();
+
+                vm.ShowSendCommand.Execute(null);
+                Pump();
+
+                shell.ViewController!.StateOf("send").Should().Be(ViewInstanceState.Visible);
+                var sendAnchorable = shell.MainDock.Layout!.Descendents()
+                    .OfType<LayoutAnchorable>()
+                    .Single(a => a.ContentId == "send");
+                sendAnchorable.IsActive.Should().BeTrue(
+                    "发送必须真的被切到前台，不能因为下标同值而静默失效");
+            }
+            finally
+            {
+                shell.Close();
+            }
+        });
+    }
 
     [Fact]
     public void Restore_Applies_Persisted_Dock_Layout_Instead_Of_Default()

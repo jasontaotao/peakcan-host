@@ -559,7 +559,9 @@ public sealed partial class AppShellViewModel : ObservableObject, IConnectSettin
         RightTabs = new[]
         {
             new TabSpec("发送", () => new SendView { DataContext = _sendViewModel }, viewTypeId: "send"),
-            new TabSpec("信号", () => new SignalView { DataContext = _signalViewModel }, viewTypeId: "signal.data"),
+            // 2a：Signal 已拆成 graphics/data（子 spec §4.2.1）。右栏这一项承载数据侧，
+            // 曲线侧走目录里的独立视图 signal.graphics（不在右栏 Tab 序列里）。
+            new TabSpec("信号", () => new SignalDataView { DataContext = _signalViewModel }, viewTypeId: "signal.data"),
             new TabSpec("统计", () => new StatsView { DataContext = _statsViewModel }, viewTypeId: "stats"),
         };
 

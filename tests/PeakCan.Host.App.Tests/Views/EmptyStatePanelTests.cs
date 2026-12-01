@@ -15,7 +15,7 @@ namespace PeakCan.Host.App.Tests.Views;
 /// 3) 没有 ActionCommand 时按钮必须整块消失（不是留一个禁用按钮）。
 /// <para>
 /// 面板的运行时加载由 <c>AppShellViewModelTests.ShowSignalsCommand_Reuses_Cached_View_Instance</c>
-/// 间接覆盖（那个 STA 用例构造 SignalView，SignalView 内含本面板）；在这里再写一个
+/// 间接覆盖（那个 STA 用例构造 SignalDataView，SignalDataView 内含本面板）；在这里再写一个
 /// 构造控件 + 泵 dispatcher 的 STA 用例会把整套测试拖死（本仓实测过），所以本文件只做结构断言。
 /// </para>
 /// </summary>

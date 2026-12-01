@@ -174,7 +174,7 @@ public partial class TraceViewerView : Window
 
     /// <summary>
     /// v3.14.3 PATCH: checkbox Click handler for the opt-in column.
-    /// Mirrors the v1.2.7 SignalView pattern — WPF's
+    /// Mirrors the v1.2.7 SignalDataView pattern — WPF's
     /// DataGridCheckBoxColumn edit lifecycle is unreliable on .NET 10
     /// when the parent grid is IsReadOnly=True. The Click event fires
     /// regardless of edit-mode state, so it's the primary path for
@@ -228,7 +228,7 @@ public partial class TraceViewerView : Window
         // The fix: unconditionally call SetPlotOptIn with the
         // CheckBox.IsChecked (the UI's truth at click time). The VM
         // uses the new value to decide plot vs unplot. Matches the
-        // working pattern in SignalView.xaml.cs:61-69.
+        // working pattern in SignalDataView.xaml.cs (OnPlotCheckboxClick).
         if (sender is CheckBox { IsChecked: bool isChecked } cb
             && cb.DataContext is WatchedSignalRow row
             && DataContext is TraceViewerViewModel vm)

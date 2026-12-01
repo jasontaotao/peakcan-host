@@ -5,19 +5,17 @@ using PeakCan.Host.App.ViewModels;
 namespace PeakCan.Host.App.Views;
 
 /// <summary>
-/// Code-behind for the Signal tab view. The control hosts a virtualized
-/// <c>DataGrid</c> bound to <see cref="ViewModels.SignalViewModel.Latest"/>
-/// and an OxyPlot chart bound to
-/// <see cref="ViewModels.SignalViewModel.ChartModel"/>.
+/// Signal Data 视图：搜索 + 表格 + 两个空态（§4.2.1）。
 /// <para>
-/// The <see cref="OnCellEditEnding"/> handler wires the "Plot" checkbox
-/// column to <see cref="ViewModels.SignalViewModel.OnSignalSelectionChanged"/>
-/// so the chart VM can add/remove signal series.
+/// Plot 勾选的两个处理器只挂在这里，不挂 Graphics 侧——
+/// <see cref="OnPlotCheckboxClick"/> 是勾选的**主路径**（v1.2.7：
+/// <c>DataGridCheckBoxColumn</c> 在只读 DataGrid 下不触发 CellEditEnding，
+/// 改用 <c>DataGridTemplateColumn</c> + 显式 <c>CheckBox</c> 的 Click）。
 /// </para>
 /// </summary>
-public partial class SignalView : UserControl
+public partial class SignalDataView : UserControl
 {
-    public SignalView()
+    public SignalDataView()
     {
         InitializeComponent();
     }

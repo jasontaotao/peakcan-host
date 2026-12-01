@@ -4,7 +4,7 @@ using PeakCan.HIL.Core.Dbc;
 namespace PeakCan.Host.App.ViewModels;
 
 /// <summary>
-/// One row in the Signal view (<c>SignalView.xaml</c>). Pure projection
+/// One row in the Signal data view (<c>SignalDataView.xaml</c>). Pure projection
 /// of a decoded <see cref="Signal"/> from a single CAN frame.
 /// <para>
 /// <b>Raw vs. Physical:</b> <see cref="Raw"/> is the unsigned integer
@@ -41,7 +41,7 @@ public sealed class SignalEntry : INotifyPropertyChanged
 
     /// <summary>
     /// v0.8.0: whether this signal is selected for charting. Bound to
-    /// a <c>DataGridCheckBoxColumn</c> in <c>SignalView.xaml</c>.
+    /// a <c>DataGridTemplateColumn</c> in <c>SignalDataView.xaml</c>.
     /// Two-way bound; changes propagate via
     /// <see cref="PropertyChanged"/>.
     /// </summary>
