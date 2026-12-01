@@ -1,7 +1,7 @@
 # Trace / Replay / Signal 领域子 spec
 
 - 日期：2026-11-29
-- 状态：**2a 已提交（`8b464635`）、2b 已提交（`cbe4d74f`）、2c 已提交（`35eafa38`），三批的人工冒烟均未执行**（2b/2c 无 CAN 硬件，用户决定跳过；§9.2#5–8 同样未执行）。**§12.2 第 3 批已界定**：拆为 3a/3b，本阶段只做 3b（见决策 C 与 §11）；3a（视图级数据来源与离线只读写守卫）因无触发路径搁置，解冻条件见决策 C。§10 三个决策已拍板：A3、B1、C
+- 状态：**2a 已提交（`8b464635`）、2b 已提交（`cbe4d74f`）、2c 已提交（`35eafa38`），三批的人工冒烟均未执行**（2b/2c 无 CAN 硬件，用户决定跳过；§9.2#5–8 同样未执行）。**§12.2 第 3 批已界定并拆为 3a-1 / 3a-2 / 3b**（决策 C 与 §11）：3a-1（视图级数据来源 + 顶部状态）与 3b（全局测量）本阶段实现；3a-2（离线只读写守卫）搁置，解冻条件见决策 C。§10 三个决策已拍板：A3、B1、C
 - 上级：`2026-11-29-canoe-workspace-design.md`（总 spec）
 - 目标项目：`peakcan-host`
 - 覆盖视图：Trace（在线原始帧）、Replay（受控写总线回放）、Signal Graphics / Signal Data、J1939 在线会话事件面板
@@ -15,7 +15,7 @@
 
 本子 spec 负责总 spec §12.2 第 2、3 批：Trace/Graphics/Data 接入工作台，以及 Trace/Replay 的数据来源与全局测量。
 
-第 3 批已于 2026-12-01 拆为 3a/3b（决策 C）：本子 spec 本阶段实现 **3b（全局测量）**，见 §11；**3a（视图级数据来源与离线只读写守卫）搁置**，解冻条件见决策 C。
+第 3 批已于 2026-12-01 拆为 3a-1 / 3a-2 / 3b（决策 C）：本子 spec 本阶段实现 **3a-1（视图级数据来源 + 顶部状态）** 与 **3b（全局测量）**，见 §11；**3a-2（离线只读写守卫）搁置**，解冻条件见决策 C。
 
 依赖：
 - 总 spec §4（View Registry / Dock Controller / Context / Measurement Coordinator / Layout Store）。
@@ -35,7 +35,7 @@
 | **2b** | 共享上下文 + 选中证据双向定位（**Trace ↔ Signal Data**） | 事件订阅生命周期、回环抑制、证据失效、行身份稳定 | #3 的 Trace↔Data 双向、#14 的共享光标部分（**#3 的 Graphics 子项见下**） | 2a |
 | **2c** | Trace 多实例（上限 4）：扇出 + 分配器 + 布局恢复 + 快捷键分派 + Remove 生命周期 | 横切：DI、恢复、快捷键、关闭 | #9、#11 的「不重复实例」部分 | 2b |
 
-2c 已于 2026-12-01 实施完成（未提交）：§9.1#17–25 的进程内验收全部有对应测试，§9.2#5–8 的人工冒烟未执行。
+2c 已于 2026-12-01 实施完成并提交（`35eafa38`）：§9.1#17–25 的进程内验收全部有对应测试，§9.2#5–8 的人工冒烟未执行。
 
 **§13.2#12 不由本子 spec 任一批认领。** 该条原文是「磁盘满时保存保留原文件与 dirty；WebView2 Runtime 缺失时 Script/Editor 在原视图位置降级」——属工作区文件批次与 HIL/Script 批次，与 Trace/Replay/Signal 的领域行为无关。早期草稿把它算进第 2 批是错的。
 
@@ -448,7 +448,7 @@ public interface ITraceFrameSink
 | Trace 清空/过滤/高亮/统计/导出 | 是 | 是 | 不适用 |
 | TraceViewer 加载/浏览/图表 | 否（归离线 surface） | 否 | 是 |
 | Replay 加载文件 | 是 | 是 | 是 |
-| Replay 播放（写总线） | 是 | 是 | **否（服务层拒绝）** |
+| Replay 播放（写总线） | 是 | 是 | 不适用（该列是 TraceViewer，它不是 Replay） |
 | Replay 暂停/走帧/seek/倍速/循环 | 是 | 是 | 是（不写总线） |
 | Signal 解码显示 | 是（需 DBC + 帧） | 否 | 否 |
 | Signal 绘图/导出/统计 | 是 | 否 | 否 |
@@ -456,7 +456,10 @@ public interface ITraceFrameSink
 | 全局 Stop | 停采集/停回放（Pause 保留游标） | 同左 | — |
 
 写守卫规则：
-- Replay 写总线按调用上下文判定：`IReplayService.Play` 前检查「当前是否处于离线只读上下文」。离线只读上下文来自**该视图自己的数据来源**，不是全局开关。
+
+> **2026-12-01 更新（决策 C）**：本节三条随 **3a-2 搁置**。原第一条把「TraceViewer 打开文件」当成 Replay 的拒绝条件，是旧「全局离线模式」模型的残留，与总 spec §7.3「Replay 是独立受控写总线任务，连接状态下用户显式启动仍允许写」及 §13.2#13「连接状态下显式 Replay 写总线作为对照通过」直接矛盾。上表对应行已改。本节保留原文供 3a-2 解冻时参考，**当前无批次认领，实施时不得按它做**。
+
+- ~~Replay 写总线按调用上下文判定：`IReplayService.Play` 前检查「当前是否处于离线只读上下文」。~~ 离线只读上下文来自**该视图自己的数据来源**，不是全局开关。
 - Trace 视图本身没有写动作；其「离线只读」只影响该视图能否加载离线帧（见 §10 决策 A），不影响其他视图。
 - 服务层必须拒绝，不能只靠按钮 `IsEnabled`（总 spec §2.3）。
 
@@ -866,34 +869,39 @@ if (_vm.SelectedEntry is not { } entry) return;   // ← 错
 - 技术切片实测 4 实例内存占用并写回本 spec；若超出可接受预算，降到 2 并说明。
 - 第 5 个实例请求被拒绝，返回明确原因（不是静默忽略）。
 
-### 决策 C：§12.2 第 3 批的切分 → **拆为 3a / 3b，本阶段只做 3b**（2026-12-01）
+### 决策 C：§12.2 第 3 批的切分 → **拆为 3a-1 / 3a-2 / 3b**（2026-12-01）
 
-总 spec §12.2 第 3 批名义上含两套机制。2026-12-01 回源码复核后判定**它们互不依赖，且其中一套缺主角**，因此拆开：
+总 spec §12.2 第 3 批名义上含两套机制。2026-12-01 回源码复核后判定它们互不依赖，且其中一部分缺主角，因此拆开：
 
 | 子批 | 内容 | 状态 |
 |---|---|---|
-| **3a** | 视图级数据来源 + 离线只读写守卫 | **本阶段搁置**（理由见下） |
+| **3a-1** | 视图级数据来源 + 顶部状态显示（实时 / 回放 / 离线只读） | **本阶段实现** |
+| **3a-2** | 离线只读写守卫 | **搁置**（理由见下） |
 | **3b** | 全局测量 Coordinator + 两阶段 Start/Stop + 记录武装 | **本阶段实现** |
 
-**3a 搁置的理由（不是排期问题，是「要防的场景不存在」）：**
+**为什么 3a-1 不能跟着 3a-2 一起搁置：** `replay` 是**已注册的工作区视图**（`WorkspaceViewCatalog.cs:45`）。用户激活 Replay 时，顶部状态若显示「实时」就是事实错误，直接违反总 spec §6.4「顶部始终能区分实时、回放还是离线只读」。这一半有主体、有验收项（#4 的「实时/回放」区分），必须做。
 
-- §13.2#13 的原文是「Trace 视图打开离线日志时，另一视图的在线 Send 和用户显式启动的 Replay 仍可写总线」——重点在**证明只读是视图级的**。
-- 但按决策 A3，Trace 只有实时来源，**从来不能打开离线日志**。前半句没有主角。
-- 唯一能看离线的 `TraceViewerView` 是**独立窗口**，不在工作区里，且**连一个写操作都没有**（2026-12-01 复核：`TraceViewerViewModel` 零 `SendService`/`WriteAsync` 引用）。
+**3a-2 搁置的理由（不是排期问题，是「要防的场景不存在」）：**
+
+- §13.2#13 两句都要看。第一句「离线只读下 Send/Bench/MultiFrame/Script/UDS/XCP 写入均被服务层拒绝」与第二句「Trace 打开离线日志时，另一视图仍可写」——**两句都以「存在一个离线只读的工作区视图」为前提**。
+- 但按决策 A3，Trace 只有实时来源，**从来不能打开离线日志**；`replay` 的数据来源是回放文件，它是**受控写总线任务**（总 spec §7.3），不是离线只读。
+- 唯一能看离线的 `TraceViewerView` 是**独立窗口**，不在工作区目录里，且**零总线写路径**（2026-12-01 复核：`TraceViewerView.xaml` 命令只有 AddTrace/ClearCanIdFilter/SetMaster/RemoveTrace/RemoveFromWatch/SeekToReassembled；`TraceViewerViewModel` 无 `SendService` 引用；`TraceViewerService.cs:8-12` 明写 "No sink injection — frames never reach the CAN bus"）。
 - 因此「离线只读写守卫」今天没有可触发的路径。造一套没人会碰的机制，等于给自己发安慰奖。
-- 现有保护已覆盖一部分：`SendService` 的 `ActiveChannel` 为 null 时写入自然失败，未连接时本就不能写。
+- 现有保护已覆盖一部分：`SendService` 的 `ActiveChannel` 为 null 时返回 `Result.Fail(InvalidState, "No active channel")`，不抛异常，未连接时本就不能写。
 
-**3a 的解冻条件**（任一成立即可重新评估）：
+**3a-2 的解冻条件**（任一成立即可重新评估）：
 1. `TraceViewerView` 接入工作台成为可停靠视图；或
 2. 任何工作区视图获得「离线只读」数据来源（例如 Trace 支持打开 ASC/BLF）。
 
-**3b 的范围与边界见 §11。**
+**§5 数据来源矩阵的 Replay 行同时修正**（见 §5 的 2c 后更新）：原表写「TraceViewer 打开文件时 Replay 写总线 = 服务层拒绝」，这是旧「全局离线模式」模型的残留，与总 spec §7.3「Replay 是独立受控写总线任务，连接状态下用户显式启动仍允许写」及 §13.2#13「连接状态下显式 Replay 写总线作为对照通过」直接矛盾。3a-2 搁置后该规则无批次认领，改为随 3a-2 一并搁置，并在 §5 就地标注。
+
+**3a-1 与 3b 的范围见 §11。**
 
 ### 因此
 
 本子 spec 的 §2–§9 在 A3/B1 下自洽。停靠库选型（总 spec §12.1）已由第 1 批完成（Dirkster.AvalonDock 5.1.0），不再是待验项。
 
-**实施计划按批次分别写**：2a / 2b / 2c 均已实施并提交。3b 已按决策 C 界定（§11），可进入 writing-plans；3a 搁置。每批各自走「计划 → 评审 → 实施 → 验收」，不得合并成一个大计划。
+**实施计划按批次分别写**：2a / 2b / 2c 均已实施并提交。3a-1 与 3b 已按决策 C 界定（§11），可进入 writing-plans；3a-2 搁置。每批各自走「计划 → 评审 → 实施 → 验收」，不得合并成一个大计划。
 
 ### 修订记录
 
@@ -903,134 +911,281 @@ if (_vm.SelectedEntry is not { } entry) return;   // ← 错
 | 2026-11-30 | §12.2 第 2 批拆为 2a/2b/2c；扇出从 1 点修正为 3 路径 + 1 属性；新增 §3.3–§3.7、§6.4、§7.1、§4.2.1–4.2.2；验收按批分组；撤回 §13.2#12 的认领 | 回源码复核 + fable 审核（发现布局恢复按实例、快捷键固定单例、Remove 生命周期缺失、Signal 证据元数据缺失、复合入口失效五类漏项） |
 | 2026-12-01 | 2b 收紧：Signal 选中改键而非引用（`Upsert` 每 33 ms 换对象）；`sourceId` 不存在需 2b 先造；`SignalGraphicsView` 无行选中入口 → #3 的 Graphics 子项不归 2b；证据清除语义按 Trace/Signal 分列；`WorkspaceViewController` 无实例移除事件 → 发布者 `Dispose` 无挂载点；补 3 条错误态（DBC 未加载 / ID 不在 DBC / 原帧已淘汰） | 2a 落地后回源码复核 |
 | 2026-12-01 | **2c 落地形态回写**（本节全部为「已实施」而非「待定」）：§3.1 注册项改 Multiple；§3.2 扇出落为 `TraceInstanceHub` 单例（签名 `Task`/`batch`）、flush 裁决 **B 全局一次**；§3.3 分配器落地 + `instanceTypes` 持久化 + 旧布局回退；§3.4 补两处计划未列的复活点（`FirstVisibleMainViewId`、`ActivateMainView`）与 `Reset`-then-adopt；§3.5 `_activeTraceReported` 双判据；§3.6 移除五步清理与 `DetachDbc` 只退订约束；§7.1 裁决 **B（每实例状态留缺口）**；§9.1#17–25 回填实际测试名 | 2c 实施完成，按计划收尾检查的「spec 回写」项执行 |
-| 2026-12-01 | **§12.2 第 3 批拆为 3a/3b，本阶段只做 3b**（决策 C）；新增 §11 定义 3b 范围、`GlobalMeasurementCoordinator` 契约、两阶段 Stop、记录武装、CAN 采集降级边界、§13.2#8/#10/#4 的覆盖映射。3a 搁置并写明解冻条件 | 界定第 3 批时回源码复核：离线只读写守卫无触发路径（TraceViewer 是独立窗口且无写操作）；CAN 采集无真实暂停能力 |
+| 2026-12-01 | **§12.2 第 3 批拆为 3a-1 / 3a-2 / 3b**（决策 C）；新增 §11 定义 3a-1 与 3b 的范围、契约与验收映射；3a-2 搁置并写明解冻条件。**审核后重写**：CAN 改用 `ChannelRouter` 应用层采集门 + 服务层读数（原稿只 detach `TraceService`，「仅停止显示」是假话——Signal/Stats/J1939 仍在更新）；参与者清单补全 MultiFrame/Script/HIL/TesterPresent/刷写；`StopOutcome` 改三态（原 `bool` 表达不了部分停止）；刷写由 `CanStop=false` 改为「可安全停止 + 需确认」；XCP 纳入全局 Start（原稿把 §6.2 的澄清句读成反对句）；执行顺序改 DAG（原线性顺序与 XCP 的 `BeforeStopAsync` 冲突）；Start 加幂等保护（原会截断正在录的文件）；3a 拆出 3a-1（Replay 是工作区视图，顶部状态不能对它说谎）；§5 矩阵修正 Replay 拒绝规则（与总 spec §7.3/#13 矛盾）；总 spec §12.2/§13.2 同步拆分 | 界定第 3 批时回源码复核 + 独立审核（opus，回源码核实）发现 3 Blocking / 7 Important / 5 Minor |
 
-## 11. §12.2 第 3 批 b（全局测量）— 范围与契约
+| 2026-12-01 | **§12.2 第 3 批拆为 3a-1 / 3a-2 / 3b**（决策 C）；新增 §11 定义 3a-1 与 3b 的范围、契约与验收映射。3a-2（离线只读写守卫）搁置并写明解冻条件 | 界定第 3 批时回源码复核，并经独立审核：原稿把 3a 整体搁置，但 Replay 是工作区视图，顶部状态不能对它说谎 |
 
-> 本章定义 **3b** 的实现边界。3a（视图级数据来源 + 离线只读写守卫）已按决策 C 搁置，不在本章。
+## 11. §12.2 第 3 批 a-1 与 b — 范围与契约
+
+> 本章定义 **3a-1**（视图级数据来源 + 顶部状态）与 **3b**（全局测量）的实现边界。
+> **3a-2**（离线只读写守卫）按决策 C 搁置，不在本章。
 
 ### 11.1 目标
 
-把总 spec §4.4 的 `Global Measurement Coordinator` 与 §6 的 Start/Stop 规则从概念变成可运行机制。验收总 spec §13.2 的 **#8、#10**，部分验收 **#4**。
+- **3a-1**：让「当前视图的数据来源」成为一个可读的概念，顶部状态据此区分实时 / 回放。验收总 spec §13.2#4 的「顶部状态明确」那一半。
+- **3b**：把总 spec §4.4 的 `Global Measurement Coordinator` 与 §6 的 Start/Stop 规则变成可运行机制。验收 §13.2#8、#10。
 
 ### 11.2 现状事实（2026-12-01 回源码核实）
 
 | 机制 | 现状 |
 |---|---|
 | `GlobalMeasurementCoordinator` | **不存在**，全仓库零引用 |
-| 全局 Start/Stop UI | **不存在**；工具栏只有连接/断开/录制面板开关 |
+| 全局 Start/Stop UI | **不存在**；工具栏现有设备设置、SecOC 设置、通道列表、连接/断开、录制面板开关，没有全局 Start/Stop |
 | 记录武装 | **不存在**；`RecordViewModel.Start()` 是手动命令，没有 opt-in 标记 |
 | 两阶段 Stop | **不存在** |
-| CAN 采集暂停 | **不存在**；`TraceService` 是 `BackgroundService`，宿主启动即在跑 |
-| XCP 采集 Start/Stop | 存在且真实（`XcpAcquisitionPanelViewModel.StartAsync` 下发 DAQ） |
+| CAN 采集的应用层控制 | **不存在**；`TraceService` 是 `BackgroundService`，宿主启动即在跑 |
+| 视图级数据来源 | **不存在**；没有任何视图声明自己的来源 |
+| XCP 采集 Start/Stop | 存在且真实（`XcpAcquisitionPanelViewModel.StartAsync` / `StopAsync`，后者含 `BeforeStopAsync` 先停记录的契约） |
 | 记录 Start/Stop | 存在且真实（`RecordService.IsRecording` 为服务真值） |
-| Replay Play/Pause/Stop | 存在且真实（`IReplayService`） |
-| 周期发送 / Bench 停止 | 存在（`BenchPanelViewModel.StopAllGroups`；周期发送服务各有停止入口） |
-| 刷写/HIL 互斥 | 存在（`DiagnosticOperationGate`），可纳入 Stop 计划 |
+| Replay Play/Pause/Stop | 存在且真实（`IReplayService`，`Pause` 保留游标、`Stop` 归零） |
+| 周期发送 / Bench / MultiFrame / HIL / TesterPresent / 刷写 停止入口 | **全部存在**（见 §11.4 清单） |
+| 刷写/HIL 互斥 | 存在（`DiagnosticOperationGate`） |
 
-### 11.3 组件：`GlobalMeasurementCoordinator`
+### 11.3 3a-1：视图级数据来源
+
+**位置**：`Workspace/Context/ViewDataSource.cs`（枚举 + 提供者接口），实现挂在 `WorkspaceViewController` 或各视图 VM 上。
+
+```csharp
+/// <summary>一个视图当前的数据来源。不是全局状态——同一时刻不同视图可以有不同来源。</summary>
+public enum ViewDataSource
+{
+    /// <summary>跟随实时采集流。</summary>
+    Realtime,
+    /// <summary>回放已录制的文件。</summary>
+    Replay,
+    /// <summary>只读查看离线文件，不写总线。</summary>
+    OfflineReadOnly,
+}
+
+public interface IViewDataSourceProvider
+{
+    /// <summary>该视图实例当前的数据来源。</summary>
+    ViewDataSource DataSource { get; }
+
+    /// <summary>来源变更（例如 Replay 从「未加载」到「已加载」）。</summary>
+    event EventHandler? DataSourceChanged;
+}
+```
+
+**本批的判定规则**（刻意保持最小）：
+
+| 视图 | 来源 | 依据 |
+|---|---|---|
+| `replay` | `Replay` | 它是回放视图，`WorkspaceViewCatalog.cs:45` |
+| 其余所有工作区视图 | `Realtime` | 目前没有其他离线来源 |
+
+**`OfflineReadOnly` 在本批没有任何视图会返回它**——那是 3a-2 搁置的内容。枚举值先定义，是因为它属于同一个概念域；但**不得有任何代码路径返回它**，否则就是给 3a-2 造了个假实现。
+
+**顶部状态用法**：取当前活动视图的 `DataSource`，显示「实时」或「回放」。取不到活动视图时显示「—」，不得默认成「实时」。
+
+### 11.4 3b 组件：`GlobalMeasurementCoordinator`
 
 **位置**：`Services/Measurement/GlobalMeasurementCoordinator.cs`，DI 单例。
 
-**职责**：聚合各领域状态、执行两阶段 Start/Stop。**不接管任何领域内部**（总 spec §4.4 原文：「优先调用现有公开控制面」）。
+**职责**：聚合各领域状态、执行两阶段 Start/Stop。**不接管任何领域内部**（总 spec §4.4：「优先调用现有公开控制面」）。
 
 ```csharp
-public enum MeasurementState { Stopped, Starting, Running, Stopping, Faulted }
-
-/// <summary>一个可被全局 Start/Stop 管辖的领域。每个领域自己实现，Coordinator 不认识具体类型。</summary>
-public interface IMeasurementParticipant
+public enum StopStatus
 {
-    /// <summary>显示名（Stop 确认框与状态栏用）：如「记录」「XCP 采集」「周期发送」。</summary>
-    string DisplayName { get; }
-
-    /// <summary>该领域当前是否真的在运行。必须读服务真值，不得读轮询缓存。</summary>
-    bool IsActive { get; }
-
-    /// <summary>当前是否可安全停止。刷写进行中必须返回 false（总 spec §6.3）。</summary>
-    bool CanStop { get; }
-
-    /// <summary>可安全停止但需用户确认的附加说明；null = 无需额外确认。</summary>
-    string? StopConfirmation { get; }
-
-    /// <summary>执行停止。返回逐项真实结果，不得吞异常后报成功。</summary>
-    Task<StopOutcome> StopAsync(CancellationToken ct);
-
-    /// <summary>全局 Start 时的动作。不参与 Start 的领域返回 NoOp。</summary>
-    Task<StartOutcome> StartAsync(CancellationToken ct);
+    Stopped,           // 完全停止
+    PartiallyStopped,  // 主功能已停，但有残余（如硬件仍在连接）
+    Failed,            // 停止失败
 }
 
-public sealed record StopOutcome(string DisplayName, bool Succeeded, string? FailureReason);
-public sealed record StartOutcome(string DisplayName, bool Succeeded, string? FailureReason);
+public sealed record StopOutcome(
+    string ParticipantId,   // 稳定标识，不是显示名——两个「周期发送」不能混淆
+    string DisplayName,
+    StopStatus Status,
+    string? Detail);        // 残余说明或失败原因
+
+public sealed record StartOutcome(string ParticipantId, string DisplayName, bool Succeeded, string? Detail);
+
+/// <summary>一个可被全局 Start/Stop 管辖的领域。</summary>
+public interface IMeasurementParticipant
+{
+    string ParticipantId { get; }    // 稳定标识
+    string DisplayName { get; }      // 显示名
+
+    /// <summary>该领域当前是否还有可停止的活动。必须读服务真值，不得读轮询缓存。</summary>
+    bool IsActive { get; }
+
+    /// <summary>
+    /// 该领域停止后是否有残余（如 CAN 硬件仍连接、ISO-TP 仍在接收）。
+    /// 为 true 时汇总必须报 PartiallyStopped，不得报 Stopped。
+    /// </summary>
+    bool HasResidualAfterStop { get; }
+
+    /// <summary>停止前的确认文案；null = 无需额外确认。</summary>
+    string? StopConfirmation { get; }
+
+    /// <summary>执行停止。返回真实结果，不得吞异常后报成功。</summary>
+    Task<StopOutcome> StopAsync(CancellationToken ct);
+
+    /// <summary>全局 Start 时的动作。不参与 Start 的领域返回 null（不产生 StartOutcome）。</summary>
+    Task<StartOutcome?> StartAsync(CancellationToken ct);
+
+    /// <summary>活动状态变化。协调器据此刷新 Stop 按钮可用性与任务计数。</summary>
+    event EventHandler? ActiveChanged;
+}
 ```
 
-**参与者清单（本批）**：
+**为什么 `IsActive` 和 `HasResidualAfterStop` 是两个属性**（回应审核的 I4）：
+- `IsActive` 表示「Stop 还有事可做」，决定按钮可用性与任务计数；
+- `HasResidualAfterStop` 表示「停了之后还有什么没停」，决定汇总文字与顶部状态。
 
-| 领域 | 实现 | IsActive 真值来源 |
+CAN 采集门关闭后 `IsActive` 为 `false`（不再向测量 sink 分发），但 `HasResidualAfterStop` 为 `true`（硬件仍连接、ISO-TP 仍接收）。这两个维度分开后，Stop 按钮不会因为硬件常连而永久可用，汇总也不会把残余报成「已停止」。
+
+**参与者清单（本批，按审核 B2 补全）**：
+
+| 领域 | ParticipantId | 停止入口 | HasResidualAfterStop |
+|---|---|---|---|
+| CAN 采集 | `acquisition.can` | §11.5 采集门 | **true**（硬件仍连接） |
+| 记录 | `record` | `RecordService.StopRecording` | false |
+| XCP 采集 | `xcp.acquisition` | `XcpAcquisitionPanelViewModel.StopAsync`（内含先停记录） | false |
+| Replay | `replay` | **`IReplayService.Pause()`**（保留游标，§6.3 原文） | false |
+| Bench 周期发送 | `bench.cyclic` | `BenchPanelViewModel.StopAllGroups` | false |
+| 裸帧周期发送 | `send.cyclic` | `CyclicSendService.Stop` | false |
+| DBC 周期发送 | `send.cyclic.dbc` | `CyclicDbcSendService.Stop` | false |
+| J1939 周期发送 | `send.cyclic.j1939` | `J1939CyclicSendService.Stop` | false |
+| MultiFrame | `send.multiframe` | `MultiFrameSendViewModel.Stop` | false |
+| Script | `script` | `ScriptEngine` 停止入口 | false |
+| HIL 正式运行 / 试运行 | `hil.run` / `hil.trial` | `HilViewModel.Stop` | false |
+| UDS TesterPresent | `uds.testerpresent` | `SessionPanelViewModel.StopTesterPresentLoop` | false |
+| 刷写 | `uds.flash` | `FlashPanelViewModel.StopAsync`（**可安全停止 + 需确认**，见下） | false |
+
+**刷写的语义修正**（回应审核 I3）：总 spec §6.3 说「刷写不被简单强制取消；**提示用户并调用现有安全停止流程**」。因此刷写参与者：
+
+- `IsActive` = `IsFlashing`
+- `StopConfirmation` = 「刷写进行中，将调用现有安全停止流程」
+- `StopAsync` 调用 `FlashPanelViewModel.StopAsync`（取消 in-flight run）
+- **不是** `CanStop = false`。原稿把它写成「不可停止」，与 §6.3 相反。
+
+### 11.5 CAN 采集的应用层控制面（本批核心裁决）
+
+**问题**：`ChannelRouter` 同时挂着 7 个 sink（`SinkWiringService.cs:99-107`：trace / stats / dbcDecode / record / isoTp / j1939 / benchHub）。只 detach `TraceService` 一个的话，**Signal、Stats、J1939 面板会继续更新**——「仅停止显示」是假话。
+
+**方案**：在 `ChannelRouter.OnChannelFrame`（`FrameRouting.partial.cs:34-46`，唯一扇出点）加一个**采集门**。
+
+```csharp
+// ChannelRouter 新增
+/// <summary>
+/// 应用层采集门。关闭时，帧不再分发给「测量类」sink，但硬件读循环不受影响。
+/// 与连接状态正交：可以「已连接 + 采集门关闭」。
+/// </summary>
+public bool IsAcquisitionOpen { get; }
+
+/// <summary>门开时累计分发帧数；门关时累计丢弃帧数。服务层读数，用于证明采集确已停止。</summary>
+public long DeliveredWhileOpen { get; }
+public long DroppedWhileClosed { get; }
+
+/// <summary>关闭采集门：此后帧只分发给诊断类 sink（ISO-TP / 记录），不分发给测量类 sink。</summary>
+public void CloseAcquisition();
+
+/// <summary>打开采集门：恢复向全部 sink 分发。</summary>
+public void OpenAcquisition();
+```
+
+**「测量类」与「诊断类」sink 的划分**：
+
+| 类 | sink | 门关时 |
 |---|---|---|
-| 记录 | `RecordService.IsRecording` | 服务真值（`RecordViewModel.IsRecordingNow` 已是这个语义） |
-| XCP 采集 | `XcpAcquisitionPanelViewModel.IsAcquiring` | 面板状态 |
-| Replay | `IReplayService.State` | `Playing` 才为 active |
-| Bench 周期发送 | `BenchPanelViewModel` | 有武装组在跑 |
-| 周期发送（裸帧/DBC/J1939） | 各自服务 | 服务状态 |
-| CAN 采集 | **特殊**，见 §11.6 |
+| 测量类 | `trace`、`stats`、`dbcDecode`、`j1939`、`benchHub` | **不分发** |
+| 诊断类 | `isoTpAdapter`、`record` | 继续分发 |
 
-### 11.4 两阶段 Stop（总 spec §6.3）
+- **ISO-TP 继续**：UDS 诊断（含刷写）必须能在「停止采集」后继续工作，否则 Stop 会把正在进行的刷写打断。
+- **记录继续**：记录是用户显式开启的独立任务；全局 Stop 会通过 `record` 参与者单独停它，不由采集门代劳。若采集门也拦记录，会出现「先关记录再关采集门」的顺序依赖，反而复杂。
+
+**为什么这个方案优于「动硬件读循环」**：
+
+- 只改一个扇出点，不碰读循环、缓冲、重连语义；
+- 暴露 `DeliveredWhileOpen` / `DroppedWhileClosed` 两个服务层读数，满足总 spec §2.3「必须新增独立于连接的采集控制面，并用服务层读数证明接收和记录确已停止」；
+- `CloseAcquisition` / `OpenAcquisition` 天然可逆，恢复触发点明确（见下）。
+
+**恢复触发点**（回应审核 B1 的死路问题）：
+
+| 场景 | 行为 |
+|---|---|
+| 全局 Start | `OpenAcquisition()` |
+| 用户断开后重新连接 | `OpenAcquisition()`（`ChannelConnectionCoordinator` 的 Connect 路径） |
+| Trace 视图的「恢复实时」命令（若有） | `OpenAcquisition()` |
+
+**三个触发点缺一不可**。原稿只写「恢复走 AttachSink」，但没有任何代码路径会调它，用户按 Stop 后 Trace 永久冻结。
+
+**状态文字**（不再说「仅停止显示」）：
+
+| 状态 | 顶部显示 |
+|---|---|
+| 门开、已连接 | `CAN 采集中` |
+| 门关、已连接 | `CAN 应用采集已停止；硬件仍连接并接收` |
+| 未连接 | `无采集源` |
+
+**残余的诚实表达**：`acquisition.can` 参与者 `HasResidualAfterStop = true`，汇总显示「部分停止：应用采集已停止，硬件仍连接」。这满足总 spec §2.3/§4.4/§6.3 对「不得用显示暂停冒充真实控制」的要求——因为**停的是应用层采集管线**，有服务层读数证明，不是伪装。
+
+**仍有的限制**（必须写明，不得隐去）：硬件读循环仍在跑，`DroppedWhileClosed` 会持续增长。若将来要求「Stop 后硬件真的不接收」（省电、总线静默），需重做采集层，作为独立批次立项。
+
+### 11.6 两阶段 Stop（总 spec §6.3）
 
 ```
 StopCommand
   1. 计划：收集所有 IsActive 的参与者 → StopPlan
-     - 没有任何活动参与者 → 直接返回成功，不弹框（幂等）
-     - 有 CanStop == false 的参与者 → 在计划里标红，确认框显示「该项不可停止」
-  2. 确认：弹框列出将停止的任务 + 需确认项
+     - 空计划 → 直接返回成功，不弹框（幂等）
+  2. 确认：弹框列出将停止的任务 + 各参与者的 StopConfirmation
      - 用户取消 → **不改任何状态**，不调用任何 StopAsync，返回
-  3. 执行：逐个 StopAsync（顺序：先停写类任务，再停采集，最后停记录）
-  4. 汇总：逐项真实结果
-     - 全成功 → 「已停止 N 项」
-     - 部分失败 → 列出「成功 N / 失败 M」并逐项显示原因
-     - **不得**显示「全部已停止」除非全部真的成功
+  3. 执行：按依赖顺序逐个 StopAsync
+  4. 汇总：三态聚合
 ```
 
-**顺序约束**：先停写类（周期发送/Bench/Replay），再停采集，最后停记录——避免停记录后还有帧涌入导致文件尾部异常。
+**执行顺序（DAG，不是线性列表）**——回应审核 I2：
 
-**幂等**：第二次 Stop 时没有活动参与者，走第 1 步的空计划分支直接成功。
+| 层 | 参与者 | 理由 |
+|---|---|---|
+| 1. 先停写类 | `send.*`、`bench.cyclic`、`hil.*`、`script`、`uds.flash`、`uds.testerpresent` | 停止向总线写入，避免停采集后还有写请求 |
+| 2. 停回放 | `replay`（用 `Pause`，保留游标） | 回放也是写总线任务 |
+| 3. 停 XCP 采集 | `xcp.acquisition` | 它内部已实现「先停记录再停采集」（`BeforeStopAsync`），**不得由协调器代劳**，否则丢尾部样本 |
+| 4. 停 CAN 采集门 | `acquisition.can` | 应用层停分发 |
+| 5. 最后停记录 | `record` | 前面都停完再落盘，避免文件尾部异常 |
 
-**CAN 的特殊性**（见 §11.10 的裁决）：`DetachSink` 之后 CAN 参与者的 `IsActive` 仍为 `true`，因此第二次 Stop 时它仍在计划里。这**不破坏幂等**——它的 `StopAsync` 是幂等的（已 detach 再 detach 是空操作），汇总里仍如实报「部分停止：停止显示，硬件仍在接收」。这是刻意的：让用户每次按 Stop 都能看到硬件的真实状态，而不是第二次就装作它已经停了。
+**XCP 的特殊处理**：协调器调用 `xcp.acquisition.StopAsync()` 即可，**不单独把 XCP 的记录当成全局 `record` 参与者去停**。XCP 的 `BeforeStopAsync` 已接到 `Record.StopBeforeAcquisitionAsync`，顺序由 XCP 自己保证。全局 `record` 参与者只负责**用户手动开的记录**，不碰 XCP 的记录。
 
-### 11.5 Start（总 spec §6.2）
+**汇总规则**：
+
+- 全部 `Stopped` → 「已停止 N 项」
+- 存在 `PartiallyStopped` → 「已停止 N 项，其中 M 项部分停止」+ 逐项残余说明。**不得**说「全部已停止」
+- 存在 `Failed` → 单列失败项与原因，**不得**把它们混进「已停止」
+- 三态同时存在 → 三条都报
+
+**幂等**：第二次 Stop 时若空计划则直接成功；CAN 的 `IsActive` 在门关后为 `false`，因此第二次 Stop 不会重复处理它（残余由顶部状态持续显示，不靠重复 Stop 表达）。
+
+### 11.7 Start（总 spec §6.2）
 
 ```
 StartCommand
-  1. 检查可用连接/采集配置；没有 → 命令禁用 + 显示「当前无在线采集源」
-  2. 启动已武装的记录
-  3. 其余领域一律不启动
+  1. 检查可用连接/采集配置；没有 → 命令禁用 + 「当前无在线采集源」
+  2. 对每个参与者调 StartAsync（参与者自己决定是否参与）
+  3. 汇总
 ```
+
+**参与 Start 的领域**（修正原稿的错误裁决）：
+
+| 领域 | 参与 | 依据 |
+|---|---|---|
+| CAN 采集门 | 是：`OpenAcquisition()` | §6.2「启动当前配置允许的 CAN 采集」 |
+| **XCP 采集** | **是**：`XcpAcquisitionPanelViewModel.StartAsync()` | §6.2 原文：「XCP 采集启动包含既有 CONNECT/DAQ 配置等协议下发，属于本条款**明确允许**的测量准备」。原稿把它排除，是把澄清句读成了反对句 |
+| 已武装的记录 | 是 | §6.2 |
+| 其余 | 否 | §6.2 明确不得自动启动 |
+
+**XCP 的启动顺序**：先 XCP 采集、后记录（§6.2 原文）。若 XCP 与记录都参与 Start，协调器必须先调 XCP、再调记录。
 
 **记录武装**：`RecordViewModel` 新增 `IsArmed`（`bool`，默认 `false`）。
 
 - UI：录制面板加「下次全局开始采集时自动开录」勾选。
-- **会话级，不进 `layout.json`**（总 spec §6.2 明令：「武装状态不跨应用重启恢复」）。
-- 全局 Start 只对 `IsArmed == true` 且 `OutputPath` 有效的记录调 `StartRecording`。
-- `IsArmed == true` 但 `OutputPath` 无效 → 不启动，在汇总里报「记录未武装：输出路径无效」，**不得静默跳过**。
+- **会话级，不进 `layout.json`**（§6.2：「武装状态不跨应用重启恢复」）。
+- **Start 必须对已 active 的参与者做 no-op**（回应审核 I7）：`RecordService.StartRecording` 首行是 `if (_isRecording) StopRecordingInner()`，随后以 `append: false` 重开同一文件——记录中再次全局 Start 会**静默截断当前文件**。因此记录参与者 `StartAsync` 必须先判 `IsActive`，为 true 直接返回成功，不调 `StartRecording`。
+- `IsArmed == true` 但 `OutputPath` 无效 → 不启动，汇总报「记录已武装但输出路径无效，未开始录制」（**不得**说成「未武装」，否则用户以为勾选丢了）。
 
-**全局 Start 明确不启动**（总 spec §6.2 原文）：UDS 刷写、HIL、Script、MultiFrame、周期发送、Bench、CAN 回放写总线、XCP 参数集下发。
+**Start 幂等**：已 active 的参与者一律 no-op，不重复启动、不重开文件。
 
-### 11.6 CAN 采集的降级边界（本批明确裁决）
-
-**CAN 采集没有真实暂停能力。** `TraceService` 是 `BackgroundService`，硬件读循环在 Infrastructure 层，接上即持续接收；本批不给它加暂停。
-
-因此全局 Stop 对 CAN 采集只做：`ChannelRouter.DetachSink(traceService)` —— **停止向视图分发帧，不断开硬件、不停止底层接收**。
-
-**这是对总 spec §6.3「不得使用显示暂停或 Disconnect 代替」的显式降级**，不是疏漏。必须同时满足三条：
-
-1. 顶部状态如实显示 `CAN 仍在接收（仅停止显示）`，**不得显示为「已停止」**。
-2. 全局 Stop 的汇总里，CAN 项标注为「部分停止：停止显示，硬件仍在接收」。
-3. 恢复显示走 `AttachSink`（`ChannelRouter` 的 Attach 幂等，可重复调用）。
-
-**为什么接受这个降级**：给 CAN 加真实暂停要动硬件主链路（读循环、缓冲、重连语义），风险与工作量远超本批其余内容，且与「全局测量」的产品目标（用户能一键停下该停的）不构成阻断。用户在 Trace 视图看到的是「不再刷新」，这与他按 Stop 的预期一致；状态栏同时如实告知硬件仍在接收。
-
-**代价若错**：若将来要求 Stop 后硬件真的不接收（例如为了省电或满足总线静默要求），需要重做采集层。届时应作为独立批次立项，不得在本批基础上打补丁。
-
-### 11.7 UI
+### 11.8 UI
 
 工具栏（`AppShell.xaml` 的 `ToolBarTray`）在「连接/断开」之后、「录制」之前插入：
 
@@ -1042,51 +1197,49 @@ StartCommand
 
 | 项 | 来源 |
 |---|---|
-| 采集中 / 查看历史 | Coordinator 的 `MeasurementState` |
-| 实时 / 回放 / 离线只读 | 当前活动视图的数据来源（**3a 搁置，本批只显示「实时」**） |
-| 在跑的任务 | 参与者 `DisplayName` 列表 |
+| 采集中 / 已停止 | Coordinator 的 `MeasurementState` |
+| **实时 / 回放** | 当前活动视图的 `DataSource`（3a-1，§11.3） |
+| 在跑的任务 | 参与者 `DisplayName` 列表（`IsActive == true`） |
 | 刷写 / TesterPresent / SecOC 异常 | 既有徽章与状态字段 |
 
-`StartCommand` 的 `CanExecute`：有可用连接或采集配置。
-`StopCommand` 的 `CanExecute`：存在任一 `IsActive` 的参与者。
+`StartCommand.CanExecute`：有可用连接或采集配置。
+`StopCommand.CanExecute`：存在任一 `IsActive` 的参与者。
+两者都订阅参与者的 `ActiveChanged` 刷新 `CanExecute`，不靠轮询。
 
-### 11.8 验收映射
+**`MeasurementState` 的推导规则**（回应审核 I4 的缺失）：
+
+```
+Stopped  ← 所有参与者 IsActive == false
+Running  ← 至少一个 IsActive == true，且没有 Start/Stop 在执行
+Starting ← Start 执行中
+Stopping ← Stop 执行中
+Faulted  ← 最近一次 Start 或 Stop 有 Failed 项，且用户未清除
+```
+
+**只有 CAN 采集门开着且已连接时，`Stopped` 不可达**——这是正确的：应用采集确实还在进行。门关之后 `IsActive` 为 false，`Stopped` 可达。
+
+### 11.9 验收映射（经审核修正）
 
 | 总 spec §13.2 | 本批覆盖 | 说明 |
 |---|---|---|
-| **#8** 全局 Start/Stop 按 §6 执行，刷写和未保存内容不被粗暴中断 | **是** | CAN 降级已在 §11.6 声明；刷写由 `CanStop == false` 拦住 |
-| **#10** Stop 取消无副作用、重复 Stop 幂等、部分失败显示真实分项 | **是** | §11.4 三步契约 |
-| **#4** 后台记录继续时查看历史帧，顶部状态明确且可回到实时 | **部分** | 顶部状态本批实现；「查看历史帧」依赖 TraceViewer 接入工作区，不在本批 |
-| #5 / #13 离线只读写守卫 | **不做** | 属 3a，已按决策 C 搁置 |
+| **#8** 全局 Start/Stop 按 §6 执行，刷写和未保存内容不被粗暴中断 | **是** | 参与者清单已按 §6.3 补全（MultiFrame/Script/HIL/TesterPresent/刷写）；刷写走安全停止流程；CAN 用应用层采集门 + 服务层读数，不是显示暂停 |
+| **#10** Stop 取消无副作用、重复 Stop 幂等、部分失败显示真实分项 | **是** | §11.6 三态聚合 + 取消零副作用 + 幂等 |
+| **#4** 后台记录继续时查看历史帧，顶部状态明确且可回到实时 | **部分** | 顶部状态实现「采集中/已停止」+「实时/回放」（3a-1）。**「查看历史帧」不在本批**——它指 Trace 自身的暂停/滚动（`TraceViewModel.IsPaused`），不是 TraceViewer。需单独实现「暂停后回实时」的顶部入口 |
+| #5 / #13 离线只读写守卫 | **N/A** | 属 3a-2，无主体（决策 C） |
 
-**不得把 #4 汇报成「已通过」**——它只覆盖了状态显示那一半。
+**不得把 #4 汇报成「已通过」**，也不得把它的缺口归因给 TraceViewer——归因错了。
 
-### 11.9 明确不做
+### 11.10 明确不做
 
-- 视图级数据来源、离线只读写守卫（3a）
-- CAN 采集的真实暂停/恢复
-- 记录武装状态的持久化（总 spec §6.2 明令不跨重启）
+- 离线只读写守卫（3a-2，决策 C）
+- `OfflineReadOnly` 的任何真实实现（枚举值保留，无代码路径返回它）
+- CAN 硬件读循环的真正暂停/恢复
+- 记录武装状态的持久化（§6.2 明令不跨重启）
 - TraceViewer 接入工作区
-- XCP 采集的「随全局 Start 启动」——XCP 启动含协议下发，总 spec §6.2 明确其属「测量准备」但本批不把它纳入全局 Start（需用户显式在 XCP 面板启动）
+- Trace 的「暂停后回到实时」顶部入口（#4 的剩余部分）
 
-### 11.10 待定项（写计划时必须裁决）
+### 11.11 写计划时必须裁决的项
 
-- **XCP 是否纳入全局 Start**：总 spec §6.2 说全局 Start 启动「当前配置允许的 CAN/XCP 采集」，又说 XCP 启动含 CONNECT/DAQ 协议下发、属「明确允许的测量准备」。两句话指向不同结论。本批按 §11.9 不纳入；若实施时判定必须纳入，需在计划里写明并调整 §11.5。
-
-**CAN 采集的 `IsActive` 语义已裁决（不再待定）：`IsActive` 返回 `true`，直到硬件真的断开。**
-
-理由：`IsActive` 的唯一用途是「Stop 该不该处理它」和「Stop 按钮亮不亮」。若 `DetachSink` 后返回 `false`，则：
-- 用户按 Stop → CAN 项从计划里消失 → 第二次按 Stop 时按钮变灰，但硬件仍在接收；
-- 状态栏「仍有 N 项在跑」的计数会漏掉 CAN，与 §11.6 要求的「如实告知硬件仍在接收」自相矛盾。
-
-因此：
-
-| 状态 | `IsActive` | 顶部文字 |
-|---|---|---|
-| 已连接、正在向视图分发 | `true` | `CAN 采集中` |
-| 已连接、已 `DetachSink` | **`true`** | `CAN 仍在接收（仅停止显示）` |
-| 未连接 | `false` | `无采集源` |
-
-**降级只体现在文字上，不体现在 `IsActive` 上。** 这样 Stop 计划、按钮可用性、任务计数三处语义一致，状态栏也骗不了人。
-
-代价若错：用户看到 Stop 按钮在「已停止显示」后仍然可用，可能疑惑「不是停了吗」。缓解方式正是状态栏那句「CAN 仍在接收（仅停止显示）」——它比按钮变灰更准确。
+无。原稿的两个待定项已在本版裁决：
+- **XCP 纳入全局 Start** → 纳入（§11.7，依据 §6.2 原文）
+- **CAN 的 `IsActive` 语义** → 门关后为 `false`，残余由 `HasResidualAfterStop` + 顶部状态表达（§11.4 / §11.5）
