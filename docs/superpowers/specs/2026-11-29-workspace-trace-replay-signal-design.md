@@ -1,7 +1,7 @@
 # Trace / Replay / Signal 领域子 spec
 
 - 日期：2026-11-29
-- 状态：**2a 已提交（`8b464635`）、2b 已提交（`cbe4d74f`），两批的人工冒烟均未执行**（2b 无 CAN 硬件，用户决定跳过）；**2c 已界定、待写实施计划**（见 §1.1 与 §3.2–§3.6）。§12.2 第 3 批（数据来源与全局测量）仍未界定。§10 两个决策已于 2026-11-29 拍板：A3、B1
+- 状态：**2a 已提交（`8b464635`）、2b 已提交（`cbe4d74f`），两批的人工冒烟均未执行**（2b 无 CAN 硬件，用户决定跳过）；**2c 已实施但未提交**（见 §1.1 与 §3.2–§3.6；落地形态已回写，见 §10 修订记录 2026-12-01 第三行），§9.2#5–8 的人工冒烟同样未执行。§12.2 第 3 批（数据来源与全局测量）仍未界定。§10 两个决策已于 2026-11-29 拍板：A3、B1
 - 上级：`2026-11-29-canoe-workspace-design.md`（总 spec）
 - 目标项目：`peakcan-host`
 - 覆盖视图：Trace（在线原始帧）、Replay（受控写总线回放）、Signal Graphics / Signal Data、J1939 在线会话事件面板
@@ -9,6 +9,7 @@
 
 > 本文所有「现状事实」均于 2026-11-29 回源码核实，行号对应当时 HEAD。
 > **2b 相关事实于 2026-12-01 在 2a 落地后重新核实**（§6.4 缺口表、§9.1#7–16、§9.2#3–4）。其余章节的行号仍对应 2026-11-29 的 HEAD，改动前请重新核对。
+> **2c 已于 2026-12-01 实施**：§2、§3.2–§3.6、§7、§7.1、§9.1#17–25、§9.2#4–8 均已就地标注落地形态，标注块以「**2c 落地（2026-12-01）**」「**2c 裁决（2026-12-01）**」「**2c 更新（2026-12-01）**」开头。未标注的段落仍是 2c 之前的事实。
 
 ## 1. 范围与依赖
 
@@ -32,6 +33,8 @@
 | **2b** | 共享上下文 + 选中证据双向定位（**Trace ↔ Signal Data**） | 事件订阅生命周期、回环抑制、证据失效、行身份稳定 | #3 的 Trace↔Data 双向、#14 的共享光标部分（**#3 的 Graphics 子项见下**） | 2a |
 | **2c** | Trace 多实例（上限 4）：扇出 + 分配器 + 布局恢复 + 快捷键分派 + Remove 生命周期 | 横切：DI、恢复、快捷键、关闭 | #9、#11 的「不重复实例」部分 | 2b |
 
+2c 已于 2026-12-01 实施完成（未提交）：§9.1#17–25 的进程内验收全部有对应测试，§9.2#5–8 的人工冒烟未执行。
+
 **§13.2#12 不由本子 spec 任一批认领。** 该条原文是「磁盘满时保存保留原文件与 dirty；WebView2 Runtime 缺失时 Script/Editor 在原视图位置降级」——属工作区文件批次与 HIL/Script 批次，与 Trace/Replay/Signal 的领域行为无关。早期草稿把它算进第 2 批是错的。
 
 **#11 只部分由 2c 认领。** 原文含「浮动窗口被拖出屏幕或次屏断开后可唤回可视区域」——浮动几何持久化是 §8.3a 的既定边界，本批不做。#11 的「连续快速切换 Tab 不堆积 Dispatcher 或重复实例」由 2c 认领。
@@ -46,6 +49,9 @@
 「Trace↔Graphics 双向通过」。**
 
 ## 2. 现状入口盘点
+
+> **本节的「现状事实」对应 2026-11-29 的 HEAD。** 2c 已改动其中的 DI、数据入口、J1939 汇入三行；
+> 落地形态见 §3.2–§3.6，行号请以当前源码为准。
 
 ### 2.1 Trace（在线原始帧）
 
@@ -107,19 +113,22 @@
 
 事件由 `Composition/J1939TpSessionEventSink.cs` 汇入 `TraceViewModel.J1939SessionEvents`（30 Hz drain）。归属 Trace，不单独成视图。离线重组归 TraceViewer 子 spec。
 
+**2c 后**：sink 不再直连某个 VM，改为调用 `TraceInstanceHub.AddJ1939SessionEvents(batch)`，由 hub 分发给全部实例（单个实例抛异常只记录，不中断其余）。
+
 ## 3. 视图注册与生命周期
 
 ### 3.1 注册项
 
 | viewTypeId | 标题 | 类别 | 实例 | 默认承载 | 关闭语义 | 资源 | 落地批次 |
 |---|---|---|---|---|---|---|---|
-| `trace` | 追踪 | 分析 | **多实例（上限 4，决策 B1）** | 停靠 | Hide（隐藏）/ Remove（移除，见 §3.6） | 无（实时流） | 2c（2a/2b 期间保持 Single） |
+| `trace` | 追踪 | 分析 | **多实例（上限 4，决策 B1）** | 停靠 | Hide（隐藏）/ Remove（移除，见 §3.6） | 无（实时流） | 2c **已实施**（`ViewInstancePolicy.Multiple`，见 §3.3） |
 | `signal.graphics` | 信号曲线 | 分析 | 单实例 | 停靠 | Hide | DBC | 2a |
 | `signal.data` | 信号数据 | 分析 | 单实例 | 停靠 | Hide | DBC | 2a |
 | `replay` | 回放 | 控制 | 单实例 | 停靠 | DomainStop + Confirm | ASC/BLF 或 bundle | 后续批 |
 
 - `trace` 多实例上限 4，超限时「窗口」菜单给出明确拒绝原因，不静默忽略。上限理由见 §3.8 内存约束。
 - **多实例是最终形态，但落在 2c，不是 2a/2b。** 骨架批次（第 1 批）与 2a/2b 期间 `trace` 按 `Single` 注册、工厂返回现有单例 `TraceViewModel`；只有 §3.2 的四路径扇出与 §3.3 的实例分配器落地后，2c 才切换为 `Multiple`。在扇出未实现前注册 `Multiple`，界面能开两个实例但数据串在一起，是假实现——见总 spec §5.1 的同名约束。
+  - **2c 落地（2026-12-01）**：`WorkspaceViewCatalog.Build` 现为 `trace: ViewInstancePolicy.Multiple`，工厂 `instanceId => new TraceViewModel(...)` 按实例建 VM；`trace` 的裸 ID 仍映射到 shell 原有的主实例（`TraceInstanceFactory.Create("trace")` 返回主 VM，不新建），因此升级后旧布局里的 `trace` 不丢数据。
 - `replay` 的关闭动作（顺序不可颠倒）：**捕获当前运行状态 → 若正在播放则确认「停止回放」；用户取消则无任何副作用，视图保留、播放继续 → 执行 `IReplayService.Stop()`（保留文件与游标按领域规则）→ 从工作区移除**。**不使用 Hide 冒充**：回放是写总线任务，隐藏不等于停止。
   - 早期措辞"停止播放 → 若正在播放则确认"不可执行：第一步执行完，"正在播放"这个前提已经不成立，确认分支永远进不去。必须先捕获状态、再确认、最后停止。
 - `signal.graphics` / `signal.data` 共用同一个 `SignalViewModel` 单例，见 §4.2。
@@ -135,6 +144,8 @@
 ### 3.2 Trace 多实例的架构改动（2c 的硬前置）
 
 **早期版本只把扇出写成一个点（`TraceService._vm`），这是不完整的。** 回源码复核（2026-11-30）确认：单 VM 耦合有**三条服务路径 + 一个 VM 属性**，只改第一条会让第二个实例成为半成品——有原始帧，但解码列为空、J1939 面板为空、导出缺最近解码窗口。
+
+> **下表描述的是 2c 之前的现状**，行号对应 2026-11-30 的 HEAD。四条路径已在 2c 全部改为经 `TraceInstanceHub` 分发（见下方「扇出契约」），保留此表是为了记录「为什么必须一次改四条」的推理依据。
 
 | # | 位置 | 现状 | 只改 TraceService 的症状 |
 |---|---|---|---|
@@ -152,16 +163,17 @@
 #### 扇出契约
 
 ```csharp
-// 设计名，实施时按项目命名规范调整
+// 2c 实际签名（Services/Trace/TraceInstanceHub.cs）
 public interface ITraceFrameSink
 {
-    ValueTask AppendBatchAsync(IReadOnlyList<CanFrame> frames);
+    Task AppendBatchAsync(IReadOnlyList<CanFrame> batch);
 }
 ```
 
-- `TraceService` 维护 `IReadOnlyList<ITraceFrameSink>`，每 200 ms 批次广播给全部 sink。
+- `TraceService` 不直接持有 sink 列表，而是持有 **`TraceInstanceHub`（DI 单例）**；hub 内部维护 sink 与实例两个快照，每 200 ms 批次广播给全部 sink。三条服务路径（`TraceService` / `DbcDecodeBackgroundService` / `J1939TpSessionEventSink`）都只跟 hub 打交道，不知道有几个实例。
 - 每个 `trace` 实例的 `TraceViewModel` 实现该接口并注册；**Hide 不注销，Remove 才注销**（见 §3.6）。
 - 扇出顺序与失败隔离：单个 sink 抛异常只记录并继续广播其余 sink，不中断采集。
+- **签名与草案的差异**：`ValueTask` → `Task`（既有 `TraceViewModel.AppendBatchAsync` 已是 `Task`，换 `ValueTask` 要动 20+ 调用点且零收益）；参数名 `frames` → `batch`（CA1725 要求实现与接口同名）。两者都在草案预留的「实施时按项目命名规范调整」范围内。
 
 #### 解码「一次、分发」（第 2 条的关键约束）
 
@@ -183,6 +195,10 @@ public interface ITraceFrameSink
 
 **不得保留「后注册者覆盖」的单值语义**——那会让除最后一个实例外的导出静默缺数据。选哪个方案须在计划里写明并加对应测试。
 
+**2c 裁决（2026-12-01）：选 B（全局 flush 一次）。** `DbcDecodeBackgroundService._pendingDecoded` 本就按 `TraceEntry` 引用全局存放，与实例无关，一次 drain 覆盖全部实例的 pending。方案 A 要求 VM 知道哪些 pending 行属于自己，多一层簿记零收益。实现：`TraceInstanceHub.SetDecodedFlush(FlushPendingDecoded)` 由解码服务在构造时接上，hub 在 `Register(vm)` 时把每个实例的 `FlushDecodedBeforeExport` 指向同一个 flush。
+
+代价：`FlushDecodedBeforeExport` 仍是 `Action` 单值属性，但**语义已从「后注册者覆盖」变成「全部指向同一个全局操作」**——这是安全的单值，不是草案禁止的那个单值。测试：`TraceInstanceHubTests.Register_Wires_The_Global_Decoded_Flush` + `DbcDecodeBackgroundServiceTests` 的导出钩子用例。
+
 ### 3.3 实例 ID 分配（2c）
 
 现状 `WorkspaceViewController.cs:152-162` 把 `viewInstanceId` 直接当 `viewTypeId` 查目录，`ViewDescriptor.cs:49` 的工厂是 `Func<ViewInstance>` 无参。多实例需要：
@@ -190,6 +206,14 @@ public interface ITraceFrameSink
 - **分配器**：`Allocate(viewTypeId)` 返回唯一实例 ID。单实例视图返回 type ID 本身（与现状一致）；多实例返回 `trace#2`、`trace#3`…
 - **工厂签名**：`Func<ViewInstance>` → `Func<string, ViewInstance>`，接收实例 ID 以便按实例建 VM。
 - **实例元数据**：`trace#2` 是**不透明持久化 ID**，类型归属由控制器/分配器的显式映射维护，**不得靠字符串前缀临时猜类型**。所有「按 ID 查目录」的地方改为「先查实例元数据得 typeId，再查目录」。
+
+**2c 落地形态（2026-12-01）**：
+
+- 分配器为 `Workspace/Docking/ViewInstanceAllocator.cs`，方法名按项目习惯：`TryAllocate`（不是 `Allocate`，失败要带拒绝原因）、`Adopt`（恢复路径登记）、`Release`、`Reset`、`TryResolve`、`LiveCount`、`Snapshot`。上限常量 `DefaultMaxInstances = 4`。
+- 控制器 `WorkspaceViewController` 内建分配器并转发：`TryAddInstance` / `AdoptInstance` / `ReleaseInstance` / `ResetInstances` / `ResolveTypeId` / `TryGetOrdinal` / `Allocations`。
+- **持久化载体**：`LayoutStateDto` 新增 `instanceTypes` 字段（`InstanceTypeMap.Serialize/Deserialize`），记录 `{id, type, ordinal}` 三元组。**这是对 §3.4 末段「`LayoutStateStore` 只保存 `DockLayoutJson`」的事实更新**——它现在多存了一个映射字段，但仍不解释停靠树内容，仍不作为 `views[].state` 载体（§7.1 的裁决不受影响）。
+- 拒绝文案：`「trace」最多 4 个实例，已达上限；请先移除一个再新建`，由 `AddTraceInstance` 写进 `shell.StatusMessage`，不是抛异常。
+- 旧布局兼容：`instanceTypes` 缺失时按「instanceId == typeId」的约定回退解析（`WorkspaceViewController.ResolveTypeId`），因此 2c 之前保存的布局无需迁移。
 
 上限语义：
 
@@ -215,13 +239,33 @@ public interface ITraceFrameSink
 
 必须建立显式的 **instanceId → descriptor/typeId** 解析，贯穿 Materialize、恢复、标题、激活、关闭和快捷键。**这是「多实例重启后实例还在」的唯一保证**，不是可选优化。
 
-`LayoutStateStore` 只保存 `DockLayoutJson` 字符串、不解释 ID，可继续作为骨架快照载体。但 §7 要求的每实例过滤/高亮/MaxRows/滚动、Signal 搜索/Plot/窗口秒数，当前**没有任何 `views[].state` 承载**——2c 必须明确这些是「本批实现」还是「显式批次缺口」，不得声称 §9.1#7 已覆盖。
+**2c 落地（2026-12-01）：上表五处已全部改造，另发现两处上表未列、但不补就仍会复活 `trace` 的：**
+
+| 位置 | 症状 | 修法 |
+|---|---|---|
+| `FirstVisibleMainViewId`（启动兜底） | 只按 `MainTabs` 的类型 ID 返回，无保存布局时启动兜底凭空建出 `trace` | 先扫停靠树里已存在的实例，类型匹配即用该实例 ID |
+| `ActivateMainView`（主标签索引桥接） | 收「实例 ID 或类型 ID」，`SelectedMainTabIndex=0` 按类型 ID 调它，同样凭空建 `trace` | 新增 `ResolveInstanceForActivation`：实例 ID 直通；类型 ID 先找同类型已存在的可锚定项（优先可见），找不到才交类型 ID 给 `Materialize` |
+
+这两处是「用户移除过基础实例」这一具体场景才暴露的：`trace` 不在树里，但类型 ID 仍在 `MainTabs` 里，任何按类型 ID 的兜底都会把它造回来。测试 `Union_Does_Not_Resurrect_The_Base_Trace_When_A_Secondary_Instance_Is_Present` 钉住。
+
+另：`AdoptPersistedInstances` 必须 **先 `Reset()` 再 adopt**。`InitializeDockShell` 会先为默认骨架登记一批实例，快照随后整棵树替换它；不清空就留下「分配器里有、树里没有」的幽灵实例，保存时写回盘上、下次启动被并集复活。
+
+`LayoutStateStore` 只保存 `DockLayoutJson` 字符串、不解释 ID，可继续作为骨架快照载体。但 §7 要求的每实例过滤/高亮/MaxRows/滚动、Signal 搜索/Plot/窗口秒数，当前**没有任何 `views[].state` 承载**——2c 必须明确这些是「本批实现」还是「显式批次缺口」，不得声称工作区往返已覆盖。
+
+**2c 更新（2026-12-01）**：`LayoutStateDto` 新增 `instanceTypes` 字段（实例 ID → 类型/序号映射，见 §3.3）。它仍不解释停靠树内容、仍不是 `views[].state` 载体，所以本节「每实例展示状态无载体」的判断不变；§7.1 裁决 B 仍然成立。
 
 ### 3.5 快捷键按活动实例分派（2c）
 
 `ShortcutFlow.cs:38,51,59,69` 的 `ToggleTracePause`/`ClearTraceFrames`/`ExportTraceCsv` 固定操作 `_traceViewModel` 字段（`AppShellViewModel.cs:121`），判据是 `SelectedMainTabIndex == TraceTabIndex`。
 
 多实例下 Ctrl+P/L/E 会作用在第一个 Trace 上，无论用户在看哪个。必须改为按**活动 `viewInstanceId`** 分派到该实例的 VM。总 spec §4.3「活动 `viewInstanceId` 供快捷键按稳定 ID 和能力分派，不再用 Tab 下标判断活动页面」即指此。
+
+**2c 落地（2026-12-01）**：`AppShellViewModel` 新增 `ActiveTraceInstanceId` 与 `SetActiveTraceInstance(instanceId, vm)`；`ShortcutFlow` 的 `ActiveTrace` 用 `_activeTraceReported` 标志区分两种来源——
+
+- **已上报**（壳已激活过某个 Trace 实例）→ 用上报的 VM，**即使主标签不在 Trace 上**；
+- **未上报**（启动后还没点过任何 Trace）→ 回退到旧的 `SelectedMainTabIndex == TraceTabIndex` 判据。
+
+后者的必要性：`AppShellShortcutTests` 里有一批用例只设 `SelectedMainTabIndex` 不设活动实例，直接改成「必须有上报值」会让它们全红，而那些用例测的是标签门控本身。代价是存在一个短暂的双判据窗口，测试 `Before_Any_Report_The_Tab_Gate_Still_Applies` 与 `Reported_Null_Disables_Trace_Shortcuts_Even_On_The_Trace_Tab` 共同钉住两种状态。
 
 ### 3.6 隐藏与移除的区分（2c）
 
@@ -239,6 +283,16 @@ public interface ITraceFrameSink
 | **从工作区移除** | `Removed` | **注销** frame sink / decoded sink / J1939 sink / publisher / `DbcLoaded` 事件 | 不占 | 显式「移除」命令或「关闭全部」 |
 
 **移除后的资源释放是必须的**，否则旧实例继续收帧、继续占内存，且 `DbcLoaded` 事件持有引用导致无法回收。
+
+**2c 落地（2026-12-01）**：入口是两个菜单项「新建追踪 / 移除追踪」（`AddTraceInstanceCommand` / `RemoveActiveTraceInstanceCommand`），移除走 `TryClose(id, confirm, ViewClosePolicy.Remove())`。`AppShell.OnViewInstanceRemoved` 按**类型**分派清理，不是按实例 ID switch：
+
+1. 释放该实例的 `TraceSelectionPublisher`；
+2. `TraceViewModel.DetachDbc()`（`DbcLoaded` 退订）；
+3. `TraceInstanceHub.Unregister(vm)`（frame sink + decoded sink + J1939 sink 一并注销）；
+4. 若被移除的是活动实例，清空 `ActiveTraceInstanceId`；
+5. `WorkspaceViewController` 释放分配器名额（`ReleaseInstance`）。
+
+`DbcBindingFlow.DetachDbc` 的实现约束：**只退订、不清 `_dbcService` 字段**。清空会让 `RefreshDbcMessageNames` 因空引用提前返回，于是「退订」与「不退订」观察结果相同，测试就成了空转——反向验证时删掉 `-=` 那行仍会绿。保留引用后，删掉 `-=` 会看到 `DbcMessageNames` 仍含 `M1`（红），证明测试钉的是退订行为。
 
 ### 3.7 入口基线的复合入口（2a）
 
@@ -295,6 +349,14 @@ public interface ITraceFrameSink
 
 - 行缓冲每实例独立，受各自 `MaxRows` 约束。内存上界 = 实例数 × MaxRows × 单行大小；4 × 50 000 行按当前 `TraceEntry` 估算约数十 MB，需在技术切片中实测并记录，超出预算则下调实例上限或 MaxRows 默认值。
 - **禁止**共享 `Entries` 再用切换 `ListCollectionView.Filter` 伪装多实例——那会让两个视图的过滤互相污染，且滚动位置无法独立。
+
+**内存实测仍是未结项（2026-12-01）。** 2c 实现了「每实例独立行缓冲」（`TraceInstanceFactory` 为每个 `trace#N` 建独立 `TraceViewModel`，`MaxRows` 默认 5 000，测试 `Two_Instances_Keep_Independent_Filters` 与 `Second_Instance_Gets_A_Fresh_Empty_Buffer` 钉住不共享），但**没有实测 4 实例在 50 000 行下的真实占用**。本节要求的「技术切片实测并记录」**未执行**：
+
+- 当前默认 `MaxRows = 5 000`（不是 50 000），按 4 实例估算是 4 × 5 000 行，远低于上界估算的 50 000 场景。
+- 用户若把四个实例都调到 50 000，实际内存未测。
+- 上限仍为 4（决策 B1 未改）。若后续实测超预算，按本节降上限或降默认 `MaxRows`，不在 2c 预设。
+
+**不得把「没实测」汇报成「内存在预算内」。**
 
 ### 3.9 移动与关闭
 
@@ -560,6 +622,10 @@ if (_vm.SelectedEntry is not { } entry) return;   // ← 错
 
 ## 7. 持久化边界
 
+> **2c 之后的实际状态（2026-12-01）**：下表是**目标形态**，不是当前实现。当前 `LayoutStateStore`
+> 只落盘 `DockLayoutJson` + `instanceTypes` 两个字段；表中所有标「工作区 `views[].state`」的行
+> **都没有载体**。缺口已在 §7.1 裁决 B 中显式记录。
+
 | 内容 | 归属 | 是否进 `.pcworkspace.json` |
 |---|---|---|
 | Trace 实例列表、停靠位置、Tab 顺序 | 工作区 | 是 |
@@ -581,14 +647,22 @@ if (_vm.SelectedEntry is not { } entry) return;   // ← 错
 
 - 骨架批次（第 1 批）只做 `LayoutStateDto.DockLayoutJson` 这一个字段，保存的是停靠树形状。
 - 仓库中不存在 `views[].state` 的读写路径（2026-11-30 复核）。
-- 因此 §9.1#7 原「工作区往返…序列化后恢复一致」在 2c 范围内**无法成立**。
+- 因此「工作区往返…每实例展示状态序列化后恢复一致」这条要求，在 2c 范围内**无法成立**。
+
+> **编号注（2026-12-01）**：本段早期版本三处写作「§9.1#7」，指的是当时 §9.1 里「工作区往返」那条。2b 收紧时 §9.1 按批重排，**#7 现在是「Trace 选中帧 → Signal 定位」**，与持久化无关。原文的编号引用已失效，改为按内容指代。§9.1 现行 #17–25 是 2c 条目，其中**没有任何一条**要求每实例展示状态持久化。
 
 2c 必须在计划里二选一并写明：
 
 - **A**：本批实现每实例展示状态的持久化（需新增 `views[].state` 载体，工作量不小）。
-- **B**：显式记为工作区文件批次的缺口，2c 只保证「实例存在与布局位置恢复」，不保证「过滤/滚动恢复」。§9.1#7 相应改为后续批。
+- **B**：显式记为工作区文件批次的缺口，2c 只保证「实例存在与布局位置恢复」，不保证「过滤/滚动恢复」。
 
 **不得**把「实例恢复了但过滤丢了」汇报成「工作区往返通过」。
+
+**2c 裁决（2026-12-01）：选 B。** 2c 只保证「实例存在 + 布局位置恢复」，每实例过滤/高亮/MaxRows/滚动/搜索/Plot 的持久化**显式记为工作区文件批次缺口**（§9.1 末的「后续批」清单已收录）。
+
+理由：`views[].state` 载体在全仓库不存在，`LayoutStateDto` 在 2c 前只有 `DockLayoutJson`。造载体等于先设计版本化工作区文件 schema，那是工作区文件批次的本职。2c 的核心价值是「多实例不串数据」，B 能把它验完整。
+
+代价：用户重启后要重设过滤。属于**已知、可见、可后续补齐**的缺口，不是静默丢失——验收时不得声称「工作区往返通过」。
 
 ## 8. 错误、空态、不可判定与危险操作
 
@@ -701,17 +775,26 @@ if (_vm.SelectedEntry is not { } entry) return;   // ← 错
     且 `FilteredSignals` 中仍能找到该键对应的行。
     这条是 15 + 15a 的行为侧断言——15 测「没重建」，15a 测「行对象没被换」，16 测「用户看到的那一行还在」。
 
-**2c — Trace 多实例**
+**2c — Trace 多实例（2026-12-01 实施，测试名已回填）**
 
 17. `TraceService` 扇出：两个 sink 收到同一批次；一个 sink 抛异常时另一个仍收到。
+    → `TraceInstanceHubTests.Two_Sinks_Receive_The_Same_Batch`、`One_Sink_Throwing_Does_Not_Stop_The_Others`
 18. 解码一次分发：两个 VM 持有同 key、不同 `TraceEntry` 引用时，两行都得到解码；一个 `Clear` 不影响另一个。
+    → `DbcDecodeBackgroundServiceTests.Decoded_Text_Reaches_Every_Instance`（反向验证过：给 `CompletePendingForAll` 加 `return;` 即红）
 19. 两个 `TraceViewModel` 实例过滤互不影响：实例 A 加 ID 过滤后，实例 B 的 `EntriesView.Count` 不变。
+    → `AppShellDockShellTests.Two_Instances_Keep_Independent_Filters`
 20. 实例上限：第 5 个 `trace` 注册被拒绝，返回明确原因；工厂失败不占名额；恢复 `trace#4` 后新实例不冲突。
+    → `ViewInstanceAllocatorTests.Fifth_Instance_Is_Rejected_With_A_Reason`、`Adopted_Instance_Does_Not_Collide_With_New_Allocations`、`Releasing_Frees_A_Slot_But_Does_Not_Rewind_The_Sequence`；`WorkspaceViewControllerTests.Factory_Failure_Releases_The_Reserved_Slot`；`AppShellDockShellTests.Adding_Trace_Instances_Stops_At_The_Limit_With_A_Readable_Reason`
 21. **布局恢复**：含 `trace#2` 的快照重启后实例仍在（`PruneRestoredViewsOutsideCatalog` 不得删它）。
+    → `AppShellDockShellTests.Restored_Secondary_Instance_Survives_Pruning`、`Secondary_Instance_Title_Carries_The_Ordinal`、`Union_Does_Not_Resurrect_The_Base_Trace_When_A_Secondary_Instance_Is_Present`
 22. **快捷键分派**：活动实例为 `trace#2` 时 Ctrl+P/L/E 作用于 `trace#2`，不作用于 `trace`。
+    → `AppShellShortcutTests.Shortcuts_Target_The_Active_Trace_Instance`、`Reported_Null_Disables_Trace_Shortcuts_Even_On_The_Trace_Tab`、`Before_Any_Report_The_Tab_Gate_Still_Applies`
 23. Trace 移动模拟：Detach→重新挂载后 `TraceViewModel` 与 `TraceView` 均 `ReferenceEquals`；`BatchAppended` 仍只订阅一次。
+    → 既有 `Workspace/TraceMoveBenchmarkTests`、`Workspace/WorkspaceHostReferenceIdentityTests` 未回归（2c 全批回归覆盖，未新增用例）
 24. Remove 生命周期：移除后 frame/decoded/J1939 sink、publisher、`DbcLoaded` 事件全部退订，实例可回收。
+    → `Views/TraceMultiInstanceTests.Removed_Instance_Stops_Receiving_Frames`、`DetachDbc_Stops_Reacting_To_Dbc_Reloads`（后者反向验证过：删掉 `-=` 即红）；`AppShellDockShellTests.Removing_One_Instance_Leaves_The_Other_Untouched`、`Hiding_A_View_Keeps_Its_Publisher_Alive`
 25. 导出 flush 不覆盖：多实例导出时各自拿到最新解码（按 §3.2 选定方案断言）。
+    → `TraceInstanceHubTests.Register_Wires_The_Global_Decoded_Flush`（方案 B：全部实例指向同一全局 flush）
 
 **后续批（本子 spec 不认领，记录待办）**
 
@@ -748,6 +831,10 @@ if (_vm.SelectedEntry is not { } entry) return;   // ← 错
    设了 `CanClose=false` / `CanHide=false`，`AppShell` 里也没有关闭命令）。
    `WorkspaceViewController.TryClose` 只有测试在调。本条验收前须先有 UI 入口，
    或改为「在测试里调 `TryClose` 后证据进 unresolved」的进程内验收。
+   <br/>**2c 后的更新（2026-12-01）**：Trace **有了** UI 关闭入口——菜单「移除追踪」走
+   `TryClose(..., ViewClosePolicy.Remove())`。但本条验收的对象是 **Signal 侧**的源视图，
+   Signal 仍只有 Hide、没有 Remove 入口，因此本条仍不满足「真实 WPF 操作验收」的前置，
+   维持原判断。
 
 **2c**
 
@@ -755,6 +842,9 @@ if (_vm.SelectedEntry is not { } entry) return;   // ← 错
 6. 保存并重启：两个 Trace 实例都恢复（不是只剩一个）。
 7. 在两个 Trace 间快速切换，Ctrl+P/L/E 始终作用于当前活动的那个。
 8. 连续快速切换 Tab 不堆积 Dispatcher、不重复创建实例（§13.2#11 的子项）。
+
+**以上 5–8 条全部未执行**（2026-12-01，2c 实施完成时）。进程内的对应覆盖见 §9.1#17–25，
+但**进程内测试通过不等于人工冒烟通过**——第 5、7 条测的是真实滚动位置与真实快捷键，第 6 条测的是真实磁盘往返，第 8 条测的是真实 Dispatcher 队列。验收时不得混为一谈。
 
 **明确不属本子 spec 的验收**：§13.2#12（磁盘满保存 / WebView2 降级）、#11 的浮动窗唤回、#7 的缺失资源恢复选择。
 
@@ -787,3 +877,4 @@ if (_vm.SelectedEntry is not { } entry) return;   // ← 错
 | 2026-11-29 | 初版草案，A3/B1 拍板 | 总 spec 第 2 轮评审 |
 | 2026-11-30 | §12.2 第 2 批拆为 2a/2b/2c；扇出从 1 点修正为 3 路径 + 1 属性；新增 §3.3–§3.7、§6.4、§7.1、§4.2.1–4.2.2；验收按批分组；撤回 §13.2#12 的认领 | 回源码复核 + fable 审核（发现布局恢复按实例、快捷键固定单例、Remove 生命周期缺失、Signal 证据元数据缺失、复合入口失效五类漏项） |
 | 2026-12-01 | 2b 收紧：Signal 选中改键而非引用（`Upsert` 每 33 ms 换对象）；`sourceId` 不存在需 2b 先造；`SignalGraphicsView` 无行选中入口 → #3 的 Graphics 子项不归 2b；证据清除语义按 Trace/Signal 分列；`WorkspaceViewController` 无实例移除事件 → 发布者 `Dispose` 无挂载点；补 3 条错误态（DBC 未加载 / ID 不在 DBC / 原帧已淘汰） | 2a 落地后回源码复核 |
+| 2026-12-01 | **2c 落地形态回写**（本节全部为「已实施」而非「待定」）：§3.1 注册项改 Multiple；§3.2 扇出落为 `TraceInstanceHub` 单例（签名 `Task`/`batch`）、flush 裁决 **B 全局一次**；§3.3 分配器落地 + `instanceTypes` 持久化 + 旧布局回退；§3.4 补两处计划未列的复活点（`FirstVisibleMainViewId`、`ActivateMainView`）与 `Reset`-then-adopt；§3.5 `_activeTraceReported` 双判据；§3.6 移除五步清理与 `DetachDbc` 只退订约束；§7.1 裁决 **B（每实例状态留缺口）**；§9.1#17–25 回填实际测试名 | 2c 实施完成，按计划收尾检查的「spec 回写」项执行 |
