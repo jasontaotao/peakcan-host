@@ -463,6 +463,7 @@ Workspace/Context/
 | Signal 选中不进 VM | `SignalDataView.xaml` 的 DataGrid 无行选中绑定；`SignalViewModel` 无选中属性 | 行选中属性 + 变化通知 |
 | ★ Signal 证据元数据缺失 | `SignalEntry` 只有 `Message`/`Signal`/`Raw`/`Physical`/`Unit`/`ValueTableName`/`IsSelected`，无 channel / 帧时间戳 / frameRef。`ApplyFrame(CanFrame frame, Message msg)` **手里有** `frame.Channel`、`frame.Timestamp`、`frame.Id`，却全部丢弃 | **改数据流**：`ApplyFrame` 把 channel / timestamp / id 写进 entry。早期草稿写「由 `SignalViewModel` 在选中时从当前帧补齐」是**错的**——`SignalViewModel` 里没有「当前帧」这个概念，帧在 `ApplyFrame` 里就被降解成 `SignalEntry` 了 |
 | ★ Signal 行身份不稳定 | `FrameIngestFlow.Upsert` 每帧执行 `Latest[i] = entry`（**整个对象替换成新的**），drain 周期 33 ms；`ApplyFilter` 每 100 ms 做一次 `FilteredSignals.Clear()` + 全量重加 | 选中态与证据**只能存 `(Message, Signal)` 键**，**不得持有 `SignalEntry` 引用**——33 ms 后即悬空。早期草稿的 `SelectedSignalEntry` 若实现成引用类型，是错的 |
+| ★★ **搜索过滤生效时每 33 ms 全量重建表格** | `ApplyFilter` 的节流第三条件是 `FilteredSignals.Count == Latest.Count`（`FilterFlow.cs:44`）。**只要搜索过滤掉任何一行，这个条件永远为假**，节流完全失效——实时采集时每 drain（33 ms）执行一次 `Clear()` + 全量重加。`DataGrid.SelectedItem` 因此每 33 ms 被清空一次 | **这是 2b 的头号阻塞，必须先修数据流**：把 `FilteredSignals` 的重建改成**按 `(Message,Signal)` 键原地更新**（只 Replace 变化的项，不发 Reset），或把节流判据从「计数相等」改为「可见键集合未变」。**不修则行选中在搜索过滤下永远稳不住**——用户点一行，33 ms 后视觉选中消失，§9.2#3 的「在 Signal 选中一行」根本做不到。既有缺陷（2a 前就有），但 2a 前没有行选中语义所以没暴露；2b 引入行选中即成为验收阻塞 |
 | ★ Trace 侧无消息名 | `TraceEntry` 只有 `CanId Id`，没有 DBC 消息名；`TraceViewModel._dbcService` 是 private | Trace→Signal 定位需 `CanId` → DBC 查 `Message` → 信号名列表。须在 VM 上暴露只读查询或投影，不能让适配器直接摸 `_dbcService` |
 | 实时会话无标识 | 全仓库无 `SessionId`/`SourceId`。§6.3 要求 `sourceId = 实时会话标识`，但**这个东西不存在** | 2b 需在连接建立时生成会话标识（如 `Guid`），或在 `WorkspaceContext` 里定义「同一连接 = 同一 sourceId」的判定。不得用 `channelId` 冒充——多通道共属一个会话 |
 | 回环抑制 | 无 | `EvidenceLocator` 写选中属性时不得再次发布 |
@@ -619,6 +620,14 @@ Workspace/Context/
 14. **Signal 行身份跨 drain 稳定**：`Upsert` 每 33 ms 把 `Latest[i]` 换成新对象。
     证据与选中态以 `(Message, Signal)` 键存活，**跨 drain 仍能定位到同一逻辑行**。
     反向验证：若实现持有 `SignalEntry` 引用，本测试必红。
+15. **搜索过滤下表格不再每 33 ms 全量重建**（§6.4 的 ★★ 行，2b 的**第一个任务**）：
+    `SearchText` 非空且过滤掉部分行时，连续两次 drain 之间 `FilteredSignals` **不得发 `Reset`**，
+    只有值变化的行收到 `Replace`。断言方式：订阅 `FilteredSignals.CollectionChanged`，
+    两次 `ApplyFrame` + drain 后累计 `NotifyCollectionChangedAction.Reset` 计数为 0。
+    反向验证：把节流判据改回 `FilteredSignals.Count == Latest.Count` → 红。
+16. **搜索过滤下行选中跨 drain 保持**：`SelectedSignalKey` 在 10 次连续 drain 后不变，
+    且 `FilteredSignals` 中仍能找到该键对应的行。
+    这条是 15 的行为侧断言——15 测「没重建」，16 测「用户看到的那一行还在」。
 
 **2c — Trace 多实例**
 
