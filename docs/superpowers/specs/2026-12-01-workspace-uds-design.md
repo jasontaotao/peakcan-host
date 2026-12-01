@@ -16,7 +16,8 @@
 |---|---|---|
 | 2026-12-01 | 初稿 | 总 spec §12.2 第 4 批界定 |
 | 2026-12-01 | 第一轮修订：抓帧位置改 `IsoTpLayer` 并行事件；NRC 0x78 单独建模；补事务列表归属、控件清单、保存边界、退出路径 | fable 第一轮：5 Blocking / 8 Important |
-| 2026-12-01 | **第二轮修订（本版）：证据从「定位请求帧」缩为「定位响应帧」**。技术验证查明出站帧的 `Channel` 与 `Timestamp` 均为 `default`（`SendFlow.cs:110-117`），而 `EvidenceLocator.LocateTrace` 要求四项精确匹配——请求侧定位在现有架构下不可实现。回显方案（`PCAN_ALLOW_ECHO_FRAMES`）虽可行，但代价是改连接初始化、全部 sink 多收一份、自建请求侧重组，且项目从未启用。改为只做响应侧：响应从接收路径来，天然带真实通道与时间戳。**因此不改 Core、不开回显、不影响任何 sink。** 同时修掉第二轮指出的伪修复（FC 帧误判、`IsoTpFrame` 非 `CanFrame`、刷写栈创建点、timer 访问路径、关闭取消链、`TimedOut` 与 `Orphan` 冲突） | fable 第二轮：判定「不能进 writing-plans」+ spike |
+| 2026-12-01 | **第二轮修订：证据从「定位请求帧」缩为「定位响应帧」**。技术验证查明出站帧的 `Channel` 与 `Timestamp` 均为 `default`（`SendFlow.cs:110-117`），而 `EvidenceLocator.LocateTrace` 要求四项精确匹配——请求侧定位在现有架构下不可实现。回显方案（`PCAN_ALLOW_ECHO_FRAMES`）虽可行，但代价是改连接初始化、全部 sink 多收一份、自建请求侧重组，且项目从未启用。改为只做响应侧：响应从接收路径来，天然带真实通道与时间戳。**因此不改 Core、不开回显、不影响任何 sink。** 同时修掉第二轮指出的伪修复（FC 帧误判、`IsoTpFrame` 非 `CanFrame`、刷写栈创建点、timer 访问路径、关闭取消链、`TimedOut` 与 `Orphan` 冲突） | fable 第二轮：判定「不能进 writing-plans」+ spike |
+| 2026-12-01 | **第三轮修订**：① `HandleConsecutiveFrameLocked` 改返回 `(byte[], CanFrame)?`——完成分支清空状态后 return，锁外拿不到首帧身份（第三轮 Blocking 1a/1b）；② 重置清单补到**五处**，含我前两版都漏的 `Reset()`（`LifecycleFlow.cs:183`）；③ 功能寻址 0x28 绕过 `SendRequestInternalAsync`，明确「不产生事务」；④ 删掉 `?? 0` 兜底，改由发布者拒绝构造无身份证据；补 `Orphan` 可定位、`Pending`/`TimedOut` 不可；⑤ 多实例定位从「一句话规则」改为 `EvidenceLocator` 的依赖重构（11 处使用点 + 4 个报告方法）+ 专属失败文案；⑥ 控件清单补清空按钮、ODX 按钮归 `uds.session`（不是 DID，它跨在线/离线）、converters；⑦ 修 §5.2a 自己写的 `policyOverride` 矛盾句 | fable 第三轮：6 条最小集合，2 条硬阻塞 |
 
 ## 1. 范围与依赖
 
@@ -192,12 +193,16 @@ public sealed record EvidenceRef(
 
 | 旧控件 | 位置 | 归属 | 说明 |
 |---|---|---|---|
-| 会话条（会话 / 安全等级 / TesterPresent） | `UdsWindow.xaml:30-102` | → `uds.session` 视图顶部 | 已在主窗口状态栏常驻显示，视图内是操作入口 |
-| ODX 导入按钮 | `UdsWindow.xaml` 工具区 | → `uds.did` 视图工具条 | 它服务于 DID 数据库 |
+| 会话条（会话 / 安全等级 / TesterPresent） | `UdsWindow.xaml:37-50` | → `uds.session` 视图顶部 | 已在主窗口状态栏常驻显示，视图内是操作入口 |
+| **ODX 导入按钮** | `UdsWindow.xaml:45-47`（顶部工具条） | → **`uds.session` 视图顶部** | **第三轮修正：不是 `uds.did`。** 它在顶部工具条，且注释明写「选中『日志分析』时保留（只影响下一次分析）」——**跨在线与离线**。归 DID 会改变它的可达范围 |
 | 刷写锁定横幅 | `UdsWindow.xaml` 顶部 | → 主窗口状态栏 | 刷写中锁住其他面板的提示，跨视图，必须全局可见 |
-| 共享输出日志 `RichTextBox` | `UdsWindow.xaml` 底部 | → `uds.session` 视图底部 | 所有面板 `AttachLog(OutputLog)` 共享一个集合 |
+| 共享输出日志 `RichTextBox` | `UdsWindow.xaml:86-102` | → `uds.session` 视图底部 | 所有面板 `AttachLog(OutputLog)` 共享一个集合 |
+| **「清空」日志按钮** | `UdsWindow.xaml:88-89`（`ClearOutputCommand`） | → `uds.session` 视图，紧邻日志区 | 第三轮指出我漏了它。与日志同进同退 |
 | 日志着色 + 500 行裁剪（code-behind） | `UdsWindow.xaml.cs:143-185` | → 新建 `UdsSessionView.xaml.cs` | **必须搬**：直接绑 `ObservableCollection` 到 `RichTextBox` 会丢失着色与裁剪 |
+| **窗口级 converters / resources** | `UdsWindow.xaml` 的 `Resources` 段 | → 各新视图各自引用 `Themes/` 里的共享资源 | 第三轮指出清单没列。逐个核对：`BoolToVis` 等已在 `Themes/` 共享；若某个 converter 只在本窗口定义，需提升到共享资源字典 |
 | 6 个 Tab 内容 | `UdsWindow.xaml:103-955` | → 各自的视图 | 见 §3.1 |
+
+**`uds.session` 视图因此承载**：会话条 + ODX 按钮 + 通信参数区块 + 事务列表 + 输出日志 + 清空按钮。**这是本批最重的一个视图**，§11 风险表已记。
 
 **共享日志的挂载/退订**：现在是 `UdsWindow.DataContextChanged` 里 `vm.OutputLog.CollectionChanged += ...`，`Unloaded` 里退订。视图化后改挂到 `uds.session` 视图的 `Loaded` / `Unloaded`。**`UdsViewModel` 是单例，日志集合也是单例**——关掉 `uds.session` 再打开，历史日志仍在（这是期望行为，与窗口时代的「关窗即清」不同，需在 UI 上说明或提供清空按钮）。
 
@@ -258,18 +263,88 @@ private CanFrame? _rxFirstFrame;   // 当前重组的 FF（单帧时是 SF 本�
 public event Action<byte[], CanFrame>? MessageReassembled;
 ```
 
-三个改动点（都是私有方法，不动公开签名）：
+**改动点（都是私有方法，不动公开签名）**：
 
 | 方法 | 改动 |
 |---|---|
-| `ProcessFrame` | 把 `frame`（`CanFrame`）透传给三个 handler。**注意**：现有 handler 的 `frame` 参数类型是 `IsoTpFrame`，需要新增参数而不是复用。 |
-| `HandleSingleFrame` | 先 `MessageReceived?.Invoke(payload)`（原样），再 `MessageReassembled?.Invoke(payload, canFrame)` |
-| `HandleFirstFrame` | 存 `_rxFirstFrame = canFrame`；重组完成时用 `_rxFirstFrame` 而非当前 CF |
-| `HandleConsecutiveFrame` | 重组完成时用 `_rxFirstFrame` |
+| `ProcessFrame` | 把 `frame`（`CanFrame`）透传给各 handler。现有 handler 的 `frame` 参数类型是 `IsoTpFrame`，**新增一个参数**而不是复用。 |
+| `HandleSingleFrame` | 签名加 `CanFrame canFrame`；先 `MessageReceived?.Invoke(payload)`（原样），再 `MessageReassembled?.Invoke(payload, canFrame)` |
+| `HandleFirstFrame` | 签名加 `CanFrame canFrame`；在 `lock (_rxLock)` 内 `_rxFirstFrame = canFrame` |
+| `HandleConsecutiveFrame` | 签名加 `CanFrame canFrame`（虽然不用它，保持调用一致） |
+| **`HandleConsecutiveFrameLocked`** | **返回值改为 `(byte[] Payload, CanFrame FirstFrame)?`** |
 
-**`_rxFirstFrame` 的清理（第二轮审核指出）**：现有代码在三条路径上重置重组状态——FF 长度超限（`ReceiveFlow.cs:73-86`）、N_Cr 看门狗超时、序号错误（`ReceiveFlow.cs:146-183`）。**每一处重置 `_rxBuffer` 的地方必须同时清 `_rxFirstFrame`**，否则下一轮重组会拿到上一轮的 FF 身份。
+#### 完成路径必须把首帧身份带出锁（第三轮 Blocking 1a/1b）
 
-**异常隔离（第二轮审核指出）**：现有 `MessageReceived` 在 CF 路径有 try/catch（`ReceiveFlow.cs:124-133`），SF 路径没有。`MessageReassembled` 的订阅者是新代码，必须**自己**在 `IsoTpLayer` 内用 try/catch 包住，不能让它把异常抛到 SDK 读线程。两个事件的相对顺序：先 `MessageReceived` 后 `MessageReassembled`。
+现有 `HandleConsecutiveFrameLocked`（`ReceiveFlow.cs:146-181`）在完成分支里**先清空 `_rxBuffer` 再 `return complete`**：
+
+```csharp
+if (_rxReceivedLength >= _rxExpectedLength)
+{
+    var complete = _rxBuffer;
+    _rxInProgress = false;
+    _rxBuffer = null;          // ← 状态已清
+    CancelReceiveWatchdog();
+    return complete;           // ← 锁外的 HandleConsecutiveFrame 拿不到 _rxFirstFrame
+}
+```
+
+**锁外的 `HandleConsecutiveFrame` 触发 `MessageReassembled` 时，`_rxFirstFrame` 已经在锁内被清或即将被清。** 所以必须改返回值：
+
+```csharp
+private (byte[] Payload, CanFrame FirstFrame)? HandleConsecutiveFrameLocked(IsoTpFrame frame)
+{
+    lock (_rxLock)
+    {
+        // ... 序号校验 ...
+        if (_rxReceivedLength >= _rxExpectedLength)
+        {
+            var complete = _rxBuffer;
+            var firstFrame = _rxFirstFrame;      // ← 先取出
+            _rxInProgress = false;
+            _rxBuffer = null;
+            _rxFirstFrame = null;                 // ← 再清
+            CancelReceiveWatchdog();
+            return complete is null || firstFrame is null
+                ? null
+                : (complete, firstFrame);
+        }
+        // ...
+    }
+}
+```
+
+锁外的 `HandleConsecutiveFrame`：
+
+```csharp
+private void HandleConsecutiveFrame(IsoTpFrame frame, CanFrame canFrame)
+{
+    if (HandleConsecutiveFrameLocked(frame) is not { } result) return;
+    try { MessageReceived?.Invoke(result.Payload); }
+    catch (Exception ex) { /* 原逻辑不变 */ }
+    try { MessageReassembled?.Invoke(result.Payload, result.FirstFrame); }
+    catch (Exception ex) { /* 新事件的隔离，见下 */ }
+}
+```
+
+#### `_rxFirstFrame` 的清理清单：**五处，不是三处**
+
+第二轮我写「三条重置路径」是错的。第三轮精确清点：
+
+| # | 位置 | 场景 |
+|---|---|---|
+| 1 | `ReceiveFlow.cs:80-81` | FF 长度超过 `MaxMessageLength` |
+| 2 | `ReceiveFlow.cs:157-158` | CF 序号错误 |
+| 3 | `ReceiveFlow.cs:174-175` | **重组完成**（取出后清） |
+| 4 | `WatchdogFlow.cs:111-112` | N_Cr 看门狗超时 |
+| 5 | **`LifecycleFlow.cs:183-184`（`Reset()`）** | 换 ECU / 重配，由 `ApplyReconfigure` 调用 |
+
+**第 5 处是第三轮审核抓到的，我前两版都漏了。** `Reset()` 清空全部 rx 状态，如果不清 `_rxFirstFrame`，下一次重组会拿到上一台 ECU 的首帧身份——证据会指向错误的帧。
+
+#### 异常隔离
+
+现有 `MessageReceived` 在 CF 路径有 try/catch（`ReceiveFlow.cs:124-133`），SF 路径没有。`MessageReassembled` 是**新增**事件，订阅者是新代码，必须在 `IsoTpLayer` 内自己 try/catch 包住——不能让它把异常抛到 SDK 读线程（会把 sink 打成「每帧都抛」并被 router 自动摘除）。
+
+两个事件的相对顺序：**先 `MessageReceived` 后 `MessageReassembled`**。这样既有订阅者行为完全不变。
 
 **为什么这不再是「伪修复」**：第一轮我写的是在 `IsoTpSinkAdapter.OnFrame` 里旁路——那里拿不到重组结果；第二轮我写的是加 `RequestFrameSent`——但出站帧没有身份。这一版只在**接收侧**加，`ProcessFrame` 的入参就是带身份的 `CanFrame`，链路完整。
 
@@ -305,7 +380,7 @@ public sealed record UdsTransaction(
 
 **请求侧从哪里来**：请求没有帧身份，但**有 SID 与 payload**。追踪器在 `UdsClient` 发起请求时被通知（不是帧边界，是调用边界）。
 
-**挂钩点只有一个**：`UdsClient.SendRequestInternalAsync` 是**唯一**的请求入口——`ReadDataByIdentifierAsync`、`SecurityAccessAsync`、`RoutineControlAsync` 等全部经它发出（`TransportFlow.cs:10,59`）。不需要在每个公开方法末尾各挂一次：
+**挂钩点**：`UdsClient.SendRequestInternalAsync` 是**物理寻址**请求的唯一入口——`ReadDataByIdentifierAsync`、`SecurityAccessAsync`、`RoutineControlAsync`、`TesterPresentAsync`（经 `SendRequestAsync`）等全部经它发出（`TransportFlow.cs:10,59`）。
 
 ```csharp
 // SendRequestInternalAsync 内，发出请求之前
@@ -316,6 +391,14 @@ _tracker?.OnRequestSent(
     p2: _timer.P2Timeout,
     p2Star: _timer.P2StarTimeout);
 ```
+
+**功能寻址不经过它（第三轮审核 Blocking 2a）**：`CommunicationControlAsync`（0x28）直接调 `_isoTp.SendFunctionalAsync(...)`（`TransferFlow.cs:67-69`），**绕过** `SendRequestInternalAsync`。
+
+**本批规定：功能寻址请求不产生事务。**
+
+理由：功能寻址是广播，ECU 按协议**不应答**（`SendFunctionalAsync` 本身也不等响应）。事务模型的核心是「请求-响应配对」，没有响应的广播没有配对可言。强行记录只会产生一堆永远 `Pending` 的僵尸事务。
+
+**这条要写进 UI**：`UdsRequestNaming` 的映射表里，0x28 只用于「如果它出现在响应侧时的命名」，**不产生请求事务**。`Orphan` 响应如果 SID 是 0x68（0x28 的正响应），会以 Orphan 形式出现——这是正确的（说明某个 ECU 还是应答了功能寻址）。
 
 **这一处改动也是本批要动 Core 的地方**——`UdsClient` 需要持有一个可选的追踪器引用（构造注入，null = 不追踪）。与 `IsoTpLayer` 的 `MessageReassembled` 加起来，本批对 Core 共两处改动，都是**可选注入 + 只读观测**，不改协议逻辑。
 
@@ -385,17 +468,40 @@ _tracker?.OnRequestSent(
 选中一条事务 → 发布 `EvidenceRef`：
 
 ```csharp
-new EvidenceRef(
+// UdsSelectionPublisher：响应字段不全时直接不发布（不是兜底成 0）
+if (tx.ResponseChannelHandle is not { } channel
+    || tx.ResponseTimestampMicroseconds is not { } ts
+    || tx.ResponseFrameIdRaw is not { } frameId)
+{
+    _context.ClearSelectedEvidence();   // 清掉上一条，不构造假证据
+    return;
+}
+
+_context.PublishUdsEvidence(new EvidenceRef(
     SourceId: <实时会话 ID>,
-    ChannelHandle: tx.ResponseChannelHandle ?? 0,
-    TimestampMicroseconds: tx.ResponseTimestampMicroseconds ?? 0,
+    ChannelHandle: channel,
+    TimestampMicroseconds: ts,
     ViewInstanceId: <发布者视图实例>,
-    FrameIdRaw: tx.ResponseFrameIdRaw,
+    FrameIdRaw: frameId,
     FrameIsExtended: tx.ResponseFrameIsExtended,
-    Origin: EvidenceOrigin.Uds)
+    Origin: EvidenceOrigin.Uds));
 ```
 
-**只有响应已到达的事务才能发布证据。** `Pending` / `TimedOut` 没有响应帧，选中它们时不发布证据（UI 上这两类行不可点，或点击后提示「该事务没有响应帧」）。
+**不写 `?? 0` 兜底（第三轮 Blocking 4a）**：`0` 是一个合法但永不匹配的值——`LocateTrace` 会精确比对 `Channel.Handle != 0`，落到「原帧尚未出现在 Trace 窗口中」的文案。那是**误导**：真实原因是「这条事务没有响应帧」，不是「Trace 还没收到」。
+
+**防线放在发布者，不放在 UI**：不依赖「DataGrid 行不可点」这种自觉约束——服务层直接拒绝构造无身份的证据。
+
+**哪些事务能发布证据（第三轮 Blocking 4b，Orphan 语义缺失）**：
+
+| 状态 | 能否发布证据 | 理由 |
+|---|---|---|
+| `Completed` | **能** | 有正响应帧 |
+| `NegativeResponse` | **能** | 有否定响应帧——**这是最有价值的证据之一**，用户最想知道 NRC 是从哪一帧来的 |
+| `Orphan` | **能** | 有响应侧数据。**Orphan 恰恰最需要定位**：查「这帧无主的 ECU 应答从哪来」 |
+| `Pending` | 不能 | 响应未到 |
+| `TimedOut` | 不能 | 响应没来 |
+
+**UI 表达**：`Pending` / `TimedOut` 的行置灰且不可选中；其余四类可选中并发布证据。
 
 **`EvidenceRef` 只加 `Origin` 一个字段**，默认 `Trace` 保证既有构造点零改动（生产构造点只有 `TraceSelectionPublisher` 与 `SignalSelectionPublisher` 两处）。
 
@@ -430,11 +536,54 @@ UDS 场景下这个假设可能不成立（用户可能关掉了所有 Trace 视
 | 源已断开 | 复用现有 `ReportStale` |
 | 没有 Trace 视图实例 | 显示「没有打开的追踪视图，无法定位」——这是**新增分支**，需要 `EvidenceLocator` 能查询当前是否有 Trace 实例 |
 
-**多 Trace 实例（第二轮审核指出）**：`TraceInstanceHub` 支持最多 4 个 Trace 实例，各有独立行缓冲。`EvidenceLocator` 现在固定持有**一个** `TraceViewModel`。UDS 证据要定位到哪个实例？
+**多 Trace 实例的改造（第三轮 Blocking 5a——我前两版低估了量级）**
 
-**本批规定：定位到当前活动的 Trace 实例**（`WorkspaceViewController` 的 active instance）。若活动视图不是 Trace，则定位到第一个存在的 Trace 实例。**若该实例的行缓冲里没有目标帧，但另一个实例有，不跨实例搜索**——那会让用户看到「定位成功了但目标在别的标签里」。
+现状：`EvidenceLocator` 固定持有**一个** `TraceViewModel`（`EvidenceLocator.cs:16,20-28`），全文 11 处 `_trace.` 使用。`TraceInstanceHub` 最多 4 个实例，各有独立行缓冲。
 
-**这是本批明确的限制，写进 UI 提示。**
+**要支持「按活动实例定位」，必须改依赖形态，不是改一句分支。**
+
+**改造方案**：
+
+```csharp
+// 构造参数：从固定的 TraceViewModel 改为「按实例 ID 解析」
+public EvidenceLocator(
+    WorkspaceContext context,
+    Func<string, TraceViewModel?> resolveTrace,   // 实例 ID → VM，找不到返回 null
+    Func<string?> activeTraceInstanceId,          // 当前活动 Trace 实例 ID
+    SignalViewModel signal)
+```
+
+`LocateTrace` 内部：
+
+```csharp
+private void LocateTrace(EvidenceRef evidence)
+{
+    var instanceId = _activeTraceInstanceId() ?? FirstExistingTraceInstanceId();
+    if (instanceId is null) { ReportFailure("没有打开的追踪视图，无法定位"); return; }
+    if (_resolveTrace(instanceId) is not { } trace) { ReportFailure("目标追踪视图不可用"); return; }
+
+    // 以下用 trace 局部变量替代原来的 _trace 字段（11 处）
+    ...
+}
+```
+
+**`ReportFailure` / `ReportStale` / `ClearFailure` / `ClearStale` 的写入目标（第三轮指出）**：现有实现固定写主实例的页头文案（`EvidenceLocator.cs:101-135`）。改造后**写活动实例的页头**——用户看的就是那个实例，错误提示必须出现在他眼前。若活动实例解析失败，退回写主实例。
+
+**「不跨实例搜索」的文案必须换（第三轮 Blocking 5b）**
+
+现有淘汰判定（`EvidenceLocator.cs:229-239`）是「同 ID + 同通道且时间戳更新 → 已淘汰；否则尚未收到」。多实例下这个判定会给出**错误结论**：目标帧可能好好地躺在另一个实例的缓冲里。
+
+**新文案**：当活动实例里找不到目标帧时，**先检查其他实例是否持有该帧**：
+
+| 情况 | 文案 |
+|---|---|
+| 其他实例有这一帧 | 「目标帧在另一个追踪实例中（`trace#2`），本批不跨实例定位」 |
+| 所有实例都没有，且时间戳早于最旧行 | 「该帧已不在追踪缓冲内」 |
+| 所有实例都没有，且时间戳晚于最新行 | 「该帧尚未收到」 |
+
+**多查一遍其他实例是有代价的**（最多 4 个实例 × 各自 `Entries` 遍历），但这只发生在**定位失败**路径上，不是热路径。而「给错误的淘汰结论」是不可接受的——用户会以为数据丢了。
+
+**`FirstExistingTraceInstanceId()`**：按 `TraceInstanceHub.Instances` 的顺序取第一个。若活动视图不是 Trace，用这个。
 
 ## 5. 组合关闭动作
 
@@ -580,7 +729,7 @@ _viewController.TryClose(
 
 **第二轮审核指出：传 `policyOverride: ViewClosePolicy.Remove()` 会绕过 `ResolveClosePolicy` 的 `RemoveWithStop()`，五项停止不会执行。** 这是真的——所以**必须传 `null`**，让解析器按 §5.2.3 决定。Trace 的显式移除仍可传 override（它本来就只要 `Remove`，没有领域停止）。
 
-本批必须新增：视图菜单里的「关闭当前视图」命令（或每个 UDS 视图上的关闭按钮），走 `TryClose(instanceId, confirm, policyOverride: ViewClosePolicy.Remove())`。这是 §5 能被验收的前提。
+本批必须新增：视图菜单里的「关闭当前视图」命令（或每个 UDS 视图上的关闭按钮）。**它走 `policyOverride: null`（与上面 §5.2a 的代码块一致），让 `ResolveClosePolicy` 按 §5.2.3 决定 `Remove()` 还是 `RemoveWithStop()`。** 这是 §5 能被验收的前提。
 
 ### 5.3 刷写确认与两条关闭路径
 
@@ -686,7 +835,7 @@ _viewController.TryClose(
 | 响应无对应请求 | 建 `Orphan` 事务，UI 单列，不混进正常事务 |
 | 刷写中关闭 `uds.flash` | 不确认，刷写继续；主窗口状态栏仍显示刷写中 |
 | 刷写中关闭最后一个 `uds.*` | 确认框，文案同现状 |
-| 主窗口退出级联 | 跳过确认（现有 `ShouldSkipCloseConfirm`） |
+| 主窗口退出 | 走 `AppShell.OnClosing` 的 `ShouldCancelExit`（刷写中会确认）。`ShouldSkipCloseConfirm` 随 `UdsWindow` 删除，不再有「级联跳过」这一层——工作区视图不是二级窗口 |
 | 定位到已被环形缓冲淘汰的事务 | 事务已不在列表里，无法选中，无需处理；若证据已发布后被淘汰，Trace 仍能定位（证据自带帧身份） |
 
 ## 9. 验收映射
@@ -699,7 +848,7 @@ _viewController.TryClose(
 | 入口基线 `uds.online` 已无残留 | `Workspace/EntryBaselineReconciliationTests`（既有，加断言） |
 | **`MessageReassembled` 携带首帧身份，多帧时不被 CF 覆盖** | `Core/Uds/IsoTpLayerReassemblyTests`（**关键**：第二轮 Blocking #2） |
 | 单帧消息：`MessageReassembled` 携带 SF 自身的帧身份 | 同上 |
-| **FF 长度超限 / N_Cr 超时 / 序号错误三条重置路径都清掉 `_rxFirstFrame`** | 同上（**关键**：第二轮指出身份会跨轮泄漏） |
+| **五处重置路径都清掉 `_rxFirstFrame`**（FF 超长 / 序号错误 / 重组完成 / N_Cr 超时 / `Reset()`） | 同上（**关键**：身份会跨轮泄漏） |
 | `MessageReassembled` 订阅者抛异常不影响 `MessageReceived`，也不抛到读线程 | 同上（**第二轮 Important**：异常隔离） |
 | 既有 `MessageReceived(byte[])` 行为零变化 | 同上（回归） |
 | 事务配对：请求→正响应 | `Services/Uds/UdsTransactionTrackerTests` |
@@ -722,6 +871,12 @@ _viewController.TryClose(
 | Trace 证据仍走 `LocateSignal`，不回定位自己（回归） | 同上 |
 | UDS 定位失败各分支（帧被过滤 / 已淘汰 / 源断开 / 无 Trace 实例） | 同上 |
 | **多 Trace 实例时定位到活动实例，不跨实例搜索** | 同上（**第二轮 Important**） |
+| **目标帧在另一实例时给出专属文案**（不是「已淘汰」） | 同上（**第三轮 Blocking 5b**） |
+| `EvidenceLocator` 改造后 Signal 与 Trace 的既有定位行为不变 | `Workspace/EvidenceLocatorTests`（回归） |
+| **功能寻址 0x28 不产生请求事务** | `Services/Uds/UdsTransactionTrackerTests`（**第三轮 Blocking 2a**） |
+| **`Orphan` 可选中并发布证据；`Pending`/`TimedOut` 不发布** | `Workspace/UdsEvidencePublishTests`（**第三轮 Blocking 4b**） |
+| **响应字段不全时不构造 `EvidenceRef`**（无 `?? 0` 兜底） | 同上（**第三轮 Blocking 4a**） |
+| **`Reset()` 清空 `_rxFirstFrame`**（换 ECU 后不串身份） | `Core/Uds/IsoTpLayerReassemblyTests`（**第三轮 Blocking 1a**） |
 | 关 `uds.did` 但 `uds.dtc` 还在 → policy 是 `Remove()`，不停 | `Workspace/UdsViewCloseTests` |
 | 关最后一个 `uds.*` → policy 是 `RemoveWithStop()`，停 5 项 | 同上 |
 | **关闭入口传 `policyOverride: null`**（不绕过 `RemoveWithStop`） | 同上（**第二轮 Blocking**） |
@@ -764,7 +919,7 @@ _viewController.TryClose(
 | **B：证据模型** | 在线建事务模型（本批做） | §13.2#3 的正解；AI Handoff 也依赖它 | 本批最大的新造件 |
 | ~~**C：抓帧位置**~~ | ~~`IsoTpSinkAdapter` 旁路读 PCI~~ | **已否决（第一轮）**：请求帧不经过适配器；多帧会串线 | — |
 | ~~**C（第二版）**~~ | ~~`IsoTpLayer` 加 `RequestFrameSent` + `MessageReassembled`~~ | **已否决（spike）**：出站帧的 `Channel`/`Timestamp` 是 `default`，`RequestFrameSent` 抓到的帧无法被 `LocateTrace` 匹配 | — |
-| **C（最终）：抓帧位置** | 只在接收侧：`IsoTpLayer` 内部保存 `_rxFirstFrame`，新增 `MessageReassembled(byte[], CanFrame)` 一个事件 | 响应帧的 `CanFrame` 在 `ProcessFrame` 入参里就有真实通道与时间戳；只加一个事件，不动发送侧 | 改 Core 层的私有方法与一个公开事件；三条重置路径都要清 `_rxFirstFrame` |
+| **C（最终）：抓帧位置** | 只在接收侧：`IsoTpLayer` 内部保存 `_rxFirstFrame`，新增 `MessageReassembled(byte[], CanFrame)` 一个事件 | 响应帧的 `CanFrame` 在 `ProcessFrame` 入参里就有真实通道与时间戳；只加一个事件，不动发送侧 | 改 Core 层的私有方法与一个公开事件；五处重置路径都要清 `_rxFirstFrame` |
 | **C0：证据指向** | **响应帧**，不是请求帧 | 请求帧没有可定位身份（spike 结论）。响应帧天然有 | 用户看不到「我们发了什么」，只能看到「ECU 回了什么」 |
 | **C2：定位分派** | `EvidenceRef` 加 `Origin` 枚举 | 靠「有无 SignalName」猜来源会把 UDS 送错分支；靠「有无 FrameIdRaw」猜会改变 Trace 既有行为。显式标记是唯一不破坏现状的办法 | `EvidenceRef` 是共享值对象，加字段要保证默认值兼容所有既有构造点 |
 | **C3：NRC 0x78** | 单独建模为「未终止」，不闭合事务 | `UdsClient` 自己就是这么处理的（`TransportFlow.cs:477-505`）；一律当终止会把长响应提前判失败 | 需要 `ResponsePendingCount` 与超时重算 |
@@ -783,11 +938,13 @@ _viewController.TryClose(
 |---|---|
 | **`UdsViewModel` 的窗口级状态要清理** | `LogAnalysisTabIndex` / `TransportParamsTabIndex` / `IsOnlineTab` / `IsLogAnalysisTab` 在视图结构下无意义。2026-12-01 精确计数：`UdsWindow.xaml` 6 处，`.cs` 与测试 20 处，合计 26 处。删除时要连带改 `UdsWindowLayoutTests`（该测试按 XAML 顺序核对常量） |
 | **6 个视图共享 1 个单例 VM** | 视图的挂载/卸载不等于 VM 的生命周期。`Params.StartPolling` 现在挂在窗口的 `DataContextChanged`，要改挂到 `uds.session` 视图的挂载。输出日志同理（见 §3.2b） |
-| **Core 层两处改动** | ① `IsoTpLayer`：新增 `MessageReassembled(byte[], CanFrame)` 事件 + `_rxFirstFrame` 字段，三条重置路径都要清它。② `UdsClient`：`SendRequestInternalAsync` 里通知追踪器，需要构造注入一个可选追踪器引用。两处都是**可选注入 + 只读观测**，不改协议逻辑；null 时行为与现在完全一致 |
+| **Core 层两处改动** | ① `IsoTpLayer`：新增 `MessageReassembled(byte[], CanFrame)` 事件 + `_rxFirstFrame` 字段，五处重置路径都要清它，且 `HandleConsecutiveFrameLocked` 改返回 `(byte[], CanFrame)?`。② `UdsClient`：`SendRequestInternalAsync` 里通知追踪器，需要构造注入一个可选追踪器引用。两处都是**可选注入 + 只读观测**，不改协议逻辑；null 时行为与现在完全一致 |
 | **`TryClose` 的 `confirm` 签名要改** | 从 `Func<ViewClosePolicy, bool>` 改为 `Func<string, ViewClosePolicy, bool>`，`DomainStop` 从 `Action` 改为 `Action<string>`。影响全部调用点与既有测试。不改的话「取消关闭」是假的（视图照样被移除） |
 | **`EvidenceRef` 是共享值对象** | 加 `Origin` 字段影响 `WorkspaceContext`、`EvidenceLocator` 与全部发布者。默认值必须是 `Trace`，`SignalSelectionPublisher` 要显式改传 `Signal`。改错会让 Signal→Trace 联动静默失效 |
 | **删除窗口影响 22 个文件 / 90 处** | 2026-12-01 按 `.cs`+`.xaml` 口径精确计数。需要逐个确认是「构造窗口」还是「引用类型名」。`UdsWindowTests.cs`（530 行）与 `UdsCloseGuardTests.cs`（78 行）要迁移或删除 |
 | **`UdsLogAnalysisView` 已是独立 `UserControl`** | 根节点就是 `<UserControl>`（`Views/UdsLogAnalysisView.xaml:1`），现在只是在 TabItem 内设 `DataContext="{Binding LogAnalysis}"`。**不需要改控件类型**；真正要做的是给它一个视图工厂、处理 `DataContext` 所有权与关闭/清空语义 |
+| **`EvidenceLocator` 的依赖要重构** | 从固定持有 `TraceViewModel` 改为 `Func<string, TraceViewModel?>` + `Func<string?>`。全文 11 处 `_trace.` 使用点，以及 4 个报告方法的写入目标都要改。**这是本批对既有 2b 代码最大的改动**，回归面覆盖全部 Signal/Trace 定位测试 |
+| **`uds.session` 视图过载** | 它承载：会话条 + ODX 按钮 + 通信参数（含编辑表单）+ 事务列表 + 输出日志 + 清空按钮。6 个职责挤在一个视图里。本批接受（它们共享同一个单例 VM，拆开反而要处理多个视图间的协调），但**若实施中发现布局不可用，允许拆出 `uds.transactions` 或 `uds.log`**——需在计划里留这个口子 |
 | **`TryClose` 的 `confirm` 委托要改** | UDS 的确认条件是运行时状态（是否刷写中），不能塞进静态 `ViewClosePolicy`。要么改 `TryClose` 签名，要么让 `confirm` 委托能拿到 `viewInstanceId` 与「是否最后一个」。这是本批唯一的既有 API 改动 |
 | **产品关闭入口缺失** | 承载库的 Close/Hide 被禁用（`AvalonDockWorkspaceHost.cs:183-211`），显式 Remove 只有 Trace。不新增 UI 命令，§9.2 的验收无法执行 |
 
