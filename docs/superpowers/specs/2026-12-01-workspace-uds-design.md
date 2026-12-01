@@ -16,8 +16,9 @@
 |---|---|---|
 | 2026-12-01 | 初稿 | 总 spec §12.2 第 4 批界定 |
 | 2026-12-01 | 第一轮修订：抓帧位置改 `IsoTpLayer` 并行事件；NRC 0x78 单独建模；补事务列表归属、控件清单、保存边界、退出路径 | fable 第一轮：5 Blocking / 8 Important |
-| 2026-12-01 | **第二轮修订：证据从「定位请求帧」缩为「定位响应帧」**。技术验证查明出站帧的 `Channel` 与 `Timestamp` 均为 `default`（`SendFlow.cs:110-117`），而 `EvidenceLocator.LocateTrace` 要求四项精确匹配——请求侧定位在现有架构下不可实现。回显方案（`PCAN_ALLOW_ECHO_FRAMES`）虽可行，但代价是改连接初始化、全部 sink 多收一份、自建请求侧重组，且项目从未启用。改为只做响应侧：响应从接收路径来，天然带真实通道与时间戳。**因此不改 Core、不开回显、不影响任何 sink。** 同时修掉第二轮指出的伪修复（FC 帧误判、`IsoTpFrame` 非 `CanFrame`、刷写栈创建点、timer 访问路径、关闭取消链、`TimedOut` 与 `Orphan` 冲突） | fable 第二轮：判定「不能进 writing-plans」+ spike |
-| 2026-12-01 | **第三轮修订**：① `HandleConsecutiveFrameLocked` 改返回 `(byte[], CanFrame)?`——完成分支清空状态后 return，锁外拿不到首帧身份（第三轮 Blocking 1a/1b）；② 重置清单补到**五处**，含我前两版都漏的 `Reset()`（`LifecycleFlow.cs:183`）；③ 功能寻址 0x28 绕过 `SendRequestInternalAsync`，明确「不产生事务」；④ 删掉 `?? 0` 兜底，改由发布者拒绝构造无身份证据；补 `Orphan` 可定位、`Pending`/`TimedOut` 不可；⑤ 多实例定位从「一句话规则」改为 `EvidenceLocator` 的依赖重构（11 处使用点 + 4 个报告方法）+ 专属失败文案；⑥ 控件清单补清空按钮、ODX 按钮归 `uds.session`（不是 DID，它跨在线/离线）、converters；⑦ 修 §5.2a 自己写的 `policyOverride` 矛盾句 | fable 第三轮：6 条最小集合，2 条硬阻塞 |
+| 2026-12-01 | **第二轮修订：证据从「定位请求帧」缩为「定位响应帧」**。技术验证查明出站帧的 `Channel` 与 `Timestamp` 均为 `default`（`SendFlow.cs:110-117`），而 `EvidenceLocator.LocateTrace` 要求四项精确匹配——请求侧定位在现有架构下不可实现。回显方案（`PCAN_ALLOW_ECHO_FRAMES`）虽可行，但代价是改连接初始化、全部 sink 多收一份、自建请求侧重组，且项目从未启用。改为只做响应侧：响应从接收路径来，天然带真实通道与时间戳。**因此不开回显、不改连接初始化、不影响任何 sink**（但 `IsoTpLayer` 与 `UdsClient` 各加一处可选注入，见 §4.2 末的修正说明）。同时修掉第二轮指出的伪修复（FC 帧误判、`IsoTpFrame` 非 `CanFrame`、刷写栈创建点、timer 访问路径、关闭取消链、`TimedOut` 与 `Orphan` 冲突） | fable 第二轮：判定「不能进 writing-plans」+ spike |
+| 2026-12-01 | **第三轮修订**：① `HandleConsecutiveFrameLocked` 改返回 `(byte[], CanFrame)?`——完成分支清空状态后 return，锁外拿不到首帧身份（第三轮 Blocking 1a/1b）；② 重置清单补到**五处**，含我前两版都漏的 `Reset()`（`LifecycleFlow.cs:183`）；③ 功能寻址 0x28 绕过 `SendRequestInternalAsync`，明确「不产生事务」；④ 删掉 `?? 0` 兜底，改由发布者拒绝构造无身份证据；补 `Orphan` 可定位、`Pending`/`TimedOut` 不可；⑤ 多实例定位从「一句话规则」改为 `EvidenceLocator` 的依赖重构 + 专属失败文案；⑥ 控件清单补清空按钮、ODX 按钮归 `uds.session`（不是 DID，它跨在线/离线）、converters；⑦ 修 §5.2a 自己写的 `policyOverride` 矛盾句 | fable 第三轮：6 条最小集合，2 条硬阻塞 |
+| 2026-12-01 | **第四轮修订**（只验第三轮 6 条是否闭合，结果 3 闭合 / 1 闭合但带新缺陷 / 2 未闭合 / 1 额外阻塞）：① §3.2a 发布者仍写 `tx.RequestFrameIdRaw`——事务模型里没有这个字段，按文档实施直接编译失败（额外阻塞）。改为 `ResponseFrameIdRaw` + `ResponseFrameIsExtended`；② 拒绝条件漏了 `ResponseFrameIsExtended`，为 null 时 `LocateTrace` 的格式比较被整个跳过，退化成三项匹配，可能选中同号异格式的帧。四个响应字段全部改为必需；③ 多实例定位的 `Func<string?>` + `FirstExistingTraceInstanceId()` 是悬空调用——`TraceInstanceHub.Instances` 只有 VM 不带 ID，无接口能枚举实例 ID。改为 `Func<IReadOnlyList<string>>`（来源 `AppShell._traceInstances.Keys`）+ `Func<string?>`（来源 `IWorkspaceDockHost.ActiveViewInstanceId`），并给出真实实例 ID 的取得方式；④ 我写「`LocateTrace` 内 11 处 `_trace.`」是错的——只有 5 处在 `LocateTrace`，其余 6 处散在 `LocateSignal`/报告方法/清空分支，改造必须覆盖全部 11 处；⑤ ODX 按钮归 `uds.session` 一处仍不够，`uds.logAnalysis` 单独打开时导入入口消失。两个视图各放一个，且命令不同源（后者 DataContext 是 `UdsLogAnalysisViewModel`）；⑥ converters 清单只写「逐个核对」没给结论，现逐个核完，`UdsEnumDisplayConverter` 未进 `App.xaml`，需提升；⑦ **自查又发现两处**：`Origin` 默认 `Trace` 会让 `SignalSelectionPublisher` 方向反掉，必须显式传 `Signal`；`EvidenceOrigin` / `PublishUdsEvidence` 只写了用法没给定义 | fable 第四轮：3 CLOSED / 1 CLOSED-BUT-NEW-DEFECT / 2 NOT-CLOSED / 1 额外阻塞 |
 
 ## 1. 范围与依赖
 
@@ -177,7 +178,7 @@ public sealed record EvidenceRef(
 |---|---|
 | 控件 | `uds.session` 视图内的 `DataGrid`，绑定 `UdsViewModel.Transactions`（`ObservableCollection<UdsTransaction>`，环形缓冲的镜像） |
 | 选中属性 | `UdsViewModel.SelectedTransaction`（`UdsTransaction?`） |
-| 发布者 | 新增 `Workspace/Context/UdsSelectionPublisher`，订阅 `UdsViewModel.SelectedTransaction`，发布 `EvidenceRef(Origin: Uds, FrameIdRaw: tx.RequestFrameIdRaw, ...)` |
+| 发布者 | 新增 `Workspace/Context/UdsSelectionPublisher`，订阅 `UdsViewModel.SelectedTransaction`，发布 `EvidenceRef(Origin: Uds, FrameIdRaw: tx.ResponseFrameIdRaw, FrameIsExtended: tx.ResponseFrameIsExtended, ...)`。**字段名以 §4.6 的发布代码为准**——事务模型里没有 `RequestFrameIdRaw`，本批证据只指向响应帧（§1.1a） |
 | 生命周期 | 与 `uds.session` 视图实例绑定；视图移除时退订（同 `TraceSelectionPublisher` 的模式） |
 
 **`uds.session` 视图内部的布局**（自上而下）：
@@ -194,15 +195,18 @@ public sealed record EvidenceRef(
 | 旧控件 | 位置 | 归属 | 说明 |
 |---|---|---|---|
 | 会话条（会话 / 安全等级 / TesterPresent） | `UdsWindow.xaml:37-50` | → `uds.session` 视图顶部 | 已在主窗口状态栏常驻显示，视图内是操作入口 |
-| **ODX 导入按钮** | `UdsWindow.xaml:45-47`（顶部工具条） | → **`uds.session` 视图顶部** | **第三轮修正：不是 `uds.did`。** 它在顶部工具条，且注释明写「选中『日志分析』时保留（只影响下一次分析）」——**跨在线与离线**。归 DID 会改变它的可达范围 |
+| **ODX 导入按钮** | `UdsWindow.xaml:45-47`（顶部工具条） | → **`uds.session` 顶部 + `uds.logAnalysis` 顶部，两处都要，但命令不同源** | **第三轮修正：不是 `uds.did`。** 第四轮指出我归到 `uds.session` 一处仍不够：`uds.session` 可独立关闭，用户只开 `uds.logAnalysis`（纯离线）时导入入口消失——而旧窗口里它恰恰在日志分析页**保留**（`UdsWindow.xaml:37` 注释原文：「选中『日志分析』时隐藏在线控件；『加载 ODX…』保留（只影响下一次分析）」）。**但两处不能绑同一个命令**：`uds.logAnalysis` 的 DataContext 是 `UdsLogAnalysisViewModel`（`UdsWindow.xaml:952`），不是 `UdsViewModel`，它上面没有 `LoadOdxCommand`。正确做法：`uds.session` 用 `UdsViewModel.LoadOdxCommand`（`UdsViewModel.cs:222` 的 `LoadOdxAsync`），`uds.logAnalysis` 用 `UdsLogAnalysisViewModel` 上新增的一个 `LoadOdxCommand`，内部同样走单例 `OdxImportViewModel.ImportAsync`（`AppHostBuilder.cs:651` 已注册为单例）——`UdsLogAnalysisViewModel` 本来就持有它（构造参数 `_odxImport`，`UdsLogAnalysisViewModel.cs:34`），且已订阅 `LastStatus` 刷新 `OdxStatusSummary`（:118-121）。**两个入口写的是同一个 ODX 库**（单例 `OdxImportViewModel` + 单例 `DidDatabase`/`RoutineDatabase`），状态不重复 |
 | 刷写锁定横幅 | `UdsWindow.xaml` 顶部 | → 主窗口状态栏 | 刷写中锁住其他面板的提示，跨视图，必须全局可见 |
 | 共享输出日志 `RichTextBox` | `UdsWindow.xaml:86-102` | → `uds.session` 视图底部 | 所有面板 `AttachLog(OutputLog)` 共享一个集合 |
 | **「清空」日志按钮** | `UdsWindow.xaml:88-89`（`ClearOutputCommand`） | → `uds.session` 视图，紧邻日志区 | 第三轮指出我漏了它。与日志同进同退 |
 | 日志着色 + 500 行裁剪（code-behind） | `UdsWindow.xaml.cs:143-185` | → 新建 `UdsSessionView.xaml.cs` | **必须搬**：直接绑 `ObservableCollection` 到 `RichTextBox` 会丢失着色与裁剪 |
-| **窗口级 converters / resources** | `UdsWindow.xaml` 的 `Resources` 段 | → 各新视图各自引用 `Themes/` 里的共享资源 | 第三轮指出清单没列。逐个核对：`BoolToVis` 等已在 `Themes/` 共享；若某个 converter 只在本窗口定义，需提升到共享资源字典 |
+| **窗口级 converters / resources** | `UdsWindow.xaml:17-29` 的 `Resources` 段 | → 各新视图**各自本地注册**（沿用项目既有模式） | 第三轮指出清单没列，第四轮指出我只写了「逐个核对」没给结论。**已逐个核对完**：`HexConverter`（`App.xaml:46`）、`BoolToVis`（`App.xaml:39`）、`NonEmptyStringToVisibilityConverter`（`App.xaml:50`，键名 `NonEmptyStringToVis`）三个在 `App.xaml` 有全局注册；`UdsEnumDisplayConverter` **只在 `UdsWindow.xaml:25` 注册，未进 `App.xaml`**。**但「全局有」不等于「视图可以只靠全局」**：本仓库既有视图一律本地重复注册（`Views/UdsLogAnalysisView.xaml:12`、`Views/Bench/BenchPanelView.xaml:19`、`Views/TraceViewerViewNmPanel.xaml:15` 都有各自的 `<conv:BooleanToVisibilityConverter x:Key="BoolToVis"/>`），原因写在注释里——STA 测试与设计器不加载 `App.xaml`，只靠 `StaticResource` 会在 XAML 解析阶段抛异常。**本批沿用这个模式**：每个新视图在自己 `UserControl.Resources` 里注册它用到的 converter |
+| **`UdsEnumDisplayConverter` 的归属** | `Composition/Converters/UdsEnumDisplayConverter.cs` | → `uds.flash` 视图的 `Resources` 里注册（并顺手补进 `App.xaml` 供真实运行时用） | 第四轮指出。它只在 `UdsWindow.xaml:25` 注册、被 8 处使用（:426,:462,:484,:500,:547,:734,:758 等），**全部在刷写 Tab 内**（`UdsWindow.xaml:314-855`）。只有 `uds.flash` 需要它，所以放那个视图的本地资源，别污染其他 5 个视图。`App.xaml` 那份可选，加了也不影响 |
 | 6 个 Tab 内容 | `UdsWindow.xaml:103-955` | → 各自的视图 | 见 §3.1 |
 
 **`uds.session` 视图因此承载**：会话条 + ODX 按钮 + 通信参数区块 + 事务列表 + 输出日志 + 清空按钮。**这是本批最重的一个视图**，§11 风险表已记。
+
+**`uds.logAnalysis` 也承载一个 ODX 按钮**（第四轮补充）：纯离线视图，但旧窗口里它在日志分析页保留导入入口。归到 `uds.session` 一处会让「只开日志分析」的用户失去导入入口。**命令不同源**：`uds.logAnalysis` 的 DataContext 是 `UdsLogAnalysisViewModel`，需在它上面新增 `LoadOdxCommand`，内部走已注入的单例 `OdxImportViewModel.ImportAsync`（详见 §3.2b 表）。
 
 **共享日志的挂载/退订**：现在是 `UdsWindow.DataContextChanged` 里 `vm.OutputLog.CollectionChanged += ...`，`Unloaded` 里退订。视图化后改挂到 `uds.session` 视图的 `Loaded` / `Unloaded`。**`UdsViewModel` 是单例，日志集合也是单例**——关掉 `uds.session` 再打开，历史日志仍在（这是期望行为，与窗口时代的「关窗即清」不同，需在 UI 上说明或提供清空按钮）。
 
@@ -249,7 +253,7 @@ ViewActivated?.Invoke("uds.dtc");
 
 ### 4.2 抓帧位置：响应侧的重组边界
 
-**不改 `IsoTpLayer` 的公开契约。** 现有 `MessageReceived(byte[])` 只给重组后的字节，没有帧身份——但响应帧的原始 `CanFrame` 在 `ProcessFrame` 的入参里就有。
+**不修改 `IsoTpLayer` 的任何既有公开成员，只新增一个事件。** 现有 `MessageReceived(byte[])`（`IsoTp/IsoTpLayer.cs:199`）只给重组后的字节，没有帧身份——但响应帧的原始 `CanFrame` 在 `ProcessFrame` 的入参里就有。新增 `MessageReassembled` 是**加法**（既有订阅者零影响），但它是公开面的一部分，验收里「既有 `MessageReceived(byte[])` 行为零变化」这条要真的跑回归。
 
 `ProcessFrame(CanFrame frame)` 收到的是带真实通道与时间戳的接收帧（`ReceiveFlow.cs:27`）。问题只在于它把解码后的 `IsoTpFrame` 传给各 handler，原始 `CanFrame` 在这一层丢了。
 
@@ -402,6 +406,8 @@ _tracker?.OnRequestSent(
 
 **这一处改动也是本批要动 Core 的地方**——`UdsClient` 需要持有一个可选的追踪器引用（构造注入，null = 不追踪）。与 `IsoTpLayer` 的 `MessageReassembled` 加起来，本批对 Core 共两处改动，都是**可选注入 + 只读观测**，不改协议逻辑。
 
+**修正第二轮修订记录里「不改 Core」的说法**：那句针对的是「不改连接初始化、不开回显、不影响 sink」，在那个语境下成立。但本批**确实要动 Core 的两个文件**——`IsoTpLayer` 加一个事件、`UdsClient` 加一个可选构造参数。两处都是加法且默认关闭（`null` = 不追踪），不是行为变更。第二轮那句话容易读成「Core 一行不动」，别被它误导。
+
 **第二轮的质疑「请求 payload 与中文名称的关联未定义」**——这里要给出确定答案：
 
 - `sid` 与 `requestPayload`：由 `UdsClient` 的调用点提供，不是从帧解出来。
@@ -469,9 +475,11 @@ _tracker?.OnRequestSent(
 
 ```csharp
 // UdsSelectionPublisher：响应字段不全时直接不发布（不是兜底成 0）
+// 四个响应字段全都要有：FrameIsExtended 缺了会让定位器退化成三项匹配（见下）。
 if (tx.ResponseChannelHandle is not { } channel
     || tx.ResponseTimestampMicroseconds is not { } ts
-    || tx.ResponseFrameIdRaw is not { } frameId)
+    || tx.ResponseFrameIdRaw is not { } frameId
+    || tx.ResponseFrameIsExtended is not { } isExtended)
 {
     _context.ClearSelectedEvidence();   // 清掉上一条，不构造假证据
     return;
@@ -483,9 +491,11 @@ _context.PublishUdsEvidence(new EvidenceRef(
     TimestampMicroseconds: ts,
     ViewInstanceId: <发布者视图实例>,
     FrameIdRaw: frameId,
-    FrameIsExtended: tx.ResponseFrameIsExtended,
+    FrameIsExtended: isExtended,
     Origin: EvidenceOrigin.Uds));
 ```
+
+**为什么 `FrameIsExtended` 也必须非空（第四轮 Blocking）**：`LocateTrace` 对格式的判定是 `if (evidence.FrameIsExtended is { } ext && ...)`（`EvidenceLocator.cs:187-188`）——**值为 null 时这一项比较被整个跳过**，退化成「同 ID + 同通道 + 同时间戳」的三项匹配。标准帧与扩展帧可以有相同的 `Raw`，于是会选中格式不同的一行，与「四项精确匹配」的承诺不符。`LocateSignal` 里的 `evidence.FrameIsExtended ?? false`（`EvidenceLocator.cs:141`）同理。所以发布者必须把格式也当成必需字段。
 
 **不写 `?? 0` 兜底（第三轮 Blocking 4a）**：`0` 是一个合法但永不匹配的值——`LocateTrace` 会精确比对 `Channel.Handle != 0`，落到「原帧尚未出现在 Trace 窗口中」的文案。那是**误导**：真实原因是「这条事务没有响应帧」，不是「Trace 还没收到」。
 
@@ -503,7 +513,29 @@ _context.PublishUdsEvidence(new EvidenceRef(
 
 **UI 表达**：`Pending` / `TimedOut` 的行置灰且不可选中；其余四类可选中并发布证据。
 
-**`EvidenceRef` 只加 `Origin` 一个字段**，默认 `Trace` 保证既有构造点零改动（生产构造点只有 `TraceSelectionPublisher` 与 `SignalSelectionPublisher` 两处）。
+**`EvidenceRef` 只加 `Origin` 一个字段**，默认 `Trace`。生产构造点只有 `TraceSelectionPublisher` 与 `SignalSelectionPublisher` 两处（`Workspace/Context/TraceSelectionPublisher.cs:55`、`SignalSelectionPublisher.cs:55`）。
+
+**默认 `Trace` 只让 `TraceSelectionPublisher` 零改动，`SignalSelectionPublisher` 必须显式传 `Origin: Signal`**（第四轮自查发现的矛盾）：它是信号侧证据，构造时带 `MessageName` + `SignalName`（`SignalSelectionPublisher.cs:61-62`）。按 `Origin` 分派后，`Signal` 走 `LocateTrace`（信号 → 帧），`Trace` 走 `LocateSignal`（帧 → 信号）。若它沿用默认值 `Trace`，定位器会拿一条信号侧证据去做「帧 → 信号」，方向反了。**这一处是本批对既有 2b 代码的改动之一**，别被「只加一个字段」的说法骗了。
+
+**两个新类型的完整定义**（第四轮：上一版只写了用法，没给定义——按文档实施会编译失败）：
+
+```csharp
+// Workspace/Context/EvidenceOrigin.cs
+public enum EvidenceOrigin
+{
+    Trace,    // 帧侧证据（默认）：带 FrameIdRaw + FrameIsExtended，定位到信号
+    Signal,   // 信号侧证据：带 MessageName + SignalName，定位到帧
+    Uds,      // UDS 事务证据：带完整响应帧身份，定位到 Trace 里的那一行
+}
+```
+
+```csharp
+// WorkspaceContext：既有 PublishTraceEvidence / PublishSignalEvidence 都是
+// Publish(...) 的别名，UDS 同样加一个别名，不新开路径。
+public void PublishUdsEvidence(EvidenceRef evidence) => Publish(evidence);
+```
+
+**为什么不复用 `PublishTraceEvidence`**：三个别名现在走的是同一个 `Publish`，行为一致；分名是为了调用点自解释（读代码时一眼看出证据来自哪一侧），不是为了分派——分派由 `EvidenceRef.Origin` 决定，不由方法名决定。
 
 ### 4.7 `EvidenceLocator` 的改动
 
@@ -531,8 +563,8 @@ UDS 场景下这个假设可能不成立（用户可能关掉了所有 Trace 视
 | 情况 | 行为 |
 |---|---|
 | 目标帧在 `Entries` 里且未被过滤 | 选中并滚动 |
-| 目标帧在但被过滤隐藏 | **复用现有文案**「目标帧被 Trace 的过滤条件隐藏，清除过滤后可见」（`EvidenceLocator.cs:198-205`）。**不清过滤**——现有行为就是报错，本批不改 |
-| 目标帧已被 `MaxRows` 淘汰 | 显示「该帧已不在追踪缓冲内」 |
+| 目标帧在但被过滤隐藏 | **复用现有文案**「目标帧被 Trace 的过滤条件隐藏，清除过滤后可见」（`EvidenceLocator.cs:202-205`）。**不清过滤**——现有行为就是报错，本批不改 |
+| 目标帧已被 `MaxRows` 淘汰 | **复用现有文案**「原帧已被 MaxRows 淘汰，不在 Trace 窗口中」（`EvidenceLocator.cs:237-239`） |
 | 源已断开 | 复用现有 `ReportStale` |
 | 没有 Trace 视图实例 | 显示「没有打开的追踪视图，无法定位」——这是**新增分支**，需要 `EvidenceLocator` 能查询当前是否有 Trace 实例 |
 
@@ -540,50 +572,114 @@ UDS 场景下这个假设可能不成立（用户可能关掉了所有 Trace 视
 
 现状：`EvidenceLocator` 固定持有**一个** `TraceViewModel`（`EvidenceLocator.cs:16,20-28`），全文 11 处 `_trace.` 使用。`TraceInstanceHub` 最多 4 个实例，各有独立行缓冲。
 
+**11 处 `_trace.` 的分布（第四轮指出我数错了）**：只有 **5 处**在 `LocateTrace` 里（`EvidenceLocator.cs:183,202,211,217,229`）；其余 6 处是 `LocateSignal`（:141，`TryResolveMessage`）、四个报告方法（:104,112,126,133）、以及清空选中的分支（:67）。**改依赖形态要覆盖全部 11 处，不是只改 `LocateTrace` 一处。** 我上一版写「`LocateTrace` 内 11 处」是错的。
+
 **要支持「按活动实例定位」，必须改依赖形态，不是改一句分支。**
 
-**改造方案**：
+**改造方案**（第四轮 Blocking 5a：上一版的 `Func<string?>` + `FirstExistingTraceInstanceId()` 是悬空调用——`TraceInstanceHub.Instances` 只给 `TraceViewModel`，**不带实例 ID**，没法从它反查 ID；也没有任何接口能枚举「全部实例 ID」）：
 
 ```csharp
-// 构造参数：从固定的 TraceViewModel 改为「按实例 ID 解析」
+// 构造参数：从固定的 TraceViewModel 改为「按实例 ID 解析 + 可枚举实例 ID」
 public EvidenceLocator(
     WorkspaceContext context,
-    Func<string, TraceViewModel?> resolveTrace,   // 实例 ID → VM，找不到返回 null
-    Func<string?> activeTraceInstanceId,          // 当前活动 Trace 实例 ID
+    Func<string, TraceViewModel?> resolveTrace,       // 实例 ID → VM，找不到返回 null
+    Func<IReadOnlyList<string>> traceInstanceIds,     // 当前全部 Trace 实例 ID（按注册顺序）
+    Func<string?> activeViewInstanceId,               // 当前活动视图的实例 ID（可能是非 Trace 视图）
     SignalViewModel signal)
 ```
+
+**`traceInstanceIds` 的真实来源**：`AppShell._traceInstances`（`Dictionary<string, TraceViewModel>`，`AppShell.xaml.cs:99`）的 `Keys`。它既持有 ID 又持有 VM，是唯一能同时回答「有哪些实例」与「某 ID 对应哪个 VM」的登记处。接线：`() => _traceInstances.Keys.ToArray()`。**`TraceInstanceHub` 不够用**——它只有 VM 列表（`Services/Trace/TraceInstanceHub.cs:52-56`），没有 ID。
+
+**线程**：`_traceInstances` 是普通 `Dictionary`，读写都在 UI 线程（增删在视图移除/新建路径，枚举在 `OnSelectedEvidenceChanged`）。`UdsSelectionPublisher` 订阅的是 `UdsViewModel.SelectedTransaction`，由 DataGrid 选中驱动，同样在 UI 线程。**两条路径同线程，不需要加锁**——但实现时不要把它挪到后台线程去调。
+
+**`activeViewInstanceId` 的真实来源**：`IWorkspaceDockHost.ActiveViewInstanceId`（`Workspace/Wpf/IWorkspaceDockHost.cs:80`）。它是「活动视图」而不是「活动 Trace 实例」——用户可能正开着 `uds.did`，此时活动视图不是 Trace，要靠下面的回退逻辑。
 
 `LocateTrace` 内部：
 
 ```csharp
 private void LocateTrace(EvidenceRef evidence)
 {
-    var instanceId = _activeTraceInstanceId() ?? FirstExistingTraceInstanceId();
+    var instanceId = ResolveTargetTraceInstanceId();
     if (instanceId is null) { ReportFailure("没有打开的追踪视图，无法定位"); return; }
     if (_resolveTrace(instanceId) is not { } trace) { ReportFailure("目标追踪视图不可用"); return; }
 
-    // 以下用 trace 局部变量替代原来的 _trace 字段（11 处）
+    // 以下 5 处 _trace. 用 trace 局部变量替代
     ...
+}
+
+/// <summary>
+/// 目标实例：活动视图本身是 Trace 就用它；否则按注册顺序取第一个存在的实例。
+/// 两者都没有 → null（无任何 Trace 视图）。
+/// </summary>
+private string? ResolveTargetTraceInstanceId()
+{
+    if (_activeViewInstanceId() is { } active && _resolveTrace(active) is not null)
+        return active;
+    foreach (var id in _traceInstanceIds())
+        if (_resolveTrace(id) is not null) return id;
+    return null;
 }
 ```
 
-**`ReportFailure` / `ReportStale` / `ClearFailure` / `ClearStale` 的写入目标（第三轮指出）**：现有实现固定写主实例的页头文案（`EvidenceLocator.cs:101-135`）。改造后**写活动实例的页头**——用户看的就是那个实例，错误提示必须出现在他眼前。若活动实例解析失败，退回写主实例。
+**`ReportFailure` / `ReportStale` / `ClearFailure` / `ClearStale` 的写入目标（第三轮指出，第四轮确认仍未落实）**：现有实现固定写主实例的页头文案（`EvidenceLocator.cs:104,112,126,133`）。改造后**写解析出的目标实例的页头**——用户看的就是那个实例，错误提示必须出现在他眼前。若目标实例解析失败（无任何 Trace），退回写主实例（`_resolveTrace("trace")`，它总是存在）。
+
+这四个方法要拿到「目标实例」这个局部变量。实现上不是每个方法各解析一次，而是把目标实例作为参数传进去：
+
+```csharp
+private void ReportFailure(string reason, TraceViewModel? target = null)
+{
+    _context.ReportLocateFailure(reason);
+    (target ?? PrimaryTraceOrNull())?.LocateFailureText = reason;
+    _signal.LocateFailureText = reason;
+}
+// ClearFailure / ReportStale / ClearStale 同形。
+// 调用点传上 ResolveTargetTraceInstanceId() 解析出的 trace；拿不到就传 null 走主实例兜底。
+```
+
+**`LocateSignal` 的 :141 那处 `_trace.TryResolveMessage` 同样要换**：DBC 解析与实例无关（同一个 DBC），但**失败文案要写到目标实例**。所以 `LocateSignal` 也要先解析目标实例，用它调 `TryResolveMessage`，再用它上报。
+
+**清空分支的 :67 那处**：`OnSelectedEvidenceChanged(null)` 里 `_trace.SelectedEntry = null`。多实例下这**只清主实例**，其余实例的选中还亮着——用户会看到「另一个 Trace 窗口里还高亮着一行，但 evidence 已经清了」。正确做法是对 `_traceInstanceIds()` 里每个实例都清。这是第四轮那 6 处之一，别漏。
+
+**`PrimaryTraceOrNull()` 不是新概念**：它就是 `_resolveTrace("trace")`。主实例 ID 是常量 `"trace"`（`TraceInstanceFactory.cs:50`），且 `TraceInstanceFactory.Create("trace")` 保证它总是存在（必要时重新注册）。保留这个兜底是为了「所有 Trace 视图都关了」时错误文案还有个地方可写。
+
+**「没有打开的追踪视图」这个新分支的判据**：`ResolveTargetTraceInstanceId()` 返回 null，即活动视图不是 Trace **且** `_traceInstanceIds()` 为空。注意**不能**用 `_resolveTrace("trace") is null` 判断——主实例 VM 可能还在 `_traceInstances` 里，只是它的视图被移除了（`OnViewInstanceRemoved` 会同时移除，见 `AppShell.xaml.cs:775-779`，所以正常路径下两者一致；但判断要按 ID 列表，不按单个 VM）。
 
 **「不跨实例搜索」的文案必须换（第三轮 Blocking 5b）**
 
 现有淘汰判定（`EvidenceLocator.cs:229-239`）是「同 ID + 同通道且时间戳更新 → 已淘汰；否则尚未收到」。多实例下这个判定会给出**错误结论**：目标帧可能好好地躺在另一个实例的缓冲里。
 
-**新文案**：当活动实例里找不到目标帧时，**先检查其他实例是否持有该帧**：
+**新文案**：当目标实例里找不到目标帧时，**先检查其他实例是否持有该帧**：
 
 | 情况 | 文案 |
 |---|---|
-| 其他实例有这一帧 | 「目标帧在另一个追踪实例中（`trace#2`），本批不跨实例定位」 |
-| 所有实例都没有，且时间戳早于最旧行 | 「该帧已不在追踪缓冲内」 |
-| 所有实例都没有，且时间戳晚于最新行 | 「该帧尚未收到」 |
+| 其他实例有这一帧 | 「目标帧在另一个追踪实例中（`<该实例的 ID>`），本批不跨实例定位」 |
+| 所有实例都没有，且时间戳早于最旧行 | **沿用现有文案**「原帧已被 MaxRows 淘汰，不在 Trace 窗口中」（`EvidenceLocator.cs:237-239`）——已有测试断言这句（`Views/LocateFailureBannerVisibilityTests.cs:209`），不新造文案 |
+| 所有实例都没有，且时间戳晚于最新行 | **沿用现有文案**「原帧尚未出现在 Trace 窗口中（可能还没收到）」（`EvidenceLocator.cs:239`） |
 
 **多查一遍其他实例是有代价的**（最多 4 个实例 × 各自 `Entries` 遍历），但这只发生在**定位失败**路径上，不是热路径。而「给错误的淘汰结论」是不可接受的——用户会以为数据丢了。
 
-**`FirstExistingTraceInstanceId()`**：按 `TraceInstanceHub.Instances` 的顺序取第一个。若活动视图不是 Trace，用这个。
+**实例名从哪来（第四轮 Blocking 5a 的第二半）**：文案里的 `<该实例的 ID>` 必须是**真实 ID**（`trace` / `trace#2` / …），不是写死的 `trace#2`。实现上遍历 `_traceInstanceIds()` 时，对每个 ID 调 `_resolveTrace(id)` 拿到 VM，再在它的 `Entries` 里查——**ID 与 VM 是同一次遍历里成对拿到的**，不存在「有 VM 没 ID」的问题。找到匹配的那对，就把那个 ID 填进文案。
+
+```csharp
+// 定位失败后，在全部实例里找目标帧
+foreach (var id in _traceInstanceIds())
+{
+    if (id == targetInstanceId) continue;              // 已经查过目标实例
+    if (_resolveTrace(id) is not { } other) continue;
+    if (ContainsFrame(other, evidence))
+    {
+        ReportFailure($"目标帧在另一个追踪实例中（{id}），本批不跨实例定位", trace);
+        return;
+    }
+}
+// 全部实例都没有 → 再判「已淘汰」还是「尚未收到」（用目标实例的行做判据）
+```
+
+**`ContainsFrame` 的四项判定必须与 `LocateTrace` 的查找循环一致**（同 ID + 同格式 + 同通道 + 同时间戳，跳过 `IsEvicted`）。写成「只看 ID」会让「另一实例里同号不同帧」误报成「目标帧在那儿」。抽成一个私有方法，两处共用，不要各写一遍——第四轮那类「计数/匹配口径不一致」的缺陷就是这么来的。
+
+**「已淘汰 vs 尚未收到」的判据保持在目标实例内**（`EvidenceLocator.cs:229-235` 的现有逻辑不变，只把 `_trace` 换成目标实例）。**不要**改成扫全部实例：`TraceInstanceHub.AppendBatchAsync`（`Services/Trace/TraceInstanceHub.cs:104-120`）把同一批帧扇出给所有已注册 sink，**同一时刻注册的实例看到完全相同的帧流**；晚注册的实例只是起点更晚，它最旧的行就已经比目标新。扫全部实例会把「这个实例根本没收到过（注册太晚）」误判成「已淘汰」——前者是「这个窗口看不到，早点开就能看到」，后者是「等不回来」。两种结论对用户的意义相反。
+
+**注意这与上一段不矛盾**：「其他实例是否持有该帧」要扫全部实例（正查，找到了就说找到了）；「是否已淘汰」只看目标实例（负判，只能证明这个实例滚过了）。
 
 ## 5. 组合关闭动作
 
@@ -844,14 +940,14 @@ _viewController.TryClose(
 
 | 项 | 测试 |
 |---|---|
-| 6 个视图注册且能力位正确 | `Workspace/ViewCatalogUdsTests` |
+| 6 个视图注册且能力位正确 | `Workspace/ViewRegistryTests`（既有，加 UDS 用例） |
 | 入口基线 `uds.online` 已无残留 | `Workspace/EntryBaselineReconciliationTests`（既有，加断言） |
-| **`MessageReassembled` 携带首帧身份，多帧时不被 CF 覆盖** | `Core/Uds/IsoTpLayerReassemblyTests`（**关键**：第二轮 Blocking #2） |
+| **`MessageReassembled` 携带首帧身份，多帧时不被 CF 覆盖** | `Core/Uds/IsoTpLayerTests`（既有，扩充；**关键**：第二轮 Blocking #2） |
 | 单帧消息：`MessageReassembled` 携带 SF 自身的帧身份 | 同上 |
 | **五处重置路径都清掉 `_rxFirstFrame`**（FF 超长 / 序号错误 / 重组完成 / N_Cr 超时 / `Reset()`） | 同上（**关键**：身份会跨轮泄漏） |
 | `MessageReassembled` 订阅者抛异常不影响 `MessageReceived`，也不抛到读线程 | 同上（**第二轮 Important**：异常隔离） |
 | 既有 `MessageReceived(byte[])` 行为零变化 | 同上（回归） |
-| 事务配对：请求→正响应 | `Services/Uds/UdsTransactionTrackerTests` |
+| 事务配对：请求→正响应 | `Services/Uds/UdsTransactionTrackerTests`（新增） |
 | 事务配对：请求→否定响应（终态 NRC） | 同上 |
 | **NRC 0x78 不闭合事务，后续正响应正确配对** | 同上（**关键**：第一轮 Blocking #4） |
 | 连续两次 0x78 后正响应 | 同上 |
@@ -865,19 +961,23 @@ _viewController.TryClose(
 | 刷写栈事务进 `_flash` 容器，`Origin == Flash` | `Services/Uds/FlashTransactionTrackingTests` |
 | 刷写事务不挤占诊断环形缓冲 | 同上 |
 | **副栈 Dispose 时退订追踪器**（再发响应不再进 `_flash`） | 同上（**第二轮要求**） |
-| 选中事务发布 `EvidenceRef`（origin = Uds，字段来自响应帧） | `Workspace/UdsEvidencePublishTests` |
+| 选中事务发布 `EvidenceRef`（origin = Uds，字段来自响应帧） | `Workspace/Context/UdsEvidencePublishTests`（新增） |
 | **`Pending` / `TimedOut` 事务不发布证据** | 同上 |
-| Signal 证据仍走 `LocateTrace`（回归） | `Workspace/EvidenceLocatorTests`（既有，加断言） |
+| Signal 证据仍走 `LocateTrace`（回归） | `Workspace/Context/EvidenceLocatorTests`（既有，加断言） |
 | Trace 证据仍走 `LocateSignal`，不回定位自己（回归） | 同上 |
 | UDS 定位失败各分支（帧被过滤 / 已淘汰 / 源断开 / 无 Trace 实例） | 同上 |
 | **多 Trace 实例时定位到活动实例，不跨实例搜索** | 同上（**第二轮 Important**） |
 | **目标帧在另一实例时给出专属文案**（不是「已淘汰」） | 同上（**第三轮 Blocking 5b**） |
-| `EvidenceLocator` 改造后 Signal 与 Trace 的既有定位行为不变 | `Workspace/EvidenceLocatorTests`（回归） |
-| **功能寻址 0x28 不产生请求事务** | `Services/Uds/UdsTransactionTrackerTests`（**第三轮 Blocking 2a**） |
-| **`Orphan` 可选中并发布证据；`Pending`/`TimedOut` 不发布** | `Workspace/UdsEvidencePublishTests`（**第三轮 Blocking 4b**） |
+| `EvidenceLocator` 改造后 Signal 与 Trace 的既有定位行为不变 | `Workspace/Context/EvidenceLocatorTests`（回归） |
+| **功能寻址 0x28 不产生请求事务** | `Services/Uds/UdsTransactionTrackerTests`（新增）（**第三轮 Blocking 2a**） |
+| **`Orphan` 可选中并发布证据；`Pending`/`TimedOut` 不发布** | `Workspace/Context/UdsEvidencePublishTests`（新增）（**第三轮 Blocking 4b**） |
 | **响应字段不全时不构造 `EvidenceRef`**（无 `?? 0` 兜底） | 同上（**第三轮 Blocking 4a**） |
-| **`Reset()` 清空 `_rxFirstFrame`**（换 ECU 后不串身份） | `Core/Uds/IsoTpLayerReassemblyTests`（**第三轮 Blocking 1a**） |
-| 关 `uds.did` 但 `uds.dtc` 还在 → policy 是 `Remove()`，不停 | `Workspace/UdsViewCloseTests` |
+| **`ResponseFrameIsExtended` 缺失时也不构造**（否则退化成三项匹配） | 同上（**第四轮 Blocking**） |
+| **`SignalSelectionPublisher` 显式传 `Origin: Signal`**，信号侧证据仍走 `LocateTrace` | `Workspace/Context/SelectionPublisherTests`（既有）+ `EvidenceLocatorTests`（**第四轮自查**：默认值会让方向反掉） |
+| **`EvidenceLocator` 清空选中时清全部实例**，不只主实例 | `Workspace/Context/EvidenceLocatorTests`（**第四轮**：:67 那处） |
+| **`uds.logAnalysis` 单独打开时有 ODX 导入入口**，且与 `uds.session` 写同一个 ODX 库 | `Views/UdsLogAnalysisViewLayoutTests`（结构测试，照 `UdsWindowLayoutTests` 的 `XDocument` 模式）+ `ViewModels/Uds/UdsLogAnalysisViewModelTests` |
+| **`Reset()` 清空 `_rxFirstFrame`**（换 ECU 后不串身份） | `Core/Uds/IsoTpLayerTests`（既有，扩充；**第三轮 Blocking 1a**） |
+| 关 `uds.did` 但 `uds.dtc` 还在 → policy 是 `Remove()`，不停 | `Workspace/UdsViewCloseTests`（新增） |
 | 关最后一个 `uds.*` → policy 是 `RemoveWithStop()`，停 5 项 | 同上 |
 | **关闭入口传 `policyOverride: null`**（不绕过 `RemoveWithStop`） | 同上（**第二轮 Blocking**） |
 | **确认在停止之前**：点「否」→ 视图仍在（`Visible`）、五项未停 | 同上（**第二轮 Blocking**：断言顺序与零副作用） |
@@ -887,13 +987,13 @@ _viewController.TryClose(
 | 刷写中关 `uds.flash` 但还有别的 `uds.*` → 不确认 | 同上 |
 | **通信参数有未保存编辑时关 `uds.session` → 要确认；点「否」视图保留** | 同上（**第二轮 Important**） |
 | 删掉 `UdsWindow` 后 `AppShellExitGuardTests` 仍绿 | `Windows/AppShellExitGuardTests`（既有，不改） |
-| 移动视图后表格状态不重置 | `Workspace/UdsViewMoveTests`（§13.2#2 的 UDS 子项） |
-| **复合入口：三个视图依次打开，最终激活 `uds.dtc`；某个失败不回滚其他** | `ViewModels/AppShellViewModelUdsTests` |
+| 移动视图后表格状态不重置 | `Workspace/UdsViewMoveTests`（新增）（§13.2#2 的 UDS 子项） |
+| **复合入口：三个视图依次打开，最终激活 `uds.dtc`；某个失败不回滚其他** | `ViewModels/Uds/AppShellViewModelUdsTests`（新增） |
 
 ### 9.2 真实 WPF 操作验收
 
 1. 打开「UDS 诊断」复合入口，`uds.session` + `uds.did` + `uds.dtc` 三个视图出现且可并排拖动。
-2. 连接 ECU，读一个 DID，选中该事务 → Trace 跳到对应请求帧（§13.2#3 的 UDS 子项）。
+2. 连接 ECU，读一个 DID，选中该事务 → Trace 跳到对应的**响应**帧（§13.2#3 的 UDS 子项；本批只做响应侧，理由见 §1.1a）。
 3. 把 `uds.did` 拖成浮动再停回，DID 表格的滚动位置与选中行不重置（§13.2#2）。
 4. 开 TesterPresent，关闭 `uds.did`（`uds.session` 还开着）→ TesterPresent 仍在跑。
 5. 再关闭 `uds.session`（最后一个 `uds.*`）→ TesterPresent 停止，主窗口状态栏徽章消失。
@@ -943,7 +1043,7 @@ _viewController.TryClose(
 | **`EvidenceRef` 是共享值对象** | 加 `Origin` 字段影响 `WorkspaceContext`、`EvidenceLocator` 与全部发布者。默认值必须是 `Trace`，`SignalSelectionPublisher` 要显式改传 `Signal`。改错会让 Signal→Trace 联动静默失效 |
 | **删除窗口影响 22 个文件 / 90 处** | 2026-12-01 按 `.cs`+`.xaml` 口径精确计数。需要逐个确认是「构造窗口」还是「引用类型名」。`UdsWindowTests.cs`（530 行）与 `UdsCloseGuardTests.cs`（78 行）要迁移或删除 |
 | **`UdsLogAnalysisView` 已是独立 `UserControl`** | 根节点就是 `<UserControl>`（`Views/UdsLogAnalysisView.xaml:1`），现在只是在 TabItem 内设 `DataContext="{Binding LogAnalysis}"`。**不需要改控件类型**；真正要做的是给它一个视图工厂、处理 `DataContext` 所有权与关闭/清空语义 |
-| **`EvidenceLocator` 的依赖要重构** | 从固定持有 `TraceViewModel` 改为 `Func<string, TraceViewModel?>` + `Func<string?>`。全文 11 处 `_trace.` 使用点，以及 4 个报告方法的写入目标都要改。**这是本批对既有 2b 代码最大的改动**，回归面覆盖全部 Signal/Trace 定位测试 |
+| **`EvidenceLocator` 的依赖要重构** | 从固定持有 `TraceViewModel` 改为 `Func<string, TraceViewModel?>` + `Func<IReadOnlyList<string>>` + `Func<string?>`。全文 11 处 `_trace.` 使用点（5 处在 `LocateTrace`、1 处在 `LocateSignal`、4 个报告方法、1 处清空分支），以及报告方法的写入目标都要改。**这是本批对既有 2b 代码最大的改动**，回归面覆盖全部 Signal/Trace 定位测试 |
 | **`uds.session` 视图过载** | 它承载：会话条 + ODX 按钮 + 通信参数（含编辑表单）+ 事务列表 + 输出日志 + 清空按钮。6 个职责挤在一个视图里。本批接受（它们共享同一个单例 VM，拆开反而要处理多个视图间的协调），但**若实施中发现布局不可用，允许拆出 `uds.transactions` 或 `uds.log`**——需在计划里留这个口子 |
 | **`TryClose` 的 `confirm` 委托要改** | UDS 的确认条件是运行时状态（是否刷写中），不能塞进静态 `ViewClosePolicy`。要么改 `TryClose` 签名，要么让 `confirm` 委托能拿到 `viewInstanceId` 与「是否最后一个」。这是本批唯一的既有 API 改动 |
 | **产品关闭入口缺失** | 承载库的 Close/Hide 被禁用（`AvalonDockWorkspaceHost.cs:183-211`），显式 Remove 只有 Trace。不新增 UI 命令，§9.2 的验收无法执行 |
