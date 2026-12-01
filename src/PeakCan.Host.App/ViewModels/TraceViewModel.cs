@@ -51,7 +51,7 @@ public sealed record MessageIdStat(
 /// 改过滤可找回已入列帧。旧的 hex 前缀 <c>FilterText</c>/<c>FilteredCount</c> 已移除。
 /// </para>
 /// </summary>
-public sealed partial class TraceViewModel : ObservableObject
+public sealed partial class TraceViewModel : ObservableObject, Services.Trace.ITraceFrameSink
 {
     /// <summary>
     /// 无参 ctor：建 <see cref="EntriesView"/>（同线程）并初始化状态文本，不绑定

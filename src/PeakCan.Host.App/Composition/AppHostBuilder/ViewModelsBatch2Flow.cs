@@ -158,8 +158,20 @@ public partial class AppHostBuilder
             var vm = new TraceViewModel(sp.GetRequiredService<DbcService>());
             if (sp.GetService<SecOcBadgeJoiner>() is { } joiner)
                 vm.SecOcBadgeResolver = joiner.Join;
+            // 2c：主实例必须进扇出中枢，否则它一个帧都收不到（TraceService 只认 hub）。
+            sp.GetRequiredService<PeakCan.Host.App.Services.Trace.TraceInstanceHub>().Register(vm);
             return vm;
         });
+
+        // 2c §3.2：Trace 多实例的扇出中枢与按实例造 VM 的工厂。
+        // hub 无 VM 依赖，不会与上面那条形成构造环。
+        services.AddSingleton(sp => new PeakCan.Host.App.Services.Trace.TraceInstanceHub(
+            sp.GetRequiredService<ILogger<PeakCan.Host.App.Services.Trace.TraceInstanceHub>>()));
+        services.AddSingleton(sp => new PeakCan.Host.App.Services.Trace.TraceInstanceFactory(
+            sp.GetRequiredService<DbcService>(),
+            sp.GetService<SecOcBadgeJoiner>(),
+            sp.GetRequiredService<PeakCan.Host.App.Services.Trace.TraceInstanceHub>(),
+            sp.GetRequiredService<TraceViewModel>()));
         // A4 orphan PATCH (v3.0.8): SendViewModel needs a
         // Func<long> that returns the current rate-limit rejected
         // frame count. Resolved by pattern-matching the registered

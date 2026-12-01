@@ -11,26 +11,34 @@ namespace PeakCan.Host.App.Workspace.Registry;
 /// </summary>
 public static class WorkspaceViewCatalog
 {
-    public static WorkspaceViewRegistry Build(AppShellViewModel shell)
+    public static WorkspaceViewRegistry Build(
+        AppShellViewModel shell, Services.Trace.TraceInstanceFactory? traceFactory = null)
     {
         ArgumentNullException.ThrowIfNull(shell);
         var registry = new WorkspaceViewRegistry();
+        // 2c：多实例 Trace 的工厂由组合根注入；不注入时退回只服务主实例的退化工厂
+        // （既有调用点 WorkspaceViewCatalog.Build(shell) 因此无需改动）。
+        var trace = traceFactory ?? Services.Trace.TraceInstanceFactory.PrimaryOnly(shell.TraceViewModel);
 
         // ---- 主区域（左列）。顺序即默认 Tab 顺序，也是 Ctrl+1..5 的目标。----
         registry.Register(new ViewDescriptor(
             "trace", "追踪", WorkspaceDockLayoutBuilder.MainCategory,
             // 子 spec A3：Trace 只做实时；离线日志查看归 TraceViewer（窗口），不是本视图。
             ViewCapability.Online | ViewCapability.ReadOnly,
-            // 本批按 Single：TraceService 仍是单 VM，Multiple 要求扇出（子 spec §3.2，第 2 批）。
-            ViewInstancePolicy.Single, DefaultPlacement.Docked,
-            () => new ViewInstance(new TraceView { DataContext = shell.TraceViewModel }, shell.TraceViewModel),
+            // 2c：扇出（TraceInstanceHub）已落地，多实例不再是假实现（子 spec §3.1）。
+            ViewInstancePolicy.Multiple, DefaultPlacement.Docked,
+            instanceId =>
+            {
+                var vm = trace.Create(instanceId);
+                return new ViewInstance(new TraceView { DataContext = vm }, vm);
+            },
             MenuOrder: 10));
 
         registry.Register(new ViewDescriptor(
             "dbc", "DBC", WorkspaceDockLayoutBuilder.MainCategory,
             ViewCapability.Offline | ViewCapability.ReadOnly,
             ViewInstancePolicy.Single, DefaultPlacement.Docked,
-            () => new ViewInstance(new DbcView { DataContext = shell.DbcViewModel }, shell.DbcViewModel),
+            _ => new ViewInstance(new DbcView { DataContext = shell.DbcViewModel }, shell.DbcViewModel),
             MenuOrder: 20));
 
         registry.Register(new ViewDescriptor(
@@ -38,14 +46,14 @@ public static class WorkspaceViewCatalog
             // 子 spec §5：Replay 回放会驱动总线（写），能力位必须允许 Write。
             ViewCapability.Offline | ViewCapability.Write,
             ViewInstancePolicy.Single, DefaultPlacement.Docked,
-            () => new ViewInstance(new ReplayView { DataContext = shell.ReplayViewModel }, shell.ReplayViewModel),
+            _ => new ViewInstance(new ReplayView { DataContext = shell.ReplayViewModel }, shell.ReplayViewModel),
             MenuOrder: 30));
 
         registry.Register(new ViewDescriptor(
             "script", "脚本", WorkspaceDockLayoutBuilder.MainCategory,
             ViewCapability.Offline | ViewCapability.Write,
             ViewInstancePolicy.Single, DefaultPlacement.Docked,
-            () => new ViewInstance(new ScriptView { DataContext = shell.ScriptViewModel }, shell.ScriptViewModel),
+            _ => new ViewInstance(new ScriptView { DataContext = shell.ScriptViewModel }, shell.ScriptViewModel),
             MenuOrder: 40));
 
         // ---- 右栏（右列）。----
@@ -53,7 +61,7 @@ public static class WorkspaceViewCatalog
             "send", "发送", WorkspaceDockLayoutBuilder.RightCategory,
             ViewCapability.Online | ViewCapability.Write,
             ViewInstancePolicy.Single, DefaultPlacement.Docked,
-            () => new ViewInstance(new SendView { DataContext = shell.SendViewModel }, shell.SendViewModel),
+            _ => new ViewInstance(new SendView { DataContext = shell.SendViewModel }, shell.SendViewModel),
             MenuOrder: 50));
 
         // 2a：Signal 已拆成 graphics/data 两个视图（子 spec §4.2.1）。
@@ -62,7 +70,7 @@ public static class WorkspaceViewCatalog
             "signal.data", "信号数据", WorkspaceDockLayoutBuilder.RightCategory,
             ViewCapability.Offline | ViewCapability.ReadOnly,
             ViewInstancePolicy.Single, DefaultPlacement.Docked,
-            () => new ViewInstance(new SignalDataView { DataContext = shell.SignalViewModel }, shell.SignalViewModel),
+            _ => new ViewInstance(new SignalDataView { DataContext = shell.SignalViewModel }, shell.SignalViewModel),
             MenuOrder: 60));
 
         // 2a：Signal 拆分的曲线侧（子 spec §4.2.1）。与 signal.data 共享同一 VM。
@@ -71,14 +79,14 @@ public static class WorkspaceViewCatalog
             "signal.graphics", "信号曲线", WorkspaceDockLayoutBuilder.RightCategory,
             ViewCapability.Offline | ViewCapability.ReadOnly,
             ViewInstancePolicy.Single, DefaultPlacement.Docked,
-            () => new ViewInstance(new SignalGraphicsView { DataContext = shell.SignalViewModel }, shell.SignalViewModel),
+            _ => new ViewInstance(new SignalGraphicsView { DataContext = shell.SignalViewModel }, shell.SignalViewModel),
             MenuOrder: 65));
 
         registry.Register(new ViewDescriptor(
             "stats", "统计", WorkspaceDockLayoutBuilder.RightCategory,
             ViewCapability.Offline | ViewCapability.ReadOnly,
             ViewInstancePolicy.Single, DefaultPlacement.Docked,
-            () => new ViewInstance(new StatsView { DataContext = shell.StatsViewModel }, shell.StatsViewModel),
+            _ => new ViewInstance(new StatsView { DataContext = shell.StatsViewModel }, shell.StatsViewModel),
             MenuOrder: 70));
 
         // XCP 仅在注入时存在（与 MainTabs 的追加条件一致）。
@@ -88,7 +96,7 @@ public static class WorkspaceViewCatalog
                 "xcp.realtime", "XCP", WorkspaceDockLayoutBuilder.MainCategory,
                 ViewCapability.Online | ViewCapability.Write,
                 ViewInstancePolicy.Single, DefaultPlacement.Docked,
-                () => new ViewInstance(new XcpView { DataContext = xcp }, xcp),
+                _ => new ViewInstance(new XcpView { DataContext = xcp }, xcp),
                 MenuOrder: 45));
         }
 

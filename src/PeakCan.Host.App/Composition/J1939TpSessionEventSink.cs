@@ -33,7 +33,7 @@ internal sealed partial class J1939TpSessionEventSink : IHostedService, IDisposa
     private static readonly TimeSpan DrainInterval = TimeSpan.FromMilliseconds(33);
 
     private readonly J1939TpLayer _layer;
-    private readonly TraceViewModel _vm;
+    private readonly Services.Trace.TraceInstanceHub _hub;
     private readonly ILogger<J1939TpSessionEventSink> _logger;
     private readonly ITimerFactory _timerFactory;
     private readonly object _pendingLock = new();
@@ -48,14 +48,33 @@ internal sealed partial class J1939TpSessionEventSink : IHostedService, IDisposa
     /// </summary>
     public J1939TpSessionEventSink(
         J1939TpLayer layer,
-        TraceViewModel vm,
+        Services.Trace.TraceInstanceHub hub,
         ILogger<J1939TpSessionEventSink>? logger = null,
         ITimerFactory? timerFactory = null)
     {
         _layer = layer ?? throw new ArgumentNullException(nameof(layer));
-        _vm = vm ?? throw new ArgumentNullException(nameof(vm));
+        _hub = hub ?? throw new ArgumentNullException(nameof(hub));
         _logger = logger ?? NullLogger<J1939TpSessionEventSink>.Instance;
         _timerFactory = timerFactory ?? new CyclicTimerFactory();
+    }
+
+    /// <summary>
+    /// 单实例便利构造（既有测试用）：包一个只含该 VM 的 hub。
+    /// <para>
+    /// <b>必须是 internal</b>：本类经 <c>AddHostedService&lt;T&gt;()</c> 按类型注册，容器要挑一个
+    /// 构造器。两个 public 构造器都完全可解析（hub 与 TraceViewModel 都是 DI 单例），
+    /// MS DI 会报「constructors are ambiguous」——应用在 <c>StartAsync</c> 直接起不来。
+    /// 测试经 <c>InternalsVisibleTo</c> 仍可调用。
+    /// </para>
+    /// </summary>
+    internal J1939TpSessionEventSink(
+        J1939TpLayer layer,
+        TraceViewModel vm,
+        ILogger<J1939TpSessionEventSink>? logger,
+        ITimerFactory? timerFactory)
+        : this(layer, Services.Trace.TraceInstanceHub.ForSingle(
+            vm ?? throw new ArgumentNullException(nameof(vm))), logger, timerFactory)
+    {
     }
 
     /// <summary>
@@ -118,7 +137,7 @@ internal sealed partial class J1939TpSessionEventSink : IHostedService, IDisposa
 
         try
         {
-            _vm.AddJ1939SessionEvents(batch);
+            _hub.AddJ1939SessionEvents(batch);
         }
         catch (Exception ex)
         {

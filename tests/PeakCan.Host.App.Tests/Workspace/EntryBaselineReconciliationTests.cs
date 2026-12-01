@@ -458,7 +458,8 @@ public sealed class EntryBaselineReconciliationTests
         // 都真实存在"。**不钉死各状态的精确条数**——`wontfix` 是 spec 允许的合法状态，
         // 后续批次把某个入口改成 wontfix 时，精确计数会变成假红（本测试第一版就犯了这个错）。
         // 2a：Signal 拆分后新增 cmd:ShowSignalGraphics 一条，73 → 74。
-        baseline.Should().HaveCount(74, "入口基线是 74 条机器可读记录（§9.4），增删必须同步改这里");
+        // 2c：Trace 多实例新增 cmd:AddTraceInstance / cmd:RemoveActiveTraceInstance，74 → 76。
+        baseline.Should().HaveCount(76, "入口基线是 76 条机器可读记录（§9.4），增删必须同步改这里");
         baseline.Should().Contain(e => e.MigrationStatus == "migrated",
             "必须至少有一条已迁入记录，否则 migrated 相关断言全部空转");
         baseline.Should().Contain(e => e.MigrationStatus == "pending",
@@ -593,7 +594,10 @@ public sealed class EntryBaselineReconciliationTests
                 mismatches.Add($"{entry.OldEntryId}: baseline={entry.SourceEvidence}, extractor={expected}");
         }
 
-        mismatches.Should().BeEmpty(
-            "sourceEvidence 必须由 ShellEntryExtractor 回填；手写行号会随源码改动静默腐烂");
+        // 用 Assert.True + 全量列表而不是 FluentAssertions 的 BeEmpty：
+        // 后者只显示第一条 mismatch，一次只能修一行，XAML 行号整体漂移时非常慢。
+        Assert.True(mismatches.Count == 0,
+            "sourceEvidence 必须由 ShellEntryExtractor 回填；手写行号会随源码改动静默腐烂\n"
+            + string.Join("\n", mismatches));
     }
 }

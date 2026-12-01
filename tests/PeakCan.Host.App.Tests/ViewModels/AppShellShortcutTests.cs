@@ -32,6 +32,67 @@ public class AppShellShortcutTests
                ChannelId.None,
                Timestamp.FromMicroseconds(1_000_000UL));
 
+    /// <summary>
+    /// 2c §9.1#22：活动实例为 trace#2 时，Ctrl+P/L/E 必须作用在 trace#2 上。
+    /// </summary>
+    [Fact]
+    public void Shortcuts_Target_The_Active_Trace_Instance()
+    {
+        var primary = new TraceViewModel();
+        var second = new TraceViewModel();
+        primary.AppendBatchCore(new[] { Frame(0x100) });
+        second.AppendBatchCore(new[] { Frame(0x200), Frame(0x300) });
+        var vm = AppShellViewModelTests.NewVm(traceVm: primary);
+
+        vm.SetActiveTraceInstance("trace#2", second);
+        vm.SelectedMainTabIndex = 1;   // 停在非追踪页也不该切断实例分派
+        vm.ClearTraceFramesCommand.CanExecute(null).Should().BeTrue();
+        vm.ClearTraceFramesCommand.Execute(null);
+
+        second.Entries.Should().BeEmpty("快捷键作用于活动实例 trace#2");
+        primary.Entries.Should().HaveCount(1, "非活动实例不得被清空");
+
+        vm.ToggleTracePauseCommand.Execute(null);
+        second.IsPaused.Should().BeTrue();
+        primary.IsPaused.Should().BeFalse();
+    }
+
+    /// <summary>
+    /// 壳上报「没有活动的 Trace 视图」后，快捷键必须完全失效——**不得**回退到主实例。
+    /// 回退会让用户在 Signal 页按 Ctrl+L 时静默清掉后台 Trace 的缓冲。
+    /// </summary>
+    [Fact]
+    public void Reported_Null_Disables_Trace_Shortcuts_Even_On_The_Trace_Tab()
+    {
+        var primary = new TraceViewModel();
+        primary.AppendBatchCore(new[] { Frame(0x100) });
+        var vm = AppShellViewModelTests.NewVm(traceVm: primary);
+
+        vm.SetActiveTraceInstance(null, null);
+        vm.SelectedMainTabIndex = 0;   // 停在追踪页也不行——权威是壳的上报
+
+        vm.ClearTraceFramesCommand.CanExecute(null).Should().BeFalse("壳明确说了没有活动实例");
+        vm.ClearTraceFramesCommand.Execute(null);
+        primary.Entries.Should().HaveCount(1, "不得回退到主实例");
+    }
+
+    /// <summary>壳还没上报过时（无停靠宿主场景）保持旧的标签索引门控。</summary>
+    [Fact]
+    public void Before_Any_Report_The_Tab_Gate_Still_Applies()
+    {
+        var primary = new TraceViewModel();
+        primary.AppendBatchCore(new[] { Frame(0x100) });
+        var vm = AppShellViewModelTests.NewVm(traceVm: primary);
+
+        vm.SelectedMainTabIndex = 1;
+        vm.ClearTraceFramesCommand.CanExecute(null).Should().BeFalse("不在追踪页");
+
+        vm.SelectedMainTabIndex = 0;
+        vm.ClearTraceFramesCommand.CanExecute(null).Should().BeTrue();
+        vm.ClearTraceFramesCommand.Execute(null);
+        primary.Entries.Should().BeEmpty("无壳场景走主实例");
+    }
+
     [Fact]
     public void Clear_Trace_Frames_Is_Gated_To_Trace_Tab()
     {

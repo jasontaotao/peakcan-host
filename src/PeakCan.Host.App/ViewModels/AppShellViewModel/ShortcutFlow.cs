@@ -35,9 +35,42 @@ public sealed partial class AppShellViewModel
 {
     // 主区域索引常量统一放在 AppShellViewModel.cs（ViewSwitchFlow 与本文件共用）。
 
-    private bool IsTraceTabActive => SelectedMainTabIndex == TraceTabIndex;
     private bool IsReplayTabActive => SelectedMainTabIndex == ReplayTabIndex;
     private bool IsScriptTabActive => SelectedMainTabIndex == ScriptTabIndex;
+
+    /// <summary>
+    /// 当前活动的 Trace 实例 ID（壳在锚点激活时写入；null = 没有活动的 Trace 视图）。
+    /// </summary>
+    public string? ActiveTraceInstanceId { get; private set; }
+
+    private TraceViewModel? _activeTraceViewModel;
+
+    // 壳是否已上报过（含「上报了 null」）。用它区分「没有活动的 Trace 视图」与
+    // 「壳还没上报过」——后者必须回退到标签索引门控，否则无壳场景的快捷键全失效。
+    private bool _activeTraceReported;
+
+    /// <summary>
+    /// 2c §3.5：壳在锚点激活时上报「现在活动的是哪个 Trace 实例」。
+    /// 传 null 表示活动视图不是 Trace（或全部 Trace 都被移除）。
+    /// </summary>
+    internal void SetActiveTraceInstance(string? instanceId, TraceViewModel? vm)
+    {
+        ActiveTraceInstanceId = instanceId;
+        _activeTraceViewModel = vm;
+        _activeTraceReported = true;
+    }
+
+    /// <summary>
+    /// 当前快捷键作用对象。壳上报过就以它为准（多实例下这才是权威，包括「上报了 null」
+    /// 表示不该作用在任何实例上）；壳还没上报过时回退到主实例 + 标签索引门控，
+    /// 保持无壳场景（既有测试、非停靠宿主）行为不变。
+    /// </summary>
+    private TraceViewModel? ActiveTrace
+        => _activeTraceReported
+            ? _activeTraceViewModel
+            : (SelectedMainTabIndex == TraceTabIndex ? _traceViewModel : null);
+
+    private bool IsTraceTabActive => ActiveTrace is not null;
 
     // ====================================================================
     // 追踪页：Ctrl+P 暂停 / Ctrl+L 清空 / Ctrl+E 导出可见行
@@ -47,8 +80,8 @@ public sealed partial class AppShellViewModel
     [RelayCommand(CanExecute = nameof(IsTraceTabActive))]
     private void ToggleTracePause()
     {
-        if (!IsTraceTabActive) return;
-        _traceViewModel.IsPaused = !_traceViewModel.IsPaused;
+        if (ActiveTrace is not { } vm) return;
+        vm.IsPaused = !vm.IsPaused;
     }
 
     /// <summary>Ctrl+L：清空已采集的帧（不影响连接与过滤条件）。</summary>
@@ -56,22 +89,22 @@ public sealed partial class AppShellViewModel
     private void ClearTraceFrames()
     {
         if (!CanClearTraceFrames()) return;
-        _traceViewModel.ClearCommand.Execute(null);
+        ActiveTrace!.ClearCommand.Execute(null);
     }
 
-    private bool CanClearTraceFrames() => IsTraceTabActive && _traceViewModel.Entries.Count > 0;
+    private bool CanClearTraceFrames() => ActiveTrace is { Entries.Count: > 0 };
 
     /// <summary>Ctrl+E：导出当前可见行（与工具栏"导出 CSV"同一个命令，同一个 SaveFileDialog）。</summary>
     [RelayCommand(CanExecute = nameof(CanExportTraceCsv))]
     private void ExportTraceCsv()
     {
         if (!CanExportTraceCsv()) return;
-        _traceViewModel.ExportCsvCommand.Execute(null);
+        ActiveTrace!.ExportCsvCommand.Execute(null);
     }
 
     // 判据对齐真正的导出目标：命令导出的是**可见行**（EntriesView），不是缓冲区。
     // 过滤把可见行清零时按 Ctrl+E 应当无反应，而不是弹出一个"没东西可导"的空流程。
-    private bool CanExportTraceCsv() => IsTraceTabActive && _traceViewModel.EntriesView.Count > 0;
+    private bool CanExportTraceCsv() => ActiveTrace is { EntriesView.Count: > 0 };
 
     // ====================================================================
     // 回放页：←/→ 走帧、Ctrl+B 加书签

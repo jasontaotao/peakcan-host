@@ -51,6 +51,12 @@ public partial class AppShell : Window, IDisposable
     /// </summary>
     public IWorkspaceDockHost? DockHost { get; private set; }
 
+    /// <summary>2c：多实例目录工厂。null 时目录退回只服务主实例的退化工厂。</summary>
+    public Services.Trace.TraceInstanceFactory? TraceInstanceFactory { get; set; }
+
+    /// <summary>2c：扇出中枢。移除实例时要在这里注销。</summary>
+    public Services.Trace.TraceInstanceHub? TraceInstanceHub { get; set; }
+
     // Task 8：停靠树的三件套。视图创建一律走控制器（工厂不幂等，直接调工厂会建出
     // 两个 TraceView）；_dockModel 只是初始骨架，Task 9 会在保存前用真实树回写。
     private WorkspaceViewController? _viewController;
@@ -82,7 +88,9 @@ public partial class AppShell : Window, IDisposable
 
     // 2b：共享上下文与双向定位的接线。VM 不认识 context，适配器在这里订阅。
     private WorkspaceContext? _workspaceContext;
-    private TraceSelectionPublisher? _tracePublisher;
+    // 2c：每个 Trace 实例各自一个发布者——证据里的 viewInstanceId 必须区分实例（§3.9）。
+    private readonly Dictionary<string, TraceSelectionPublisher> _tracePublishers = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, TraceViewModel> _traceInstances = new(StringComparer.Ordinal);
     private SignalSelectionPublisher? _signalPublisher;
     private EvidenceLocator? _evidenceLocator;
     private readonly EvidenceSourceIdProvider _sourceIdProvider = new();
@@ -90,8 +98,9 @@ public partial class AppShell : Window, IDisposable
     /// <summary>测试探针：共享上下文；接线前为 null。</summary>
     internal WorkspaceContext? WorkspaceContext => _workspaceContext;
 
-    /// <summary>测试探针：Trace 侧发布者；接线前或被移除后为 null。</summary>
-    internal TraceSelectionPublisher? TraceSelectionPublisher => _tracePublisher;
+    /// <summary>测试探针：主 Trace 实例的发布者；接线前或被移除后为 null。</summary>
+    internal TraceSelectionPublisher? TraceSelectionPublisher
+        => _tracePublishers.TryGetValue("trace", out var publisher) ? publisher : null;
 
     /// <summary>测试探针：Signal 侧发布者；接线前或被移除后为 null。</summary>
     internal SignalSelectionPublisher? SignalSelectionPublisher => _signalPublisher;
@@ -230,8 +239,9 @@ public partial class AppShell : Window, IDisposable
     {
         _evidenceLocator?.Dispose();
         _evidenceLocator = null;
-        _tracePublisher?.Dispose();
-        _tracePublisher = null;
+        foreach (var publisher in _tracePublishers.Values) publisher.Dispose();
+        _tracePublishers.Clear();
+        _traceInstances.Clear();
         _signalPublisher?.Dispose();
         _signalPublisher = null;
         _workspaceContext = null;
@@ -328,9 +338,13 @@ public partial class AppShell : Window, IDisposable
         try
         {
             var restored = DockModel.Deserialize(json);
+            // 2c：先把实例→类型映射灌进控制器，prune / 并集 / 标题才能按类型解析。
+            AdoptPersistedInstances(state);
             // 版本降级：快照里可能残留当前目录没有的 id。先剪掉，避免留下无法关闭的空白锚点。
             PruneRestoredViewsOutsideCatalog(restored);
-            UnionMissingDockedViews(restored, shell);
+            // 2c §3.6：映射存在时它是**权威清单**——映射里没有的类型说明用户移除过它，
+            // 不能被并集补回来。映射缺失（2c 之前的旧文件）才走原来的并集兜底。
+            UnionMissingDockedViews(restored, shell, authoritative: state.InstanceTypes is { Length: > 0 });
 
             // 这里必须还没有任何附件（InitializeDockShell 已不再在启动时激活视图），
             // 否则 ApplyModel 会拒绝重建并抛错。
@@ -352,7 +366,52 @@ public partial class AppShell : Window, IDisposable
             shell.StatusMessage = DockRestoreFailure;
             // best effort：下次启动不再重复加载同一份坏数据。写盘失败由 store 自己记录日志。
             LayoutStateStore?.Set(state with { DockLayoutJson = null });
+            // 2c：快照没被采用，实例登记必须退回默认骨架那一批；
+            // 否则分配器里留着快照的实例，保存时会把它们写回盘上，下次启动被并集复活。
+            RegisterDefaultSkeletonInstances();
             return false;
+        }
+    }
+
+    /// <summary>
+    /// 2c §3.4：把持久化的实例→类型映射登记进控制器。没有这个映射，<c>trace#2</c>
+    /// 会在 <see cref="PruneRestoredViewsOutsideCatalog"/> 里被当成未知视图删掉。
+    /// 旧文件（字段为 null）没有多实例，只需登记单实例视图（ID 即类型 ID）。
+    /// <para>
+    /// <b>必须先清空再登记。</b><see cref="InitializeDockShell"/> 已为默认骨架登记过一批
+    /// 基础实例；那些登记描述的是**默认骨架**，而快照会整棵树替换掉它。不清空就会留下
+    /// 「分配器里有一个 trace，树里却没有」的幽灵实例，<c>SaveLayout</c> 再把它写回盘上，
+    /// 下次启动并集又把它复活——用户移除过的实例会自己回来。
+    /// </para>
+    /// </summary>
+    private void AdoptPersistedInstances(LayoutStateDto state)
+    {
+        if (_viewController is null || _viewRegistry is null) return;
+
+        _viewController.ResetInstances();
+
+        var persisted = InstanceTypeMap.Deserialize(state.InstanceTypes);
+        if (persisted.Count > 0)
+        {
+            foreach (var alloc in persisted)
+                _viewController.AdoptInstance(alloc.InstanceId, alloc.ViewTypeId, alloc.Ordinal);
+            return;
+        }
+
+        // 旧文件：目录里每个类型各有一个实例，ID 就是类型 ID（§5.1 约定）。
+        foreach (var descriptor in _viewRegistry.MenuItems())
+            _viewController.AdoptInstance(descriptor.ViewTypeId, descriptor.ViewTypeId, 1);
+    }
+
+    /// <summary>为当前停靠骨架里的每个视图登记实例（默认骨架与恢复失败回退都走这里）。</summary>
+    private void RegisterDefaultSkeletonInstances()
+    {
+        if (_viewController is null || _dockModel is null) return;
+        _viewController.ResetInstances();
+        foreach (var id in WorkspaceDockLayoutBuilder.FlattenIds(_dockModel.Root))
+        {
+            if (_viewController.ResolveTypeId(id) is not { } typeId) continue;
+            _viewController.AdoptInstance(id, typeId, ordinal: 1);
         }
     }
 
@@ -364,7 +423,8 @@ public partial class AppShell : Window, IDisposable
         // FlattenIds 返回新列表，循环中通过 Close 改树是安全的。
         foreach (var id in WorkspaceDockLayoutBuilder.FlattenIds(model.Root))
         {
-            if (!_viewRegistry.TryGet(id, out _)) model.Close(id);
+            // 2c：按实例→类型映射判断，不能直接拿实例 ID 查目录（trace#2 查不到）。
+            if (_viewController?.ResolveTypeId(id) is null) model.Close(id);
         }
     }
 
@@ -383,7 +443,7 @@ public partial class AppShell : Window, IDisposable
     /// 浮动视图不在快照里是 §8.3a 的既定边界，这里不把它重新并成停靠视图。
     /// </para>
     /// </summary>
-    private void UnionMissingDockedViews(DockModel model, AppShellViewModel shell)
+    private void UnionMissingDockedViews(DockModel model, AppShellViewModel shell, bool authoritative)
     {
         if (_viewRegistry is null) return;
 
@@ -393,8 +453,23 @@ public partial class AppShell : Window, IDisposable
 
             var id = descriptor.ViewTypeId;
             var present = WorkspaceDockLayoutBuilder.FlattenIds(model.Root);
-            if (present.Contains(id, StringComparer.Ordinal)) continue;
+            // 2c：按**类型**判断。树里已有 trace#2 时不得再补一个 trace
+            // （那会把用户移除过的实例复活）。
+            var alreadyPresent = present.Any(p => string.Equals(
+                _viewController?.ResolveTypeId(p), descriptor.ViewTypeId, StringComparison.Ordinal));
+            if (alreadyPresent) continue;
             if (!IsViewVisible(shell, descriptor)) continue;
+            // 2c §3.6：映射存在时它是权威清单。**只对多实例视图**生效——
+            // 单实例视图（trace 以外）没有「被全部移除」这种状态，映射里缺席只可能是
+            // 快照本身漏了它（浮动视图不在快照里），那正是并集要补回的。
+            // 多实例视图缺席映射 = 用户移除了它的全部实例，不得补回。
+            if (authoritative
+                && descriptor.InstancePolicy == ViewInstancePolicy.Multiple
+                && !_viewController!.Allocations.Any(a => string.Equals(
+                    a.ViewTypeId, descriptor.ViewTypeId, StringComparison.Ordinal)))
+            {
+                continue;
+            }
 
             if (model.Root is null)
             {
@@ -494,7 +569,10 @@ public partial class AppShell : Window, IDisposable
             SelectedRightTabIndex: shell.SelectedRightTabIndex,
             CompactTables: shell.IsCompactTables,
             VisibleMainTabs: shell.PersistedVisibleMainTabs(),
-            DockLayoutJson: _dockModel?.Serialize()));
+            DockLayoutJson: _dockModel?.Serialize(),
+            // 2c：实例→类型映射必须与停靠树一起保存，否则下次启动 trace#2 会被 prune 删掉。
+            InstanceTypes: InstanceTypeMap.Serialize(
+                _viewController?.Allocations ?? Array.Empty<InstanceAllocation>())));
     }
 
     /// <summary>旧右栏宽度字段的默认值（旧 XAML 的列宽 300px）。</summary>
@@ -618,7 +696,7 @@ public partial class AppShell : Window, IDisposable
 
         // Task 10：右栏已并入同一棵树，目录不再按 category 过滤——整份目录就是这棵树的骨架。
         // TestViewRegistry 只给测试用（注入必失败的工厂验证 §5.2 占位）；生产为 null。
-        _viewRegistry = TestViewRegistry ?? WorkspaceViewCatalog.Build(shell);
+        _viewRegistry = TestViewRegistry ?? WorkspaceViewCatalog.Build(shell, TraceInstanceFactory);
 
         var host = new AvalonDockWorkspaceHost(MainDock);
         DockHost = host;
@@ -627,8 +705,10 @@ public partial class AppShell : Window, IDisposable
 
         // 2b：共享上下文与双向定位的接线点。VM 不认识 context，适配器在这里订阅。
         _workspaceContext = new WorkspaceContext();
-        _tracePublisher = new TraceSelectionPublisher(
+        // 2c：主实例的发布者；其余实例在 EnsureInstanceWiring 里按需补建。
+        _tracePublishers["trace"] = new TraceSelectionPublisher(
             _workspaceContext, shell.TraceViewModel, _sourceIdProvider, "trace");
+        _traceInstances["trace"] = shell.TraceViewModel;
         _signalPublisher = new SignalSelectionPublisher(
             _workspaceContext, shell.SignalViewModel, _sourceIdProvider, "signal.data");
         _evidenceLocator = new EvidenceLocator(
@@ -648,6 +728,8 @@ public partial class AppShell : Window, IDisposable
         // §8.4：旧右栏像素宽度 → 默认骨架的分隔比例（有停靠快照时稍后会被快照替换）。
         ApplyLegacyRightPanelWidth(_dockModel);
         host.ApplyModel(_dockModel);
+        // 2c：默认骨架里的实例也必须有分配记录，否则第一次「新建追踪」会重复拿到 "trace"。
+        RegisterDefaultSkeletonInstances();
         // 标题 / 隐藏项 / 脏标记桥 / 激活订阅。恢复流程若替换骨架，会再走一遍这里。
         WireDockSkeleton(shell);
         SubscribeMainTabSelection(shell);
@@ -655,27 +737,70 @@ public partial class AppShell : Window, IDisposable
         // §3.7：VM 发激活意图，壳执行。多目标命令（ShowSignals）需要打开两个视图，
         // 单靠 SelectedRightTabIndex 只能激活一个。
         SubscribeViewActivation(shell);
+        // 2c：实例级动作（新建 / 移除 Trace）由 VM 发意图，壳执行。
+        shell.ViewInstanceRequested -= OnViewInstanceRequested;
+        shell.ViewInstanceRequested += OnViewInstanceRequested;
         // 首次激活留给 RestoreLayout 之后的 EnsureMainViewActivated：恢复停靠树必须
         // 在“还没有任何视图被 Attach”时进行，否则 ApplyModel 会拒绝重建骨架。
     }
 
     /// <summary>
-    /// 2b：视图被移除后释放它的发布者。当前 trace / signal.data 都是单例视图，
-    /// 移除即整个工作台不再有该来源；多实例（2c）改为按 viewInstanceId 分派。
+    /// 2c §3.6：视图被移除后释放它的全部实例级订阅。
+    /// <list type="bullet">
+    ///   <item>发布者（证据广播）</item>
+    ///   <item>帧接收（扇出中枢注销）</item>
+    ///   <item><c>DbcLoaded</c> 事件（原先只有 <c>+=</c>，不移除则实例无法回收）</item>
+    /// </list>
+    /// Hide 不触发这里——隐藏的实例还能唤回，订阅必须保留。
     /// </summary>
     private void OnViewInstanceRemoved(string viewInstanceId)
     {
-        switch (viewInstanceId)
+        var typeId = _viewController?.ResolveTypeId(viewInstanceId);
+
+        if (string.Equals(typeId, "trace", StringComparison.Ordinal))
         {
-            case "trace":
-                _tracePublisher?.Dispose();
-                _tracePublisher = null;
-                break;
-            case "signal.data":
-                _signalPublisher?.Dispose();
-                _signalPublisher = null;
-                break;
+            if (_tracePublishers.Remove(viewInstanceId, out var publisher)) publisher.Dispose();
+            if (_traceInstances.Remove(viewInstanceId, out var vm))
+            {
+                vm.DetachDbc();
+                TraceInstanceHub?.Unregister(vm);
+            }
+
+            if (string.Equals(
+                    (DataContext as AppShellViewModel)?.ActiveTraceInstanceId,
+                    viewInstanceId, StringComparison.Ordinal))
+            {
+                (DataContext as AppShellViewModel)?.SetActiveTraceInstance(null, null);
+            }
+
+            return;
         }
+
+        if (string.Equals(typeId, "signal.data", StringComparison.Ordinal))
+        {
+            _signalPublisher?.Dispose();
+            _signalPublisher = null;
+        }
+    }
+
+    /// <summary>
+    /// 2c §3.9：每个 Trace 实例各自一个发布者（证据里的 viewInstanceId 必须区分实例）。
+    /// 订阅挂在实例生命周期上，不挂 Loaded/Unloaded——浮动/停回会重复订阅。
+    /// </summary>
+    private void EnsureInstanceWiring(string viewInstanceId)
+    {
+        if (_workspaceContext is null) return;
+        if (!string.Equals(
+                _viewController?.ResolveTypeId(viewInstanceId), "trace", StringComparison.Ordinal)) return;
+        if (DockHost?.GetViewModel(viewInstanceId) is not TraceViewModel vm) return;
+
+        if (!_tracePublishers.ContainsKey(viewInstanceId))
+        {
+            _tracePublishers[viewInstanceId] = new TraceSelectionPublisher(
+                _workspaceContext, vm, _sourceIdProvider, viewInstanceId);
+        }
+
+        _traceInstances[viewInstanceId] = vm;
     }
 
     /// <summary>
@@ -722,9 +847,26 @@ public partial class AppShell : Window, IDisposable
     /// <summary>
     /// 首个「可见且登记在主停靠树里」的视图。隐藏项不能作为启动激活目标，
     /// 否则会为它新建一个窗格（骨架已被摘掉），隐藏标签又冒出来。
+    /// <para>
+    /// <b>2c：优先返回树里**已存在**的实例</b>。只按 <see cref="AppShellViewModel.MainTabs"/>
+    /// 的类型 ID 返回会凭空建出实例——快照里只有 <c>trace#2</c>（用户移除过基础实例）时，
+    /// 这里返回 <c>trace</c> 就会把它复活，与并集的「按类型判断」互相打架。
+    /// </para>
     /// </summary>
     private string? FirstVisibleMainViewId(AppShellViewModel shell)
     {
+        // 先看停靠树：类型匹配、且该实例在树里，就直接用它。
+        if (MainDock.Layout is { } layout)
+        {
+            foreach (var anchorable in layout.Descendents().OfType<LayoutAnchorable>())
+            {
+                if (anchorable.ContentId is not { Length: > 0 } id) continue;
+                if (_viewController?.ResolveTypeId(id) is not { } typeId) continue;
+                if (!IsMainViewVisible(shell, typeId)) continue;
+                return id;
+            }
+        }
+
         for (var i = 0; i < shell.MainTabs.Count; i++)
         {
             var tab = shell.MainTabs[i];
@@ -836,12 +978,14 @@ public partial class AppShell : Window, IDisposable
 
         foreach (var anchorable in MainDock.Layout.Descendents().OfType<LayoutAnchorable>())
         {
-            if (anchorable.ContentId is { Length: > 0 } id
-                && _viewRegistry.TryGet(id, out var descriptor)
-                && descriptor is not null)
-            {
-                anchorable.Title = descriptor.Title;
-            }
+            if (anchorable.ContentId is not { Length: > 0 } id) continue;
+
+            // 2c：按实例→类型映射取标题；同类型第二个实例带序号（「追踪 2」）。
+            if (_viewController?.ResolveTypeId(id) is not { } typeId) continue;
+            if (_viewRegistry.TryGet(typeId, out var descriptor) != true || descriptor is null) continue;
+
+            var ordinal = _viewController.TryGetOrdinal(id, out var o) ? o : 1;
+            anchorable.Title = ordinal <= 1 ? descriptor.Title : $"{descriptor.Title} {ordinal}";
         }
     }
 
@@ -978,7 +1122,8 @@ public partial class AppShell : Window, IDisposable
         if (sender is not LayoutAnchorable { IsSelected: true, ContentId: { Length: > 0 } id }) return;
         if (DataContext is not AppShellViewModel shell) return;
         if (_viewController is null || _viewRegistry is null) return;
-        if (!_viewRegistry.TryGet(id, out _)) return;
+        // 2c：按实例→类型映射判断（trace#2 不在目录里，直接查会漏）。
+        if (_viewController.ResolveTypeId(id) is null) return;
 
         // 内容缺失就补上。已在 Visible 的视图这一步是空操作。
         ActivateMainView(id);
@@ -1078,14 +1223,25 @@ public partial class AppShell : Window, IDisposable
     private void OnViewActivated(string viewTypeId) => ActivateMainView(viewTypeId);
 
     /// <summary>激活停靠树里的视图（主区域与右栏共用同一条路径）。</summary>
-    private void ActivateMainView(string viewTypeId)
+    private void ActivateMainView(string viewInstanceIdOrTypeId)
     {
         if (_viewController is null || _viewRegistry is null || DockHost is null) return;
-        if (!_viewRegistry.TryGet(viewTypeId, out _)) return;
+        // 2c：参数可能是实例 ID（trace#2），也可能是类型 ID（trace —— 主标签索引桥接、
+        // 菜单命令都按类型 ID 走）。类型 ID 且树里已有该类型的实例时，激活那个实例，
+        // 不能凭空新建——否则「用户移除过基础实例、只留 trace#2」会被这里复活。
+        var viewInstanceId = ResolveInstanceForActivation(viewInstanceIdOrTypeId);
+        if (viewInstanceId is null) return;
 
         try
         {
-            _viewController.Activate(viewTypeId);
+            _viewController.Activate(viewInstanceId);
+            // 2c §3.9：激活可能刚刚物化了一个实例（恢复路径只登记映射、不建 VM，
+            // VM 是首次激活时由工厂建的）。发布者必须在这里补建——只在「新建」路径
+            // 挂 EnsureInstanceWiring 的话，恢复出来的 trace#2 点开后没有发布者，
+            // 在它里面选中帧不会广播，2b 的 Trace→Signal 定位对它静默失效。
+            EnsureInstanceWiring(viewInstanceId);
+            // 2c §3.5：激活成功后上报活动 Trace 实例，快捷键据此分派。
+            ReportActiveTraceInstance(viewInstanceId);
         }
         catch (Exception ex)
         {
@@ -1094,9 +1250,157 @@ public partial class AppShell : Window, IDisposable
             // 这里是显式调用，必须自己接住并**上报**：构造失败时控制器已记为 Failed
             // （下次激活会重试）；而 _host.Activate 抛异常时控制器**不改状态**（仍
             // Visible、真实视图仍挂载），ReportActivationFailure 不写占位——见其实现。
-            ReportActivationFailure(viewTypeId, ex);
+            ReportActivationFailure(viewInstanceId, ex);
             return;
         }
+    }
+
+    private void OnViewInstanceRequested(ViewInstanceRequestKind kind)
+    {
+        switch (kind)
+        {
+            case ViewInstanceRequestKind.AddTrace:
+                AddTraceInstance();
+                return;
+            case ViewInstanceRequestKind.RemoveActiveTrace:
+                RemoveActiveTraceInstance();
+                return;
+        }
+    }
+
+    /// <summary>
+    /// 2c：新建一个 trace 实例。先分配 ID（失败直接显示原因），再物化并激活；
+    /// 物化失败要释放预留，不占名额（§3.3）。
+    /// </summary>
+    internal void AddTraceInstance()
+    {
+        if (DataContext is not AppShellViewModel shell) return;
+        if (_viewController is null) return;
+
+        if (!_viewController.TryAddInstance("trace", out var instanceId, out var rejection))
+        {
+            // §3.1：拒绝原因必须明确给到用户，不得静默忽略。
+            shell.StatusMessage = rejection ?? "无法新建追踪实例";
+            return;
+        }
+
+        try
+        {
+            _viewController.Activate(instanceId);
+        }
+        catch (Exception ex)
+        {
+            _viewController.ReleaseInstance(instanceId);
+            ReportActivationFailure(instanceId, ex);
+            return;
+        }
+
+        EnsureInstanceWiring(instanceId);
+        WireDockSkeleton(shell);
+        ReportActiveTraceInstance(instanceId);
+    }
+
+    /// <summary>2c：移除当前活动的追踪实例（显式 Remove，不是 Hide）。</summary>
+    internal void RemoveActiveTraceInstance()
+    {
+        if (DataContext is not AppShellViewModel shell) return;
+        if (_viewController is null) return;
+        if (shell.ActiveTraceInstanceId is not { Length: > 0 } instanceId) return;
+
+        try
+        {
+            // 显式移除：策略覆盖为 Remove，与「关闭按钮 = 隐藏」区分开（§3.6）。
+            _viewController.TryClose(instanceId, _ => true, ViewClosePolicy.Remove());
+        }
+        catch (Exception ex)
+        {
+            ReportActivationFailure(instanceId, ex);
+            return;
+        }
+
+        WireDockSkeleton(shell);
+        shell.SetActiveTraceInstance(null, null);
+    }
+
+    /// <summary>测试接缝：与生产命令走同一条路径。</summary>
+    internal void AddTraceInstanceForTest() => AddTraceInstance();
+
+    internal void SetActiveTraceInstanceForTest(string instanceId, TraceViewModel vm)
+        => (DataContext as AppShellViewModel)?.SetActiveTraceInstance(instanceId, vm);
+
+    /// <summary>
+    /// 2c §3.5：把「当前活动的 Trace 实例」告诉 VM，快捷键据此分派。
+    /// <para>
+    /// <b>只有主区域视图的激活才改变这个状态。</b>右栏激活必须完全不动它：
+    /// 启动时 <see cref="EnsureRightViewActivated"/> 无条件激活一次右栏视图（send 或
+    /// 持久化的右侧选中项），而主区域此时正显示 Trace。若右栏激活也上报，
+    /// 启动后 Ctrl+P/L/E 会立刻全部失效——主区域明明就是 Trace。
+    /// 同一个问题还会在每次点「信号」「发送」等右栏菜单后复现。
+    /// </para>
+    /// </summary>
+    private void ReportActiveTraceInstance(string viewInstanceId)
+    {
+        if (DataContext is not AppShellViewModel shell) return;
+
+        // 右栏视图：不改变「活动 Trace 实例」。主区域的可见视图没变，快捷键对象就不该变。
+        var typeId = _viewController?.ResolveTypeId(viewInstanceId);
+        if (typeId is not null
+            && _viewRegistry?.TryGet(typeId, out var descriptor) == true
+            && descriptor is { Category: WorkspaceDockLayoutBuilder.RightCategory })
+        {
+            return;
+        }
+
+        if (string.Equals(typeId, "trace", StringComparison.Ordinal)
+            && DockHost?.IsAttached(viewInstanceId) == true
+            && DockHost.GetViewModel(viewInstanceId) is TraceViewModel vm)
+        {
+            shell.SetActiveTraceInstance(viewInstanceId, vm);
+            return;
+        }
+
+        shell.SetActiveTraceInstance(null, null);
+    }
+
+    /// <summary>
+    /// 2c：把「激活意图」解析成具体实例 ID。
+    /// <list type="bullet">
+    ///   <item>参数是已登记的实例 ID → 原样返回。</item>
+    ///   <item>参数是类型 ID 且树里已有该类型的实例 → 返回那个实例（优先未隐藏的）。</item>
+    ///   <item>参数是类型 ID 但树里没有 → 原样返回，由 Materialize 建首个实例。</item>
+    ///   <item>未知 → null。</item>
+    /// </list>
+    /// </summary>
+    private string? ResolveInstanceForActivation(string instanceIdOrTypeId)
+    {
+        if (_viewController is null) return null;
+
+        // 已登记的实例（trace / trace#2 / dbc …）直接可用。
+        if (_viewController.ResolveTypeId(instanceIdOrTypeId) is { } mappedType
+            && _viewController.TryGetOrdinal(instanceIdOrTypeId, out _))
+        {
+            return instanceIdOrTypeId;
+        }
+
+        if (_viewController.ResolveTypeId(instanceIdOrTypeId) is null) return null;
+
+        // 类型 ID：在停靠树里找该类型的已有实例。
+        var candidates = MainDock.Layout?.Descendents().OfType<LayoutAnchorable>()
+            .Select(a => a.ContentId)
+            .Where(id => id is { Length: > 0 })
+            .Where(id => string.Equals(
+                _viewController.ResolveTypeId(id!), instanceIdOrTypeId, StringComparison.Ordinal))
+            .ToList();
+
+        if (candidates is { Count: > 0 })
+        {
+            // 优先当前可见（未在自动隐藏区）的实例；否则取第一个。
+            var visible = candidates.FirstOrDefault(id => FindAnchorable(id!)?.IsVisible == true);
+            return visible ?? candidates[0];
+        }
+
+        // 树里没有该类型的实例：交给 Materialize 建首个。
+        return instanceIdOrTypeId;
     }
 
     internal void ReportActivationFailure(string viewTypeId, Exception ex)
@@ -1145,14 +1449,19 @@ public partial class AppShell : Window, IDisposable
     /// <see cref="ViewDescriptor"/>（§4.1 的目录职责），届时撤掉这个 switch。
     /// 新增视图必须同时改这里，否则会静默落到默认 <c>Hide</c>。
     /// </summary>
-    private static ViewClosePolicy ResolveClosePolicy(string viewInstanceId) => viewInstanceId switch
-    {
-        // §5.4 典型组合：Trace 隐藏；Replay/Script 移除且停领域任务并确认。
-        "trace" => ViewClosePolicy.Hide(),
-        "replay" => ViewClosePolicy.RemoveWithStopAndConfirm(),
-        "script" => ViewClosePolicy.RemoveWithStopAndConfirm(),
-        _ => ViewClosePolicy.Hide(),
-    };
+    /// <summary>
+    /// 2c：关闭策略按**类型**解析（<c>trace#2</c> 不是 <c>"trace"</c>，直接 switch 会落默认）。
+    /// </summary>
+    private ViewClosePolicy ResolveClosePolicy(string viewInstanceId)
+        => _viewController?.ResolveTypeId(viewInstanceId) switch
+        {
+            // §5.4 典型组合：Trace 隐藏；Replay/Script 移除且停领域任务并确认。
+            // Trace 的「移除」走显式命令（TryClose 的 policyOverride），不走这里。
+            "trace" => ViewClosePolicy.Hide(),
+            "replay" => ViewClosePolicy.RemoveWithStopAndConfirm(),
+            "script" => ViewClosePolicy.RemoveWithStopAndConfirm(),
+            _ => ViewClosePolicy.Hide(),
+        };
 
     private static void DomainStopForClose()
     {

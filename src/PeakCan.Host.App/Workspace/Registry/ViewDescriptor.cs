@@ -46,5 +46,7 @@ public sealed record ViewDescriptor(
     ViewCapability Capabilities,
     ViewInstancePolicy InstancePolicy,
     DefaultPlacement DefaultPlacement,
-    Func<ViewInstance> Factory,
+    // 2c：工厂接收实例 ID——多实例视图必须按 ID 建各自的 ViewModel（§3.3）。
+    // 单实例视图忽略该参数（实例 ID 等于类型 ID，§5.1）。
+    Func<string, ViewInstance> Factory,
     int MenuOrder = 0);

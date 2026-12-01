@@ -167,7 +167,8 @@ public partial class AppHostBuilder
             new DbcDecodeBackgroundService(
                 sp.GetRequiredService<DbcService>(),
                 sp.GetRequiredService<SignalViewModel>(),
-                sp.GetRequiredService<TraceViewModel>(),
+                // 2c：解码结果分发给全部实例（§3.2 第 2 条），不再只填一个 VM。
+                sp.GetRequiredService<PeakCan.Host.App.Services.Trace.TraceInstanceHub>(),
                 sp.GetRequiredService<LiveFrameSlot>(),
                 sp.GetRequiredService<ILogger<DbcDecodeBackgroundService>>()));
         builder.Services.AddHostedService(sp => sp.GetRequiredService<DbcDecodeBackgroundService>());

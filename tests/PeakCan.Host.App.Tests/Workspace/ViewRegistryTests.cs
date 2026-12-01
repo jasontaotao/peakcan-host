@@ -19,7 +19,7 @@ public sealed class ViewRegistryTests
         new(id, $"标题-{id}", category,
             ViewCapability.Offline | ViewCapability.ReadOnly,
             ViewInstancePolicy.Single, DefaultPlacement.Docked,
-            () => new ViewInstance(new object(), new object()),
+            _ => new ViewInstance(new object(), new object()),
             MenuOrder: order);
 
     [Fact]
@@ -83,12 +83,12 @@ public sealed class ViewRegistryTests
         registry.Register(new ViewDescriptor(
             "trace", "追踪", "main", ViewCapability.None,
             ViewInstancePolicy.Single, DefaultPlacement.Docked,
-            () => { calls++; return new ViewInstance(new object(), new object()); }));
+            _ => { calls++; return new ViewInstance(new object(), new object()); }));
 
         registry.TryGet("trace", out var descriptor);
         calls.Should().Be(0, "目录只描述工厂，不得在注册或查询时创建视图（懒加载前提）");
 
-        _ = descriptor!.Factory();
+        _ = descriptor!.Factory("trace");
         calls.Should().Be(1);
     }
 
@@ -137,8 +137,8 @@ public sealed class ViewRegistryTests
         // 工厂会实例化 UserControl：必须在 STA + 生产资源字典下调用。
         var (dataVm, graphicsVm) = RunStaWithViewResources(() =>
         {
-            var d = data.Factory();
-            var g = graphics.Factory();
+            var d = data.Factory("signal.data");
+            var g = graphics.Factory("signal.graphics");
             return (d.ViewModel, g.ViewModel);
         });
 

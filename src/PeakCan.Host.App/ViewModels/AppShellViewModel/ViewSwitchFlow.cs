@@ -69,6 +69,17 @@ public sealed partial class AppShellViewModel
     [RelayCommand]
     private void ShowSignalGraphics() => ViewActivated?.Invoke("signal.graphics");
 
+    /// <summary>2c §3.1：再开一个追踪实例。上限与拒绝原因由控制器给出。</summary>
+    [RelayCommand]
+    private void AddTraceInstance() => RaiseViewInstanceRequested(ViewInstanceRequestKind.AddTrace);
+
+    /// <summary>2c §3.6：把当前活动的追踪实例从工作区移除（区别于隐藏）。</summary>
+    [RelayCommand(CanExecute = nameof(CanRemoveActiveTraceInstance))]
+    private void RemoveActiveTraceInstance()
+        => RaiseViewInstanceRequested(ViewInstanceRequestKind.RemoveActiveTrace);
+
+    private bool CanRemoveActiveTraceInstance() => ActiveTraceInstanceId is not null;
+
     [RelayCommand]
     private void ShowStats()
     {

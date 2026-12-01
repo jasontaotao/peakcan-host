@@ -17,7 +17,10 @@ public sealed record LayoutStateDto(
     [property: JsonPropertyName("visibleMainTabs")] string? VisibleMainTabs = null,
     // 停靠树快照（§5.3）。null = 旧版 layout.json 或首次启动，走目录默认布局。
     // 注意：本字段是布局快照，不是 §8 的版本化工作区文件（§8.3a）。
-    [property: JsonPropertyName("dockLayout")] string? DockLayoutJson = null);
+    [property: JsonPropertyName("dockLayout")] string? DockLayoutJson = null,
+    // 2c：实例 → 类型映射（子 spec §3.3/§3.4）。null = 旧文件或没有多实例。
+    // 没有它，恢复时 trace#2 会被 prune 当成未知视图静默删掉。
+    [property: JsonPropertyName("instanceTypes")] string? InstanceTypes = null);
 
 /// <summary>P2-6: AppShell 内布局持久化（右栏宽 / 主右 tab 选中项）到
 /// <c>%APPDATA%/PeakCan.Host/layout.json</c>。镜像 <see cref="WindowStateStore"/>

@@ -18,6 +18,7 @@ using PeakCan.Host.App.ViewModels;
 using PeakCan.Host.App.Workspace.Docking;
 using PeakCan.Host.App.Workspace.Registry;
 using PeakCan.Host.App.Workspace.Wpf;
+using PeakCan.HIL.Core;
 using Xunit;
 
 namespace PeakCan.Host.App.Tests.Views;
@@ -247,12 +248,26 @@ public sealed class AppShellDockShellTests
         NullLogger<LayoutStateStore>.Instance,
         Path.Combine(Path.GetTempPath(), $"dock-restore-{Guid.NewGuid():N}.json"));
 
-    private static AppShell NewShell(LayoutStateStore store) => new()
+    /// <summary>
+    /// 2c：多实例测试必须给真实工厂与扇出中枢；不给就退回只服务主实例的退化工厂，
+    /// 第二条 trace 会在目录工厂里显式抛错（那正是退化工厂的设计意图）。
+    /// </summary>
+    private static AppShell NewShell(LayoutStateStore store, AppShellViewModel? vm = null)
     {
-        WindowStateStore = null,
-        LayoutStateStore = store,
-        DataContext = AppShellViewModelTests.NewVm(),
-    };
+        var shellVm = vm ?? AppShellViewModelTests.NewVm();
+        var hub = new PeakCan.Host.App.Services.Trace.TraceInstanceHub();
+        hub.Register(shellVm.TraceViewModel);
+        return new AppShell
+        {
+            WindowStateStore = null,
+            LayoutStateStore = store,
+            DataContext = shellVm,
+            TraceInstanceHub = hub,
+            TraceInstanceFactory = new PeakCan.Host.App.Services.Trace.TraceInstanceFactory(
+                new PeakCan.Host.App.Services.DbcService(NullLogger<PeakCan.Host.App.Services.DbcService>.Instance),
+                secOcJoiner: null, hub, shellVm.TraceViewModel),
+        };
+    }
 
     private static void ShowShell(AppShell shell)
     {
@@ -266,6 +281,447 @@ public sealed class AppShellDockShellTests
             .OfType<LayoutAnchorable>()
             .Select(a => a.ContentId!)
             .ToList();
+
+    // ---- 2c：新建 / 移除入口（§3.1 / §3.6 / §9.1#19）----
+
+    private static CanFrame Frame(uint id)
+        => new(new CanId(id, FrameFormat.Standard), new byte[] { 0x01 },
+               FrameFlags.None, new ChannelId(0x51),
+               Timestamp.FromMicroseconds(1_000_000UL));
+
+    private static List<string> TraceIds(AppShell shell)
+        => DockedIds(shell)
+            .Where(id => id == "trace" || id.StartsWith("trace#", StringComparison.Ordinal))
+            .ToList();
+
+    /// <summary>
+    /// 2c §3.1 / §9.2#5：可以从菜单再开一个 Trace；第 5 个被拒绝并给出可读原因。
+    /// </summary>
+    [Fact]
+    public void Adding_Trace_Instances_Stops_At_The_Limit_With_A_Readable_Reason()
+    {
+        RunSta(() =>
+        {
+            var shell = NewShell(NewStore());
+            try
+            {
+                ShowShell(shell);
+
+                for (var i = 0; i < 3; i++) shell.AddTraceInstanceForTest();
+
+                TraceIds(shell).Should().HaveCount(4,
+                    "默认骨架里已有一个 trace，再加三个正好到上限");
+
+                shell.AddTraceInstanceForTest();
+
+                TraceIds(shell).Should().HaveCount(4, "第 5 个必须被拒绝");
+                (shell.DataContext as AppShellViewModel)!.StatusMessage
+                    .Should().Contain("4", "拒绝原因必须能直接显示给用户（§3.1 不得静默忽略）");
+            }
+            finally { shell.Close(); }
+        });
+    }
+
+    /// <summary>2c §9.1#19：两个实例的过滤互不影响。</summary>
+    [Fact]
+    public void Two_Instances_Keep_Independent_Filters()
+    {
+        RunSta(() =>
+        {
+            var shell = NewShell(NewStore());
+            try
+            {
+                ShowShell(shell);
+                shell.AddTraceInstanceForTest();
+
+                var a = (TraceViewModel)shell.DockHost!.GetViewModel("trace");
+                var b = (TraceViewModel)shell.DockHost!.GetViewModel("trace#2");
+                a.Should().NotBeSameAs(b, "每个实例必须有自己的 VM 与行缓冲");
+
+                a.AppendBatchCore(new[] { Frame(0x100), Frame(0x200) });
+                b.AppendBatchCore(new[] { Frame(0x100), Frame(0x200) });
+
+                // ShowOnlyThisId → TryRebuildSpec → ApplyActiveSpec 内同步 Refresh()，
+                // 断言前无需 pump（2b 已用探针证明 Refresh 是同步的）。
+                a.ShowOnlyThisIdCommand.Execute(a.Entries[0]);
+
+                a.EntriesView.Count.Should().Be(1);
+                b.EntriesView.Count.Should().Be(2, "实例 B 的过滤不得被 A 影响（§9.1#19）");
+            }
+            finally { shell.Close(); }
+        });
+    }
+
+    /// <summary>
+    /// 2c §9.2#5 的进程内版本：移除其中一个实例后，另一个的行缓冲与过滤原封不动。
+    /// </summary>
+    [Fact]
+    public void Removing_One_Instance_Leaves_The_Other_Untouched()
+    {
+        RunSta(() =>
+        {
+            var shell = NewShell(NewStore());
+            try
+            {
+                ShowShell(shell);
+                shell.AddTraceInstanceForTest();
+
+                var a = (TraceViewModel)shell.DockHost!.GetViewModel("trace");
+                var b = (TraceViewModel)shell.DockHost!.GetViewModel("trace#2");
+                a.AppendBatchCore(new[] { Frame(0x100), Frame(0x200) });
+                b.AppendBatchCore(new[] { Frame(0x100), Frame(0x200) });
+                b.ShowOnlyThisIdCommand.Execute(b.Entries[0]);
+                b.EntriesView.Count.Should().Be(1);
+
+                shell.SetActiveTraceInstanceForTest("trace#2", b);
+                shell.RemoveActiveTraceInstance();
+
+                TraceIds(shell).Should().Equal("trace");
+                a.Entries.Should().HaveCount(2, "另一个实例的行缓冲不得被清空");
+                a.EntriesView.Count.Should().Be(2, "另一个实例的过滤不得被重置");
+            }
+            finally { shell.Close(); }
+        });
+    }
+
+    /// <summary>
+    /// §9.1#24：移除 <c>trace#2</c> 后必须从扇出中枢注销。
+    /// <para>
+    /// 上面那条「另一个实例不受影响」只断言幸存者，看不出被移除的实例还在不在收帧——
+    /// 实测就漏了：<c>CompleteRemoval</c> 先 <c>_allocator.Release</c> 再发
+    /// <c>ViewInstanceRemoved</c>，壳里的 <c>ResolveTypeId("trace#2")</c> 因此返回 null，
+    /// 整个清理分支被跳过。旧实例继续每 200 ms 收一批帧，直到会话结束。
+    /// </para>
+    /// </summary>
+    [Fact]
+    public void Removing_An_Instance_Unregisters_It_From_The_FanOut()
+    {
+        RunSta(() =>
+        {
+            var shell = NewShell(NewStore());
+            try
+            {
+                ShowShell(shell);
+                shell.AddTraceInstanceForTest();
+
+                var b = (TraceViewModel)shell.DockHost!.GetViewModel("trace#2");
+                shell.TraceInstanceHub!.Instances.Should().Contain(b,
+                    "前置：新建后 trace#2 必须在扇出中枢里");
+
+                shell.SetActiveTraceInstanceForTest("trace#2", b);
+                shell.RemoveActiveTraceInstance();
+
+                shell.TraceInstanceHub!.Instances.Should().NotContain(b,
+                    "移除后必须注销帧接收，否则旧实例继续收帧、继续占内存（§3.6）");
+            }
+            finally { shell.Close(); }
+        });
+    }
+
+    /// <summary>
+    /// 2c §3.9：恢复出来的 <c>trace#2</c> 首次点开时也要接上发布者。
+    /// <para>
+    /// 恢复路径只登记「实例 → 类型」映射，不建 VM；VM 是在首次激活时由工厂建的。
+    /// 而 <c>EnsureInstanceWiring</c> 原先只挂在「新建」路径上，恢复出来的实例点开后
+    /// 没有发布者——在 <c>trace#2</c> 里选中一帧不会向共享上下文广播，
+    /// 2b 的 Trace→Signal 定位对这个实例静默不存在。
+    /// </para>
+    /// </summary>
+    [Fact]
+    public void Restored_Secondary_Instance_Publishes_Selection_After_First_Open()
+    {
+        RunSta(() =>
+        {
+            var store = NewStore();
+            store.Set(new LayoutStateDto(300, 0, 0,
+                DockLayoutJson: TwoTraceJson(), InstanceTypes: TwoTraceTypeMap()));
+
+            var shell = NewShell(store);
+            try
+            {
+                ShowShell(shell);
+
+                // 恢复后 trace#2 还没物化（只有停靠骨架）。点开它 → 工厂建 VM。
+                var anchorable = shell.MainDock.Layout!.Descendents()
+                    .OfType<LayoutAnchorable>()
+                    .Single(a => a.ContentId == "trace#2");
+                anchorable.IsSelected = true;
+                Pump();
+
+                var vm = (TraceViewModel)shell.DockHost!.GetViewModel("trace#2");
+                vm.AppendBatchCore(new[] { Frame(0x321) });
+                vm.SelectedEntry = vm.Entries[0];
+
+                shell.WorkspaceContext!.SelectedEvidence.Should().NotBeNull(
+                    "恢复出来的实例点开后必须接上发布者，否则选中帧不广播（2b 的定位对它失效）");
+                shell.WorkspaceContext.SelectedEvidence!.ViewInstanceId.Should().Be("trace#2",
+                    "证据必须带实例 ID，不能冒充基础实例");
+            }
+            finally { shell.Close(); }
+        });
+    }
+
+    /// <summary>
+    /// 2c：移除基础实例 <c>trace</c> 后再打开，它必须重新回到扇出中枢。
+    /// <para>
+    /// 移除会 <c>hub.Unregister(primary)</c>。而工厂的 <c>Create("trace")</c> 直接返回
+    /// 主 VM、不重新注册——于是重新打开后表格永远停在旧内容：视图正常、无异常、
+    /// 就是不再收帧。这正是计划里点名的头号失败形态。
+    /// </para>
+    /// </summary>
+    [Fact]
+    public void Reopening_The_Base_Trace_Rejoins_The_FanOut()
+    {
+        RunSta(() =>
+        {
+            var shell = NewShell(NewStore());
+            try
+            {
+                ShowShell(shell);
+
+                var primary = (TraceViewModel)shell.DockHost!.GetViewModel("trace");
+                shell.SetActiveTraceInstanceForTest("trace", primary);
+                shell.RemoveActiveTraceInstance();
+                shell.TraceInstanceHub!.Instances.Should().NotContain(primary,
+                    "前置：移除后主实例必须已注销");
+
+                // 用户从菜单/快捷键重新打开追踪（按类型 ID 走）。
+                shell.DataContext.As<AppShellViewModel>().ShowTraceCommand.Execute(null);
+                Pump();
+
+                shell.TraceInstanceHub!.Instances.Should().Contain(primary,
+                    "重新打开后必须重新注册，否则视图正常但永远不再收帧");
+            }
+            finally { shell.Close(); }
+        });
+    }
+
+    /// <summary>
+    /// §3.6「从工作区移除 → 不占布局位置」：把唯一的 Trace 移除后重启，它不得被并集复活。
+    /// <para>
+    /// 并集规则本意是「快照漏掉可见视图（浮动视图不在快照里）时补回来」。但用户显式移除
+    /// 一个视图时，快照里也没有它，两种情形在旧逻辑里长得一样。2c 有了
+    /// <c>instanceTypes</c> 映射后可以区分：**映射存在就以映射为准**——映射里没有的类型
+    /// 说明用户移除过它，不得补回；映射缺失（旧格式文件）才走原来的并集。
+    /// </para>
+    /// <para>
+    /// 这里走真实往返：移除 → Close 触发 SaveLayout → 用同一份 store 新开壳。
+    /// </para>
+    /// </summary>
+    [Fact]
+    public void Removed_Trace_Does_Not_Come_Back_After_Restart()
+    {
+        var store = NewStore();
+
+        RunSta(() =>
+        {
+            var shell = NewShell(store);
+            try
+            {
+                ShowShell(shell);
+                var primary = (TraceViewModel)shell.DockHost!.GetViewModel("trace");
+                shell.SetActiveTraceInstanceForTest("trace", primary);
+                shell.RemoveActiveTraceInstance();
+
+                TraceIds(shell).Should().BeEmpty("前置：移除后树里不该再有 trace");
+            }
+            finally { shell.Close(); }   // Closing → SaveLayout → 映射里没有 trace
+        });
+
+        RunSta(() =>
+        {
+            var restarted = NewShell(store);
+            try
+            {
+                ShowShell(restarted);
+                TraceIds(restarted).Should().BeEmpty(
+                    "用户移除过 Trace，重启后不得被并集规则复活（§3.6）");
+            }
+            finally { restarted.Close(); }
+        });
+    }
+
+    /// <summary>
+    /// §9.1#22：启动后主区域显示 Trace 时，快捷键必须立刻可用。
+    /// <para>
+    /// 启动路径里 <c>EnsureRightViewActivated</c> 会无条件激活一次右栏视图（send 或
+    /// 持久化的右侧选中项）。如果「右栏激活」也上报「没有活动 Trace」，
+    /// 启动后 Ctrl+P/L/E 会全部失效——主区域明明就停在追踪页。
+    /// 同一个问题在每次点右栏菜单（信号 / 发送 / 统计）后复现。
+    /// </para>
+    /// </summary>
+    [Fact]
+    public void Trace_Shortcuts_Work_After_Startup_Even_Though_The_Right_Panel_Was_Activated()
+    {
+        RunSta(() =>
+        {
+            var shell = NewShell(NewStore());
+            try
+            {
+                ShowShell(shell);
+
+                var shellVm = (AppShellViewModel)shell.DataContext;
+                shellVm.SelectedMainTabIndex.Should().Be(0, "前置：主区域停在追踪页");
+
+                // CanClear 还要求缓冲区非空，所以先喂一帧，再断言快捷键对象解析得到。
+                var primary = (TraceViewModel)shell.DockHost!.GetViewModel("trace");
+                primary.AppendBatchCore(new[] { Frame(0x100) });
+
+                shellVm.ClearTraceFramesCommand.CanExecute(null).Should().BeTrue(
+                    "启动后主区域就是 Trace，Ctrl+L 必须可用——右栏的程序化激活不得清掉活动实例");
+
+                // 用户点了右栏菜单（信号），主区域仍是 Trace，快捷键应继续可用。
+                shellVm.ShowSignalsCommand.Execute(null);
+                Pump();
+                shellVm.ClearTraceFramesCommand.CanExecute(null).Should().BeTrue(
+                    "打开右栏视图不改变主区域显示，Ctrl+L 仍应作用于 Trace");
+            }
+            finally { shell.Close(); }
+        });
+    }
+
+    /// <summary>
+    /// 版本降级：<c>instanceTypes</c> 里记着一个当前目录已不存在的类型时，prune 仍必须剪掉它。
+    /// <para>
+    /// 2c 把 prune 的判据从「按原始 ID 查目录」改成「按映射解析出类型再查目录」。
+    /// 而 <c>ResolveTypeId</c> 直接返回分配器里的映射、**不回查目录**——于是映射里
+    /// 只要有这个类型，prune 就认为它合法，空白锚点留了下来。旧代码按原始 ID 查目录，
+    /// 打不中这个洞。这正是 prune 注释里点名要防的「不可关闭的空白锚点」。
+    /// </para>
+    /// </summary>
+    [Fact]
+    public void Restore_Prunes_Persisted_Instances_Whose_Type_Left_The_Catalog()
+    {
+        RunSta(() =>
+        {
+            var model = new DockModel();
+            model.AddView("trace", target: null, DockSide.Center);
+            model.AddView("dbc", target: "trace", DockSide.Right);
+            model.AddView("ghost.panel#2", target: "dbc", DockSide.Right);
+
+            var store = NewStore();
+            store.Set(new LayoutStateDto(300, 0, 0,
+                DockLayoutJson: model.Serialize(),
+                // 降级前的构建把 ghost.panel 记进了映射；当前构建已没有这个类型。
+                InstanceTypes: InstanceTypeMap.Serialize(new[]
+                {
+                    new InstanceAllocation("trace", "trace", 1),
+                    new InstanceAllocation("dbc", "dbc", 1),
+                    new InstanceAllocation("ghost.panel#2", "ghost.panel", 2),
+                })));
+
+            var shell = NewShell(store);
+            try
+            {
+                ShowShell(shell);
+                DockedIds(shell).Should().NotContain("ghost.panel#2",
+                    "映射里的类型已不在目录中，prune 必须剪掉，否则留下不可关闭的空白锚点");
+            }
+            finally { shell.Close(); }
+        });
+    }
+
+    // ---- 2c：布局恢复按实例解析（§3.4 / §9.1#21）----
+
+    private static string TwoTraceJson()
+    {
+        var model = new DockModel();
+        model.AddView("trace", target: null, DockSide.Center);
+        model.MoveToTab("trace#2", "trace");          // 两个 Trace 叠成标签组
+        model.AddView("dbc", target: "trace", DockSide.Right);
+        return model.Serialize();
+    }
+
+    private static string TwoTraceTypeMap() => InstanceTypeMap.Serialize(new[]
+    {
+        new InstanceAllocation("trace", "trace", 1),
+        new InstanceAllocation("trace#2", "trace", 2),
+        new InstanceAllocation("dbc", "dbc", 1),
+    });
+
+    /// <summary>
+    /// 2c §9.1#21 / §9.2#6：含 trace#2 的快照重启后实例仍在——不得被 prune 删掉。
+    /// </summary>
+    [Fact]
+    public void Restored_Secondary_Instance_Survives_Pruning()
+    {
+        RunSta(() =>
+        {
+            var store = NewStore();
+            store.Set(new LayoutStateDto(300, 0, 0,
+                DockLayoutJson: TwoTraceJson(), InstanceTypes: TwoTraceTypeMap()));
+
+            var shell = NewShell(store);
+            try
+            {
+                ShowShell(shell);
+
+                DockedIds(shell).Should().Contain("trace#2",
+                    "恢复链路必须按实例→类型映射解析，不得把 trace#2 当成未知视图删掉");
+                DockedIds(shell).Should().Contain("trace");
+            }
+            finally { shell.Close(); }
+        });
+    }
+
+    /// <summary>2c：第二个实例的标题带序号，第一个保持原样。</summary>
+    [Fact]
+    public void Secondary_Instance_Title_Carries_The_Ordinal()
+    {
+        RunSta(() =>
+        {
+            var store = NewStore();
+            store.Set(new LayoutStateDto(300, 0, 0,
+                DockLayoutJson: TwoTraceJson(), InstanceTypes: TwoTraceTypeMap()));
+
+            var shell = NewShell(store);
+            try
+            {
+                ShowShell(shell);
+                var titles = shell.MainDock.Layout!.Descendents().OfType<LayoutAnchorable>()
+                    .ToDictionary(a => a.ContentId!, a => a.Title);
+
+                titles["trace"].Should().Be("追踪");
+                titles["trace#2"].Should().Be("追踪 2",
+                    "同类型第二个实例标题带序号，用户才分得清");
+            }
+            finally { shell.Close(); }
+        });
+    }
+
+    /// <summary>2c：并集补缺失视图时按类型判断——已有 trace#2 就不该再补一个 trace。</summary>
+    [Fact]
+    public void Union_Does_Not_Resurrect_The_Base_Trace_When_A_Secondary_Instance_Is_Present()
+    {
+        RunSta(() =>
+        {
+            var model = new DockModel();
+            model.AddView("trace#2", target: null, DockSide.Center);
+            model.AddView("dbc", target: "trace#2", DockSide.Right);
+
+            var store = NewStore();
+            store.Set(new LayoutStateDto(300, 0, 0,
+                DockLayoutJson: model.Serialize(),
+                InstanceTypes: InstanceTypeMap.Serialize(new[]
+                {
+                    new InstanceAllocation("trace#2", "trace", 2),
+                    new InstanceAllocation("dbc", "dbc", 1),
+                })));
+
+            var shell = NewShell(store);
+            try
+            {
+                ShowShell(shell);
+                var traceIds = DockedIds(shell)
+                    .Where(id => id == "trace" || id.StartsWith("trace#", StringComparison.Ordinal))
+                    .ToList();
+
+                traceIds.Should().Equal("trace#2")
+                    .And.HaveCount(1, "用户移除过基础实例时，并集不得把它复活");
+            }
+            finally { shell.Close(); }
+        });
+    }
 
     // ---- 2a：复合入口与目录外标签的壳侧行为（评审 Critical / Important）----
 
@@ -835,7 +1291,7 @@ public sealed class AppShellDockShellTests
     /// 只注册 trace + dbc 的最小目录。trace 的工厂由调用方注入（失败/先失败后成功）；
     /// dbc 用于在重试测试里把选中项切走再切回。
     /// </summary>
-    private static WorkspaceViewRegistry RegistryWith(Func<ViewInstance> traceFactory)
+    private static WorkspaceViewRegistry RegistryWith(Func<string, ViewInstance> traceFactory)
     {
         var registry = new WorkspaceViewRegistry();
         registry.Register(new ViewDescriptor(
@@ -846,7 +1302,7 @@ public sealed class AppShellDockShellTests
             "dbc", "DBC", WorkspaceDockLayoutBuilder.MainCategory,
             ViewCapability.Offline | ViewCapability.ReadOnly,
             ViewInstancePolicy.Single, DefaultPlacement.Docked,
-            () => new ViewInstance(new Border(), new object()), MenuOrder: 20));
+            _ => new ViewInstance(new Border(), new object()), MenuOrder: 20));
         return registry;
     }
 
@@ -857,7 +1313,7 @@ public sealed class AppShellDockShellTests
         {
             var shell = NewShell(NewStore());
             shell.TestViewRegistry = RegistryWith(
-                () => throw new InvalidOperationException("WebView2 运行时缺失"));
+                _ => throw new InvalidOperationException("WebView2 运行时缺失"));
 
             try
             {
@@ -894,7 +1350,7 @@ public sealed class AppShellDockShellTests
             var attempts = 0;
             var successView = new Border();
             var shell = NewShell(NewStore());
-            shell.TestViewRegistry = RegistryWith(() =>
+            shell.TestViewRegistry = RegistryWith(_ =>
             {
                 if (++attempts == 1)
                     throw new InvalidOperationException("首次构造失败");
@@ -955,7 +1411,7 @@ public sealed class AppShellDockShellTests
             var realView = new Border();
             var factoryCalls = 0;
             var shell = NewShell(NewStore());
-            shell.TestViewRegistry = RegistryWith(() =>
+            shell.TestViewRegistry = RegistryWith(_ =>
             {
                 if (++factoryCalls > 1)
                     throw new InvalidOperationException("后续构造失败");
@@ -999,7 +1455,7 @@ public sealed class AppShellDockShellTests
         RunSta(() =>
         {
             var shell = NewShell(NewStore());
-            shell.TestViewRegistry = RegistryWith(() => new ViewInstance(new Border(), new object()));
+            shell.TestViewRegistry = RegistryWith(_ => new ViewInstance(new Border(), new object()));
 
             try
             {
@@ -1032,7 +1488,7 @@ public sealed class AppShellDockShellTests
         RunSta(() =>
         {
             var shell = NewShell(NewStore());
-            shell.TestViewRegistry = RegistryWith(() => new ViewInstance(new Border(), new object()));
+            shell.TestViewRegistry = RegistryWith(_ => new ViewInstance(new Border(), new object()));
 
             try
             {
@@ -1114,16 +1570,16 @@ public sealed class AppShellDockShellTests
     }
 
     /// <summary>
-    /// 2b Task 8：确认「移除 → 释放发布者」这条链当前没有产品触发点。
+    /// 2b Task 8：**默认关闭策略**仍是 Hide——即使 2c 接上了「移除追踪」命令。
     /// <para>
-    /// <b>这是一个缺口断言，不是功能测试。</b><c>AppShell.ResolveClosePolicy</c>
-    /// 给 trace / signal.data 的都是 <c>Hide</c>，只有 replay / script 走
-    /// <c>Remove</c>，而那两个视图没有发布者。所以 <c>OnViewInstanceRemoved</c>
-    /// 的两个 case 目前不可达。
+    /// 2c 之前这条是「缺口断言」：<c>ResolveClosePolicy</c> 给 trace / signal.data 的都是
+    /// <c>Hide</c>，Remove 分支不可达。2c 之后缺口已补——但补的方式是**显式命令**
+    /// （「移除追踪」传 <c>ViewClosePolicy.Remove()</c> 覆盖），不是改默认策略。
+    /// 默认策略保持 Hide 是对的：关标签页应该只隐藏，用户还能唤回。
     /// </para>
     /// <para>
-    /// 钉住它是为了让缺口可见：等 2c 给多实例接上 Remove 策略时，这条会红，
-    /// 提醒把这里的断言连同 R-6 一起更新，而不是让一段死代码悄悄留着。
+    /// 因此这条断言仍然成立，且现在钉的是「默认策略没被 2c 顺手改坏」。
+    /// 真正验 Remove 路径的是 <see cref="Removing_An_Instance_Unregisters_It_From_The_FanOut"/>。
     /// </para>
     /// </summary>
     [Fact]

@@ -49,6 +49,14 @@ public partial class AppHostBuilder
                 // 与 AppShellViewModel（断开确认）和 UdsWindow（关窗确认）用同一条通道。
                 Prompt = sp.GetRequiredService<
                     PeakCan.Host.App.Services.Trace.IMessageBoxPrompt>(),
+                // 2c：Trace 多实例的两件依赖。缺任何一个，工作区目录会退化成
+                // PrimaryOnly 工厂——「新建追踪」在状态栏报「trace#2 加载失败」，
+                // 恢复出来的 trace#2 同样打不开。两个属性在 AppShell 里是可空的，
+                // 漏注入不会有编译错，只会在运行时静默退化，因此必须在这里显式接上。
+                TraceInstanceFactory = sp.GetRequiredService<
+                    PeakCan.Host.App.Services.Trace.TraceInstanceFactory>(),
+                TraceInstanceHub = sp.GetRequiredService<
+                    PeakCan.Host.App.Services.Trace.TraceInstanceHub>(),
             };
         });
 

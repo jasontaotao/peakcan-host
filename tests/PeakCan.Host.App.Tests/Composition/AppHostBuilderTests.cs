@@ -159,6 +159,14 @@ public class AppHostBuilderTests
             "AppShell must receive WindowStateStore from the DI factory (P0-5)");
         appShell.LayoutStateStore.Should().NotBeNull(
             "AppShell must receive LayoutStateStore from the DI factory (P2-6)");
+        // 2c：两个属性在 AppShell 上是可空的，漏注入没有编译错，只会让工作区目录
+        // 退化成 PrimaryOnly 工厂——「新建追踪」在状态栏报「trace#2 加载失败」，
+        // 恢复出来的 trace#2 也打不开。全部 2c 测试都是手工注入这两个依赖的，
+        // 只有这条断言盯得住真实组合根。
+        appShell.TraceInstanceFactory.Should().NotBeNull(
+            "AppShell must receive TraceInstanceFactory from the DI factory (2c §3.2)");
+        appShell.TraceInstanceHub.Should().NotBeNull(
+            "AppShell must receive TraceInstanceHub from the DI factory (2c §3.2)");
     }
 
     [Fact]

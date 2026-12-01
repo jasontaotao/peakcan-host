@@ -26,7 +26,7 @@ public sealed class WorkspaceViewControllerTests
                 Registry.Register(new ViewDescriptor(
                     id, $"标题-{id}", "main", ViewCapability.None,
                     ViewInstancePolicy.Single, DefaultPlacement.Docked,
-                    () =>
+                    _ =>
                     {
                         FactoryCalls++;
                         return new ViewInstance(new object(), new object());
@@ -40,6 +40,85 @@ public sealed class WorkspaceViewControllerTests
             () => { DomainStopCalls++; DomainStopHook?.Invoke(); });
 
         public bool Confirm(ViewClosePolicy _) { ConfirmCalls++; return ConfirmResult; }
+    }
+
+    /// <summary>
+    /// 2c：多实例目录的工厂必须拿到实例 ID，控制器必须能按映射把 trace#2 解析回 trace。
+    /// </summary>
+    [Fact]
+    public void Multiple_Instance_Factory_Receives_The_Instance_Id()
+    {
+        var registry = new WorkspaceViewRegistry();
+        var seen = new List<string>();
+        registry.Register(new ViewDescriptor(
+            "trace", "追踪", "main", ViewCapability.None,
+            ViewInstancePolicy.Multiple, DefaultPlacement.Docked,
+            id => { seen.Add(id); return new ViewInstance(new object(), new object()); }));
+
+        var host = new InMemoryWorkspaceDockHost();
+        var controller = new WorkspaceViewController(
+            registry, host, _ => ViewClosePolicy.Hide(), () => { });
+
+        controller.TryAddInstance("trace", out var first, out _).Should().BeTrue();
+        controller.TryAddInstance("trace", out var second, out _).Should().BeTrue();
+
+        first.Should().Be("trace");
+        second.Should().Be("trace#2");
+
+        controller.Materialize(first);
+        controller.Materialize(second);
+
+        seen.Should().Equal("trace", "trace#2")
+            .And.HaveCount(2, "工厂按实例 ID 构造，不能只给一个无参工厂");
+        controller.ResolveTypeId("trace#2").Should().Be("trace");
+    }
+
+    /// <summary>2c §3.3：第 5 个实例被拒绝，且拒绝不占名额。</summary>
+    [Fact]
+    public void Fifth_Instance_Is_Rejected_And_Does_Not_Consume_A_Slot()
+    {
+        var registry = new WorkspaceViewRegistry();
+        registry.Register(new ViewDescriptor(
+            "trace", "追踪", "main", ViewCapability.None,
+            ViewInstancePolicy.Multiple, DefaultPlacement.Docked,
+            _ => new ViewInstance(new object(), new object())));
+
+        var controller = new WorkspaceViewController(
+            registry, new InMemoryWorkspaceDockHost(), _ => ViewClosePolicy.Hide(), () => { });
+
+        for (var i = 0; i < 4; i++)
+            controller.TryAddInstance("trace", out _, out _).Should().BeTrue();
+
+        controller.TryAddInstance("trace", out _, out var rejection).Should().BeFalse();
+        rejection.Should().Contain("4");
+        controller.Allocations.Count(a => a.ViewTypeId == "trace").Should().Be(4);
+    }
+
+    /// <summary>2c §3.3：工厂失败后必须释放预留，不占名额。</summary>
+    [Fact]
+    public void Factory_Failure_Releases_The_Reserved_Slot()
+    {
+        var registry = new WorkspaceViewRegistry();
+        var calls = 0;
+        registry.Register(new ViewDescriptor(
+            "trace", "追踪", "main", ViewCapability.None,
+            ViewInstancePolicy.Multiple, DefaultPlacement.Docked,
+            _ =>
+            {
+                calls++;
+                if (calls == 2) throw new InvalidOperationException("boom");
+                return new ViewInstance(new object(), new object());
+            }));
+
+        var controller = new WorkspaceViewController(
+            registry, new InMemoryWorkspaceDockHost(), _ => ViewClosePolicy.Hide(), () => { });
+
+        controller.TryAddInstance("trace", out _, out _).Should().BeTrue();
+        var act = () => controller.Materialize("trace#2");
+        act.Should().Throw<InvalidOperationException>();
+
+        controller.Allocations.Count(a => a.ViewTypeId == "trace")
+            .Should().Be(1, "工厂失败后必须释放预留，不占名额（§3.3）");
     }
 
     /// <summary>
@@ -188,7 +267,7 @@ public sealed class WorkspaceViewControllerTests
         registry.Register(new ViewDescriptor(
             "boom", "坏视图", "main", ViewCapability.None,
             ViewInstancePolicy.Single, DefaultPlacement.Docked,
-            () =>
+            _ =>
             {
                 attempts++;
                 if (attempts == 1) throw new InvalidOperationException("WebView2 Runtime 缺失");
@@ -291,7 +370,7 @@ public sealed class WorkspaceViewControllerTests
         registry.Register(new ViewDescriptor(
             "floating", "浮动视图", "main", ViewCapability.None,
             ViewInstancePolicy.Single, DefaultPlacement.Floating,
-            () => new ViewInstance(new object(), new object())));
+            _ => new ViewInstance(new object(), new object())));
         var host = new DetachingThenThrowingHost();
         var controller = new WorkspaceViewController(registry, host, _ => ViewClosePolicy.Remove(), () => { });
         controller.Activate("floating");
@@ -317,7 +396,7 @@ public sealed class WorkspaceViewControllerTests
         registry.Register(new ViewDescriptor(
             "stuck", "无法关闭的视图", "main", ViewCapability.None,
             ViewInstancePolicy.Single, DefaultPlacement.Floating,
-            () => new ViewInstance(new object(), new object())));
+            _ => new ViewInstance(new object(), new object())));
         var host = new ThrowingWithoutDetachingHost();
         var controller = new WorkspaceViewController(registry, host, _ => ViewClosePolicy.Remove(), () => { });
         controller.Activate("stuck");

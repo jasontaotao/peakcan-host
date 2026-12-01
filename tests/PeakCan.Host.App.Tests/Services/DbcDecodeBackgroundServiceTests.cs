@@ -673,4 +673,90 @@ public class DbcDecodeBackgroundServiceTests
             await svc.StopAsync(CancellationToken.None);
         }
     }
+
+    /// <summary>
+    /// 2c §9.1#18：两个实例持有同 key、不同 TraceEntry 引用时，两行都得到解码；
+    /// 解码文本只算一次后分发（§3.2「一次、分发」）。
+    /// </summary>
+    [Fact]
+    public async Task Decoded_Text_Reaches_Every_Instance_Holding_The_Same_Key()
+    {
+        var dbc = new DbcService(NullLogger<DbcService>.Instance);
+        dbc.SetCurrentForTests(DocWithOneSignal());
+        var signals = new SignalViewModel();
+        var a = new TraceViewModel();
+        var b = new TraceViewModel();
+        var hub = PeakCan.Host.App.Services.Trace.TraceInstanceHub.ForSingle(a);
+        hub.Register(b);
+
+        var key = new TraceEntryKey(0x100, 0UL, 0x51);
+        // 两行同 key、不同引用——每个实例的 pending 表各持一行（§3.2 契约第 2 条）。
+        var rowA = new TraceEntry
+        {
+            Id = new CanId(0x100, FrameFormat.Standard),
+            Timestamp = Timestamp.FromMicroseconds(0UL),
+            Channel = new ChannelId(0x51),
+            DataHex = "42",
+        };
+        var rowB = new TraceEntry
+        {
+            Id = new CanId(0x100, FrameFormat.Standard),
+            Timestamp = Timestamp.FromMicroseconds(0UL),
+            Channel = new ChannelId(0x51),
+            DataHex = "42",
+        };
+        a.RegisterForTesting(key, rowA);
+        b.RegisterForTesting(key, rowB);
+
+        var svc = new DbcDecodeBackgroundService(
+            dbc, signals, hub, new LiveFrameSlot(), NullLogger<DbcDecodeBackgroundService>.Instance);
+
+        using var startCts = new System.Threading.CancellationTokenSource();
+        await svc.StartAsync(startCts.Token);
+        try
+        {
+            svc.OnFrame(new CanFrame(new CanId(0x100, FrameFormat.Standard), new byte[] { 0x42 },
+                                     FrameFlags.None, new ChannelId(0x51),
+                                     Timestamp.FromMicroseconds(0UL)));
+
+            var deadline = DateTime.UtcNow.AddSeconds(5);
+            while (rowA.Decoded.Length == 0 && DateTime.UtcNow < deadline)
+                await Task.Delay(20);
+            svc.FlushPendingDecoded();
+
+            rowA.Decoded.Should().NotBeNullOrEmpty("实例 A 的行必须得到解码");
+            rowB.Decoded.Should().NotBeNullOrEmpty(
+                "实例 B 的同 key 行也必须得到解码——不得「首个命中即停」");
+            rowB.Decoded.Should().Be(rowA.Decoded, "解码文本只算一次，分发复用");
+        }
+        finally
+        {
+            await svc.StopAsync(startCts.Token);
+        }
+    }
+
+    /// <summary>
+    /// 2c §9.1#18 后半：一个实例 Clear 不得影响另一个实例的 pending。
+    /// </summary>
+    [Fact]
+    public void Clearing_One_Instance_Does_Not_Touch_The_Others_Pending()
+    {
+        var a = new TraceViewModel();
+        var b = new TraceViewModel();
+        var key = new TraceEntryKey(0x100, 0UL, 0x51);
+        var rowB = new TraceEntry
+        {
+            Id = new CanId(0x100, FrameFormat.Standard),
+            Timestamp = Timestamp.FromMicroseconds(0UL),
+            Channel = new ChannelId(0x51),
+            DataHex = "42",
+        };
+        b.RegisterForTesting(key, rowB);
+
+        a.ClearCommand.Execute(null);
+
+        b.TryCompletePending(key, out var dequeued).Should().BeTrue(
+            "实例 A 的 Clear 只清自己的 pending 表");
+        dequeued.Should().BeSameAs(rowB);
+    }
 }

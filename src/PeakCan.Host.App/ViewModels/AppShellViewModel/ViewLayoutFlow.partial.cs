@@ -3,6 +3,15 @@ using CommunityToolkit.Mvvm.ComponentModel;
 
 namespace PeakCan.Host.App.ViewModels;
 
+/// <summary>2c：实例级动作请求。壳负责把意图落到 <c>WorkspaceViewController</c>。</summary>
+internal enum ViewInstanceRequestKind
+{
+    /// <summary>新建一个 trace 实例（上限与拒绝原因由控制器给出）。</summary>
+    AddTrace,
+    /// <summary>把当前活动的 trace 实例从工作区移除（区别于隐藏）。</summary>
+    RemoveActiveTrace,
+}
+
 public sealed partial class AppShellViewModel
 {
     // Flow: 主窗口的显示偏好——主标签可见子集 + 表格密度。
@@ -111,6 +120,14 @@ public sealed partial class AppShellViewModel
     /// VM 只发意图，壳负责执行——这样 VM 不依赖 AvalonDock。
     /// </summary>
     internal event Action<string>? ViewActivated;
+
+    /// <summary>
+    /// 2c：实例级动作请求（新建 / 移除 Trace）。VM 不持有控制器，只发意图，壳执行。
+    /// </summary>
+    internal event Action<ViewInstanceRequestKind>? ViewInstanceRequested;
+
+    private void RaiseViewInstanceRequested(ViewInstanceRequestKind kind)
+        => ViewInstanceRequested?.Invoke(kind);
 
     private void RaiseMainTabVisibilityChanged(string viewTypeId, bool visible)
         => MainTabVisibilityChanged?.Invoke(viewTypeId, visible);

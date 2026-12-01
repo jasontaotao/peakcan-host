@@ -44,15 +44,15 @@ public sealed class WorkspaceDockLayoutBuilderTests
     }
 
     [Fact]
-    public void Catalog_Registers_Trace_As_Single_Until_FanOut_Lands()
+    public void Catalog_Registers_Trace_As_Multiple_Now_That_FanOut_Lands()
     {
-        // 评审 A2：本批 TraceService 仍是单 VM，注册 Multiple 是假实现。
+        // 2c：扇出（TraceInstanceHub）已落地，注册 Multiple 不再是假实现。
         var shell = AppShellViewModelTests.NewVm();
         var registry = WorkspaceViewCatalog.Build(shell);
 
         registry.TryGet("trace", out var trace).Should().BeTrue();
-        trace!.InstancePolicy.Should().Be(ViewInstancePolicy.Single,
-            "多实例要求 TraceService 扇出（子 spec §3.2），那是第 2 批");
+        trace!.InstancePolicy.Should().Be(ViewInstancePolicy.Multiple,
+            "扇出已落地，trace 必须切到多实例（子 spec §3.1）");
     }
 
     [Fact]
@@ -64,7 +64,7 @@ public sealed class WorkspaceDockLayoutBuilderTests
 
         // 工厂会实例化 WPF UserControl，必须在 STA + 生产资源字典的线程上调用
         // （与 ScriptViewTests 同先例）。
-        var instance = RunStaWithViewResources(() => trace!.Factory());
+        var instance = RunStaWithViewResources(() => trace!.Factory("trace"));
 
         instance.ViewModel.Should().BeSameAs(shell.TraceViewModel,
             "目录工厂必须复用 AppShell 的 VM 单例，不得新建（§5.3 不得重建实例）");
@@ -141,11 +141,11 @@ public sealed class WorkspaceDockLayoutBuilderTests
         registry.Register(new ViewDescriptor(
             "anchor", "锚点", WorkspaceDockLayoutBuilder.MainCategory,
             ViewCapability.Offline, ViewInstancePolicy.Single, DefaultPlacement.Docked,
-            () => new ViewInstance(new object(), new object())));
+            _ => new ViewInstance(new object(), new object())));
         registry.Register(new ViewDescriptor(
             "float.view", "浮动", WorkspaceDockLayoutBuilder.MainCategory,
             ViewCapability.Offline, ViewInstancePolicy.Single, DefaultPlacement.Floating,
-            () => new ViewInstance(new object(), new object()),
+            _ => new ViewInstance(new object(), new object()),
             MenuOrder: 1));
 
         var model = WorkspaceDockLayoutBuilder.Build(registry);

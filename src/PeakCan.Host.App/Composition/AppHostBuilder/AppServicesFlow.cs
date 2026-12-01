@@ -53,7 +53,8 @@ public partial class AppHostBuilder
         // for tests that do not assert on log output.
         services.AddSingleton<TraceService>(sp =>
             new TraceService(
-                sp.GetRequiredService<TraceViewModel>(),
+                // 2c：扇出中枢取代单 VM——只认 VM 会让第二实例收不到帧（§3.2 第 1 条）。
+                sp.GetRequiredService<PeakCan.Host.App.Services.Trace.TraceInstanceHub>(),
                 sp.GetRequiredService<ILogger<TraceService>>()));
         // TraceService is a BackgroundService; its 50ms drain loop lives in
         // ExecuteAsync and only fires when the host starts it. Without this

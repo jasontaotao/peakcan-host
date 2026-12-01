@@ -36,7 +36,7 @@ public sealed partial class DbcDecodeBackgroundService : BackgroundService, IFra
 
     private readonly DbcService _dbc;
     private readonly SignalViewModel _signalVm;
-    private readonly TraceViewModel _traceVm;
+    private readonly Trace.TraceInstanceHub _hub;
     private readonly LiveFrameSlot _liveSlot;
     private readonly ILogger<DbcDecodeBackgroundService> _logger;
     private readonly Channel<CanFrame> _queue = Channel.CreateBounded<CanFrame>(
@@ -84,19 +84,38 @@ public sealed partial class DbcDecodeBackgroundService : BackgroundService, IFra
     public DbcDecodeBackgroundService(
         DbcService dbc,
         SignalViewModel signalVm,
-        TraceViewModel traceVm,
+        Trace.TraceInstanceHub hub,
         LiveFrameSlot liveSlot,
         ILogger<DbcDecodeBackgroundService> logger)
     {
         _dbc = dbc ?? throw new ArgumentNullException(nameof(dbc));
         _signalVm = signalVm ?? throw new ArgumentNullException(nameof(signalVm));
-        _traceVm = traceVm ?? throw new ArgumentNullException(nameof(traceVm));
+        _hub = hub ?? throw new ArgumentNullException(nameof(hub));
         _liveSlot = liveSlot ?? throw new ArgumentNullException(nameof(liveSlot));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
 
         // 导出前先把缓冲里的解码结果落地，否则 CSV 的 Decoded 列会缺最近
-        // 一个 33ms 窗口。VM 不反向依赖本服务，所以由服务构造时接上。
-        _traceVm.FlushDecodedBeforeExport = FlushPendingDecoded;
+        // 一个 33ms 窗口。2c：pending 按 TraceEntry 引用全局存放、与实例无关，
+        // 所以 flush 是**全局的**（§3.2 方案 B）——hub 把它接给每个实例。
+        _hub.SetDecodedFlush(FlushPendingDecoded);
+    }
+
+    /// <summary>
+    /// 单实例便利构造（既有测试与单 VM 调用点）：包一个只含该 VM 的 hub。
+    /// 生产走 <see cref="DbcDecodeBackgroundService(DbcService, SignalViewModel,
+    /// Trace.TraceInstanceHub, LiveFrameSlot, ILogger{DbcDecodeBackgroundService})"/>。
+    /// </summary>
+    public DbcDecodeBackgroundService(
+        DbcService dbc,
+        SignalViewModel signalVm,
+        TraceViewModel traceVm,
+        LiveFrameSlot liveSlot,
+        ILogger<DbcDecodeBackgroundService> logger)
+        : this(dbc, signalVm,
+               Trace.TraceInstanceHub.ForSingle(
+                   traceVm ?? throw new ArgumentNullException(nameof(traceVm))),
+               liveSlot, logger)
+    {
     }
 
     /// <summary>
@@ -179,16 +198,14 @@ public sealed partial class DbcDecodeBackgroundService : BackgroundService, IFra
                         frame.Id.Raw,
                         frame.Timestamp.TotalMicroseconds,
                         frame.Channel.Handle);
-                    // TryCompletePending atomically removes the entry on
-                    // success so it doesn't linger in the pending map for
-                    // the lifetime of the trace (v1.2.11 code review HIGH).
-                    if (_traceVm.TryCompletePending(pendingKey, out var traceEntry) && traceEntry is not null)
-                    {
-                        // worker 只入队；UI 侧 33ms 定时批量写回并触发 INPC。
-                        // 此前是每帧一次 RunOnUiPost（8 kfps → 8 000 次/秒），
-                        // Dispatcher 队列无界积压，内存和响应一起恶化。
-                        EnqueueDecoded(traceEntry, FormatDecoded(msg, frame));
-                    }
+                    // 2c §3.2「一次、分发」：解码只算一次（CPU 热点），结果分发给
+                    // **所有**持有该 key 的实例，不得「首个 sink 命中即停」。
+                    // TryCompletePending 原子出列，所以同一实例的同一行不会被回填两次。
+                    var decoded = FormatDecoded(msg, frame);
+                    // worker 只入队；UI 侧 33ms 定时批量写回并触发 INPC。
+                    // 此前是每帧一次 RunOnUiPost（8 kfps → 8 000 次/秒），
+                    // Dispatcher 队列无界积压，内存和响应一起恶化。
+                    _hub.CompletePendingForAll(pendingKey, entry => EnqueueDecoded(entry, decoded));
                 }
             }
         }

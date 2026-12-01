@@ -20,6 +20,20 @@ public sealed partial class TraceViewModel
     }
 
     /// <summary>
+    /// 2c §3.6：移除实例时退订 DBC 事件。原先 <see cref="BindDbc"/> 只有 <c>+=</c> 没有
+    /// <c>-=</c>，真正 Remove 后旧 VM 被 <see cref="DbcService.DbcLoaded"/> 一直持有，
+    /// 无法回收，且 DBC 重新加载时会去刷新一个已不在工作区的实例。
+    /// </summary>
+    internal void DetachDbc()
+    {
+        if (_dbcService is null) return;
+        // 只退订，不清 _dbcService：清掉会让 RefreshDbcMessageNames 因空引用提前返回，
+        // 那样「退订」与「不退订」观察结果相同，测试就成了空转。
+        // 保留引用也更正确——VM 仍可用 TryResolveMessage 做一次性查询。
+        _dbcService.DbcLoaded -= OnDbcLoaded;
+    }
+
+    /// <summary>
     /// 按帧 ID 查 DBC 消息（2b：Trace→Signal 定位用）。
     /// <para>
     /// <see cref="DbcDocument.MessagesById"/> 的键是合并了 IDE 位的 32 位 ID

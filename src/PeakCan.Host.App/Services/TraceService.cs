@@ -51,7 +51,7 @@ public sealed partial class TraceService : BackgroundService, IFrameSink
     /// <summary>Bounded channel capacity. At 1 Mbps / 8 byte classic, 10 000 frames ≈ 1.25 s of buffering.</summary>
     private const int BatchCapacity = 10_000;
 
-    private readonly TraceViewModel _vm;
+    private readonly Trace.TraceInstanceHub _hub;
     private readonly ILogger<TraceService> _logger;
     // v3.5.3 PATCH: hold the factory, not a concrete PeriodicTimer, so
     // unit tests can drive the 200ms batching tick deterministically
@@ -87,8 +87,18 @@ public sealed partial class TraceService : BackgroundService, IFrameSink
     /// fixtures that do not assert on the logger; production DI always
     /// passes one.
     /// </summary>
+    public TraceService(Trace.TraceInstanceHub hub, ILogger<TraceService>? logger = null)
+        : this(hub, logger, new PeriodicTimerFactory())
+    {
+    }
+
+    /// <summary>
+    /// 单实例便利构造（既有测试与单 VM 调用点）：包一个只含该 VM 的 hub。
+    /// 生产走 <see cref="TraceService(Trace.TraceInstanceHub, ILogger{TraceService}?)"/>。
+    /// </summary>
     public TraceService(TraceViewModel vm, ILogger<TraceService>? logger = null)
-        : this(vm, logger, new PeriodicTimerFactory())
+        : this(Trace.TraceInstanceHub.ForSingle(
+            vm ?? throw new ArgumentNullException(nameof(vm))), logger)
     {
     }
 
@@ -101,11 +111,18 @@ public sealed partial class TraceService : BackgroundService, IFrameSink
     /// <see cref="PeriodicTimerFactory"/>. Mirrors the v3.5.2 pattern in
     /// <see cref="RecordService"/> + <see cref="StatisticsService"/>.
     /// </summary>
-    internal TraceService(TraceViewModel vm, ILogger<TraceService>? logger, ITimerFactory timerFactory)
+    internal TraceService(Trace.TraceInstanceHub hub, ILogger<TraceService>? logger, ITimerFactory timerFactory)
     {
-        _vm = vm ?? throw new ArgumentNullException(nameof(vm));
+        _hub = hub ?? throw new ArgumentNullException(nameof(hub));
         _logger = logger ?? NullLogger<TraceService>.Instance;
         _timerFactory = timerFactory ?? throw new ArgumentNullException(nameof(timerFactory));
+    }
+
+    /// <summary>单实例 + 假定时器（既有测试用）：包一个只含该 VM 的 hub。</summary>
+    internal TraceService(TraceViewModel vm, ILogger<TraceService>? logger, ITimerFactory timerFactory)
+        : this(Trace.TraceInstanceHub.ForSingle(
+            vm ?? throw new ArgumentNullException(nameof(vm))), logger, timerFactory)
+    {
     }
 
     /// <summary>
@@ -142,7 +159,7 @@ public sealed partial class TraceService : BackgroundService, IFrameSink
             {
                 buf.Clear();
                 while (_batch.Reader.TryRead(out var f)) buf.Add(f);
-                if (buf.Count > 0) await _vm.AppendBatchAsync(buf);
+                if (buf.Count > 0) await _hub.AppendBatchAsync(buf);
             }
         }
         catch (OperationCanceledException) { /* expected on shutdown */ }

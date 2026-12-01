@@ -9,6 +9,11 @@ namespace PeakCan.Host.App.Workspace.Docking;
 /// 职责：状态机维护、<b>解析 → Materialize → 激活</b>的顺序保证、关闭动作编排。
 /// 宿主只负责承载，不承担状态判断。
 /// </para>
+/// <para>
+/// 2c：实例身份不再等价于类型 ID。<see cref="ViewInstanceAllocator"/> 维护
+/// <c>instanceId → (typeId, ordinal)</c> 的显式映射，所有「按 ID 查目录」的地方
+/// 都改为「先查映射得 typeId，再查目录」（§3.3/§3.4）。
+/// </para>
 /// </summary>
 public sealed class WorkspaceViewController
 {
@@ -16,6 +21,7 @@ public sealed class WorkspaceViewController
     private readonly IWorkspaceDockHost _host;
     private readonly Func<string, ViewClosePolicy> _closePolicyResolver;
     private readonly Action _domainStop;
+    private readonly ViewInstanceAllocator _allocator = new();
     private readonly Dictionary<string, ViewInstanceState> _states = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _failures = new(StringComparer.Ordinal);
 
@@ -40,8 +46,78 @@ public sealed class WorkspaceViewController
     /// </summary>
     public event Action<string>? ViewInstanceRemoved;
 
+    /// <summary>当前已登记的实例分配（标题、持久化映射都从这里取）。</summary>
+    public IReadOnlyList<InstanceAllocation> Allocations => _allocator.Snapshot();
+
     public ViewInstanceState StateOf(string viewInstanceId)
         => _states.TryGetValue(viewInstanceId, out var s) ? s : ViewInstanceState.NotCreated;
+
+    /// <summary>
+    /// 2c：申请一个新实例并登记。失败时 <paramref name="rejection"/> 可直接显示给用户。
+    /// 这里只分配 ID，不建视图——建视图仍走 <see cref="Materialize"/>。
+    /// </summary>
+    public bool TryAddInstance(string viewTypeId, out string instanceId, out string? rejection)
+    {
+        instanceId = "";
+        if (!_registry.TryGet(viewTypeId, out var descriptor) || descriptor is null)
+        {
+            rejection = $"未登记的视图类型「{viewTypeId}」，目录是唯一入口来源";
+            return false;
+        }
+
+        if (!_allocator.TryAllocate(
+                viewTypeId, descriptor.InstancePolicy,
+                ViewInstanceAllocator.DefaultMaxInstances, out var alloc, out rejection))
+        {
+            return false;
+        }
+
+        instanceId = alloc.InstanceId;
+        return true;
+    }
+
+    /// <summary>
+    /// 按实例 ID 解析类型 ID；解析不出返回 null（未知实例不得创建）。
+    /// <para>
+    /// 单实例视图的实例 ID 等于类型 ID，这是 §5.1 的<b>显式约定</b>，不是前缀猜测。
+    /// </para>
+    /// </summary>
+    public string? ResolveTypeId(string instanceId)
+    {
+        // 映射里的类型必须**回查目录**再返回。layout.json 可能由装有更多视图类型的旧构建写出；
+        // 只信映射会让 prune 认为那个类型合法，留下一块无法关闭、无法激活的空白锚点
+        // （旧代码按原始 ID 查目录，打不中这个洞）。解析不出来就当未知，交给 prune 剪掉。
+        if (_allocator.TryResolve(instanceId, out var alloc))
+            return _registry.TryGet(alloc.ViewTypeId, out _) ? alloc.ViewTypeId : null;
+
+        return _registry.TryGet(instanceId, out _) ? instanceId : null;
+    }
+
+    /// <summary>实例序号（标题用）；未知实例返回 false。</summary>
+    public bool TryGetOrdinal(string instanceId, out int ordinal)
+    {
+        if (_allocator.TryResolve(instanceId, out var alloc))
+        {
+            ordinal = alloc.Ordinal;
+            return true;
+        }
+
+        ordinal = 1;
+        return false;
+    }
+
+    /// <summary>恢复路径：登记快照里已存在的实例。</summary>
+    public void AdoptInstance(string instanceId, string viewTypeId, int ordinal)
+        => _allocator.Adopt(instanceId, viewTypeId, ordinal);
+
+    /// <summary>实例被移除：释放名额。</summary>
+    public void ReleaseInstance(string instanceId) => _allocator.Release(instanceId);
+
+    /// <summary>
+    /// 清空全部实例登记（恢复快照前用）。默认骨架的登记描述的是「默认布局」，
+    /// 快照整棵树替换后那些登记就失效了；留着会让保存写回幽灵实例。
+    /// </summary>
+    public void ResetInstances() => _allocator.Reset();
 
     /// <summary>
     /// 确保实例已挂载。NotCreated/Removed → 创建并 Attach；Hidden → 显示；
@@ -61,9 +137,14 @@ public sealed class WorkspaceViewController
         }
 
         var descriptor = ResolveDescriptor(viewInstanceId);
+        // 单实例视图首次物化时补登记（恢复链路之外的直接 Activate 路径）。
+        var alreadyAllocated = _allocator.TryResolve(viewInstanceId, out _);
+        if (!alreadyAllocated)
+            _allocator.Adopt(viewInstanceId, descriptor.ViewTypeId, ordinal: 1);
+
         try
         {
-            var instance = descriptor.Factory();
+            var instance = descriptor.Factory(viewInstanceId);
             _host.Attach(viewInstanceId, instance.View, instance.ViewModel);
             _states[viewInstanceId] = ViewInstanceState.Visible;
             _failures.Remove(viewInstanceId);
@@ -73,6 +154,9 @@ public sealed class WorkspaceViewController
             // 失败要记录原因供 UI 显示，但不能吞掉——重新抛出，由调用方决定是否展示。
             _states[viewInstanceId] = ViewInstanceState.Failed;
             _failures[viewInstanceId] = ex.Message;
+            // 2c §3.3：工厂失败后释放预留，不占名额。只释放本次刚补登记的那个；
+            // 已登记过的实例（重试路径）保持原有分配。
+            if (!alreadyAllocated) _allocator.Release(viewInstanceId);
             throw;
         }
     }
@@ -100,8 +184,15 @@ public sealed class WorkspaceViewController
 
     /// <summary>
     /// 关闭视图。返回是否真的执行了关闭——确认被取消时返回 false 且无副作用。
+    /// <para>
+    /// <paramref name="policyOverride"/> 供「显式移除」命令使用：Trace 的关闭按钮是 Hide
+    /// （§3.6），只有显式移除才传 <c>ViewClosePolicy.Remove()</c>。
+    /// </para>
     /// </summary>
-    public bool TryClose(string viewInstanceId, Func<ViewClosePolicy, bool> confirm)
+    public bool TryClose(
+        string viewInstanceId,
+        Func<ViewClosePolicy, bool> confirm,
+        ViewClosePolicy? policyOverride = null)
     {
         ArgumentNullException.ThrowIfNull(confirm);
 
@@ -112,7 +203,7 @@ public sealed class WorkspaceViewController
             return true;
         }
 
-        var policy = _closePolicyResolver(viewInstanceId);
+        var policy = policyOverride ?? _closePolicyResolver(viewInstanceId);
 
         // §5.4：Confirm 是前置修饰。取消 → 什么都没发生。
         if (policy.Modifiers.HasFlag(CloseModifier.Confirm) && !confirm(policy))
@@ -142,17 +233,13 @@ public sealed class WorkspaceViewController
             // 已脱离 → 同步为 Removed；仍挂着 → 保持原状态。异常不吞，照常上抛。
             if (!_host.IsAttached(viewInstanceId))
             {
-                _states[viewInstanceId] = ViewInstanceState.Removed;
-                _failures.Remove(viewInstanceId);
-                ViewInstanceRemoved?.Invoke(viewInstanceId);
+                CompleteRemoval(viewInstanceId);
             }
 
             throw;
         }
 
-        _states[viewInstanceId] = ViewInstanceState.Removed;
-        _failures.Remove(viewInstanceId);
-        ViewInstanceRemoved?.Invoke(viewInstanceId);
+        CompleteRemoval(viewInstanceId);
         return true;
     }
 
@@ -160,12 +247,35 @@ public sealed class WorkspaceViewController
     public string? FailureReasonOf(string viewInstanceId)
         => _failures.TryGetValue(viewInstanceId, out var reason) ? reason : null;
 
+    /// <summary>
+    /// Remove 的统一收尾：状态、失败记录、通知订阅者、释放分配名额。
+    /// <para>
+    /// <b>顺序不可颠倒</b>：订阅者（壳）用 <see cref="ResolveTypeId"/> 判断该实例属于哪个视图，
+    /// 而该方法查的就是分配器。先 <c>Release</c> 再通知，<c>trace#2</c> 已经查不到类型，
+    /// 壳的清理分支整段被跳过——发布者不释放、<c>DbcLoaded</c> 不退订、扇出不注销，
+    /// 旧实例继续收帧直到会话结束（§3.6 明令禁止的形态）。先通知、后释放名额。
+    /// </para>
+    /// </summary>
+    private void CompleteRemoval(string viewInstanceId)
+    {
+        _states[viewInstanceId] = ViewInstanceState.Removed;
+        _failures.Remove(viewInstanceId);
+        ViewInstanceRemoved?.Invoke(viewInstanceId);
+        _allocator.Release(viewInstanceId);
+    }
+
     private ViewDescriptor ResolveDescriptor(string viewInstanceId)
     {
-        // 单实例视图的实例 ID 约定等于类型 ID；多实例（本批尚未启用）由分配器生成。
-        if (_registry.TryGet(viewInstanceId, out var descriptor) && descriptor is not null)
+        // 2c：先查实例→类型映射；查不到再看「实例 ID 就是类型 ID」的单实例约定。
+        if (_allocator.TryResolve(viewInstanceId, out var alloc)
+            && _registry.TryGet(alloc.ViewTypeId, out var mapped) && mapped is not null)
         {
-            return descriptor;
+            return mapped;
+        }
+
+        if (_registry.TryGet(viewInstanceId, out var direct) && direct is not null)
+        {
+            return direct;
         }
 
         throw new InvalidOperationException(
