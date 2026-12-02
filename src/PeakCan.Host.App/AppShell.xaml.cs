@@ -125,6 +125,9 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
     // 订阅时存下 UdsViewModel 引用：Dispose 时刻 DataContext 可能已被清空，
     // 靠它退订会静默跳过、泄漏照旧。存字段后不依赖 Dispose 时的 DataContext。
     private UdsViewModel? _subscribedUds;
+    // 4e-4：UDS 离线报告 → 源生命周期。只在报告提交时比较 SourceId；
+    // Report=null 是分析起点/失败/取消，不是卸载。
+    private UdsOfflineSourceTracker? _udsOfflineSourceTracker;
     private EvidenceLocator? _evidenceLocator;
     private readonly EvidenceSourceIdProvider _sourceIdProvider = new();
 
@@ -284,6 +287,9 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
         _subscribedUds = null;
         _udsPublisher?.Dispose();
         _udsPublisher = null;
+        // 4e-4：必须在 context 置空之前退订；否则离线报告仍持有旧 context。
+        _udsOfflineSourceTracker?.Dispose();
+        _udsOfflineSourceTracker = null;
         _workspaceContext = null;
     }
 
@@ -771,6 +777,9 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
 
         // 2b：共享上下文与双向定位的接线点。VM 不认识 context，适配器在这里订阅。
         _workspaceContext = new WorkspaceContext();
+        // 4e-4：离线报告的源生命周期必须独立于 AI 是否注入——AI 分支只装 resolver。
+        if (UdsLogAnalysis is { } logAnalysis)
+            _udsOfflineSourceTracker = new UdsOfflineSourceTracker(_workspaceContext, logAnalysis);
         // 2c：主实例的发布者；其余实例在 EnsureInstanceWiring 里按需补建。
         _tracePublishers["trace"] = new TraceSelectionPublisher(
             _workspaceContext, shell.TraceViewModel, _sourceIdProvider, "trace");
@@ -1736,6 +1745,9 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
         if (DataContext is not AppShellViewModel shell) return;
 
         StopUdsDomainForClose(shell.Uds);
+        // 4e-4：真正的关闭/丢弃。StopForWindowClose 产生的 Report=null 被 tracker
+        // 忽略，这里显式把已提交的离线源标成 unresolved（重开新报告会 MarkResolved）。
+        _udsOfflineSourceTracker?.OnSourceClosed();
     }
 
     /// <summary>

@@ -27,7 +27,7 @@ public class GetNmToolWindowCacheTests
     public async Task SameWindowQuery_ReusesCachedReport_DifferentWindowRescans()
     {
         var vm = await BuildVmAsync();
-        IChatToolContext ctx = vm;
+        var ctx = vm.ChatToolContext;
         // fixture 跨两个通道：显式 channel 才能进入分析路径。
         var query = new NmToolQuery(Channel: 1, TStart: 0.1, TEnd: 0.5, WindowRef: "w1");
 
@@ -50,7 +50,7 @@ public class GetNmToolWindowCacheTests
     public async Task SingleLoadedSource_WithoutSourceId_DefaultsToMaster()
     {
         var vm = await BuildVmAsync();
-        IChatToolContext ctx = vm;
+        var ctx = vm.ChatToolContext;
         var tool = new GetNmOverviewTool(ctx, NullLogger<GetNmOverviewTool>.Instance);
 
         // fixture 多通道：显式 channel 但省略 source_id；单源时必须仍取 master。

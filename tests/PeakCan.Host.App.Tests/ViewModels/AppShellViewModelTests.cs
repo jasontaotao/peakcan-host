@@ -236,17 +236,42 @@ public class AppShellViewModelTests
     /// 单一口径的 UDS 面板装配（Session/DID/Routine/DTC + NoOp 刷写面板）。
     /// <see cref="NewVm"/> 与防事故测试共用一份，避免"测试装配和产品不一样"。
     /// </summary>
-    internal static UdsViewModel NewUdsVmForTests()
+    internal static UdsViewModel NewUdsVmForTests(
+        PeakCan.Host.App.ViewModels.Uds.UdsLogAnalysisViewModel? logAnalysis = null)
     {
         // 四个面板共享同一个 UdsClient（产品里它是 DI 单例，见 AppHostBuilder）：
         // 每面板各造一个会让"跨面板请求串行化/状态共享"这部分装配与产品不一致。
         var isoTp = new IsoTpLayer(new CanIdConfig { RequestId = 0x7E0, ResponseId = 0x7E8 }, _ => { });
         var udsClient = new UdsClient(isoTp);
-        return new(
-            new SessionPanelViewModel(udsClient, NullLogger<SessionPanelViewModel>.Instance),
-            new DidPanelViewModel(udsClient, new DidDatabase(NullLogger<DidDatabase>.Instance)),
-            new RoutinePanelViewModel(udsClient, new RoutineDatabase(NullLogger<RoutineDatabase>.Instance)),
-            new DtcPanelViewModel(udsClient));
+        var session = new SessionPanelViewModel(udsClient, NullLogger<SessionPanelViewModel>.Instance);
+        var did = new DidPanelViewModel(udsClient, new DidDatabase(NullLogger<DidDatabase>.Instance));
+        var routine = new RoutinePanelViewModel(udsClient, new RoutineDatabase(NullLogger<RoutineDatabase>.Instance));
+        var dtc = new DtcPanelViewModel(udsClient);
+
+        // 既有路径保持原装配（内部 stub ODX + NoOp flash）；只有需要 logAnalysis 的
+        // 用例才走长构造器。4e-4 的源生命周期测试必须让目录与 AppShell 属性拿到同一实例。
+        if (logAnalysis is null) return new(session, did, routine, dtc);
+
+        return new UdsViewModel(
+            session, did, routine, dtc,
+            new OdxImportViewModel(Substitute.For<PeakCan.Host.App.Services.IOdxImportService>()),
+            new FlashPanelViewModel(
+                new NoopSecondaryFlashStackFactoryForTests(),
+                NullLogger<FlashPanelViewModel>.Instance),
+            logAnalysis: logAnalysis);
+    }
+
+    /// <summary>
+    /// 4e-4：内部接口不能被 NSubstitute 代理（DynamicProxyGenAssembly2 无 InternalsVisibleTo），
+    /// 用最小实现替代；测试不会启动刷写。
+    /// </summary>
+    private sealed class NoopSecondaryFlashStackFactoryForTests
+        : PeakCan.Host.App.ViewModels.Uds.FlashPipeline.ISecondaryFlashStackFactory
+    {
+        public PeakCan.Host.App.ViewModels.Uds.FlashPipeline.ISecondaryFlashStack Build(
+            PeakCan.Host.Core.Uds.FlashPipeline.FlashStepSnapshot securityStep,
+            PeakCan.HIL.Core.Uds.IsoTp.CanIdConfig programmingCanId)
+            => throw new NotSupportedException("测试不启动刷写");
     }
 
     /// <summary>

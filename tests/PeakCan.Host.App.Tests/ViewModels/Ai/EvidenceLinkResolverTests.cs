@@ -308,6 +308,28 @@ public sealed class EvidenceLinkResolverTests
         result.Message.Should().Contain("没有可定位的帧坐标");
     }
 
+    [Fact]
+    public async Task A_Stale_Source_Wins_Over_A_Missing_Anchor()
+    {
+        // 4e-4 §3.1：UDS 无响应帧时 Anchor=null；旧报告被换掉时仍应报
+        // 「来源已卸载」，而不是「没有可定位的帧坐标」。
+        var uds = await NewUdsVmAsync();
+        var context = new WorkspaceContext();
+        context.MarkUnresolved("some.asc");
+        var resolver = new EvidenceLinkResolver(
+            context, CreateDetachedLocator(), new FakeAccessor(null), uds);
+
+        var evidence = HandoffCoordinator.CreateEvidence(
+            HandoffOrigin.Uds, "some.asc", null, null, null,
+            new UdsSelected(1, 0x10, "SessionControl", "None", null),
+            Array.Empty<ResourceRef>(), anchor: null);
+
+        var result = resolver.Resolve(evidence);
+
+        result.Outcome.Should().Be(LinkOutcome.StaleSource);
+        result.Message.Should().Contain("来源已卸载");
+    }
+
     // ---- NM ----
 
     [Fact]
@@ -321,6 +343,22 @@ public sealed class EvidenceLinkResolverTests
 
         result.Outcome.Should().Be(LinkOutcome.NoHost);
         result.Message.Should().Contain("NM 面板不在当前窗口");
+    }
+
+    [Fact]
+    public async Task Nm_Evidence_With_An_Unresolved_Source_Still_Routes_To_The_Host()
+    {
+        // NM 的 SourceId 是 TraceViewer registry 的 GUID；即便该源被标失效，
+        // 也必须先分流到 NM（它不靠 unresolved 决定落点）。
+        var context = new WorkspaceContext();
+        context.MarkUnresolved(NmEvidence().SourceId);
+        var resolver = new EvidenceLinkResolver(
+            context, CreateDetachedLocator(), new FakeAccessor(new FakeNmHost()),
+            await NewUdsVmAsync());
+
+        var result = resolver.Resolve(NmEvidence());
+
+        result.Outcome.Should().Be(LinkOutcome.Located);
     }
 
     [Fact]

@@ -19,6 +19,12 @@ public sealed partial class TraceViewerViewModel : ITraceViewHost
 {
     private readonly TraceChatToolContext? _chatToolContext;
 
+    /// <summary>
+    /// 测试接缝：窗口侧工具上下文（ctor 已把本 VM 注册为宿主）。
+    /// 4e-4 删除转发层后，NM 面板与测试都走这一实例，不另建未 Attach 的上下文。
+    /// </summary>
+    internal TraceChatToolContext ChatToolContext => _chatToolContext!;
+
     // ---- ITraceViewHost ----
 
     double ITraceViewHost.AnchorTimestampSeconds => _anchorTimestampSeconds;

@@ -64,8 +64,9 @@ public class TraceViewerGbt27930ClosedLoopTests
         var (vm, sourceId) = await BuildVmAsync();
         vm.RebuildJ1939ViewsCommand.Execute(null);
 
-        // 真实工具绑定 VM 上下文（与 ChatFlow.BuildChatTools 相同的 (IChatToolContext)this）
-        IChatToolContext ctx = vm;
+        // 真实工具绑定窗口侧上下文（VM ctor 已把自己注册成该上下文的宿主，
+        // GetFrames 才会并入 J1939 重组虚拟帧）
+        var ctx = vm.ChatToolContext;
         var tool = new GetSignalOverviewTool(ctx, NullLogger<GetSignalOverviewTool>.Instance);
 
         // Act — 请求 BRM 的 VIN 信号；key 用 DBC 原始 ID (bit31 置位)
@@ -94,7 +95,7 @@ public class TraceViewerGbt27930ClosedLoopTests
         // Arrange
         var (vm, _) = await BuildVmAsync();   // review LOW-2: sourceId 此处不需要
         vm.RebuildJ1939ViewsCommand.Execute(null);
-        IChatToolContext ctx = vm;
+        var ctx = vm.ChatToolContext;
         var tool = new SearchSignalTraceTool(ctx, NullLogger<SearchSignalTraceTool>.Instance);
 
         // Act — 对多帧信号做时间范围采样（应命中重组虚拟帧）

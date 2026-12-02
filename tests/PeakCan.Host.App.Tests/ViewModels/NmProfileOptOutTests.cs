@@ -97,7 +97,7 @@ public class NmProfileOptOutTests
     }
 
     private static Task<NmToolSnapshot> SnapshotAsync(TraceViewerViewModel vm)
-        => ((IChatToolContext)vm).GetNmSnapshotAsync(
+        => vm.ChatToolContext.GetNmSnapshotAsync(
             new NmToolQuery(SourceId: "src"), CancellationToken.None);
 
     /// <summary>

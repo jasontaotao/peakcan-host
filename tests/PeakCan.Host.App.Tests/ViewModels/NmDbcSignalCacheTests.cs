@@ -74,9 +74,9 @@ public class NmDbcSignalCacheTests
     {
         // 对照组：DBC 未变时必须命中缓存，否则每次分析都白跑。
         var vm = NewVm(Parse(DbcWithCounter), out _);
-        var first = await ((IChatToolContext)vm).GetNmSnapshotAsync(
+        var first = await vm.ChatToolContext.GetNmSnapshotAsync(
             new NmToolQuery(SourceId: "src"), CancellationToken.None);
-        var second = await ((IChatToolContext)vm).GetNmSnapshotAsync(
+        var second = await vm.ChatToolContext.GetNmSnapshotAsync(
             new NmToolQuery(SourceId: "src"), CancellationToken.None);
 
         // 同一份报告实例 = 命中缓存（新算会产新对象）。
@@ -89,13 +89,13 @@ public class NmDbcSignalCacheTests
         // 核心场景：sourceId、帧数、窗口、NM 属性全部相同，只有 DBC 信号位布局不同。
         // 若 key 不含 DBC 信号语义，第二次会复用第一份报告。
         var vm = NewVm(Parse(DbcWithCounter), out var dbcService);
-        var warm = await ((IChatToolContext)vm).GetNmSnapshotAsync(
+        var warm = await vm.ChatToolContext.GetNmSnapshotAsync(
             new NmToolQuery(SourceId: "src"), CancellationToken.None);
         warm.Report.Should().NotBeNull();
 
         // 同一 VM 上换 DBC（模拟 DbcService 重新加载）。
         dbcService.SetCurrentForTests(Parse(DbcWithShiftedCounter));
-        var second = await ((IChatToolContext)vm).GetNmSnapshotAsync(
+        var second = await vm.ChatToolContext.GetNmSnapshotAsync(
             new NmToolQuery(SourceId: "src"), CancellationToken.None);
 
         second.Report.Should().NotBeSameAs(warm.Report,

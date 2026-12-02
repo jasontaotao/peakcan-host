@@ -10,15 +10,23 @@ using AvalonDock;
 using AvalonDock.Layout;
 using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
+using NSubstitute;
 using PeakCan.Host.App;
+using PeakCan.Host.App.Services;
 using PeakCan.Host.App.Services.Ui;
+using PeakCan.Host.App.Services.Uds;
 using PeakCan.Host.App.Tests.Collections;
+using PeakCan.Host.App.Tests.Services;
 using PeakCan.Host.App.Tests.ViewModels;
 using PeakCan.Host.App.ViewModels;
+using PeakCan.Host.App.ViewModels.Uds;
 using PeakCan.Host.App.Workspace.Docking;
 using PeakCan.Host.App.Workspace.Registry;
 using PeakCan.Host.App.Workspace.Wpf;
 using PeakCan.HIL.Core;
+using PeakCan.HIL.Core.Uds.Database;
+using PeakCan.Host.Core.Analysis.Uds;
+using PeakCan.Host.Core.Uds.Database;
 using Xunit;
 
 namespace PeakCan.Host.App.Tests.Views;
@@ -286,7 +294,7 @@ public sealed class AppShellDockShellTests
     /// 第二条 trace 会在目录工厂里显式抛错（那正是退化工厂的设计意图）。
     /// </summary>
     private static AppShell NewShell(LayoutStateStore store, AppShellViewModel? vm = null,
-        bool withAiView = false)
+        bool withAiView = false, UdsLogAnalysisViewModel? udsLogAnalysis = null)
     {
         var shellVm = vm ?? AppShellViewModelTests.NewVm();
         var hub = new PeakCan.Host.App.Services.Trace.TraceInstanceHub();
@@ -305,7 +313,145 @@ public sealed class AppShellDockShellTests
             TraceInstanceFactory = new PeakCan.Host.App.Services.Trace.TraceInstanceFactory(
                 new PeakCan.Host.App.Services.DbcService(NullLogger<PeakCan.Host.App.Services.DbcService>.Instance),
                 secOcJoiner: null, hub, shellVm.TraceViewModel),
+            // 4e-4：离线报告源生命周期测试需要壳与目录拿到同一个 LogAnalysis。
+            UdsLogAnalysis = udsLogAnalysis,
         };
+    }
+
+    // ---- 4e-4：UDS 离线报告的源生命周期 ----
+
+    private static UdsLogAnalysisViewModel NewLogAnalysis()
+        => new(
+            Substitute.For<IUdsOfflineTraceLoader>(),
+            new UdsOfflineAnalyzer(),
+            AppShellViewModelTests.NewAiConversationVm(),
+            Substitute.For<IFileDialogService>(),
+            Substitute.For<IUdsExportPrompt>(),
+            new DidDatabase(userJsonPath: null),
+            new RoutineDatabase(userJsonPath: null),
+            new OdxImportViewModel(Substitute.For<IOdxImportService>()));
+
+    private static PeakCan.Host.Core.Analysis.Uds.UdsOfflineReport Report(string sourceId)
+        => UdsOfflineFixtures.Report() with { SourceId = sourceId };
+
+    [Fact]
+    public void Replacing_The_Offline_Report_Marks_The_Old_Source_Unresolved()
+    {
+        RunSta(() =>
+        {
+            var logAnalysis = NewLogAnalysis();
+            // 初始已有报告：壳初始化时只记录，不得无条件标失效。
+            logAnalysis.Report = Report("initial.asc");
+            var shellVm = AppShellViewModelTests.NewVm(
+                udsVm: AppShellViewModelTests.NewUdsVmForTests(logAnalysis));
+            var shell = NewShell(NewStore(), shellVm, udsLogAnalysis: logAnalysis);
+            try
+            {
+                ShowShell(shell);
+                shell.WorkspaceContext!.Unresolved.Should().BeEmpty(
+                    "初始已有报告不是「刚被替换」");
+
+                logAnalysis.Report = Report("new.asc");
+
+                shell.WorkspaceContext.Unresolved.Should().Contain("initial.asc");
+                shell.WorkspaceContext.Unresolved.Should().NotContain("new.asc");
+            }
+            finally
+            {
+                shell.Close();
+            }
+        });
+    }
+
+    [Fact]
+    public void Dispose_Stops_Tracking_Offline_Sources()
+    {
+        RunSta(() =>
+        {
+            var logAnalysis = NewLogAnalysis();
+            var shellVm = AppShellViewModelTests.NewVm(
+                udsVm: AppShellViewModelTests.NewUdsVmForTests(logAnalysis));
+            var shell = NewShell(NewStore(), shellVm, udsLogAnalysis: logAnalysis);
+            try
+            {
+                ShowShell(shell);
+                logAnalysis.Report = Report("A.asc");
+
+                var oldContext = shell.WorkspaceContext!;
+                var events = new List<string>();
+                oldContext.UnresolvedChanged += events.Add;
+
+                shell.Dispose();
+                // 漏退订时，tracker 会把旧 context 的 A 标成 unresolved——断言必须看集合，
+                // 不能只看「不抛」。
+                logAnalysis.Report = Report("B.asc");
+
+                oldContext.Unresolved.Should().NotContain("A.asc");
+                events.Should().BeEmpty();
+                shell.Invoking(s => s.Dispose()).Should().NotThrow("Dispose 必须幂等");
+            }
+            finally
+            {
+                shell.Close();
+            }
+        });
+    }
+
+    [Fact]
+    public void Closing_A_Non_Last_Uds_View_Does_Not_Mark_The_Offline_Source_Unresolved()
+    {
+        RunSta(() =>
+        {
+            var logAnalysis = NewLogAnalysis();
+            var shellVm = AppShellViewModelTests.NewVm(
+                udsVm: AppShellViewModelTests.NewUdsVmForTests(logAnalysis));
+            var shell = NewShell(NewStore(), shellVm, udsLogAnalysis: logAnalysis);
+            try
+            {
+                ShowShell(shell);
+                logAnalysis.Report = Report("A.asc");
+                ((IViewPresenter)shell).TryPresent("uds.did").Should().BeTrue();
+                ((IViewPresenter)shell).TryPresent("uds.logAnalysis").Should().BeTrue();
+
+                shell.ViewController!.TryClose("uds.did", _ => true).Should().BeTrue();
+
+                shell.WorkspaceContext!.Unresolved.Should().NotContain("A.asc",
+                    "还有别的 UDS 视图存活，报告源没有卸载");
+            }
+            finally
+            {
+                shell.Close();
+            }
+        });
+    }
+
+    [Fact]
+    public void Closing_The_Last_Uds_View_Marks_The_Offline_Source_Unresolved()
+    {
+        RunSta(() =>
+        {
+            var logAnalysis = NewLogAnalysis();
+            var shellVm = AppShellViewModelTests.NewVm(
+                udsVm: AppShellViewModelTests.NewUdsVmForTests(logAnalysis));
+            var shell = NewShell(NewStore(), shellVm, udsLogAnalysis: logAnalysis);
+            try
+            {
+                ShowShell(shell);
+                logAnalysis.Report = Report("A.asc");
+                ((IViewPresenter)shell).TryPresent("uds.did").Should().BeTrue();
+                ((IViewPresenter)shell).TryPresent("uds.logAnalysis").Should().BeTrue();
+
+                shell.ViewController!.TryClose("uds.did", _ => true).Should().BeTrue();
+                shell.ViewController.TryClose("uds.logAnalysis", _ => true).Should().BeTrue();
+
+                shell.WorkspaceContext!.Unresolved.Should().Contain("A.asc",
+                    "最后一个 UDS 视图移除才是真正的关闭");
+            }
+            finally
+            {
+                shell.Close();
+            }
+        });
     }
 
     private static void ShowShell(AppShell shell)

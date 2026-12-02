@@ -120,7 +120,13 @@ public sealed class WorkspaceContext
     }
 
     /// <summary>证据引用的源当前是否不可用。</summary>
-    public bool IsUnresolved(EvidenceRef evidence) => _unresolved.Contains(evidence.SourceId);
+    public bool IsUnresolved(EvidenceRef evidence) => IsUnresolved(evidence.SourceId);
+
+    /// <summary>
+    /// 按源 ID 查询失效状态。供没有 Anchor 的证据（如无响应帧的 UDS 事务）
+    /// 在判帧坐标之前先做源级检查——2b 裁决「源级 &gt; 帧级/行级」。
+    /// </summary>
+    public bool IsUnresolved(string sourceId) => _unresolved.Contains(sourceId);
 
     /// <summary>
     /// AI 链接回跳成功后同步「当前证据」，但**不触发** <see cref="SelectedEvidenceChanged"/>。

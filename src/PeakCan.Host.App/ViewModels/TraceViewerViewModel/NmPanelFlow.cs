@@ -1021,7 +1021,7 @@ public sealed partial class TraceViewerViewModel : INmPanelNavigator
         var startedGeneration = _nmProfileGeneration;
         try
         {
-            var snapshot = await ((IChatToolContext)this).GetNmSnapshotAsync(new NmToolQuery(
+            var snapshot = await _chatToolContext!.GetNmSnapshotAsync(new NmToolQuery(
                 TStart: window?.Start, TEnd: window?.End,
                 WindowRef: window is null ? "full" : "viewport"), ct);
             // 被更新一次分析替换（或窗口已关闭 / profile 已被改动）时丢弃结果，
@@ -1943,7 +1943,7 @@ public sealed partial class TraceViewerViewModel : INmPanelNavigator
             {
                 snapshot = null;
             }
-            snapshot ??= await ((IChatToolContext)this).GetNmSnapshotAsync(
+            snapshot ??= await _chatToolContext!.GetNmSnapshotAsync(
                 new NmToolQuery(), CancellationToken.None);
             var text = isCsv
                 ? NmReportWriter.WriteCsv(snapshot.Report, redact)
@@ -1979,7 +1979,7 @@ public sealed partial class TraceViewerViewModel : INmPanelNavigator
     {
         try
         {
-            var snapshot = await ((IChatToolContext)this).GetNmSnapshotAsync(
+            var snapshot = await _chatToolContext!.GetNmSnapshotAsync(
                 new NmToolQuery(), CancellationToken.None);
             await ShowNmWizardAsync(snapshot);
         }

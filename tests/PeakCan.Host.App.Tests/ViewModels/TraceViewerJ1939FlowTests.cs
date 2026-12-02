@@ -128,7 +128,7 @@ public class TraceViewerJ1939FlowTests
         var vm = TraceViewerViewModelFactory.Create(master);
         vm.RebuildJ1939ViewsCommand.Execute(null);
 
-        IChatToolContext ctx = vm;
+        var ctx = vm.ChatToolContext;
         var frames = ctx.GetFrames("a");
 
         frames.Should().Contain(f => (f.Id & 0x7FFFFFFFu) == 0x1802FFF4u);   // BRM 虚拟帧

@@ -240,7 +240,7 @@ public class NmPanelFlowTests
                 DbcHash: "deadbeef"));
 
             var vm = NewVmWithDbc(dbc, SampleFrames());
-            var snapshot = await ((IChatToolContext)vm).GetNmSnapshotAsync(
+            var snapshot = await vm.ChatToolContext.GetNmSnapshotAsync(
                 new NmToolQuery(SourceId: "src"), CancellationToken.None);
 
             // 布局与选择器都属于另一份 DBC：不得套用；timings 等其余字段照常合并。
@@ -281,7 +281,7 @@ public class NmPanelFlowTests
             vm.NmHeavyWorkProbe = () => probeThread = Thread.CurrentThread;
             var callerThread = Thread.CurrentThread;
 
-            await ((IChatToolContext)vm).GetNmSnapshotAsync(
+            await vm.ChatToolContext.GetNmSnapshotAsync(
                 new NmToolQuery(SourceId: "src"), CancellationToken.None);
 
             // 哈希/sidecar 读盘发生在 Task.Run 内，不能占用调用（UI）线程。
@@ -308,7 +308,7 @@ public class NmPanelFlowTests
             NmSidecarStore.Save(dbcPath, new NmUserSupplement(NidByte: 0, CbvByte: 1));
 
             var vm = NewVmWithDbc(dbc, SampleFrames());
-            var snapshot = await ((IChatToolContext)vm).GetNmSnapshotAsync(
+            var snapshot = await vm.ChatToolContext.GetNmSnapshotAsync(
                 new NmToolQuery(SourceId: "src"), CancellationToken.None);
 
             Assert.Equal((byte?)0, snapshot.Profile.Layout!.NidByte);

@@ -83,13 +83,29 @@ public class AiChatLifecycleTests
     }
 
     [Fact]
-    public void Disposing_The_Conversation_Cancels_InFlight_Chat()
+    public async Task Disposing_The_Conversation_Cancels_InFlight_Chat()
     {
-        // 应用退出：DI 释放单例 → Dispose 必须取消，否则进程退出前还挂着 HTTP 请求。
-        var (ai, _) = Build();
-        ai.Dispose();
+        // 应用退出：DI 释放单例 → Dispose 必须取消在途请求，否则进程退出前还挂着 HTTP 请求。
+        // 4e-4 §3.4：所有等待都有 5 秒上限；「不取消」表现为 TimeoutException 红，不是挂死。
+        var (_, ctx) = Build();
+        var provider = new BlockingChatProvider();
+        var vm = new AiConversationViewModel(
+            ctx, ctx, NullLogger<AiConversationViewModel>.Instance, chatProvider: provider);
 
-        ai.Invoking(x => x.Dispose()).Should().NotThrow("Dispose 必须幂等");
+        vm.ChatInput = "开始一个长回答";
+        var send = vm.SendMessageCommand.ExecuteAsync(null);
+        await provider.Started.WaitAsync(TimeSpan.FromSeconds(5));
+
+        vm.Dispose();
+
+        await provider.Cancelled.WaitAsync(TimeSpan.FromSeconds(5));
+        await send.WaitAsync(TimeSpan.FromSeconds(5));
+
+        vm.IsChatBusy.Should().BeFalse("取消后必须复位忙碌态");
+        // 取消后不得出现回答内容。空 streaming 气泡的清理不在本批范围，
+        // 所以只断言内容为空，不断言消息条数。
+        vm.ChatMessages.Skip(1).Should().OnlyContain(m => m.Content == "");
+        vm.Invoking(x => x.Dispose()).Should().NotThrow("Dispose 必须幂等");
     }
 
     private sealed class BlockingChatProvider : IChatProvider
@@ -98,9 +114,12 @@ public class AiChatLifecycleTests
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource _release =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _cancelled =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public string DisplayName => "Blocking";
         public Task Started => _started.Task;
+        public Task Cancelled => _cancelled.Task;
         public void Release() => _release.TrySetResult();
 
         public async IAsyncEnumerable<ChatUpdate> ChatStreamingAsync(
@@ -109,7 +128,16 @@ public class AiChatLifecycleTests
             [EnumeratorCancellation] CancellationToken ct)
         {
             _started.TrySetResult();
-            await _release.Task.WaitAsync(ct);
+            try
+            {
+                await _release.Task.WaitAsync(ct);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                // 明确观察取消，不能用「发送完成」代替。
+                _cancelled.TrySetResult();
+                throw;
+            }
             yield return new ChatUpdate.PartialDelta("完整回答");
             yield return new ChatUpdate.Done();
         }

@@ -10,7 +10,7 @@ public enum LinkOutcome
     /// <summary>Trace 帧命中 / UDS 事务回跳 / NM 事件命中。</summary>
     Located,
 
-    /// <summary>源已卸载（unresolved）。只对实时 SourceId 有意义。</summary>
+    /// <summary>源已卸载（unresolved）。实时会话 ID 与离线报告文件名共用该集合。</summary>
     StaleSource,
 
     /// <summary>目标帧/事件/事务不在目标视图里。</summary>
@@ -67,19 +67,21 @@ public sealed class EvidenceLinkResolver
 
         // 1. NM 没有帧坐标，**必须在 Anchor 判空之前分流**——否则 NM 证据会被
         //    「没有可定位的帧坐标」误杀。NM 也不做 unresolved 检查：它的 SourceId
-        //    是离线源 GUID，不在实时 unresolved 集合里。
+        //    是 TraceViewer registry 的 GUID，落点只由当前 NM 报告决定。
         if (evidence.Origin == HandoffOrigin.Nm)
             return ResolveNm(evidence);
 
-        // 2. Anchor 判空：UDS 无响应帧时 Anchor 为 null。
+        // 2. 源级失效优先于帧坐标缺失（2b：源级 > 帧级/行级）。
+        //    UDS 没有响应帧时 Anchor 为 null；旧报告的 SourceId 仍应报「来源已卸载」，
+        //    而不是「没有可定位的帧坐标」。
+        if (_context.IsUnresolved(evidence.SourceId))
+            return new LinkResult(LinkOutcome.StaleSource,
+                $"这条证据的来源已卸载（{evidence.SourceId}），无法定位；重新加载源后可再次点击");
+
+        // 3. Anchor 判空：UDS 无响应帧时 Anchor 为 null。
         if (evidence.Anchor is not { } anchor)
             return new LinkResult(LinkOutcome.TargetGone,
                 "这条证据没有可定位的帧坐标（例如事务没有收到响应帧）");
-
-        // 3. 源级失效。只对实时源有意义（离线文件名不会进 Unresolved，见 §7）。
-        if (_context.IsUnresolved(anchor))
-            return new LinkResult(LinkOutcome.StaleSource,
-                $"这条证据的来源已卸载（{evidence.SourceId}），无法定位；重新加载源后可再次点击");
 
         // 4. 按 Origin 路由。
         return evidence.Origin switch

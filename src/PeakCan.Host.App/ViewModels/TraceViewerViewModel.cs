@@ -34,7 +34,7 @@ namespace PeakCan.Host.App.ViewModels;
 /// single-trace workflow (1 source) is a degenerate case of the registry —
 /// <see cref="Sources"/>.Count == 1 — and behaves identically to v3.0/3.1.x.
 /// </summary>
-public sealed partial class TraceViewerViewModel : ObservableObject, IDisposable, IChatToolContext
+public sealed partial class TraceViewerViewModel : ObservableObject, IDisposable
 {
     // === Flow A methods moved to TraceViewerViewModel/SourceFlow.cs (W3 Task 3) ===
     // === Flow D methods moved to TraceViewerViewModel/WatchFlow.cs (W3 Task 5) ===
@@ -187,7 +187,7 @@ public sealed partial class TraceViewerViewModel : ObservableObject, IDisposable
     public ObservableCollection<WatchedSignalRow> WatchedSignals => _session.WatchedSignals;
 
     // v3.x (会话状态剥离 Task 3): 信号分组同样转发到 service（原本在
-    // ChatToolContextFlow.cs 声明，现与 WatchedSignals 一起归 service 所有）。
+    // 窗口转发层声明，现与 WatchedSignals 一起归 service 所有）。
     public ObservableCollection<WatchedSignalGroup> SignalGroups => _session.SignalGroups;
 
     public TraceChartViewModel ChartViewModel { get; } = new();
