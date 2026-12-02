@@ -13,7 +13,12 @@ namespace PeakCan.Host.App.Workspace.Registry;
 public static class WorkspaceViewCatalog
 {
     public static WorkspaceViewRegistry Build(
-        AppShellViewModel shell, Services.Trace.TraceInstanceFactory? traceFactory = null)
+        AppShellViewModel shell,
+        Services.Trace.TraceInstanceFactory? traceFactory = null,
+        // 单例 AI 对话 VM（子 spec §3.4）。可选参数：Build 有 21 处调用点，
+        // 绝大多数测试不关心 AI。null 时不注册 ai 视图——目录少一项，
+        // 只有生产组合根传非 null 时它才存在。
+        AiConversationViewModel? aiVm = null)
     {
         ArgumentNullException.ThrowIfNull(shell);
         var registry = new WorkspaceViewRegistry();
@@ -148,6 +153,19 @@ public static class WorkspaceViewCatalog
                 : throw new InvalidOperationException(
                     "uds.logAnalysis 需要 UdsViewModel.LogAnalysis；生产 DI 必须注入它"),
             MenuOrder: 85));
+
+        // ---- AI 分析（子 spec §3.4）。默认收起：用户经「视图」菜单打开。----
+        // 单实例：两处宿主（TraceViewer 的 AI 页、本视图）共享同一个对话 VM，
+        // 各自 new 一个控件实例（WPF 一个控件不能同时挂两棵视觉树）。
+        if (aiVm is not null)
+        {
+            registry.Register(new ViewDescriptor(
+                "ai", "AI 分析", WorkspaceDockLayoutBuilder.MainCategory,
+                ViewCapability.ReadOnly,
+                ViewInstancePolicy.Single, DefaultPlacement.Hidden,
+                _ => new ViewInstance(new AiChatView { DataContext = aiVm }, aiVm),
+                MenuOrder: 90));
+        }
 
         return registry;
     }

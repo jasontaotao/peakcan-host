@@ -1,36 +1,39 @@
 using System.Collections.ObjectModel;
 using System.Runtime.CompilerServices;
-using System.Text.Json.Nodes;
-using CommunityToolkit.Mvvm.Input;
 using FluentAssertions;
-using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 using PeakCan.Host.App.Services;
+using PeakCan.Host.App.Services.ChatTools;
+using PeakCan.Host.App.Services.Nm;
 using PeakCan.Host.App.Services.Trace;
 using PeakCan.Host.App.ViewModels;
 using PeakCan.HIL.Core.Analysis.Chat;
-using PeakCan.Host.Core.Replay;
+using Xunit;
 
 namespace PeakCan.Host.App.Tests.ViewModels;
 
+/// <summary>
+/// 对话主循环（发送 / 多轮工具调用 / 错误处理）。
+/// <para>
+/// 4e-1：逻辑已整体迁入单例 <see cref="AiConversationViewModel"/>
+/// （子 spec §5），测试对象随之迁移。TraceViewer 窗口侧只保留转发层。
+/// </para>
+/// </summary>
 public class ChatFlowTests
 {
-    private static TraceViewerViewModel BuildVm(IChatProvider? provider, params IChatTool[] tools)
+    private static AiConversationViewModel BuildVm(IChatProvider? provider, params IChatTool[] tools)
     {
-        // v3.x (会话状态剥离 Task 3): 配置非空集合，否则 VM ctor 对
-        // WatchedSignals.CollectionChanged 的订阅会 NRE。
         var session = Substitute.For<ITraceSessionService>();
         session.WatchedSignals.Returns(new ObservableCollection<WatchedSignalRow>());
         session.SignalGroups.Returns(new ObservableCollection<WatchedSignalGroup>());
         var registry = Substitute.For<ITraceSessionRegistry>();
         registry.Sources.Returns(Array.Empty<TraceSource>());
-        var dbcService = Substitute.For<DbcService>(Substitute.For<ILogger<DbcService>>());
-        var sessionLibrary = new TraceSessionLibrary(
-            System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"chatflow-{Guid.NewGuid():N}.tmtrace"),
-            NullLogger<TraceSessionLibrary>.Instance);
-        return new TraceViewerViewModel(
-            session, registry, dbcService, NullLogger<TraceViewerViewModel>.Instance, sessionLibrary,
+        var dbcService = Substitute.For<DbcService>(NullLogger<DbcService>.Instance);
+        var nm = new NmAnalysisService(registry, session, dbcService);
+        var ctx = new TraceChatToolContext(session, registry, dbcService, nm);
+        return new AiConversationViewModel(
+            ctx, ctx, NullLogger<AiConversationViewModel>.Instance,
             chatProvider: provider, chatTools: tools);
     }
 
@@ -56,12 +59,10 @@ public class ChatFlowTests
     public async Task ToolCall_Round_Executes_Tool_And_Replies_Next_Round()
     {
         var provider = new FakeChatProvider();
-        // Round 1: assistant requests one tool call (no text content)
         provider.EnqueueRound(new ChatUpdate.ToolCallRoundDone(new[]
         {
             new ChatToolCall("call_1", "get_anchor_info", "{}"),
         }));
-        // Round 2: assistant replies with text + done
         provider.EnqueueRound(new ChatUpdate.PartialDelta("分析完成"), new ChatUpdate.Done());
 
         var tool = new FakeChatTool("get_anchor_info", """{"green_ts":12.0}""");
@@ -102,6 +103,47 @@ public class ChatFlowTests
         vm.ChatMessages[1].Content.Should().Contain("API key invalid");
     }
 
+    [Fact]
+    public async Task Missing_Provider_Shows_Error_And_Does_Not_Hang_Busy()
+    {
+        var vm = BuildVm(provider: null);
+
+        vm.ChatInput = "hi";
+        await vm.SendMessageCommand.ExecuteAsync(null);
+
+        vm.IsChatBusy.Should().BeFalse();
+        vm.ErrorMessage.Should().Contain("Provider");
+        vm.ChatMessages.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task ClearChat_Empties_Messages()
+    {
+        var provider = new FakeChatProvider();
+        provider.EnqueueRound(new ChatUpdate.PartialDelta("a"), new ChatUpdate.Done());
+        var vm = BuildVm(provider);
+        vm.ChatInput = "hi";
+        await vm.SendMessageCommand.ExecuteAsync(null);
+
+        vm.ClearChatCommand.Execute(null);
+
+        vm.ChatMessages.Should().BeEmpty();
+        vm.HasNoMessages.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task SendSuggestion_Fills_Input_And_Sends()
+    {
+        var provider = new FakeChatProvider();
+        provider.EnqueueRound(new ChatUpdate.PartialDelta("ok"), new ChatUpdate.Done());
+        var vm = BuildVm(provider);
+
+        vm.SendSuggestionCommand.Execute("建议问题");
+
+        vm.ChatMessages.Should().HaveCount(2);
+        vm.ChatMessages[0].Content.Should().Be("建议问题");
+    }
+
     private sealed class FakeChatProvider : IChatProvider
     {
         private readonly Queue<List<ChatUpdate>> _rounds = new();
@@ -123,24 +165,17 @@ public class ChatFlowTests
         }
     }
 
-    private sealed class FakeChatTool : IChatTool
+    private sealed class FakeChatTool(string name, string result) : IChatTool
     {
-        public string Name { get; }
-        public ChatToolDefinition Definition { get; }
-        public string Result { get; }
         public int ExecuteCount { get; private set; }
-
-        public FakeChatTool(string name, string result)
-        {
-            Name = name;
-            Result = result;
-            Definition = new ChatToolDefinition(name, "fake", JsonNode.Parse("{}")!);
-        }
+        public string Name => name;
+        public ChatToolDefinition Definition { get; } = new(
+            name, "fake", """{"type":"object","properties":{}}""");
 
         public Task<string> ExecuteAsync(string argsJson, CancellationToken ct)
         {
             ExecuteCount++;
-            return Task.FromResult(Result);
+            return Task.FromResult(result);
         }
     }
 }

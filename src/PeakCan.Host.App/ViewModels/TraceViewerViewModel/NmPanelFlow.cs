@@ -7,6 +7,7 @@ using CommunityToolkit.Mvvm.Input;
 using PeakCan.Host.App.Converters;
 using PeakCan.Host.App.Services.ChatTools;
 using PeakCan.Host.App.Services.Nm;
+using PeakCan.Host.App.Workspace.Context;
 using PeakCan.Host.Core.Analysis;
 using PeakCan.Host.Core.Analysis.Nm;
 
@@ -337,7 +338,7 @@ public static class NmEventFilters
     }
 }
 
-public sealed partial class TraceViewerViewModel
+public sealed partial class TraceViewerViewModel : INmPanelNavigator
 {
     /// <summary>时间条设计宽度：活动条 Canvas 与准星反算共用这一常量。</summary>
     public const double NmTimelineWidth = 1000.0;
@@ -1171,7 +1172,7 @@ public sealed partial class TraceViewerViewModel
     /// </summary>
     private void OnNmProfileFilesChanged(IReadOnlyList<string> affectedIds)
     {
-        _nmCache.Invalidate();
+        InvalidateNmCache();
         // 作废在途运行：递增代数会让 IsCurrentNmRun 的比对失败，结果被丢弃。
         Interlocked.Increment(ref _nmProfileGeneration);
 
@@ -1724,6 +1725,76 @@ public sealed partial class TraceViewerViewModel
 
     partial void OnNmEventKeywordChanged(string value) => RefreshNmEventRows();
 
+    // ==================================================================
+    // 4e-3 子 spec §5.3：证据链接的「回到某条 NM 事件」
+    // ==================================================================
+
+    /// <summary>
+    /// 按 (T, Type, Subject, EpisodeIndex) 在**当前报告**的事件表中查找并选中。
+    /// <para>
+    /// 命中全量行还不够：表格绑定的是**筛选后且封顶 500 条**的
+    /// <see cref="NmEventRows"/>。目标被筛选隐藏或排在 500 条之外时，
+    /// 只设 <see cref="NmSelectedEvent"/> 用户也看不见——「选中了但什么都没发生」。
+    /// 复用 UDS 侧 <c>RevealTransaction</c> 的策略：先清事件筛选，再选中。
+    /// </para>
+    /// <para>
+    /// 清筛选是显式副作用：成功时 <paramref name="message"/> 带提示，
+    /// 不能静默丢掉用户的筛选上下文。失败时它是原因。
+    /// </para>
+    /// </summary>
+    bool INmPanelNavigator.TrySelectEvent(NmSelected selected, out string? message)
+    {
+        ArgumentNullException.ThrowIfNull(selected);
+        message = null;
+
+        if (!NmHasReport || _allNmEventRows.Count == 0)
+        {
+            message = "当前窗口没有 NM 分析结果，请先分析 NM";
+            return false;
+        }
+
+        // 时间用微秒级容差比较：T 是 double 秒，序列化/重算后可能有舍入。
+        const double tolerance = 1e-6;
+        var row = _allNmEventRows.FirstOrDefault(r =>
+            Math.Abs(r.T - selected.T) <= tolerance
+            && string.Equals(r.Type, selected.Type, StringComparison.Ordinal)
+            && string.Equals(r.Subject, selected.Subject, StringComparison.Ordinal)
+            && r.EpisodeIndex == selected.EpisodeIndex);
+
+        if (row is null)
+        {
+            message = "该事件已不在当前 NM 分析结果中（源或配置已变化）";
+            return false;
+        }
+
+        var clearedFilter = false;
+        if (!NmEventRows.Contains(row))
+        {
+            // 先确认「清掉筛选后目标确实能显示」再动用户状态（审查 MEDIUM）：
+            // 目标排在 500 条上限之外时，清筛选只是白丢用户的筛选上下文，
+            // 随后仍会失败——这与「清筛选是显式副作用」的约定相反。
+            var visibleAfterClearing = NmEventFilters
+                .Filter(_allNmEventRows, NmEventFilters.All, keyword: "")
+                .Take(500)
+                .Contains(row);
+            if (!visibleAfterClearing)
+            {
+                message = "该事件排在事件表 500 条上限之外，当前筛选未被清除；请缩小分析范围后重试";
+                return false;
+            }
+
+            NmSelectedEventTypeFilter = NmEventTypeFilters[0];   // 「全部」
+            NmEventKeyword = "";
+            RefreshNmEventRows();
+            clearedFilter = true;
+        }
+
+        RightPanelSelectedIndex = NmPanelTabIndex;
+        NmSelectedEvent = row;
+        message = clearedFilter ? "为定位该事件，已清除事件筛选" : null;
+        return true;
+    }
+
     /// <summary>profile 是否带任何全局 NM 时序属性（自动补全的前置条件）。</summary>
     internal static bool HasGlobalNmAttributes(NmProfile profile)
         => profile.Timings.CycleMs is not null
@@ -1935,7 +2006,7 @@ public sealed partial class TraceViewerViewModel
         window.ShowDialog();
         // 用户可能在对话框里保存了 sidecar；无论是否保存都重算，
         // 保证面板展示的是当前输入下的结果。
-        _nmCache.Invalidate();
+        InvalidateNmCache();
         await RunNmAnalysisAsync(null);
     }
 
@@ -2096,16 +2167,45 @@ public sealed partial class TraceViewerViewModel
     private bool CanInterpretNmEvent() => NmSelectedEvent is not null;
 
     /// <summary>
-    /// spec §9.1「在 AI 中解读选中事件」：生成结构化提示并填入聊天输入框，
-    /// 不自动发送——用户仍需在 AI 面板确认后手动发送。
+    /// spec §9.1「在 AI 中解读选中事件」：构造真实 <see cref="NmSelected"/> 快照并
+    /// 预填聊天输入框，不自动发送（4e-3 子 spec §4.2）。
+    /// <para>
+    /// 快照带 (T, Type, Subject, EpisodeIndex)，证据链接据此回到同一条事件。
+    /// 没有可用的报告快照时退回纯文本预填——用户仍能得到问题，只是没有可回跳的锚点。
+    /// </para>
     /// </summary>
     [RelayCommand(CanExecute = nameof(CanInterpretNmEvent))]
     private void InterpretNmEventInAi()
     {
-        if (NmSelectedEvent is null) return;
-        SendNmPromptToChat(
-            BuildNmEventAiPrompt(NmSelectedEvent, NmIsPartial),
+        if (NmSelectedEvent is not { } row) return;
+        if (_ai is null || _lastNmSnapshot is null)
+        {
+            // 没有报告快照（理论上 CanExecute 已有报告）时仍预填文本，
+            // 但不构造假证据——与「总结」同款处理。
+            if (_ai is not null)
+                SendNmPromptToChat(BuildNmEventAiPrompt(row, NmIsPartial),
+                    "已填入事件解读问题，按发送开始解读");
+            return;
+        }
+
+        var evidence = HandoffCoordinator.CreateEvidence(
+            HandoffOrigin.Nm,
+            _lastNmSnapshot.SourceId,
+            resourceFingerprint: _lastNmSnapshot.DbcHash,
+            channelHandle: _lastNmSnapshot.Channel,
+            range: new TimeRange(
+                (ulong)Math.Round(row.T * 1_000_000.0),
+                (ulong)Math.Round(row.T * 1_000_000.0)),
+            new NmSelected(row.T, row.Type, row.Subject, row.EpisodeIndex),
+            resources: _lastNmSnapshot.DbcPath is { } p
+                ? new[] { new ResourceRef("dbc", p, _lastNmSnapshot.DbcHash) }
+                : Array.Empty<ResourceRef>(),
+            anchor: null);   // NM 没有帧坐标（子 spec §6.4）
+
+        _ai.AcceptChatHandoff(evidence,
+            BuildNmEventAiPrompt(row, NmIsPartial),
             "已填入事件解读问题，按发送开始解读");
+        RightPanelSelectedIndex = ChatPanelTabIndex;
     }
 
     private bool CanSummarizeNm() => NmHasReport;
@@ -2134,7 +2234,8 @@ public sealed partial class TraceViewerViewModel
         PrefillChatInput(prompt);
         ChatPrefillHint = hint;
         RightPanelSelectedIndex = ChatPanelTabIndex;
-        ChatInputFocusTicket++;
+        // 聚焦票据随对话迁入单例 VM，由它统一发（两个宿主都会收到）。
+        RequestChatInputFocus();
     }
 
     /// <summary>warn 级 finding 数：Tab 徽标只统计需要用户关注的问题，info 不计。</summary>

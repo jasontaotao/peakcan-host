@@ -123,6 +123,13 @@ public sealed class SearchSignalTraceTool : ChatToolBase
                 ["t_end_label"] = TraceTimeFormatter.Format(tEnd, traceInfo.WallClockOrigin),
             },
         };
+
+        // 4e-3：同 get_signal_overview——错误项不算有效命中。
+        var hasEffectiveHit = signals.Any(s => s is JsonObject o && !o.ContainsKey("error"));
+        var notice = J1939GapNotice.BuildMissingReassemblyNotice(
+            _context, hasNoEffectiveResult: !hasEffectiveHit, allFrames);
+        if (notice is not null) root["note"] = notice;
+
         return Task.FromResult(root.ToJsonString());
     }
 }

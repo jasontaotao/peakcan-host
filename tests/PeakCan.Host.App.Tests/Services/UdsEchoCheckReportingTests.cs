@@ -68,7 +68,7 @@ public sealed class UdsEchoCheckReportingTests
     public void Ai_prompt_warns_when_the_response_was_only_length_checked()
     {
         var report = UdsOfflineFixtures.BuildForTest(Tx(0xF0, 0x02));
-        var prompt = UdsOfflineAiPromptBuilder.Build(report, report.Transactions[0]).Prompt;
+        var prompt = UdsOfflineAiPromptBuilder.BuildPrompt(report, report.Transactions[0]);
 
         prompt.Should().Contain("仅长度校验");
         prompt.Should().Contain("不要断言该响应与请求一致");
@@ -78,7 +78,7 @@ public sealed class UdsEchoCheckReportingTests
     public void Ai_prompt_states_full_echo_when_the_service_is_in_the_table()
     {
         var report = UdsOfflineFixtures.BuildForTest(Tx(0x22, 0xF1, 0x90));
-        var prompt = UdsOfflineAiPromptBuilder.Build(report, report.Transactions[0]).Prompt;
+        var prompt = UdsOfflineAiPromptBuilder.BuildPrompt(report, report.Transactions[0]);
 
         prompt.Should().Contain("已校验回显");
         prompt.Should().NotContain("仅长度校验");
@@ -103,7 +103,7 @@ public sealed class UdsEchoCheckReportingTests
         md.Should().NotContain("已校验回显");
         md.Should().Contain("未校验");
 
-        var prompt = UdsOfflineAiPromptBuilder.Build(report, report.Transactions[0]).Prompt;
+        var prompt = UdsOfflineAiPromptBuilder.BuildPrompt(report, report.Transactions[0]);
         prompt.Should().NotContain("已校验回显");
         prompt.Should().Contain("不要断言该响应与请求一致");
     }
@@ -119,6 +119,6 @@ public sealed class UdsEchoCheckReportingTests
         var expected = report.Transactions[0].EchoCheckDisplay;
 
         UdsOfflineReportWriter.WriteMarkdown(report, redact: false).Should().Contain(expected);
-        UdsOfflineAiPromptBuilder.Build(report, report.Transactions[0]).Prompt.Should().Contain(expected);
+        UdsOfflineAiPromptBuilder.BuildPrompt(report, report.Transactions[0]).Should().Contain(expected);
     }
 }

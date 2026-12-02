@@ -285,7 +285,8 @@ public sealed class AppShellDockShellTests
     /// 2c：多实例测试必须给真实工厂与扇出中枢；不给就退回只服务主实例的退化工厂，
     /// 第二条 trace 会在目录工厂里显式抛错（那正是退化工厂的设计意图）。
     /// </summary>
-    private static AppShell NewShell(LayoutStateStore store, AppShellViewModel? vm = null)
+    private static AppShell NewShell(LayoutStateStore store, AppShellViewModel? vm = null,
+        bool withAiView = false)
     {
         var shellVm = vm ?? AppShellViewModelTests.NewVm();
         var hub = new PeakCan.Host.App.Services.Trace.TraceInstanceHub();
@@ -296,6 +297,11 @@ public sealed class AppShellDockShellTests
             LayoutStateStore = store,
             DataContext = shellVm,
             TraceInstanceHub = hub,
+            // 4e-2：默认不注入（既有测试的目录是 15 项，断言依赖它）。
+            // 需要验证 Hidden 恢复语义的用例显式传 true。
+            AiConversationViewModel = withAiView
+                ? AppShellViewModelTests.NewAiConversationVm()
+                : null,
             TraceInstanceFactory = new PeakCan.Host.App.Services.Trace.TraceInstanceFactory(
                 new PeakCan.Host.App.Services.DbcService(NullLogger<PeakCan.Host.App.Services.DbcService>.Instance),
                 secOcJoiner: null, hub, shellVm.TraceViewModel),
@@ -460,6 +466,144 @@ public sealed class AppShellDockShellTests
     /// 2b 的 Trace→Signal 定位对这个实例静默不存在。
     /// </para>
     /// </summary>
+    // ---- 4e-2：Hidden 视图的恢复路径 ----
+
+    /// <summary>
+    /// 子 spec `2026-12-02-workspace-ai-hidden-restore-design.md` §2.1：
+    /// 快照里**没有** <c>ai</c> 时，恢复并集不得把它补进骨架。
+    /// <para>
+    /// 这是升级用户的首启动场景：他们从未打开过 AI 视图，存档里没有它。
+    /// 若不跳过 <c>Hidden</c>，<c>IsViewVisible</c> 会因「ai 不在 MainTabs 里」返回 true，
+    /// 于是 AI 面板凭空出现在骨架里——违背「默认收起」。
+    /// </para>
+    /// </summary>
+    [Fact]
+    public void Hidden_Ai_View_Is_Not_Added_By_Restore_Union()
+    {
+        RunSta(() =>
+        {
+            var storePath = Path.Combine(
+                Path.GetTempPath(), $"dock-hidden-{Guid.NewGuid():N}.json");
+            var store = new LayoutStateStore(NullLogger<LayoutStateStore>.Instance, storePath);
+            // 存档是「四视图分屏」，不含 ai。
+            store.Set(new LayoutStateDto(300, 0, 0, CompactTables: false,
+                VisibleMainTabs: null, DockLayoutJson: FourViewSplitJson()));
+
+            var shell = NewShell(store, withAiView: true);
+            try
+            {
+                ShowShell(shell);
+
+                DockedIds(shell).Should().NotContain("ai",
+                    "Hidden 视图不得被恢复并集补回骨架（默认收起）");
+                DockedIds(shell).Should().Contain("trace", "既有视图仍要正常恢复");
+            }
+            finally { shell.Close(); }
+        });
+    }
+
+    /// <summary>
+    /// 主场景（审查补）：存档带 `InstanceTypes` → `authoritative = true`。
+    /// 这才是真实用户的常态（2c 之后的版本都会写这个字段）。
+    /// 前一条用旧文件路径（InstanceTypes: null），覆盖不到这条分支。
+    /// </summary>
+    [Fact]
+    public void Hidden_Ai_View_Is_Not_Added_When_Snapshot_Is_Authoritative()
+    {
+        RunSta(() =>
+        {
+            var storePath = Path.Combine(
+                Path.GetTempPath(), $"dock-hidden-auth-{Guid.NewGuid():N}.json");
+            var store = new LayoutStateStore(NullLogger<LayoutStateStore>.Instance, storePath);
+
+            // 构造权威快照：InstanceTypes 里**没有 ai**，模拟「用户从未打开过 ai」。
+            var instanceTypes = PeakCan.Host.App.Workspace.Registry.InstanceTypeMap.Serialize(
+                new[]
+                {
+                    new PeakCan.Host.App.Workspace.Docking.InstanceAllocation("trace", "trace", 1),
+                    new PeakCan.Host.App.Workspace.Docking.InstanceAllocation("dbc", "dbc", 1),
+                    new PeakCan.Host.App.Workspace.Docking.InstanceAllocation("replay", "replay", 1),
+                    new PeakCan.Host.App.Workspace.Docking.InstanceAllocation("script", "script", 1),
+                });
+            store.Set(new LayoutStateDto(300, 0, 0, CompactTables: false,
+                VisibleMainTabs: null, DockLayoutJson: FourViewSplitJson(),
+                InstanceTypes: instanceTypes));
+
+            var shell = NewShell(store, withAiView: true);
+            try
+            {
+                ShowShell(shell);
+
+                DockedIds(shell).Should().NotContain("ai",
+                    "authoritative 路径下 Hidden 视图同样不得被补回");
+            }
+            finally { shell.Close(); }
+        });
+    }
+
+    /// <summary>
+    /// 反向面：用户**打开过** ai 并保存，恢复后它必须还在。
+    /// 若给 Hidden 加无条件剪枝（而不是只跳过并集），这条会红。
+    /// </summary>
+    [Fact]
+    public void Opened_Ai_View_Survives_Restore()
+    {
+        RunSta(() =>
+        {
+            var storePath = Path.Combine(
+                Path.GetTempPath(), $"dock-hidden-open-{Guid.NewGuid():N}.json");
+            var store = new LayoutStateStore(NullLogger<LayoutStateStore>.Instance, storePath);
+
+            // 构造一个**含 ai** 的快照：在四视图基础上把 ai 并进 trace 标签组。
+            var model = DockModel.Deserialize(FourViewSplitJson());
+            model.MoveToTab("ai", "trace");
+            model.MoveToTab("trace", "ai"); // 恢复活动项为 trace，与默认骨架一致
+            store.Set(new LayoutStateDto(300, 0, 0, CompactTables: false,
+                VisibleMainTabs: null, DockLayoutJson: model.Serialize()));
+
+            var shell = NewShell(store, withAiView: true);
+            try
+            {
+                ShowShell(shell);
+
+                DockedIds(shell).Should().Contain("ai",
+                    "用户主动打开过的 ai 属于用户布局，恢复时不得被隐藏");
+            }
+            finally { shell.Close(); }
+        });
+    }
+
+    /// <summary>
+    /// 子 spec §2.3：旧存档（无 InstanceTypes）的实例兜底分支不得给 Hidden 视图登记实例。
+    /// </summary>
+    [Fact]
+    public void Legacy_Snapshot_Does_Not_Register_Instance_For_Hidden_View()
+    {
+        RunSta(() =>
+        {
+            var storePath = Path.Combine(
+                Path.GetTempPath(), $"dock-legacy-{Guid.NewGuid():N}.json");
+            var store = new LayoutStateStore(NullLogger<LayoutStateStore>.Instance, storePath);
+            // InstanceTypes 留空 = 2c 之前的旧文件。
+            store.Set(new LayoutStateDto(300, 0, 0, CompactTables: false,
+                VisibleMainTabs: null, DockLayoutJson: FourViewSplitJson()));
+
+            var shell = NewShell(store, withAiView: true);
+            try
+            {
+                ShowShell(shell);
+
+                // 保存一次，读回 InstanceTypes 看有没有 ai。
+                shell.SaveLayoutForTest();
+                var saved = store.Get();
+
+                (saved?.InstanceTypes ?? "").Should().NotContain("ai",
+                    "旧文件兜底分支不得给 Hidden 视图登记实例");
+            }
+            finally { shell.Close(); }
+        });
+    }
+
     [Fact]
     public void Restored_Secondary_Instance_Publishes_Selection_After_First_Open()
     {

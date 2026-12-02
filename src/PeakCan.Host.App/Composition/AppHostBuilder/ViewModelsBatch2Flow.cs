@@ -13,6 +13,52 @@ namespace PeakCan.Host.App.Composition;
 
 public partial class AppHostBuilder
 {
+    /// <summary>
+    /// TraceViewer 窗口 VM 的显式构造（4e-1）。
+    /// <para>
+    /// 必须是显式工厂：VM 的 ctor 有多个可选参数，交给 MS DI 隐式构造时
+    /// 它「能填就填、填不了留 null」——窗口侧转发层会静默退化为空实现
+    /// （AI 页永远空白、工具永远降级），且没有任何报错。
+    /// </para>
+    /// <para>
+    /// <b>每个可选参数都必须在这里显式传</b>：漏一个不会报错，而是落回 ctor 的
+    /// null 兜底，功能静默退化。已知的三个真实后果：
+    /// <list type="bullet">
+    ///   <item><c>fileDialog</c> 漏传 → 「添加追踪…」永远提示服务不可用（SourceFlow.cs:52）。</item>
+    ///   <item><c>hasher</c> 漏传 → 手动保存的 .tmtrace 里 ContentHash 恒为 ""，
+    ///         文件移动后的 SHA-256 重定位失效（SessionFlow.cs:107）。</item>
+    ///   <item><c>aiConversation</c> 漏传 → AI 页空白（本条是 4e-1 新增）。</item>
+    /// </list>
+    /// </para>
+    /// <para>
+    /// 用 <c>GetRequiredService</c> 取依赖：漏注册时在这里当场抛，
+    /// 而不是等用户点开某个功能才发现。
+    /// </para>
+    /// </summary>
+    /// <summary>测试入口：直接调生产工厂，验证「缺依赖即抛」。</summary>
+    internal static TraceViewerViewModel CreateTraceViewerViewModelForTest(IServiceProvider sp)
+        => CreateTraceViewerViewModel(sp);
+
+    private static TraceViewerViewModel CreateTraceViewerViewModel(IServiceProvider sp)
+        => new(
+            sp.GetRequiredService<PeakCan.Host.App.Services.Trace.ITraceSessionService>(),
+            sp.GetRequiredService<PeakCan.Host.App.Services.Trace.ITraceSessionRegistry>(),
+            sp.GetRequiredService<DbcService>(),
+            sp.GetRequiredService<ILogger<TraceViewerViewModel>>(),
+            sp.GetRequiredService<PeakCan.Host.App.Services.Trace.TraceSessionLibrary>(),
+            // ---- 既有窗口能力（v3.11.4 / v3.6.4 / v3.11.0）----
+            // 显式工厂必须把它们带上：不传不会报错，只会静默退化。
+            fileDialog: sp.GetRequiredService<PeakCan.HIL.Core.IFileDialogService>(),
+            hasher: sp.GetRequiredService<PeakCan.Host.Core.Services.IAscContentHasher>(),
+            locator: sp.GetRequiredService<PeakCan.Host.Core.Services.IAscLocator>(),
+            builder: sp.GetRequiredService<PeakCan.Host.App.Services.Trace.TraceSessionSnapshotBuilder>(),
+            j1939Reassembly: sp.GetRequiredService<PeakCan.Host.App.Services.J1939.J1939ReassemblyService>(),
+            // ---- 4e-1：单例对话 / 工具上下文 / NM 分析 ----
+            // 窗口级副作用：AI 页绑定与工具宿主都靠这三个实例，漏传即静默失效。
+            aiConversation: sp.GetRequiredService<AiConversationViewModel>(),
+            chatToolContext: sp.GetRequiredService<PeakCan.Host.App.Services.ChatTools.TraceChatToolContext>(),
+            nmAnalysis: sp.GetRequiredService<PeakCan.Host.App.Services.Nm.NmAnalysisService>());
+
     // Flow E: ViewModels batch 2 (v3.0 MINOR Task 7 + v3.2.0 MINOR + v3.5.0 MINOR + v3.6.0 MINOR + v3.6.4 PATCH + v3.7.0 MINOR + v3.10.0 MINOR + v3.11.0 MINOR + v0.8.0 + v3.0.8 + v1.2.12 PATCH Item 6 + earlier).
     // Extracted from Build() verbatim per W11 D5.
 
@@ -94,7 +140,43 @@ public partial class AppHostBuilder
         // Viewer "J1939 重组" panel. Stateless per-call Reassemble → singleton;
         // resolved into the transient TraceViewerViewModel ctor below.
         services.AddSingleton<PeakCan.Host.App.Services.J1939.J1939ReassemblyService>();
-        services.AddTransient<TraceViewerViewModel>();
+        // 4e-1：NM 分析抽成单例（AI 对话是单例，不能挂在 transient 窗口 VM 上）。
+        // 窗口 VM 与 TraceChatToolContext 共享同一份缓存与 profile 选择。
+        services.AddSingleton<PeakCan.Host.App.Services.Nm.NmAnalysisService>();
+        // 4e-1：单例工具上下文。对话 VM 用它跑 22 个工具；TraceViewer 窗口把自己
+        // 注册成它的宿主（窗口级副作用），关窗后工具降级但集合操作仍可用。
+        services.AddSingleton<PeakCan.Host.App.Services.ChatTools.TraceChatToolContext>(sp =>
+            new PeakCan.Host.App.Services.ChatTools.TraceChatToolContext(
+                sp.GetRequiredService<PeakCan.Host.App.Services.Trace.ITraceSessionService>(),
+                sp.GetRequiredService<PeakCan.Host.App.Services.Trace.ITraceSessionRegistry>(),
+                sp.GetRequiredService<DbcService>(),
+                sp.GetRequiredService<PeakCan.Host.App.Services.Nm.NmAnalysisService>()));
+        // 4e-1：单例对话 VM（TraceViewer 的 AI 页与 ai 视图共享）。
+        services.AddSingleton<AiConversationViewModel>(sp =>
+        {
+            var vm = new AiConversationViewModel(
+                sp.GetRequiredService<PeakCan.Host.App.Services.ChatTools.TraceChatToolContext>(),
+                sp.GetRequiredService<PeakCan.Host.App.Services.ChatTools.TraceChatToolContext>(),
+                sp.GetRequiredService<ILogger<AiConversationViewModel>>(),
+                chatProvider: sp.GetService<PeakCan.HIL.Core.Analysis.Chat.IChatProvider>(),
+                credentialStore: sp.GetService<PeakCan.HIL.Core.Analysis.ICredentialStore>());
+            // 草稿确认由组合根一次性安装（子 spec §8.3）。
+            // **不能**只在 UDS Handoff 打开窗口时 `??=` 装：那样 `ai` 停靠视图
+            // 永远没有确认对话框，未来 Trace 入口遇到草稿会被静默拒绝
+            // （只显示 hint，用户以为按钮坏了）。
+            vm.ConfirmReplaceDraft = _ => System.Windows.MessageBox.Show(
+                "AI 输入框里有未发送的草稿。\n\n要替换为本次分析问题吗？",
+                "在 AI 中分析", System.Windows.MessageBoxButton.YesNo,
+                System.Windows.MessageBoxImage.Question)
+                == System.Windows.MessageBoxResult.Yes;
+            return vm;
+        });
+        // 显式工厂而不是 `AddTransient<TraceViewerViewModel>()`：
+        // 后者的 ctor 有一堆可选参数（aiConversation / chatToolContext / nmAnalysis …），
+        // MS DI 会「能填就填、填不了就留 null」——窗口侧转发层会因此静默退化为空实现
+        // （AI 页永远空白、工具永远降级），且没有任何报错。这里显式传入，
+        // 少一个注册就在启动时炸，而不是等用户点开 AI 页才发现。
+        services.AddTransient<TraceViewerViewModel>(CreateTraceViewerViewModel);
         // v3.5.0 MINOR: persists Trace Viewer multi-trace sessions to .tmtrace
         // bundle files. Consumed by TraceViewerViewModel.SaveSessionAsync /
         // OpenSessionAsync commands.

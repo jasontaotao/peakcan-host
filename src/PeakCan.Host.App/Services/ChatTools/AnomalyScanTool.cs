@@ -206,6 +206,12 @@ public sealed class AnomalyScanTool : ChatToolBase
             ["changed_signal_count"] = changes.Count,
             ["top_changes"] = changesJson,
         };
+
+        // 4e-3：零变化且帧里有 TP 时说明「没有重组数据」。
+        var notice = J1939GapNotice.BuildMissingReassemblyNotice(
+            _context, hasNoEffectiveResult: changesJson.Count == 0, allFrames);
+        if (notice is not null) root["note"] = notice;
+
         return Task.FromResult(root.ToJsonString());
     }
 

@@ -131,6 +131,16 @@ public interface IChatToolContext
     IReadOnlyList<ReplayFrame> GetFrames(string sourceId);
 
     /// <summary>
+    /// 当前是否有 J1939 重组数据（4e-3 子 spec §8.2）。
+    /// <para>
+    /// 虚拟帧由 TraceViewer 窗口的 master source 重组，纯窗口级；独立打开的
+    /// AI 视图没有它们。工具层据此给出「无重组数据」的明确答复，而不是
+    /// 静默零命中让 AI 把「没有数据」说成「总线上没有」。
+    /// </para>
+    /// </summary>
+    bool HasJ1939Reassembly { get; }
+
+    /// <summary>
     /// 已加载 trace source 的 id 列表。NM 工具用它落实 spec §8.1：
     /// 多源且未显式给 <c>source_id</c> 时必须报错，不能静默取 master。
     /// 未加载任何源时返回空列表。

@@ -321,6 +321,21 @@ public class NmPanelFlowTests
         }
     }
 
+    /// <summary>
+    /// 4e-1：对话归属已迁到单例 <c>AiConversationViewModel</c>，窗口 VM 只保留转发层。
+    /// NM 面板的「在 AI 中解读」走这条转发，因此测试必须给它一个真实的对话 VM，
+    /// 否则转发层退化为空实现（预填不生效）。
+    /// </summary>
+    private static PeakCan.Host.App.ViewModels.AiConversationViewModel BuildAiConversation(
+        ITraceSessionService session, ITraceSessionRegistry registry, DbcService dbcService)
+    {
+        var nm = new PeakCan.Host.App.Services.Nm.NmAnalysisService(registry, session, dbcService);
+        var ctx = new PeakCan.Host.App.Services.ChatTools.TraceChatToolContext(
+            session, registry, dbcService, nm);
+        return new PeakCan.Host.App.ViewModels.AiConversationViewModel(
+            ctx, ctx, NullLogger<PeakCan.Host.App.ViewModels.AiConversationViewModel>.Instance);
+    }
+
     private static ReplayFrame[] SampleFrames()
         => new[]
         {
@@ -343,7 +358,8 @@ public class NmPanelFlowTests
         var libPath = Path.Combine(Path.GetTempPath(), $"nm-panel-{Guid.NewGuid():N}.tmtrace");
         return new TraceViewerViewModel(session, registry, dbcService,
             NullLogger<TraceViewerViewModel>.Instance,
-            new TraceSessionLibrary(libPath, NullLogger<TraceSessionLibrary>.Instance));
+            new TraceSessionLibrary(libPath, NullLogger<TraceSessionLibrary>.Instance),
+            aiConversation: BuildAiConversation(session, registry, dbcService));
     }
 
     // ---------------- §9.1 面板交互 ----------------
@@ -2154,7 +2170,8 @@ public class NmPanelFlowTests
         var libPath = Path.Combine(Path.GetTempPath(), $"nm-panel-{Guid.NewGuid():N}.tmtrace");
         return new TraceViewerViewModel(session, registry, dbcService,
             NullLogger<TraceViewerViewModel>.Instance,
-            new TraceSessionLibrary(libPath, NullLogger<TraceSessionLibrary>.Instance));
+            new TraceSessionLibrary(libPath, NullLogger<TraceSessionLibrary>.Instance),
+            aiConversation: BuildAiConversation(session, registry, dbcService));
     }
 
     private static TraceViewerViewModel NewVmWithRegistry(ITraceSessionRegistry registry)
@@ -2166,7 +2183,8 @@ public class NmPanelFlowTests
         var libPath = Path.Combine(Path.GetTempPath(), $"nm-panel-{Guid.NewGuid():N}.tmtrace");
         return new TraceViewerViewModel(session, registry, dbcService,
             NullLogger<TraceViewerViewModel>.Instance,
-            new TraceSessionLibrary(libPath, NullLogger<TraceSessionLibrary>.Instance));
+            new TraceSessionLibrary(libPath, NullLogger<TraceSessionLibrary>.Instance),
+            aiConversation: BuildAiConversation(session, registry, dbcService));
     }
 
     /// <summary>与 GreenLineAnchorFlowTests.NewVm 同形：只为面板测试构造
@@ -2182,6 +2200,7 @@ public class NmPanelFlowTests
         var libPath = Path.Combine(Path.GetTempPath(), $"nm-panel-{Guid.NewGuid():N}.tmtrace");
         return new TraceViewerViewModel(session, registry, dbcService,
             NullLogger<TraceViewerViewModel>.Instance,
-            new TraceSessionLibrary(libPath, NullLogger<TraceSessionLibrary>.Instance));
+            new TraceSessionLibrary(libPath, NullLogger<TraceSessionLibrary>.Instance),
+            aiConversation: BuildAiConversation(session, registry, dbcService));
     }
 }

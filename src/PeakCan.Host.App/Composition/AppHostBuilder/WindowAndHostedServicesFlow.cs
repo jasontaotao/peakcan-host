@@ -38,7 +38,13 @@ public partial class AppHostBuilder
             // both stores are singletons.
             _ = windowStateStore.LoadAsync(CancellationToken.None);
             _ = layoutStore.LoadAsync(CancellationToken.None);
-            return new AppShell
+            // 4e-3：UDS 离线页的「在 AI 中解读」直投单例对话 VM；证据链接的
+            // 「回到事务」需要一个可失败的呈现契约——presenter 的生产实现就是
+            // 本窗口。它不能进 UdsLogAnalysisViewModel 的 ctor（AppShell 工厂要
+            // 解析该 VM，ctor 注入会形成构造循环），所以在构造后回设。
+            var udsLogAnalysis = sp.GetRequiredService<
+                PeakCan.Host.App.ViewModels.Uds.UdsLogAnalysisViewModel>();
+            var shell = new AppShell
             {
                 DataContext = sp.GetRequiredService<AppShellViewModel>(),
                 // P0-5: window-geometry persistence for the main shell.
@@ -61,7 +67,17 @@ public partial class AppHostBuilder
                 // 与 2c 的 TraceInstanceFactory 同款陷阱，所以这里显式接上并配一条断言。
                 MeasurementCoordinator = sp.GetRequiredService<
                     PeakCan.Host.App.Services.Measurement.GlobalMeasurementCoordinator>(),
+                // 4e-1：单例 AI 对话 VM + 工具上下文。漏注入时目录里不会有 ai 视图
+                // （Build 的可选参数为 null），而菜单项仍然存在——用户点菜单什么也不会
+                // 发生，且没有任何报错。与 TraceInstanceFactory 同款静默退化陷阱。
+                AiConversationViewModel = sp.GetRequiredService<AiConversationViewModel>(),
+                ChatToolContext = sp.GetRequiredService<
+                    PeakCan.Host.App.Services.ChatTools.TraceChatToolContext>(),
+                UdsLogAnalysis = udsLogAnalysis,
             };
+            // 呈现契约回设：UDS 事务回跳的成败依赖它（R3 重要 I3）。
+            udsLogAnalysis.Presenter = shell;
+            return shell;
         });
 
         // Task 13: hosted service that wires the App-layer sinks

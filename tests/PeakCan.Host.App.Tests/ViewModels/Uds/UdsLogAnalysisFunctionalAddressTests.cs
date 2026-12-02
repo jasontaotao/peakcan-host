@@ -1,4 +1,4 @@
-using System.IO;
+﻿using System.IO;
 using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using PeakCan.HIL.Core;
@@ -29,11 +29,6 @@ public sealed class UdsLogAnalysisFunctionalAddressTests
             => Task.FromResult(new UdsOfflineTraceLoadResult(frames, "ASC"));
     }
 
-    private sealed class NoopHandoff : ITraceViewerChatHandoffService
-    {
-        public void Handoff(UdsChatHandoffPayload payload) { }
-    }
-
     private sealed class NoopDialogs : IFileDialogService
     {
         public string? ShowOpenDialog(string filter) => null;
@@ -61,7 +56,7 @@ public sealed class UdsLogAnalysisFunctionalAddressTests
     {
         var vm = new UdsLogAnalysisViewModel(new StubLoader(frames),
             new UdsOfflineAnalyzer(),
-            new NoopHandoff(),
+            AppShellViewModelTests.NewAiConversationVm(),
             new NoopDialogs(),
             new NoopExport(),
             new DidDatabase(userJsonPath: null),

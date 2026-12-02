@@ -163,6 +163,34 @@ public sealed class WorkspaceDockLayoutBuilderTests
             "其余停靠视图不受浮动放置影响");
     }
 
+    [Fact]
+    public void Build_Skips_Hidden_Default_Placement()
+    {
+        // 子 spec §3.4.1：Hidden = 默认收起。它必须仍注册在目录里
+        // （菜单/快捷键/入口基线都能看到），但**不落进默认骨架**。
+        // 用 Docked 承载「默认收起」会让语义混淆——用户没关过它，却像被关过。
+        var registry = new WorkspaceViewRegistry();
+        registry.Register(new ViewDescriptor(
+            "anchor", "锚点", WorkspaceDockLayoutBuilder.MainCategory,
+            ViewCapability.Offline, ViewInstancePolicy.Single, DefaultPlacement.Docked,
+            _ => new ViewInstance(new object(), new object())));
+        registry.Register(new ViewDescriptor(
+            "hidden.view", "隐藏", WorkspaceDockLayoutBuilder.MainCategory,
+            ViewCapability.Offline, ViewInstancePolicy.Single, DefaultPlacement.Hidden,
+            _ => new ViewInstance(new object(), new object()),
+            MenuOrder: 1));
+
+        var model = WorkspaceDockLayoutBuilder.Build(registry);
+
+        WorkspaceDockLayoutBuilder.FlattenIds(model.Root).Should().NotContain("hidden.view",
+            "Hidden 视图不得进入默认骨架");
+        model.FloatingWindows.Select(f => f.ViewInstanceId).Should().NotContain("hidden.view",
+            "Hidden 不是 Floating——不得混进浮动列表");
+        WorkspaceDockLayoutBuilder.FlattenIds(model.Root).Should().Contain("anchor");
+        registry.MenuItems().Select(d => d.ViewTypeId).Should().Contain("hidden.view",
+            "Hidden 只影响默认骨架，目录仍要登记它，否则菜单打不开");
+    }
+
     /// <summary>
     /// 在 STA 线程上创建生产资源的 WPF Application 后执行 <paramref name="body"/>。
     /// 视图工厂实例化 UserControl，MTA 线程会抛；TraceView 的 XAML 还引用

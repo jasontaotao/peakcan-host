@@ -1,4 +1,4 @@
-using FluentAssertions;
+﻿using FluentAssertions;
 using PeakCan.HIL.Core;
 using PeakCan.HIL.Core.Uds.Odx;
 using PeakCan.Host.App.Services;
@@ -25,11 +25,6 @@ public sealed class UdsLogAnalysisConclusionSummaryTests
     {
         public Task<UdsOfflineTraceLoadResult> LoadAsync(string path, CancellationToken ct = default)
             => Task.FromResult(new UdsOfflineTraceLoadResult(frames, "ASC"));
-    }
-
-    private sealed class NoopHandoff : ITraceViewerChatHandoffService
-    {
-        public void Handoff(UdsChatHandoffPayload payload) { }
     }
 
     private sealed class NoopDialogs : IFileDialogService
@@ -60,7 +55,7 @@ public sealed class UdsLogAnalysisConclusionSummaryTests
     {
         var vm = new UdsLogAnalysisViewModel(new StubLoader(frames),
             new UdsOfflineAnalyzer(),
-            new NoopHandoff(),
+            AppShellViewModelTests.NewAiConversationVm(),
             new NoopDialogs(),
             new NoopExport(),
             new DidDatabase(userJsonPath: null),

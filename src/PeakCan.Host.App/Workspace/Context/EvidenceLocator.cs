@@ -21,6 +21,7 @@ public sealed class EvidenceLocator : IDisposable
     private readonly Func<string, TraceViewModel?> _resolveTrace;
     private readonly Func<IReadOnlyList<string>> _traceInstanceIds;
     private readonly Func<string?> _activeViewInstanceId;
+    private readonly Func<string, bool>? _activateTraceInstance;
     private readonly SignalViewModel _signal;
     private bool _disposed;
 
@@ -31,18 +32,25 @@ public sealed class EvidenceLocator : IDisposable
     /// <param name="resolveTrace">实例 ID → VM；找不到返回 null。</param>
     /// <param name="traceInstanceIds">当前全部 Trace 实例 ID（按注册顺序）。</param>
     /// <param name="activeViewInstanceId">当前活动视图的实例 ID（可能是非 Trace 视图）。</param>
+    /// <param name="activateTraceInstance">
+    /// 4e-3：激活目标实例并返回成败。AI 证据链接要求在成功前让用户看见目标帧；
+    /// 壳以委托形式注入（<c>WorkspaceViewController.Activate</c>）。
+    /// 默认 null 保持既有构造点零改动。
+    /// </param>
     public EvidenceLocator(
         WorkspaceContext context,
         Func<string, TraceViewModel?> resolveTrace,
         Func<IReadOnlyList<string>> traceInstanceIds,
         Func<string?> activeViewInstanceId,
-        SignalViewModel signal)
+        SignalViewModel signal,
+        Func<string, bool>? activateTraceInstance = null)
     {
         _context = context ?? throw new ArgumentNullException(nameof(context));
         _resolveTrace = resolveTrace ?? throw new ArgumentNullException(nameof(resolveTrace));
         _traceInstanceIds = traceInstanceIds ?? throw new ArgumentNullException(nameof(traceInstanceIds));
         _activeViewInstanceId = activeViewInstanceId ?? throw new ArgumentNullException(nameof(activeViewInstanceId));
         _signal = signal ?? throw new ArgumentNullException(nameof(signal));
+        _activateTraceInstance = activateTraceInstance;
         _context.SelectedEvidenceChanged += OnSelectedEvidenceChanged;
         _context.UnresolvedChanged += OnUnresolvedChanged;
     }
@@ -274,19 +282,26 @@ public sealed class EvidenceLocator : IDisposable
         ClearFailure(trace);
     }
 
-    private void LocateTrace(EvidenceRef evidence)
+    /// <summary>
+    /// 在目标实例的 Trace 表里选中目标帧。
+    /// </summary>
+    /// <param name="preferredInstanceId">
+    /// 4e-3：显式指定目标实例（AI 证据链接按 <c>ViewInstanceId</c> 回到原实例）。
+    /// null 时沿用 4d 的「活动或第一个」规则。既有调用方不传，行为不变。
+    /// </param>
+    private bool LocateTrace(EvidenceRef evidence, string? preferredInstanceId = null)
     {
-        var instanceId = ResolveTargetTraceInstanceId();
+        var instanceId = preferredInstanceId ?? ResolveTargetTraceInstanceId();
         if (instanceId is null)
         {
             ReportFailure("没有打开的追踪视图，无法定位");
-            return;
+            return false;
         }
 
         if (_resolveTrace(instanceId) is not { } trace)
         {
             ReportFailure("目标追踪视图不可用");
-            return;
+            return false;
         }
 
         // 先在全量 Entries 里找目标帧。找到后还要判断它**在不在可见视图里**——
@@ -315,7 +330,7 @@ public sealed class EvidenceLocator : IDisposable
             if (!trace.EntriesView.Contains(target))
             {
                 ReportFailure("目标帧被 Trace 的过滤条件隐藏，清除过滤后可见", trace);
-                return;
+                return false;
             }
 
             // 同值不写：SelectedEntry 已经是它时，赋值不会发 PropertyChanged，
@@ -324,12 +339,12 @@ public sealed class EvidenceLocator : IDisposable
             if (ReferenceEquals(trace.SelectedEntry, target))
             {
                 ClearFailure(trace);
-                return;
+                return true;
             }
 
             _context.SuppressBroadcast(() => trace.SelectedEntry = target);
             ClearFailure(trace);
-            return;
+            return true;
         }
 
         // 找不到：先查其他实例是否持有该帧。目标帧可能好好地躺在另一个窗口的缓冲里，
@@ -341,7 +356,7 @@ public sealed class EvidenceLocator : IDisposable
             if (!ContainsFrame(other, evidence)) continue;
 
             ReportFailure($"目标帧在另一个追踪实例中（{otherId}），本批不跨实例定位", trace);
-            return;
+            return false;
         }
 
         // 全部实例都没有。判据**只看目标实例**：扇出给所有实例的是同一批帧，
@@ -358,6 +373,70 @@ public sealed class EvidenceLocator : IDisposable
         ReportFailure(evicted
             ? "原帧已被 MaxRows 淘汰，不在 Trace 窗口中"
             : "原帧尚未出现在 Trace 窗口中（可能还没收到）", trace);
+        return false;
+    }
+
+    /// <summary>
+    /// AI 证据链接的「回到某一帧」入口（4e-3 子 spec §5.4）。与
+    /// <see cref="LocateTrace"/> 共用匹配与文案，但返回布尔结果供调用方决策；
+    /// 成功时不写 Signal 侧选中（方向与 2b 联动相反）。
+    /// <para>
+    /// <b>可见落点是成功的一部分</b>：只写 <see cref="TraceViewModel.SelectedEntry"/>
+    /// 时用户可能停在 AI 页/别的实例，看到的是「什么都没发生」。因此先按
+    /// <c>ViewInstanceId</c> 解析**原实例**并激活它；激活失败必须返回 false。
+    /// </para>
+    /// </summary>
+    public bool TryLocateFrame(EvidenceRef evidence, out string? failure)
+    {
+        ArgumentNullException.ThrowIfNull(evidence);
+
+        // Trace 证据必须回到**产生它的那个实例**（fable R1 重要 I6）。
+        // 用户从 trace#2 选的帧，链接就该回 trace#2——而不是当前活动的 trace#1。
+        // 原实例已关闭时明确失败，不跳到别的实例：帧可能还在（扇出），但用户
+        // 看到的不是原来的视图，且 4d 的「在另一个实例中」文案会被误读成成功。
+        string? preferred = null;
+        if (evidence.Origin == EvidenceOrigin.Trace
+            && !string.IsNullOrWhiteSpace(evidence.ViewInstanceId))
+        {
+            if (_resolveTrace(evidence.ViewInstanceId) is null)
+            {
+                failure = "该证据所属的追踪视图已关闭，无法定位";
+                return false;
+            }
+            preferred = evidence.ViewInstanceId;
+        }
+
+        // UDS 离线证据的 ViewInstanceId 是 "uds.offline"，没有原实例；
+        // 它**不应**走帧定位（离线 SourceId 与实时域不互通），
+        // 这个分支只服务 Origin == Trace。
+        var targetId = preferred ?? ResolveTargetTraceInstanceId();
+        if (targetId is null)
+        {
+            failure = "没有打开的追踪视图，无法定位";
+            return false;
+        }
+
+        // 让用户看见：AI 视图在前台，只写 SelectedEntry 用户看不到。
+        // **激活失败必须返回 false**：委托是 Func<string, bool>，不是 Action——
+        // 壳会 catch 激活异常并只写状态栏，void 无法区分。
+        if (_activateTraceInstance is { } activate && !activate(targetId))
+        {
+            failure = "无法激活目标追踪视图（可能已被关闭或布局正在重建）";
+            return false;
+        }
+
+        if (!LocateTrace(evidence, targetId))
+        {
+            failure = _context.LastLocateFailure;
+            return false;
+        }
+
+        // 回跳成功后同步当前证据，但不触发重定位广播（fable R2 重要 I2）：
+        // 否则 context 仍指着旧证据，断连时的 unresolved 提示会按旧证据走。
+        _context.SetCurrentEvidenceWithoutBroadcast(
+            evidence with { ViewInstanceId = targetId });
+        failure = null;
+        return true;
     }
 
     /// <summary>

@@ -72,11 +72,13 @@
 | 类别 | 成员 | 迁移方式 |
 |---|---|---|
 | **会话级**（`ITraceSessionService` / `ITraceSessionRegistry` / `DbcService` 已持有） | `WatchedSignals`、`SignalGroups`、`CurrentDbc`、`LoadedSourceIds`、`GetDbcInfo`、`CreateGroup`/`AddToGroup`/`RemoveFromGroup`/`SetGroupNotes`/`SetSignalAlias`、`GetNmSnapshotAsync` | `TraceChatToolContext` 直接委托给这些单例服务 |
-| **混合（会话级主体 + 窗口级读数）** | `Seek`、`GetTraceInfo` | 主体走 `ITraceSessionRegistry`；`Seek` 的目标是 `_masterService`（窗口级）、`GetTraceInfo` 的 `TotalDuration`/`CurrentTimestamp` 也来自它（`ChatToolContextFlow.cs:108-112,130,136`）。无宿主时：`Seek` 返回 false，时间字段给 0 |
+| **混合（会话级主体 + 窗口级读数）** | `Seek`、`GetTraceInfo` | 主体走 `ITraceSessionRegistry`。**实施修正**：`_masterService` 只是 `registry.GetService(MasterSourceId)` 的缓存（`SourceFlow.cs:206,218,252`），所以两者都能从 registry 推导，无宿主时**不降级**——`Seek` 在有源时仍可用，只有「没有任何源」时返回 false。这比初稿的降级方案强，见实施台账 |
 | **窗口级**（`TraceViewerViewModel` 私有，依赖 OxyPlot / 窗口 UI 状态） | `AnchorTimestampSeconds`、`BlueAnchorTimestampSeconds`、`AddWatchedSignals`（含画图）、`RemoveWatchedSignal`（含撤曲线）、`RefreshAtAnchor`、`RefreshAtAnchorBlue` | 抽出 `ITraceViewHost` 承接；无宿主时降级（见下） |
 | **混合**（主体在会话级，但要并入窗口级数据） | `GetFrames` | `TraceChatToolContext.GetFrames` = `_registry.GetFrames(sourceId)` **合并 `ITraceViewHost.J1939VirtualFrames`** |
 
 **为什么 `GetNmSnapshotAsync` 归会话级**：它依赖 `ITraceSessionRegistry` 的 source 与 `NmAnalyzer`，与窗口无关（`ChatToolContextFlow.cs` 的 `GetFrames`/`LoadedSourceIds` 都从 `_registry` 取；NM 分析器是无状态单例）。
+
+> **实施补充**：分析主体、报告缓存与 profile 选择（`NmExplicitProfilePath` / `NmProfileOptOut`）已整体抽成单例 `NmAnalysisService`。单看 `GetNmSnapshotAsync` 的入参是会话级，但它原先读的是 `NmFlow.cs` 里的 5 组**实例字段**（缓存 + profile 选择 + 测试接缝）——直接委托回 transient 窗口 VM 会让单例对话捕获某个已关闭窗口。profile 选择本就是会话语义（关窗不该丢），所以连同缓存一起搬到单例是正确归属，不是扩大范围。
 
 > **`Seek` / `GetTraceInfo` 不是纯会话级**（第四轮评审，已核实）：两者都读 `_masterService`——`Seek` 直接 `_masterService.Seek(...)`，`GetTraceInfo` 的 `TotalDuration` / `CurrentTimestamp` 来自它（`ChatToolContextFlow.cs:108-112,130,136`）。`_masterService` 是窗口级（主源播放控制器）。所以归「混合」类，无宿主时降级：`Seek` 返回 false，时间字段给 0。
 
@@ -327,7 +329,12 @@ public sealed record UdsSelected(
     string State, byte? Nrc) : HandoffSelectedObject;
 ```
 
-**`EvidenceId` 的生成**：`HandoffCoordinator` 用 `Origin + SourceId + 选中对象哈希` 的短 SHA-256（前 12 位十六进制）。同一选中重复 Handoff 得到同一 ID（幂等）；不同选中必不同。
+**`EvidenceId` 的生成**：`HandoffCoordinator` 用 `Origin + SourceId + ChannelHandle + 选中对象哈希` 的短 SHA-256（前 12 位十六进制）。同一选中重复 Handoff 得到同一 ID（幂等）；不同选中必不同。
+
+> **`ChannelHandle` 必须参与哈希（4e-1 复审）**：同源两通道上同 ID 同微秒的帧是两条不同的证据。
+> 漏了它，链接会跳到另一个通道的同号帧——用户看不出区别，但数据是错的。
+> 同样，`Anchor` **不参与**：它是定位坐标，同一选中重新发布时可能带不带 anchor
+> （无响应帧的 UDS 事务），参与哈希会让同一条事务得到两个 ID。
 
 ---
 
@@ -400,6 +407,16 @@ public sealed partial class ChatMessageViewModel : ObservableObject
 改为（**两段式：Handoff 暂存，发送时落盘**）：
 
 1. `AcceptChatHandoff(HandoffEvidence evidence)` **不追加消息**，只把快照存进 `_pendingHandoff`（待发送证据），并沿用现有行为：预填 `ChatInput`、设 `ChatPrefillHint`、`ConfirmReplaceDraft` 草稿确认、`ChatInputFocusTicket++`。
+
+> **`ConfirmReplaceDraft` 必须由组合根一次性安装（4e-1 复审 I3）**：
+> 现状它只在 `TraceViewerChatHandoffService` 打开 TraceViewer 窗口时 `??=` 设置。
+> 对话 VM 变单例后，这个做法有两个漏洞：
+> - `ai` 停靠视图永远没有确认对话框；
+> - 未来 Trace 入口若直接调 `AiConversationViewModel.AcceptChatHandoff` 且输入框有草稿，
+>   会因委托为 null 被**静默拒绝**（只显示 hint，用户以为按钮坏了）。
+>
+> 正确做法：在 `AiConversationViewModel` 的单例注册工厂里安装 MessageBox 实现；
+> 服务侧保留 `??=` 仅作测试/非 DI 路径兜底。必须有守卫测试断言「DI 构造的单例已装好」。
 2. 用户点发送 → `SendMessageCommand` → `RunChatLoopAsync` 在**它原本就有的**「追加 user 消息」那一处（`ChatFlow.cs:237-238`），把 `_pendingHandoff` 挂到该条 `ChatMessageViewModel.Evidence` 上，然后清空 `_pendingHandoff`。
 3. `BuildSystemMessage` 从**已落盘消息引用的快照列表**构造证据边界说明，不再读单个 `_udsHandoff`。
 4. 用户后续选帧**不触发任何 Handoff**；只有显式点击「在 AI 中分析」才创建新快照并进入待发送状态。
@@ -477,6 +494,15 @@ public sealed class EvidenceLinkResolver(
 
 **注册位置**：`EvidenceLinkResolver` 由 `AppShell` 构造（与 `EvidenceLocator` 同处，`AppShell.xaml.cs` 的 `InitializeDockShell`），`navigator` 委托读 `TraceChatToolContext.CurrentTraceViewHost as ITraceFrameNavigator`——**同一个宿主实例**，不新增注册表。
 
+> **`TryNavigate` 必须按 `anchor.SourceId` 解析目标源，禁止固定用主源（4e-1 复审 I1）**：
+> `_masterService` 只是「主源」的播放控制器。多源会话下证据可能来自非主源，固定用主源有两种错误：
+> 1. 帧确实在别的源里 → 一律报「尚未出现/已淘汰」，明明能定位却说不能；
+> 2. **更糟**：主源里恰有同 ID / 同通道 / 同微秒的帧 → 匹配成功但 Seek 到**错误的源数据**。
+>
+> 两个源录同一条总线时第二种并非理论风险。正确实现：`_registry.GetService(anchor.SourceId)`，
+> 找不到该源时返回明确失败（「该证据的源不在当前 Trace 窗口中」），**不回退主源**。
+> 必须有「非主源证据不得命中主源」的反向测试。
+
 | `Origin` | 路由 |
 |---|---|
 | `Trace` | **不能走 4d 的 `EvidenceLocator`**（见下）。`Anchor` 为 null → `TargetGone`；`navigator()` 为 null → `NoHost`；否则 `TryNavigate(anchor, out failure)` → true = `Located`，false = `TargetGone(failure)` |
@@ -500,14 +526,24 @@ public sealed class EvidenceLinkResolver(
 public interface ITraceFrameNavigator
 {
     /// <summary>
-    /// 在帧列表中选中并滚动到指定帧。返回 false 时 <paramref name="failure"/>
+    /// 回到指定帧。返回 false 时 <paramref name="failure"/>
     /// 说明原因（帧不在缓冲 / 被过滤隐藏 / 已淘汰），**不跳到近似帧**。
     /// </summary>
     bool TryNavigate(EvidenceRef anchor, out string? failure);
 }
 ```
 
-实现直接复用 4d `LocateTrace` 里已经写好的**帧匹配与三种失败文案**（同 ID + 格式 + 通道 + 时间戳；「被过滤隐藏」/「已淘汰」/「尚未收到」），只是把落点从 `SignalViewModel` 换成 `TraceViewerViewModel.SelectedEntry`。这不是重写定位逻辑，是把已有的匹配段抽出来共用。
+> **实施修正（4e-1 已核实源码）**：TraceViewer 窗口**没有帧列表**——它只有
+> 「监视列表」与「采样表」两个 Tab，两者都是**信号**维度（`TraceViewerView.xaml`
+> 的 `WatchedSignals` / `SamplingRows`），没有逐帧的 DataGrid，也就不存在
+> `SelectedEntry`。初稿写的「选中帧列表中的行」在 TraceViewer 窗口里无处落地。
+>
+> 因此 `TryNavigate` 的落点是**把播放位置 Seek 到该帧的时间戳**（并在匹配失败时
+> 给出三种失败文案）。这仍是「回到那一帧」的正确语义——用户看到图表/监视值跳到
+> 该时刻。若将来窗口真的加了帧表，只需在 `TryNavigate` 末尾补一行
+> `SelectedEntry = target`，帧匹配逻辑不变。
+
+实现复用 4d `LocateTrace` 已写好的**帧匹配与失败文案**（同 ID + 格式 + 通道 + 时间戳；「已淘汰」/「尚未收到」），只把落点从 `SignalViewModel` 换成播放位置。
 
 **Uds 仍走 4d locator**：4d 的 `Origin.Uds → LocateTrace` 方向是对的（UDS 响应帧 → Trace 行），继续复用。
 
@@ -582,6 +618,11 @@ if (context.IsUnresolved(anchor))
 | `EntryBaselineReconciliationTests`（扩充） | `openCommandByView["ai"]`；基线条数同步 | 删映射 → 守卫红 |
 | `AppShellDockShellTests`（扩充） | `ai` 视图与 TraceViewer 窗口共享同一 `AiConversationViewModel` 实例（`BeSameAs`） | 工厂改 `new()` → 共享断言红 |
 | `TraceChatToolContextTests` | 无 `ITraceViewHost` 时 `AddWatchedSignals` 仍改集合、不抛；有 host 时调用 `PlotSignal`/`RefreshFrameCounts` | 把 no-op 改成抛异常 → 无 host 测试红 |
+| `TraceFrameNavigatorTests`（4e-1 复审 I1 补） | 精确帧匹配 → Seek 到该时间戳；空缓冲 → 失败且不 Seek；同 ID 同时间戳不同通道 → **不匹配**；标准 vs 扩展同数值 ID → **不匹配**；**非主源证据不得命中主源帧**；null 锚点 → 抛 | 删通道比较 → 红；删扩展位比较 → 红；改回 `_masterService` → 非主源用例红 |
+| `AiDualHostTests`（advisor 补） | 真构造窗口 VM：Attach/Detach、ChatPanelContent 绑同一 VM、两处控件实例不同、XAML 资源运行时解析、发送按钮 `IsChatBusy` 状态 | 去掉 Attach → 红；去掉 Detach → 红；删 DataTrigger → 红 |
+| `AppHostBuilderTests`（扩充，B1/I3 守卫） | 经 DI 构造的窗口 `_fileDialog`/`_hasher` 非 null；单例 `ConfirmReplaceDraft` 已安装；缺 AI 依赖时工厂 fail-fast | 工厂删 fileDialog → 红；删 hasher → 红；去掉组合根安装 → 红 |
+| `TraceViewerUdsHandoffTests`（扩充，I2） | 窗口侧 `AcceptChatHandoff(payload)`：预填 + 切 Tab + 暂存证据 + 不发送；**选中事务进入快照**（不撞同一 ID）；草稿确认保留 | 改回 ReportSummary → 红 |
+| `HandoffCoordinatorTests`（扩充） | 不同通道 → 不同 ID；未知子类型 → 抛 | 去掉通道参与哈希 → 红 |
 
 ### 8.2 测试纪律
 
@@ -593,7 +634,7 @@ if (context.IsUnresolved(anchor))
 
 | 步骤 | 预期 |
 |---|---|
-| Trace 选帧 → 「在 AI 中分析」→ 发送 | AI 拿到该帧证据；回答里的 `[[evidence:…]]` 可点击并**在 TraceViewer 帧列表中选中该行**（不是信号表） |
+| Trace 选帧 → 「在 AI 中分析」→ 发送 | AI 拿到该帧证据；回答里的 `[[evidence:…]]` 可点击并**把 TraceViewer 的播放位置跳到该帧时刻**（窗口没有帧表，见 §6.2 实施修正；不是定位到信号表） |
 | 连续 Handoff 两个不同事务 → 问「这两次 NRC 为什么不同」 | AI 能跨快照比较；回答里的引用分别指向两个不同 `EvidenceId` |
 | `ai` 视图独立打开（无 TraceViewer 窗口）→ 让 AI 查 J1939 多帧报文信号 | **明确答「没有 J1939 重组数据」**，不是静默零命中。重组依赖窗口的 `_masterService`（`J1939Flow.cs:22,62`），无窗口即无虚拟帧——这是事实，不该假装能查到 |
 | `ai` 视图独立打开 → 打开设置面板 | 面板完整（Provider 列表、Key 列表、模型输入框都在），不是空白 |
@@ -617,6 +658,9 @@ if (context.IsUnresolved(anchor))
 | 单例对话 VM 跨宿主抢焦点 | 用户在一处打字，另一处的 `ChatInputFocusTicket` 触发抢焦点。已核实聚焦逻辑在 `TraceViewerViewChatPanel.xaml.cs:49` 硬绑 `ChatInputFocusTicket`，双宿主必然各监听一次 | 实施时验证；若出现，改为「仅活动宿主响应 FocusTicket」（给 `AiChatView` 加 `IsActiveHost` 依赖属性） |
 | `ChatSettingsFlow` 迁移遗漏绑定 | 复用 XAML 的 20+ 个设置绑定落空，设置面板空白且无报错（WPF 静默失败） | 用 `ChatSettingsMigrationTests` 反射逐项断言**面板级 27 个**绑定目标存在（§5.1） |
 | `Build` 加参数打断 21 处调用点 | 测试大面积编译失败，掩盖真实回归 | 用可选参数 + `aiVm == null` 不注册 `ai`；逐个核对「目录恰好 N 项」的断言 |
+| **TraceViewer 显式工厂漏传既有可选依赖**（B1，实测发生过） | 「添加追踪…」不可用、会话 ContentHash 恒空、重定位失效——**全都不报错** | 工厂逐项 `GetRequiredService`；补 `_fileDialog`/`_hasher` 反射守卫；见 §10 批次修正 3 |
+| **`TryNavigate` 固定用主源**（I1） | 非主源证据假阴性；主源有同坐标帧时 Seek 到错误数据 | 按 `anchor.SourceId` 解析；非主源反向测试 |
+| **`ConfirmReplaceDraft` 只在 UDS 入口安装**（I3） | `ai` 视图无确认对话框；未来入口静默拒绝 Handoff | 组合根一次性安装 + 守卫测试 |
 | `ChatMessages` 类型改造破坏既有 XAML 绑定 | `TraceViewerViewChatPanel.xaml` 大量绑定 | 实施时先读 XAML 全部绑定路径，保持字段名或同步改 |
 | 工具从 `TraceViewerViewModel` 剥离后行为漂移 | `AddWatchedSignals` 的图表副作用丢失 | 用 `ITraceViewHost` 承接；既有 `ChatToolContextFlow` 的测试迁到 `TraceChatToolContextTests` |
 | 入口基线漏同步 | 守卫红（会被发现，不是假绿） | §3.6 明确列出两处必改点 |
@@ -649,6 +693,23 @@ if (context.IsUnresolved(anchor))
 > **批次修正 1（评审第 2 轮）**：原切分把 `ai` 视图放在 4e-2，但 4e-1 的「共享同一 VM」验收需要两个宿主同时存在——只有 TraceViewer AI 页一个宿主时无法证明共享。现把 `ai` 视图注册与菜单并入 4e-1。
 >
 > **批次修正 2（评审第 3 轮，重要 7）**：`DefaultPlacement.Hidden` **不能**留在 4e-2。4e-1 里 `ai` 视图一旦以 `Docked` 形态注册，就会落进默认骨架——4e-1 结束时的验收状态是「AI 视图默认可见」，而 spec 要求默认收起。所以 4e-1 必须同时交付 `Hidden` 枚举值 + `WorkspaceDockLayoutBuilder` 跳过它的最小处理；4e-2 只负责**布局恢复路径**（`UnionMissingDockedViews` 跳过 `Hidden`）与入口基线——那是「已打开的视图恢复后不被再次隐藏」这一独立问题。
+
+> **批次修正 3（4e-1 复审阻断 B1——最容易踩的坑）**：`TraceViewerViewModel` 的 ctor 有
+> **多个可选参数**。若把它从 `AddTransient<TraceViewerViewModel>()` 改成显式工厂，
+> **必须显式传入全部既有可选依赖**，否则它们会静默落回 null 兜底：
+>
+> | 依赖 | 漏传后果 |
+> |---|---|
+> | `IFileDialogService` | 「添加追踪…」永远提示服务不可用（`SourceFlow.cs:52`） |
+> | `IAscContentHasher` | 手动保存的 `.tmtrace` 里 `ContentHash` 恒为空，文件移动后 SHA-256 重定位失效 |
+> | `IAscLocator` | 同上（重定位路径） |
+> | `TraceSessionSnapshotBuilder` | 会话快照构建退化 |
+> | `J1939ReassemblyService` | 每窗口自建实例，与注册单例不同源 |
+>
+> **这些都不会报错，只会静默退化。** 因此：显式工厂必须逐项 `GetRequiredService`，
+> 并补「DI 构造的窗口确实拿到了对话框/哈希器」的守卫测试（读私有字段或调真实路径）。
+> MS DI 的隐式构造在这里是「能填就填、填不了留 null」——这正是要用显式工厂的原因，
+> 但代价是必须自己列全依赖。
 
 ---
 

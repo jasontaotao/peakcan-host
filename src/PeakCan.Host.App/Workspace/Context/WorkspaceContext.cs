@@ -122,6 +122,23 @@ public sealed class WorkspaceContext
     /// <summary>证据引用的源当前是否不可用。</summary>
     public bool IsUnresolved(EvidenceRef evidence) => _unresolved.Contains(evidence.SourceId);
 
+    /// <summary>
+    /// AI 链接回跳成功后同步「当前证据」，但**不触发** <see cref="SelectedEvidenceChanged"/>。
+    /// <para>
+    /// 触发广播会再次进入 <see cref="EvidenceLocator"/>，与本次定位形成回环；
+    /// 而链接的语义是视图导航，不是一次新的选中发布。2b 的联动保持不触发。
+    /// </para>
+    /// <para>
+    /// 不受 <see cref="SuppressBroadcast"/> 影响：它本来就不广播，
+    /// 「抑制期间不写状态」的规则针对的是 <see cref="Publish"/> 的整条丢弃语义。
+    /// </para>
+    /// </summary>
+    public void SetCurrentEvidenceWithoutBroadcast(EvidenceRef evidence)
+    {
+        ArgumentNullException.ThrowIfNull(evidence);
+        SelectedEvidence = evidence;
+    }
+
     private void Publish(EvidenceRef evidence)
     {
         // 抑制期间整条广播「当作没发生」——连状态都不写。

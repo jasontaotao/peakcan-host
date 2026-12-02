@@ -337,7 +337,8 @@ public sealed class EntryBaselineReconciliationTests
     {
         // D6：生产 DI（AppHostBuilder）一定注入 XCP，目录因此恒有 8 个视图。
         // 不注入 XCP 只能把 xcp.realtime 写成白名单例外——那正是本测试要避免的。
-        var catalog = WorkspaceViewCatalog.Build(AppShellViewModelTests.NewVm(xcpVm: new XcpViewModel()));
+        var catalog = WorkspaceViewCatalog.Build(AppShellViewModelTests.NewVm(xcpVm: new XcpViewModel()),
+            aiVm: AppShellViewModelTests.NewAiConversationVm());
         var known = catalog.All.Select(d => d.ViewTypeId).ToHashSet(StringComparer.Ordinal);
 
         // D1：只对 migrated 条目做目录校验。pending 的 7 个视图本批尚未注册，
@@ -359,9 +360,11 @@ public sealed class EntryBaselineReconciliationTests
             "xcp.realtime",
             // 4b：UDS 一族 6 个视图。
             "uds.session", "uds.did", "uds.routine", "uds.dtc", "uds.flash", "uds.logAnalysis",
+            // 4e-1：AI 分析（默认收起）。
+            "ai",
         ];
         known.Should().BeEquivalentTo(expectedViewIds,
-            "生产形状的视图目录恰好是 15 个已注册视图（含 XCP 与 4b 的 6 个 UDS 视图）");
+            "生产形状的视图目录恰好是 16 个已注册视图（含 XCP、4b 的 6 个 UDS 视图与 4e-1 的 ai）");
 
         // 4b 裁决：不要求每个视图都有一条自己的入口记录。
         // UDS 6 个视图在旧外壳里共用「UDS 诊断」一个菜单 + 一个窗口，
@@ -392,7 +395,8 @@ public sealed class EntryBaselineReconciliationTests
         //
         // 不检查反方向：菜单里还有 UDS/HIL/台架/编辑器/多帧/追踪查看器等
         // 窗口类入口，它们还不是停靠视图（后续批次），目录里本来就没有。
-        var catalog = WorkspaceViewCatalog.Build(AppShellViewModelTests.NewVm(xcpVm: new XcpViewModel()));
+        var catalog = WorkspaceViewCatalog.Build(AppShellViewModelTests.NewVm(xcpVm: new XcpViewModel()),
+            aiVm: AppShellViewModelTests.NewAiConversationVm());
 
         var doc = XDocument.Load(AppShellXaml);
         var menuCommands = doc.Descendants(PresentationNamespace + "MenuItem")
@@ -429,6 +433,8 @@ public sealed class EntryBaselineReconciliationTests
             ["uds.routine"] = "ShowUdsRoutineCommand",
             ["uds.flash"] = "ShowUdsFlashCommand",
             ["uds.logAnalysis"] = "ShowUdsLogAnalysisCommand",
+            // 4e-1：ai 视图默认收起，菜单是它唯一入口。
+            ["ai"] = "ShowAiViewCommand",
         };
 
         var missing = new List<string>();
@@ -524,7 +530,8 @@ public sealed class EntryBaselineReconciliationTests
         // 4b：三条独立 UDS 入口（cmd:ShowUdsRoutine / Flash / LogAnalysis）+ 5 条
         //     nested 页签审计记录，78 → 86；`window:Uds` 按 §3.4 保留并标 migrated
         //     （而不是删掉），所以总数是 87 而不是 86。
-        baseline.Should().HaveCount(87, "入口基线是 87 条机器可读记录（§9.4），增删必须同步改这里");
+        // 4e-1：ai 视图新增 cmd:ShowAiView 一条，87 → 88。
+        baseline.Should().HaveCount(88, "入口基线是 88 条机器可读记录（§9.4），增删必须同步改这里");
         baseline.Should().Contain(e => e.MigrationStatus == "migrated",
             "必须至少有一条已迁入记录，否则 migrated 相关断言全部空转");
         baseline.Should().Contain(e => e.MigrationStatus == "pending",

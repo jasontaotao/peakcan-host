@@ -27,6 +27,15 @@ public enum DefaultPlacement
 {
     Docked,
     Floating,
+    /// <summary>
+    /// 默认收起：不放进初始骨架，但仍在目录里（菜单、快捷键、入口基线都能看到它）。
+    /// 用户经菜单打开时由控制器正常物化。
+    /// <para>
+    /// 与「用户持久化隐藏」(<c>OmitHiddenMainTabs</c>) 是两回事：用户没关过它，
+    /// 只是产品决定它默认不占地方。用 Docked 承载会让语义混淆。
+    /// </para>
+    /// </summary>
+    Hidden,
 }
 
 /// <summary>工厂产出的视图与 ViewModel 对。</summary>

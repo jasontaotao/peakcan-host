@@ -129,6 +129,13 @@ public sealed partial class AppShellViewModel
     [RelayCommand]
     private void ShowUdsLogAnalysis() => ViewActivated?.Invoke("uds.logAnalysis");
 
+    /// <summary>
+    /// 子 spec §3.5：AI 分析视图的入口。它是默认收起的（<c>DefaultPlacement.Hidden</c>），
+    /// 这条菜单是它唯一的打开方式——没有它，用户永远看不到这个视图。
+    /// </summary>
+    [RelayCommand]
+    private void ShowAiView() => ViewActivated?.Invoke("ai");
+
     [RelayCommand]
     private void ShowReplay() => TryNavigate("replay");
 

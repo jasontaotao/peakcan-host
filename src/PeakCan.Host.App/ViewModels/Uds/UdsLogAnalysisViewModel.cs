@@ -5,6 +5,8 @@ using System.Text;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using PeakCan.Host.App.Services.Uds;
+using PeakCan.Host.App.Services.Ui;
+using PeakCan.Host.App.Workspace.Context;
 using PeakCan.Host.Core.Analysis.Uds;
 using PeakCan.Host.Core.Replay;
 using PeakCan.Host.Core.Uds.Database;
@@ -26,7 +28,8 @@ public sealed partial class UdsLogAnalysisViewModel : ObservableObject
 
     private readonly IUdsOfflineTraceLoader _loader;
     private readonly UdsOfflineAnalyzer _analyzer;
-    private readonly ITraceViewerChatHandoffService _handoff;
+    // 4e-3：Handoff 直投单例对话 VM，不再经 TraceViewer 窗口/适配层。
+    private readonly AiConversationViewModel _aiConversation;
     private readonly IFileDialogService _dialogs;
     private readonly IUdsExportPrompt _exportPrompt;
     private readonly DidDatabase _dids;
@@ -40,6 +43,18 @@ public sealed partial class UdsLogAnalysisViewModel : ObservableObject
     // 在线配置的变更才会同步过来——否则会冲掉用户为另一台 ECU 手输的地址。
     private (string RequestId, string ResponseId, string FunctionalId, bool IsExtended)? _inheritedAddress;
 
+    /// <summary>
+    /// 4e-3：把目标视图带到用户面前（属性注入）。
+    /// <para>
+    /// <b>不能进 ctor</b>：生产实现是 <c>AppShell</c>，而 AppShell 工厂要解析本 VM——
+    /// ctor 注入会形成
+    /// <c>AppShell → AppShellViewModel → UdsViewModel → UdsLogAnalysisViewModel → AppShell</c>
+    /// 构造循环。组合根在构造完 shell 后回设（<c>WindowAndHostedServicesFlow</c>）。
+    /// 测试路径可为 null：需要验证呈现调用的用例直接赋 fake。
+    /// </para>
+    /// </summary>
+    internal IViewPresenter? Presenter { get; set; }
+
     // 分析进行中被推迟的地址同步；分析结束补上，避免这次更新永久丢失。
     private PeakCan.Host.App.Services.Uds.UdsTransportSettings? _pendingAddressSync;
 
@@ -50,7 +65,7 @@ public sealed partial class UdsLogAnalysisViewModel : ObservableObject
     public UdsLogAnalysisViewModel(
         IUdsOfflineTraceLoader loader,
         UdsOfflineAnalyzer analyzer,
-        ITraceViewerChatHandoffService handoff,
+        AiConversationViewModel aiConversation,
         IFileDialogService dialogs,
         IUdsExportPrompt exportPrompt,
         DidDatabase dids,
@@ -60,7 +75,7 @@ public sealed partial class UdsLogAnalysisViewModel : ObservableObject
     {
         _loader = loader ?? throw new ArgumentNullException(nameof(loader));
         _analyzer = analyzer ?? throw new ArgumentNullException(nameof(analyzer));
-        _handoff = handoff ?? throw new ArgumentNullException(nameof(handoff));
+        _aiConversation = aiConversation ?? throw new ArgumentNullException(nameof(aiConversation));
         _dialogs = dialogs ?? throw new ArgumentNullException(nameof(dialogs));
         _exportPrompt = exportPrompt ?? throw new ArgumentNullException(nameof(exportPrompt));
         _dids = dids ?? throw new ArgumentNullException(nameof(dids));
@@ -624,11 +639,96 @@ public sealed partial class UdsLogAnalysisViewModel : ObservableObject
     [RelayCommand]
     private void Cancel() => _cts?.Cancel();
 
+    /// <summary>
+    /// 「在 AI 中解读」：直投单例对话 VM（4e-3 子 spec §4.3）。
+    /// <list type="bullet">
+    ///   <item>有选中事务 → 构造真实 <see cref="UdsSelected"/> 快照 + 响应帧锚点；</item>
+    ///   <item>无选中事务 → **整份报告**纯文本预填（既有行为，不构造快照）。</item>
+    /// </list>
+    /// </summary>
     [RelayCommand]
     private void InterpretSelected()
     {
-        if (Report is null) return;
-        _handoff.Handoff(UdsOfflineAiPromptBuilder.Build(Report, SelectedTransaction));
+        if (Report is not { } report) return;
+
+        // ai 视图默认 Hidden：只预填用户看不到（子 spec §4.1.1）。
+        Presenter?.TryPresent("ai");
+
+        // 既有行为：没有选中事务时解读整份报告（UdsOfflineAiPromptBuilder(report, null)）。
+        // 这条路径没有选中对象，不构造快照——与 NM 总结同款处理。不能因为改成
+        // Handoff 就砍掉它。
+        if (SelectedTransaction is not { } tx)
+        {
+            _aiConversation.ReplaceDraft(
+                UdsOfflineAiPromptBuilder.BuildPrompt(report, transaction: null),
+                "已填入整份 UDS 报告解读问题，按发送开始分析");
+            return;
+        }
+
+        // SID 是请求 payload 的首字节；空 payload 的 PDU 理论上不存在，
+        // 但仍要防御（Core 的 UdsOfflinePdu 允许空 Payload）。
+        var requestSid = tx.Request.Payload.Length > 0 ? tx.Request.Payload[0] : (byte)0;
+        var requestName = tx.Interpretation?.ServiceDisplay ?? "未知服务";
+
+        var selected = new UdsSelected(
+            tx.Index, requestSid, requestName, tx.FinalKindDisplay, tx.FinalNrc);
+
+        // 事务结束时刻：最后一个响应的结束；没有响应时退回请求结束。
+        // （UdsOfflineTransaction 没有 LastTimestamp 属性，避免把两个来源混成"最后一条"。）
+        var endTimestamp = tx.Responses.Count > 0
+            ? tx.Responses[^1].LastTimestamp
+            : tx.Request.LastTimestamp;
+
+        var evidence = HandoffCoordinator.CreateEvidence(
+            HandoffOrigin.Uds,
+            report.SourceId,
+            resourceFingerprint: null,
+            channelHandle: null,
+            range: new TimeRange(
+                (ulong)Math.Round(tx.FirstTimestamp * 1_000_000.0),
+                (ulong)Math.Round(endTimestamp * 1_000_000.0)),
+            selected,
+            // 报告快照里没有 ODX 路径/指纹（UdsOfflineDiagnostics 只有 OdxLoaded 与
+            // SnapshotId），伪造 ResourceRef 会让 AI 引用一个不存在的事实。
+            resources: Array.Empty<ResourceRef>(),
+            anchor: BuildUdsAnchor(report, tx));
+
+        _aiConversation.AcceptChatHandoff(evidence,
+            UdsOfflineAiPromptBuilder.BuildPrompt(report, tx),
+            "已填入 UDS 事务解读问题，按发送开始分析");
+    }
+
+    /// <summary>
+    /// 选中事务的最终响应帧坐标（四字段齐全）。
+    /// <para>
+    /// 只有「以正/负响应结束」的事务才有结论帧可指：<see cref="UdsFinalKind.None"/> /
+    /// <see cref="UdsFinalKind.Suppressed"/> 时 Responses 里可能只有 pending（0x78）——
+    /// 那不是结论帧，指过去会让用户以为定位到了最终结果。
+    /// </para>
+    /// </summary>
+    private static EvidenceRef? BuildUdsAnchor(UdsOfflineReport report, UdsOfflineTransaction tx)
+    {
+        if (tx.FinalKind is not (UdsFinalKind.Positive or UdsFinalKind.Negative))
+            return null;
+
+        // 取最后一个响应的起始证据帧（与在线 UdsSelectionPublisher 的
+        // 「最终响应帧」语义一致）。pending 之后必有最终响应，所以取末项
+        // 在 FinalKind 为 Positive/Negative 时就是结论帧。
+        if (tx.Responses.Count == 0) return null;
+        var response = tx.Responses[^1];
+
+        // Evidence 的序号是帧级下标（非诊断帧被过滤掉），必须按 Index 查，不能按数组下标。
+        var frame = report.Evidence.FirstOrDefault(e => e.Index == response.FirstEvidenceIndex);
+        if (frame is null) return null;
+
+        return new EvidenceRef(
+            report.SourceId,
+            frame.Channel,
+            (ulong)Math.Round(frame.Timestamp * 1_000_000.0),
+            ViewInstanceId: "uds.offline",
+            FrameIdRaw: frame.Id,
+            FrameIsExtended: frame.IsExtended,
+            Origin: EvidenceOrigin.Uds);
     }
 
     [RelayCommand]
@@ -706,6 +806,32 @@ public sealed partial class UdsLogAnalysisViewModel : ObservableObject
 
         SelectedTransaction = transaction;
         LocateRequested?.Invoke(transaction);
+    }
+
+    /// <summary>
+    /// AI 证据链接的「回到某个事务」（4e-3 子 spec §5.2）。只有报告仍是同一份、
+    /// 序号仍存在时才选中；否则返回 false。
+    /// <para>
+    /// 「回到事务」必须**激活 uds.logAnalysis 视图**才可见：该视图是主窗口里的
+    /// 停靠视图，不是独立窗口；只改单例 VM 的 <see cref="SelectedTransaction"/>，
+    /// 用户停在别的标签时什么也看不到。
+    /// </para>
+    /// <para>
+    /// 可见落点是成功的一部分（fable R3 重要 I3）：presenter 缺失（测试/未接线）
+    /// 或激活失败（布局重建、视图工厂失败）时不选中、返回 false——不能把
+    /// 「改了一个用户看不见的后台状态」报成 Located。
+    /// </para>
+    /// </summary>
+    internal bool TrySelectTransaction(int index)
+    {
+        var target = Report?.Transactions.FirstOrDefault(t => t.Index == index);
+        if (target is null) return false;
+
+        if (Presenter is null || !Presenter.TryPresent("uds.logAnalysis"))
+            return false;
+
+        RevealTransaction(target);
+        return true;
     }
 
     public async Task AnalyzeAsync(CancellationToken externalToken = default)

@@ -10,12 +10,18 @@ namespace PeakCan.Host.App.Services.Uds;
 /// payload-free: the handoff is always redacted (spec §14), so it carries the
 /// closed counts, ODX state and the selected transaction's identifiers — never
 /// raw bytes or decoded DID values.
+/// <para>
+/// 4e-3：返回**纯文本**。结构化证据由 <c>UdsLogAnalysisViewModel</c> 直接构造
+/// <c>HandoffEvidence</c>，不再经 <c>UdsChatHandoffPayload</c> 适配层。
+/// <paramref name="transaction"/> 必须保持可空——「无选中事务 → 解读整份报告」
+/// 是既有行为（<c>UdsOfflineAiPromptBuilderTests</c> 等四个迁移测试类覆盖它）。
+/// </para>
 /// </summary>
 public static class UdsOfflineAiPromptBuilder
 {
     private static readonly string[] DefaultFacts = { "见报告" };
 
-    public static UdsChatHandoffPayload Build(UdsOfflineReport report, UdsOfflineTransaction? transaction)
+    public static string BuildPrompt(UdsOfflineReport report, UdsOfflineTransaction? transaction)
     {
         ArgumentNullException.ThrowIfNull(report);
 
@@ -77,12 +83,7 @@ public static class UdsOfflineAiPromptBuilder
                       "不要重新推断事实，不要把「优先排查」改写成「根因」。");
 
         sb.AppendLine("要求: 区分日志事实、假设与不可知；不要声称 ECU 未发送；做“没有/只有”断言前引用上面的计数。");
-        return new UdsChatHandoffPayload(
-            sb.ToString(),
-            "已填入 UDS 事务解读问题，按发送开始分析",
-            report.ReportId,
-            $"UDS 离线报告 {report.ReportId}",
-            transaction?.Interpretation?.ServiceDisplay);
+        return sb.ToString();
     }
 
     /// <summary>

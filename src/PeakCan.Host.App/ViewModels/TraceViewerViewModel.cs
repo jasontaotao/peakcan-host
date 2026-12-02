@@ -228,7 +228,15 @@ public sealed partial class TraceViewerViewModel : ObservableObject, IDisposable
         // (_builder 同款兜底模式); production DI injects the singleton
         // (ViewModelsBatch2Flow), test fixtures without the arg fall back to a
         // loggerless `new J1939ReassemblyService()` (NullLogger inside).
-        J1939ReassemblyService? j1939Reassembly = null)
+        J1939ReassemblyService? j1939Reassembly = null,
+        // NM 分析已抽成单例服务（AI 对话是单例，不能挂在 transient 窗口 VM 上）。
+        // 生产 DI 注入同一实例；测试不注入时用本地实例兜底，保证既有构造签名不变。
+        PeakCan.Host.App.Services.Nm.NmAnalysisService? nmAnalysis = null,
+        // 单例 AI 对话 VM（子 spec §5）：TraceViewer 的 AI 页与独立 ai 视图共享同一实例。
+        // 生产 DI 注入；测试不注入时窗口侧聊天转发层退化为空（既有测试不依赖它）。
+        AiConversationViewModel? aiConversation = null,
+        // 单例工具上下文（子 spec §2.2）：本 VM 作为窗口宿主注册进去。
+        Services.ChatTools.TraceChatToolContext? chatToolContext = null)
     {
         _session = session ?? throw new ArgumentNullException(nameof(session));
         _registry = registry ?? throw new ArgumentNullException(nameof(registry));
@@ -250,16 +258,32 @@ public sealed partial class TraceViewerViewModel : ObservableObject, IDisposable
         // ChatSettingsFlow: 多厂商 Key 管理。nullable 保持旧测试构造签名兼容。
         // 生产 DI 传真实实例；测试中 null 时 ChatSettingsFlow 功能不可用（不崩溃）。
         _credentialStore = credentialStore ?? null!;
-        // AI Chat (Step 4-5): nullable so legacy test ctor calls keep compiling;
-        // production DI passes a real IChatProvider + the 6 IChatTool instances.
-        _chatProvider = chatProvider;
-        _chatTools = (chatTools ?? Enumerable.Empty<IChatTool>()).ToList();
+        // AI Chat: 对话逻辑已迁到单例 AiConversationViewModel；这里保留构造参数
+        // 只为兼容既有测试签名（测试注入的 provider/tools 现在由测试自己的
+        // AiConversationViewModel 使用，窗口侧转发层不再消费它们）。
+        _ = chatProvider;
+        _ = chatTools;
         // Task 12 (J1939 L2): nullable-param fallback (loggerless service
         // instance, NullLogger inside) — mirrors the _builder pattern above so
         // legacy test ctor calls keep compiling without a DI container. Must
         // run before the ctor's OnRegistrySourcesChanged() initial pull
         // (partial-flow visibility).
         _j1939Reassembly = j1939Reassembly ?? new J1939ReassemblyService();
+        // NM 分析服务：生产 DI 注入单例（与 TraceChatToolContext 共享同一份缓存与
+        // profile 选择）；测试不注入时建本地实例，行为与迁移前一致（每 VM 一份缓存）。
+        _nmAnalysis = nmAnalysis ?? new PeakCan.Host.App.Services.Nm.NmAnalysisService(
+            _registry, _session, _dbcService);
+        // 单例对话 VM：生产 DI 注入同一实例（与 ai 视图共享）；测试不注入 → null，
+        // 窗口侧转发层退化为空集合，既有 ChatFlow/ChatSettings 测试走独立构造路径。
+        _ai = aiConversation;
+        // 窗口宿主注册：工具与证据链接在无窗口时降级，有窗口时用这个实例。
+        // 与 Dispose 的 Detach 成对；ReferenceEquals 判据防止旧窗口晚到的 Detach
+        // 抹掉新窗口的宿主。
+        // 生产 DI 注入单例上下文（与 ai 视图的工具共用）；测试不注入时建本地实例，
+        // 行为与迁移前一致。两种情况下本窗口都是宿主。
+        _chatToolContext = chatToolContext ?? new Services.ChatTools.TraceChatToolContext(
+            _session, _registry, _dbcService, _nmAnalysis);
+        _chatToolContext.AttachTraceViewHost(this);
         // v3.62.0 MINOR: wire plot resolver for axis sync (View owns the actual Plot objects)
         ChartViewModel.PlotResolver = key => _activePlots.TryGetValue(key, out var p) ? p : null;
         _registry.SourcesChanged += OnRegistrySourcesChanged;
@@ -412,6 +436,9 @@ public sealed partial class TraceViewerViewModel : ObservableObject, IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        // 窗口宿主注销：必须用 ReferenceEquals 判据（在 TraceChatToolContext 内），
+        // 否则「关旧窗 → 开新窗 → 旧窗 Dispose 晚到」会把新窗口的宿主抹掉。
+        _chatToolContext?.DetachTraceViewHost(this);
         // v3.14.0 MINOR A4: cancel the DbcLoaded subscription. Matches
         // the += in the ctor.
         _dbcService.DbcLoaded -= OnDbcLoaded;
@@ -429,10 +456,8 @@ public sealed partial class TraceViewerViewModel : ObservableObject, IDisposable
         // VM 的 handler，每次关窗重开泄漏一个 VM（正是本类 doc comment 警告的失败模式）。
         DetachAllSourcePropertyHandlers();
         _registry.SourcesChanged -= OnRegistrySourcesChanged;
-        // v3.62.0 BUG-FIX: 取消并释放聊天 CancellationTokenSource, 中止 in-flight HTTP 请求
-        _chatCts?.Cancel();
-        _chatCts?.Dispose();
-        _chatCts = null;
+        // 对话 CTS 已随对话迁入单例 AiConversationViewModel。**窗口关闭不再取消在途聊天**：
+        // 关窗 ≠ 对话结束，单例对话继续跑（§5.1「_chatCts 生命周期改造」）。
         // NM 面板分析同样在后台跑：Cancel + Dispose，防止关窗后继续回写绑定集合。
         _nmCts?.Cancel();
         _nmCts?.Dispose();

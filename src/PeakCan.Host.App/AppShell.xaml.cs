@@ -35,7 +35,7 @@ namespace PeakCan.Host.App;
 /// persisted inside <see cref="WindowHostService"/> instead.
 /// </para>
 /// </summary>
-public partial class AppShell : Window, IDisposable
+public partial class AppShell : Window, IDisposable, IViewPresenter
 {
     /// <summary>P0-5: injected at startup by AppHostBuilder — drives the
     /// main shell's window-geometry persistence.</summary>
@@ -54,6 +54,25 @@ public partial class AppShell : Window, IDisposable
 
     /// <summary>2c：多实例目录工厂。null 时目录退回只服务主实例的退化工厂。</summary>
     public Services.Trace.TraceInstanceFactory? TraceInstanceFactory { get; set; }
+
+    /// <summary>
+    /// 4e-1：单例 AI 对话 VM。生产组合根注入；null 时目录里没有 <c>ai</c> 视图
+    /// （既有测试的 Build 调用点不关心 AI，见子 spec §3.4）。
+    /// </summary>
+    public AiConversationViewModel? AiConversationViewModel { get; set; }
+
+    /// <summary>
+    /// 4e-1：单例工具上下文。TraceViewer 窗口创建时把自己注册成它的宿主。
+    /// </summary>
+    public Services.ChatTools.TraceChatToolContext? ChatToolContext { get; set; }
+
+    /// <summary>
+    /// 4e-3：离线日志分析 VM。证据链接的「回到事务」要调它的
+    /// <c>TrySelectTransaction</c>；由组合根属性注入（与
+    /// <see cref="AiConversationViewModel"/> 同款）。同时把本窗口回设成它的
+    /// <c>Presenter</c>——presenter 不能进它的 ctor（会形成构造循环）。
+    /// </summary>
+    public UdsLogAnalysisViewModel? UdsLogAnalysis { get; set; }
 
     /// <summary>2c：扇出中枢。移除实例时要在这里注销。</summary>
     public Services.Trace.TraceInstanceHub? TraceInstanceHub { get; set; }
@@ -420,8 +439,14 @@ public partial class AppShell : Window, IDisposable
         }
 
         // 旧文件：目录里每个类型各有一个实例，ID 就是类型 ID（§5.1 约定）。
+        // 4e-2：跳过 Hidden——它默认不存在，给它登记实例会污染下一次保存的
+        // InstanceTypes，让升级用户的存档里凭空多出一条 ai 记录。
+        // Floating 不跳过：它需要实例才能被用户从菜单重新打开。
         foreach (var descriptor in _viewRegistry.MenuItems())
+        {
+            if (descriptor.DefaultPlacement == DefaultPlacement.Hidden) continue;
             _viewController.AdoptInstance(descriptor.ViewTypeId, descriptor.ViewTypeId, 1);
+        }
     }
 
     /// <summary>为当前停靠骨架里的每个视图登记实例（默认骨架与恢复失败回退都走这里）。</summary>
@@ -470,7 +495,13 @@ public partial class AppShell : Window, IDisposable
 
         foreach (var descriptor in _viewRegistry.MenuItems())
         {
-            if (descriptor.DefaultPlacement == DefaultPlacement.Floating) continue;
+            // 4e-2：白名单式——只有 Docked 才补回。
+            // - Floating：不在停靠快照里（浮动窗口单独存），并集补不到它。
+            // - Hidden：产品决定默认收起（如 ai 视图），用户没打开过就不该出现。
+            // 用白名单而不是黑名单：将来加第三种「非默认可见」的枚举值时，
+            // 这里会静默把它当「该补回」——写 `is not Docked` 则默认不补，方向安全。
+            if (descriptor.DefaultPlacement is not DefaultPlacement.Docked)
+                continue;
 
             var id = descriptor.ViewTypeId;
             var present = WorkspaceDockLayoutBuilder.FlattenIds(model.Root);
@@ -730,7 +761,8 @@ public partial class AppShell : Window, IDisposable
 
         // Task 10：右栏已并入同一棵树，目录不再按 category 过滤——整份目录就是这棵树的骨架。
         // TestViewRegistry 只给测试用（注入必失败的工厂验证 §5.2 占位）；生产为 null。
-        _viewRegistry = TestViewRegistry ?? WorkspaceViewCatalog.Build(shell, TraceInstanceFactory);
+        _viewRegistry = TestViewRegistry ?? WorkspaceViewCatalog.Build(
+            shell, TraceInstanceFactory, AiConversationViewModel);
 
         var host = new AvalonDockWorkspaceHost(MainDock);
         DockHost = host;
@@ -759,7 +791,34 @@ public partial class AppShell : Window, IDisposable
             id => _traceInstances.TryGetValue(id, out var vm) ? vm : null,
             () => _traceInstances.Keys.ToArray(),
             () => DockHost?.ActiveViewInstanceId,
-            shell.SignalViewModel);
+            shell.SignalViewModel,
+            // 4e-3：AI 证据链接的「让用户看见」——激活失败必须能上报给定位器，
+            // 否则「选中了后台行」会被当成 Located。
+            TryActivateMainView);
+
+        // 4e-3：工作台 Trace 视图的「在 AI 中分析」依赖（唯一安装入口）。
+        // AI 未注入（既有测试构造路径）时保持命令禁用，不静默退化。
+        if (AiConversationViewModel is { } aiVm)
+        {
+            shell.TraceViewModel.ConfigureHandoff(
+                aiVm, () => _sourceIdProvider.Current, "trace", this);
+
+            // 4e-3：证据链接解析器。依赖壳内 locator 与工具上下文；
+            // UdsLogAnalysis 提供「回到离线事务」。生产组合根用 GetRequiredService
+            // 保证两者注入；部分测试构造的壳没有它们——此时不构造 resolver，
+            // 点击链接会明确提示「证据链接服务不可用」（不是静默无反应），
+            // 并留一条可检索的日志。
+            if (ChatToolContext is null || UdsLogAnalysis is null)
+            {
+                Log.Warning(
+                    "Evidence links unavailable: ChatToolContext or UdsLogAnalysis not injected");
+            }
+            else
+            {
+                aiVm.LinkResolver = new EvidenceLinkResolver(
+                    _workspaceContext, _evidenceLocator, ChatToolContext, UdsLogAnalysis);
+            }
+        }
 
         // 实例移除 → 发布者 Dispose。挂在控制器的移除事件上，不挂 Loaded/Unloaded。
         _viewController.ViewInstanceRemoved += OnViewInstanceRemoved;
@@ -889,6 +948,14 @@ public partial class AppShell : Window, IDisposable
         }
 
         _traceInstances[viewInstanceId] = vm;
+
+        // 4e-3：每个实例的「在 AI 中分析」——视图实例 ID 参与证据锚点，
+        // 链接据此回到产生证据的原实例。AI 未注入时保持命令禁用。
+        if (AiConversationViewModel is { } ai)
+        {
+            vm.ConfigureHandoff(
+                ai, () => _sourceIdProvider.Current, viewInstanceId, this);
+        }
     }
 
     /// <summary>
@@ -1339,13 +1406,26 @@ public partial class AppShell : Window, IDisposable
 
     /// <summary>激活停靠树里的视图（主区域与右栏共用同一条路径）。</summary>
     private void ActivateMainView(string viewInstanceIdOrTypeId)
+        => TryActivateMainView(viewInstanceIdOrTypeId);
+
+    /// <summary>
+    /// <see cref="ActivateMainView"/> 的布尔版本（4e-3）：AI 证据链接与 UDS 事务
+    /// 回跳需要知道激活**是否真的发生**。
+    /// <para>
+    /// 原方法在「控制器/目录/宿主未初始化」「目标 ID 不可解析」时静默 return、
+    /// catch 后写状态栏再 return——调用方无法区分成功与失败。这里各分支返回
+    /// false，成功返回 true；原有上报行为保持不变（<see cref="ActivateMainView"/>
+    /// 直接委托，行为零变化）。
+    /// </para>
+    /// </summary>
+    private bool TryActivateMainView(string viewInstanceIdOrTypeId)
     {
-        if (_viewController is null || _viewRegistry is null || DockHost is null) return;
+        if (_viewController is null || _viewRegistry is null || DockHost is null) return false;
         // 2c：参数可能是实例 ID（trace#2），也可能是类型 ID（trace —— 主标签索引桥接、
         // 菜单命令都按类型 ID 走）。类型 ID 且树里已有该类型的实例时，激活那个实例，
         // 不能凭空新建——否则「用户移除过基础实例、只留 trace#2」会被这里复活。
         var viewInstanceId = ResolveInstanceForActivation(viewInstanceIdOrTypeId);
-        if (viewInstanceId is null) return;
+        if (viewInstanceId is null) return false;
 
         try
         {
@@ -1357,6 +1437,7 @@ public partial class AppShell : Window, IDisposable
             EnsureInstanceWiring(viewInstanceId);
             // 2c §3.5：激活成功后上报活动 Trace 实例，快捷键据此分派。
             ReportActiveTraceInstance(viewInstanceId);
+            return true;
         }
         catch (Exception ex)
         {
@@ -1366,8 +1447,24 @@ public partial class AppShell : Window, IDisposable
             // （下次激活会重试）；而 _host.Activate 抛异常时控制器**不改状态**（仍
             // Visible、真实视图仍挂载），ReportActivationFailure 不写占位——见其实现。
             ReportActivationFailure(viewInstanceId, ex);
-            return;
+            return false;
         }
+    }
+
+    /// <summary>
+    /// <see cref="IViewPresenter"/>：把目标视图带到用户面前。
+    /// <para>
+    /// 仅激活停靠视图还不够——主窗口最小化（或不在前台）时用户同样看不到。
+    /// 恢复最小化后的还原与 <c>Activate()</c> 的 OS 前台结果不做断言：
+    /// 无头 CI 拿不到焦点，但「物化并激活停靠视图」这一步是可验证的。
+    /// </para>
+    /// </summary>
+    bool IViewPresenter.TryPresent(string viewTypeId)
+    {
+        if (!TryActivateMainView(viewTypeId)) return false;
+        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+        Activate();
+        return true;
     }
 
     private void OnViewInstanceRequested(ViewInstanceRequestKind kind)
@@ -1439,6 +1536,9 @@ public partial class AppShell : Window, IDisposable
 
     /// <summary>测试接缝：与生产命令走同一条路径。</summary>
     internal void AddTraceInstanceForTest() => AddTraceInstance();
+
+    /// <summary>测试接缝：立即保存布局（验证持久化的实例映射等）。</summary>
+    internal void SaveLayoutForTest() => SaveLayout();
 
     internal void SetActiveTraceInstanceForTest(string instanceId, TraceViewModel vm)
         => (DataContext as AppShellViewModel)?.SetActiveTraceInstance(instanceId, vm);

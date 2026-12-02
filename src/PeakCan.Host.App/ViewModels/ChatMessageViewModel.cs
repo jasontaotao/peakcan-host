@@ -32,6 +32,18 @@ public sealed partial class ChatMessageViewModel : ObservableObject
     public bool IsUser => Role == "user";
     public bool IsAssistant => Role == "assistant";
     public bool IsToolLog => Role == "tool_log";
+
+    /// <summary>
+    /// 这条消息引用的不可变证据快照（用户消息通常非空，AI 回复通常为空）。
+    /// 由发送路径在追加消息时赋值一次；后续选帧不修改它（总 spec §13.2#6）。
+    /// </summary>
+    /// <remarks>
+    /// <b>不能用 <c>init</c></b>：Handoff 只暂存证据（子 spec §5.3 两段式），
+    /// 消息本身由 <c>RunChatLoopAsync</c> 创建，赋值发生在创建之后。
+    /// 渲染层不依赖变更通知——它只在渲染整条消息时读一次。
+    /// </remarks>
+    internal IReadOnlyList<Workspace.Context.HandoffEvidence> Evidence { get; set; }
+        = Array.Empty<Workspace.Context.HandoffEvidence>();
 }
 
 /// <summary>One executed tool call shown inside a <c>tool_log</c> bubble.</summary>

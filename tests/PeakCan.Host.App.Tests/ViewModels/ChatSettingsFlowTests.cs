@@ -3,6 +3,8 @@ using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 using PeakCan.Host.App.Services;
+using PeakCan.Host.App.Services.ChatTools;
+using PeakCan.Host.App.Services.Nm;
 using PeakCan.Host.App.Services.Trace;
 using PeakCan.Host.App.ViewModels;
 using PeakCan.Host.Infrastructure.HIL.Analysis;
@@ -12,28 +14,27 @@ using PeakCan.Host.Core.Replay;
 namespace PeakCan.Host.App.Tests.ViewModels;
 
 /// <summary>
-/// ChatSettingsFlow 多厂商 API Key 管理测试。覆盖:
-/// 凭据 key 命名 (PeakCan/{provider}/{alias})、保存/加载/切换/删除/重置流程、
-/// SettingsChatProvider 多厂商切换。
+/// 多厂商 API Key 管理测试。覆盖: 凭据 key 命名 (PeakCan/{provider}/{alias})、
+/// 保存/加载/切换/删除/重置流程、SettingsChatProvider 多厂商切换。
+/// <para>
+/// 4e-1：设置成员已整体迁入单例 <see cref="AiConversationViewModel"/>
+/// （子 spec §5.1「搬家不改功能」），测试对象随之迁移。
+/// </para>
 /// </summary>
 public class ChatSettingsFlowTests
 {
-    private static TraceViewerViewModel BuildVm(ICredentialStore? credentialStore = null)
+    private static AiConversationViewModel BuildVm(ICredentialStore? credentialStore = null)
     {
-        // v3.x (会话状态剥离 Task 3): 配置非空集合，否则 VM ctor 对
-        // WatchedSignals.CollectionChanged 的订阅会 NRE。
-        var session = NSubstitute.Substitute.For<ITraceSessionService>();
+        var session = Substitute.For<ITraceSessionService>();
         session.WatchedSignals.Returns(new ObservableCollection<WatchedSignalRow>());
         session.SignalGroups.Returns(new ObservableCollection<WatchedSignalGroup>());
-        var registry = NSubstitute.Substitute.For<ITraceSessionRegistry>();
+        var registry = Substitute.For<ITraceSessionRegistry>();
         registry.Sources.Returns(Array.Empty<TraceSource>());
-        var dbcService = NSubstitute.Substitute.For<DbcService>(
-            NSubstitute.Substitute.For<Microsoft.Extensions.Logging.ILogger<DbcService>>());
-        var sessionLibrary = new TraceSessionLibrary(
-            System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"chatsettings-{Guid.NewGuid():N}.tmtrace"),
-            NullLogger<TraceSessionLibrary>.Instance);
-        return new TraceViewerViewModel(
-            session, registry, dbcService, NullLogger<TraceViewerViewModel>.Instance, sessionLibrary,
+        var dbcService = Substitute.For<DbcService>(NullLogger<DbcService>.Instance);
+        var nm = new NmAnalysisService(registry, session, dbcService);
+        var ctx = new TraceChatToolContext(session, registry, dbcService, nm);
+        return new AiConversationViewModel(
+            ctx, ctx, NullLogger<AiConversationViewModel>.Instance,
             credentialStore: credentialStore);
     }
 
@@ -49,8 +50,7 @@ public class ChatSettingsFlowTests
         // 模拟保存: 直接写入凭据存储 (跳过 UI 连通性测试)
         await store.SetAsync("PeakCan/GLM/work", "sk-test-glm-key");
 
-        // 触发加载 (ChatSettingsFlow.LoadChatSavedKeysAsync 遍历 default/work/personal)
-        // 通过反射调用 private 方法 (与 VM 其他 flow 的测试模式一致)
+        // 触发加载（遍历 default/work/personal）
         var method = vm.GetType().GetMethod("LoadChatSavedKeysAsync",
             System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
         await (Task)method.Invoke(vm, null)!;
@@ -62,15 +62,13 @@ public class ChatSettingsFlowTests
         vm.ChatIsConfigured.Should().BeTrue();
     }
 
-    /// <summary>修复前: 保存用 PeakCan/{provider}/{alias}, 扫描用 {provider}/{alias} → 找不到。
-/// 修复后: 两者一致, 能找到。</summary>
+    /// <summary>保存用 PeakCan/{provider}/{alias}, 扫描必须用同一格式，否则找不到。</summary>
     [Fact]
     public async Task Load_After_Save_Finds_Key_With_PeakCan_Prefix()
     {
         var store = MakeStore();
         var vm = BuildVm(store);
 
-        // 用正确格式保存
         await store.SetAsync("PeakCan/DeepSeek/default", "sk-ds-123");
 
         var method = vm.GetType().GetMethod("LoadChatSavedKeysAsync",
@@ -94,10 +92,6 @@ public class ChatSettingsFlowTests
             System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
         await (Task)loadMethod.Invoke(vm, null)!;
 
-        var prop = vm.GetType().GetProperty("SettingsChatProvider",
-            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance
-            | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static);
-        // internal property — use BindingFlags.NonPublic | Instance
         var settingsProp = vm.GetType().GetProperty("SettingsChatProvider",
             System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
         settingsProp.Should().NotBeNull("SettingsChatProvider 应存在");
@@ -119,5 +113,31 @@ public class ChatSettingsFlowTests
         await task.Invoking(t => t).Should().NotThrowAsync();
         vm.ChatSavedKeys.Should().BeEmpty();
         vm.ChatIsConfigured.Should().BeFalse();
+    }
+
+    [Fact]
+    public void Reset_Clears_Config_But_Keeps_Saved_Keys()
+    {
+        var vm = BuildVm(MakeStore());
+        vm.ChatIsConfigured = true;
+        vm.ChatApiKeyInput = "sk";
+        vm.ChatSavedKeys.Add(new SavedKeyInfo { CredentialKey = "PeakCan/GLM/work", Provider = "GLM", Alias = "work" });
+
+        vm.ResetChatConfigCommand.Execute(null);
+
+        vm.ChatIsConfigured.Should().BeFalse();
+        vm.ChatApiKeyInput.Should().BeEmpty();
+        vm.ChatSavedKeys.Should().HaveCount(1, "重置只清当前配置，不删已保存的 key");
+    }
+
+    [Fact]
+    public void Toggle_Settings_Flips_Visibility()
+    {
+        var vm = BuildVm();
+
+        vm.ToggleChatSettingsCommand.Execute(null);
+        vm.ShowChatSettings.Should().BeTrue();
+        vm.ToggleChatSettingsCommand.Execute(null);
+        vm.ShowChatSettings.Should().BeFalse();
     }
 }

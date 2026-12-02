@@ -29,13 +29,13 @@ public sealed class UdsLogAnalysisViewModelTests
     };
 
     private static UdsLogAnalysisViewModel Vm(
-        IUdsOfflineTraceLoader loader, ITraceViewerChatHandoffService? handoff = null,
+        IUdsOfflineTraceLoader loader, PeakCan.Host.App.ViewModels.AiConversationViewModel? ai = null,
         IUdsExportPrompt? exportPrompt = null, OdxImportViewModel? odxImport = null,
         PeakCan.Host.App.Services.Uds.UdsTransportSettingsStore? settings = null,
         string? channel = "1")
     {
         var vm = new UdsLogAnalysisViewModel(loader, new UdsOfflineAnalyzer(),
-            handoff ?? new FakeHandoff(), new FakeDialogs(),
+            ai ?? AppShellViewModelTests.NewAiConversationVm(), new FakeDialogs(),
             exportPrompt ?? new FakeExportPrompt(UdsExportChoice.Cancel),
             new DidDatabase(userJsonPath: null), new RoutineDatabase(userJsonPath: null),
             odxImport ?? new OdxImportViewModel(
@@ -132,16 +132,17 @@ public sealed class UdsLogAnalysisViewModelTests
     [Fact]
     public async Task Interpret_selected_sends_handoff_without_provider_call()
     {
-        var handoff = new FakeHandoff();
-        var vm = Vm(new FakeLoader(ThreeFrameLog()), handoff);
+        var ai = AppShellViewModelTests.NewAiConversationVm();
+        var vm = Vm(new FakeLoader(ThreeFrameLog()), ai);
         vm.FilePath = "fake.asc";
         await vm.AnalyzeAsync();
         vm.SelectedTransaction = vm.Report!.Transactions[0];
 
         vm.InterpretSelectedCommand.Execute(null);
 
-        handoff.Payload.Should().NotBeNull();
-        handoff.Payload!.Prompt.Should().Contain(vm.Report.ReportId.ToString());
+        ai.PendingHandoffForTest.Should().NotBeNull("Handoff 必须暂存证据，等用户发送");
+        ai.ChatInput.Should().Contain(vm.Report.ReportId.ToString());
+        ai.ChatMessages.Should().BeEmpty("Interpret 只预填，不自动发送");
     }
 
     [Fact]
@@ -833,12 +834,6 @@ public sealed class UdsLogAnalysisViewModelTests
             "uds.logAnalysis 的 DataContext 是 UdsLogAnalysisViewModel，它必须有这个命令");
         vm.LoadOdxCommand.CanExecute(null).Should().BeTrue(
             "离线页随时可以导入 ODX——它不依赖连接");
-    }
-
-    private sealed class FakeHandoff : ITraceViewerChatHandoffService
-    {
-        public UdsChatHandoffPayload? Payload { get; private set; }
-        public void Handoff(UdsChatHandoffPayload payload) => Payload = payload;
     }
 
     private sealed class FakeDialogs : IFileDialogService

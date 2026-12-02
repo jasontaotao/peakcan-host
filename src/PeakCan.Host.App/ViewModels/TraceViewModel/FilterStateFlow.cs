@@ -296,6 +296,7 @@ public sealed partial class TraceViewModel
     /// </para>
     /// </summary>
     [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(AnalyzeSelectedFrameInAiCommand))]
     private TraceEntry? _selectedEntry;
 
     /// <summary>

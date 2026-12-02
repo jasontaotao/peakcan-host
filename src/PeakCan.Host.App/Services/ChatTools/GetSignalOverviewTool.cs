@@ -89,6 +89,14 @@ public sealed class GetSignalOverviewTool : ChatToolBase
             },
             ["signals"] = signals,
         };
+
+        // 4e-3：零命中且帧里有 TP 时说明「没有重组数据」，不让 AI 把
+        // 「工具没有数据」说成「总线上没有」。错误项不算有效命中。
+        var hasEffectiveHit = signals.Any(s => s is JsonObject o && !o.ContainsKey("error"));
+        var notice = J1939GapNotice.BuildMissingReassemblyNotice(
+            _context, hasNoEffectiveResult: !hasEffectiveHit, allFrames);
+        if (notice is not null) root["note"] = notice;
+
         return Task.FromResult(root.ToJsonString());
     }
 

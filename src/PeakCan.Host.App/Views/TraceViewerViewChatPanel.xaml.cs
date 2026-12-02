@@ -14,13 +14,27 @@ namespace PeakCan.Host.App.Views;
 /// </summary>
 public partial class TraceViewerViewChatPanel : UserControl
 {
-    private TraceViewerViewModel? _vm;
+    /// <summary>
+    /// 面板的 DataContext 现在是**单例** <see cref="AiConversationViewModel"/>
+    /// （子 spec §5：TraceViewer 的 AI 页与独立 <c>ai</c> 视图共享同一对话）。
+    /// </summary>
+    private AiConversationViewModel? _vm;
 
     /// <summary>
-    /// NM 面板预填问题时聊天页可能还没被选中：此时元素不可聚焦。
-    /// 记下待办，等本控件变为可见（Tab 切换完成）再执行。
+    /// 焦点票据状态机（4e-3 子 spec §8.1）：不可见时持票、非活动窗口丢票、
+    /// 回调执行前二次校验。抽成独立类是为了让这两条竞态路径可被无头测试。
     /// </summary>
-    private bool _focusPending;
+    private ChatFocusGate? _focusGate;
+
+    private ChatFocusGate FocusGate => _focusGate ??= new ChatFocusGate(
+        () => IsVisible,
+        ShouldFocusNow,
+        action => Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(action)),
+        () =>
+        {
+            ChatInputBox.Focus();
+            ChatInputBox.CaretIndex = ChatInputBox.Text.Length;
+        });
 
     public TraceViewerViewChatPanel()
     {
@@ -28,13 +42,13 @@ public partial class TraceViewerViewChatPanel : UserControl
         Loaded += (_, _) => HookVm();
         DataContextChanged += (_, _) => HookVm();
         Unloaded += (_, _) => UnhookVm();
-        IsVisibleChanged += (_, _) => TryFocusPending();
+        IsVisibleChanged += (_, _) => FocusGate.TryFocus();
     }
 
     private void HookVm()
     {
         UnhookVm();
-        _vm = DataContext as TraceViewerViewModel;
+        _vm = DataContext as AiConversationViewModel;
         if (_vm is not null) _vm.PropertyChanged += OnVmPropertyChanged;
     }
 
@@ -46,29 +60,30 @@ public partial class TraceViewerViewChatPanel : UserControl
 
     private void OnVmPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName != nameof(TraceViewerViewModel.ChatInputFocusTicket)) return;
-        _focusPending = true;
-        TryFocusPending();
+        if (e.PropertyName != nameof(AiConversationViewModel.ChatInputFocusTicket)) return;
+        FocusGate.Request();
     }
 
-    /// <summary>控件可见时才真正聚焦；不可见时保持待办，等 IsVisibleChanged 再来。</summary>
-    private void TryFocusPending()
-    {
-        if (!_focusPending || !IsVisible) return;
-        _focusPending = false;
-        // Tab 切换后的布局/模板应用可能还没完成，延后到输入优先级再聚焦。
-        Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() =>
-        {
-            ChatInputBox.Focus();
-            ChatInputBox.CaretIndex = ChatInputBox.Text.Length;
-        }));
-    }
+    /// <summary>
+    /// 此刻是否允许抢焦点。窗口为 null（设计器/DirectContent）时允许。
+    /// <para>
+    /// 判据是 WPF 的权威 <see cref="Window.IsActive"/>：两个宿主必然位于不同窗口
+    /// （TraceViewer 独立窗口 vs 主窗口的停靠视图）。
+    /// </para>
+    /// </summary>
+    internal bool ShouldFocusNow() => ShouldFocusNow(Window.GetWindow(this), IsVisible);
+
+    /// <summary>
+    /// 纯判据（测试接缝）：无头环境拿不到真实焦点转移，只能钉住守卫逻辑本身。
+    /// </summary>
+    internal static bool ShouldFocusNow(Window? window, bool isVisible)
+        => window is not { IsActive: false } && isVisible;
 
     private void ChatInput_KeyDown(object sender, KeyEventArgs e)
     {
         if (e.Key == Key.Enter && Keyboard.Modifiers == ModifierKeys.None)
         {
-            if (DataContext is TraceViewerViewModel vm && vm.SendMessageCommand.CanExecute(null))
+            if (DataContext is AiConversationViewModel vm && vm.SendMessageCommand.CanExecute(null))
             {
                 vm.SendMessageCommand.Execute(null);
                 e.Handled = true;
@@ -79,7 +94,7 @@ public partial class TraceViewerViewChatPanel : UserControl
     /// <summary>PasswordBox 值同步到 VM (WPF PasswordBox.Password 不可绑定)。</summary>
     private void ApiKeyPasswordBox_PasswordChanged(object sender, RoutedEventArgs e)
     {
-        if (DataContext is TraceViewerViewModel vm && sender is PasswordBox pb)
+        if (DataContext is AiConversationViewModel vm && sender is PasswordBox pb)
             vm.SetChatApiKeyInput(pb.Password);
     }
 }

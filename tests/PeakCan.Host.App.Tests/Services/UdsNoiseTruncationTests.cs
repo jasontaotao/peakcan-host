@@ -21,7 +21,7 @@ public sealed class UdsNoiseTruncationTests
     [Fact]
     public void Ai_prompt_warns_when_the_top_n_list_is_truncated()
     {
-        var prompt = UdsOfflineAiPromptBuilder.Build(Report(truncated: true, distinctIds: 47), null).Prompt;
+        var prompt = UdsOfflineAiPromptBuilder.BuildPrompt(Report(truncated: true, distinctIds: 47), null);
 
         prompt.Should().Contain("已截断");
         prompt.Should().Contain("47");
@@ -31,7 +31,7 @@ public sealed class UdsNoiseTruncationTests
     [Fact]
     public void Ai_prompt_says_nothing_about_truncation_when_the_list_is_complete()
     {
-        var prompt = UdsOfflineAiPromptBuilder.Build(Report(truncated: false, distinctIds: 2), null).Prompt;
+        var prompt = UdsOfflineAiPromptBuilder.BuildPrompt(Report(truncated: false, distinctIds: 2), null);
 
         prompt.Should().NotContain("已截断");
     }

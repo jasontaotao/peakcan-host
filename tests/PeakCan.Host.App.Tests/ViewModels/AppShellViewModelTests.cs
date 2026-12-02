@@ -134,6 +134,23 @@ public class AppShellViewModelTests
     /// 快捷键测试就会测到一个和产品不一样的装配。
     /// </para>
     /// </summary>
+    /// <summary>
+    /// 4e-1：视图目录里的 <c>ai</c> 视图需要单例对话 VM。生产 DI 一定注入；
+    /// 对账测试需要真实生产形状（含 ai）时用它，不必搭整个工具链。
+    /// </summary>
+    internal static AiConversationViewModel NewAiConversationVm()
+    {
+        var session = NSubstitute.Substitute.For<ITraceSessionService>();
+        session.WatchedSignals.Returns(new System.Collections.ObjectModel.ObservableCollection<WatchedSignalRow>());
+        session.SignalGroups.Returns(new System.Collections.ObjectModel.ObservableCollection<WatchedSignalGroup>());
+        var registry = NSubstitute.Substitute.For<ITraceSessionRegistry>();
+        registry.Sources.Returns(Array.Empty<TraceSource>());
+        var dbc = NSubstitute.Substitute.For<DbcService>(NullLogger<DbcService>.Instance);
+        var nm = new PeakCan.Host.App.Services.Nm.NmAnalysisService(registry, session, dbc);
+        var ctx = new PeakCan.Host.App.Services.ChatTools.TraceChatToolContext(session, registry, dbc, nm);
+        return new AiConversationViewModel(ctx, ctx, NullLogger<AiConversationViewModel>.Instance);
+    }
+
     internal static AppShellViewModel NewVm(
         PeakCan.Host.Core.IChannelProbe? probe = null,
         TraceViewModel? traceVm = null,
@@ -267,7 +284,7 @@ public class AppShellViewModelTests
         var routines = new RoutineDatabase(NullLogger<RoutineDatabase>.Instance);
         var logAnalysis = new UdsLogAnalysisViewModel(
             new NoopTraceLoader(), new PeakCan.Host.Core.Analysis.Uds.UdsOfflineAnalyzer(),
-            new NoopHandoff(), new NoopDialogs(), new NoopExportPrompt(),
+            NewAiConversationVm(), new NoopDialogs(), new NoopExportPrompt(),
             dids, routines, new OdxImportViewModel(new NoopOdxService()));
 
         // 5 参重载会自建 NoOp 刷写面板与 Stub ODX 服务，但那样就拿不到
@@ -301,11 +318,6 @@ public class AppShellViewModelTests
         public Task<PeakCan.Host.App.Services.Uds.UdsOfflineTraceLoadResult> LoadAsync(
             string path, CancellationToken ct = default)
             => throw new NotSupportedException("测试不加载日志");
-    }
-
-    private sealed class NoopHandoff : PeakCan.Host.App.Services.Uds.ITraceViewerChatHandoffService
-    {
-        public void Handoff(PeakCan.Host.App.Services.Uds.UdsChatHandoffPayload payload) { }
     }
 
     private sealed class NoopDialogs : IFileDialogService

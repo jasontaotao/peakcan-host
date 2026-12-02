@@ -37,7 +37,7 @@ public sealed class UdsPartialReportWordingTests
     [Fact]
     public void Ai_prompt_does_not_claim_no_anomaly_for_a_partial_report()
     {
-        var prompt = UdsOfflineAiPromptBuilder.Build(UdsOfflineFixtures.PartialReport(), null).Prompt;
+        var prompt = UdsOfflineAiPromptBuilder.BuildPrompt(UdsOfflineFixtures.PartialReport(), null);
 
         prompt.Should().NotContain("未发现异常");
         prompt.Should().Contain("结论未生成");
@@ -46,7 +46,7 @@ public sealed class UdsPartialReportWordingTests
     [Fact]
     public void Ai_prompt_does_not_claim_there_were_no_session_switches_for_a_partial_report()
     {
-        var prompt = UdsOfflineAiPromptBuilder.Build(UdsOfflineFixtures.PartialReport(), null).Prompt;
+        var prompt = UdsOfflineAiPromptBuilder.BuildPrompt(UdsOfflineFixtures.PartialReport(), null);
 
         prompt.Should().NotContain("未出现会话切换");
         prompt.Should().Contain("会话结论未生成");

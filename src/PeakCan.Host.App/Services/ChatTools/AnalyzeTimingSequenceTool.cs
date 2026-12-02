@@ -108,6 +108,12 @@ public sealed class AnalyzeTimingSequenceTool : ChatToolBase
             ["events"] = eventsJson,
             ["sequence_summary"] = summary,
         };
+
+        // 4e-3：零事件且帧里有 TP 时说明「没有重组数据」。
+        var notice = J1939GapNotice.BuildMissingReassemblyNotice(
+            _context, hasNoEffectiveResult: eventsJson.Count == 0, allFrames);
+        if (notice is not null) root["note"] = notice;
+
         return Task.FromResult(root.ToJsonString());
     }
 

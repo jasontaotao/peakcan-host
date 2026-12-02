@@ -101,6 +101,9 @@
                 <MenuItem Header="UDS 例程(_O)" Command="{Binding ShowUdsRoutineCommand}" />
                 <MenuItem Header="UDS 刷写(_F)" Command="{Binding ShowUdsFlashCommand}" />
                 <MenuItem Header="UDS 日志分析(_J)" Command="{Binding ShowUdsLogAnalysisCommand}" />
+                <!-- 子 spec §3.5：AI 分析默认收起（DefaultPlacement.Hidden），
+                     此菜单是它唯一的入口。助记符用 (_Y)——(_A) 已被「统计」占用。 -->
+                <MenuItem Header="AI 分析(_Y)" Command="{Binding ShowAiViewCommand}" />
                 <MenuItem Header="HIL 测试(_I)" Command="{Binding ShowHilCommand}" />
                 <MenuItem Header="台架面板(_B)" Command="{Binding ShowBenchPanelCommand}" />
                 <!-- 2c：Trace 多实例（上限 4，子 spec §3.1）。第 5 个会被拒绝并在状态栏说明原因。 -->

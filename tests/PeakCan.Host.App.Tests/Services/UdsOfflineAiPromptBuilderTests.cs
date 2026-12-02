@@ -4,41 +4,42 @@ using Xunit;
 
 namespace PeakCan.Host.App.Tests.Services;
 
+/// <summary>
+/// 4e-3：builder 返回纯文本（<c>BuildPrompt</c>）。Hint 与报告身份的结构化字段
+/// 已由 <c>UdsLogAnalysisViewModel</c> 承担——这里只钉提示词内容。
+/// </summary>
 public sealed class UdsOfflineAiPromptBuilderTests
 {
     [Fact]
     public void Prompt_carries_report_identity_counts_and_odx_state()
     {
         var report = UdsOfflineFixtures.ReportNoOdx();
-        var payload = UdsOfflineAiPromptBuilder.Build(report, report.Transactions[0]);
+        var prompt = UdsOfflineAiPromptBuilder.BuildPrompt(report, report.Transactions[0]);
 
-        payload.Prompt.Should().Contain(report.ReportId.ToString());
-        payload.Prompt.Should().Contain("输入帧");
-        payload.Prompt.Should().Contain("响应校验失败");
-        payload.Prompt.Should().Contain("未加载 ODX");
-        payload.Prompt.Should().NotContain("AB CD EF"); // 不塞原始敏感载荷
-        payload.Hint.Should().NotBeNullOrWhiteSpace();
-        payload.ReportId.Should().Be(report.ReportId);
+        prompt.Should().Contain(report.ReportId.ToString());
+        prompt.Should().Contain("输入帧");
+        prompt.Should().Contain("响应校验失败");
+        prompt.Should().Contain("未加载 ODX");
+        prompt.Should().NotContain("AB CD EF"); // 不塞原始敏感载荷
     }
 
     [Fact]
     public void Prompt_carries_engine_version_and_unknown_service_flag()
     {
         var report = UdsOfflineFixtures.ReportWithUnknownService();
-        var payload = UdsOfflineAiPromptBuilder.Build(report, report.Transactions[0]);
+        var prompt = UdsOfflineAiPromptBuilder.BuildPrompt(report, report.Transactions[0]);
 
-        payload.Prompt.Should().Contain("test-engine");
-        payload.Prompt.Should().Contain("未知服务");
+        prompt.Should().Contain("test-engine");
+        prompt.Should().Contain("未知服务");
     }
 
     [Fact]
     public void Prompt_without_transaction_still_carries_report_counts()
     {
         var report = UdsOfflineFixtures.ReportNoOdx();
-        var payload = UdsOfflineAiPromptBuilder.Build(report, transaction: null);
+        var prompt = UdsOfflineAiPromptBuilder.BuildPrompt(report, transaction: null);
 
-        payload.Prompt.Should().Contain("输入帧");
-        payload.SelectedTransaction.Should().BeNull();
+        prompt.Should().Contain("输入帧");
     }
 
     /// <summary>
@@ -49,11 +50,11 @@ public sealed class UdsOfflineAiPromptBuilderTests
     public void Prompt_carries_the_session_timeline()
     {
         var report = UdsOfflineFixtures.ReportWithFindings();
-        var payload = UdsOfflineAiPromptBuilder.Build(report, report.Transactions[0]);
+        var prompt = UdsOfflineAiPromptBuilder.BuildPrompt(report, report.Transactions[0]);
 
-        payload.Prompt.Should().Contain("会话时间线");
-        payload.Prompt.Should().Contain("0x03", "确认的编程会话必须出现在提示词里");
-        payload.Prompt.Should().Contain("日志开始时未知");
+        prompt.Should().Contain("会话时间线");
+        prompt.Should().Contain("0x03", "确认的编程会话必须出现在提示词里");
+        prompt.Should().Contain("日志开始时未知");
     }
 
     /// <summary>
@@ -63,12 +64,12 @@ public sealed class UdsOfflineAiPromptBuilderTests
     public void Prompt_carries_findings_and_unknowns()
     {
         var report = UdsOfflineFixtures.ReportWithFindings();
-        var payload = UdsOfflineAiPromptBuilder.Build(report, report.Transactions[0]);
+        var prompt = UdsOfflineAiPromptBuilder.BuildPrompt(report, report.Transactions[0]);
 
-        payload.Prompt.Should().Contain("WriteDataByIdentifier");
-        payload.Prompt.Should().Contain("优先排查");
-        payload.Prompt.Should().Contain("下一步");
-        payload.Prompt.Should().Contain("不可判定");
+        prompt.Should().Contain("WriteDataByIdentifier");
+        prompt.Should().Contain("优先排查");
+        prompt.Should().Contain("下一步");
+        prompt.Should().Contain("不可判定");
     }
 
     /// <summary>
@@ -79,19 +80,19 @@ public sealed class UdsOfflineAiPromptBuilderTests
     public void Prompt_states_the_ai_is_an_explainer_not_a_fact_extractor()
     {
         var report = UdsOfflineFixtures.ReportWithFindings();
-        var payload = UdsOfflineAiPromptBuilder.Build(report, report.Transactions[0]);
+        var prompt = UdsOfflineAiPromptBuilder.BuildPrompt(report, report.Transactions[0]);
 
-        payload.Prompt.Should().Contain("不要重新推断事实");
-        payload.Prompt.Should().Contain("不要");
-        payload.Prompt.Should().Contain("根因");
+        prompt.Should().Contain("不要重新推断事实");
+        prompt.Should().Contain("不要");
+        prompt.Should().Contain("根因");
     }
 
     [Fact]
     public void Prompt_with_no_findings_says_so_explicitly()
     {
         var report = UdsOfflineFixtures.ReportNoOdx();
-        var payload = UdsOfflineAiPromptBuilder.Build(report, transaction: null);
+        var prompt = UdsOfflineAiPromptBuilder.BuildPrompt(report, transaction: null);
 
-        payload.Prompt.Should().Contain("未发现异常");
+        prompt.Should().Contain("未发现异常");
     }
 }

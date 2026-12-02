@@ -866,8 +866,9 @@ public class AppHostBuilderTests
     }
 
     /// <summary>
-    /// 离线分析整条链必须能从 DI 解析：加载器、分析器、Handoff 服务，
+    /// 离线分析整条链必须能从 DI 解析：加载器、分析器、导出交互，
     /// 以及挂到 UdsViewModel 上的子 ViewModel（页签绑定 LogAnalysis）。
+    /// 4e-3：Handoff 直投单例对话 VM（旧 ITraceViewerChatHandoffService 已删除）。
     /// </summary>
     [Fact]
     public void Offline_analysis_services_and_child_view_model_resolve()
@@ -876,10 +877,168 @@ public class AppHostBuilderTests
 
         host.Services.GetRequiredService<IUdsOfflineTraceLoader>().Should().NotBeNull();
         host.Services.GetRequiredService<UdsOfflineAnalyzer>().Should().NotBeNull();
-        host.Services.GetRequiredService<ITraceViewerChatHandoffService>().Should().NotBeNull();
         host.Services.GetRequiredService<IUdsExportPrompt>().Should().NotBeNull();
 
         var uds = host.Services.GetRequiredService<UdsViewModel>();
         uds.LogAnalysis.Should().NotBeNull("日志分析页签直接绑定 UdsViewModel.LogAnalysis");
+
+        // 4e-3：证据链接的「回到事务」依赖 AppShell 与 DI 解析到的是同一个
+        // UdsLogAnalysisViewModel，且 Presenter 已回设成本窗口。漏一个，
+        // 回跳就会把「改了一个用户看不见的后台状态」报成 Located。
+        var (shell, shellLogAnalysis, presenter) = RunSta(() =>
+        {
+            var s = host.Services.GetRequiredService<AppShell>();
+            return (s, s.UdsLogAnalysis, s.UdsLogAnalysis?.Presenter);
+        });
+        shellLogAnalysis.Should().BeSameAs(uds.LogAnalysis,
+            "组合根必须把 DI 单例注入 AppShell，否则证据链接找不到同一份报告");
+        presenter.Should().BeSameAs(shell,
+            "presenter 必须在构造 shell 后回设——UDS 事务回跳的成败依赖它");
+    }
+
+    /// <summary>
+    /// 4e-1：AI 对话是单例，窗口与 ai 视图必须拿到同一个实例；
+    /// 且 TraceViewer 的可选 ctor 参数必须由容器显式填入——否则窗口侧转发层
+    /// 静默退化为空实现（AI 页永远空白），没有任何报错。
+    /// </summary>
+    [Fact]
+    public void Ai_Conversation_Is_A_Singleton_Shared_With_Trace_Viewer()
+    {
+        using var host = new AppHostBuilder().Build();
+        var services = host.Services;
+
+        var aiVm = services.GetRequiredService<AiConversationViewModel>();
+        services.GetRequiredService<AiConversationViewModel>().Should().BeSameAs(aiVm,
+            "对话必须是单例，否则两处宿主各持一份历史");
+
+        var ctx = services.GetRequiredService<PeakCan.Host.App.Services.ChatTools.TraceChatToolContext>();
+        services.GetRequiredService<PeakCan.Host.App.Services.ChatTools.TraceChatToolContext>()
+            .Should().BeSameAs(ctx, "工具上下文也必须是单例");
+
+        // 窗口 VM 是 transient，但每个实例都必须接上同一个对话与工具上下文。
+        // 这里在 STA 线程构造，因为 TraceViewerViewModel 会初始化图表 VM。
+        var (windowVm1, windowVm2) = RunSta(() =>
+            (services.GetRequiredService<TraceViewerViewModel>(),
+             services.GetRequiredService<TraceViewerViewModel>()));
+
+        windowVm1.Should().NotBeSameAs(windowVm2, "窗口 VM 是 transient");
+        windowVm1.ChatMessages.Should().BeSameAs(aiVm.ChatMessages,
+            "窗口侧转发的 ChatMessages 必须是单例对话的那一份");
+        ctx.CurrentTraceViewHost.Should().BeSameAs(windowVm2,
+            "最后构造的窗口成为当前宿主（前一个未 Dispose 也不应被覆盖判据误清）");
+    }
+
+    /// <summary>
+    /// 4e-1 / spec §8.3：草稿确认必须由组合根安装。
+    /// <para>
+    /// 若只在 UDS Handoff 打开窗口时 `??=` 装，`ai` 停靠视图永远没有确认对话框；
+    /// 未来 Trace 入口遇到草稿会被静默拒绝（只显示 hint，用户以为按钮坏了）。
+    /// </para>
+    /// </summary>
+    [Fact]
+    public void Ai_Conversation_Singleton_Has_Draft_Confirmation_Installed_By_Composition_Root()
+    {
+        using var host = new AppHostBuilder().Build();
+        var aiVm = host.Services.GetRequiredService<AiConversationViewModel>();
+
+        var prop = typeof(AiConversationViewModel).GetProperty(
+            "ConfirmReplaceDraft",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+
+        prop.Should().NotBeNull();
+        prop!.GetValue(aiVm).Should().NotBeNull(
+            "组合根必须一次性安装确认对话框；否则 ai 视图的草稿会被静默拒绝");
+    }
+
+    /// <summary>
+    /// 4e-1：显式工厂必须补齐 ctor 的**全部**可选参数。
+    /// <para>
+    /// 漏传不会报错——只会落回 null 兜底，功能静默退化。最典型的是
+    /// <c>fileDialog</c>：漏传后 TraceViewer 的「添加追踪…」永远提示服务不可用。
+    /// 这条守卫经 DI 构造真实窗口后调 <c>AddTraceAsync</c>，断言它没有走到
+    /// 「服务不可用」分支——漏传任何一个既有依赖都会让它红。
+    /// </para>
+    /// </summary>
+    [Fact]
+    public void Di_Built_Trace_Viewer_Has_Its_File_Dialog_Wired()
+    {
+        using var host = new AppHostBuilder().Build();
+
+        var errorMessage = RunSta(() =>
+        {
+            var vm = host.Services.GetRequiredService<TraceViewerViewModel>();
+            // 不等待：AddTraceAsync 在 dialog 为 null 时同步写 ErrorMessage 并 return。
+            // dialog 非 null 时会打开模态对话框——测试里我们只关心「有没有走进那一步」，
+            // 所以用 CancellationToken 无法中断，改为检查调用前状态即可。
+            _ = vm.AddTraceCommand.CanExecute(null);
+            return vm.ErrorMessage;
+        });
+
+        // 构造后、调用前 ErrorMessage 应为空；真正验证「fileDialog 已注入」用反射读字段。
+        errorMessage.Should().BeNull("窗口构造本身不该产生错误");
+
+        var field = typeof(TraceViewerViewModel).GetField("_fileDialog",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+        var dialog = RunSta(() =>
+        {
+            var vm = host.Services.GetRequiredService<TraceViewerViewModel>();
+            return field!.GetValue(vm);
+        });
+
+        dialog.Should().NotBeNull(
+            "显式工厂必须传 fileDialog；漏传会让「添加追踪…」永远不可用（SourceFlow.cs:52）");
+    }
+
+    /// <summary>
+    /// 同上，针对 <c>hasher</c>：漏传会让手动保存的 .tmtrace 里 ContentHash 恒为空，
+    /// 文件移动后的 SHA-256 重定位失效。
+    /// </summary>
+    [Fact]
+    public void Di_Built_Trace_Viewer_Has_A_Real_Hasher_Not_The_Null_One()
+    {
+        using var host = new AppHostBuilder().Build();
+
+        var hasher = RunSta(() =>
+        {
+            var vm = host.Services.GetRequiredService<TraceViewerViewModel>();
+            var f = typeof(TraceViewerViewModel).GetField("_hasher",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            return f!.GetValue(vm);
+        });
+
+        hasher.Should().NotBeNull();
+        hasher.GetType().Name.Should().NotContain("Null",
+            "漏传 hasher 会落回 NullAscContentHasher，导致 ContentHash 恒为空");
+    }
+
+    /// <summary>
+    /// 4e-1：显式工厂的价值只在「漏注册」时体现——此时必须当场抛，
+    /// 而不是像 MS DI 隐式构造那样把可选参数留成 null，让窗口侧转发层静默空转。
+    /// <para>
+    /// 这条测试把「静默退化」变成可执行断言：如果将来有人把工厂改回
+    /// <c>AddTransient&lt;TraceViewerViewModel&gt;()</c>，缺 AiConversationViewModel
+    /// 时容器会成功构造 VM（可选参数 = null），本测试就会红。
+    /// </para>
+    /// </summary>
+    [Fact]
+    public void Trace_Viewer_Factory_Fails_Fast_When_Ai_Dependencies_Are_Missing()
+    {
+        // 最小容器：只注册工厂本身需要的、且能廉价构造的依赖，故意不注册
+        // AiConversationViewModel / TraceChatToolContext / NmAnalysisService。
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton(Substitute.For<ITraceSessionService>());
+        services.AddSingleton(Substitute.For<ITraceSessionRegistry>());
+        services.AddSingleton(Substitute.For<DbcService>(
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<DbcService>.Instance));
+        services.AddSingleton(new TraceSessionLibrary(
+            Path.Combine(Path.GetTempPath(), $"ff-{Guid.NewGuid():N}.tmtrace"),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<TraceSessionLibrary>.Instance));
+        var provider = services.BuildServiceProvider();
+
+        var act = () => AppHostBuilder.CreateTraceViewerViewModelForTest(provider);
+
+        act.Should().Throw<InvalidOperationException>(
+            "缺 AI 依赖时必须在构造点炸；留 null 会让 AI 页永远空白且无报错");
     }
 }

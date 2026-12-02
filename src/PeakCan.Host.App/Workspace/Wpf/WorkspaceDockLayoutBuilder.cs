@@ -26,6 +26,10 @@ public static class WorkspaceDockLayoutBuilder
         var floating = new List<ViewDescriptor>();
         foreach (var descriptor in registry.MenuItems())
         {
+            // Hidden = 默认收起：不进骨架、也不进浮动列表（它不是 Floating）。
+            // 仍注册在目录里，用户经菜单打开时由控制器正常物化。
+            if (descriptor.DefaultPlacement == DefaultPlacement.Hidden) continue;
+
             if (descriptor.DefaultPlacement == DefaultPlacement.Floating)
             {
                 floating.Add(descriptor);

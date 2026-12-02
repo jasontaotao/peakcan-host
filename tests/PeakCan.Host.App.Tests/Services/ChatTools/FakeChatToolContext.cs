@@ -114,6 +114,9 @@ internal sealed class FakeChatToolContext : IChatToolContext
     public List<ReplayFrame> Frames { get; } = new();
     public IReadOnlyList<ReplayFrame> GetFrames(string sourceId) => Frames;
 
+    /// <summary>4e-3：J1939 重组数据是否存在。默认 false（无宿主场景）。</summary>
+    public bool HasJ1939Reassembly { get; set; }
+
     public NmToolSnapshot? NmSnapshotValue { get; set; }
     public Exception? NmSnapshotException { get; set; }
 

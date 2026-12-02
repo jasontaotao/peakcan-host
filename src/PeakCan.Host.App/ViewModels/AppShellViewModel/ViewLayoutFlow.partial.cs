@@ -130,6 +130,17 @@ public sealed partial class AppShellViewModel
     }
 
     /// <summary>
+    /// 公开的激活入口（4e-3 子 spec §4.1.1）。
+    /// <para>
+    /// <see cref="ViewActivated"/> 是 <c>internal event</c>——C# 事件只能在声明类型内
+    /// 触发，壳无法直接 Invoke。这里是唯一合法的转发点；成败由壳的
+    /// <c>TryActivateMainView</c> 判定（订阅是广播，VM 不参与成败）。
+    /// </para>
+    /// </summary>
+    public void ActivateView(string viewTypeId)
+        => ViewActivated?.Invoke(viewTypeId);
+
+    /// <summary>
     /// 2c：实例级动作请求（新建 / 移除 Trace）。VM 不持有控制器，只发意图，壳执行。
     /// </summary>
     internal event Action<ViewInstanceRequestKind>? ViewInstanceRequested;

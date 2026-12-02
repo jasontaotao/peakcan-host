@@ -40,6 +40,10 @@
             <!-- P0-2：清除行右键/条件构建器产生的 ID 排除（不影响其他过滤条件）。 -->
             <Button Content="清除排除" Command="{Binding ClearExcludedIdsCommand}" Padding="8,2"
                     ToolTip="清除右键“排除这个 ID”与条件构建器产生的排除集合" />
+            <!-- 4e-3：把选中帧构造为证据快照交给 AI；不自动发送。 -->
+            <Button Content="在 AI 中分析" Command="{Binding AnalyzeSelectedFrameInAiCommand}"
+                    Padding="8,2" Margin="12,0,0,0"
+                    ToolTip="把选中帧交给 AI 分析（先选一行）" />
         </StackPanel>
 
         <!-- 高级过滤：批量粘贴 ID / PGN 的熟练路径，默认折叠。

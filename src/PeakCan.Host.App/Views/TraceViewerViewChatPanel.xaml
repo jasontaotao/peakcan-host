@@ -6,12 +6,15 @@
              xmlns:vm="clr-namespace:PeakCan.Host.App.ViewModels"
              xmlns:conv="clr-namespace:PeakCan.Host.App.Composition.Converters"
              xmlns:icons="clr-namespace:PeakCan.Host.App.Composition.Icons"
+             xmlns:controls="clr-namespace:PeakCan.Host.App.Views.Controls"
              mc:Ignorable="d"
              d:DesignHeight="600" d:DesignWidth="380"
-             d:DataContext="{d:DesignInstance Type=vm:TraceViewerViewModel}">
+             d:DataContext="{d:DesignInstance Type=vm:AiConversationViewModel}">
     <UserControl.Resources>
         <BooleanToVisibilityConverter x:Key="BoolToVis" />
         <conv:InverseBooleanConverter x:Key="InverseBool" />
+        <conv:NullToVisibilityConverter x:Key="NullToVis" />
+        <conv:NonEmptyStringToVisibilityConverter x:Key="NotEmptyToVis" />
     </UserControl.Resources>
     <Grid>
         <Grid.RowDefinitions>
@@ -204,16 +207,20 @@
                                          Padding="0" />
                             </Border>
 
-                            <!-- assistant bubble: left-aligned -->
+                            <!-- assistant bubble: left-aligned。
+                                 4e-3：回答里的 [[evidence:...]] 渲染成可点击链接——
+                                 普通 TextBox 只能显示原文，标记对用户是噪音。 -->
                             <Border HorizontalAlignment="Left"
                                     Background="{StaticResource SurfaceSubtle}" CornerRadius="8" Padding="8,5"
                                     MaxWidth="300"
                                     Visibility="{Binding IsAssistant, Converter={StaticResource BoolToVis}}">
                                 <StackPanel>
-                                    <TextBox Text="{Binding Content, Mode=OneWay}" TextWrapping="Wrap"
-                                             IsReadOnly="True" IsTabStop="False"
-                                             Background="Transparent" BorderThickness="0"
-                                             Padding="0" />
+                                    <controls:EvidenceTextBlock
+                                        Content="{Binding Content}"
+                                        IsStreaming="{Binding IsStreaming}"
+                                        TextWrapping="Wrap"
+                                        EvidenceProvider="{Binding DataContext, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                        OpenCommand="{Binding DataContext.OpenEvidenceCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" />
                                     <TextBlock FontFamily="Segoe Fluent Icons" FontSize="11"
                                                Text="{x:Static icons:FluentIconGlyphs.Lightning}"
                                                Visibility="{Binding IsStreaming, Converter={StaticResource BoolToVis}}" />
@@ -269,9 +276,32 @@
                 <TextBlock Text="{Binding ChatPrefillHint}" FontSize="11"
                            Foreground="{StaticResource Info}" TextWrapping="Wrap" />
             </Border>
+            <!-- 聊天自身的错误/状态（Provider 未配置、导出路径等）。
+                 迁移到单例 VM 后窗口状态栏绑的是 TraceViewer 的加载状态，
+                 这里必须自己显示——否则「点了发送什么也没发生」。 -->
+            <TextBlock Text="{Binding ErrorMessage}" FontSize="11"
+                       Foreground="{StaticResource Error}" TextWrapping="Wrap" Margin="0,0,0,4"
+                       Visibility="{Binding ErrorMessage, Converter={StaticResource NullToVis}}" />
+            <TextBlock Text="{Binding StatusMessage}" FontSize="11"
+                       Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,0,0,4"
+                       Visibility="{Binding StatusMessage, Converter={StaticResource NotEmptyToVis}}" />
             <DockPanel>
-                <Button Content="发送" DockPanel.Dock="Right" Margin="8,0,0,0"
-                        Command="{Binding SendMessageCommand}" Padding="12,4" />
+                <!-- 发送中禁用：CanSendChat 已判 IsChatBusy，但按钮必须也反映
+                     状态——否则用户看不到「正在生成」，只会重复点。 -->
+                <Button DockPanel.Dock="Right" Margin="8,0,0,0" Padding="12,4"
+                        Command="{Binding SendMessageCommand}">
+                    <Button.Style>
+                        <Style TargetType="Button">
+                            <Setter Property="Content" Value="发送" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsChatBusy}" Value="True">
+                                    <Setter Property="Content" Value="生成中…" />
+                                    <Setter Property="IsEnabled" Value="False" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Button.Style>
+                </Button>
                 <TextBox x:Name="ChatInputBox"
                          Text="{Binding ChatInput, UpdateSourceTrigger=PropertyChanged}"
                          KeyDown="ChatInput_KeyDown"
