@@ -1637,6 +1637,44 @@ public sealed class AppShellDockShellTests
     }
 
     /// <summary>
+    /// 4d §4.6：UDS 事务选中必须真的发出证据——这是接线的端到端证明。
+    /// <para>
+    /// 只断言「发布者非 null」是弱证据（构造了却没订阅也绿）。这里直接改
+    /// <c>UdsViewModel.SelectedTransaction</c>，看共享上下文是否收到带
+    /// <c>Origin: Uds</c> 与完整响应帧身份的证据。
+    /// </para>
+    /// </summary>
+    [Fact]
+    public void Selecting_A_Uds_Transaction_Publishes_Evidence_Through_The_Shell()
+    {
+        RunSta(() =>
+        {
+            var shell = NewShell(NewStore());
+            try
+            {
+                ShowShell(shell);
+                var uds = ((AppShellViewModel)shell.DataContext).Uds;
+
+                uds.SelectedTransaction = new PeakCan.Host.App.Services.Uds.UdsTransaction(
+                    Index: 1, RequestSid: 0x22, RequestName: "读取 DID 0xF190",
+                    State: PeakCan.Host.App.Services.Uds.UdsTransactionState.Completed,
+                    Origin: PeakCan.Host.App.Services.Uds.UdsStackOrigin.Diagnostic,
+                    ResponseTimestampMicroseconds: 5_000_000UL,
+                    ResponseChannelHandle: 0x51,
+                    ResponseFrameIdRaw: 0x7E8,
+                    ResponseFrameIsExtended: false);
+
+                var evidence = shell.WorkspaceContext!.SelectedEvidence;
+                evidence.Should().NotBeNull("选中已完成的事务必须发出证据（§4.6）");
+                evidence!.Origin.Should().Be(PeakCan.Host.App.Workspace.Context.EvidenceOrigin.Uds);
+                evidence.FrameIdRaw.Should().Be(0x7E8);
+                evidence.ChannelHandle.Should().Be(0x51);
+            }
+            finally { shell.Close(); }
+        });
+    }
+
+    /// <summary>
     /// 2b Task 8：**默认关闭策略**仍是 Hide——即使 2c 接上了「移除追踪」命令。
     /// <para>
     /// 2c 之前这条是「缺口断言」：<c>ResolveClosePolicy</c> 给 trace / signal.data 的都是

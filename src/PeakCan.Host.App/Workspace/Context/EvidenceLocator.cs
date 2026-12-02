@@ -9,22 +9,57 @@ namespace PeakCan.Host.App.Workspace.Context;
 /// 无限循环。抑制点在 <see cref="WorkspaceContext.SuppressBroadcast"/>——它是
 /// 所有广播的唯一出口，放在这里无法被漏掉；放在发布者里则每个都要记得检查。
 /// </para>
+/// <para>
+/// <b>多实例（4d）</b>：定位器不再固定持有一个 <see cref="TraceViewModel"/>。
+/// 每次定位按 <c>activeViewInstanceId</c> 解析目标实例；失败文案写到目标实例的页头，
+/// 因为用户看的就是那个实例。全部实例都关了时给出「没有打开的追踪视图」。
+/// </para>
 /// </summary>
 public sealed class EvidenceLocator : IDisposable
 {
     private readonly WorkspaceContext _context;
-    private readonly TraceViewModel _trace;
+    private readonly Func<string, TraceViewModel?> _resolveTrace;
+    private readonly Func<IReadOnlyList<string>> _traceInstanceIds;
+    private readonly Func<string?> _activeViewInstanceId;
     private readonly SignalViewModel _signal;
     private bool _disposed;
 
+    /// <summary>
+    /// 多实例构造器（4d）。定位器不再固定持有一个 TraceViewModel——
+    /// 目标实例在每次定位时解析（活动视图是 Trace 就用它，否则取第一个存在的实例）。
+    /// </summary>
+    /// <param name="resolveTrace">实例 ID → VM；找不到返回 null。</param>
+    /// <param name="traceInstanceIds">当前全部 Trace 实例 ID（按注册顺序）。</param>
+    /// <param name="activeViewInstanceId">当前活动视图的实例 ID（可能是非 Trace 视图）。</param>
     public EvidenceLocator(
-        WorkspaceContext context, TraceViewModel trace, SignalViewModel signal)
+        WorkspaceContext context,
+        Func<string, TraceViewModel?> resolveTrace,
+        Func<IReadOnlyList<string>> traceInstanceIds,
+        Func<string?> activeViewInstanceId,
+        SignalViewModel signal)
     {
         _context = context ?? throw new ArgumentNullException(nameof(context));
-        _trace = trace ?? throw new ArgumentNullException(nameof(trace));
+        _resolveTrace = resolveTrace ?? throw new ArgumentNullException(nameof(resolveTrace));
+        _traceInstanceIds = traceInstanceIds ?? throw new ArgumentNullException(nameof(traceInstanceIds));
+        _activeViewInstanceId = activeViewInstanceId ?? throw new ArgumentNullException(nameof(activeViewInstanceId));
         _signal = signal ?? throw new ArgumentNullException(nameof(signal));
         _context.SelectedEvidenceChanged += OnSelectedEvidenceChanged;
         _context.UnresolvedChanged += OnUnresolvedChanged;
+    }
+
+    /// <summary>
+    /// 单实例兼容构造器：只服务一个 Trace 实例，实例 ID 固定为 <c>"trace"</c>。
+    /// 既有测试与无多实例场景用它，行为与改造前一致。
+    /// </summary>
+    public EvidenceLocator(WorkspaceContext context, TraceViewModel trace, SignalViewModel signal)
+        : this(
+            context,
+            id => string.Equals(id, "trace", StringComparison.Ordinal) ? trace : null,
+            () => ["trace"],
+            () => "trace",
+            signal)
+    {
+        ArgumentNullException.ThrowIfNull(trace);
     }
 
     /// <summary>
@@ -64,11 +99,20 @@ public sealed class EvidenceLocator : IDisposable
         {
             _context.SuppressBroadcast(() =>
             {
-                _trace.SelectedEntry = null;
+                // 多实例下只清主实例会让别的 Trace 窗口还亮着旧选中，页头的失败/失效
+                // 文案也会残留——用户看到「另一个窗口里还高亮着一行，但 evidence 已经清了」。
+                foreach (var id in _traceInstanceIds())
+                {
+                    if (_resolveTrace(id) is not { } vm) continue;
+                    vm.SelectedEntry = null;
+                    vm.LocateFailureText = "";
+                    vm.EvidenceStaleText = "";
+                }
                 _signal.SelectedSignalKey = null;
             });
-            ClearFailure();
-            ClearStale();
+            _context.ClearLocateFailure();
+            _signal.LocateFailureText = "";
+            _signal.EvidenceStaleText = "";
             return;
         }
 
@@ -83,33 +127,74 @@ public sealed class EvidenceLocator : IDisposable
         // 有效证据：清掉可能残留的失效提示（用户重新选中了别的源/新会话的证据）。
         ClearStale();
 
-        // 方向按 SignalName 有无判定。LocateSignal 补全后不会再写回带信号名的证据，
-        // 所以不存在「补全证据再被当成 Signal→Trace」的循环。
-        if (evidence.SignalName is not null)
+        // 按 Origin 显式分派。靠「有没有 SignalName」猜会把 UDS 送错分支，
+        // 靠「有没有 FrameIdRaw」猜会改变 Trace 的既有行为。
+        switch (evidence.Origin)
         {
-            LocateTrace(evidence);
-            return;
+            case EvidenceOrigin.Signal:
+                // 信号侧证据 → 定位到帧
+                LocateTrace(evidence);
+                return;
+            case EvidenceOrigin.Uds:
+                // UDS 事务证据带完整响应帧身份 → 直接定位到 Trace 行
+                LocateTrace(evidence);
+                return;
+            case EvidenceOrigin.Trace:
+            default:
+                // 帧侧证据 → 定位到信号
+                LocateSignal(evidence);
+                return;
         }
+    }
 
-        LocateSignal(evidence);
+    /// <summary>
+    /// 目标实例：活动视图本身是 Trace 就用它；否则按注册顺序取第一个存在的实例。
+    /// 两者都没有 → null（无任何 Trace 视图）。
+    /// </summary>
+    private string? ResolveTargetTraceInstanceId()
+    {
+        if (_activeViewInstanceId() is { } active && _resolveTrace(active) is not null)
+            return active;
+
+        foreach (var id in _traceInstanceIds())
+        {
+            if (_resolveTrace(id) is not null) return id;
+        }
+        return null;
+    }
+
+    /// <summary>主实例兜底：错误文案总得有个地方可写。</summary>
+    private TraceViewModel? PrimaryTraceOrNull() => _resolveTrace("trace");
+
+    /// <summary>
+    /// 写文案的目标实例。显式传入优先；否则解析活动实例；再否则主实例兜底。
+    /// 源失效（<see cref="OnUnresolvedChanged"/>）等无定位目标的路径走这条，
+    /// 也能落到用户正看的实例上。
+    /// </summary>
+    private TraceViewModel? TargetOrFallback(TraceViewModel? target)
+    {
+        if (target is not null) return target;
+        if (ResolveTargetTraceInstanceId() is { } id && _resolveTrace(id) is { } vm) return vm;
+        return PrimaryTraceOrNull();
     }
 
     /// <summary>
     /// 上报失败原因，同时写进两个 VM 的页头文案（子 spec §6.4：UI 必须在定位
     /// 目标视图的页头显示该文案）。VM 不认识 context，由定位器代写。
     /// </summary>
-    private void ReportFailure(string reason)
+    /// <param name="target">目标 Trace 实例；null 时解析活动实例、再退主实例。</param>
+    private void ReportFailure(string reason, TraceViewModel? target = null)
     {
         _context.ReportLocateFailure(reason);
-        _trace.LocateFailureText = reason;
+        TargetOrFallback(target)?.LocateFailureText = reason;
         _signal.LocateFailureText = reason;
     }
 
     /// <summary>定位成功：清掉失败原因（含页头文案）。</summary>
-    private void ClearFailure()
+    private void ClearFailure(TraceViewModel? target = null)
     {
         _context.ClearLocateFailure();
-        _trace.LocateFailureText = "";
+        TargetOrFallback(target)?.LocateFailureText = "";
         _signal.LocateFailureText = "";
     }
 
@@ -121,36 +206,50 @@ public sealed class EvidenceLocator : IDisposable
     /// 混成一条，用户分不清要处理哪一个。
     /// </para>
     /// </summary>
-    private void ReportStale(string reason)
+    private void ReportStale(string reason, TraceViewModel? target = null)
     {
-        _trace.EvidenceStaleText = reason;
+        TargetOrFallback(target)?.EvidenceStaleText = reason;
         _signal.EvidenceStaleText = reason;
     }
 
     /// <summary>当前证据有效（或已无选中）：清掉失效提示。</summary>
-    private void ClearStale()
+    private void ClearStale(TraceViewModel? target = null)
     {
-        _trace.EvidenceStaleText = "";
+        TargetOrFallback(target)?.EvidenceStaleText = "";
         _signal.EvidenceStaleText = "";
     }
 
     private void LocateSignal(EvidenceRef evidence)
     {
+        var instanceId = ResolveTargetTraceInstanceId();
+        if (instanceId is null)
+        {
+            ReportFailure("没有打开的追踪视图，无法定位");
+            return;
+        }
+
+        if (_resolveTrace(instanceId) is not { } trace)
+        {
+            ReportFailure("目标追踪视图不可用");
+            return;
+        }
+
         // Trace 侧只给了帧坐标，要靠 DBC 把 CanId 映射成消息名。
         // 失败是**帧级**，不是源级——不能写 unresolved（那会让同源的其它帧一起失效）。
-        if (!_trace.TryResolveMessage(evidence.FrameIdRaw ?? 0, evidence.FrameIsExtended ?? false,
-                                      out var message, out var dbcFailure))
+        // DBC 解析与实例无关（同一个 DBC），但失败文案要写到目标实例。
+        if (!trace.TryResolveMessage(evidence.FrameIdRaw ?? 0, evidence.FrameIsExtended ?? false,
+                                     out var message, out var dbcFailure))
         {
             // TryResolveMessage 契约：返回 false 时 failureReason 必非 null。
             // 用 ?? 兜底而不是 !，避免契约被破坏时抛 NullReferenceException 掩盖真因。
-            ReportFailure(dbcFailure ?? "无法把帧映射到 DBC 消息");
+            ReportFailure(dbcFailure ?? "无法把帧映射到 DBC 消息", trace);
             return;
         }
 
         // 消息里的第一个信号作为落点（本批只做单信号定位，多信号选择属后续）。
         if (message.Signals.Count == 0)
         {
-            ReportFailure($"报文 {message.Name} 没有信号，无法定位");
+            ReportFailure($"报文 {message.Name} 没有信号，无法定位", trace);
             return;
         }
         var signalName = message.Signals[0].Name;
@@ -167,20 +266,34 @@ public sealed class EvidenceLocator : IDisposable
             ReportFailure(
                 _signal.ExistsInLatest(message.Name, signalName)
                     ? $"信号 {message.Name}.{signalName} 被搜索过滤掉，不在当前表格中"
-                    : $"信号 {message.Name}.{signalName} 尚未出现在表格中（可能还没收到对应帧）");
+                    : $"信号 {message.Name}.{signalName} 尚未出现在表格中（可能还没收到对应帧）",
+                trace);
             return;
         }
 
-        ClearFailure();
+        ClearFailure(trace);
     }
 
     private void LocateTrace(EvidenceRef evidence)
     {
+        var instanceId = ResolveTargetTraceInstanceId();
+        if (instanceId is null)
+        {
+            ReportFailure("没有打开的追踪视图，无法定位");
+            return;
+        }
+
+        if (_resolveTrace(instanceId) is not { } trace)
+        {
+            ReportFailure("目标追踪视图不可用");
+            return;
+        }
+
         // 先在全量 Entries 里找目标帧。找到后还要判断它**在不在可见视图里**——
         // DataGrid 绑的是 EntriesView（过滤后），选一个被过滤隐藏的行等于什么都没做
         // （复审 Important，原记 M2）。
         TraceEntry? target = null;
-        foreach (var entry in _trace.Entries)
+        foreach (var entry in trace.Entries)
         {
             if (entry.IsEvicted) continue;
             if (entry.Id.Raw != (evidence.FrameIdRaw ?? 0)) continue;
@@ -199,34 +312,42 @@ public sealed class EvidenceLocator : IDisposable
         {
             // 行级失败：帧在，但被 Trace 的过滤条件藏起来了。
             // 「被过滤」（清过滤就有）与「已淘汰」（等不回来）必须分开说（§6.4 line 487）。
-            if (!_trace.EntriesView.Contains(target))
+            if (!trace.EntriesView.Contains(target))
             {
-                ReportFailure("目标帧被 Trace 的过滤条件隐藏，清除过滤后可见");
+                ReportFailure("目标帧被 Trace 的过滤条件隐藏，清除过滤后可见", trace);
                 return;
             }
 
             // 同值不写：SelectedEntry 已经是它时，赋值不会发 PropertyChanged，
             // 但更关键的是不要制造「定位器写回 = 新选中」的假象。
             // 短路前也要清失败原因——这次定位其实是成功的，上次的失败文案不该留着。
-            if (ReferenceEquals(_trace.SelectedEntry, target))
+            if (ReferenceEquals(trace.SelectedEntry, target))
             {
-                ClearFailure();
+                ClearFailure(trace);
                 return;
             }
 
-            _context.SuppressBroadcast(() => _trace.SelectedEntry = target);
-            ClearFailure();
+            _context.SuppressBroadcast(() => trace.SelectedEntry = target);
+            ClearFailure(trace);
             return;
         }
 
-        // 找不到：帧级失败，不写 unresolved，不滚到近似帧（§8）。
+        // 找不到：先查其他实例是否持有该帧。目标帧可能好好地躺在另一个窗口的缓冲里，
+        // 直接判「已淘汰」会让用户以为数据丢了（§4.7「不跨实例搜索」的文案）。
+        foreach (var otherId in _traceInstanceIds())
+        {
+            if (string.Equals(otherId, instanceId, StringComparison.Ordinal)) continue;
+            if (_resolveTrace(otherId) is not { } other) continue;
+            if (!ContainsFrame(other, evidence)) continue;
+
+            ReportFailure($"目标帧在另一个追踪实例中（{otherId}），本批不跨实例定位", trace);
+            return;
+        }
+
+        // 全部实例都没有。判据**只看目标实例**：扇出给所有实例的是同一批帧，
+        // 晚注册的实例只是起点更晚——扫全部实例会把「这个窗口开得晚」误判成「已淘汰」。
         // 「已被淘汰」和「尚未收到」要分开说——前者等不回来，后者等等就有。
-        // 判据：Entries 里同 ID + 同通道的行还在，且它们的时间戳都比目标新，
-        // 说明目标帧曾经存在过、被 FIFO 挤掉了；否则是还没到。
-        // 帧格式也必须比：标准 11 位与扩展 29 位的同号帧是两条不同报文。
-        // 漏比会把「扩展帧还没到」误报成「标准帧已被淘汰」——前者等等就有，
-        // 后者等多久都没有（§6.4 line 487 明令这两种文案不得合并）。
-        var evicted = _trace.Entries.Any(e =>
+        var evicted = trace.Entries.Any(e =>
             !e.IsEvicted
             && e.Id.Raw == (evidence.FrameIdRaw ?? 0)
             && (evidence.FrameIsExtended is not { } wantExt
@@ -236,7 +357,26 @@ public sealed class EvidenceLocator : IDisposable
 
         ReportFailure(evicted
             ? "原帧已被 MaxRows 淘汰，不在 Trace 窗口中"
-            : "原帧尚未出现在 Trace 窗口中（可能还没收到）");
+            : "原帧尚未出现在 Trace 窗口中（可能还没收到）", trace);
+    }
+
+    /// <summary>
+    /// 某实例是否持有这一帧。四项判定与 <see cref="LocateTrace"/> 的查找循环一致——
+    /// 只看 ID 会让「另一实例里同号不同帧」误报成「目标帧在那儿」。
+    /// </summary>
+    private static bool ContainsFrame(TraceViewModel trace, EvidenceRef evidence)
+    {
+        foreach (var entry in trace.Entries)
+        {
+            if (entry.IsEvicted) continue;
+            if (entry.Id.Raw != (evidence.FrameIdRaw ?? 0)) continue;
+            if (evidence.FrameIsExtended is { } ext
+                && (entry.Id.Format == PeakCan.HIL.Core.FrameFormat.Extended) != ext) continue;
+            if (entry.Channel.Handle != evidence.ChannelHandle) continue;
+            if (entry.Timestamp.TotalMicroseconds != evidence.TimestampMicroseconds) continue;
+            return true;
+        }
+        return false;
     }
 
     public void Dispose()

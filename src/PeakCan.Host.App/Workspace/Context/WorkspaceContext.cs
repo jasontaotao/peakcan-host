@@ -44,6 +44,9 @@ public sealed class WorkspaceContext
     /// <summary>发布 Signal 侧选中。发布者调用。</summary>
     public void PublishSignalEvidence(EvidenceRef evidence) => Publish(evidence);
 
+    /// <summary>发布 UDS 事务证据。与另两个别名走同一条 <see cref="Publish"/>。</summary>
+    public void PublishUdsEvidence(EvidenceRef evidence) => Publish(evidence);
+
     /// <summary>
     /// 广播「无选中」。视图侧清空选中（`Clear`、右键空白区）时必须调用，
     /// 不能靠发布者静默跳过——那会让 context 留着旧证据，两边脱节。

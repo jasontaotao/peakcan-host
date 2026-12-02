@@ -337,7 +337,9 @@ public class EvidenceLocatorTests
         rig.Context.PublishSignalEvidence(new EvidenceRef(
             rig.SourceId.Current, 0x51, 1_000_000UL, "signal.data",
             FrameIdRaw: 0x100, FrameIsExtended: false,
-            MessageName: "M1", SignalName: "Speed"));
+            MessageName: "M1", SignalName: "Speed",
+            // 4d：信号侧证据必须显式标 Origin——默认 Trace 会走「帧 → 信号」，方向反了。
+            Origin: EvidenceOrigin.Signal));
 
         rig.Trace.SelectedEntry.Should().BeNull();
         rig.Context.LastLocateFailure.Should().Contain("尚未出现在 Trace 窗口中");
@@ -365,7 +367,9 @@ public class EvidenceLocatorTests
         rig.Context.PublishSignalEvidence(new EvidenceRef(
             rig.SourceId.Current, 0x51, 1_000_000UL, "signal.data",
             FrameIdRaw: 0x100, FrameIsExtended: false,
-            MessageName: "M1", SignalName: "Speed"));
+            MessageName: "M1", SignalName: "Speed",
+            // 4d：信号侧证据必须显式标 Origin——默认 Trace 会走「帧 → 信号」，方向反了。
+            Origin: EvidenceOrigin.Signal));
 
         rig.Trace.SelectedEntry.Should().BeNull("不得滚到近似帧");
         rig.Context.LastLocateFailure.Should().Contain("已被 MaxRows 淘汰");
@@ -420,7 +424,9 @@ public class EvidenceLocatorTests
         rig.Context.PublishSignalEvidence(new EvidenceRef(
             rig.SourceId.Current, 0x51, 1_000_000UL, "signal.data",
             FrameIdRaw: 0x100, FrameIsExtended: true,
-            MessageName: "M1", SignalName: "Speed"));
+            MessageName: "M1", SignalName: "Speed",
+            // 4d：信号侧证据必须显式标 Origin——默认 Trace 会走「帧 → 信号」，方向反了。
+            Origin: EvidenceOrigin.Signal));
 
         rig.Trace.SelectedEntry.Should().NotBeNull("扩展帧那一行应当被选中");
         rig.Trace.SelectedEntry!.Id.Format.Should().Be(FrameFormat.Extended,
@@ -519,7 +525,9 @@ public class EvidenceLocatorTests
         rig.Context.PublishSignalEvidence(new EvidenceRef(
             rig.SourceId.Current, 0x51, 1_000_000UL, "signal.data",
             FrameIdRaw: 0x100, FrameIsExtended: false,
-            MessageName: "M1", SignalName: "Speed"));
+            MessageName: "M1", SignalName: "Speed",
+            // 4d：信号侧证据必须显式标 Origin——默认 Trace 会走「帧 → 信号」，方向反了。
+            Origin: EvidenceOrigin.Signal));
 
         rig.Context.LastLocateFailure.Should().NotBeNull(
             "目标帧被过滤隐藏时必须告诉用户——否则就是「什么都不发生冒充成功」");
@@ -570,7 +578,9 @@ public class EvidenceLocatorTests
         rig.Context.PublishSignalEvidence(new EvidenceRef(
             rig.SourceId.Current, 0x51, 1_000_000UL, "signal.data",
             FrameIdRaw: 0x100, FrameIsExtended: true,
-            MessageName: "M1", SignalName: "Speed"));
+            MessageName: "M1", SignalName: "Speed",
+            // 4d：信号侧证据必须显式标 Origin——默认 Trace 会走「帧 → 信号」，方向反了。
+            Origin: EvidenceOrigin.Signal));
 
         rig.Context.LastLocateFailure.Should().NotBeNull();
         rig.Context.LastLocateFailure.Should().Contain("尚未",
@@ -679,5 +689,251 @@ public class EvidenceLocatorTests
             "Trace 侧选中没了，context 必须同步清空，否则 Signal 侧仍显示已定位");
         rig.Signal.SelectedSignalKey.Should().BeNull(
             "对方视图的选中也要一起清掉——只清 context 不清对方，界面上还亮着");
+    }
+
+    // ============ 4d §4.6：证据来源显式标记 ============
+
+    [Fact]
+    public void An_Evidence_Ref_Defaults_To_Trace_Origin()
+    {
+        // 默认值必须是 Trace：TraceSelectionPublisher 不传 Origin，行为必须零变化。
+        var evidence = new EvidenceRef("src", 0x51, 1_000_000UL, "trace", FrameIdRaw: 0x100);
+
+        evidence.Origin.Should().Be(EvidenceOrigin.Trace,
+            "默认 Trace 让既有构造点零改动；改默认值会让 Signal→Trace 联动静默失效");
+    }
+
+    [Fact]
+    public void The_Three_Origins_Are_Distinct()
+    {
+        Enum.GetValues<EvidenceOrigin>().Should().BeEquivalentTo(
+            [EvidenceOrigin.Trace, EvidenceOrigin.Signal, EvidenceOrigin.Uds]);
+    }
+
+    // ============ 4d §4.7：按 Origin 分派 ============
+
+    [Fact]
+    public void Signal_Evidence_Still_Locates_The_Trace_Row()
+    {
+        // 回归：分派改成按 Origin 之后，信号侧证据仍走「信号 → 帧」。
+        // 若 SignalSelectionPublisher 漏传 Origin: Signal，它会吃默认值 Trace，
+        // 于是走「帧 → 信号」——方向反了，而**不会有任何异常**。
+        using var rig = NewRig(Doc(Msg(0x100, "M1", Sig("Speed"))));
+
+        rig.Signal.ApplyFrame(Frame(0x100, 1), Msg(0x100, "M1", Sig("Speed")));
+        rig.Signal.DrainPendingForTest();
+
+        // SelectedSignalKey 是 (string Message, string Signal)? 的元组，不是独立 record。
+        rig.Signal.SelectedSignalKey = ("M1", "Speed");
+
+        rig.Context.SelectedEvidence.Should().NotBeNull("选中信号必须发布证据");
+        rig.Context.SelectedEvidence!.Origin.Should().Be(EvidenceOrigin.Signal,
+            "SignalSelectionPublisher 必须显式传 Origin: Signal，不能吃默认值 Trace");
+    }
+
+    [Fact]
+    public void Trace_Evidence_Still_Locates_The_Signal_Row()
+    {
+        // 回归：帧侧证据仍走「帧 → 信号」，且不需要显式传 Origin（默认 Trace）。
+        using var rig = NewRig(Doc(Msg(0x100, "M1", Sig("Speed"))));
+
+        rig.Signal.ApplyFrame(Frame(0x100, 1), Msg(0x100, "M1", Sig("Speed")));
+        rig.Signal.DrainPendingForTest();
+
+        rig.Trace.SelectedEntry = Entry(0x100, 0x51, 1_000_000UL);
+
+        rig.Context.SelectedEvidence.Should().NotBeNull();
+        rig.Context.SelectedEvidence!.Origin.Should().Be(EvidenceOrigin.Trace);
+        rig.Signal.SelectedSignalKey.Should().NotBeNull(
+            "帧侧证据定位后，信号表格必须选中对应行");
+    }
+
+    // ============ 4d §4.7：多实例定位 ============
+
+    [Fact]
+    public void A_Locate_Failure_Lands_On_The_Active_Instance()
+    {
+        // 多实例下错误提示必须出现在用户正看的那个实例的页头，
+        // 而不是固定写主实例——否则用户在 trace#2 里看不到失败原因。
+        var context = new WorkspaceContext();
+        var sourceId = new EvidenceSourceIdProvider();
+        sourceId.BeginSession();
+
+        var primary = new TraceViewModel();
+        var secondary = new TraceViewModel();
+        var signal = new SignalViewModel();
+        var instances = new Dictionary<string, TraceViewModel>(StringComparer.Ordinal)
+        {
+            ["trace"] = primary,
+            ["trace#2"] = secondary,
+        };
+
+        using var locator = new EvidenceLocator(
+            context,
+            id => instances.TryGetValue(id, out var vm) ? vm : null,
+            () => instances.Keys.ToArray(),
+            () => "trace#2",            // 活动实例是第二个
+            signal);
+
+        // 发布一条在**任何实例里都不存在**的帧证据 → 必然定位失败
+        context.PublishTraceEvidence(new EvidenceRef(
+            sourceId.Current, 0x51, 9_999_999UL, "trace", FrameIdRaw: 0xDEAD, FrameIsExtended: false));
+
+        secondary.LocateFailureText.Should().NotBeNullOrEmpty(
+            "失败文案必须写到活动实例的页头——用户看的就是它");
+        primary.LocateFailureText.Should().BeEmpty(
+            "主实例没被用户看着，往它页头写文案只会让另一个窗口莫名其妙");
+    }
+
+    [Fact]
+    public void Without_Any_Trace_Instance_The_Failure_Says_So()
+    {
+        var context = new WorkspaceContext();
+        var sourceId = new EvidenceSourceIdProvider();
+        sourceId.BeginSession();
+        var signal = new SignalViewModel();
+
+        using var locator = new EvidenceLocator(
+            context,
+            _ => null,                  // 没有任何实例可解析
+            () => Array.Empty<string>(), // 实例列表为空
+            () => null,
+            signal);
+
+        context.PublishTraceEvidence(new EvidenceRef(
+            sourceId.Current, 0x51, 1_000_000UL, "trace", FrameIdRaw: 0x100, FrameIsExtended: false));
+
+        context.LastLocateFailure.Should().Be("没有打开的追踪视图，无法定位",
+            "所有 Trace 视图都关了时必须明说，而不是报「尚未收到」");
+    }
+
+    [Fact]
+    public void A_Frame_In_Another_Instance_Says_So_Instead_Of_Evicted()
+    {
+        var context = new WorkspaceContext();
+        var sourceId = new EvidenceSourceIdProvider();
+        sourceId.BeginSession();
+
+        var primary = new TraceViewModel();
+        var secondary = new TraceViewModel();
+        var signal = new SignalViewModel();
+        var instances = new Dictionary<string, TraceViewModel>(StringComparer.Ordinal)
+        {
+            ["trace"] = primary,
+            ["trace#2"] = secondary,
+        };
+
+        // 目标帧只在 trace#2 里。
+        // 用 AppendBatchCore（同步）而不是 AppendBatchAsync——后者在没有
+        // Application.Current 时直接返回 CompletedTask，测试里调用它什么都不会发生。
+        secondary.AppendBatchCore([new CanFrame(
+            new CanId(0x7E8, FrameFormat.Standard),
+            new byte[] { 0x03, 0x62, 0xF1, 0x90 }, FrameFlags.None,
+            new ChannelId(0x51), Timestamp.FromMicroseconds(5_000_000UL))]);
+
+        using var locator = new EvidenceLocator(
+            context,
+            id => instances.TryGetValue(id, out var vm) ? vm : null,
+            () => instances.Keys.ToArray(),
+            () => "trace",              // 活动实例是主实例
+            signal);
+
+        // Origin: Uds —— 按 §4.7 分派表走 LocateTrace。默认 Trace 会走 LocateSignal，
+        // 这两条跨实例文案都在 LocateTrace 里（见 Setup Ruling）。
+        context.PublishUdsEvidence(new EvidenceRef(
+            sourceId.Current, 0x51, 5_000_000UL, "trace", FrameIdRaw: 0x7E8, FrameIsExtended: false,
+            Origin: EvidenceOrigin.Uds));
+
+        primary.LocateFailureText.Should().Contain("另一个追踪实例",
+            "目标帧在 trace#2 里，必须说清楚——报「已淘汰」会让用户以为数据丢了");
+        primary.LocateFailureText.Should().Contain("trace#2",
+            "文案必须给出真实实例 ID，用户才知道去哪个窗口看");
+        primary.LocateFailureText.Should().NotContain("淘汰",
+            "「在别的实例里」与「已淘汰」意义相反：前者换个窗口就能看，后者等不回来");
+    }
+
+    [Fact]
+    public void Evicted_Is_Judged_Inside_The_Target_Instance_Only()
+    {
+        var context = new WorkspaceContext();
+        var sourceId = new EvidenceSourceIdProvider();
+        sourceId.BeginSession();
+
+        var primary = new TraceViewModel();
+        var signal = new SignalViewModel();
+        var instances = new Dictionary<string, TraceViewModel>(StringComparer.Ordinal)
+        {
+            ["trace"] = primary,
+        };
+
+        // 主实例里有一帧时间戳更新的同 ID 帧 → 目标帧被判已淘汰。
+        // 同样用 AppendBatchCore（同步、不过 dispatcher）。
+        primary.AppendBatchCore([new CanFrame(
+            new CanId(0x7E8, FrameFormat.Standard),
+            new byte[] { 0x03, 0x62, 0xF1, 0x90 }, FrameFlags.None,
+            new ChannelId(0x51), Timestamp.FromMicroseconds(9_000_000UL))]);
+
+        using var locator = new EvidenceLocator(
+            context,
+            id => instances.TryGetValue(id, out var vm) ? vm : null,
+            () => instances.Keys.ToArray(),
+            () => "trace",
+            signal);
+
+        context.PublishUdsEvidence(new EvidenceRef(
+            sourceId.Current, 0x51, 5_000_000UL, "trace", FrameIdRaw: 0x7E8, FrameIsExtended: false,
+            Origin: EvidenceOrigin.Uds));
+
+        primary.LocateFailureText.Should().Contain("淘汰",
+            "同 ID 有更新的帧在，说明目标帧曾经存在过、被 FIFO 挤掉了");
+    }
+
+    /// <summary>
+    /// 淘汰判据**只在目标实例内**成立：别的实例里有更新的同 ID 帧，不能把
+    /// 「这个窗口开得晚、还没收到」误判成「已淘汰」——前者等等就有，后者等不回来。
+    /// <para>
+    /// 只注册一个实例时，「只看目标实例」与「扫全部实例」结论相同，测不出差别。
+    /// 这里让 <c>trace</c> 里**没有**任何帧，<c>trace#2</c> 里放更新的同 ID 帧：
+    /// 扫全部实例会误报「淘汰」，只看目标实例才给出「尚未出现」。
+    /// </para>
+    /// </summary>
+    [Fact]
+    public void Eviction_Does_Not_Scan_Other_Instances()
+    {
+        var context = new WorkspaceContext();
+        var sourceId = new EvidenceSourceIdProvider();
+        sourceId.BeginSession();
+
+        var primary = new TraceViewModel();
+        var secondary = new TraceViewModel();
+        var signal = new SignalViewModel();
+        var instances = new Dictionary<string, TraceViewModel>(StringComparer.Ordinal)
+        {
+            ["trace"] = primary,
+            ["trace#2"] = secondary,
+        };
+
+        // 目标实例（trace）为空；另一实例里有同 ID、更新时间戳的帧。
+        // ContainsFrame 要求四项精确匹配，时间戳不同 → 不会命中「在另一实例里」。
+        secondary.AppendBatchCore([new CanFrame(
+            new CanId(0x7E8, FrameFormat.Standard),
+            new byte[] { 0x03, 0x62, 0xF1, 0x90 }, FrameFlags.None,
+            new ChannelId(0x51), Timestamp.FromMicroseconds(9_000_000UL))]);
+
+        using var locator = new EvidenceLocator(
+            context,
+            id => instances.TryGetValue(id, out var vm) ? vm : null,
+            () => instances.Keys.ToArray(),
+            () => "trace",
+            signal);
+
+        context.PublishUdsEvidence(new EvidenceRef(
+            sourceId.Current, 0x51, 5_000_000UL, "trace", FrameIdRaw: 0x7E8, FrameIsExtended: false,
+            Origin: EvidenceOrigin.Uds));
+
+        primary.LocateFailureText.Should().Contain("尚未",
+            "目标实例里没有这一帧，也没被淘汰——扫别的实例会把「开得晚」误判成「已淘汰」");
+        primary.LocateFailureText.Should().NotContain("淘汰",
+            "另一实例的更新帧与目标实例的淘汰无关——淘汰只看目标实例的 FIFO 边界");
     }
 }

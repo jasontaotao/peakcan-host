@@ -8,6 +8,7 @@ using Serilog;
 using PeakCan.Host.App.Services.Trace;
 using PeakCan.Host.App.Services.Ui;
 using PeakCan.Host.App.ViewModels;
+using PeakCan.Host.App.ViewModels.Uds;
 using PeakCan.Host.App.Workspace.Context;
 using PeakCan.Host.App.Workspace.Docking;
 using PeakCan.Host.App.Workspace.Registry;
@@ -98,6 +99,13 @@ public partial class AppShell : Window, IDisposable
     private readonly Dictionary<string, TraceSelectionPublisher> _tracePublishers = new(StringComparer.Ordinal);
     private readonly Dictionary<string, TraceViewModel> _traceInstances = new(StringComparer.Ordinal);
     private SignalSelectionPublisher? _signalPublisher;
+    // 4d：UDS 事务选中 → 证据。绑 shell 生命周期而非 uds.session 视图生命周期：
+    // UdsViewModel 是单例，SelectedTransaction 在视图关闭后仍存在；视图重开只需
+    // 重新挂载，无需重建发布者（见 ledger Ruling）。
+    private UdsSelectionPublisher? _udsPublisher;
+    // 订阅时存下 UdsViewModel 引用：Dispose 时刻 DataContext 可能已被清空，
+    // 靠它退订会静默跳过、泄漏照旧。存字段后不依赖 Dispose 时的 DataContext。
+    private UdsViewModel? _subscribedUds;
     private EvidenceLocator? _evidenceLocator;
     private readonly EvidenceSourceIdProvider _sourceIdProvider = new();
 
@@ -250,6 +258,13 @@ public partial class AppShell : Window, IDisposable
         _traceInstances.Clear();
         _signalPublisher?.Dispose();
         _signalPublisher = null;
+        // UdsViewModel 是 DI 单例，生命周期长于本窗口：不退订的话，它会一直持有
+        // 已关闭的 AppShell 实例（PropertyChanged 委托链 → 泄漏）。
+        // 用订阅时存下的引用退订，不依赖 Dispose 时刻的 DataContext。
+        _subscribedUds?.PropertyChanged -= OnUdsSelectionChanged;
+        _subscribedUds = null;
+        _udsPublisher?.Dispose();
+        _udsPublisher = null;
         _workspaceContext = null;
     }
 
@@ -730,8 +745,21 @@ public partial class AppShell : Window, IDisposable
         _traceInstances["trace"] = shell.TraceViewModel;
         _signalPublisher = new SignalSelectionPublisher(
             _workspaceContext, shell.SignalViewModel, _sourceIdProvider, "signal.data");
+        // 4d：UDS 事务选中 → 证据。UdsViewModel 是单例，发布者随 shell 生命周期，
+        // 订阅它的 SelectedTransaction 变化（DataGrid 选中驱动，UI 线程）。
+        _udsPublisher = new UdsSelectionPublisher(_workspaceContext, "uds.session");
+        _subscribedUds = shell.Uds;
+        _subscribedUds.PropertyChanged -= OnUdsSelectionChanged;
+        _subscribedUds.PropertyChanged += OnUdsSelectionChanged;
+        // 4d §4.7：定位器按实例解析目标——`_traceInstances` 是唯一同时持有 ID 与 VM 的
+        // 登记处（`TraceInstanceHub` 只有 VM 没有 ID）。活动视图可能不是 Trace，
+        // 定位器内部会回退到第一个存在的实例。
         _evidenceLocator = new EvidenceLocator(
-            _workspaceContext, shell.TraceViewModel, shell.SignalViewModel);
+            _workspaceContext,
+            id => _traceInstances.TryGetValue(id, out var vm) ? vm : null,
+            () => _traceInstances.Keys.ToArray(),
+            () => DockHost?.ActiveViewInstanceId,
+            shell.SignalViewModel);
 
         // 实例移除 → 发布者 Dispose。挂在控制器的移除事件上，不挂 Loaded/Unloaded。
         _viewController.ViewInstanceRemoved += OnViewInstanceRemoved;
@@ -829,6 +857,18 @@ public partial class AppShell : Window, IDisposable
 
         var dataSource = instanceId is null ? null : _viewController?.ResolveDataSource(instanceId);
         shell.SetActiveViewInstance(instanceId, dataSource);
+    }
+
+    /// <summary>
+    /// 4d §4.6：UDS 事务选中 → 证据。只在 <c>SelectedTransaction</c> 变化时处理；
+    /// 其余属性变化与本发布者无关。sourceId 与实时会话同生命周期。
+    /// </summary>
+    private void OnUdsSelectionChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName != nameof(UdsViewModel.SelectedTransaction)) return;
+        if (DataContext is not AppShellViewModel shell) return;
+
+        _udsPublisher?.Publish(shell.Uds.SelectedTransaction, _sourceIdProvider.Current);
     }
 
     /// <summary>

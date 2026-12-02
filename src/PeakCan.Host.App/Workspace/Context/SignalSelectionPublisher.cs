@@ -60,7 +60,9 @@ public sealed class SignalSelectionPublisher : IDisposable
             FrameIdRaw: row.FrameIdRaw,
             FrameIsExtended: row.FrameIsExtended,
             MessageName: key.Message,
-            SignalName: key.Signal));
+            SignalName: key.Signal,
+            // 显式标信号侧：默认值 Trace 会让定位器走「帧 → 信号」，方向反了。
+            Origin: EvidenceOrigin.Signal));
     }
 
     public void Dispose()
