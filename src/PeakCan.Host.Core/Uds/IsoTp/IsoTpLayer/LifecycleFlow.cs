@@ -182,6 +182,7 @@ public sealed partial class IsoTpLayer
         {
             _rxInProgress = false;
             _rxBuffer = null;
+            _rxFirstFrame = null;
             _rxExpectedLength = 0;
             _rxReceivedLength = 0;
             _rxExpectedSequence = 1;

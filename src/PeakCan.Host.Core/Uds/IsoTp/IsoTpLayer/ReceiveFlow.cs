@@ -39,11 +39,11 @@ public sealed partial class IsoTpLayer
         switch (isoFrame.Type)
         {
             case IsoTpFrameType.Single:
-                HandleSingleFrame(isoFrame);
+                HandleSingleFrame(isoFrame, frame);
                 break;
 
             case IsoTpFrameType.First:
-                HandleFirstFrame(isoFrame);
+                HandleFirstFrame(isoFrame, frame);
                 break;
 
             case IsoTpFrameType.Consecutive:
@@ -56,13 +56,23 @@ public sealed partial class IsoTpLayer
         }
     }
 
-    private void HandleSingleFrame(IsoTpFrame frame)
+    private void HandleSingleFrame(IsoTpFrame frame, CanFrame canFrame)
     {
         // Single frame: complete message
         MessageReceived?.Invoke(frame.Data.ToArray());
+        // 单帧的身份就是这一帧自己。异常必须在此处隔离，不得传到读线程。
+        try
+        {
+            MessageReassembled?.Invoke(frame.Data.ToArray(), canFrame);
+        }
+        catch (Exception ex)
+        {
+            if (_logger is not null)
+                LogIsoTpReassembledHandlerFailed(_logger, ex, frame.Data.Length);
+        }
     }
 
-    private void HandleFirstFrame(IsoTpFrame frame)
+    private void HandleFirstFrame(IsoTpFrame frame, CanFrame canFrame)
     {
         // v1.2.12 PATCH Item 8: refuse FFs declaring more than MaxMessageLength
         // bytes BEFORE allocating a 4 KB+ buffer. A malicious / fuzz ECU can
@@ -79,6 +89,7 @@ public sealed partial class IsoTpLayer
             {
                 _rxInProgress = false;
                 _rxBuffer = null;
+                _rxFirstFrame = null;
                 _rxExpectedLength = 0;
                 _rxReceivedLength = 0;
                 _rxExpectedSequence = 1;
@@ -94,6 +105,8 @@ public sealed partial class IsoTpLayer
             _rxReceivedLength = 0;
             _rxExpectedSequence = 1;
             _rxBuffer = new byte[frame.Length];
+            // 记下首帧身份：这是整条响应的证据坐标。
+            _rxFirstFrame = canFrame;
 
             // Copy first chunk
             var firstChunk = frame.Data.Span;
@@ -117,19 +130,28 @@ public sealed partial class IsoTpLayer
         // in try/catch, so a buggy subscriber cannot corrupt ISO-TP
         // reassembly state nor propagate exceptions onto the SDK read
         // thread.
-        byte[]? complete = HandleConsecutiveFrameLocked(frame);
-        if (complete is null)
+        if (HandleConsecutiveFrameLocked(frame) is not { } result)
             return;
 
         try
         {
-            MessageReceived?.Invoke(complete);
+            MessageReceived?.Invoke(result.Payload);
         }
         catch (Exception ex)
         {
             // Single source of truth for the "handler threw" event (id 3002).
             if (_logger is not null)
-                LogIsoTpHandlerFailed(_logger, ex, complete.Length);
+                LogIsoTpHandlerFailed(_logger, ex, result.Payload.Length);
+        }
+
+        try
+        {
+            MessageReassembled?.Invoke(result.Payload, result.FirstFrame);
+        }
+        catch (Exception ex)
+        {
+            if (_logger is not null)
+                LogIsoTpReassembledHandlerFailed(_logger, ex, result.Payload.Length);
         }
     }
 
@@ -143,7 +165,7 @@ public sealed partial class IsoTpLayer
     /// duration of this method; the returned buffer is intended to be
     /// consumed AFTER the caller's lock scope ends.
     /// </summary>
-    private byte[]? HandleConsecutiveFrameLocked(IsoTpFrame frame)
+    private (byte[] Payload, CanFrame FirstFrame)? HandleConsecutiveFrameLocked(IsoTpFrame frame)
     {
         lock (_rxLock)
         {
@@ -156,6 +178,7 @@ public sealed partial class IsoTpLayer
                 // Sequence error: abort reassembly
                 _rxInProgress = false;
                 _rxBuffer = null;
+                _rxFirstFrame = null;
                 CancelReceiveWatchdog();
                 return null;
             }
@@ -170,11 +193,16 @@ public sealed partial class IsoTpLayer
             // Check if complete
             if (_rxReceivedLength >= _rxExpectedLength)
             {
+                // 先取出首帧身份再清状态：锁外的调用方看不到锁内字段。
                 var complete = _rxBuffer;
+                var firstFrame = _rxFirstFrame;
                 _rxInProgress = false;
                 _rxBuffer = null;
+                _rxFirstFrame = null;
                 CancelReceiveWatchdog();
-                return complete;
+                if (complete is null || firstFrame is null)
+                    return null;
+                return (complete, firstFrame.Value);
             }
 
             // Re-arm the N_Cr watchdog for the next CF slot.

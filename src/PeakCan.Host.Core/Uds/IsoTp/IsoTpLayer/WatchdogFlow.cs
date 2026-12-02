@@ -110,6 +110,7 @@ public sealed partial class IsoTpLayer
                     return;
                 _rxInProgress = false;
                 _rxBuffer = null;
+                _rxFirstFrame = null;
             }
         });
 

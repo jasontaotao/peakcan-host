@@ -84,6 +84,9 @@ public sealed class FakePeriodicTimer : IPeriodicTimer
     /// <summary>Period passed to <see cref="FakeTimerFactory.CreateTimer"/>.</summary>
     public TimeSpan Period => _period;
 
+    /// <summary>测试探针：断言消费者确实释放了定时器（Pending 清空后必须停扫描）。</summary>
+    public bool IsDisposed { get; private set; }
+
     /// <summary>
     /// Resolve the most-recent <see cref="WaitForNextTickAsync"/> waiter (LIFO).
     /// Lock-protected swap is atomic relative to <c>WaitForNextTickAsync</c>'s
@@ -120,6 +123,7 @@ public sealed class FakePeriodicTimer : IPeriodicTimer
 
     public ValueTask DisposeAsync()
     {
+        IsDisposed = true;
         lock (_waiters)
         {
             foreach (var w in _waiters) w.TrySetCanceled();

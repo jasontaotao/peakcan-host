@@ -103,6 +103,10 @@ public sealed partial class IsoTpLayer : IDisposable
     private int _rxExpectedSequence;
     private bool _rxInProgress;
 
+    // 当前重组中的首帧身份（多帧时是 FF；单帧时不用这个字段，SF 直接用自己的帧）。
+    // 只被 MessageReassembled 读取，不参与任何协议判定。
+    private CanFrame? _rxFirstFrame;
+
 
     /// <summary>
     /// v1.2.13 PATCH Item 1: test-visible count of how many times
@@ -197,6 +201,16 @@ public sealed partial class IsoTpLayer : IDisposable
 
     /// <summary>Raised when a complete message is reassembled.</summary>
     public event Action<byte[]>? MessageReceived;
+
+    /// <summary>
+    /// 与 <see cref="MessageReceived"/> 并行触发，额外携带重组后消息的**首帧身份**
+    /// （多帧是 FF，单帧是 SF 本身）。只读观测：不改变 ISO-TP 的任何状态机行为。
+    /// <para>
+    /// 订阅者抛出的异常在层内被捕获并记录（事件 id 3004），不会传到 SDK 读线程——
+    /// 否则 router 会把该 sink 判为「每帧都抛」并自动摘除，整条诊断链路静默失效。
+    /// </para>
+    /// </summary>
+    public event Action<byte[], CanFrame>? MessageReassembled;
 }
 
 /// <summary>

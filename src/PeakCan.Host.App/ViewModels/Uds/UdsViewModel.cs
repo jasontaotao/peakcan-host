@@ -70,6 +70,19 @@ public sealed partial class UdsViewModel : ObservableObject
     /// <summary>离线日志分析子 ViewModel；back-compat ctor 下为 null。</summary>
     public UdsLogAnalysisViewModel? LogAnalysis { get; }
 
+    /// <summary>
+    /// 诊断事务的可绑定镜像（数据源是 <see cref="Services.Uds.UdsTransactionTracker"/>）。
+    /// <para>
+    /// <b>只镜像诊断容器</b>：刷写事务不进这个列表——一轮刷写数千条，会淹没诊断历史。
+    /// 刷写事务在 <c>uds.flash</c> 视图的步骤列表里以「该步骤发了什么请求」呈现。
+    /// </para>
+    /// </summary>
+    public ObservableCollection<Services.Uds.UdsTransaction> Transactions { get; } = new();
+
+    /// <summary>当前选中的事务。DataGrid 双向绑定；4d 的发布者订阅它的变化。</summary>
+    [ObservableProperty]
+    private Services.Uds.UdsTransaction? _selectedTransaction;
+
     partial void OnSelectedTabIndexChanged(int value)
     {
         OnPropertyChanged(nameof(IsOnlineTab));
@@ -88,7 +101,8 @@ public sealed partial class UdsViewModel : ObservableObject
         OdxImportViewModel    odxImport,
         FlashPanelViewModel   flash,
         TransportParamsViewModel? transportParams = null,
-        UdsLogAnalysisViewModel? logAnalysis = null)
+        UdsLogAnalysisViewModel? logAnalysis = null,
+        Services.Uds.UdsTransactionTracker? transactionTracker = null)
     {
         ArgumentNullException.ThrowIfNull(session);
         ArgumentNullException.ThrowIfNull(did);
@@ -123,7 +137,46 @@ public sealed partial class UdsViewModel : ObservableObject
         //   寻址配置变化 → 等同换 ECU，清 DTC 快照/availability 与安全徽章。
         Session.SessionChanged += OnSessionChanged;
         Params.AddressingChanged += OnAddressingChanged;
+
+        // 事务追踪器的镜像同步。没有追踪器时集合恒空——既有构造点不受影响。
+        if (transactionTracker is not null)
+        {
+            transactionTracker.TransactionAdded += OnTransactionAdded;
+            transactionTracker.TransactionUpdated += OnTransactionUpdated;
+            foreach (var tx in transactionTracker.Snapshot(Services.Uds.UdsStackOrigin.Diagnostic))
+                Transactions.Add(tx);
+        }
     }
+
+    /// <summary>
+    /// 新事务进列表。追踪器可能在线程池线程上通知（响应来自 SDK 读线程），
+    /// 而 ObservableCollection 的修改必须回到 UI 线程。
+    /// </summary>
+    private void OnTransactionAdded(Services.Uds.UdsTransaction transaction)
+        => ((Action)(() =>
+        {
+            if (transaction.Origin != Services.Uds.UdsStackOrigin.Diagnostic) return;
+            // 按 Index 去重：构造时「先订阅、后快照」之间存在窗口，一条事务可能
+            // 同时经事件与快照进入镜像；重复行会让 OnTransactionUpdated 只更新第一份。
+            for (var i = 0; i < Transactions.Count; i++)
+            {
+                if (Transactions[i].Index == transaction.Index) return;
+            }
+            Transactions.Add(transaction);
+        })).RunOnUiPost();
+
+    /// <summary>既有事务状态变化：按 Index 找到镜像里的那条并替换。</summary>
+    private void OnTransactionUpdated(Services.Uds.UdsTransaction transaction)
+        => ((Action)(() =>
+        {
+            if (transaction.Origin != Services.Uds.UdsStackOrigin.Diagnostic) return;
+            for (var i = 0; i < Transactions.Count; i++)
+            {
+                if (Transactions[i].Index != transaction.Index) continue;
+                Transactions[i] = transaction;
+                return;
+            }
+        })).RunOnUiPost();
 
     /// <summary>会话切换成功：只让在途 DTC 结果作废，已显示的列表保留（spec 3.5）。</summary>
     private void OnSessionChanged() => Dtc.InvalidateForSessionChange();
@@ -186,9 +239,14 @@ public sealed partial class UdsViewModel : ObservableObject
         SessionPanelViewModel session,
         DidPanelViewModel     did,
         RoutinePanelViewModel routine,
-        DtcPanelViewModel     dtc)
+        DtcPanelViewModel     dtc,
+        Services.Uds.UdsTransactionTracker? transactionTracker = null)
         : this(session, did, routine, dtc,
-              new OdxImportViewModel(new StubOdxImportService())) { }
+              new OdxImportViewModel(new StubOdxImportService()),
+              new FlashPanelViewModel(
+                  new NoOpSecondaryFlashStackFactory(),
+                  NullLogger<FlashPanelViewModel>.Instance),
+              transportParams: null, logAnalysis: null, transactionTracker: transactionTracker) { }
 
     private sealed class StubOdxImportService : Services.IOdxImportService
     {

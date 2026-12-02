@@ -43,6 +43,71 @@ public sealed class IsoTpLayerTests
             new CanId(RespId, FrameFormat.Standard),
             canData, FrameFlags.None, default, default));
 
+    /// <summary>构造一帧带真实通道与时间戳的接收帧（用于身份断言）。</summary>
+    private static CanFrame Frame(uint id, byte[] data, ChannelId channel, Timestamp ts)
+        => new(new CanId(id, FrameFormat.Standard), data, FrameFlags.None, channel, ts);
+
+    // ---- MessageReassembled: 重组完成时抛出首帧身份 ----
+
+    [Fact]
+    public void MessageReassembled_Carries_The_Single_Frame_Itself()
+    {
+        var iso = NewLayer(new ObservableCollection<byte[]>());
+        (byte[] Payload, CanFrame Frame)? got = null;
+        iso.MessageReassembled += (payload, frame) => got = (payload, frame);
+
+        var channel = new ChannelId(0x51);
+        var ts = Timestamp.FromMicroseconds(3_000_000UL);
+
+        // SF：PCI 0x03 表示 3 字节 payload
+        iso.ProcessFrame(Frame(RespId, new byte[] { 0x03, 0x62, 0xF1, 0x90 }, channel, ts));
+
+        got.Should().NotBeNull("单帧重组完成也必须抛事件");
+        got!.Value.Payload.Should().Equal(new byte[] { 0x62, 0xF1, 0x90 });
+        got.Value.Frame.Channel.Should().Be(channel, "单帧的身份就是这一帧自己");
+        got.Value.Frame.Timestamp.TotalMicroseconds.Should().Be(3_000_000UL);
+    }
+
+    [Fact]
+    public void MessageReassembled_Carries_The_First_Frame_Identity_For_Multi_Frame()
+    {
+        var iso = NewLayer(new ObservableCollection<byte[]>());
+        (byte[] Payload, CanFrame Frame)? got = null;
+        iso.MessageReassembled += (payload, frame) => got = (payload, frame);
+
+        var ffChannel = new ChannelId(0x51);
+        var ffTs = Timestamp.FromMicroseconds(1_000_000UL);
+        var cfChannel = new ChannelId(0x52);
+        var cfTs = Timestamp.FromMicroseconds(2_000_000UL);
+
+        // FF：0x10 0x0C = 首帧，总长 12 字节，随后 6 字节 payload
+        iso.ProcessFrame(Frame(RespId, new byte[] { 0x10, 0x0C, 1, 2, 3, 4, 5, 6 }, ffChannel, ffTs));
+        // CF：0x21 序号 1，随后 6 字节补满 12
+        iso.ProcessFrame(Frame(RespId, new byte[] { 0x21, 7, 8, 9, 10, 11, 12 }, cfChannel, cfTs));
+
+        got.Should().NotBeNull("多帧重组完成必须抛事件");
+        got!.Value.Payload.Should().HaveCount(12);
+        got.Value.Frame.Channel.Should().Be(ffChannel,
+            "多帧的身份是**首帧**，不是最后一个 CF——证据要指向这次响应的开头");
+        got.Value.Frame.Timestamp.TotalMicroseconds.Should().Be(1_000_000UL);
+    }
+
+    [Fact]
+    public void A_Throwing_MessageReassembled_Subscriber_Does_Not_Block_MessageReceived()
+    {
+        var iso = NewLayer(new ObservableCollection<byte[]>());
+        var received = 0;
+        iso.MessageReceived += _ => received++;
+        iso.MessageReassembled += (_, _) => throw new InvalidOperationException("boom");
+
+        iso.ProcessFrame(Frame(RespId, new byte[] { 0x03, 0x62, 0xF1, 0x90 },
+            new ChannelId(0x51), Timestamp.FromMicroseconds(1)));
+
+        received.Should().Be(1,
+            "新事件的订阅者抛异常不得传到 SDK 读线程（会把 sink 打成每帧都抛并被 router 摘除），"
+            + "也不得阻止既有 MessageReceived");
+    }
+
     // ---- Phase 2: Functional addressing ----
 
     [Fact]

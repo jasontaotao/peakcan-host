@@ -128,7 +128,8 @@ public sealed class UdsViewModelOrchestratorTests
             () => new UdsTimer(),
             NullLogger<IsoTpLayer>.Instance,
             NullLogger<UdsSession>.Instance,
-            NullLogger<SecondaryFlashStack>.Instance);
+            NullLogger<SecondaryFlashStack>.Instance,
+            new PeakCan.Host.App.Services.Uds.UdsTransactionTracker());
         var flash = new FlashPanelViewModel(factory, NullLogger<FlashPanelViewModel>.Instance);
         return (session, did, routine, dtc, flash);
     }

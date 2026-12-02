@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using Microsoft.Extensions.Logging;
 using PeakCan.Host.Core.Uds.IsoTp;
+using PeakCan.Host.Core.Uds.Observation;
 
 namespace PeakCan.Host.Core.Uds;
 
@@ -17,6 +18,9 @@ public partial class UdsClient : IDisposable
     private readonly IsoTpLayer _isoTp;
     private readonly UdsTimer _timer;
     private readonly SemaphoreSlim _requestLock = new(1, 1);
+
+    /// <summary>可选的只读事务观察者。为 null 时是纯观测关闭，行为与引入前完全一致。</summary>
+    private readonly IUdsTransactionObserver? _observer;
 
     /// <summary>
     /// 外层事务锁：覆盖「一次诊断事务」（0x27 握手整段、单次 0x10/DTC/通用请求）。
@@ -137,17 +141,22 @@ public partial class UdsClient : IDisposable
     /// M3.2（spec D5）：lockout 计时 TimeProvider（可选注入，缺省 System）。
     /// 端到端测试与 server 共享虚拟时钟。
     /// </param>
-    public UdsClient(IsoTpLayer isoTp, UdsTimer? timer = null, ILogger<UdsSession>? sessionLogger = null, TimeProvider? timeProvider = null)
+    /// <param name="observer">可选的事务观察者。null 表示不追踪。</param>
+    public UdsClient(IsoTpLayer isoTp, UdsTimer? timer = null, ILogger<UdsSession>? sessionLogger = null, TimeProvider? timeProvider = null, IUdsTransactionObserver? observer = null)
     {
         ArgumentNullException.ThrowIfNull(isoTp);
 
         _isoTp = isoTp;
         _timer = timer ?? new UdsTimer();
+        _observer = observer;
         Session = new UdsSession(sessionLogger);
         Security = new UdsSecurity(timeProvider);
 
         // Subscribe to ISO-TP messages
         _isoTp.MessageReceived += OnMessageReceived;
+        // 观察者同时接两侧：请求侧由本类在发送前通知，响应侧直接挂 ISO-TP 的重组事件。
+        // 订阅放在 ctor 里、退订放在 Dispose 里，与既有 MessageReceived 同一生命周期。
+        if (_observer is not null) _isoTp.MessageReassembled += OnMessageReassembled;
     }
 
     /// <summary>
@@ -163,7 +172,7 @@ public partial class UdsClient : IDisposable
     /// Defaults to <c>null</c> for backward compatibility with v1.2.x
     /// callers.
     /// </param>
-    public UdsClient(IsoTpLayer isoTp, IKeyDerivationAlgorithm keyAlgorithm, UdsTimer? timer = null, ILogger<UdsSession>? sessionLogger = null, TimeProvider? timeProvider = null)
+    public UdsClient(IsoTpLayer isoTp, IKeyDerivationAlgorithm keyAlgorithm, UdsTimer? timer = null, ILogger<UdsSession>? sessionLogger = null, TimeProvider? timeProvider = null, IUdsTransactionObserver? observer = null)
     {
         ArgumentNullException.ThrowIfNull(isoTp);
         ArgumentNullException.ThrowIfNull(keyAlgorithm);
@@ -171,11 +180,13 @@ public partial class UdsClient : IDisposable
         _isoTp = isoTp;
         _keyAlgorithm = keyAlgorithm;
         _timer = timer ?? new UdsTimer();
+        _observer = observer;
         Session = new UdsSession(sessionLogger);
         Security = new UdsSecurity(timeProvider);
 
         // Subscribe to ISO-TP messages
         _isoTp.MessageReceived += OnMessageReceived;
+        if (_observer is not null) _isoTp.MessageReassembled += OnMessageReassembled;
     }
 
     /// <summary>
@@ -200,8 +211,8 @@ public partial class UdsClient : IDisposable
     /// Optional logger threaded into <see cref="UdsSession"/>. Defaults
     /// to <c>null</c> for backward compatibility with v1.2.x callers.
     /// </param>
-    public UdsClient(IsoTpLayer isoTp, IKeyDerivationAlgorithm keyAlgorithm, UdsSecurityLockoutConfig lockoutConfig, UdsTimer? timer = null, ILogger<UdsSession>? sessionLogger = null, TimeProvider? timeProvider = null)
-        : this(isoTp, keyAlgorithm, timer, sessionLogger, timeProvider)
+    public UdsClient(IsoTpLayer isoTp, IKeyDerivationAlgorithm keyAlgorithm, UdsSecurityLockoutConfig lockoutConfig, UdsTimer? timer = null, ILogger<UdsSession>? sessionLogger = null, TimeProvider? timeProvider = null, IUdsTransactionObserver? observer = null)
+        : this(isoTp, keyAlgorithm, timer, sessionLogger, timeProvider, observer)
     {
         ArgumentNullException.ThrowIfNull(lockoutConfig);
         Security.LockoutConfig = lockoutConfig;

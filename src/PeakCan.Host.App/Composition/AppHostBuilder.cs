@@ -312,6 +312,13 @@ public partial class AppHostBuilder
                 PeakCan.Host.Core.Uds.Database.RoutineDatabaseDefaults.DefaultJsonPath,
                 sp.GetRequiredService<ILogger<PeakCan.Host.Core.Uds.Database.RoutineDatabase>>(),
                 sp.GetRequiredService<PathOptions>()));
+        // 4a：在线事务追踪。纯服务层，两个栈共用一个实例、按 origin 分容器。
+        builder.Services.AddSingleton<PeakCan.Host.App.Services.Uds.UdsTransactionTracker>(sp =>
+            new PeakCan.Host.App.Services.Uds.UdsTransactionTracker(
+                diagnosticCapacity: 5000,
+                clock: sp.GetService<TimeProvider>(),
+                timers: null,
+                logger: sp.GetService<ILogger<PeakCan.Host.App.Services.Uds.UdsTransactionTracker>>()));
         // v1.1.0: UdsClient now requires an IKeyDerivationAlgorithm via the 3-arg ctor.
         // v1.2.13 PATCH Item 2: also pass ILogger<UdsSession> so S3 keepalive
         // failures are observable in production (logger-aware ctor was added
@@ -324,13 +331,16 @@ public partial class AppHostBuilder
             var isoTp = sp.GetRequiredService<PeakCan.Host.Core.Uds.IsoTp.IsoTpLayer>();
             var keyAlgorithm = sp.GetRequiredService<PeakCan.Host.Core.Uds.IKeyDerivationAlgorithm>();
             var sessionLogger = sp.GetService<ILogger<PeakCan.Host.Core.Uds.UdsSession>>();
+            var observer = sp.GetRequiredService<PeakCan.Host.App.Services.Uds.UdsTransactionTracker>()
+                .CreateObserver(PeakCan.Host.App.Services.Uds.UdsStackOrigin.Diagnostic);
             if (_udsSecurityLockoutConfig is { } lockoutConfig)
             {
                 return new PeakCan.Host.Core.Uds.UdsClient(
                     isoTp, keyAlgorithm, lockoutConfig,
-                    timer: null, sessionLogger: sessionLogger);
+                    timer: null, sessionLogger: sessionLogger, observer: observer);
             }
-            return new PeakCan.Host.Core.Uds.UdsClient(isoTp, keyAlgorithm, sessionLogger: sessionLogger);
+            return new PeakCan.Host.Core.Uds.UdsClient(
+                isoTp, keyAlgorithm, sessionLogger: sessionLogger, observer: observer);
         });
         // v1.2.0: 4-panel orchestrator holds Session/Did/Routine/Dtc panel VMs;
         // each panel VM is registered as a singleton below and DI auto-resolves
@@ -377,7 +387,8 @@ public partial class AppHostBuilder
                 () => new PeakCan.Host.Core.Uds.UdsTimer(),
                 sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<PeakCan.Host.Core.Uds.IsoTp.IsoTpLayer>>(),
                 sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<PeakCan.Host.Core.Uds.UdsSession>>(),
-                sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<PeakCan.Host.App.Composition.SecondaryFlashStack>>()));
+                sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<PeakCan.Host.App.Composition.SecondaryFlashStack>>(),
+                sp.GetRequiredService<PeakCan.Host.App.Services.Uds.UdsTransactionTracker>()));
         builder.Services.AddSingleton<PeakCan.Host.App.ViewModels.Uds.FlashPipeline.FlashPanelViewModel>(sp =>
             new PeakCan.Host.App.ViewModels.Uds.FlashPipeline.FlashPanelViewModel(
                 sp.GetRequiredService<PeakCan.Host.App.ViewModels.Uds.FlashPipeline.ISecondaryFlashStackFactory>(),
@@ -440,7 +451,17 @@ public partial class AppHostBuilder
                 sp.GetRequiredService<PeakCan.Host.App.ViewModels.Uds.OdxImportViewModel>(),
                 // 离线分析也用在线页配过的地址，省得每次手敲。
                 sp.GetRequiredService<PeakCan.Host.App.Services.Uds.UdsTransportSettingsStore>()));
-        builder.Services.AddSingleton<PeakCan.Host.App.ViewModels.Uds.UdsViewModel>();
+        builder.Services.AddSingleton<PeakCan.Host.App.ViewModels.Uds.UdsViewModel>(sp =>
+            new PeakCan.Host.App.ViewModels.Uds.UdsViewModel(
+                sp.GetRequiredService<PeakCan.Host.App.ViewModels.Uds.SessionPanelViewModel>(),
+                sp.GetRequiredService<PeakCan.Host.App.ViewModels.Uds.DidPanelViewModel>(),
+                sp.GetRequiredService<PeakCan.Host.App.ViewModels.Uds.RoutinePanelViewModel>(),
+                sp.GetRequiredService<PeakCan.Host.App.ViewModels.Uds.DtcPanelViewModel>(),
+                sp.GetRequiredService<PeakCan.Host.App.ViewModels.Uds.OdxImportViewModel>(),
+                sp.GetRequiredService<PeakCan.Host.App.ViewModels.Uds.FlashPipeline.FlashPanelViewModel>(),
+                sp.GetRequiredService<PeakCan.Host.App.ViewModels.Uds.TransportParamsViewModel>(),
+                sp.GetRequiredService<PeakCan.Host.App.ViewModels.Uds.UdsLogAnalysisViewModel>(),
+                sp.GetRequiredService<PeakCan.Host.App.Services.Uds.UdsTransactionTracker>()));
 
 
         // ================================================================

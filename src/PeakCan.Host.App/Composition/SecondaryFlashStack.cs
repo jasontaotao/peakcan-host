@@ -63,6 +63,7 @@ internal sealed class SecondaryFlashStack : ISecondaryFlashStack
     private readonly IsoTpLayer _isoTp;
     private readonly DllKeyDerivationAlgorithm? _dllKey;
     private readonly ILogger<SecondaryFlashStack> _logger;
+    private readonly PeakCan.Host.App.Services.Uds.UdsTransactionTracker _tracker;
     private bool _disposed;
     private bool _attached;
 
@@ -82,7 +83,8 @@ internal sealed class SecondaryFlashStack : ISecondaryFlashStack
         IsoTpSinkAdapter sink,
         UdsClient client,
         DllKeyDerivationAlgorithm? dllKey,
-        ILogger<SecondaryFlashStack> logger)
+        ILogger<SecondaryFlashStack> logger,
+        PeakCan.Host.App.Services.Uds.UdsTransactionTracker tracker)
     {
         ArgumentNullException.ThrowIfNull(router);
         ArgumentNullException.ThrowIfNull(isoTp);
@@ -96,6 +98,7 @@ internal sealed class SecondaryFlashStack : ISecondaryFlashStack
         _client = client;
         _dllKey = dllKey;
         _logger = logger;
+        _tracker = tracker ?? throw new ArgumentNullException(nameof(tracker));
     }
 
     /// <summary>The secondary UdsClient the PipelineExecutor drives.</summary>
@@ -157,6 +160,11 @@ internal sealed class SecondaryFlashStack : ISecondaryFlashStack
 
         try { _dllKey?.Dispose(); }
         catch (Exception ex) { _logger.LogWarning(ex, "SecondaryFlashStack: DllKey.Dispose threw and was contained."); }
+
+        // 拆栈后清空刷写事务容器。刷写结束了，中间过程不再可查——这与「刷写最需要回溯」
+        // 不矛盾：回溯发生在进行中与刚结束，长期留存的是刷写报告，不是逐条事务。
+        // 放在最后：此刻 _client 已退订，不会再有新响应进来。
+        _tracker.ClearFlash();
     }
 }
 
@@ -187,6 +195,7 @@ internal sealed class SecondaryFlashStackFactory : ISecondaryFlashStackFactory
     private readonly ILogger<IsoTpLayer> _isoTpLogger;
     private readonly ILogger<UdsSession> _sessionLogger;
     private readonly ILogger<SecondaryFlashStack> _stackLogger;
+    private readonly PeakCan.Host.App.Services.Uds.UdsTransactionTracker _tracker;
 
     /// <summary>Internal ctor — resolved by DI; tests reach it via InternalsVisibleTo.</summary>
     /// <param name="sendService">Shared send service (address-agnostic).</param>
@@ -204,7 +213,8 @@ internal sealed class SecondaryFlashStackFactory : ISecondaryFlashStackFactory
         Func<UdsTimer> timerFactory,
         ILogger<IsoTpLayer> isoTpLogger,
         ILogger<UdsSession> sessionLogger,
-        ILogger<SecondaryFlashStack> stackLogger)
+        ILogger<SecondaryFlashStack> stackLogger,
+        PeakCan.Host.App.Services.Uds.UdsTransactionTracker tracker)
     {
         ArgumentNullException.ThrowIfNull(sendService);
         ArgumentNullException.ThrowIfNull(router);
@@ -219,6 +229,7 @@ internal sealed class SecondaryFlashStackFactory : ISecondaryFlashStackFactory
         _isoTpLogger = isoTpLogger;
         _sessionLogger = sessionLogger;
         _stackLogger = stackLogger;
+        _tracker = tracker ?? throw new ArgumentNullException(nameof(tracker));
     }
 
     /// <inheritdoc/>
@@ -291,9 +302,14 @@ internal sealed class SecondaryFlashStackFactory : ISecondaryFlashStackFactory
         // _keyAlgorithm to the run-specific algo, not the diagnostic singleton's Placeholder.
         // The timer is created per Build so a previous run's negotiated P2/P2* cannot
         // survive into this one (see the factory's class-level doc).
-        var client = new UdsClient(isoTp, keyAlgo, _timerFactory(), _sessionLogger);
+        // 刷写事务也追踪：用户最需要回溯刷写。origin 固定 Flash，进独立容器，
+        // 不挤占诊断的环形缓冲（一轮刷写数千条）。
+        var client = new UdsClient(
+            isoTp, keyAlgo, _timerFactory(), _sessionLogger,
+            timeProvider: null,
+            observer: _tracker.CreateObserver(PeakCan.Host.App.Services.Uds.UdsStackOrigin.Flash));
         var sink = new IsoTpSinkAdapter(isoTp);
 
-        return new SecondaryFlashStack(_router, isoTp, sink, client, dllKey, _stackLogger);
+        return new SecondaryFlashStack(_router, isoTp, sink, client, dllKey, _stackLogger, _tracker);
     }
 }

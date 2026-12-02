@@ -57,7 +57,8 @@ public sealed class SecondaryFlashStackTests
             timerFactory ?? (() => new UdsTimer()),
             NullLogger<IsoTpLayer>.Instance,
             NullLogger<UdsSession>.Instance,
-            NullLogger<SecondaryFlashStack>.Instance);
+            NullLogger<SecondaryFlashStack>.Instance,
+            new PeakCan.Host.App.Services.Uds.UdsTransactionTracker());
     }
 
     // ---- factory ctor guards ----
@@ -68,7 +69,8 @@ public sealed class SecondaryFlashStackTests
         var act = () => new SecondaryFlashStackFactory(
             null!, new ChannelRouter(), () => new UdsTimer(),
             NullLogger<IsoTpLayer>.Instance, NullLogger<UdsSession>.Instance,
-            NullLogger<SecondaryFlashStack>.Instance);
+            NullLogger<SecondaryFlashStack>.Instance,
+            new PeakCan.Host.App.Services.Uds.UdsTransactionTracker());
         act.Should().Throw<ArgumentNullException>();
     }
 
@@ -83,7 +85,8 @@ public sealed class SecondaryFlashStackTests
             () => new UdsTimer(),
             NullLogger<IsoTpLayer>.Instance,
             NullLogger<UdsSession>.Instance,
-            NullLogger<SecondaryFlashStack>.Instance);
+            NullLogger<SecondaryFlashStack>.Instance,
+            new PeakCan.Host.App.Services.Uds.UdsTransactionTracker());
         act.Should().Throw<ArgumentNullException>();
     }
 

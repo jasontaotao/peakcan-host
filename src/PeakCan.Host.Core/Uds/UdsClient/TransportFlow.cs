@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Logging;
+using PeakCan.HIL.Core;
 using PeakCan.HIL.Core.Uds.IsoTp;
 using PeakCan.Host.Core.Uds.IsoTp;
 
@@ -398,6 +399,7 @@ public partial class UdsClient
     public void Dispose()
     {
         _isoTp.MessageReceived -= OnMessageReceived;
+        if (_observer is not null) _isoTp.MessageReassembled -= OnMessageReassembled;
         _requestLock.Dispose();
         _transactionLock.Dispose();
         Volatile.Read(ref _responseCts)?.Dispose();
@@ -408,6 +410,9 @@ public partial class UdsClient
     private async Task<byte[]> SendRequestInternalAsync(byte[] request, CancellationToken ct)
     {
         _pendingRequestSid = request[0];
+        // 请求侧观测：调用边界，不是帧边界。P2/P2* 由本类读当前 _timer 后传过去，
+        // 追踪器因此不需要任何跨层访问，也自动跟随通信参数面板的修改。
+        _observer?.OnRequestSent(request[0], request, _timer.P2Timeout, _timer.P2StarTimeout);
         Volatile.Write(ref _responseTcs, new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously));
         Volatile.Write(ref _responseCts, CancellationTokenSource.CreateLinkedTokenSource(ct));
 
@@ -461,6 +466,16 @@ public partial class UdsClient
         OnP2TimeoutFiredForTesting?.Invoke();
         Volatile.Read(ref _responseTcs)?.TrySetCanceled();
     }
+
+    /// <summary>
+    /// 把重组完成的消息连同首帧身份转发给观察者。
+    /// <para>
+    /// <b>不过滤 SID</b>：<see cref="OnMessageReceived"/> 只处理「正在等的那条响应」，
+    /// 而追踪器需要看到全部响应（包括无主的 Orphan）。两者职责不同，所以是两个订阅。
+    /// </para>
+    /// </summary>
+    private void OnMessageReassembled(byte[] payload, CanFrame frame)
+        => _observer?.OnResponseReceived(payload, frame);
 
     private void OnMessageReceived(byte[] data)
     {
