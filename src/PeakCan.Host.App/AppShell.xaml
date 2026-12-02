@@ -101,6 +101,8 @@
                 <!-- 2c：Trace 多实例（上限 4，子 spec §3.1）。第 5 个会被拒绝并在状态栏说明原因。 -->
                 <MenuItem Header="新建追踪(_N)" Command="{Binding AddTraceInstanceCommand}" />
                 <MenuItem Header="移除追踪(_R)" Command="{Binding RemoveActiveTraceInstanceCommand}" />
+                <!-- 4c：产品级关闭入口。承载库的关闭按钮被禁用，没有这一项用户关不掉视图。 -->
+                <MenuItem Header="关闭当前视图(_W)" Command="{Binding CloseActiveViewCommand}" />
                 <MenuItem Header="回放(_P)" Command="{Binding ShowReplayCommand}" InputGestureText="Ctrl+3" />
                 <!-- 脚本与 XCP 此前只能点标签页，菜单里没有任何入口。 -->
                 <MenuItem Header="脚本(_C)" Command="{Binding ShowScriptCommand}" InputGestureText="Ctrl+4" />

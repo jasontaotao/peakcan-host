@@ -426,4 +426,92 @@ public sealed class WorkspaceViewControllerTests
 
         act.Should().Throw<InvalidOperationException>().WithMessage("*ghost*");
     }
+
+    [Fact]
+    public void Domain_Stop_Receives_The_Instance_Id_Being_Closed()
+    {
+        var registry = new WorkspaceViewRegistry();
+        registry.Register(new ViewDescriptor(
+            "uds.session", "诊断会话", "main", ViewCapability.None,
+            ViewInstancePolicy.Single, DefaultPlacement.Docked,
+            _ => new ViewInstance(new object(), new object())));
+        var host = new InMemoryWorkspaceDockHost();
+
+        string? stopped = null;
+        var controller = new WorkspaceViewController(
+            registry, host,
+            _ => ViewClosePolicy.RemoveWithStop(),
+            id => stopped = id);
+
+        controller.Activate("uds.session");
+        controller.TryClose("uds.session", _ => true);
+
+        stopped.Should().Be("uds.session",
+            "领域停止必须知道自己停的是哪个视图——无参 Action 只能全局停，"
+            + "而 UDS 与 Replay 的停止规则完全不同");
+    }
+
+    [Fact]
+    public void Confirm_Receives_The_Instance_Id()
+    {
+        var registry = new WorkspaceViewRegistry();
+        registry.Register(new ViewDescriptor(
+            "uds.flash", "刷写", "main", ViewCapability.None,
+            ViewInstancePolicy.Single, DefaultPlacement.Docked,
+            _ => new ViewInstance(new object(), new object())));
+        var host = new InMemoryWorkspaceDockHost();
+        var controller = new WorkspaceViewController(
+            registry, host, _ => ViewClosePolicy.RemoveWithStopAndConfirm(), _ => { });
+
+        string? confirmedId = null;
+        controller.Activate("uds.flash");
+        var closed = controller.TryClose("uds.flash", (id, _) => { confirmedId = id; return true; });
+
+        closed.Should().BeTrue();
+        confirmedId.Should().Be("uds.flash",
+            "确认条件依赖运行时状态（是否刷写中、是否有未保存编辑），不拿到实例 ID 就没法判断");
+    }
+
+    [Fact]
+    public void Cancelling_The_Confirmation_Leaves_The_View_Visible_And_Nothing_Stopped()
+    {
+        var registry = new WorkspaceViewRegistry();
+        registry.Register(new ViewDescriptor(
+            "uds.session", "诊断会话", "main", ViewCapability.None,
+            ViewInstancePolicy.Single, DefaultPlacement.Docked,
+            _ => new ViewInstance(new object(), new object())));
+        var host = new InMemoryWorkspaceDockHost();
+        var stopped = 0;
+        var controller = new WorkspaceViewController(
+            registry, host, _ => ViewClosePolicy.RemoveWithStopAndConfirm(), _ => stopped++);
+
+        controller.Activate("uds.session");
+        var closed = controller.TryClose("uds.session", (_, _) => false);
+
+        closed.Should().BeFalse("用户点「否」时关闭必须取消");
+        controller.StateOf("uds.session").Should().Be(ViewInstanceState.Visible,
+            "取消必须零副作用——视图还在");
+        stopped.Should().Be(0,
+            "确认在停止之前：点「否」时五项一项都不能停");
+    }
+
+    [Fact]
+    public void Closing_Twice_Does_Not_Repeat_The_Domain_Stop()
+    {
+        var registry = new WorkspaceViewRegistry();
+        registry.Register(new ViewDescriptor(
+            "uds.session", "诊断会话", "main", ViewCapability.None,
+            ViewInstancePolicy.Single, DefaultPlacement.Docked,
+            _ => new ViewInstance(new object(), new object())));
+        var host = new InMemoryWorkspaceDockHost();
+        var stopped = 0;
+        var controller = new WorkspaceViewController(
+            registry, host, _ => ViewClosePolicy.RemoveWithStop(), _ => stopped++);
+
+        controller.Activate("uds.session");
+        controller.TryClose("uds.session", (_, _) => true);
+        controller.TryClose("uds.session", (_, _) => true);
+
+        stopped.Should().Be(1, "关一个已经关掉的视图不得重复领域停止（幂等）");
+    }
 }

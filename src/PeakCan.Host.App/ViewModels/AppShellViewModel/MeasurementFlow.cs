@@ -74,9 +74,8 @@ public sealed partial class AppShellViewModel
     /// </para>
     /// </summary>
     /// <param name="instanceId">
-    /// 活动实例 ID；null = 无活动视图。本类只把数据来源呈现在状态文字里，
-    /// 不需要实例 ID 本身——保留参数是为了与宿主事件签名一一对应，
-    /// 也方便后续按实例定位。
+    /// 活动实例 ID；null = 无活动视图。会存进 <see cref="ActiveViewInstanceId"/>：
+    /// 状态文字只用数据来源，但「关闭当前视图」必须知道关的是哪个实例。
     /// </param>
     /// <param name="dataSource">
     /// 该实例的数据来源。<b>由调用方解析后传入</b>——<c>WorkspaceViewController</c> 属于
@@ -84,10 +83,23 @@ public sealed partial class AppShellViewModel
     /// </param>
     public void SetActiveViewInstance(string? instanceId, ViewDataSource? dataSource)
     {
+        ActiveViewInstanceId = instanceId;
         ActiveDataSource = dataSource;
         OnPropertyChanged(nameof(ActiveDataSource));
+        OnPropertyChanged(nameof(ActiveViewInstanceId));
         OnPropertyChanged(nameof(MeasurementStatusText));
+        // 活动视图变了，「关闭当前视图」的可用性跟着变。
+        CloseActiveViewCommand.NotifyCanExecuteChanged();
     }
+
+    /// <summary>
+    /// 当前活动视图的实例 ID；null = 无活动内容。
+    /// <para>
+    /// 2c 时这个参数被刻意丢弃（当时只需要 dataSource），4c 的「关闭当前视图」
+    /// 必须知道关的是哪个实例，所以现在把它存下来。
+    /// </para>
+    /// </summary>
+    public string? ActiveViewInstanceId { get; private set; }
 
     /// <summary>全局开始采集（总 spec §6.2）。</summary>
     [RelayCommand(CanExecute = nameof(CanStartMeasurement))]

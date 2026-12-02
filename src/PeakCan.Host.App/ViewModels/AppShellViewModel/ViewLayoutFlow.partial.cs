@@ -1,5 +1,6 @@
 using System.Windows;
 using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
 
 namespace PeakCan.Host.App.ViewModels;
 
@@ -125,6 +126,15 @@ public sealed partial class AppShellViewModel
     /// 2c：实例级动作请求（新建 / 移除 Trace）。VM 不持有控制器，只发意图，壳执行。
     /// </summary>
     internal event Action<ViewInstanceRequestKind>? ViewInstanceRequested;
+
+    /// <summary>VM 请求关闭当前活动视图。壳订阅并执行 TryClose（VM 不认识控制器）。</summary>
+    internal event Action? CloseActiveViewRequested;
+
+    /// <summary>没有活动视图时无从关闭。</summary>
+    private bool CanCloseActiveView() => !string.IsNullOrEmpty(ActiveViewInstanceId);
+
+    [RelayCommand(CanExecute = nameof(CanCloseActiveView))]
+    private void CloseActiveView() => CloseActiveViewRequested?.Invoke();
 
     private void RaiseViewInstanceRequested(ViewInstanceRequestKind kind)
         => ViewInstanceRequested?.Invoke(kind);

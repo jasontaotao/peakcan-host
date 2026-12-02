@@ -21,7 +21,7 @@ public sealed class WorkspaceViewController
     private readonly WorkspaceViewRegistry _registry;
     private readonly IWorkspaceDockHost _host;
     private readonly Func<string, ViewClosePolicy> _closePolicyResolver;
-    private readonly Action _domainStop;
+    private readonly Action<string> _domainStop;
     private readonly ViewInstanceAllocator _allocator = new();
     private readonly Dictionary<string, ViewInstanceState> _states = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _failures = new(StringComparer.Ordinal);
@@ -30,12 +30,36 @@ public sealed class WorkspaceViewController
         WorkspaceViewRegistry registry,
         IWorkspaceDockHost host,
         Func<string, ViewClosePolicy> closePolicyResolver,
-        Action domainStop)
+        Action<string> domainStop)
     {
         _registry = registry ?? throw new ArgumentNullException(nameof(registry));
         _host = host ?? throw new ArgumentNullException(nameof(host));
         _closePolicyResolver = closePolicyResolver ?? throw new ArgumentNullException(nameof(closePolicyResolver));
         _domainStop = domainStop ?? throw new ArgumentNullException(nameof(domainStop));
+    }
+
+    /// <summary>
+    /// 兼容构造器：接受无参的领域停止委托，丢弃实例 ID。
+    /// <para>
+    /// 既有调用点（Trace 的显式移除、隐藏、非 UDS 的关闭测试）不关心「停的是哪个」，
+    /// 保留这个重载让它们一行不改。真正需要按视图分派的调用点用上面的主构造器。
+    /// </para>
+    /// </summary>
+    public WorkspaceViewController(
+        WorkspaceViewRegistry registry,
+        IWorkspaceDockHost host,
+        Func<string, ViewClosePolicy> closePolicyResolver,
+        Action domainStop)
+        : this(registry, host, closePolicyResolver, DiscardInstanceId(domainStop))
+    {
+    }
+
+    // 空检查必须在链式构造之前完成，所以包成静态方法而不是写在 ctor 体里
+    // （ctor 体的代码在 this(...) 之后才执行，那时 null 已经被捕获进闭包）。
+    private static Action<string> DiscardInstanceId(Action domainStop)
+    {
+        ArgumentNullException.ThrowIfNull(domainStop);
+        return _ => domainStop();
     }
 
     /// <summary>
@@ -92,6 +116,33 @@ public sealed class WorkspaceViewController
             return _registry.TryGet(alloc.ViewTypeId, out _) ? alloc.ViewTypeId : null;
 
         return _registry.TryGet(instanceId, out _) ? instanceId : null;
+    }
+
+    /// <summary>
+    /// 除了 <paramref name="viewInstanceId"/> 之外，是否还有**同类型**的存活实例。
+    /// <para>
+    /// 「存活」= <see cref="ViewInstanceState.Visible"/> 或 <see cref="ViewInstanceState.Hidden"/>。
+    /// Hidden 算活着：实例保留、可唤回，它背后的在途工作（如 TesterPresent）仍在跑。
+    /// NotCreated / Removed / Failed 都不算——没有后台任务可停。
+    /// </para>
+    /// <para>
+    /// <b>按类型 ID 比对，不按实例 ID 前缀</b>：UDS 全是 Single 策略，实例 ID 恒等于类型 ID；
+    /// 但前缀匹配在别的视图上会误判，类型比对才是语义正确的判据。
+    /// </para>
+    /// </summary>
+    public bool HasOtherLiveInstanceOfType(string viewInstanceId, string viewTypeId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(viewInstanceId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(viewTypeId);
+
+        foreach (var (instanceId, state) in _states)
+        {
+            if (string.Equals(instanceId, viewInstanceId, StringComparison.Ordinal)) continue;
+            if (state is not (ViewInstanceState.Visible or ViewInstanceState.Hidden)) continue;
+            if (string.Equals(ResolveTypeId(instanceId), viewTypeId, StringComparison.Ordinal))
+                return true;
+        }
+        return false;
     }
 
     /// <summary>
@@ -227,13 +278,17 @@ public sealed class WorkspaceViewController
     /// <summary>
     /// 关闭视图。返回是否真的执行了关闭——确认被取消时返回 false 且无副作用。
     /// <para>
+    /// <paramref name="confirm"/> 拿到实例 ID 与已解析的策略：UDS 的确认条件是运行时
+    /// 状态（是否刷写中、通信参数是否有未保存编辑），不拿到 ID 就没法判断。
+    /// </para>
+    /// <para>
     /// <paramref name="policyOverride"/> 供「显式移除」命令使用：Trace 的关闭按钮是 Hide
     /// （§3.6），只有显式移除才传 <c>ViewClosePolicy.Remove()</c>。
     /// </para>
     /// </summary>
     public bool TryClose(
         string viewInstanceId,
-        Func<ViewClosePolicy, bool> confirm,
+        Func<string, ViewClosePolicy, bool> confirm,
         ViewClosePolicy? policyOverride = null)
     {
         ArgumentNullException.ThrowIfNull(confirm);
@@ -248,7 +303,7 @@ public sealed class WorkspaceViewController
         var policy = policyOverride ?? _closePolicyResolver(viewInstanceId);
 
         // §5.4：Confirm 是前置修饰。取消 → 什么都没发生。
-        if (policy.Modifiers.HasFlag(CloseModifier.Confirm) && !confirm(policy))
+        if (policy.Modifiers.HasFlag(CloseModifier.Confirm) && !confirm(viewInstanceId, policy))
         {
             return false;
         }
@@ -262,7 +317,7 @@ public sealed class WorkspaceViewController
 
         if (policy.Modifiers.HasFlag(CloseModifier.DomainStop))
         {
-            _domainStop();
+            _domainStop(viewInstanceId);
         }
 
         try
@@ -284,6 +339,16 @@ public sealed class WorkspaceViewController
         CompleteRemoval(viewInstanceId);
         return true;
     }
+
+    /// <summary>
+    /// 兼容重载：丢弃实例 ID。既有调用点（Trace 的显式移除、隐藏、非 UDS 的关闭测试）
+    /// 不关心「关的是哪个」，保留这个重载让它们一行不改。
+    /// </summary>
+    public bool TryClose(
+        string viewInstanceId,
+        Func<ViewClosePolicy, bool> confirm,
+        ViewClosePolicy? policyOverride = null)
+        => TryClose(viewInstanceId, (_, policy) => confirm(policy), policyOverride);
 
     /// <summary>取失败原因，供错误占位显示。未失败返回 null。</summary>
     public string? FailureReasonOf(string viewInstanceId)

@@ -1249,6 +1249,33 @@ public partial class AppShell : Window, IDisposable
     {
         shell.ViewActivated -= OnViewActivated;
         shell.ViewActivated += OnViewActivated;
+        shell.CloseActiveViewRequested -= OnCloseActiveViewRequested;
+        shell.CloseActiveViewRequested += OnCloseActiveViewRequested;
+    }
+
+    /// <summary>
+    /// §5.2a：产品级关闭入口。承载库的 Close/Hide 被禁用（AvalonDockWorkspaceHost.cs:183-211），
+    /// 没有这个命令，§9.2 的真实 WPF 验收根本执行不了。
+    /// </summary>
+    private void OnCloseActiveViewRequested()
+    {
+        if (DataContext is not AppShellViewModel shell) return;
+        if (_viewController is null) return;
+        if (shell.ActiveViewInstanceId is not { Length: > 0 } instanceId) return;
+
+        try
+        {
+            // policyOverride 必须传 null：让 ResolveClosePolicy 决定 Remove() 还是
+            // RemoveWithStop()。传 Remove() 会绕过「最后一个 uds.* 要停 5 项」。
+            _viewController.TryClose(instanceId, ConfirmClose, policyOverride: null);
+        }
+        catch (Exception ex)
+        {
+            ReportActivationFailure(instanceId, ex);
+            return;
+        }
+
+        WireDockSkeleton(shell);
     }
 
     /// <summary>
@@ -1488,21 +1515,135 @@ public partial class AppShell : Window, IDisposable
     /// 2c：关闭策略按**类型**解析（<c>trace#2</c> 不是 <c>"trace"</c>，直接 switch 会落默认）。
     /// </summary>
     private ViewClosePolicy ResolveClosePolicy(string viewInstanceId)
-        => _viewController?.ResolveTypeId(viewInstanceId) switch
+        => ResolveClosePolicyCore(
+            _viewController?.ResolveTypeId(viewInstanceId),
+            isLastLiveUds: _viewController is not null && IsLastLiveUdsInstance(viewInstanceId));
+
+    /// <summary>
+    /// 关闭策略的纯函数内核（§5.4/§5.2.3）。抽出来是为了能脱离 WPF 实例断言
+    /// 「最后一个 uds.* 解析成什么」——这一条决定确认与领域停止是否发生，
+    /// 靠读代码保证是不够的（复审 Critical：policy 漏 Confirm 位会让确认永不触发）。
+    /// </summary>
+    internal static ViewClosePolicy ResolveClosePolicyCore(string? viewTypeId, bool isLastLiveUds)
+        => viewTypeId switch
         {
             // §5.4 典型组合：Trace 隐藏；Replay/Script 移除且停领域任务并确认。
             // Trace 的「移除」走显式命令（TryClose 的 policyOverride），不走这里。
             "trace" => ViewClosePolicy.Hide(),
             "replay" => ViewClosePolicy.RemoveWithStopAndConfirm(),
             "script" => ViewClosePolicy.RemoveWithStopAndConfirm(),
+            // §5.2.3：UDS 一族看「是不是最后一个」——最后一个才停 5 项。
+            // **必须带 Confirm**：§5.3/§9.1 要求「最后一个恰好是 uds.flash 时（或刷写中）先确认」，
+            // 而 TryClose 只在 policy 有 Confirm 位时才调确认委托。用 RemoveWithStop()
+            // 会让刷写被静默中止——用户没有任何选择机会。
+            // 空闲时 ConfirmClose 返回 true，不会产生多余打扰。
+            // 注意「是不是最后一个」先于「是不是 flash」：关 uds.flash 本身时，
+            // 若还有别的 uds.* 同伴，policy 是 Remove()，不停也不确认。
+            { } t when t.StartsWith("uds.", StringComparison.Ordinal) =>
+                isLastLiveUds
+                    ? ViewClosePolicy.RemoveWithStopAndConfirm()
+                    : ViewClosePolicy.Remove(),
             _ => ViewClosePolicy.Hide(),
         };
 
-    private static void DomainStopForClose()
+    /// <summary>
+    /// 测试接缝：给定「是不是最后一个」，返回解析出的 policy。
+    /// 与 <see cref="ResolveClosePolicyCore"/> 同源，不复制判定逻辑。
+    /// </summary>
+    internal static ViewClosePolicy ResolveClosePolicyForTest(
+        string? viewTypeId, bool isLastLiveUds)
+        => ResolveClosePolicyCore(viewTypeId, isLastLiveUds);
+
+    /// <summary>
+    /// 该实例是不是「最后一个存活的 uds.*」。判据见
+    /// <see cref="WorkspaceViewController.HasOtherLiveInstanceOfType"/>：Visible 与 Hidden 都算活着。
+    /// </summary>
+    private bool IsLastLiveUdsInstance(string viewInstanceId)
     {
-        // 本批没有需要在此停止的领域任务（Bench/HIL 尚未迁入），也没有 UI 关闭入口。
-        // **占位实现，不具备按视图分派能力**：签名是无参 Action，只能全局停止；
-        // 批次 2 接 UI 关闭入口时改为按视图分派（Replay/Bench/UDS 各自的停止规则）。
+        if (_viewController is null) return false;
+        foreach (var typeId in UdsViewTypeIds)
+        {
+            if (_viewController.HasOtherLiveInstanceOfType(viewInstanceId, typeId)) return false;
+        }
+        return true;
+    }
+
+    private static readonly string[] UdsViewTypeIds =
+        ["uds.session", "uds.did", "uds.routine", "uds.dtc", "uds.flash", "uds.logAnalysis"];
+
+    /// <summary>
+    /// 按视图分派的领域停止（§5.2.2）。**只负责停，不负责问**——确认已在
+    /// <see cref="ConfirmClose"/> 里做过，且一定发生在停止之前。
+    /// </summary>
+    private void DomainStopForClose(string viewInstanceId)
+    {
+        var typeId = _viewController?.ResolveTypeId(viewInstanceId);
+        if (typeId is null || !typeId.StartsWith("uds.", StringComparison.Ordinal)) return;
+
+        if (DataContext is not AppShellViewModel shell) return;
+
+        // §5.4：顺序是会话 → 刷写 → DTC → 日志分析 → 通信参数轮询。
+        // 会话先失效能防止晚到的 0x27 握手把「已解锁」写回共享单例；
+        // 刷写次之（它有原生句柄要释放）；其余是取消类操作。
+        shell.Uds.Session.StopForWindowClose();
+        shell.Uds.Flash.StopForWindowClose();
+        shell.Uds.Dtc.StopForWindowClose();
+        shell.Uds.LogAnalysis?.StopForWindowClose();
+        shell.Uds.Params.StopPolling();
+    }
+
+    /// <summary>
+    /// UDS 关闭的条件确认（§5.2.1）。返回 <c>null</c> = 不需要确认；非 null = 需要，
+    /// 值是给用户看的原因（也是确认框正文的核心）。
+    /// <para>
+    /// 抽成静态纯函数：判定「什么时候该问」不依赖 WPF 实例，可以脱离窗口断言。
+    /// 真正弹框由 <see cref="ConfirmClose"/> 做。
+    /// </para>
+    /// </summary>
+    internal static string? ClosePromptReasonForTest(
+        bool isUdsView, bool isLastLiveUds, bool isFlashing, bool hasUnsavedTransportEdits)
+    {
+        if (!isUdsView || !isLastLiveUds) return null;
+
+        // 刷写优先：中止刷写比丢掉未应用的参数编辑严重得多。
+        if (isFlashing)
+            return "关闭最后一个诊断视图会立即中止正在进行的刷写。\n"
+                 + "ECU 可能停留在编程会话，严重时需要重新刷写才能恢复。\n\n"
+                 + "仍要关闭吗？";
+
+        if (hasUnsavedTransportEdits)
+            return "通信参数有未应用的编辑，关闭诊断会话视图会丢弃这些改动。\n\n"
+                 + "仍要关闭吗？";
+
+        return null;
+    }
+
+    /// <summary>
+    /// 传给 <see cref="WorkspaceViewController.TryClose"/> 的确认委托。
+    /// <para>
+    /// 只在「关最后一个 uds.* 且有危险」时弹框。其余情况（Replay/Script 的 Confirm 修饰）
+    /// 由 policy 决定是否走到这里——走到就说明该问。
+    /// </para>
+    /// </summary>
+    private bool ConfirmClose(string viewInstanceId, ViewClosePolicy policy)
+    {
+        if (DataContext is not AppShellViewModel shell) return true;
+
+        var typeId = _viewController?.ResolveTypeId(viewInstanceId);
+        var isUdsView = typeId?.StartsWith("uds.", StringComparison.Ordinal) == true;
+
+        var reason = ClosePromptReasonForTest(
+            isUdsView: isUdsView,
+            isLastLiveUds: isUdsView && IsLastLiveUdsInstance(viewInstanceId),
+            isFlashing: shell.Uds.Flash.IsFlashing,
+            hasUnsavedTransportEdits: shell.Uds.Params.HasUnsavedEdits);
+
+        if (reason is null) return true;
+
+        return Prompt.Confirm(
+            shell.Uds.Flash.IsFlashing ? "刷写进行中" : "有未保存的编辑",
+            reason,
+            this);
     }
 
     private void OnExit(object sender, RoutedEventArgs e) => Close();
