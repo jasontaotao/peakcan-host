@@ -1,5 +1,6 @@
 using PeakCan.Host.App.ViewModels;
 using PeakCan.Host.App.Views;
+using PeakCan.Host.App.Views.Uds;
 using PeakCan.Host.App.Views.Xcp;
 using PeakCan.Host.App.Workspace.Wpf;
 
@@ -99,6 +100,54 @@ public static class WorkspaceViewCatalog
                 _ => new ViewInstance(new XcpView { DataContext = xcp }, xcp),
                 MenuOrder: 45));
         }
+
+        // ---- UDS 一族（§12.2 第 4 批）。6 个视图共享同一个 UdsViewModel 单例。----
+        // 全是 Single：两个视图会争同一个 CAN ID 的响应，多实例在协议层站不住。
+        registry.Register(new ViewDescriptor(
+            "uds.session", "诊断会话", WorkspaceDockLayoutBuilder.MainCategory,
+            ViewCapability.Online | ViewCapability.Write,
+            ViewInstancePolicy.Single, DefaultPlacement.Docked,
+            _ => new ViewInstance(new UdsSessionView { DataContext = shell.Uds }, shell.Uds),
+            MenuOrder: 80));
+
+        registry.Register(new ViewDescriptor(
+            "uds.did", "DID", WorkspaceDockLayoutBuilder.MainCategory,
+            ViewCapability.Online | ViewCapability.Write,
+            ViewInstancePolicy.Single, DefaultPlacement.Docked,
+            _ => new ViewInstance(new UdsDidView { DataContext = shell.Uds }, shell.Uds),
+            MenuOrder: 81));
+
+        registry.Register(new ViewDescriptor(
+            "uds.routine", "例程", WorkspaceDockLayoutBuilder.MainCategory,
+            ViewCapability.Online | ViewCapability.Write,
+            ViewInstancePolicy.Single, DefaultPlacement.Docked,
+            _ => new ViewInstance(new UdsRoutineView { DataContext = shell.Uds }, shell.Uds),
+            MenuOrder: 82));
+
+        registry.Register(new ViewDescriptor(
+            "uds.dtc", "DTC", WorkspaceDockLayoutBuilder.MainCategory,
+            ViewCapability.Online | ViewCapability.Write,
+            ViewInstancePolicy.Single, DefaultPlacement.Docked,
+            _ => new ViewInstance(new UdsDtcView { DataContext = shell.Uds }, shell.Uds),
+            MenuOrder: 83));
+
+        registry.Register(new ViewDescriptor(
+            "uds.flash", "刷写", WorkspaceDockLayoutBuilder.MainCategory,
+            ViewCapability.Online | ViewCapability.Write,
+            ViewInstancePolicy.Single, DefaultPlacement.Docked,
+            _ => new ViewInstance(new UdsFlashView { DataContext = shell.Uds }, shell.Uds),
+            MenuOrder: 84));
+
+        registry.Register(new ViewDescriptor(
+            "uds.logAnalysis", "日志分析", WorkspaceDockLayoutBuilder.MainCategory,
+            // 读 ASC/BLF 文件，零总线写路径。
+            ViewCapability.Offline | ViewCapability.ReadOnly,
+            ViewInstancePolicy.Single, DefaultPlacement.Docked,
+            _ => shell.Uds.LogAnalysis is { } logVm
+                ? new ViewInstance(new UdsLogAnalysisView { DataContext = logVm }, logVm)
+                : throw new InvalidOperationException(
+                    "uds.logAnalysis 需要 UdsViewModel.LogAnalysis；生产 DI 必须注入它"),
+            MenuOrder: 85));
 
         return registry;
     }

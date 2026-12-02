@@ -233,6 +233,103 @@ public class AppShellViewModelTests
     }
 
     /// <summary>
+    /// 带真实通信参数面板（真 DispatcherTimer）的装配。4b 复审 I4 需要断言
+    /// 「视图 Loaded 后轮询真的在跑」——默认 <c>NewUdsVmForTests</c> 用的是
+    /// <c>CreateDisabled()</c>，没有 timer，任何轮询断言都恒假。
+    /// </summary>
+    internal static UdsViewModel NewUdsVmWithRealParamsForTests()
+    {
+        var isoTp = new IsoTpLayer(new CanIdConfig { RequestId = 0x7E0, ResponseId = 0x7E8 }, _ => { });
+        var udsClient = new UdsClient(isoTp);
+        var flash = new PeakCan.Host.App.ViewModels.Uds.FlashPipeline.FlashPanelViewModel(
+            new RefusingFlashFactory(),
+            NullLogger<PeakCan.Host.App.ViewModels.Uds.FlashPipeline.FlashPanelViewModel>.Instance);
+
+        return new(
+            new SessionPanelViewModel(udsClient, NullLogger<SessionPanelViewModel>.Instance),
+            new DidPanelViewModel(udsClient, new DidDatabase(NullLogger<DidDatabase>.Instance)),
+            new RoutinePanelViewModel(udsClient, new RoutineDatabase(NullLogger<RoutineDatabase>.Instance)),
+            new DtcPanelViewModel(udsClient),
+            new OdxImportViewModel(new NoopOdxService()),
+            flash,
+            transportParams: new TransportParamsViewModel(isoTp, udsClient, flash));
+    }
+
+    /// <summary>
+    /// 带离线日志分析面板的装配（生产 DI 形状）。4b 复审 I3 需要一条
+    /// 「关窗确实停到 LogAnalysis」的运行时断言，不能只靠读代码。
+    /// </summary>
+    internal static UdsViewModel NewUdsVmWithLogAnalysisForTests()
+    {
+        var isoTp = new IsoTpLayer(new CanIdConfig { RequestId = 0x7E0, ResponseId = 0x7E8 }, _ => { });
+        var udsClient = new UdsClient(isoTp);
+        var dids = new DidDatabase(NullLogger<DidDatabase>.Instance);
+        var routines = new RoutineDatabase(NullLogger<RoutineDatabase>.Instance);
+        var logAnalysis = new UdsLogAnalysisViewModel(
+            new NoopTraceLoader(), new PeakCan.Host.Core.Analysis.Uds.UdsOfflineAnalyzer(),
+            new NoopHandoff(), new NoopDialogs(), new NoopExportPrompt(),
+            dids, routines, new OdxImportViewModel(new NoopOdxService()));
+
+        // 5 参重载会自建 NoOp 刷写面板与 Stub ODX 服务，但那样就拿不到
+        // 我们自建的 logAnalysis——所以走完整 DI 构造器，刷写面板用 5 参重载
+        // 内部同一个 NoOp 工厂（它是私有嵌套类，这里直接复用 back-compat 路径）。
+        return new(
+            new SessionPanelViewModel(udsClient, NullLogger<SessionPanelViewModel>.Instance),
+            new DidPanelViewModel(udsClient, dids),
+            new RoutinePanelViewModel(udsClient, routines),
+            new DtcPanelViewModel(udsClient),
+            new OdxImportViewModel(new NoopOdxService()),
+            new PeakCan.Host.App.ViewModels.Uds.FlashPipeline.FlashPanelViewModel(
+                new RefusingFlashFactory(),
+                NullLogger<PeakCan.Host.App.ViewModels.Uds.FlashPipeline.FlashPanelViewModel>.Instance),
+            transportParams: null,
+            logAnalysis: logAnalysis);
+    }
+
+    /// <summary>拒绝 Build 的刷写栈工厂：本辅助只验证关窗停止，不驱动刷写。</summary>
+    private sealed class RefusingFlashFactory
+        : PeakCan.Host.App.ViewModels.Uds.FlashPipeline.ISecondaryFlashStackFactory
+    {
+        public PeakCan.Host.App.ViewModels.Uds.FlashPipeline.ISecondaryFlashStack Build(
+            PeakCan.Host.Core.Uds.FlashPipeline.FlashStepSnapshot securityStep,
+            PeakCan.HIL.Core.Uds.IsoTp.CanIdConfig programmingCanId)
+            => throw new NotSupportedException("测试不驱动刷写");
+    }
+
+    private sealed class NoopTraceLoader : PeakCan.Host.App.Services.Uds.IUdsOfflineTraceLoader
+    {
+        public Task<PeakCan.Host.App.Services.Uds.UdsOfflineTraceLoadResult> LoadAsync(
+            string path, CancellationToken ct = default)
+            => throw new NotSupportedException("测试不加载日志");
+    }
+
+    private sealed class NoopHandoff : PeakCan.Host.App.Services.Uds.ITraceViewerChatHandoffService
+    {
+        public void Handoff(PeakCan.Host.App.Services.Uds.UdsChatHandoffPayload payload) { }
+    }
+
+    private sealed class NoopDialogs : IFileDialogService
+    {
+        public string? ShowOpenDialog(string filter) => null;
+        public string? ShowSaveDialog(string filter, string? defaultExt, string? initialDirectory) => null;
+    }
+
+    private sealed class NoopExportPrompt : PeakCan.Host.App.Services.Uds.IUdsExportPrompt
+    {
+        public string? ChooseSavePath(out bool isCsv) { isCsv = false; return null; }
+        public bool ConfirmOverwrite(string path) => true;
+        public PeakCan.Host.App.Services.Uds.UdsExportChoice AskRedaction()
+            => PeakCan.Host.App.Services.Uds.UdsExportChoice.Cancel;
+    }
+
+    private sealed class NoopOdxService : PeakCan.Host.App.Services.IOdxImportService
+    {
+        public Task<PeakCan.HIL.Core.Uds.Odx.OdxImportResult> ImportAsync(
+            string odxPath, CancellationToken ct = default)
+            => Task.FromResult(PeakCan.HIL.Core.Uds.Odx.OdxImportResult.Ok(0, 0, 0, Array.Empty<string>()));
+    }
+
+    /// <summary>
     /// Run <paramref name="body"/> on an STA thread because the view
     /// switching tests instantiate WPF <c>UserControl</c>s. xunit defaults
     /// to MTA, which throws on every <c>FrameworkElement</c> ctor. Same
@@ -789,7 +886,9 @@ public class AppShellViewModelTests
         await vm.ConnectCommand.ExecuteAsync(null);
         vm.IsConnected.Should().BeTrue();
 
-        var dtc = vm.UdsViewModelField().Dtc;
+        // 4b：UdsWindow 删除后，原反射辅助 UdsViewModelField 随之消失；
+        // 生产已有公开的 Uds 属性，直接用它。
+        var dtc = vm.Uds.Dtc;
         var stale = new DtcRow { Code = 0x123456, Status = 0x01, Description = "stale" };
         dtc.Dtcs.Add(stale);
         dtc.SelectedEcuDtc = stale;

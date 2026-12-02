@@ -1,0 +1,127 @@
+<UserControl x:Class="PeakCan.Host.App.Views.Uds.UdsDtcView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             mc:Ignorable="d"
+             d:DataContext="{d:DesignInstance Type=d:Object}">
+    <DockPanel IsEnabled="{Binding IsDiagnosticsEnabled}">
+        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="8">
+            <Button Content="读取 DTC"  Command="{Binding Dtc.ReadDtcsCommand}" Padding="6,2"/>
+            <Button Content="清除 DTC" Command="{Binding Dtc.ClearDtcsCommand}" Padding="6,2" Margin="8,0,0,0"/>
+            <TextBlock Text="掩码" VerticalAlignment="Center" Margin="12,0,4,0"/>
+            <TextBox Text="{Binding Dtc.MaskText, UpdateSourceTrigger=PropertyChanged}"
+                     Width="56" Padding="2,1" FontFamily="Consolas"/>
+            <TextBlock Text="{Binding Dtc.MaskError}" Foreground="{StaticResource Error}" VerticalAlignment="Center" Margin="8,0,0,0"/>
+            <TextBlock Text="{Binding Dtc.MaskDisplay}" VerticalAlignment="Center" Margin="12,0,0,0"/>
+            <TextBlock Text="{Binding Dtc.ClearStatusText}" VerticalAlignment="Center" Margin="12,0,0,0"/>
+        </StackPanel>
+        <!-- 记录号输入与快照/扩展数据入口：命令 CanExecute 由 VM 统一门禁 -->
+        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="8,0,8,8">
+            <TextBlock Text="记录号" VerticalAlignment="Center"/>
+            <TextBox Text="{Binding Dtc.RecordNumberText, UpdateSourceTrigger=PropertyChanged}"
+                     Width="48" Padding="2,1" FontFamily="Consolas" Margin="4,0,0,0"/>
+            <TextBlock Text="{Binding Dtc.RecordNumberError}" Foreground="{StaticResource Error}"
+                       VerticalAlignment="Center" Margin="6,0,0,0"/>
+            <Button Content="读快照" Command="{Binding Dtc.ReadSnapshotCommand}"
+                    Padding="6,2" Margin="12,0,0,0"/>
+            <Button Content="读扩展数据" Command="{Binding Dtc.ReadExtendedDataCommand}"
+                    Padding="6,2" Margin="6,0,0,0"/>
+        </StackPanel>
+        <!-- 详情结果：原始记录（hex）+ 头部可解析字段；无结果时整块折叠 -->
+        <StackPanel DockPanel.Dock="Top" Margin="8,0,8,8">
+            <StackPanel>
+                <StackPanel.Style>
+                    <Style TargetType="StackPanel">
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding Dtc.SnapshotResult}" Value="{x:Null}">
+                                <Setter Property="Visibility" Value="Collapsed"/>
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </StackPanel.Style>
+                <TextBlock Text="{Binding Dtc.SnapshotHeaderText, StringFormat='快照：{0}'}"
+                           FontFamily="Consolas" TextWrapping="Wrap"/>
+                <TextBlock Text="{Binding Dtc.SnapshotRawHex}"
+                           FontFamily="Consolas" TextWrapping="Wrap"/>
+            </StackPanel>
+            <StackPanel>
+                <StackPanel.Style>
+                    <Style TargetType="StackPanel">
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding Dtc.ExtendedDataResult}" Value="{x:Null}">
+                                <Setter Property="Visibility" Value="Collapsed"/>
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </StackPanel.Style>
+                <TextBlock Text="{Binding Dtc.ExtendedHeaderText, StringFormat='扩展数据：{0}'}"
+                           FontFamily="Consolas" TextWrapping="Wrap"/>
+                <TextBlock Text="{Binding Dtc.ExtendedRawHex}"
+                           FontFamily="Consolas" TextWrapping="Wrap"/>
+            </StackPanel>
+        </StackPanel>
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+            </Grid.RowDefinitions>
+            <!-- 上：ECU 本次读取的实际故障，与 ODX 目录互不覆盖 -->
+            <GroupBox Grid.Row="0" Header="ECU 本次读取">
+                <DataGrid ItemsSource="{Binding Dtc.Dtcs}"
+                          SelectedItem="{Binding Dtc.SelectedEcuDtc}"
+                          AutoGenerateColumns="False" IsReadOnly="True">
+                    <DataGrid.Columns>
+                        <DataGridTextColumn Header="故障码"        Binding="{Binding CodeDisplay}"/>
+                        <DataGridTemplateColumn Header="状态" Width="Auto">
+                            <DataGridTemplateColumn.CellTemplate>
+                                <DataTemplate>
+                                    <TextBlock Text="{Binding StatusDisplayWithText}">
+                                        <TextBlock.ToolTip>
+                                            <!-- 逐位明细：置位以 ● 标注，未置位以 ○ 标注 -->
+                                            <ItemsControl ItemsSource="{Binding StatusBits}">
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate>
+                                                        <StackPanel Orientation="Horizontal">
+                                                            <TextBlock FontFamily="Consolas">
+                                                                <TextBlock.Style>
+                                                                    <Style TargetType="TextBlock">
+                                                                        <Setter Property="Text" Value="○"/>
+                                                                        <Style.Triggers>
+                                                                            <DataTrigger Binding="{Binding IsSet}" Value="True">
+                                                                                <Setter Property="Text" Value="●"/>
+                                                                            </DataTrigger>
+                                                                        </Style.Triggers>
+                                                                    </Style>
+                                                                </TextBlock.Style>
+                                                            </TextBlock>
+                                                            <TextBlock Text="{Binding ChineseName}" Margin="4,0,0,0"/>
+                                                        </StackPanel>
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+                                        </TextBlock.ToolTip>
+                                    </TextBlock>
+                                </DataTemplate>
+                            </DataGridTemplateColumn.CellTemplate>
+                        </DataGridTemplateColumn>
+                        <DataGridTextColumn Header="描述" Binding="{Binding Description}" Width="*"/>
+                    </DataGrid.Columns>
+                </DataGrid>
+            </GroupBox>
+            <GridSplitter Grid.Row="1" Height="4" HorizontalAlignment="Stretch"/>
+            <!-- 下：ODX 导入的支持目录，只读参考 -->
+            <GroupBox Grid.Row="2" Header="ODX 支持目录">
+                <DataGrid ItemsSource="{Binding Dtc.SupportedDtcs}"
+                          SelectedItem="{Binding Dtc.SelectedSupportedDtc}"
+                          AutoGenerateColumns="False" IsReadOnly="True">
+                    <DataGrid.Columns>
+                        <DataGridTextColumn Header="故障码" Binding="{Binding CodeDisplay}"/>
+                        <DataGridTextColumn Header="描述"   Binding="{Binding Description}" Width="*"/>
+                    </DataGrid.Columns>
+                </DataGrid>
+            </GroupBox>
+        </Grid>
+    </DockPanel>
+</UserControl>

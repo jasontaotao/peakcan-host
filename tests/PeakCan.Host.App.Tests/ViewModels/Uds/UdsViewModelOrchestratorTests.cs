@@ -163,6 +163,22 @@ public sealed class UdsViewModelOrchestratorTests
         act.Should().Throw<ArgumentNullException>();
     }
 
+    [Fact]
+    public void The_Orchestrator_No_Longer_Carries_Window_Level_Tab_State()
+    {
+        // 视图化之后没有 TabControl 了，硬编码索引与「是否在线页」失去所指。
+        // 留着它们会让人以为还能用——而它们算出来的值已经没有意义（spec §2.5）。
+        // 原注释还声称「UdsViewStructuralTests 有一条守卫测试核对这个常量」，
+        // 那条守卫从未存在；本测试同时钉死「成员不存在」与「注释不再撒谎」。
+        typeof(UdsViewModel).GetProperty("IsOnlineTab").Should().BeNull(
+            "窗口级状态在视图结构下无意义（spec §2.5）");
+        typeof(UdsViewModel).GetProperty("IsLogAnalysisTab").Should().BeNull();
+        typeof(UdsViewModel).GetProperty("SelectedTabIndex").Should().BeNull(
+            "没有 TabControl 了，选中索引无宿主");
+        typeof(UdsViewModel).GetField("LogAnalysisTabIndex").Should().BeNull();
+        typeof(UdsViewModel).GetField("TransportParamsTabIndex").Should().BeNull();
+    }
+
     /// <summary>Minimal stub IOdxImportService so the 6-arg ctor test can build OdxImportViewModel.</summary>
     internal sealed class StubOdx : IOdxImportService
     {

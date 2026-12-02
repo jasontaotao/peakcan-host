@@ -77,7 +77,7 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
     public Task? CurrentRunTask { get; private set; }
     // v3.49.x PATCH (plan-uds-window-lifecycle T1): the one-shot _disposed flag is
     // GONE. FlashPanelViewModel is a DI singleton (AppHostBuilder.cs:284); coupling a
-    // permanent "disposed" gate to UdsWindow.Unloaded's Dispose() call made the panel
+    // permanent "disposed" gate to the diagnostic window's Unloaded Dispose() call made the panel
     // permanently unreachable after the first window close (ObjectDisposedException at
     // StartAsync line below + a perpetually-greyed Start button via CanStart). Dispose
     // now only stops an in-flight run and is fully idempotent/reversible — a re-opened
@@ -1461,8 +1461,9 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
     }
 
     /// <summary>
-    /// Window-level halt (v3.49.x PATCH plan T1): called by <c>UdsWindow.Unloaded</c>
-    /// when the UDS diagnostic window closes. Stops any in-flight run by cancelling its
+    /// Window-level halt (v3.49.x PATCH plan T1): called by <c>AppShell.DomainStopForClose</c>
+    /// when the last UDS view closes (4b 之前挂在 <c>UdsWindow.Unloaded</c>).
+    /// Stops any in-flight run by cancelling its
     /// <see cref="CancellationTokenSource"/>; the in-flight <see cref="StartAsync"/>
     /// catch arm then routes to <see cref="FlashStatus.Cancelled"/> and its <c>finally</c>
     /// tears the secondary stack down in the strict Detach→Client→IsoTp→DllKey order.
@@ -1480,6 +1481,12 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
     /// output) are released by the stack's own <c>finally</c>, not by this method.
     /// </para>
     /// </summary>
+    /// <summary>
+    /// 测试专用钩子：<see cref="StopForWindowClose"/> 完成后触发；生产代码永不读取。
+    /// 面板是 sealed，接线测试无法用 NSubstitute 替身，只能靠钩子证明入口真的调到了。
+    /// </summary>
+    internal Action? OnStopForWindowCloseForTest { get; set; }
+
     public void StopForWindowClose()
     {
         // M2: unsubscribe from ConfigUpdated to prevent event-handler leaks
@@ -1494,6 +1501,8 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
         // already fired (the linked CT self-disposes only via us, not via token cancellation).
         _linkedLifetimeCts?.Dispose();
         _linkedLifetimeCts = null;
+
+        OnStopForWindowCloseForTest?.Invoke();
     }
 
     public void Dispose() => StopForWindowClose();

@@ -59,9 +59,9 @@ public sealed class ShellEntryExtractorTests
 """;
 
     private const string ViewSwitch = """
-private void ShowUds()
+private void ShowTraceViewer()
 {
-    var win = _windowHost.Show(WindowKey.Uds, () => new UdsWindow());
+    var win = _windowHost.Show(WindowKey.TraceViewer, () => new TraceViewerWindow());
 }
 private void ShowBench()
 {
@@ -100,7 +100,7 @@ RightTabs = new[]
         entries.Should().Contain(e => e.OldEntryId == "cmd:OpenMultiFrame" && e.EntryKind == "menu");
         entries.Should().Contain(e => e.OldEntryId == "cmd:Connect" && e.EntryKind == "toolbar");
         entries.Should().Contain(e => e.OldEntryId == "cmd:IsRecordingPanelOpen" && e.EntryKind == "toolbar");
-        entries.Should().Contain(e => e.OldEntryId == "window:Uds" && e.EntryKind == "window");
+        entries.Should().Contain(e => e.OldEntryId == "window:TraceViewer" && e.EntryKind == "window");
         entries.Should().Contain(e => e.OldEntryId == "window:BenchPanel" && e.EntryKind == "window");
     }
 

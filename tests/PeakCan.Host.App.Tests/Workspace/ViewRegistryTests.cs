@@ -147,6 +147,84 @@ public sealed class ViewRegistryTests
         dataVm.Should().BeSameAs(shell.SignalViewModel);
     }
 
+    // ========================================================================
+    // UDS 一族（4b Task 6）
+    // ========================================================================
+
+    private static readonly string[] UdsViewIds =
+        ["uds.session", "uds.did", "uds.routine", "uds.dtc", "uds.flash", "uds.logAnalysis"];
+
+    /// <summary>
+    /// 「最后一个 uds.* 才停」的判据用的是 <see cref="AppShell.UdsViewTypeIds"/>，
+    /// 而目录注册用的是 <c>WorkspaceViewCatalog</c>。两处各写一份列表，新增 UDS 视图
+    /// 时漏改一处就会让「最后一个」判错——漏注册的视图不算同伴，关掉它会误停整个域。
+    /// </summary>
+    [Fact]
+    public void The_Close_Policy_View_List_Matches_The_Catalog()
+    {
+        var registry = WorkspaceViewCatalog.Build(
+            AppShellViewModelTests.NewVm(xcpVm: new XcpViewModel()));
+
+        var catalogUdsIds = registry.All
+            .Select(d => d.ViewTypeId)
+            .Where(id => id.StartsWith("uds.", StringComparison.Ordinal))
+            .OrderBy(id => id, StringComparer.Ordinal)
+            .ToArray();
+
+        AppShell.UdsViewTypeIds.OrderBy(id => id, StringComparer.Ordinal)
+            .Should().Equal(catalogUdsIds,
+                "关窗判据的视图列表必须与目录完全一致，否则「最后一个」会判错");
+    }
+
+    [Fact]
+    public void Catalog_Registers_All_Six_Uds_Views()
+    {
+        var registry = WorkspaceViewCatalog.Build(
+            AppShellViewModelTests.NewVm(xcpVm: new XcpViewModel()));
+
+        foreach (var id in UdsViewIds)
+        {
+            registry.TryGet(id, out var d).Should().BeTrue($"目录必须登记 {id}");
+            d!.InstancePolicy.Should().Be(ViewInstancePolicy.Single,
+                "UdsViewModel 及其面板 VM 都是 DI 单例，多实例在协议层站不住");
+            d.Category.Should().Be(WorkspaceDockLayoutBuilder.MainCategory);
+        }
+    }
+
+    [Fact]
+    public void Uds_Views_Declare_The_Right_Capabilities()
+    {
+        var registry = WorkspaceViewCatalog.Build(
+            AppShellViewModelTests.NewVm(xcpVm: new XcpViewModel()));
+
+        foreach (var id in UdsViewIds.Where(i => i != "uds.logAnalysis"))
+        {
+            registry.TryGet(id, out var d).Should().BeTrue();
+            d!.Capabilities.Should().Be(ViewCapability.Online | ViewCapability.Write,
+                $"{id} 要连 ECU 且会写，标成 ReadOnly 会让写守卫放行错误的方向");
+        }
+
+        registry.TryGet("uds.logAnalysis", out var log).Should().BeTrue();
+        log!.Capabilities.Should().Be(ViewCapability.Offline | ViewCapability.ReadOnly,
+            "日志分析读 ASC/BLF，零总线写路径");
+    }
+
+    [Fact]
+    public void Uds_Views_Have_Distinct_Menu_Orders_After_Existing_Views()
+    {
+        var registry = WorkspaceViewCatalog.Build(
+            AppShellViewModelTests.NewVm(xcpVm: new XcpViewModel()));
+
+        var udsOrders = UdsViewIds
+            .Select(id => { registry.TryGet(id, out var d); return d!.MenuOrder; })
+            .ToArray();
+
+        udsOrders.Should().BeInAscendingOrder("UDS 一族按页签顺序排列");
+        udsOrders.Should().OnlyHaveUniqueItems("MenuOrder 重复会让菜单顺序不稳定");
+        udsOrders[0].Should().BeGreaterThan(70,
+            "现有目录已占用 10..70；UDS 从 80 起，不挤占既有顺序");
+    }
+
     /// <summary>
     /// 在 STA 线程上创建生产资源的 WPF Application 后执行 <paramref name="body"/>。
     /// 与 <c>WorkspaceDockLayoutBuilderTests.RunStaWithViewResources</c> 同一先例。

@@ -192,7 +192,6 @@ public sealed partial class WindowHostService
     private static string DisplayNameOf(WindowKey key) => key switch
     {
         WindowKey.TraceViewer => "追踪查看器",
-        WindowKey.Uds => "UDS 诊断",
         WindowKey.MultiFrame => "批量发送",
         WindowKey.EcuScriptEditor => "ECU 脚本编辑器",
         WindowKey.Hil => "HIL 测试",

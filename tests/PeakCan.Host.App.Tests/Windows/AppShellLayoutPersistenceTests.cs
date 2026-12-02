@@ -38,7 +38,7 @@ namespace PeakCan.Host.App.Tests.Windows;
 /// 用真实 <see cref="AppShellViewModel"/> 走完整 SourceInitialized/Closing
 /// 生命周期 —— <c>RestoreLayout</c>/<c>SaveLayout</c> 只有在
 /// <c>DataContext is AppShellViewModel</c> 时才生效，因此测试必须构造真实 VM
-/// （镜像 <c>UdsWindowTests.NewVm</c> 的依赖清单），不能用一个裸 shim。
+/// （镜像 <c>AppShellViewModelTests.NewVm</c> 的依赖清单），不能用一个裸 shim。
 /// </summary>
 /// <remarks>
 /// STA 约束：AppShell 是 WPF Window，ctor 要求 STA；AppShell.xaml 又引用
@@ -75,7 +75,7 @@ public class AppShellLayoutPersistenceTests
 
     /// <summary>
     /// Build a real <see cref="AppShellViewModel"/> with the same dependency
-    /// surface the production DI uses. Mirrors <c>UdsWindowTests.NewVm</c> —
+    /// surface the production DI uses. Mirrors <c>AppShellViewModelTests.NewVm</c> —
     /// <c>RestoreLayout</c>/<c>SaveLayout</c>/<c>TestSetLayout</c> all require
     /// <c>DataContext is AppShellViewModel</c>, so a bare shim would silently
     /// skip the persistence path.
@@ -161,7 +161,7 @@ public class AppShellLayoutPersistenceTests
 
     /// <summary>
     /// Run <paramref name="body"/> on an STA thread with a fresh tokenized
-    /// WPF Application. Mirrors <c>UdsWindowTests.RunSta</c>: the tokenized
+    /// WPF Application. Mirrors <c>AppShellDockShellTests.RunSta</c>: the tokenized
     /// AppShell resolves {StaticResource} from the production Colors.xaml
     /// merged via <see cref="LeakedApplicationReset.RunWithTokenResources(Action)"/>,
     /// and the leaked Application singleton is cleaned around the thread.

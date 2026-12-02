@@ -27,7 +27,11 @@ public class NoRawColorGuardTests
         "Views/TraceViewerViewChatPanel.xaml",
         "Windows/ConnectionSettingsWindow.xaml",
         "Windows/EcuScriptEditorWindow.xaml",
-        "Windows/MultiFrameSendWindow.xaml", "Windows/UdsWindow.xaml",
+        "Windows/MultiFrameSendWindow.xaml",
+        // 4b：UdsWindow 拆成 6 个工作区视图，守卫随之转到新文件上。
+        "Views/Uds/UdsSessionView.xaml", "Views/Uds/UdsDidView.xaml",
+        "Views/Uds/UdsRoutineView.xaml", "Views/Uds/UdsDtcView.xaml",
+        "Views/Uds/UdsFlashView.xaml", "Views/UdsLogAnalysisView.xaml",
     };
 
     // 每文件允许保留的数据色（§5）：ScriptView 保留深色编辑器 #1E1E1E（D4）；

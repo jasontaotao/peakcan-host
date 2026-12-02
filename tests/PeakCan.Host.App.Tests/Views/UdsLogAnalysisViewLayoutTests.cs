@@ -32,31 +32,6 @@ public sealed class UdsLogAnalysisViewLayoutTests
     private static XDocument LoadXaml(params string[] relative)
         => XDocument.Load(RepoFile(relative));
 
-    [Fact]
-    public void Window_has_log_analysis_tab_bound_to_child_view_model()
-    {
-        var doc = LoadXaml("src", "PeakCan.Host.App", "Windows", "UdsWindow.xaml");
-        var tabs = doc.Descendants(P + "TabItem").ToList();
-        tabs.Should().Contain(t => (string?)t.Attribute("Header") == "日志分析");
-
-        var tab = tabs.Single(t => (string?)t.Attribute("Header") == "日志分析");
-        tab.Descendants().Should().Contain(e =>
-            (((string?)e.Attribute("DataContext")) ?? "").Contains("LogAnalysis", System.StringComparison.Ordinal));
-    }
-
-    [Fact]
-    public void Online_controls_are_hidden_when_log_analysis_tab_selected()
-    {
-        var doc = LoadXaml("src", "PeakCan.Host.App", "Windows", "UdsWindow.xaml");
-        doc.Descendants(P + "Button").Should().Contain(b =>
-            (string?)b.Attribute("Content") == "默认" &&
-            (((string?)b.Attribute("Visibility")) ?? "").Contains("IsOnlineTab", System.StringComparison.Ordinal));
-
-        // ODX 按钮不绑定在线页签显隐（加载 ODX 在离线页仍可用）
-        var odx = doc.Descendants(P + "Button").Single(b => (string?)b.Attribute("Content") == "加载 ODX…");
-        (((string?)odx.Attribute("Visibility")) ?? "").Should().NotContain("IsOnlineTab");
-    }
-
     /// <summary>
     /// 筛选框必须自带可见说明。
     /// <para>
@@ -245,6 +220,8 @@ public sealed class UdsLogAnalysisViewLayoutTests
         var commands = doc.Descendants(P + "Button").Select(b => (string?)b.Attribute("Command")).ToList();
 
         commands.Should().Contain("{Binding OpenLogCommand}");
+        // 4b：离线页的 ODX 入口。绑定名写错时 WPF 静默失败，按钮点了没反应。
+        commands.Should().Contain("{Binding LoadOdxCommand}");
         commands.Should().Contain("{Binding AnalyzeCommand}");
         commands.Should().Contain(c => c != null && c.Contains("Export"));
         // 通道误配提示的按钮：命令名写错时 WPF 静默失败，点了没反应。

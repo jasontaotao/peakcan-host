@@ -178,7 +178,7 @@ public partial class AppShell : Window, IDisposable
     /// <summary>
     /// 退出确认用的弹窗通道。生产 DI 在 <c>WindowAndHostedServicesFlow</c> 注入
     /// 单例；默认真实现且**永不为 null**——没注入就静默放行退出，等于把最后一道门
-    /// 拆掉（与 <see cref="Windows.UdsWindow.Prompt"/> 同一取舍）。
+    /// 拆掉（与各独立窗口的 Prompt 属性同一取舍）。
     /// </summary>
     public IMessageBoxPrompt Prompt { get; set; } = new WpfMessageBoxPrompt();
 
@@ -195,7 +195,7 @@ public partial class AppShell : Window, IDisposable
         }
         // 2 s 防抖窗口内的最后几个字还没落盘，这里补一次。**必须放在置闩锁之前**：
         // 下面可能弹模态框，模态框会泵消息，排在 Background 的"复位回调"会提前执行，
-        // 在用户还在做决定时就把 IsClosing 清掉——级联关 UdsWindow 时那道"假选择"
+        // 在用户还在做决定时就把 IsClosing 清掉——级联关子窗口时那道"假选择"
         // 就又回来了。
         // 写失败不能假装成功：上面刚承诺过"改动会保留为草稿"。
         if (DataContext is AppShellViewModel shell && !shell.FlushScriptDraft()
@@ -264,7 +264,7 @@ public partial class AppShell : Window, IDisposable
     /// <summary>
     /// 退出前的危险任务确认。<c>Closing</c> 不能 await，所以必须走同步
     /// <see cref="IMessageBoxPrompt.Confirm"/>——在 UI 线程上阻塞等异步
-    /// <c>ShowAsync</c> 会和 dispatcher 互等死锁（与 UdsWindow 关窗拦截同一理由）。
+    /// <c>ShowAsync</c> 会和 dispatcher 互等死锁（与子窗口关窗拦截同一理由）。
     /// 一次列出**所有**在进行的任务（刷写 / 未保存的脚本），与断开确认的写法一致。
     /// 都没有时直接放行：每次退出都弹一次，用户会条件反射点「是」。
     /// </summary>
@@ -526,9 +526,22 @@ public partial class AppShell : Window, IDisposable
         => descriptor.Category == WorkspaceDockLayoutBuilder.RightCategory
            || IsMainViewVisible(shell, descriptor.ViewTypeId);
 
+    /// <summary>
+    /// 主区域视图是否可见。**不在 <c>MainTabs</c> 里的目录视图视为可见**——
+    /// 可见性开关（持久化的 VisibleMainTabs）只管理 MainTabs 里那几个。
+    /// <para>
+    /// 4b 之前主区域视图恰好都登记在 MainTabs 里，所以「找不到 = 不可见」成立；
+    /// UDS 六项是第一批「主区域但不在 MainTabs 里」的视图（它们由目录的
+    /// MenuOrder 与停靠骨架管理，没有主标签开关）。沿用旧判据会让升级用户的
+    /// 旧快照永远补不回这 6 个视图——菜单只能物化其中 3 个，其余 3 个不可达。
+    /// </para>
+    /// </summary>
     private static bool IsMainViewVisible(AppShellViewModel shell, string viewTypeId)
-        => shell.MainTabs.Any(tab =>
-            string.Equals(tab.ViewTypeId, viewTypeId, StringComparison.Ordinal) && tab.IsVisible);
+    {
+        var tab = shell.MainTabs.FirstOrDefault(t =>
+            string.Equals(t.ViewTypeId, viewTypeId, StringComparison.Ordinal));
+        return tab is null || tab.IsVisible;
+    }
 
     /// <summary>启动兜底：主区域没有任何激活视图时，激活第一个可见的主视图。</summary>
     private void EnsureMainViewActivated()
@@ -1568,7 +1581,7 @@ public partial class AppShell : Window, IDisposable
         return true;
     }
 
-    private static readonly string[] UdsViewTypeIds =
+    internal static readonly string[] UdsViewTypeIds =
         ["uds.session", "uds.did", "uds.routine", "uds.dtc", "uds.flash", "uds.logAnalysis"];
 
     /// <summary>
@@ -1582,14 +1595,27 @@ public partial class AppShell : Window, IDisposable
 
         if (DataContext is not AppShellViewModel shell) return;
 
-        // §5.4：顺序是会话 → 刷写 → DTC → 日志分析 → 通信参数轮询。
-        // 会话先失效能防止晚到的 0x27 握手把「已解锁」写回共享单例；
-        // 刷写次之（它有原生句柄要释放）；其余是取消类操作。
-        shell.Uds.Session.StopForWindowClose();
-        shell.Uds.Flash.StopForWindowClose();
-        shell.Uds.Dtc.StopForWindowClose();
-        shell.Uds.LogAnalysis?.StopForWindowClose();
-        shell.Uds.Params.StopPolling();
+        StopUdsDomainForClose(shell.Uds);
+    }
+
+    /// <summary>
+    /// 关最后一个 UDS 视图时停掉 5 项领域工作（§5.4/§5.2.2）。抽成静态方法是为了
+    /// 能脱离 WPF 实例断言「真的调到了这 5 项」——4b 删掉 <c>UdsWindow</c> 后，
+    /// 这是<b>唯一</b>的关窗停止路径，靠读代码保证不够。
+    /// <para>
+    /// 顺序是会话 → 刷写 → DTC → 日志分析 → 通信参数轮询。会话先失效能防止
+    /// 晚到的 0x27 握手把「已解锁」写回共享单例；刷写次之（它有原生句柄要释放）；
+    /// 其余是取消类操作。
+    /// </para>
+    /// </summary>
+    internal static void StopUdsDomainForClose(ViewModels.Uds.UdsViewModel uds)
+    {
+        ArgumentNullException.ThrowIfNull(uds);
+        uds.Session.StopForWindowClose();
+        uds.Flash.StopForWindowClose();
+        uds.Dtc.StopForWindowClose();
+        uds.LogAnalysis?.StopForWindowClose();
+        uds.Params.StopPolling();
     }
 
     /// <summary>

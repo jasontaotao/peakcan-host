@@ -818,6 +818,23 @@ public sealed class UdsLogAnalysisViewModelTests
                 : Task.FromResult(new UdsOfflineTraceLoadResult(Frames, "ASC"));
     }
 
+    // ========================================================================
+    // 离线页的 ODX 入口（4b Task 5）
+    // ========================================================================
+
+    [Fact]
+    public void The_Offline_Page_Can_Load_An_Odx()
+    {
+        // 旧窗口在「日志分析」页保留「加载 ODX…」入口（只影响下一次分析）。
+        // 视图化后若只把按钮放进 uds.session，纯离线用户就没有导入入口了。
+        var vm = Vm(new FakeLoader(ThreeFrameLog()));
+
+        vm.LoadOdxCommand.Should().NotBeNull(
+            "uds.logAnalysis 的 DataContext 是 UdsLogAnalysisViewModel，它必须有这个命令");
+        vm.LoadOdxCommand.CanExecute(null).Should().BeTrue(
+            "离线页随时可以导入 ODX——它不依赖连接");
+    }
+
     private sealed class FakeHandoff : ITraceViewerChatHandoffService
     {
         public UdsChatHandoffPayload? Payload { get; private set; }

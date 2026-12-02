@@ -15,7 +15,8 @@ public enum WindowKey
 {
     AppShell,
     TraceViewer,
-    Uds,
+    // 4b：UDS 已迁入工作区停靠视图，不再有独立窗口，因此没有 Uds 键。
+    // 旧存档里的 "Uds" 条目读进来后无人查询，自然失效。
     EcuScriptEditor,
     MultiFrame,
     Hil,

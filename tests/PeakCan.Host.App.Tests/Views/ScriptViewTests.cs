@@ -147,7 +147,11 @@ public class ScriptViewTests
     {
         var shell = File.ReadAllText(RepoFile("src", "PeakCan.Host.App", "AppShell.xaml"));
 
-        shell.Should().Contain("{Binding IsDirty, Converter={StaticResource BoolToVis}}",
+        // 绑定已从裸 `IsDirty` 改成附加属性 `AnchorableDirtyState.IsDirty`
+        // （AvalonDock 的 tab header 不是 TabSpec 的直接 DataContext）。
+        // 这条断言此前一直指向旧字符串，属于既有欠账，4b 顺手修正。
+        shell.Should().Contain(
+            "{Binding (local:AnchorableDirtyState.IsDirty), Converter={StaticResource BoolToVis}}",
             "主标签头要显示未保存标记");
 
         // 绑定路径写错在 WPF 里是静默失效：圆点会永远不出现，也不报错。

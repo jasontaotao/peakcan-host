@@ -41,6 +41,20 @@ public sealed partial class OdxImportViewModel : ObservableObject, IDisposable
 
     public IRelayCommand<string> ImportCommand { get; }
 
+    /// <summary>
+    /// 一次 ODX 导入完成（无论成功失败）后触发。订阅方负责刷新自己的
+    /// 数据库快照——面板的 ObservableCollection 是构造时快照，不会自动更新。
+    /// <para>
+    /// <b>为什么用事件而不是让入口各自刷新</b>：4b 之后 ODX 有两个入口
+    /// （<c>uds.session</c> 与 <c>uds.logAnalysis</c>），两个入口写同一个单例。
+    /// 靠每个入口各自记得刷新是重复且易漏的；由唯一的写方广播，订阅一次即可。
+    /// </para>
+    /// </summary>
+    public event EventHandler? ImportCompleted;
+
+    /// <summary>测试接缝：模拟一次「导入完成」广播，不依赖文件 IO。</summary>
+    internal void RaiseImportCompletedForTest() => ImportCompleted?.Invoke(this, EventArgs.Empty);
+
     public OdxImportViewModel(IOdxImportService service, ILogger<OdxImportViewModel>? logger = null)
     {
         _service = service;
@@ -59,6 +73,7 @@ public sealed partial class OdxImportViewModel : ObservableObject, IDisposable
         // so a re-import (second call to ImportAsync) starts with
         // a fresh CTS, not a disposed one.
         _importCts = new CancellationTokenSource();
+        var completed = false;
         try
         {
             var result = await _service.ImportAsync(odxPath!, _importCts.Token).ConfigureAwait(true);
@@ -72,6 +87,7 @@ public sealed partial class OdxImportViewModel : ObservableObject, IDisposable
             // its last CT check).
             if (!_importCts.IsCancellationRequested)
             {
+                completed = true;
                 if (!result.HasError)
                     HasSuccessfulImport = true;
 
@@ -94,6 +110,9 @@ public sealed partial class OdxImportViewModel : ObservableObject, IDisposable
             _importCts?.Dispose();
             _importCts = null;
             IsBusy = false;
+            // 成功与失败都广播：失败时库没变，刷新是幂等的 no-op。
+            // 被取消时不广播——库状态未定，订阅方不该按「已导入」处理。
+            if (completed) ImportCompleted?.Invoke(this, EventArgs.Empty);
         }
     }
 

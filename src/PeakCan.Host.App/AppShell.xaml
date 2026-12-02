@@ -96,6 +96,11 @@
                 <MenuItem Header="信号曲线(_Q)" Command="{Binding ShowSignalGraphicsCommand}" />
                 <MenuItem Header="统计(_A)" Command="{Binding ShowStatsCommand}" InputGestureText="Ctrl+Shift+3" />
                 <MenuItem Header="UDS 诊断(_U)" Command="{Binding ShowUdsCommand}" />
+                <!-- §3.3：复合入口只开会话/DID/DTC，这三个是低频/离线视图，
+                     必须各有独立入口——否则关掉后不可达。 -->
+                <MenuItem Header="UDS 例程(_O)" Command="{Binding ShowUdsRoutineCommand}" />
+                <MenuItem Header="UDS 刷写(_F)" Command="{Binding ShowUdsFlashCommand}" />
+                <MenuItem Header="UDS 日志分析(_J)" Command="{Binding ShowUdsLogAnalysisCommand}" />
                 <MenuItem Header="HIL 测试(_I)" Command="{Binding ShowHilCommand}" />
                 <MenuItem Header="台架面板(_B)" Command="{Binding ShowBenchPanelCommand}" />
                 <!-- 2c：Trace 多实例（上限 4，子 spec §3.1）。第 5 个会被拒绝并在状态栏说明原因。 -->
@@ -224,7 +229,7 @@
             </ToolBar>
         </ToolBarTray>
         <!-- 底部状态栏：左=最近一条状态消息；右=诊断会话徽章。
-             会话状态是 ECU 侧的真值，关掉 UDS 诊断窗口也不会重置，所以在主窗口常驻可见——
+             会话状态是 ECU 侧的真值，关掉 UDS 诊断视图也不会重置，所以在主窗口常驻可见——
              否则用户要反复开窗才能确认"还在扩展会话吗 / 安全解锁了吗"。 -->
         <StatusBar DockPanel.Dock="Bottom">
             <StatusBarItem>

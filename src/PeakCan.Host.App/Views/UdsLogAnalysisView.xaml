@@ -9,7 +9,7 @@
              d:DataContext="{d:DesignInstance Type=vm:UdsLogAnalysisViewModel}">
     <UserControl.Resources>
         <conv:BooleanToVisibilityConverter x:Key="BoolToVis"/>
-        <!-- 本地声明转换器：UdsWindow 在部分测试里被单独构造（不加载 App.xaml），
+        <!-- 本地声明转换器：本视图在部分测试里被单独构造（不加载 App.xaml），
              依赖全局资源的 StaticResource 会在 XAML 解析阶段抛异常。
              注意：下面的样式仍引用 Themes/Colors.xaml 的颜色 token，所以这
              只是「少一层依赖」，不是「完全脱离 Application 也能解析」——
@@ -55,6 +55,8 @@
         <DockPanel DockPanel.Dock="Top">
             <StackPanel Orientation="Horizontal" DockPanel.Dock="Left">
                 <Button Content="打开 ASC/BLF" Command="{Binding OpenLogCommand}" Padding="6,2"/>
+                <!-- 离线页的 ODX 入口：旧窗口在日志分析页保留了它（只影响下一次分析）。 -->
+                <Button Content="加载 ODX…" Command="{Binding LoadOdxCommand}" Padding="6,2" Margin="8,0,0,0"/>
                 <Button Content="重新分析" Command="{Binding AnalyzeCommand}" Padding="6,2" Margin="8,0,0,0"/>
                 <Button Content="取消" Command="{Binding CancelCommand}" Padding="6,2" Margin="8,0,0,0"/>
                 <Button Content="导出报告" Command="{Binding ExportCommand}" Padding="6,2" Margin="8,0,0,0"/>

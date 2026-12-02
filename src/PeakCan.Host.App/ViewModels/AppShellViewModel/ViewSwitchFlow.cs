@@ -88,44 +88,46 @@ public sealed partial class AppShellViewModel
         ViewActivated?.Invoke("stats");
     }
 
+    /// <summary>
+    /// §3.3：UDS 复合入口。原来一个窗口切 6 个 Tab，现在 6 个视图——
+    /// 用户不该每次手动摆。这里只开「常用组合」：会话（控制面）+ DID + DTC（最高频读取面）。
+    /// <para>
+    /// 例程与刷写是低频高危操作，不该自动出现；日志分析是离线功能，与在线诊断无关。
+    /// </para>
+    /// <para>
+    /// <b>顺序有讲究</b>：三者同属主区域标签组，最后激活的成为可见标签。
+    /// 依次激活 → 用户打开后看到 DTC，与会话控制面并列。
+    /// </para>
+    /// </summary>
     [RelayCommand]
     private void ShowUds()
     {
-        // v3.11.3 PATCH: UDS migrated from an in-place UserControl tab to
-        // a separate non-modal Window. Mirrors the v3.9.1 PATCH B1 + v3.11.1
-        // PATCH M3 secondary-window precedent established by ShowTraceViewer:
-        // factory + cache lifecycle owned by ViewSwitcher.ShowWindow
-        // (auto Closed-reset); Owner + Show/Activate owned by the caller
-        // (Application.Current.MainWindow only resolves inside App.OnStartup's
-        // STA context).
-        //
-        // Behaviour parity with the pre-PATCH UserControl path:
-        // - First Show creates the window from the factory.
-        // - Second Show reuses the cached instance (window position + size +
-        //   SelectedDid + Did/Routine/Dtc selections all preserved).
-        // - Closing the window clears the cache so the next Show opens fresh.
-        // - Closing AppShell cascade-closes the UDS window via the Owner
-        //   assignment below (mirrors ShowTraceViewer at line 681).
-        // P1 防事故：把 shell 的弹窗通道交给窗口，关窗时若正在刷写要能发确认。
-        var win = _windowHost.Show(WindowKey.Uds, () => new UdsWindow
-        {
-            DataContext = _udsViewModel,
-            Prompt = _messageBoxPrompt,
-        });
-        if (win is null) return; // factory produced an already-closed window
-
-        if (!win.IsVisible)
-        {
-            win.Show();
-        }
-        else
-        {
-            // Already shown — bring to the foreground instead of re-activating
-            // (which on Windows flashes the taskbar icon for an already-visible
-            // window and looks like a bug). Same precedent as ShowTraceViewer.
-            win.Activate();
-        }
+        ViewActivated?.Invoke("uds.session");
+        ViewActivated?.Invoke("uds.did");
+        ViewActivated?.Invoke("uds.dtc");
     }
+
+    /// <summary>
+    /// §3.3：例程视图的独立入口。
+    /// <para>
+    /// 复合入口「UDS 诊断」只开会话/DID/DTC——例程与刷写是低频高危操作，
+    /// 不该在打开诊断时自动出现。但**独立入口必须有**：没有它，用户关掉
+    /// <c>uds.routine</c> 后就再也打不开（复合入口不会开它）。
+    /// </para>
+    /// </summary>
+    [RelayCommand]
+    private void ShowUdsRoutine() => ViewActivated?.Invoke("uds.routine");
+
+    /// <summary>§3.3：刷写视图的独立入口（理由同 <see cref="ShowUdsRoutine"/>）。</summary>
+    [RelayCommand]
+    private void ShowUdsFlash() => ViewActivated?.Invoke("uds.flash");
+
+    /// <summary>
+    /// §3.3：日志分析视图的独立入口。离线功能，与在线诊断无关，
+    /// 所以也不在复合入口里——但必须能单独打开。
+    /// </summary>
+    [RelayCommand]
+    private void ShowUdsLogAnalysis() => ViewActivated?.Invoke("uds.logAnalysis");
 
     [RelayCommand]
     private void ShowReplay() => TryNavigate("replay");

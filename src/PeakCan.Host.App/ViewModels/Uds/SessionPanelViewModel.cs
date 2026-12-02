@@ -373,7 +373,7 @@ public sealed partial class SessionPanelViewModel : ObservableObject, IUdsPanel,
 
     /// <summary>
     /// Window-level halt (v3.49.x PATCH plan T2): called by
-    /// <c>UdsWindow.Unloaded</c> when the UDS diagnostic window closes. Stops the
+    /// <c>AppShell.DomainStopForClose</c> when the last UDS view closes. Stops the
     /// TesterPresent background loop (cancel its CTS) and flips
     /// <see cref="TesterPresentActive"/> to false so the bound checkbox reflects
     /// the true state. <b>Non-terminating</b> — unlike a one-shot

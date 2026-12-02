@@ -122,6 +122,13 @@ public sealed partial class AppShellViewModel
     /// </summary>
     internal event Action<string>? ViewActivated;
 
+    /// <summary>测试接缝：让测试观察复合入口依次激活了哪些视图。</summary>
+    internal event Action<string>? ViewActivatedForTest
+    {
+        add => ViewActivated += value;
+        remove => ViewActivated -= value;
+    }
+
     /// <summary>
     /// 2c：实例级动作请求（新建 / 移除 Trace）。VM 不持有控制器，只发意图，壳执行。
     /// </summary>

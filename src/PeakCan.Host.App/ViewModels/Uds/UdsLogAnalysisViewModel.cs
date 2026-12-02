@@ -588,6 +588,27 @@ public sealed partial class UdsLogAnalysisViewModel : ObservableObject
         await AnalyzeAsync();
     }
 
+    /// <summary>
+    /// 离线页的 ODX 导入入口（原 UdsWindow 在日志分析页保留的那个按钮）。
+    /// <para>
+    /// <b>为什么不复用 <c>UdsViewModel.LoadOdxCommand</c></b>：本页的 DataContext 是本类，
+    /// 不是 <c>UdsViewModel</c>。两者写的是同一个 ODX 库（单例 <c>OdxImportViewModel</c> +
+    /// 单例 <c>DidDatabase</c>/<c>RoutineDatabase</c>），所以状态不会分裂。
+    /// </para>
+    /// <para>
+    /// 导入完成后不自动重跑分析：旧报告是按旧定义产出的，热更新会让「报告里的结论」
+    /// 与「当前定义」对不上。界面已通过 <see cref="OdxReloadHint"/> 提示用户重新分析。
+    /// </para>
+    /// </summary>
+    [RelayCommand]
+    private async Task LoadOdxAsync()
+    {
+        var path = _dialogs.ShowOpenDialog("ODX files (*.odx;*.pdx;*.odx-d)|*.odx;*.pdx;*.odx-d|All files (*.*)|*.*");
+        if (string.IsNullOrWhiteSpace(path)) return;
+
+        await _odxImport.ImportAsync(path).ConfigureAwait(true);
+    }
+
     [RelayCommand]
     private Task Analyze() => AnalyzeAsync();
 
@@ -827,7 +848,7 @@ public sealed partial class UdsLogAnalysisViewModel : ObservableObject
     }
 
     /// <summary>
-    /// 关窗路径（UdsWindow.Unloaded 调用）：取消在途分析并丢弃报告。
+    /// 关窗路径（<c>AppShell.DomainStopForClose</c> 调用）：取消在途分析并丢弃报告。
     /// 报告只在窗口存续期间有效（spec §11.3）；重开窗口必须是新的空状态。
     /// 不弹任何对话框。
     /// </summary>

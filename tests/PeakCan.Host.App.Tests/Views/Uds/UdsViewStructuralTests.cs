@@ -1,0 +1,282 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Runtime.ExceptionServices;
+using System.Threading;
+using System.Windows;
+using System.Xml.Linq;
+using FluentAssertions;
+using PeakCan.Host.App.Tests.Collections;
+using PeakCan.Host.App.Views;
+using PeakCan.Host.App.Views.Uds;
+using AppShell = PeakCan.Host.App.AppShell;
+using Xunit;
+
+namespace PeakCan.Host.App.Tests.Views.Uds;
+
+/// <summary>
+/// UDS 视图的**声明层**契约。绑定名写错时 WPF 静默失败（不报错、永远不更新），
+/// 所以结构测试是唯一盯得住「界面确实绑到了这个属性」的地方。
+/// </summary>
+[Collection(WpfAppTestCollection.Name)]
+public sealed class UdsViewStructuralTests
+{
+    private static readonly XNamespace P = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
+
+    private static string RepoFile(params string[] relative)
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "PeakCan.Host.slnx")))
+            dir = dir.Parent;
+        if (dir is null)
+            throw new FileNotFoundException($"找不到 PeakCan.Host.slnx，起始目录 {AppContext.BaseDirectory}");
+        return Path.Combine(new[] { dir.FullName }.Concat(relative).ToArray());
+    }
+
+    private static XDocument UdsView(string name)
+        => XDocument.Load(RepoFile("src", "PeakCan.Host.App", "Views", "Uds", $"{name}.xaml"));
+
+    [Fact]
+    public void The_Did_View_Binds_The_Did_Panel()
+    {
+        var doc = UdsView("UdsDidView");
+
+        doc.Descendants(P + "DataGrid")
+            .Select(g => (string?)g.Attribute("ItemsSource"))
+            .Should().Contain("{Binding Did.Dids}",
+                "DID 表格必须绑到 Did.Dids，否则面板永远是空的");
+        doc.Descendants(P + "Button")
+            .Select(b => (string?)b.Attribute("Command"))
+            .Should().Contain("{Binding Did.ReadDidCommand}",
+                "读 DID 的入口必须在视图里，否则用户没有触发方式");
+    }
+
+    [Fact]
+    public void The_Routine_View_Binds_All_Three_Commands()
+    {
+        var doc = UdsView("UdsRoutineView");
+        var commands = doc.Descendants(P + "Button")
+            .Select(b => (string?)b.Attribute("Command")).ToArray();
+
+        commands.Should().Contain("{Binding Routine.StartRoutineCommand}");
+        commands.Should().Contain("{Binding Routine.StopRoutineCommand}");
+        commands.Should().Contain("{Binding Routine.QueryRoutineCommand}",
+            "启/停/查三个入口缺一不可——旧窗口三个都有");
+    }
+
+    [Fact]
+    public void The_Dtc_View_Binds_Both_Tables()
+    {
+        var doc = UdsView("UdsDtcView");
+        var sources = doc.Descendants(P + "DataGrid")
+            .Select(g => (string?)g.Attribute("ItemsSource")).ToArray();
+
+        sources.Should().Contain("{Binding Dtc.Dtcs}", "ECU 本次读取的故障");
+        sources.Should().Contain("{Binding Dtc.SupportedDtcs}",
+            "ODX 支持目录——两张表互不覆盖，缺一张用户就分不清「ECU 报了」与「定义里有」");
+    }
+
+    [Fact]
+    public void The_Flash_View_Registers_The_Enum_Display_Converter_Locally()
+    {
+        var doc = UdsView("UdsFlashView");
+
+        // UdsEnumDisplayConverter 只在旧窗口注册过，没进 App.xaml。
+        // 视图必须在自己的 Resources 里注册，否则 STA 测试与设计器解析时抛异常。
+        doc.Descendants()
+            .Where(e => e.Name.LocalName == "UdsEnumDisplayConverter")
+            .Should().ContainSingle("刷写页 8 处枚举显示都要它，必须在视图本地注册一次");
+
+        doc.Descendants(P + "Button")
+            .Select(b => (string?)b.Attribute("Command"))
+            .Should().Contain("{Binding Flash.StartCommand}", "刷写启动入口");
+    }
+
+    [Fact]
+    public void The_Flash_View_Is_Not_Locked_During_Flashing()
+    {
+        var doc = UdsView("UdsFlashView");
+
+        // 刷写页自己当然不能锁——否则刷写中没法点「停止」。
+        doc.Descendants()
+            .Select(e => (string?)e.Attribute("IsEnabled"))
+            .Should().NotContain("{Binding IsDiagnosticsEnabled}",
+                "刷写页锁定自己就等于刷写中无法停止（既有 UdsWindowLayoutTests 同一条判据）");
+    }
+
+    // ========================================================================
+    // P1 防事故：刷写期间诊断面板必须锁死。这些守卫原来在 UdsWindowLayoutTests，
+    // 4b 删窗口后必须迁到新视图上——绑定名写错时 WPF 静默失败，面板会重新可点，
+    // 那正是「刷写中被诊断请求抢走 ECU」的入口。
+    // ========================================================================
+
+    [Theory]
+    [InlineData("UdsDidView")]
+    [InlineData("UdsRoutineView")]
+    [InlineData("UdsDtcView")]
+    public void Diagnostic_Views_Are_Locked_During_Flash(string viewName)
+    {
+        var doc = UdsView(viewName);
+
+        doc.Descendants()
+            .Select(e => (string?)e.Attribute("IsEnabled"))
+            .Should().Contain("{Binding IsDiagnosticsEnabled}",
+                $"{viewName} 在刷写期间必须锁死——刷写走编程会话，此时任何诊断请求都会抢 ECU");
+    }
+
+    [Fact]
+    public void The_Session_Strip_Is_Locked_During_Flash()
+    {
+        var doc = UdsView("UdsSessionView");
+
+        // 顶部会话条（切会话 / SecurityAccess / TesterPresent）同样会抢 ECU。
+        var strip = doc.Descendants(P + "Border")
+            .FirstOrDefault(b => ((string?)b.Attribute("DockPanel.Dock")) == "Top"
+                                 && ((string?)b.Attribute("IsEnabled"))?.Contains(
+                                     "IsDiagnosticsEnabled", StringComparison.Ordinal) == true);
+
+        strip.Should().NotBeNull("会话条必须随刷写锁定");
+    }
+
+    [Fact]
+    public void The_Flash_Banner_Is_Driven_By_IsFlashing()
+    {
+        var doc = UdsView("UdsSessionView");
+
+        // 只禁用不说明，用户会以为界面卡了。
+        var banner = doc.Descendants(P + "Border")
+            .FirstOrDefault(b => ((string?)b.Attribute("Visibility"))?
+                .Contains("Flash.IsFlashing", StringComparison.Ordinal) == true);
+
+        banner.Should().NotBeNull("刷写中必须有可见横幅说明为什么面板被锁");
+        banner!.Descendants(P + "TextBlock").Should().NotBeEmpty();
+    }
+
+    [Fact]
+    public void The_Routine_View_Status_Column_Binds_StatusDisplay()
+    {
+        var doc = UdsView("UdsRoutineView");
+
+        var statusColumn = doc.Descendants(P + "DataGridTextColumn")
+            .FirstOrDefault(c => (string?)c.Attribute("Header") == "状态");
+
+        statusColumn.Should().NotBeNull("例程表必须有状态列");
+        ((string?)statusColumn!.Attribute("Binding")).Should()
+            .Contain("StatusDisplay", "绑 Status 会把 Running/Completed 这类英文内部状态直接漏给用户");
+    }
+
+    [Fact]
+    public void The_Flash_View_Shows_The_Current_Step()
+    {
+        var doc = UdsView("UdsFlashView");
+
+        doc.Descendants(P + "Run")
+            .Select(r => (string?)r.Attribute("Text"))
+            .Should().Contain("当前步骤 ", "刷写中必须显示「当前步骤 x/y：名称」，否则用户不知道卡在哪");
+    }
+
+    /// <summary>
+    /// Review Focus #1（4b 计划）：六个视图必须能在**没有 App.xaml** 的 STA 环境里解析。
+    /// <para>
+    /// 每个视图在自己 <c>UserControl.Resources</c> 里注册它用到的 converter，正是为了
+    /// 这条：STA 测试与设计器不加载 <c>App.xaml</c>，只靠 <c>StaticResource</c> 会在
+    /// XAML 解析阶段抛 <see cref="System.Windows.Markup.XamlParseException"/>。
+    /// </para>
+    /// <para>
+    /// 没有这条测试时，视图里写错一个资源键的后果是：编译通过、全部测试绿、
+    /// **用户点开那个视图时才崩**。前面那些 XAML 文本断言只能证明「写了某个绑定」，
+    /// 证明不了「这份 XAML 能被 WPF 加载」。
+    /// </para>
+    /// </summary>
+    [Fact]
+    public void Every_Uds_View_Parses_Without_App_Resources()
+    {
+        var factories = new Dictionary<string, Func<object>>(StringComparer.Ordinal)
+        {
+            ["uds.session"] = () => new UdsSessionView(),
+            ["uds.did"] = () => new UdsDidView(),
+            ["uds.routine"] = () => new UdsRoutineView(),
+            ["uds.dtc"] = () => new UdsDtcView(),
+            ["uds.flash"] = () => new UdsFlashView(),
+            ["uds.logAnalysis"] = () => new UdsLogAnalysisView(),
+        };
+
+        // 与产品侧的 UDS 视图清单对账：新增视图时这里漏登记，下面的断言不会发现。
+        // 用 AppShell.UdsViewTypeIds 而不是另抄一份，避免两处清单各自漂移。
+        factories.Keys.Should().BeEquivalentTo(
+            AppShell.UdsViewTypeIds,
+            "新增/改名 UDS 视图时必须同步这条守卫，否则新视图没人验证能加载");
+
+        var failures = OnSta(() =>
+        {
+            var errors = new List<string>();
+            foreach (var (viewTypeId, create) in factories)
+            {
+                try
+                {
+                    var view = create();
+                    view.Should().BeAssignableTo<FrameworkElement>(
+                        $"视图 '{viewTypeId}' 的工厂必须产出 WPF 元素");
+                }
+                catch (Exception ex)
+                {
+                    errors.Add($"'{viewTypeId}' 解析失败：{ex.GetType().Name}: {ex.Message}");
+                }
+            }
+            return errors;
+        });
+
+        failures.Should().BeEmpty(
+            "视图只靠 App.xaml 的 StaticResource 时，STA 测试与设计器都会在解析阶段抛异常——"
+            + "每个视图必须本地注册它用到的 converter");
+    }
+
+    /// <summary>
+    /// 在 STA 线程上跑 <paramref name="body"/>，<see cref="Application"/> 里**只并主题令牌，
+    /// 不并 App 转换器**。
+    /// <para>
+    /// 这一点是本测试的关键：<c>LeakedApplicationReset.RunWithTokenResources</c> 会把
+    /// <c>App.xaml</c> 的转换器也补进去，那样「视图漏了本地注册」也能解析成功，
+    /// 测试就变成了空转。只给令牌，视图就必须自己本地注册 converter——
+    /// 这正是本仓库既有视图（`BenchPanelView` / `TraceViewerViewNmPanel`）遵循的模式，
+    /// 也是 STA 测试与设计器能加载它们的原因。
+    /// </para>
+    /// </summary>
+    private static T OnSta<T>(Func<T> body)
+    {
+        if (Thread.CurrentThread.GetApartmentState() == ApartmentState.STA)
+            return RunWithTokenResourcesOnly(body);
+
+        T? result = default;
+        Exception? captured = null;
+        var thread = new Thread(() =>
+        {
+            try { result = RunWithTokenResourcesOnly(body); }
+            catch (Exception ex) { captured = ex; }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        LeakedApplicationReset.CleanupLeakedApplication();
+        thread.Start();
+        thread.Join(TimeSpan.FromSeconds(30));
+        LeakedApplicationReset.CleanupLeakedApplication();
+        if (captured is not null)
+            ExceptionDispatchInfo.Capture(captured).Throw();
+        return result!;
+    }
+
+    private static T RunWithTokenResourcesOnly<T>(Func<T> body)
+    {
+        LeakedApplicationReset.CleanupLeakedApplication();
+        var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        LeakedApplicationReset.MergeTokenResources(app);
+        try
+        {
+            return body();
+        }
+        finally
+        {
+            app.Shutdown();
+        }
+    }
+}

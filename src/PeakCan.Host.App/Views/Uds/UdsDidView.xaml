@@ -1,0 +1,63 @@
+<UserControl x:Class="PeakCan.Host.App.Views.Uds.UdsDidView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             mc:Ignorable="d"
+             d:DataContext="{d:DesignInstance Type=d:Object}">
+    <!-- 刷写中锁死：刷写走编程会话，此时任何诊断请求都会抢 ECU。 -->
+    <Grid IsEnabled="{Binding IsDiagnosticsEnabled}">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="2*"/>
+            <ColumnDefinition Width="3*"/>
+        </Grid.ColumnDefinitions>
+        <DataGrid ItemsSource="{Binding Did.Dids}" SelectedItem="{Binding Did.SelectedDid}"
+                  AutoGenerateColumns="False" IsReadOnly="True">
+            <DataGrid.Columns>
+                <DataGridTextColumn Header="ID"     Binding="{Binding Id, StringFormat=0x{0:X4}}"/>
+                <DataGridTextColumn Header="名称"   Binding="{Binding Name}"/>
+                <DataGridTextColumn Header="长度"   Binding="{Binding LengthBytes}"/>
+                <DataGridTextColumn Header="类型"   Binding="{Binding TypeDisplay}"/>
+                <DataGridTextColumn Header="读写"   Binding="{Binding WritableDisplay}"/>
+                <DataGridTextColumn Header="值"     Binding="{Binding DecodedSummary}"/>
+            </DataGrid.Columns>
+        </DataGrid>
+        <StackPanel Grid.Column="1" Margin="12">
+            <TextBlock Text="{Binding Did.SelectedDid.Name, StringFormat='选中 DID：{0}', TargetNullValue='（未选中）'}"
+                       FontWeight="Bold"/>
+            <TextBlock Text="{Binding Did.SelectedDid.LengthBytes, StringFormat='长度：{0} 字节', TargetNullValue=''}"
+                       Margin="0,4,0,0"/>
+            <TextBlock Text="{Binding Did.SelectedDid.TypeDisplay, StringFormat='类型：{0}', TargetNullValue=''}"
+                       Margin="0,4,0,0"/>
+            <TextBlock Text="解码字段" Margin="0,8,0,2" FontWeight="Bold"/>
+            <ItemsControl ItemsSource="{Binding Did.SelectedDid.DecodedFields}">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                        <Grid Margin="0,0,0,4">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="110"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="{Binding Name}" FontWeight="SemiBold"
+                                       TextTrimming="CharacterEllipsis"/>
+                            <TextBlock Grid.Column="1" Text="{Binding PhysicalValue}"
+                                       FontFamily="Consolas" TextWrapping="Wrap" Margin="4,0,0,0"/>
+                            <TextBlock Grid.Column="2" Text="{Binding Unit}"
+                                       Foreground="{StaticResource TextSecondary}" Margin="4,0,0,0"/>
+                        </Grid>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <TextBlock Text="写入值（hex）" Margin="0,8,0,0"/>
+            <TextBox Text="{Binding Did.WriteValue, UpdateSourceTrigger=PropertyChanged}"
+                     IsEnabled="{Binding Did.SelectedDid.Writable}"/>
+            <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                <Button Content="读取" Command="{Binding Did.ReadDidCommand}"  Padding="6,2" Margin="0,0,8,0"/>
+                <Button Content="写入" Command="{Binding Did.WriteDidCommand}" Padding="6,2"/>
+            </StackPanel>
+            <TextBlock Text="{Binding Did.LastResult, StringFormat='最近结果：{0}'}"
+                       Margin="0,8,0,0" FontFamily="Consolas" TextWrapping="Wrap"/>
+        </StackPanel>
+    </Grid>
+</UserControl>

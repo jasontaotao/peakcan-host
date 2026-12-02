@@ -22,7 +22,6 @@ public class TraceViewerViewXamlTests
     private static readonly string[] TrackedFiles =
     {
         "src/PeakCan.Host.App/Views/TraceViewerView.xaml",
-        "src/PeakCan.Host.App/Windows/UdsWindow.xaml",        // v3.11.3 sibling
         "src/PeakCan.Host.App/Windows/MultiFrameSendWindow.xaml",
         "src/PeakCan.Host.App/Composition/Converters/MasterRadioConverter.cs",
         "src/PeakCan.Host.App/App.xaml",
@@ -42,7 +41,6 @@ public class TraceViewerViewXamlTests
             var full = Path.Combine(repoRoot!, relPath);
             if (!File.Exists(full))
             {
-                // UdsWindow.xaml is v3.11.3 sibling; skip if not on disk yet.
                 continue;
             }
             var content = File.ReadAllText(full);

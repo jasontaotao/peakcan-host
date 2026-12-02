@@ -99,6 +99,23 @@ public sealed class EntryBaselineReconciliationTests
                 continue;
             }
 
+            // sourceRetired 的记录（window:Uds、nested 页签）证明的是「旧入口迁到了
+            // 哪个视图」，旧符号已从源码删除（WindowKey.Uds 没了），拿它做 needle
+            // 只会永远失败。改为要求：指名的测试类里真的出现了**目标视图 ID**。
+            if (entry.SourceRetired == true)
+            {
+                var target = entry.NewLocation.StartsWith("view:", StringComparison.Ordinal)
+                    ? entry.NewLocation["view:".Length..]
+                    : null;
+                if (target is null || !source.Contains(target, StringComparison.Ordinal))
+                {
+                    failures.Add(
+                        $"'{entry.OldEntryId}': sourceRetired 记录指向 {v}，"
+                        + $"但该类正文没有出现目标视图 '{target}'——verification 必须证明迁移终点");
+                }
+                continue;
+            }
+
             var needle = VerificationNeedle(entry.OldEntryId, keyCommands);
             if (needle is null)
             {
@@ -208,6 +225,9 @@ public sealed class EntryBaselineReconciliationTests
             case "righttab":
                 return TabCommandName(rest);
             case "window":
+                // sourceRetired 的窗口入口（window:Uds）已经没有 WindowKey 常量了，
+                // 它证明的是「旧窗口迁到了哪个视图」——needle 用目标视图 ID，
+                // 而 verification 指向的测试必须真的断言过那个视图。
                 return "WindowKey." + rest;
             case "key":
                 var lastPlus = rest.LastIndexOf('+');
@@ -270,7 +290,23 @@ public sealed class EntryBaselineReconciliationTests
         var baseline = EntryBaselineStore.Load(EntryMapJson);
 
         baseline.Should().NotBeEmpty("空基线不能用于对账");
-        baseline.Where(e => !source.Contains(e.OldEntryId))
+
+        // §3.4：迁移**删掉**的旧入口（window:Uds）与**从来没有独立入口**的拆分产物
+        // （uds.did 之类 nested 页签）在源码里提取不到，但它们必须留在基线里——
+        // 否则「旧窗口的每个页签迁到哪去了」这个审计问题就没人能回答了。
+        // 这类记录用 sourceRetired 显式标记；没标记的才按「已删除的脏数据」判。
+        var retired = baseline.Where(e => e.SourceRetired == true)
+            .Select(e => e.OldEntryId).ToHashSet(StringComparer.Ordinal);
+
+        retired.Should().NotBeEmpty(
+            "4b 删了 UdsWindow，window:Uds 与 5 个 nested 页签必须以 sourceRetired 保留");
+
+        // 反向：标了 sourceRetired 的，源码里**确实**不该再有——否则是标记写错了，
+        // 会掩盖「其实入口还在」这种情况。
+        retired.Intersect(source).Should().BeEmpty(
+            "sourceRetired 记录声称旧入口已删除，但提取器仍能提取到它——标记与事实不符");
+
+        baseline.Where(e => !source.Contains(e.OldEntryId) && e.SourceRetired != true)
             .Select(e => e.OldEntryId).Should().BeEmpty("已删除的入口要从基线移除");
     }
 
@@ -318,11 +354,25 @@ public sealed class EntryBaselineReconciliationTests
         // D4 非空守卫：不是"集合非空"了事，而是断言 8 个已注册视图都至少有一条
         // migrated 入口——status 拼错或过滤条件写错时循环会空转，测试恒绿。
         string[] expectedViewIds =
-            ["dbc", "replay", "script", "send", "signal.data", "signal.graphics", "stats", "trace", "xcp.realtime"];
+        [
+            "dbc", "replay", "script", "send", "signal.data", "signal.graphics", "stats", "trace",
+            "xcp.realtime",
+            // 4b：UDS 一族 6 个视图。
+            "uds.session", "uds.did", "uds.routine", "uds.dtc", "uds.flash", "uds.logAnalysis",
+        ];
         known.Should().BeEquivalentTo(expectedViewIds,
-            "生产形状的视图目录恰好是 9 个已注册视图（含 XCP；2a 起 Signal 拆成 data/graphics）");
-        migratedViewIds.Should().Contain(expectedViewIds,
-            "9 个已注册视图都必须至少有一条标记 migrated 的入口，否则本测试的循环是空转的");
+            "生产形状的视图目录恰好是 15 个已注册视图（含 XCP 与 4b 的 6 个 UDS 视图）");
+
+        // 4b 裁决：不要求每个视图都有一条自己的入口记录。
+        // UDS 6 个视图在旧外壳里共用「UDS 诊断」一个菜单 + 一个窗口，
+        // 拆开后 uds.did / uds.routine / uds.dtc / uds.flash / uds.logAnalysis
+        // 从来没有独立的旧入口——为它们编记录会让基线变成"实现清单"，
+        // 而 §9.4 要求它记录的是「旧入口迁到哪」。真正的守卫是下面的
+        // 反向检查（基线指向的视图必须存在）+ Every_Catalog_View_Has_A_Menu_Entry。
+        migratedViewIds.Should().Contain(
+            ["dbc", "replay", "script", "send", "signal.data", "signal.graphics", "stats", "trace",
+             "xcp.realtime", "uds.session"],
+            "这些视图在旧外壳里各有独立入口，必须有 migrated 记录，否则循环空转");
 
         foreach (var raw in migratedViewIds)
         {
@@ -368,6 +418,17 @@ public sealed class EntryBaselineReconciliationTests
             ["signal.data"] = "ShowSignalsCommand",
             ["signal.graphics"] = "ShowSignalGraphicsCommand",
             ["stats"] = "ShowStatsCommand",
+            // 4b：UDS 拆成 6 个视图。「UDS 诊断」是复合入口，只开会话/DID/DTC。
+            // 其余三个各有独立菜单项（§3.3 末句）——**必须指到各自的命令**：
+            // 首版把它们全映射到 ShowUdsCommand，而复合入口并不打开它们，
+            // 于是「命令名存在」通过了、「用户能到达」没有。守卫的价值在于
+            // 后者，所以这里逐视图指到真正打开它的那个命令。
+            ["uds.session"] = "ShowUdsCommand",
+            ["uds.did"] = "ShowUdsCommand",
+            ["uds.dtc"] = "ShowUdsCommand",
+            ["uds.routine"] = "ShowUdsRoutineCommand",
+            ["uds.flash"] = "ShowUdsFlashCommand",
+            ["uds.logAnalysis"] = "ShowUdsLogAnalysisCommand",
         };
 
         var missing = new List<string>();
@@ -460,7 +521,10 @@ public sealed class EntryBaselineReconciliationTests
         // 2a：Signal 拆分后新增 cmd:ShowSignalGraphics 一条，73 → 74。
         // 2c：Trace 多实例新增 cmd:AddTraceInstance / cmd:RemoveActiveTraceInstance，74 → 76。
         // 3a/3b：工具栏新增全局 cmd:StartMeasurement / cmd:StopMeasurement，76 → 78。
-        baseline.Should().HaveCount(79, "入口基线是 79 条机器可读记录（§9.4），增删必须同步改这里");
+        // 4b：三条独立 UDS 入口（cmd:ShowUdsRoutine / Flash / LogAnalysis）+ 5 条
+        //     nested 页签审计记录，78 → 86；`window:Uds` 按 §3.4 保留并标 migrated
+        //     （而不是删掉），所以总数是 87 而不是 86。
+        baseline.Should().HaveCount(87, "入口基线是 87 条机器可读记录（§9.4），增删必须同步改这里");
         baseline.Should().Contain(e => e.MigrationStatus == "migrated",
             "必须至少有一条已迁入记录，否则 migrated 相关断言全部空转");
         baseline.Should().Contain(e => e.MigrationStatus == "pending",
@@ -588,6 +652,9 @@ public sealed class EntryBaselineReconciliationTests
         {
             if (!extracted.TryGetValue(entry.OldEntryId, out var expected))
             {
+                // sourceRetired 的记录（window:Uds / nested 页签）本来就没有源码构造，
+                // 它们不参与行号对账——由 Baseline_Has_No_Stale_Entries 管。
+                if (entry.SourceRetired == true) continue;
                 mismatches.Add($"{entry.OldEntryId}: 源码里已不存在（由 stale 对账测试报告）");
                 continue;
             }

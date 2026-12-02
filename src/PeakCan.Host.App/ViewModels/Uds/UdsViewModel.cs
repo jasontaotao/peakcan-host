@@ -40,32 +40,11 @@ public sealed partial class UdsViewModel : ObservableObject
     /// <summary>Shared UDS log; all panels append here.</summary>
     public ObservableCollection<UdsLogLine> OutputLog { get; } = new();
 
-    /// <summary>
-    /// 「日志分析」页签在 TabControl 中的索引（DID/例程/DTC/刷写/通信参数之后）。
-    /// <para>
-    /// <b>这是硬编码索引，加/删页签会静默失效</b>（IsOnlineTab 会算错，在线控件
-    /// 在离线页仍然显示，且没有任何报错）。<c>UdsWindowLayoutTests</c> 有一条
-    /// 守卫测试按 XAML 里的实际顺序核对这个常量，移位时必然变红。
-    /// </para>
-    /// </summary>
-    public const int LogAnalysisTabIndex = 5;
-
-    /// <summary>「通信参数」页签索引。同样受上面那条守卫测试保护。</summary>
-    public const int TransportParamsTabIndex = 4;
-
-    [ObservableProperty]
-    private int _selectedTabIndex;
-
-    /// <summary>
-    /// 当前是否停留在在线页签。XAML 用它隐藏会话/安全访问/TesterPresent/在线日志。
-    /// <para>
-    /// 通信参数页签也算「在线」——它配的是在线诊断栈的地址与时序，
-    /// 在离线分析页没有意义，但也不是离线页，所以不隐藏它自己。
-    /// </para>
-    /// </summary>
-    public bool IsOnlineTab => SelectedTabIndex != LogAnalysisTabIndex;
-
-    public bool IsLogAnalysisTab => SelectedTabIndex == LogAnalysisTabIndex;
+    // 4b：窗口级 Tab 状态已删除（spec §2.5）。原来这里是 LogAnalysisTabIndex /
+    // TransportParamsTabIndex / SelectedTabIndex / IsOnlineTab / IsLogAnalysisTab——
+    // 六个页签拆成六个视图后，硬编码索引与「是否在线页」失去所指。
+    // 在线/离线的区分现在由视图本身承担：uds.logAnalysis 是独立视图，
+    // 不需要任何视图去查「当前停在第几个页签」。
 
     /// <summary>离线日志分析子 ViewModel；back-compat ctor 下为 null。</summary>
     public UdsLogAnalysisViewModel? LogAnalysis { get; }
@@ -82,12 +61,6 @@ public sealed partial class UdsViewModel : ObservableObject
     /// <summary>当前选中的事务。DataGrid 双向绑定；4d 的发布者订阅它的变化。</summary>
     [ObservableProperty]
     private Services.Uds.UdsTransaction? _selectedTransaction;
-
-    partial void OnSelectedTabIndexChanged(int value)
-    {
-        OnPropertyChanged(nameof(IsOnlineTab));
-        OnPropertyChanged(nameof(IsLogAnalysisTab));
-    }
 
     /// <summary>
     /// Production ctor (DI). Six panels: Session / DID / Routine / DTC / OdxImport / Flash,
@@ -119,6 +92,11 @@ public sealed partial class UdsViewModel : ObservableObject
         Flash = flash;
         Params = transportParams ?? TransportParamsViewModel.CreateDisabled();
         LogAnalysis = logAnalysis;
+
+        // 4b：ODX 有两个入口（本类 / uds.logAnalysis），二者写同一个单例。
+        // 面板的集合是构造时快照，不会自动更新——由唯一的写方广播、这里统一刷新，
+        // 离线入口就不必自己记得刷新（它拿不到本类实例，也不该拿）。
+        OdxImport.ImportCompleted += OnOdxImportCompleted;
 
         Session.AttachLog(OutputLog);
         Did.AttachLog(OutputLog);
@@ -286,8 +264,25 @@ public sealed partial class UdsViewModel : ObservableObject
         };
         if (dialog.ShowDialog() != true) return;
 
+        // 不在这里手动刷新：ImportAsync 完成时会触发 ImportCompleted，
+        // 构造函数已订阅并统一走 AfterOdxImport（两个入口共用同一条收尾）。
         await OdxImport.ImportAsync(dialog.FileName);
+    }
 
+    /// <summary>
+    /// ODX 导入后的统一收尾：把结果写进输出日志，并刷新三个快照式面板。
+    /// <para>
+    /// <b>必须共享</b>：4b 之后 ODX 有两个入口——本类（<c>uds.session</c>）与
+    /// <see cref="UdsLogAnalysisViewModel.LoadOdxCommand"/>（<c>uds.logAnalysis</c>）。
+    /// 面板的 ObservableCollection 是构造时快照，不会因数据库变化自动更新；
+    /// 若离线入口只 import 不刷新，用户导入后会看到 DID/例程/DTC 仍是空表，
+    /// 看起来像导入没生效。
+    /// </para>
+    /// </summary>
+    private void OnOdxImportCompleted(object? sender, EventArgs e) => AfterOdxImport();
+
+    public void AfterOdxImport()
+    {
         // F1-5: surface the import outcome. OdxImportViewModel.LastStatus is the
         // only result channel and no view binds it, so a bad/corrupt ODX used to
         // fail silently (no error, no warning count, no busy indicator). Echo it

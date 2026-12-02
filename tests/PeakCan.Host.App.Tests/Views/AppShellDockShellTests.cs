@@ -47,9 +47,15 @@ public sealed class AppShellDockShellTests
     // 2a：Signal 拆成 data/graphics 两项（子 spec §4.2.1）。
     private static readonly string[] RightViews = { "send", "signal.data", "signal.graphics", "stats" };
 
-    private static readonly string[] AllDockedViews = [.. AllMainViews, .. RightViews];
+    // 4b：UDS 六项全部停靠在主区域（MenuOrder 80..85），且**不在 MainTabs 里**——
+    // 它们没有「主标签可见性开关」，所以不受 VisibleMainTabs 影响，始终计入可见集合。
+    private static readonly string[] UdsViews =
+        ["uds.session", "uds.did", "uds.routine", "uds.dtc", "uds.flash", "uds.logAnalysis"];
 
-    private static readonly string[] VisibleDockedViews = [.. ExpectedVisibleMainViews, .. RightViews];
+    private static readonly string[] AllDockedViews = [.. AllMainViews, .. UdsViews, .. RightViews];
+
+    private static readonly string[] VisibleDockedViews =
+        [.. ExpectedVisibleMainViews, .. UdsViews, .. RightViews];
 
     private static XDocument Shell()
         => XDocument.Load(Path.Combine(FindRepoRoot(), "src", "PeakCan.Host.App", "AppShell.xaml"));
@@ -249,7 +255,12 @@ public sealed class AppShellDockShellTests
         model.MoveToTab("signal.data", "stats");
         model.MoveToTab("signal.graphics", "stats");
         model.MoveToTab("send", "stats");
-        return model.Serialize();
+        // 4b：UDS 六项也必须在快照里，否则并集会把它们补进 trace 标签组，
+        // 「原样应用」断言就不再是在验证快照本身。并入 trace 组与默认骨架一致。
+        // MoveToTab 会把新项设为活动项，末尾把 trace 切回活动（与默认骨架的
+        // activeIndex=0 一致），否则「原样应用」会因为活动项不同而失败。
+        foreach (var udsId in UdsViews) model.MoveToTab(udsId, "trace");
+        return model.Serialize().Replace("\"activeIndex\":6", "\"activeIndex\":0");
     }
 
     /// <summary>
@@ -901,6 +912,40 @@ public sealed class AppShellDockShellTests
                     "存档里的分屏骨架必须真正应用到停靠树，而不是继续用目录默认布局");
                 captured.Serialize().Should().Be(json,
                     "恢复后的树应与存档快照完全一致（形状 + 比例 + 顺序）");
+            }
+            finally
+            {
+                shell.Close();
+            }
+        });
+    }
+
+    /// <summary>
+    /// 4b 升级路径：4b 之前保存的快照里没有任何 <c>uds.*</c>。恢复时必须把六个
+    /// UDS 视图全部补回，否则 <c>uds.routine</c> / <c>uds.flash</c> / <c>uds.logAnalysis</c>
+    /// 在本进程内不可达（复合入口只开 session/did/dtc，且它们没有独立菜单项）。
+    /// <para>
+    /// 这条同时钉住 <see cref="AppShell.IsMainViewVisible"/> 的判据：UDS 在主区域但
+    /// 不在 <c>MainTabs</c> 里，旧判据「找不到 = 不可见」会把它们全部跳过。
+    /// </para>
+    /// </summary>
+    [Fact]
+    public void Restore_Adds_Back_Uds_Views_Absent_From_A_Pre_4b_Snapshot()
+    {
+        RunSta(() =>
+        {
+            var store = NewStore();
+            // MainOnlySplitJson 是 4b 之前的形状：只有主区域四项，没有 UDS、没有右栏。
+            store.Set(new LayoutStateDto(300, 0, 0, DockLayoutJson: MainOnlySplitJson()));
+            var shell = NewShell(store);
+
+            try
+            {
+                ShowShell(shell);
+
+                var ids = DockedIds(shell);
+                ids.Should().Contain(UdsViews,
+                    "升级用户的旧快照不含 uds.*，并集必须把六个视图全部补回，否则其中三个不可达");
             }
             finally
             {

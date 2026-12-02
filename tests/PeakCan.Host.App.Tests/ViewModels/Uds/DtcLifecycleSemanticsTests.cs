@@ -10,7 +10,7 @@ namespace PeakCan.Host.App.Tests.ViewModels.Uds;
 /// <summary>
 /// DTC 面板生命周期方法的**语义**：关窗只取消、保留数据；上下文失效（断连/刷写）
 /// 取消并清空。<b>接线在哪一层</b>（UdsWindow / AppShellViewModel 是否真的调到了这些
-/// 方法）由 <c>UdsWindowTests</c> 与 <c>AppShellViewModelTests</c> 的接线用例负责。
+/// 方法）由 <c>AppShellViewModelUdsCloseTests</c> 与 <c>AppShellViewModelTests</c> 的接线用例负责。
 /// </summary>
 public sealed class DtcLifecycleSemanticsTests
 {

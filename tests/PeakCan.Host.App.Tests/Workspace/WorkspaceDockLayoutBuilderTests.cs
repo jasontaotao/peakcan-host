@@ -18,7 +18,9 @@ public sealed class WorkspaceDockLayoutBuilderTests
     private static readonly string[] ExpectedDockedIds =
     {
         // 2a：Signal 拆成 data/graphics 两项（子 spec §4.2.1）。
+        // 4b：UDS 一族 6 个视图全部停靠在主区域。
         "trace", "dbc", "replay", "script", "send", "signal.data", "signal.graphics", "stats",
+        "uds.session", "uds.did", "uds.routine", "uds.dtc", "uds.flash", "uds.logAnalysis",
     };
 
     [Fact]
@@ -29,7 +31,7 @@ public sealed class WorkspaceDockLayoutBuilderTests
 
         registry.All.Select(d => d.ViewTypeId).Should().BeEquivalentTo(
             ExpectedDockedIds,
-            "主区域四项 + 右栏四项（Signal 已拆成 data/graphics）；XCP 未注入时不出现");
+            "主区域四项 + 右栏四项 + UDS 六项；XCP 未注入时不出现");
     }
 
     [Fact]
@@ -107,7 +109,10 @@ public sealed class WorkspaceDockLayoutBuilderTests
         var split = model.Root.Should().BeOfType<DockSplit>().Which;
 
         var mainTabs = split.First.Should().BeOfType<DockTabs>().Which;
-        mainTabs.ViewInstanceIds.Should().Equal("trace", "dbc", "replay", "script");
+        // 4b：UDS 六项 MenuOrder 80..85，全部并入主区域标签组，排在既有四项之后。
+        mainTabs.ViewInstanceIds.Should().Equal(
+            "trace", "dbc", "replay", "script",
+            "uds.session", "uds.did", "uds.routine", "uds.dtc", "uds.flash", "uds.logAnalysis");
 
         var rightTabs = split.Second.Should().BeOfType<DockTabs>().Which;
         // MenuOrder 50/60/65/70：signal.graphics 紧跟 signal.data，在 stats 之前。
