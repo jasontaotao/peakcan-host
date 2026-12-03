@@ -355,14 +355,18 @@ public sealed class AppShellDockShellTests
     /// </summary>
     internal static AppShell NewShellWithRealTraceViewer(
         LayoutStateStore store, IFileDialogService? shellDialogs = null,
-        Func<TraceViewerViewModel>? traceViewerFactory = null)
+        Func<TraceViewerViewModel>? traceViewerFactory = null,
+        ITraceSessionService? session = null,
+        ITraceSessionRegistry? registry = null,
+        DbcService? dbc = null,
+        TraceChatToolContext? toolContext = null)
     {
-        var session = Substitute.For<ITraceSessionService>();
+        session ??= Substitute.For<ITraceSessionService>();
         session.WatchedSignals.Returns(new ObservableCollection<WatchedSignalRow>());
         session.SignalGroups.Returns(new ObservableCollection<WatchedSignalGroup>());
-        var registry = Substitute.For<ITraceSessionRegistry>();
+        registry ??= Substitute.For<ITraceSessionRegistry>();
         registry.Sources.Returns(Array.Empty<TraceSource>());
-        var dbc = Substitute.For<DbcService>(NullLogger<DbcService>.Instance);
+        dbc ??= Substitute.For<DbcService>(NullLogger<DbcService>.Instance);
         var vm = AppShellViewModelTests.NewVm(
             shellDialogs: shellDialogs,
             traceViewerFactory: traceViewerFactory ?? (() =>
@@ -370,7 +374,10 @@ public sealed class AppShellDockShellTests
                     session, registry, dbc, NullLogger<TraceViewerViewModel>.Instance,
                     new TraceSessionLibrary(
                         Path.Combine(Path.GetTempPath(), $"tv-{Guid.NewGuid():N}.tmtrace"),
-                        NullLogger<TraceSessionLibrary>.Instance))));
+                        NullLogger<TraceSessionLibrary>.Instance),
+                    // Task 10 fix round 1：重开用例要证明窗口仍是 AI 工具宿主；
+                    // 不传时 VM 自建私有上下文，测试无法观察。
+                    chatToolContext: toolContext)));
         return NewShell(store, vm);
     }
 
@@ -648,24 +655,68 @@ public sealed class AppShellDockShellTests
     {
         RunSta(() =>
         {
-            var shell = NewShellWithRealTraceViewer(NewStore());
+            // spec §4.2.2：重开必须是新 transient VM，但会话状态（master/filter/
+            // watch 列表）仍在单例 session 上，且新 VM 重新注册为 AI 工具宿主。
+            var session = Substitute.For<ITraceSessionService>();
+            // NSubstitute 的属性 setter 默认不回读；用可变后备字段模拟 service 的
+            // 真实状态，才能证明新 VM 读到的是同一份会话状态。
+            string? masterSourceId = null;
+            var canIdFilter = "";
+            session.MasterSourceId.Returns(_ => masterSourceId);
+            session.MasterSourceId = Arg.Do<string?>(v => masterSourceId = v);
+            session.GlobalCanIdFilter.Returns(_ => canIdFilter);
+            session.GlobalCanIdFilter = Arg.Do<string>(v => canIdFilter = v);
+            var registry = Substitute.For<ITraceSessionRegistry>();
+            var dbc = Substitute.For<DbcService>(NullLogger<DbcService>.Instance);
+            var toolContext = new TraceChatToolContext(
+                session, registry, dbc, new NmAnalysisService(registry, session, dbc));
+            var shell = NewShellWithRealTraceViewer(
+                NewStore(), session: session, registry: registry, dbc: dbc,
+                toolContext: toolContext);
+            // 会话里必须真有源，MasterSourceId 才会在 RebindMasterFromRegistry 中被保留；
+            // 空 registry 的既定行为是把 master 清空。
+            registry.Sources.Returns(new[]
+            {
+                new TraceSource("src-master", "Master", "master.asc",
+                    new ScottPlot.Color(), new ScottPlot.LineStyle()),
+            });
+            registry.GetService("src-master").Returns(Substitute.For<ITraceViewerService>());
             try
             {
                 ShowShell(shell);
                 var vm = (AppShellViewModel)shell.DataContext;
                 vm.ShowTraceViewerCommand.Execute(null);
                 Pump();
-                var first = vm.TraceViewer;
+                var first = vm.TraceViewer!;
+
+                first.MasterSourceId = "src-master";
+                first.CanIdFilter = "0x1AB";
+                first.WatchedSignals.Add(
+                    new WatchedSignalRow("0x100", "Engine", "Rpm", "rpm"));
+                toolContext.CurrentTraceViewHost.Should().BeSameAs(first);
 
                 shell.ViewController!.TryClose("traceviewer", _ => true).Should().BeTrue();
                 Pump();
-                first!.IsDisposedForTest.Should().BeTrue();
+                first.IsDisposedForTest.Should().BeTrue();
+                toolContext.CurrentTraceViewHost.Should().BeNull(
+                    "关闭后必须注销旧 VM 的宿主身份");
 
                 vm.ShowTraceViewerCommand.Execute(null);
                 Pump();
 
                 vm.TraceViewer.Should().NotBeSameAs(first, "重开必须得到新 transient VM");
                 vm.TraceViewer!.IsDisposedForTest.Should().BeFalse();
+
+                // 会话状态属于单例 service：新 VM 必须看到同一份，而不是全新空会话。
+                vm.TraceViewer.MasterSourceId.Should().Be("src-master");
+                vm.TraceViewer.CanIdFilter.Should().Be("0x1AB");
+                vm.TraceViewer.WatchedSignals.Should().BeSameAs(session.WatchedSignals,
+                    "watch 列表必须来自同一 session 实例");
+                vm.TraceViewer.WatchedSignals.Should().ContainSingle(
+                    r => r.SignalName == "Rpm" && r.CanIdHex == "0x100");
+
+                toolContext.CurrentTraceViewHost.Should().BeSameAs(vm.TraceViewer,
+                    "新 VM 必须重新 Attach 为 AI 工具宿主");
             }
             finally { shell.Close(); }
         });
@@ -825,16 +876,13 @@ public sealed class AppShellDockShellTests
             dialogs.ShowSaveDialog(default!, default, default).ReturnsForAnyArgs(savePath);
             var shell = NewShellWithRealTraceViewer(NewStore(), dialogs);
             var shellVm = (AppShellViewModel)shell.DataContext;
-            try
-            {
-                ShowShell(shell);
-                shellVm.ShowTraceViewerCommand.Execute(null);
-                Pump();
 
-                // 真实壳的菜单绑定了 SaveSessionCommand；命令完成时 Toolkit 会从
-                // 完成线程直接 RaiseCanExecuteChanged，WPF MenuItem 校验线程归属。
-                // 必须安装 DispatcherSynchronizationContext，让 ConfigureAwait(true)
-                // 的续体回到这条 STA/Dispatcher 线程（生产环境的 WPF 消息循环等价物）。
+            // 真实壳的菜单绑定了 SaveSessionCommand；命令完成时 Toolkit 会从
+            // 完成线程直接 RaiseCanExecuteChanged，WPF MenuItem 校验线程归属。
+            // 必须安装 DispatcherSynchronizationContext，让 ConfigureAwait(true)
+            // 的续体回到这条 STA/Dispatcher 线程（生产环境的 WPF 消息循环等价物）。
+            void SaveOnDispatcher()
+            {
                 var previousContext = SynchronizationContext.Current;
                 SynchronizationContext.SetSynchronizationContext(
                     new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
@@ -850,8 +898,26 @@ public sealed class AppShellDockShellTests
                 {
                     SynchronizationContext.SetSynchronizationContext(previousContext);
                 }
+            }
 
+            try
+            {
+                ShowShell(shell);
+                shellVm.ShowTraceViewerCommand.Execute(null);
+                Pump();
+
+                SaveOnDispatcher();
                 File.Exists(savePath).Should().BeTrue("视图已物化时保存必须写出 .tmtrace");
+
+                // spec §4.2.2：隐藏态同样可保存。删掉第一次产物，隐藏后必须重新写出。
+                File.Delete(savePath);
+                shell.ViewController!.SetVisible("traceviewer", visible: false);
+                Pump();
+                shell.ViewController.StateOf("traceviewer").Should().Be(ViewInstanceState.Hidden);
+                shellVm.TraceViewerUsable.Should().BeTrue("Hidden 是可用状态，必须允许保存");
+
+                SaveOnDispatcher();
+                File.Exists(savePath).Should().BeTrue("隐藏态保存也必须写出 .tmtrace");
             }
             finally
             {
