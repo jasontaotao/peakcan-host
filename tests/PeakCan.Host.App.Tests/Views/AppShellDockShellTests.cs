@@ -42,13 +42,16 @@ using PeakCan.Host.App.Workspace.Docking;
 using PeakCan.Host.App.Workspace.Registry;
 using PeakCan.Host.App.Workspace.Wpf;
 using PeakCan.HIL.Core;
+using PeakCan.HIL.Core.Dbc;
 using PeakCan.HIL.Core.Uds.Database;
 using PeakCan.Host.Core.Analysis.Uds;
 using PeakCan.Host.Core.HIL;
 using PeakCan.Host.Core.HIL.Analysis;
+using PeakCan.Host.Core.Replay;
 using PeakCan.Host.Infrastructure.HIL.Reporting;
 using PeakCan.Host.Core.Uds.Database;
 using Xunit;
+using DbcValueType = PeakCan.HIL.Core.Dbc.ValueType;
 
 namespace PeakCan.Host.App.Tests.Views;
 
@@ -484,6 +487,377 @@ public sealed class AppShellDockShellTests
                 vm.MeasurementStatusText.Should().Contain("离线只读");
             }
             finally { shell.Close(); }
+        });
+    }
+
+    // ---- Task 10：真实壳移动 / 重开 / 失败保留 / 保存 ----
+
+    /// <summary>与 <see cref="TraceViewerViewSeriesChangeTests"/> 同形的工厂。</summary>
+    private static TraceChartSeries MakeSeries(string signalKey) => new(
+        SignalKey: signalKey,
+        DisplayName: signalKey,
+        Unit: "",
+        Color: new ScottPlot.Color(0, 120, 215),
+        Plot: null,
+        XValues: Array.Empty<double>(),
+        YValues: Array.Empty<double>(),
+        MinValue: 0.0,
+        MaxValue: 1.0,
+        IsFocused: false,
+        IsCollapsed: false);
+
+    [Fact]
+    public void TraceViewer_Move_Keeps_The_Same_View_And_Chart_State()
+    {
+        RunSta(() =>
+        {
+            var shell = NewShellWithRealTraceViewer(NewStore());
+            try
+            {
+                ShowShell(shell);
+                var vm = (AppShellViewModel)shell.DataContext;
+                vm.ShowTraceViewerCommand.Execute(null);
+                Pump();
+
+                var view = shell.DockHost!.GetView("traceviewer");
+                var series = vm.TraceViewer!.ChartViewModel.Series;
+                var seriesRef = series;
+
+                shell.DockHost.Detach("traceviewer");
+                shell.DockHost.Reattach("traceviewer");
+                Pump();
+
+                shell.DockHost.GetView("traceviewer").Should().BeSameAs(view);
+                shell.DockHost.GetViewModel("traceviewer").Should().BeSameAs(vm.TraceViewer);
+                vm.TraceViewer!.ChartViewModel.Series.Should().BeSameAs(seriesRef,
+                    "移动不得重建 Series 集合");
+            }
+            finally { shell.Close(); }
+        });
+    }
+
+    [Fact]
+    public void TraceViewer_Remove_Unsubscribes_Series_CollectionChanged()
+    {
+        RunSta(() =>
+        {
+            var shell = NewShellWithRealTraceViewer(NewStore());
+            try
+            {
+                ShowShell(shell);
+                var vm = (AppShellViewModel)shell.DataContext;
+                vm.ShowTraceViewerCommand.Execute(null);
+                Pump();
+
+                var view = (TraceViewerView)shell.DockHost!.GetView("traceviewer");
+                var series = vm.TraceViewer!.ChartViewModel.Series;
+
+                series.Add(MakeSeries("sig"));
+                var baseline = view.SeriesChangedInvocationCountForTest;
+                baseline.Should().BeGreaterThan(0, "先证明订阅真的在计数，否则后面的冻结是空转");
+
+                shell.ViewController!.TryClose("traceviewer", _ => true).Should().BeTrue();
+                Pump();
+
+                series.Add(MakeSeries("sig2"));
+                series.RemoveAt(0);
+                series.Clear();
+
+                view.SeriesChangedInvocationCountForTest.Should().Be(baseline,
+                    "Remove 后视图不得再收到 Series 变更");
+                view.CompletedHandlerCountForTest.Should().Be(0);
+            }
+            finally { shell.Close(); }
+        });
+    }
+
+    [Fact]
+    public void TraceViewer_Remove_During_Chart_Fill_Stops_Callbacks()
+    {
+        RunSta(() =>
+        {
+            var shell = NewShellWithRealTraceViewer(NewStore());
+            try
+            {
+                ShowShell(shell);
+                var vm = (AppShellViewModel)shell.DataContext;
+                vm.ShowTraceViewerCommand.Execute(null);
+                Pump();
+                var traceViewer = vm.TraceViewer!;
+
+                var queue = new Queue<Action>();
+                traceViewer.FillEngineForTest.DispatchForTest = action =>
+                {
+                    queue.Enqueue(action);
+                    return Task.CompletedTask;
+                };
+                var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                traceViewer.FillEngineForTest.BetweenBatchesForTest = () => gate.Task;
+                var refresh = 0;
+                var frames = Enumerable.Range(0, 2000)
+                    .Select(i => new ReplayFrame(
+                        Timestamp: i, Id: 0x100, Dlc: 1, Data: new byte[] { 0x01 },
+                        Flags: FrameFlags.None))
+                    .ToList();
+                var signal = new Signal(
+                    "S", 0, 8, ByteOrder.LittleEndian, DbcValueType.Unsigned,
+                    1.0, 0.0, 0, 255, "", Array.Empty<string>());
+                var source = new ProgressiveScatterSource();
+                var request = new FillRequest(
+                    "sig", frames, signal, source, 1.0)
+                {
+                    RefreshCallback = () => refresh++,
+                };
+                traceViewer.StartFillForTest("sig", request);
+
+                // 先证明 Remove 前回调真的会执行一次。
+                var deadline = Environment.TickCount64 + 2000;
+                while (queue.Count == 0 && Environment.TickCount64 < deadline)
+                    Pump();
+                queue.Count.Should().BeGreaterThan(0);
+                queue.Dequeue().Invoke();
+                refresh.Should().Be(1);
+
+                var pointsBeforeRemove = source.Count;
+                pointsBeforeRemove.Should().BeGreaterThan(0);
+
+                shell.ViewController!.TryClose("traceviewer", _ => true).Should().BeTrue();
+                while (queue.Count > 0) queue.Dequeue().Invoke();
+                refresh.Should().Be(1, "Remove 后已排队的刷新不得再回调已移除视图");
+
+                // 放行被 gate 挡住的填充循环；若引擎未被取消，它会继续向已移除
+                // 视图的数据源追加点（RefreshCallback 此刻已被置空，只能看数据源）。
+                gate.SetResult();
+                var settle = Environment.TickCount64 + 500;
+                while (Environment.TickCount64 < settle)
+                {
+                    Pump();
+                    Thread.Sleep(5);
+                }
+
+                refresh.Should().Be(1);
+                source.Count.Should().Be(pointsBeforeRemove,
+                    "Remove 后填充引擎必须停止向已移除视图的数据源追加点");
+            }
+            finally { shell.Close(); }
+        });
+    }
+
+    [Fact]
+    public void TraceViewer_Reopen_Creates_A_Fresh_Vm()
+    {
+        RunSta(() =>
+        {
+            var shell = NewShellWithRealTraceViewer(NewStore());
+            try
+            {
+                ShowShell(shell);
+                var vm = (AppShellViewModel)shell.DataContext;
+                vm.ShowTraceViewerCommand.Execute(null);
+                Pump();
+                var first = vm.TraceViewer;
+
+                shell.ViewController!.TryClose("traceviewer", _ => true).Should().BeTrue();
+                Pump();
+                first!.IsDisposedForTest.Should().BeTrue();
+
+                vm.ShowTraceViewerCommand.Execute(null);
+                Pump();
+
+                vm.TraceViewer.Should().NotBeSameAs(first, "重开必须得到新 transient VM");
+                vm.TraceViewer!.IsDisposedForTest.Should().BeFalse();
+            }
+            finally { shell.Close(); }
+        });
+    }
+
+    [Fact]
+    public void TraceViewer_Remove_Drops_Queued_Fit_Callback()
+    {
+        RunSta(() =>
+        {
+            var shell = NewShellWithRealTraceViewer(NewStore());
+            try
+            {
+                ShowShell(shell);
+                var vm = (AppShellViewModel)shell.DataContext;
+                vm.ShowTraceViewerCommand.Execute(null);
+                Pump();
+                var view = (TraceViewerView)shell.DockHost!.GetView("traceviewer");
+
+                var queue = new Queue<Action>();
+                view.UiDispatchForTest = action =>
+                {
+                    queue.Enqueue(action);
+                    return Task.CompletedTask;
+                };
+                var fitCalls = 0;
+                view.QueueGuardedActionForTest(() => fitCalls++);
+                queue.Count.Should().Be(1);
+
+                shell.ViewController!.TryClose("traceviewer", _ => true).Should().BeTrue();
+                while (queue.Count > 0) queue.Dequeue().Invoke();
+
+                fitCalls.Should().Be(0, "Remove 后已排队的拟合回调必须被 _disposed 守卫拦下");
+            }
+            finally { shell.Close(); }
+        });
+    }
+
+    // ---- Task 10：双失败保留真实内容与关闭失败上报 ----
+
+    [Fact]
+    public void TraceViewer_Double_Failure_Keeps_Real_Content()
+    {
+        RunSta(() =>
+        {
+            var shell = NewShellWithRealTraceViewer(NewStore());
+            try
+            {
+                ShowShell(shell);
+                var vm = (AppShellViewModel)shell.DataContext;
+                var host = (AvalonDockWorkspaceHost)shell.DockHost!;
+
+                // 首次物化：Detach 失败；回滚 Close 也失败 → ContentRetained。
+                host.FloatFailureForTest = _ => throw new InvalidOperationException("float boom");
+                host.DetachContentFailureForTest = _ => throw new InvalidOperationException("close boom");
+
+                vm.ShowTraceViewerCommand.Execute(null);
+                Pump();
+
+                shell.ViewController!.StateOf("traceviewer").Should().Be(ViewInstanceState.Failed);
+                shell.ViewController.FailureLeavesContentAttached("traceviewer").Should().BeTrue();
+                vm.StatusMessage.Should().Contain("加载失败");
+
+                var anchorable = FindAnchorable(shell.MainDock, "traceviewer");
+                anchorable!.Content.Should().BeOfType<TraceViewerView>(
+                    "内容仍存活时不得替换成失败占位，否则重试也无法恢复真实视图");
+                vm.TraceViewer.Should().NotBeNull("ContentRetained 时不得释放当前 VM");
+
+                // 重试只做清理性关闭：不得再调工厂/Attach。
+                var factoryVm = vm.TraceViewer;
+                vm.ShowTraceViewerCommand.Execute(null);
+                Pump();
+                vm.TraceViewer.Should().BeSameAs(factoryVm);
+            }
+            finally { shell.Close(); }
+        });
+    }
+
+    [Fact]
+    public void TraceViewer_Close_ContentRetained_Reports_Failure()
+    {
+        RunSta(() =>
+        {
+            var shell = NewShellWithRealTraceViewer(NewStore());
+            try
+            {
+                ShowShell(shell);
+                var vm = (AppShellViewModel)shell.DataContext;
+                vm.ShowTraceViewerCommand.Execute(null);
+                Pump();
+
+                var host = (AvalonDockWorkspaceHost)shell.DockHost!;
+                host.DetachContentFailureForTest = _ => throw new InvalidOperationException("close boom");
+                host.PaneCleanupFailureForTest = _ => throw new InvalidOperationException("close boom");
+
+                vm.CloseActiveViewCommand.Execute(null);
+                Pump();
+
+                vm.StatusMessage.Should().Contain("关闭视图失败");
+                var anchorable = FindAnchorable(shell.MainDock, "traceviewer");
+                anchorable.Content.Should().BeOfType<TraceViewerView>();
+                vm.TraceViewer.Should().NotBeNull("内容仍保留时 VM 不得被释放");
+            }
+            finally { shell.Close(); }
+        });
+    }
+
+    [Fact]
+    public void Close_False_Does_Not_Run_Success_Path()
+    {
+        RunSta(() =>
+        {
+            var shell = NewShellWithRealTraceViewer(NewStore());
+            try
+            {
+                ShowShell(shell);
+                var vm = (AppShellViewModel)shell.DataContext;
+
+                // 1) 关闭当前视图：失败时不得清骨架/写成功镜像，只写状态栏。
+                vm.ShowTraceViewerCommand.Execute(null);
+                Pump();
+                var host = (AvalonDockWorkspaceHost)shell.DockHost!;
+                host.DetachContentFailureForTest = _ => throw new InvalidOperationException("boom");
+                vm.CloseActiveViewCommand.Execute(null);
+                Pump();
+                vm.StatusMessage.Should().Contain("关闭视图失败");
+                vm.TraceViewer.Should().NotBeNull();
+
+                // 2) 浮动窗 X：同一失败路径走 RaiseFloatingCloseForTest，仍不得释放 VM。
+                shell.RaiseFloatingCloseForTest("traceviewer");
+                Pump();
+                vm.StatusMessage.Should().Contain("关闭浮动视图失败");
+                vm.TraceViewer.Should().NotBeNull();
+
+                // 3) 移除 Trace 实例：Close 失败时不得清 ActiveTraceInstanceId。
+                var activeTraceId = "trace";
+                var traceVm = (TraceViewModel)shell.DockHost!.GetViewModel(activeTraceId);
+                shell.SetActiveTraceInstanceForTest(activeTraceId, traceVm);
+                host.DetachContentFailureForTest = _ => throw new InvalidOperationException("boom");
+                shell.RemoveActiveTraceInstance();
+                Pump();
+                vm.ActiveTraceInstanceId.Should().Be(activeTraceId,
+                    "关闭失败不是成功移除，不得清空活动实例");
+                vm.StatusMessage.Should().Contain("移除追踪实例失败");
+            }
+            finally { shell.Close(); }
+        });
+    }
+
+    [Fact]
+    public void TraceViewer_SaveSession_Uses_The_Materialized_View_Vm()
+    {
+        RunSta(() =>
+        {
+            var savePath = Path.Combine(Path.GetTempPath(), $"tv-save-{Guid.NewGuid():N}.tmtrace");
+            var dialogs = Substitute.For<IFileDialogService>();
+            dialogs.ShowSaveDialog(default!, default, default).ReturnsForAnyArgs(savePath);
+            var shell = NewShellWithRealTraceViewer(NewStore(), dialogs);
+            var shellVm = (AppShellViewModel)shell.DataContext;
+            try
+            {
+                ShowShell(shell);
+                shellVm.ShowTraceViewerCommand.Execute(null);
+                Pump();
+
+                // 真实壳的菜单绑定了 SaveSessionCommand；命令完成时 Toolkit 会从
+                // 完成线程直接 RaiseCanExecuteChanged，WPF MenuItem 校验线程归属。
+                // 必须安装 DispatcherSynchronizationContext，让 ConfigureAwait(true)
+                // 的续体回到这条 STA/Dispatcher 线程（生产环境的 WPF 消息循环等价物）。
+                var previousContext = SynchronizationContext.Current;
+                SynchronizationContext.SetSynchronizationContext(
+                    new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
+                try
+                {
+                    var save = shellVm.SaveSessionCommand.ExecuteAsync(null);
+                    var frame = new DispatcherFrame();
+                    save.ContinueWith(_ => frame.Continue = false, TaskScheduler.Default);
+                    Dispatcher.PushFrame(frame);
+                    save.GetAwaiter().GetResult();
+                }
+                finally
+                {
+                    SynchronizationContext.SetSynchronizationContext(previousContext);
+                }
+
+                File.Exists(savePath).Should().BeTrue("视图已物化时保存必须写出 .tmtrace");
+            }
+            finally
+            {
+                shell.Close();
+                try { File.Delete(savePath); } catch { }
+            }
         });
     }
 

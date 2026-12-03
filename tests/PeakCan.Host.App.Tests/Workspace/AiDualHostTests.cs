@@ -81,6 +81,20 @@ public class AiDualHostTests
     }
 
     [Fact]
+    public void TraceViewer_Stale_Dispose_Does_Not_Clear_The_New_Host()
+    {
+        var f = Build();
+        var a = RunSta(() => NewTraceViewer(f));
+        var b = RunSta(() => NewTraceViewer(f));
+        f.ToolContext.CurrentTraceViewHost.Should().BeSameAs(b);
+
+        RunSta(() => { a.Dispose(); return 0; });
+
+        f.ToolContext.CurrentTraceViewHost.Should().BeSameAs(b,
+            "DetachTraceViewHost 必须用 ReferenceEquals 判据，不能被旧实例抹掉新宿主");
+    }
+
+    [Fact]
     public void TraceViewer_Chat_Panel_Binds_The_Shared_Conversation_Vm()
     {
         var f = Build();
