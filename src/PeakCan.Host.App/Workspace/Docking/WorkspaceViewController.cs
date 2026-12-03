@@ -25,6 +25,14 @@ public sealed class WorkspaceViewController
     private readonly ViewInstanceAllocator _allocator = new();
     private readonly Dictionary<string, ViewInstanceState> _states = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _failures = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, FailedClosure> _failedClosures = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// 失败实例的关闭结果缓存。只有控制器知道「失败后内容是否仍被宿主持有」，
+    /// 壳不得根据宿主 <c>IsAttached</c> 自行推断。
+    /// </summary>
+    private sealed record FailedClosure(
+        object? ViewModel, WorkspaceDockCloseResult Result, string Reason);
 
     public WorkspaceViewController(
         WorkspaceViewRegistry registry,
@@ -226,7 +234,8 @@ public sealed class WorkspaceViewController
 
     /// <summary>
     /// 确保实例已挂载。NotCreated/Removed → 创建并 Attach；Hidden → 显示；
-    /// Visible → 无操作；Failed → 重试创建。
+    /// Visible → 无操作；Failed → 重试：内容仍被宿主持有时只做清理性关闭，
+    /// 已完全脱离时才重建新实例。
     /// </summary>
     public void Materialize(string viewInstanceId)
     {
@@ -241,6 +250,39 @@ public sealed class WorkspaceViewController
                 return;
         }
 
+        // 上次失败且内容仍存活：只复用该实例做清理性关闭。
+        // 禁止工厂/Attach/激活/占位/直接 Dispose——内容不能在没有宿主的情况下被丢掉。
+        // 必须放在 Visible/Hidden 快路径之后：TryClose 失败时状态仍是 Visible，
+        // 此时重新激活只是把已有视图带到前台，不得再触发关闭。
+        if (_failedClosures.TryGetValue(viewInstanceId, out var failed)
+            && failed.Result == WorkspaceDockCloseResult.ContentRetained)
+        {
+            WorkspaceDockCloseResult cleanupResult;
+            try
+            {
+                cleanupResult = _host.Close(viewInstanceId);
+            }
+            catch (Exception ex)
+            {
+                _failures[viewInstanceId] = $"关闭上次失败的视图时再次失败：{ex.Message}";
+                _failedClosures[viewInstanceId] = failed with { Reason = _failures[viewInstanceId] };
+                SetState(viewInstanceId, ViewInstanceState.Failed);
+                throw;
+            }
+
+            if (cleanupResult == WorkspaceDockCloseResult.Closed)
+            {
+                // 内容已清理：结束该实例，壳收到 Removed 后释放 VM；下次打开建新实例。
+                CompleteRemoval(viewInstanceId);
+                throw new InvalidOperationException("上次失败的视图实例已清理，请重新打开该视图");
+            }
+
+            _failures[viewInstanceId] = "宿主仍未能关闭上次失败的视图；请重启应用";
+            _failedClosures[viewInstanceId] = failed with { Reason = _failures[viewInstanceId] };
+            SetState(viewInstanceId, ViewInstanceState.Failed);
+            throw new InvalidOperationException(_failures[viewInstanceId]);
+        }
+
         var descriptor = ResolveDescriptor(viewInstanceId);
         // 单实例视图首次物化时补登记（恢复链路之外的直接 Activate 路径）。
         var alreadyAllocated = _allocator.TryResolve(viewInstanceId, out _);
@@ -252,10 +294,11 @@ public sealed class WorkspaceViewController
         // 骨架里本来没有它」才应用 Floating。
         var alreadyPlaced = _host.IsViewPlaced(viewInstanceId);
 
+        ViewInstance? created = null;
         try
         {
-            var instance = descriptor.Factory(viewInstanceId);
-            _host.Attach(viewInstanceId, instance.View, instance.ViewModel);
+            created = descriptor.Factory(viewInstanceId);
+            _host.Attach(viewInstanceId, created.View, created.ViewModel);
 
             // §9.2/§9.3：Floating 是「首次打开时浮动」，不是「启动即打开」。
             if (descriptor.DefaultPlacement == DefaultPlacement.Floating && !alreadyPlaced)
@@ -263,30 +306,47 @@ public sealed class WorkspaceViewController
 
             SetState(viewInstanceId, ViewInstanceState.Visible);
             _failures.Remove(viewInstanceId);
+            _failedClosures.Remove(viewInstanceId);
         }
         catch (Exception ex)
         {
-            // Attach 成功但 Detach 失败时，宿主里仍留着这个附件；不回滚的话
-            // 下次重试会撞「already attached」永远失败，视图变失败占位。
+            // 回调统一按关闭结果决定「内容是否已脱离」：Close 抛异常一律视为
+            // ContentRetained（接口契约），此时不得释放 VM，也不得丢掉实例名额。
             var reason = ex.Message;
+            var closeResult = WorkspaceDockCloseResult.Closed;
             if (_host.IsAttached(viewInstanceId))
             {
                 try
                 {
-                    _host.Close(viewInstanceId);
+                    closeResult = _host.Close(viewInstanceId);
                 }
                 catch (Exception rollback)
                 {
                     reason += $"；回滚失败：{rollback.Message}";
+                    closeResult = WorkspaceDockCloseResult.ContentRetained;
                 }
             }
 
-            // 失败要记录原因供 UI 显示，但不能吞掉——重新抛出，由调用方决定是否展示。
-            SetState(viewInstanceId, ViewInstanceState.Failed);
+            if (closeResult == WorkspaceDockCloseResult.Closed)
+            {
+                // 内容已完全脱离：VM 可以释放，下次重试得到新实例。
+                if (created?.ViewModel is IDisposable disposable) disposable.Dispose();
+                _failedClosures.Remove(viewInstanceId);
+            }
+            else
+            {
+                _failedClosures[viewInstanceId] =
+                    new FailedClosure(created?.ViewModel, WorkspaceDockCloseResult.ContentRetained, reason);
+            }
+
+            // 先写失败记录再发状态事件：壳收到 ViewStateChanged 时
+            // FailureLeavesContentAttached 必须已可读。
             _failures[viewInstanceId] = reason;
-            // 2c §3.3：工厂失败后释放预留，不占名额。只释放本次刚补登记的那个；
-            // 已登记过的实例（重试路径）保持原有分配。
-            if (!alreadyAllocated) _allocator.Release(viewInstanceId);
+            SetState(viewInstanceId, ViewInstanceState.Failed);
+            // 2c §3.3：工厂/接入失败且内容已脱离时释放预留，不占名额。
+            // 内容仍存活则保留名额，否则重试会撞「实例已存在」或换掉存活实例的身份。
+            if (!alreadyAllocated && closeResult == WorkspaceDockCloseResult.Closed)
+                _allocator.Release(viewInstanceId);
             throw;
         }
     }
@@ -357,20 +417,22 @@ public sealed class WorkspaceViewController
             _domainStop(viewInstanceId);
         }
 
+        WorkspaceDockCloseResult result;
         try
         {
-            _host.Close(viewInstanceId);
+            result = _host.Close(viewInstanceId);
         }
-        catch
+        catch (Exception ex)
         {
-            // 宿主可能先脱离锚点再抛异常（如浮动内容停不回主布局）：以宿主实际状态对账。
-            // 已脱离 → 同步为 Removed；仍挂着 → 保持原状态。异常不吞，照常上抛。
-            if (!_host.IsAttached(viewInstanceId))
-            {
-                CompleteRemoval(viewInstanceId);
-            }
-
+            RecordCloseFailure(viewInstanceId, ex.Message);
+            // 契约：Close 抛错一律按 ContentRetained 处理，状态保持原值。
             throw;
+        }
+
+        if (result == WorkspaceDockCloseResult.ContentRetained)
+        {
+            RecordCloseFailure(viewInstanceId, "宿主未能完全关闭视图，内容仍保留");
+            return false;
         }
 
         CompleteRemoval(viewInstanceId);
@@ -392,6 +454,17 @@ public sealed class WorkspaceViewController
         => _failures.TryGetValue(viewInstanceId, out var reason) ? reason : null;
 
     /// <summary>
+    /// 该实例的失败是否仍保留真实内容。
+    /// <para>
+    /// 壳据此决定能否 Dispose VM / 替换占位；判断只能来自控制器缓存，
+    /// 不由壳或宿主 <c>IsAttached</c> 推断。
+    /// </para>
+    /// </summary>
+    public bool FailureLeavesContentAttached(string viewInstanceId)
+        => _failedClosures.TryGetValue(viewInstanceId, out var failure)
+           && failure.Result == WorkspaceDockCloseResult.ContentRetained;
+
+    /// <summary>
     /// Remove 的统一收尾：状态、失败记录、通知订阅者、释放分配名额。
     /// <para>
     /// <b>顺序不可颠倒</b>：订阅者（壳）用 <see cref="ResolveTypeId"/> 判断该实例属于哪个视图，
@@ -404,8 +477,22 @@ public sealed class WorkspaceViewController
     {
         SetState(viewInstanceId, ViewInstanceState.Removed);
         _failures.Remove(viewInstanceId);
+        _failedClosures.Remove(viewInstanceId);
         ViewInstanceRemoved?.Invoke(viewInstanceId);
         _allocator.Release(viewInstanceId);
+    }
+
+    /// <summary>
+    /// 记录一次关闭失败：宿主的 <see cref="WorkspaceDockCloseResult.ContentRetained"/>
+    /// 或异常都表示内容仍存活，控制器必须缓存该事实供壳查询。
+    /// </summary>
+    private void RecordCloseFailure(string viewInstanceId, string reason)
+    {
+        _failures[viewInstanceId] = reason;
+        // 只有仍挂在宿主里的内容才有 ViewModel 可保留；已脱离时内容随宿主消失。
+        var vm = _host.IsAttached(viewInstanceId) ? _host.GetViewModel(viewInstanceId) : null;
+        _failedClosures[viewInstanceId] =
+            new FailedClosure(vm, WorkspaceDockCloseResult.ContentRetained, reason);
     }
 
     private void SetState(string viewInstanceId, ViewInstanceState state)

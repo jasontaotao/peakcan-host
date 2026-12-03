@@ -49,6 +49,109 @@ public sealed class WorkspaceViewControllerTests
     }
 
     [Fact]
+    public void Close_ContentRetained_Does_Not_CompleteRemoval()
+    {
+        var h = new Harness("trace");
+        h.Host.CloseResultOverride = WorkspaceDockCloseResult.ContentRetained;
+        h.ClosePolicy = ViewClosePolicy.Remove();
+        var controller = h.CreateController();
+        controller.Activate("trace");
+        var removed = new List<string>();
+        controller.ViewInstanceRemoved += removed.Add;
+
+        controller.TryClose("trace", _ => true).Should().BeFalse();
+
+        removed.Should().BeEmpty("关闭失败不是移除成功");
+        controller.StateOf("trace").Should().Be(ViewInstanceState.Visible);
+        controller.FailureReasonOf("trace").Should().NotBeNull();
+        controller.FailureLeavesContentAttached("trace").Should().BeTrue();
+        h.Host.IsAttached("trace").Should().BeTrue();
+    }
+
+    [Fact]
+    public void Materialize_Detach_Failure_With_ContentRetained_Keeps_The_Created_Vm()
+    {
+        // Floating 才会走 Detach；失败时宿主没交出内容，实例与 VM 必须原样保留。
+        var h = new Harness(DefaultPlacement.Floating, "trace");
+        h.Host.DetachThrows = true;
+        h.Host.CloseResultOverride = WorkspaceDockCloseResult.ContentRetained;
+        var controller = h.CreateController();
+
+        var act = () => controller.Activate("trace");
+
+        act.Should().Throw<InvalidOperationException>();
+        controller.StateOf("trace").Should().Be(ViewInstanceState.Failed);
+        controller.FailureLeavesContentAttached("trace").Should().BeTrue();
+        h.FactoryCalls.Should().Be(1, "失败实例必须保留，重试不得再建第二个 VM");
+        h.Host.CloseCalls.Should().Be(1);
+
+        // 重试只做清理性关闭，不得调工厂、不得再次 Attach。
+        var retry = () => controller.Activate("trace");
+        retry.Should().Throw<InvalidOperationException>();
+        h.FactoryCalls.Should().Be(1);
+        h.Host.AttachCalls.Should().Be(1);
+        h.Host.CloseCalls.Should().Be(2);
+    }
+
+    [Fact]
+    public void Materialize_Detach_Failure_With_Closed_Rollback_Releases_The_Vm()
+    {
+        var h = new Harness(DefaultPlacement.Floating, "trace");
+        h.Host.DetachThrows = true;
+        h.Host.CloseResultOverride = WorkspaceDockCloseResult.Closed;
+        var controller = h.CreateController();
+
+        var act = () => controller.Activate("trace");
+
+        act.Should().Throw<InvalidOperationException>();
+        controller.StateOf("trace").Should().Be(ViewInstanceState.Failed);
+        controller.FailureLeavesContentAttached("trace").Should().BeFalse();
+        h.Host.IsAttached("trace").Should().BeFalse();
+    }
+
+    [Fact]
+    public void Materialization_Failure_Disposes_The_Created_Disposable_Vm()
+    {
+        var disposed = 0;
+        var h = new Harness("trace", viewModelFactory: () => new DisposableVm(() => disposed++));
+        h.Host.CloseResultOverride = WorkspaceDockCloseResult.Closed;
+        h.Host.AttachThrows = true;
+        var controller = h.CreateController();
+
+        controller.Invoking(c => c.Activate("trace")).Should().Throw<InvalidOperationException>();
+
+        disposed.Should().Be(1, "Closed 回滚后内容已脱离，transient VM 必须释放，否则每次重试泄漏一个");
+        controller.FailureLeavesContentAttached("trace").Should().BeFalse();
+    }
+
+    [Fact]
+    public void Materialize_Factory_Failure_Allows_A_Fresh_Retry()
+    {
+        var calls = 0;
+        var h = new Harness("trace", viewModelFactory: () =>
+        {
+            calls++;
+            if (calls == 1) throw new InvalidOperationException("factory boom");
+            return new object();
+        });
+        var controller = h.CreateController();
+
+        controller.Invoking(c => c.Activate("trace")).Should().Throw<InvalidOperationException>();
+        controller.StateOf("trace").Should().Be(ViewInstanceState.Failed);
+        controller.FailureLeavesContentAttached("trace").Should().BeFalse();
+
+        controller.Activate("trace");
+
+        calls.Should().Be(2, "首次工厂失败不得占住实例名额，重试必须得到新 VM");
+        controller.StateOf("trace").Should().Be(ViewInstanceState.Visible);
+    }
+
+    private sealed class DisposableVm(Action onDispose) : IDisposable
+    {
+        public void Dispose() => onDispose();
+    }
+
+    [Fact]
     public void Materialize_Honors_Floating_Default_Placement()
     {
         var harness = new Harness();
@@ -67,7 +170,7 @@ public sealed class WorkspaceViewControllerTests
     private sealed class Harness
     {
         public WorkspaceViewRegistry Registry { get; } = new();
-        public InMemoryWorkspaceDockHost Host { get; } = new();
+        public HarnessHost Host { get; } = new();
         public int FactoryCalls { get; private set; }
         public ViewClosePolicy ClosePolicy { get; set; } = ViewClosePolicy.Hide();
         public bool ConfirmResult { get; set; } = true;
@@ -75,17 +178,38 @@ public sealed class WorkspaceViewControllerTests
         public int DomainStopCalls { get; private set; }
         public Action? DomainStopHook { get; set; }
 
+        private readonly Func<object>? _viewModelFactory;
+
         public Harness(params string[] viewTypeIds)
+            : this(DefaultPlacement.Docked, viewModelFactory: null, viewTypeIds)
         {
+        }
+
+        /// <summary>单视图 + 自定义 ViewModel 工厂（用于验证失败后的释放/重试）。</summary>
+        public Harness(string viewTypeId, Func<object> viewModelFactory)
+            : this(DefaultPlacement.Docked, viewModelFactory, new[] { viewTypeId })
+        {
+        }
+
+        /// <summary>显式指定默认承载方式：Detach 失败类用例必须是 Floating 才会走 Detach。</summary>
+        public Harness(DefaultPlacement placement, params string[] viewTypeIds)
+            : this(placement, viewModelFactory: null, viewTypeIds)
+        {
+        }
+
+        private Harness(DefaultPlacement placement, Func<object>? viewModelFactory, string[] viewTypeIds)
+        {
+            _viewModelFactory = viewModelFactory;
             foreach (var id in viewTypeIds)
             {
                 Registry.Register(new ViewDescriptor(
                     id, $"标题-{id}", "main", ViewCapability.None,
-                    ViewInstancePolicy.Single, DefaultPlacement.Docked,
+                    ViewInstancePolicy.Single, placement,
                     _ =>
                     {
                         FactoryCalls++;
-                        return new ViewInstance(new object(), new object());
+                        var viewModel = _viewModelFactory is null ? new object() : _viewModelFactory();
+                        return new ViewInstance(new object(), viewModel);
                     }));
             }
         }
@@ -209,6 +333,22 @@ public sealed class WorkspaceViewControllerTests
     {
         protected InMemoryWorkspaceDockHost Inner { get; } = new();
 
+        /// <summary>Detach 先真的脱离再抛异常，模拟宿主"已摘掉锚点但仍报错"。</summary>
+        public bool DetachThrows { get; set; }
+
+        /// <summary>Attach 直接失败，模拟视图接入宿主时出错。</summary>
+        public bool AttachThrows { get; set; }
+
+        public WorkspaceDockCloseResult CloseResultOverride { get; set; } = WorkspaceDockCloseResult.Closed;
+
+        public int AttachCalls { get; private set; }
+
+        /// <summary>由派生替身的 Close 累加（基类不实现 Close）。</summary>
+        public int CloseCalls { get; protected set; }
+
+        /// <summary>测试探针：是否已浮动（宿主具体实现，不在接口上）。</summary>
+        public bool IsFloating(string viewInstanceId) => Inner.IsFloating(viewInstanceId);
+
         public event Action<string>? CloseRequested
         {
             add => Inner.CloseRequested += value;
@@ -216,9 +356,17 @@ public sealed class WorkspaceViewControllerTests
         }
 
         public void Attach(string viewInstanceId, object view, object viewModel)
-            => Inner.Attach(viewInstanceId, view, viewModel);
+        {
+            AttachCalls++;
+            if (AttachThrows) throw new InvalidOperationException("attach failed");
+            Inner.Attach(viewInstanceId, view, viewModel);
+        }
 
-        public virtual void Detach(string viewInstanceId) => Inner.Detach(viewInstanceId);
+        public virtual void Detach(string viewInstanceId)
+        {
+            Inner.Detach(viewInstanceId);
+            if (DetachThrows) throw new InvalidOperationException("detach failed");
+        }
 
         public void Reattach(string viewInstanceId) => Inner.Reattach(viewInstanceId);
 
@@ -297,12 +445,25 @@ public sealed class WorkspaceViewControllerTests
     /// <summary>测试替身：Close 返回「内容仍保留」，用于验证控制器不完成移除。</summary>
     private sealed class ContentRetainingHost : HostProxy
     {
-        public int CloseCalls { get; private set; }
-
         public override WorkspaceDockCloseResult Close(string viewInstanceId)
         {
             CloseCalls++;
             return WorkspaceDockCloseResult.ContentRetained;
+        }
+    }
+
+    /// <summary>
+    /// Harness 使用的可配置宿主：Closed 时真的从内存宿主脱离；
+    /// ContentRetained 时保持挂载，符合「内容仍被宿主持有」的语义。
+    /// </summary>
+    private sealed class HarnessHost : HostProxy
+    {
+        public override WorkspaceDockCloseResult Close(string viewInstanceId)
+        {
+            CloseCalls++;
+            return CloseResultOverride == WorkspaceDockCloseResult.ContentRetained
+                ? WorkspaceDockCloseResult.ContentRetained
+                : Inner.Close(viewInstanceId);
         }
     }
 
