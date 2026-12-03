@@ -530,6 +530,13 @@ public sealed class AppShellDockShellTests
                 var series = vm.TraceViewer!.ChartViewModel.Series;
                 var seriesRef = series;
 
+                // 放一条曲线让 WpfPlot 物化，OnChartPlotLoaded 会把它的 Plot
+                // 注册到 VM；移动前后必须还是同一个 Plot（缩放/锚线/已绘数据都在其上）。
+                series.Add(MakeSeries("sig"));
+                WaitUntil(() => vm.TraceViewer.TryGetPlot("sig", out _), 5000);
+                vm.TraceViewer.TryGetPlot("sig", out var plotBefore).Should().BeTrue(
+                    "前置：曲线加载后视图必须已把 WpfPlot.Plot 注册给 VM");
+
                 shell.DockHost.Detach("traceviewer");
                 shell.DockHost.Reattach("traceviewer");
                 Pump();
@@ -538,6 +545,11 @@ public sealed class AppShellDockShellTests
                 shell.DockHost.GetViewModel("traceviewer").Should().BeSameAs(vm.TraceViewer);
                 vm.TraceViewer!.ChartViewModel.Series.Should().BeSameAs(seriesRef,
                     "移动不得重建 Series 集合");
+
+                vm.TraceViewer.TryGetPlot("sig", out var plotAfter).Should().BeTrue(
+                    "移动后曲线仍必须登记在 VM 上");
+                plotAfter.Should().BeSameAs(plotBefore,
+                    "移动不得重建 WpfPlot 的 Plot（会丢用户缩放与已绘数据）");
             }
             finally { shell.Close(); }
         });
@@ -746,10 +758,18 @@ public sealed class AppShellDockShellTests
                 view.QueueGuardedActionForTest(() => fitCalls++);
                 queue.Count.Should().Be(1);
 
+                // 正面对照：Remove 之前入队的动作必须真的能执行，否则后面的
+                // 「不执行」只是调度器没跑，不是 _disposed 守卫生效。
+                queue.Dequeue().Invoke();
+                fitCalls.Should().Be(1, "正面对照：Remove 前入队的拟合动作必须执行");
+
+                view.QueueGuardedActionForTest(() => fitCalls++);
+                queue.Count.Should().Be(1);
+
                 shell.ViewController!.TryClose("traceviewer", _ => true).Should().BeTrue();
                 while (queue.Count > 0) queue.Dequeue().Invoke();
 
-                fitCalls.Should().Be(0, "Remove 后已排队的拟合回调必须被 _disposed 守卫拦下");
+                fitCalls.Should().Be(1, "Remove 后已排队的拟合回调必须被 _disposed 守卫拦下");
             }
             finally { shell.Close(); }
         });
@@ -762,7 +782,25 @@ public sealed class AppShellDockShellTests
     {
         RunSta(() =>
         {
-            var shell = NewShellWithRealTraceViewer(NewStore());
+            var session = Substitute.For<ITraceSessionService>();
+            session.WatchedSignals.Returns(new ObservableCollection<WatchedSignalRow>());
+            session.SignalGroups.Returns(new ObservableCollection<WatchedSignalGroup>());
+            var registry = Substitute.For<ITraceSessionRegistry>();
+            registry.Sources.Returns(Array.Empty<TraceSource>());
+            var dbc = Substitute.For<DbcService>(NullLogger<DbcService>.Instance);
+            // 工厂调用计数：重试路径只允许做「清理性关闭」，不得再建第二个 VM。
+            var factoryCalls = 0;
+            var shell = NewShellWithRealTraceViewer(
+                NewStore(), session: session, registry: registry, dbc: dbc,
+                traceViewerFactory: () =>
+                {
+                    factoryCalls++;
+                    return new TraceViewerViewModel(
+                        session, registry, dbc, NullLogger<TraceViewerViewModel>.Instance,
+                        new TraceSessionLibrary(
+                            Path.Combine(Path.GetTempPath(), $"tv-{Guid.NewGuid():N}.tmtrace"),
+                            NullLogger<TraceSessionLibrary>.Instance));
+                });
             try
             {
                 ShowShell(shell);
@@ -775,6 +813,7 @@ public sealed class AppShellDockShellTests
 
                 vm.ShowTraceViewerCommand.Execute(null);
                 Pump();
+                factoryCalls.Should().Be(1, "首次物化只允许调用一次工厂");
 
                 shell.ViewController!.StateOf("traceviewer").Should().Be(ViewInstanceState.Failed);
                 shell.ViewController.FailureLeavesContentAttached("traceviewer").Should().BeTrue();
@@ -789,6 +828,7 @@ public sealed class AppShellDockShellTests
                 var factoryVm = vm.TraceViewer;
                 vm.ShowTraceViewerCommand.Execute(null);
                 Pump();
+                factoryCalls.Should().Be(1, "重试只做清理性关闭：不得再次调用视图工厂");
                 vm.TraceViewer.Should().BeSameAs(factoryVm);
             }
             finally { shell.Close(); }
@@ -953,9 +993,16 @@ public sealed class AppShellDockShellTests
                 SelectedRightTabIndex: 0,
                 DockLayoutJson: TraceViewerActiveAnchorJson()));
             var shell = NewShellWithRealTraceViewer(store);
+            // 宿主 Activate 开头会无条件回调该接缝（本身不抛错），用它记录真实激活顺序。
+            var activated = new List<string>();
+            shell.DockHostInitializedForTest = host => host.ActivateFailureForTest = activated.Add;
             try
             {
                 ShowShell(shell);
+
+                activated.Should().NotBeEmpty("前置：恢复过程中必须有视图被激活");
+                activated[0].Should().Be("traceviewer",
+                    "活动 anchor 必须是恢复后第一个被激活的视图，不能被 SelectedMainTabIndex 抢占");
 
                 var vm = (AppShellViewModel)shell.DataContext;
                 shell.ViewController!.StateOf("traceviewer").Should().Be(ViewInstanceState.Visible,
@@ -1034,6 +1081,8 @@ public sealed class AppShellDockShellTests
 
                 calls.Should().StartWith(["traceviewer"],
                     "第一候选必须真的 Materialize/Attach 并尝试 Activate 一次");
+                shell.DockHost!.GetView("traceviewer").Should().BeOfType<TraceViewerView>(
+                    "第一候选必须真的被挂载后才尝试 Activate；激活抛错不得回滚已挂载的真实视图");
                 shell.ViewController!.StateOf("traceviewer").Should().Be(ViewInstanceState.Visible,
                     "Activate 抛错不改控制器状态；正因如此不能用 Visible 短路");
                 shell.ViewController.StateOf("dbc").Should().Be(ViewInstanceState.Visible,

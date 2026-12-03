@@ -1,4 +1,6 @@
 using System.IO;
+using System.Text.RegularExpressions;
+using System.Xml.Linq;
 using FluentAssertions;
 using PeakCan.Host.App.Tests.Collections;
 
@@ -115,6 +117,48 @@ public class TraceViewerViewXamlTests
             "UserControl 宿主里 AncestorType=Window 会静默失绑，4 处必须改为本视图类型");
         xaml.Should().Contain("AncestorType={x:Type local:TraceViewerView}");
         xaml.Should().Contain("xmlns:local=\"clr-namespace:PeakCan.Host.App.Views\"");
+
+        // 结构守卫：上面两条字符串断言只证明「至少有一处」正确、且不含裸的
+        // AncestorType=Window；`AncestorType={x:Type Window}` / 带引号的标记扩展写法
+        // 都能绕过。这里解析 XAML，逐一规范化所有 RelativeSource 祖先绑定：
+        // 必须恰好 4 处，且每一处都限定为 local:TraceViewerView。
+        var ancestorTypes = doc.Descendants()
+            .SelectMany(e => e.Attributes())
+            .Select(a => a.Value)
+            .Where(v => v.Contains("RelativeSource", StringComparison.Ordinal))
+            .SelectMany(v => AncestorTypePattern.Matches(v)
+                .Select(m => NormalizeAncestorType(m.Groups["value"].Value)))
+            .ToList();
+
+        ancestorTypes.Should().HaveCount(4,
+            "4 处祖先绑定必须全部限定为 local:TraceViewerView；数量变化说明新增/删除绑定时漏了同步本守卫");
+        ancestorTypes.Should().OnlyContain(t => t == "local:TraceViewerView",
+            "UserControl 宿主里任何 RelativeSource 祖先绑定限定到 Window/其他类型都会静默失绑");
+    }
+
+    /// <summary>
+    /// 从 <c>RelativeSource</c> 标记扩展里提取 <c>AncestorType=</c> 的值。
+    /// 兼容裸类型名、<c>{x:Type T}</c>、以及带引号的标记扩展写法。
+    /// </summary>
+    private static readonly Regex AncestorTypePattern = new(
+        @"AncestorType\s*=\s*(?:'(?<value>[^']*)'|""(?<value>[^""]*)""|\{(?<value>[^{}]*)\}|(?<value>[^\s,}]+))",
+        RegexOptions.CultureInvariant);
+
+    private static string NormalizeAncestorType(string value)
+    {
+        var normalized = value.Trim();
+        if (normalized.Length >= 2
+            && ((normalized[0] == '\'' && normalized[^1] == '\'')
+                || (normalized[0] == '"' && normalized[^1] == '"')))
+        {
+            normalized = normalized[1..^1].Trim();
+        }
+        if (normalized.StartsWith('{') && normalized.EndsWith('}'))
+            normalized = normalized[1..^1].Trim();
+        const string TypePrefix = "x:Type ";
+        if (normalized.StartsWith(TypePrefix, StringComparison.Ordinal))
+            normalized = normalized[TypePrefix.Length..].Trim();
+        return normalized;
     }
 
     private static string? FindRepoRoot()

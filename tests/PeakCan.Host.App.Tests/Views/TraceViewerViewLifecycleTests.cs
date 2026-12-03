@@ -124,4 +124,53 @@ public sealed class TraceViewerViewLifecycleTests
             ran.Should().BeFalse("Dispose 后把 DataContext 置 null 不得复活回调守卫");
         });
     }
+
+    /// <summary>
+    /// 迟到的 Loaded：VM Dispose 后 WPF 仍可能把已经排队的 Loaded 消息投递给 WpfPlot。
+    /// 事件处理器必须自我早退，不能把 Plot / 完成回调重新登记到已脱离的视图上。
+    /// 用反射直调私有处理器（不新增生产接缝），并先做一次正常调用作为正面对照。
+    /// </summary>
+    [Fact]
+    public void Late_Loaded_After_Dispose_Does_Not_Reregister_Plot_Or_Completion()
+    {
+        RunSta(() =>
+        {
+            var vm = NewVm();
+            var view = new TraceViewerView(vm);
+            var source = new ProgressiveScatterSource();
+            var series = new TraceChartSeries(
+                "sig", "sig", "", new ScottPlot.Color(0, 120, 215), Plot: null,
+                XValues: Array.Empty<double>(), YValues: Array.Empty<double>(),
+                MinValue: 0, MaxValue: 1, IsFocused: false, IsCollapsed: false,
+                Source: new TraceSource("src", "Src", "src.asc",
+                    new ScottPlot.Color(), new ScottPlot.LineStyle()),
+                Signal: new PeakCan.HIL.Core.Dbc.Signal(
+                    "S", 0, 8, PeakCan.HIL.Core.Dbc.ByteOrder.LittleEndian,
+                    PeakCan.HIL.Core.Dbc.ValueType.Unsigned, 1.0, 0.0, 0, 255,
+                    "", Array.Empty<string>()),
+                ProgressiveSource: source);
+            var plot = new ScottPlot.WPF.WpfPlot { DataContext = series };
+            var loaded = typeof(TraceViewerView).GetMethod(
+                "OnChartPlotLoaded", BindingFlags.NonPublic | BindingFlags.Instance)!;
+            var loadedArgs = new object[] { plot, new RoutedEventArgs(FrameworkElement.LoadedEvent) };
+
+            // 正面对照：Dispose 之前的正常 Loaded 必须真的登记完成回调与 Plot。
+            loaded.Invoke(view, loadedArgs);
+            view.CompletedHandlerCountForTest.Should().Be(1,
+                "正面对照：正常 Loaded 必须登记完成回调，否则后面的『不登记』断言是空转");
+            vm.TryGetPlot(series.EffectiveKey, out _).Should().BeTrue(
+                "正面对照：正常 Loaded 必须把 WpfPlot.Plot 注册给 VM");
+
+            vm.Dispose();
+            view.CompletedHandlerCountForTest.Should().Be(0, "VM Dispose 后视图必须清空登记");
+
+            // 迟到的 Loaded（Dispose 之后才排到）：必须被 _disposed 守卫拦下。
+            loaded.Invoke(view, loadedArgs);
+
+            view.CompletedHandlerCountForTest.Should().Be(0,
+                "Dispose 后的迟到 Loaded 不得重新登记完成回调");
+            vm.TryGetPlot(series.EffectiveKey, out _).Should().BeFalse(
+                "Dispose 后的迟到 Loaded 不得把已脱离的 WpfPlot.Plot 重新注册到 VM");
+        });
+    }
 }

@@ -1776,6 +1776,8 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
         catch (Exception ex) when (DataContext is AppShellViewModel shell)
         {
             shell.StatusMessage = $"关闭浮动视图失败：{ex.Message}";
+            // 失败路径到此为止：不能继续跑成功路径的镜像同步。
+            return;
         }
 
         SyncRecordingPanelOpenFromController();

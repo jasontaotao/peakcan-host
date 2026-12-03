@@ -463,6 +463,9 @@ public partial class TraceViewerView : UserControl
     /// to the WpfPlot's internal Plot. Also wires the progressive fill RefreshCallback.</summary>
     private void OnChartPlotLoaded(object sender, RoutedEventArgs e)
     {
+        // 视图已释放（VM Dispose 后才排到的 Loaded）：不得重新登记曲线/完成回调，
+        // 否则闭包会重新钉住已脱离的 Plot。
+        if (_disposed) return;
         if (sender is not WpfPlot plot) return;
         if (plot.DataContext is not TraceChartSeries series) return;
         if (DataContext is not TraceViewerViewModel vm) return;
