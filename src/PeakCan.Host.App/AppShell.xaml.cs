@@ -292,6 +292,9 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
     public void Dispose()
     {
         DisposeWorkspaceContext();
+        // 迁移后不再有窗口 Closed 兜底：应用退出必须释放当前 transient VM，
+        // 否则 NM 后台任务、FileSystemWatcher、session 订阅与 AI 宿主都会泄漏。
+        (DataContext as AppShellViewModel)?.DisposeCurrentTraceViewer();
         GC.SuppressFinalize(this);
     }
 
@@ -962,6 +965,15 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
     {
         var typeId = _viewController?.ResolveTypeId(viewInstanceId);
 
+        if (string.Equals(typeId, "traceviewer", StringComparison.Ordinal))
+        {
+            // Remove 是唯一释放 VM 的位置：图表填充、NM watcher、session 订阅与 AI 宿主
+            // 都在 TraceViewerViewModel.Dispose 里清理。
+            if (DataContext is AppShellViewModel shellVm)
+                shellVm.DisposeCurrentTraceViewer();
+            return;
+        }
+
         // 7：ECU 编辑器只在宿主真正移除成功后结束会话。放在 DomainStop 阶段
         // 会在 Close 抛错但视图仍附着时提前清空内容（§2.4）。
         if (string.Equals(typeId, "ecu.editor", StringComparison.Ordinal))
@@ -1519,15 +1531,25 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
         if (_viewController is null) return;
         if (shell.ActiveViewInstanceId is not { Length: > 0 } instanceId) return;
 
+        bool closed;
         try
         {
             // policyOverride 必须传 null：让 ResolveClosePolicy 决定 Remove() 还是
             // RemoveWithStop()。传 Remove() 会绕过「最后一个 uds.* 要停 5 项」。
-            _viewController.TryClose(instanceId, ConfirmClose, policyOverride: null);
+            closed = _viewController.TryClose(instanceId, ConfirmClose, policyOverride: null);
         }
         catch (Exception ex)
         {
             ReportActivationFailure(instanceId, ex);
+            return;
+        }
+
+        // false = 未关闭（用户取消或关闭失败），只有 true 才执行成功后的同步动作；
+        // 关闭失败必须上报，不能把 false 当成功继续跑。
+        if (!closed)
+        {
+            if (_viewController.FailureReasonOf(instanceId) is { } reason)
+                shell.StatusMessage = $"关闭视图失败：{reason}";
             return;
         }
 
@@ -1566,10 +1588,27 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
     /// <summary>控制器状态事件 → 录制镜像。其他视图的状态变化与本镜像无关。</summary>
     private void OnViewStateChanged(string viewInstanceId)
     {
-        if (!string.Equals(
-                _viewController?.ResolveTypeId(viewInstanceId), "record", StringComparison.Ordinal))
+        var typeId = _viewController?.ResolveTypeId(viewInstanceId);
+
+        if (string.Equals(typeId, "traceviewer", StringComparison.Ordinal))
+        {
+            if (DataContext is not AppShellViewModel shellVm || _viewController is null) return;
+
+            var state = _viewController.StateOf(viewInstanceId);
+            shellVm.UpdateTraceViewerState(state);
+
+            // 内容已完全脱离（回滚 Close 成功 / 工厂失败）才释放当前 VM；
+            // 内容仍存活时保留实例，等重试清理，不能用占位或 Dispose 丢掉真实视图。
+            if (state == ViewInstanceState.Failed
+                && !_viewController.FailureLeavesContentAttached(viewInstanceId))
+            {
+                shellVm.DisposeCurrentTraceViewer();
+            }
             return;
-        SyncRecordingPanelOpenFromController();
+        }
+
+        if (string.Equals(typeId, "record", StringComparison.Ordinal))
+            SyncRecordingPanelOpenFromController();
     }
 
     /// <summary>把控制器里的录制视图可见性回写到工具栏镜像。</summary>
@@ -1596,7 +1635,16 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
 
         try
         {
-            _viewController.TryClose(viewInstanceId, ConfirmClose);
+            var closed = _viewController.TryClose(viewInstanceId, ConfirmClose);
+            if (!closed)
+            {
+                if (DataContext is AppShellViewModel shellVm
+                    && _viewController.FailureReasonOf(viewInstanceId) is { } reason)
+                {
+                    shellVm.StatusMessage = $"关闭浮动视图失败：{reason}";
+                }
+                return;
+            }
         }
         catch (Exception ex) when (DataContext is AppShellViewModel shell)
         {
@@ -1605,6 +1653,10 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
 
         SyncRecordingPanelOpenFromController();
     }
+
+    /// <summary>测试接缝：浮动窗 X 的真实事件源在库内部，测试无法直接触发。</summary>
+    internal void RaiseFloatingCloseForTest(string viewInstanceId)
+        => OnFloatingCloseRequested(viewInstanceId);
 
     /// <summary>激活停靠树里的视图（主区域与右栏共用同一条路径）。</summary>
     private void ActivateMainView(string viewInstanceIdOrTypeId)
@@ -1735,14 +1787,22 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
         if (_viewController is null) return;
         if (shell.ActiveTraceInstanceId is not { Length: > 0 } instanceId) return;
 
+        bool closed;
         try
         {
             // 显式移除：策略覆盖为 Remove，与「关闭按钮 = 隐藏」区分开（§3.6）。
-            _viewController.TryClose(instanceId, _ => true, ViewClosePolicy.Remove());
+            closed = _viewController.TryClose(instanceId, _ => true, ViewClosePolicy.Remove());
         }
         catch (Exception ex)
         {
             ReportActivationFailure(instanceId, ex);
+            return;
+        }
+
+        if (!closed)
+        {
+            if (_viewController.FailureReasonOf(instanceId) is { } reason)
+                shell.StatusMessage = $"移除追踪实例失败：{reason}";
             return;
         }
 
@@ -1855,6 +1915,12 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
         // （Materialize 对 Visible 直接返回，再也不会恢复）。
         var failed = _viewController?.StateOf(viewTypeId) == ViewInstanceState.Failed;
         if (!failed) return;
+
+        if (_viewController?.FailureLeavesContentAttached(viewTypeId) == true)
+        {
+            // 真实 View 仍在宿主里：占位会把它永久遮住，重试也无法恢复。
+            return;
+        }
 
         // §5.2：失败必须在**原位置**可见，而不是只留一条会被下一次激活覆盖的状态栏消息。
         // 占位是临时内容：下次 Activate 走 Failed → 重试路径时，宿主识别

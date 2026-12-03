@@ -21,6 +21,8 @@ using PeakCan.Host.App.Services;
 using PeakCan.Host.App.Services.HilPanel;
 using PeakCan.Host.App.Services.MultiFrame;
 using PeakCan.Host.App.Services.Scripting;
+using PeakCan.Host.App.Services.ChatTools;
+using PeakCan.Host.App.Services.Nm;
 using PeakCan.Host.App.Services.Trace;
 using PeakCan.Host.App.Services.Ui;
 using PeakCan.Host.App.Services.Uds;
@@ -35,6 +37,7 @@ using PeakCan.Host.App.ViewModels.Uds;
 using PeakCan.Host.App.ViewModels.Xcp;
 using PeakCan.Host.App.Views;
 using PeakCan.Host.App.Views.Bench;
+using PeakCan.Host.App.Workspace.Context;
 using PeakCan.Host.App.Workspace.Docking;
 using PeakCan.Host.App.Workspace.Registry;
 using PeakCan.Host.App.Workspace.Wpf;
@@ -366,6 +369,122 @@ public sealed class AppShellDockShellTests
                         Path.Combine(Path.GetTempPath(), $"tv-{Guid.NewGuid():N}.tmtrace"),
                         NullLogger<TraceSessionLibrary>.Instance))));
         return NewShell(store, vm);
+    }
+
+    // ---- 第 8 批：TraceViewer 工作区视图生命周期 ----
+
+    [Fact]
+    public void TraceViewer_First_Open_Floats_With_The_Catalog_Title()
+    {
+        RunSta(() =>
+        {
+            var shell = NewShellWithRealTraceViewer(NewStore());
+            try
+            {
+                ShowShell(shell);
+                var vm = shell.DataContext as AppShellViewModel;
+                vm!.ShowTraceViewerCommand.Execute(null);
+                Pump();
+
+                shell.ViewController!.StateOf("traceviewer").Should().Be(ViewInstanceState.Visible);
+                var anchorable = FindAnchorable(shell.MainDock, "traceviewer");
+                anchorable.Title.Should().Be("追踪查看器");
+                anchorable.IsFloating.Should().BeTrue("首次菜单打开默认浮动");
+                shell.DockHost!.GetViewModel("traceviewer").Should().BeSameAs(vm.TraceViewer);
+            }
+            finally { shell.Close(); }
+        });
+    }
+
+    [Fact]
+    public void TraceViewer_Remove_Disposes_The_Vm_And_Detaches_The_Ai_Host()
+    {
+        RunSta(() =>
+        {
+            var ai = AppShellViewModelTests.NewAiConversationVm();
+            var session = Substitute.For<ITraceSessionService>();
+            session.WatchedSignals.Returns(new ObservableCollection<WatchedSignalRow>());
+            session.SignalGroups.Returns(new ObservableCollection<WatchedSignalGroup>());
+            var registry = Substitute.For<ITraceSessionRegistry>();
+            registry.Sources.Returns(Array.Empty<TraceSource>());
+            var dbc = Substitute.For<DbcService>(NullLogger<DbcService>.Instance);
+            var nm = new NmAnalysisService(registry, session, dbc);
+            var toolContext = new TraceChatToolContext(session, registry, dbc, nm);
+            TraceViewerViewModel? created = null;
+            var shellVm = AppShellViewModelTests.NewVm(traceViewerFactory: () =>
+            {
+                created = new TraceViewerViewModel(
+                    session, registry, dbc, NullLogger<TraceViewerViewModel>.Instance,
+                    new TraceSessionLibrary(Path.Combine(Path.GetTempPath(), $"tv-{Guid.NewGuid():N}.tmtrace"),
+                        NullLogger<TraceSessionLibrary>.Instance),
+                    aiConversation: ai, chatToolContext: toolContext);
+                return created;
+            });
+            var shell = NewShell(NewStore(), shellVm);
+            try
+            {
+                ShowShell(shell);
+                shellVm.ShowTraceViewerCommand.Execute(null);
+                Pump();
+                created.Should().NotBeNull();
+                toolContext.CurrentTraceViewHost.Should().BeSameAs(created);
+
+                shell.ViewController!.TryClose("traceviewer", _ => true).Should().BeTrue();
+                Pump();
+
+                shell.ViewController.StateOf("traceviewer").Should().Be(ViewInstanceState.Removed);
+                shellVm.TraceViewer.Should().BeNull();
+                created!.IsDisposedForTest.Should().BeTrue();
+                toolContext.CurrentTraceViewHost.Should().BeNull();
+            }
+            finally { shell.Close(); }
+        });
+    }
+
+    [Fact]
+    public void TraceViewer_AppShell_Dispose_Disposes_The_Vm()
+    {
+        RunSta(() =>
+        {
+            var shell = NewShellWithRealTraceViewer(NewStore());
+            try
+            {
+                ShowShell(shell);
+                var vm = (AppShellViewModel)shell.DataContext;
+                vm.ShowTraceViewerCommand.Execute(null);
+                Pump();
+                var traceViewer = vm.TraceViewer;
+                traceViewer.Should().NotBeNull();
+
+                shell.Dispose();
+
+                traceViewer!.IsDisposedForTest.Should().BeTrue(
+                    "迁移后不再有窗口 Closed 兜底，应用退出必须释放 transient VM");
+                vm.TraceViewer.Should().BeNull();
+                shell.Invoking(s => s.Dispose()).Should().NotThrow("Dispose 必须幂等");
+            }
+            finally { shell.Close(); }
+        });
+    }
+
+    [Fact]
+    public void TraceViewer_Reports_OfflineReadOnly_At_The_Top()
+    {
+        RunSta(() =>
+        {
+            var shell = NewShellWithRealTraceViewer(NewStore());
+            try
+            {
+                ShowShell(shell);
+                var vm = (AppShellViewModel)shell.DataContext;
+                vm.ShowTraceViewerCommand.Execute(null);
+                Pump();
+
+                vm.ActiveDataSource.Should().Be(ViewDataSource.OfflineReadOnly);
+                vm.MeasurementStatusText.Should().Contain("离线只读");
+            }
+            finally { shell.Close(); }
+        });
     }
 
     // ---- 4e-4：UDS 离线报告的源生命周期 ----

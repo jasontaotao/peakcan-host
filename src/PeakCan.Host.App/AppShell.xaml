@@ -130,7 +130,7 @@
                 </MenuItem>
                 <MenuItem Header="紧凑表格(_D)" IsCheckable="True"
                           IsChecked="{Binding IsCompactTables, Mode=TwoWay}" />
-                <MenuItem Header="追踪查看器(_V)…" Command="{Binding ShowTraceViewerCommand}" />
+                <MenuItem Header="追踪查看器(_V)" Command="{Binding ShowTraceViewerCommand}" />
                 <MenuItem Header="ECU 脚本编辑器(_E)" Command="{Binding ShowEcuScriptEditorCommand}" />
                 <MenuItem Header="批量发送(_M)..." Command="{Binding OpenMultiFrameCommand}" />
             </MenuItem>
