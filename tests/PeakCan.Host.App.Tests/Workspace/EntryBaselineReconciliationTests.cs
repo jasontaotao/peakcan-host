@@ -412,8 +412,8 @@ public sealed class EntryBaselineReconciliationTests
             aiVm: AppShellViewModelTests.NewAiConversationVm());
         var known = catalog.All.Select(d => d.ViewTypeId).ToHashSet(StringComparer.Ordinal);
 
-        // D1：只对 migrated 条目做目录校验。pending 的 7 个视图本批尚未注册，
-        // 其约束由 Pending_Entries_... 测试保证（newLocation 未改名 + currentLocation 有值）。
+        // D1：只对 migrated 条目做目录校验。8a 完成后 pending 归零
+        // （Pending_Entries_Are_Empty 守卫）；wontfix 仍是合法状态，但不对目录作要求。
         var baseline = EntryBaselineStore.Load(EntryMapJson);
         var migratedViewIds = baseline
             .Where(e => e.MigrationStatus == "migrated")
@@ -439,9 +439,11 @@ public sealed class EntryBaselineReconciliationTests
             "record",
             // 7：HIL 与 ECU 编辑器从独立窗口迁入工作区浮动视图。
             "hil", "ecu.editor",
+            // 8a：TraceViewer 从独立窗口迁入工作区浮动视图。
+            "traceviewer",
         ];
         known.Should().BeEquivalentTo(expectedViewIds,
-            "生产形状的视图目录恰好是 21 个已注册视图（含 XCP、UDS 6、AI、Bench、MultiFrame、Record、HIL、ECU Editor）");
+            "生产形状的视图目录恰好是 22 个已注册视图（含 XCP、UDS 6、AI、Bench、MultiFrame、Record、HIL、ECU Editor、TraceViewer）");
 
         // 4b 裁决：不要求每个视图都有一条自己的入口记录。
         // UDS 6 个视图在旧外壳里共用「UDS 诊断」一个菜单 + 一个窗口，
@@ -451,7 +453,7 @@ public sealed class EntryBaselineReconciliationTests
         // 反向检查（基线指向的视图必须存在）+ Every_Catalog_View_Has_A_Menu_Entry。
         migratedViewIds.Should().Contain(
             ["dbc", "replay", "script", "send", "signal.data", "signal.graphics", "stats", "trace",
-             "xcp.realtime", "uds.session", "bench", "multiframe", "hil", "ecu.editor"],
+             "xcp.realtime", "uds.session", "bench", "multiframe", "hil", "ecu.editor", "traceviewer"],
             "这些视图在旧外壳里各有独立入口，必须有 migrated 记录，否则循环空转");
 
         foreach (var raw in migratedViewIds)
@@ -470,8 +472,8 @@ public sealed class EntryBaselineReconciliationTests
         // 打不开它，而所有测试照绿。这条守卫补上单向检查：
         // 目录里的每个视图，XAML 菜单里必须有打开它的命令。
         //
-        // 不检查反方向：菜单里还有 UDS/HIL/台架/编辑器/多帧/追踪查看器等
-        // 窗口类入口，它们还不是停靠视图（后续批次），目录里本来就没有。
+        // 不检查反方向：菜单里还有连接、最近会话等非视图命令，
+        // 目录里本来就没有，不为它们编造视图记录。
         var catalog = WorkspaceViewCatalog.Build(AppShellViewModelTests.NewVm(xcpVm: new XcpViewModel()),
             aiVm: AppShellViewModelTests.NewAiConversationVm());
 
@@ -520,6 +522,8 @@ public sealed class EntryBaselineReconciliationTests
             // 7：窗口入口迁为工作区视图后，菜单命令仍必须能到达。
             ["hil"] = "ShowHilCommand",
             ["ecu.editor"] = "ShowEcuScriptEditorCommand",
+            // 8a：追踪查看器从独立窗口迁为浮动工作区视图。
+            ["traceviewer"] = "ShowTraceViewerCommand",
         };
 
         var missing = new List<string>();
@@ -548,34 +552,32 @@ public sealed class EntryBaselineReconciliationTests
     }
 
     [Fact]
-    public void Pending_Entries_Keep_Their_View_Target_And_Record_Current_Location()
+    public void Pending_Entries_Are_Empty()
     {
         var baseline = EntryBaselineStore.Load(EntryMapJson);
-        var pending = baseline.Where(e => e.MigrationStatus == "pending").ToList();
+        baseline.Should().NotBeEmpty();
+        baseline.Where(e => e.MigrationStatus == "pending").Should().BeEmpty(
+            "8a 完成后入口基线不得再有 pending；wontfix 仍合法");
+    }
 
-        // D4 守卫：MigrationStatus 字段缺失或全填 migrated 时集合为空，
-        // 下面的 foreach 一次都不执行，测试会恒绿。
-        // 这里**不钉死条数**：pending 的条数取决于未迁视图各有几个入口，
-        // 后续批次迁走一个视图或把它标成 wontfix，精确计数就会变成假红。
-        // 真正的不变量在下面：每条 pending 都保留 view:* 最终目标并记录现状。
-        pending.Should().NotBeEmpty("pending 集合为空时本测试恒真，无法证明任何事");
+    [Fact]
+    public void Wontfix_Entries_Keep_Their_View_Target_And_Record_Current_Location()
+    {
+        var baseline = EntryBaselineStore.Load(EntryMapJson);
+        var wontfix = baseline.Where(e => e.MigrationStatus == "wontfix").ToList();
 
-        // 评审 B7：不得把 view:* 改名 command:* 来"修对账"——那会丢最终目标。
-        foreach (var entry in pending)
+        // spec §9.4 三态里的 pending 在 8a 后归零（Pending_Entries_Are_Empty 守卫）；
+        // wontfix 仍是合法状态。一旦某条入口被标为 wontfix，它同样必须保留最终
+        // 视图目标并记录现状。当前基线没有 wontfix 条目，本循环空转是预期的——
+        // 三态合法性由 Every_Entry_Has_A_Migration_Status_And_Current_Location 兜底。
+        foreach (var entry in wontfix)
         {
             entry.NewLocation.Should().StartWith("view:",
-                $"'{entry.OldEntryId}' 标为 pending 但 newLocation 不是视图——"
+                $"'{entry.OldEntryId}' 标为 wontfix 但 newLocation 不是视图——"
                 + "最终目标必须保留，现状用 currentLocation 记录（§9.4）");
             entry.CurrentLocation.Should().NotBeNullOrWhiteSpace(
-                $"'{entry.OldEntryId}' 标为 pending 必须给出当前归属");
+                $"'{entry.OldEntryId}' 标为 wontfix 必须给出当前归属");
         }
-
-        // **不钉死 pending 覆盖哪些视图 id**：后续批次迁走一个视图或把它标成
-        // wontfix，精确集合就会变成假红——与已撤掉的 HaveCount(14) 同一类错误。
-        // 这里只要求 pending 至少指向一个最终目标视图；单条的 view:* 形状由上面循环保证。
-        pending.Select(e => e.NewLocation["view:".Length..].Split('#')[0])
-            .Distinct(StringComparer.Ordinal)
-            .Should().NotBeEmpty("pending 必须至少声明一个最终目标视图");
 
         // 6b 实测裁决：record 已从「工具栏开关 + 底部停靠面板」迁为右栏工作区视图。
         // 旧的 IsChecked 属性入口标 sourceRetired，只保留为镜像；快捷键与工具栏命令
@@ -584,10 +586,6 @@ public sealed class EntryBaselineReconciliationTests
             .CurrentLocation.Should().Be("view:record");
         baseline.Single(e => e.OldEntryId == "key:Control+R")
             .CurrentLocation.Should().Be("view:record#toggle");
-
-        // 其余 pending 窗口入口：现状就是 id 里的那个 WindowKey。
-        foreach (var entry in pending.Where(e => e.OldEntryId.StartsWith("window:", StringComparison.Ordinal)))
-            entry.CurrentLocation.Should().Be(entry.OldEntryId);
     }
 
     [Fact]
@@ -607,9 +605,10 @@ public sealed class EntryBaselineReconciliationTests
             "每条入口都要记录它当前真实所在");
 
         // 覆盖性守卫：入口一条都不能漏。上面两条 OnlyContain 只证明"每条的取值合法"，
-        // 若整个文件被误清空或整体重标，它们仍可能通过；这里钉住条目总数与"两种主要状态
-        // 都真实存在"。**不钉死各状态的精确条数**——`wontfix` 是 spec 允许的合法状态，
+        // 若整个文件被误清空或整体重标，它们仍可能通过；这里钉住条目总数与 migrated
+        // 的真实存在。**不钉死各状态的精确条数**——`wontfix` 是 spec 允许的合法状态，
         // 后续批次把某个入口改成 wontfix 时，精确计数会变成假红（本测试第一版就犯了这个错）。
+        // pending 在 8a 后必须为空，由 Pending_Entries_Are_Empty 单独守卫。
         // 2a：Signal 拆分后新增 cmd:ShowSignalGraphics 一条，73 → 74。
         // 2c：Trace 多实例新增 cmd:AddTraceInstance / cmd:RemoveActiveTraceInstance，74 → 76。
         // 3a/3b：工具栏新增全局 cmd:StartMeasurement / cmd:StopMeasurement，76 → 78。
@@ -622,8 +621,6 @@ public sealed class EntryBaselineReconciliationTests
         baseline.Should().HaveCount(88, "入口基线是 88 条机器可读记录（§9.4），增删必须同步改这里");
         baseline.Should().Contain(e => e.MigrationStatus == "migrated",
             "必须至少有一条已迁入记录，否则 migrated 相关断言全部空转");
-        baseline.Should().Contain(e => e.MigrationStatus == "pending",
-            "必须至少有一条待迁入记录，否则 pending 相关断言全部空转");
     }
 
     [Fact]

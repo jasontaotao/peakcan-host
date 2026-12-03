@@ -54,14 +54,14 @@ public sealed class WindowStateStoreTests : IDisposable
         // Arrange
         var path = NewPath();
         var first = NewStore(path);
-        first.Set(WindowKey.TraceViewer, new WindowStateDto(10, 20, 1200, 800, "Maximized"));
+        first.Set(WindowKey.MultiFrame, new WindowStateDto(10, 20, 1200, 800, "Maximized"));
 
         // Act — fresh instance, LoadAsync, observe the same state.
         var second = NewStore(path);
         await second.LoadAsync(CancellationToken.None);
 
         // Assert
-        var state = second.Get(WindowKey.TraceViewer);
+        var state = second.Get(WindowKey.MultiFrame);
         state.Should().NotBeNull();
         state!.Left.Should().Be(10);
         state.Top.Should().Be(20);
@@ -77,7 +77,7 @@ public sealed class WindowStateStoreTests : IDisposable
         var store = NewStore(NewPath());
 
         // Assert
-        store.Get(WindowKey.TraceViewer).Should().BeNull();
+        store.Get(WindowKey.MultiFrame).Should().BeNull();
     }
 
     [Fact]
@@ -126,16 +126,16 @@ public sealed class WindowStateStoreTests : IDisposable
     {
         // Arrange
         var store = NewStore(NewPath());
-        store.Set(WindowKey.TraceViewer, new WindowStateDto(1, 2, 1100, 700, "Normal"));
-        store.Set(WindowKey.MultiFrame, new WindowStateDto(3, 4, 900, 600, "Normal"));
+        store.Set(WindowKey.MultiFrame, new WindowStateDto(1, 2, 1100, 700, "Normal"));
+        store.Set(WindowKey.BenchPanel, new WindowStateDto(3, 4, 900, 600, "Normal"));
 
-        // Act — overwrite TraceViewer, leave Hil untouched.
-        store.Set(WindowKey.TraceViewer, new WindowStateDto(5, 6, 1150, 720, "Maximized"));
+        // Act — overwrite MultiFrame, leave BenchPanel untouched.
+        store.Set(WindowKey.MultiFrame, new WindowStateDto(5, 6, 1150, 720, "Maximized"));
 
         // Assert
-        store.Get(WindowKey.TraceViewer).Should().BeEquivalentTo(
-            new WindowStateDto(5, 6, 1150, 720, "Maximized"));
         store.Get(WindowKey.MultiFrame).Should().BeEquivalentTo(
+            new WindowStateDto(5, 6, 1150, 720, "Maximized"));
+        store.Get(WindowKey.BenchPanel).Should().BeEquivalentTo(
             new WindowStateDto(3, 4, 900, 600, "Normal"));
     }
 
@@ -158,5 +158,28 @@ public sealed class WindowStateStoreTests : IDisposable
         var state = reloaded.Get(WindowKey.AppShell);
         state.Should().NotBeNull();
         state!.Width.Should().Be(1280);
+    }
+
+    [Fact]
+    public async Task Load_WhenJsonContainsTraceViewerKey_TreatsItAsOrphan()
+    {
+        // 8a：WindowKey.TraceViewer 已退役，但旧 window-state.json 里可能仍留着
+        // 同名键。它必须被当作惰性数据读入，不能连累整个文件解析失败。
+        var path = NewPath();
+        File.WriteAllText(path, """
+        {
+          "version": "window-state/v1",
+          "windows": {
+            "TraceViewer": { "left": 1, "top": 2, "width": 1200, "height": 800, "state": "Normal" },
+            "AppShell": { "left": 0, "top": 0, "width": 1280, "height": 720, "state": "Normal" }
+          }
+        }
+        """);
+        var store = NewStore(path);
+
+        await store.LoadAsync(CancellationToken.None);
+
+        store.Get(WindowKey.AppShell).Should().NotBeNull("旧键只是惰性数据，不得让整个文件解析失败");
+        // TraceViewer 已不是合法枚举值；Get 只能通过现有 key 查询，故断言其它键可读即可。
     }
 }

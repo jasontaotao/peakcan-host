@@ -94,11 +94,11 @@ public sealed class WindowHostServiceTests : IDisposable
         {
             var host = new WindowHostService();
 
-            host.Show(WindowKey.TraceViewer, () => new Window());
+            host.Show(WindowKey.MultiFrame, () => new Window());
 
             host.OpenWindows.Should().HaveCount(1);
-            host.OpenWindows[0].Key.Should().Be(WindowKey.TraceViewer);
-            host.OpenWindows[0].DisplayName.Should().Be("追踪查看器");
+            host.OpenWindows[0].Key.Should().Be(WindowKey.MultiFrame);
+            host.OpenWindows[0].DisplayName.Should().Be("批量发送");
         });
     }
 
@@ -166,14 +166,14 @@ public sealed class WindowHostServiceTests : IDisposable
         RunSta(() =>
         {
             var host = new WindowHostService();
-            host.Show(WindowKey.TraceViewer, () => new Window());
+            host.Show(WindowKey.MultiFrame, () => new Window());
             var entry = host.OpenWindows[0];
             entry.IsActive.Should().BeFalse();
 
-            host.SetActive(WindowKey.TraceViewer, true);
+            host.SetActive(WindowKey.MultiFrame, true);
 
             entry.IsActive.Should().BeTrue();
-            host.SetActive(WindowKey.TraceViewer, false);
+            host.SetActive(WindowKey.MultiFrame, false);
             entry.IsActive.Should().BeFalse();
         });
     }

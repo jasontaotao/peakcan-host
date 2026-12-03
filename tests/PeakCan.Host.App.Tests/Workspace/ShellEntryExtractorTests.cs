@@ -61,11 +61,11 @@ public sealed class ShellEntryExtractorTests
     private const string ViewSwitch = """
 private void ShowTraceViewer()
 {
-    var win = _windowHost.Show(WindowKey.TraceViewer, () => new TraceViewerWindow());
+    ViewActivated?.Invoke("traceviewer");
 }
 private void ShowBench()
 {
-    var win = _windowHost.Show(WindowKey.BenchPanel, () => new BenchPanelWindow());
+    var win = _windowHost.Show(WindowKey.MultiFrame, () => new MultiFrameSendWindow());
 }
 """;
 
@@ -100,8 +100,10 @@ RightTabs = new[]
         entries.Should().Contain(e => e.OldEntryId == "cmd:OpenMultiFrame" && e.EntryKind == "menu");
         entries.Should().Contain(e => e.OldEntryId == "cmd:Connect" && e.EntryKind == "toolbar");
         entries.Should().Contain(e => e.OldEntryId == "cmd:IsRecordingPanelOpen" && e.EntryKind == "toolbar");
-        entries.Should().Contain(e => e.OldEntryId == "window:TraceViewer" && e.EntryKind == "window");
-        entries.Should().Contain(e => e.OldEntryId == "window:BenchPanel" && e.EntryKind == "window");
+        // 8a：窗口提取器仍要有真实覆盖（用仍存在的 WindowKey.MultiFrame），
+        // 同时证明旧 TraceViewer 窗口入口已从源码消失。
+        entries.Should().Contain(e => e.OldEntryId == "window:MultiFrame" && e.EntryKind == "window");
+        entries.Should().NotContain(e => e.OldEntryId == "window:TraceViewer");
     }
 
     [Fact]

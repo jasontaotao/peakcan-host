@@ -577,11 +577,9 @@ public class AppHostBuilderTests
         first.Should().NotBeSameAs(second,
             "TraceViewerViewModel is registered as transient — each resolve returns a fresh window-scoped VM");
 
-        // TraceViewerView is intentionally NOT DI-registered — WPF Window
-        // ctor requires STA, and AppShellViewModel owns the lazy cached
-        // _traceViewerView field (matches ShowReplayCommand precedent).
-        // Resolving it from the IServiceProvider would throw on test
-        // MTA threads. This negative assertion pins that decision.
+        // TraceViewerView 由目录工厂按需 new（UserControl），不注册进 DI；
+        // TraceViewerViewModel 仍是 transient，由壳的 CreateTraceViewerViewModel 解析。
+        // This negative assertion pins that decision.
         host.Services.GetService<TraceViewerView>().Should().BeNull(
             "TraceViewerView is not DI-registered — the AppShell lazy-show pattern is the integration point");
     }

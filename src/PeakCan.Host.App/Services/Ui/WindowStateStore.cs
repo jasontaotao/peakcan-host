@@ -14,7 +14,8 @@ namespace PeakCan.Host.App.Services.Ui;
 public enum WindowKey
 {
     AppShell,
-    TraceViewer,
+    // 8a：TraceViewer 已迁入工作区视图；旧 window-state.json 里的同名键
+    // 读入后无人查询，自然失效。
     // 4b：UDS 已迁入工作区停靠视图，不再有独立窗口，因此没有 Uds 键。
     // 7：HIL / ECU 脚本编辑器已迁入工作区视图，同样移除键；
     // 旧存档里的同名条目读进来后无人查询，自然失效。

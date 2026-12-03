@@ -308,9 +308,9 @@
       "entryKind": "menu",
       "newLocation": "view:traceviewer",
       "ownerSpec": "total",
-      "verification": "AppShellViewModelTests",
-      "currentLocation": "window:TraceViewer",
-      "migrationStatus": "pending"
+      "verification": "AppShellViewModelTests.ShowTraceViewerCommand_Activates_The_TraceViewer_View",
+      "currentLocation": "view:traceviewer",
+      "migrationStatus": "migrated"
     },
     {
       "oldEntryId": "cmd:ShowUds",
@@ -762,9 +762,10 @@
       "entryKind": "window",
       "newLocation": "view:traceviewer",
       "ownerSpec": "total",
-      "verification": "AppShellViewModelTests",
-      "currentLocation": "window:TraceViewer",
-      "migrationStatus": "pending"
+      "verification": "AppShellViewModelTests.ShowTraceViewerCommand_Activates_The_TraceViewer_View",
+      "currentLocation": "view:traceviewer",
+      "migrationStatus": "migrated",
+      "sourceRetired": true
     },
     {
       "oldEntryId": "window:Uds",
