@@ -12,6 +12,7 @@ using PeakCan.Host.App.Services.Trace;
 using PeakCan.Host.App.Services.Ui;
 using PeakCan.Host.App.ViewModels;
 using PeakCan.Host.App.ViewModels.Uds;
+using PeakCan.Host.App.Workspace.Docking;
 using PeakCan.Host.App.Composition.Converters;
 using PeakCan.Host.App.Tests.Collections;
 using PeakCan.Host.App.Views;
@@ -46,10 +47,10 @@ namespace PeakCan.Host.App.Tests.ViewModels;
 /// in tests by NSubstitute.
 /// <para>
 /// v3.x (会话状态剥离 Task 2): Open/OpenRecent 命令改走
-/// <see cref="ITraceSessionService"/>；Save 命令从缓存窗口取 VM。Save 的
-/// "窗口已打开" 分支需要构造真实 <see cref="TraceViewerView"/>（引用 App.xaml
-/// 的 BoolToVis / ColorToBrush 资源），故加入 <see cref="WpfAppTestCollection"/>
-/// 以与其它创建 WPF Application 的测试类串行化。
+/// <see cref="ITraceSessionService"/>。Save 命令在 TraceViewer 工作台迁移后
+/// 从壳持有的当前 VM（<c>TraceViewer</c> + <c>TraceViewerUsable</c>）取状态，
+/// 不再查询 <c>WindowHost</c> 缓存；三个保存用例覆盖未物化/对话框期间移除/
+/// 已物化三条路径。
 /// </para>
 /// </summary>
 [Collection(WpfAppTestCollection.Name)]
@@ -101,15 +102,16 @@ public sealed class AppShellViewModelMessageBoxPromptTests : IDisposable
     private sealed class StubFileDialogService : PeakCan.HIL.Core.IFileDialogService
     {
         public string StubPath { get; set; } = string.Empty;
+        public int SaveDialogCalls { get; private set; }
+        public Action? OnShowSave { get; set; }
         public string ShowOpenDialog(string filter) => StubPath;
         public string? ShowSaveDialog(string filter, string? defaultExt, string? initialDirectory)
-            => StubPath;
+        {
+            SaveDialogCalls++;
+            OnShowSave?.Invoke();
+            return StubPath;
+        }
     }
-
-    private static TraceSessionLibrary NewFakeSessionLibrary() =>
-        new TraceSessionLibrary(
-            Path.Combine(Path.GetTempPath(), $"tmtrace-vm-{Guid.NewGuid():N}.tmtrace"),
-            NullLogger<TraceSessionLibrary>.Instance);
 
     private static TraceSessionLibrary NewRealSessionLibrary(string path) =>
         new TraceSessionLibrary(path, NullLogger<TraceSessionLibrary>.Instance);
@@ -123,7 +125,8 @@ public sealed class AppShellViewModelMessageBoxPromptTests : IDisposable
     private static AppShellViewModel MakeVm(
         IMessageBoxPrompt prompt,
         IFileDialogService fileDialogs,
-        ITraceSessionService session)
+        ITraceSessionService session,
+        Func<TraceViewerViewModel>? traceViewerFactory = null)
     {
         var isoTp = new IsoTpLayer(new CanIdConfig { RequestId = 0x7E0, ResponseId = 0x7E8 }, _ => { });
         var udsClient = new UdsClient(isoTp);
@@ -173,7 +176,7 @@ public sealed class AppShellViewModelMessageBoxPromptTests : IDisposable
             // v3.x (会话状态剥离 Task 2): 会话命令走 service 替身；窗口 VM 工厂
             // 本测试不触发（ShowTraceViewerCommand 不执行）。
             session,
-            () => Substitute.For<TraceViewerViewModel>(),
+            traceViewerFactory ?? (() => Substitute.For<TraceViewerViewModel>()),
             new PeakCan.Host.App.Services.Trace.RecentSessionsService(
                 NullLogger<PeakCan.Host.App.Services.Trace.RecentSessionsService>.Instance,
                 recentTemp),
@@ -323,135 +326,90 @@ public sealed class AppShellViewModelMessageBoxPromptTests : IDisposable
             Arg.Any<Window?>());
     }
 
-    /// <summary>
-    /// Run <paramref name="body"/> on an STA thread (WPF Window ctor +
-    /// Application require STA). Mirrors AppShellViewModelTests.RunSta.
-    /// </summary>
-    private static void RunSta(Action body)
-    {
-        if (System.Threading.Thread.CurrentThread.GetApartmentState() == System.Threading.ApartmentState.STA)
-        {
-            body();
-            return;
-        }
-        Exception? caught = null;
-        var thread = new System.Threading.Thread(() =>
-        {
-            try { body(); }
-            catch (Exception ex) { caught = ex; }
-        });
-        thread.SetApartmentState(System.Threading.ApartmentState.STA);
-        thread.Start();
-        thread.Join(TimeSpan.FromSeconds(30));
-        if (thread.IsAlive)
-            throw new TimeoutException("STA thread did not complete within 30 s — likely a WPF dispatcher deadlock");
-        if (caught is not null) throw caught;
-    }
-
-    /// <summary>
-    /// 清理历史泄漏的 WPF <see cref="Application"/>，并复位 .NET 10 WPF 的
-    /// AppDomain 级创建守卫（<c>_appCreatedInThisAppDomain</c>）。
-    /// <see cref="LeakedApplicationReset"/> 只清 <c>_appInstance</c>
-    /// （Application.Current），不清该布尔守卫——若不复位，本 AppDomain 内
-    /// 无法再创建第二个 Application（Save-with-window 用例需要新建）。
-    /// </summary>
-    private static void ResetAppDomainApplicationGuard()
-    {
-        LeakedApplicationReset.CleanupLeakedApplication();
-        typeof(Application).GetField("_appCreatedInThisAppDomain",
-            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)
-            ?.SetValue(null, false);
-    }
-
     [Fact]
-    public async Task SaveSessionAsync_WithNoTraceViewerWindow_ShowsGuidance_AndDoesNotSave()
+    public async Task SaveSessionAsync_WithoutTraceViewer_PromptsToOpenTheView()
     {
-        // v3.x (会话状态剥离 Task 2): SaveSessionAsync 需要从缓存窗口拿 VM。
-        // 窗口未打开（_traceViewerView 为 null）→ 提示用户先打开 Trace Viewer，
-        // 不执行保存（不会写 .tmtrace bundle 文件）。
         var session = Substitute.For<ITraceSessionService>();
         var prompt = Substitute.For<IMessageBoxPrompt>();
         prompt.ShowInformationAsync(
                 Arg.Any<string>(), Arg.Any<string>(), Arg.Any<Window?>())
             .Returns(MessageBoxResult.OK);
-        var savePath = Track(Path.Combine(_tempDir, "save-no-window.tmtrace"));
+        var savePath = Track(Path.Combine(_tempDir, "save-no-view.tmtrace"));
         var dialog = new StubFileDialogService { StubPath = savePath };
         var vm = MakeVm(prompt, dialog, session);
 
-        // ACT
         await vm.SaveSessionCommand.ExecuteAsync(null);
 
-        // ASSERT: 提示引导 + 未写文件。
+        dialog.SaveDialogCalls.Should().Be(0,
+            "未物化时必须先拒绝，不能让用户白选一次保存路径");
         await prompt.Received(1).ShowInformationAsync(
             "Save Session",
-            Arg.Is<string>(m => m.Contains("Trace Viewer")),
+            Arg.Is<string>(m => m.Contains("追踪查看器视图")),
             Arg.Any<Window?>());
-        File.Exists(savePath).Should().BeFalse(
-            "窗口未打开时 SaveSessionCommand 不得写 bundle 文件");
+        File.Exists(savePath).Should().BeFalse();
     }
 
     [Fact]
-    public async Task SaveSessionAsync_WithOpenTraceViewerWindow_SavesThroughWindowVm()
+    public async Task SaveSessionAsync_Removed_During_Dialog_DoesNotWrite()
     {
-        // v3.x (会话状态剥离 Task 2): 窗口已打开（_traceViewerView 非 null 且
-        // DataContext 为 TraceViewerViewModel）→ SaveSessionAsync 走窗口 VM，
-        // 真实写出 .tmtrace bundle。窗口构造需要 App.xaml 资源（BoolToVis /
-        // ColorToBrush），在 STA 线程上先种 Application 再建窗；任务结束后清理
-        // Application 单例（防泄漏竞态，见 LeakedApplicationReset）。Dispatcher
-        // frame pump 确保异步命令在 STA 线程上完成（无论 SynchronizationContext
-        // 是否被 Application 安装）。
-        bool fileWritten = false;
-        RunSta(() =>
-        {
-            try
-            {
-                ResetAppDomainApplicationGuard();
-                var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
-                app.Resources["BoolToVis"] = new BooleanToVisibilityConverter();
-                app.Resources["ColorToBrush"] = new ColorToBrushConverter();
-                // P2-4d: TraceViewerView resolves {StaticResource} color tokens
-                // (TextSecondary/Accent/Error/Border/...) at parse time; merge the
-                // production Colors.xaml so a bare test Application can render it.
-                LeakedApplicationReset.MergeTokenResources(app);
+        var session = Substitute.For<ITraceSessionService>();
+        session.WatchedSignals.Returns(new ObservableCollection<WatchedSignalRow>());
+        session.SignalGroups.Returns(new ObservableCollection<WatchedSignalGroup>());
+        var registry = Substitute.For<ITraceSessionRegistry>();
+        registry.Sources.Returns(Array.Empty<TraceSource>());
+        var dbc = Substitute.For<DbcService>(NullLogger<DbcService>.Instance);
+        var prompt = Substitute.For<IMessageBoxPrompt>();
+        prompt.ShowInformationAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<Window?>())
+            .Returns(MessageBoxResult.OK);
+        var savePath = Track(Path.Combine(_tempDir, "removed-during-dialog.tmtrace"));
+        var dialog = new StubFileDialogService { StubPath = savePath };
+        var vm = MakeVm(prompt, dialog, session, () => new TraceViewerViewModel(
+            session, registry, dbc, NullLogger<TraceViewerViewModel>.Instance,
+            new TraceSessionLibrary(savePath + ".lib", NullLogger<TraceSessionLibrary>.Instance)));
 
-                var session = Substitute.For<ITraceSessionService>();
-                var prompt = Substitute.For<IMessageBoxPrompt>();
-                var savePath = Track(Path.Combine(_tempDir, "save-with-window.tmtrace"));
-                var dialog = new StubFileDialogService { StubPath = savePath };
-                var shell = MakeVm(prompt, dialog, session);
+        vm.CreateTraceViewerViewModel();
+        vm.UpdateTraceViewerState(ViewInstanceState.Visible);
+        dialog.OnShowSave = vm.DisposeCurrentTraceViewer;
 
-                // 真实窗口 VM（sealed，不可替身）+ 真实窗口，塞进缓存字段。
-                // v3.x (会话状态剥离 Task 3): 配置非空集合，否则 VM ctor 对
-                // WatchedSignals.CollectionChanged 的订阅会 NRE。
-                session.WatchedSignals.Returns(new ObservableCollection<WatchedSignalRow>());
-                session.SignalGroups.Returns(new ObservableCollection<WatchedSignalGroup>());
-                var windowVm = new TraceViewerViewModel(
-                    session,
-                    Substitute.For<ITraceSessionRegistry>(),
-                    new FakeDbcService(),
-                    NullLogger<TraceViewerViewModel>.Instance,
-                    NewFakeSessionLibrary());
-                var win = new TraceViewerView(windowVm);
-                // P0-3: 窗口经 WindowHostService 缓存（SaveSessionAsync 从
-                // GetCached(WindowKey.TraceViewer).DataContext 取 VM）。
-                shell.WindowHost.Show(WindowKey.TraceViewer, () => win);
+        await vm.SaveSessionCommand.ExecuteAsync(null);
 
-                var saveTask = shell.SaveSessionCommand.ExecuteAsync(null);
-                var frame = new System.Windows.Threading.DispatcherFrame();
-                saveTask.ContinueWith(_ => frame.Continue = false, TaskScheduler.Default);
-                System.Windows.Threading.Dispatcher.PushFrame(frame);
+        dialog.SaveDialogCalls.Should().Be(1, "用户已经选过一次路径");
+        await prompt.Received(1).ShowInformationAsync(
+            "Save Session",
+            Arg.Is<string>(m => m.Contains("追踪查看器视图")),
+            Arg.Any<Window?>());
+        File.Exists(savePath).Should().BeFalse("对话框期间视图被移除，不得写文件");
+    }
 
-                fileWritten = File.Exists(savePath);
-                prompt.Received(0).ShowInformationAsync(
-                    Arg.Any<string>(), Arg.Any<string>(), Arg.Any<Window?>());
-            }
-            finally
-            {
-                ResetAppDomainApplicationGuard();
-            }
-        });
+    [Fact]
+    public async Task SaveSessionAsync_WithMaterializedTraceViewer_WritesBundle()
+    {
+        // 迁移后不再查 WindowHost 缓存：壳的当前 VM + TraceViewerUsable=Visible
+        // 才允许保存。走真实 VM 的快照/写盘路径落出 bundle。
+        var session = Substitute.For<ITraceSessionService>();
+        session.WatchedSignals.Returns(new ObservableCollection<WatchedSignalRow>());
+        session.SignalGroups.Returns(new ObservableCollection<WatchedSignalGroup>());
+        var registry = Substitute.For<ITraceSessionRegistry>();
+        registry.Sources.Returns(Array.Empty<TraceSource>());
+        var dbc = Substitute.For<DbcService>(NullLogger<DbcService>.Instance);
+        var prompt = Substitute.For<IMessageBoxPrompt>();
+        prompt.ShowInformationAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<Window?>())
+            .Returns(MessageBoxResult.OK);
+        var savePath = Track(Path.Combine(_tempDir, "save-with-view.tmtrace"));
+        var dialog = new StubFileDialogService { StubPath = savePath };
+        var vm = MakeVm(prompt, dialog, session, () => new TraceViewerViewModel(
+            session, registry, dbc, NullLogger<TraceViewerViewModel>.Instance,
+            new TraceSessionLibrary(savePath + ".lib", NullLogger<TraceSessionLibrary>.Instance)));
 
-        fileWritten.Should().BeTrue(
-            "窗口 DataContext 为 VM 时 SaveSessionCommand 应调用 vm.SaveSessionAsync 写出 bundle");
+        vm.CreateTraceViewerViewModel();
+        vm.UpdateTraceViewerState(ViewInstanceState.Visible);
+
+        await vm.SaveSessionCommand.ExecuteAsync(null);
+
+        dialog.SaveDialogCalls.Should().Be(1);
+        File.Exists(savePath).Should().BeTrue("可用的追踪查看器保存时必须写出 bundle");
+        await prompt.DidNotReceive().ShowInformationAsync(
+            Arg.Any<string>(), Arg.Any<string>(), Arg.Any<Window?>());
+        vm.DisposeCurrentTraceViewer();
     }
 }

@@ -16,21 +16,45 @@ public sealed partial class TraceViewerViewModel
     //   - BuildSnapshotAsync → _builder.BuildAsync (TraceSessionSnapshotBuilder)
     //                          → _hasher.ComputeAsync (ITraceContentHasher)
 
+    /// <summary>注入式快照 seam；null 时走真实 BuildSnapshotAsync。</summary>
+    internal Func<CancellationToken, Task<TraceSessionBundleDto>>? SnapshotForTest { get; set; }
+
+    /// <summary>注入式写盘 seam；null 时走真实 _sessionLibrary.Save。</summary>
+    internal Action<TraceSessionBundleDto, string>? SaveForTest { get; set; }
+
     /// <summary>
     /// v3.5.0 MINOR: save the current Trace Viewer session to a
     /// <c>.tmtrace</c> bundle. <paramref name="path"/> is supplied by
-    /// the View's <c>SaveFileDialog</c>; the command itself does NOT
-    /// pop a dialog (testability — the View handles the file dialog
-    /// to keep WPF dependency out of the VM).
+    /// the shell's file dialog; the command itself does NOT pop a dialog
+    /// (testability — the View handles the file dialog to keep WPF
+    /// dependency out of the VM).
+    /// <para>
+    /// 返回 false 表示未写盘（路径为空、或快照/写盘前后已 Dispose）。
+    /// 保存期间视图可能被移除，调用方据此决定是否记入 RecentSessions。
+    /// </para>
     /// </summary>
     [RelayCommand]
-    public async Task SaveSessionAsync(string? path)
+    public async Task<bool> SaveSessionAsync(string? path)
     {
-        if (string.IsNullOrEmpty(path)) return;
+        if (string.IsNullOrEmpty(path) || _disposed) return false;
+
         // 必须 await 异步快照：BuildSnapshotAsync 的哈希 await 会回到 UI
         // 上下文，若在这里同步阻塞等待，Dispatcher 无法执行续体 → 保存卡死。
-        var snapshot = await BuildSnapshotAsync().ConfigureAwait(true);
-        await Task.Run(() => _sessionLibrary.Save(snapshot, path)).ConfigureAwait(true);
+        var snapshot = await (SnapshotForTest is { } snapshotForTest
+                ? snapshotForTest(CancellationToken.None)
+                : BuildSnapshotAsync())
+            .ConfigureAwait(true);
+        if (_disposed) return false;
+
+        var save = SaveForTest ?? _sessionLibrary.Save;
+        await Task.Run(() =>
+        {
+            // spec §2.4：真正写盘前再查一次——快照返回后到写盘之间仍可能被移除。
+            if (_disposed) return;
+            save(snapshot, path);
+        }).ConfigureAwait(true);
+
+        return !_disposed;
     }
 
     /// <summary>

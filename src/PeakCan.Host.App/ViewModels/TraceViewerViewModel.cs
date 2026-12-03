@@ -101,6 +101,11 @@ public sealed partial class TraceViewerViewModel : ObservableObject, IDisposable
         new(StringComparer.Ordinal);
     private bool _disposed;
 
+    /// <summary>Dispose 完成（填充/NM/订阅清理之后）触发；视图据此退订集合事件。</summary>
+    public event EventHandler? Disposed;
+
+    internal bool IsDisposedForTest => _disposed;
+
     [ObservableProperty]
     private string _loadedTracePath = "";
 
@@ -466,6 +471,8 @@ public sealed partial class TraceViewerViewModel : ObservableObject, IDisposable
         // 不释放会让「关窗 → 改 profile → 后台重算」这条路径继续作用在已关闭窗口的
         // VM 上，并且每开关一次 Trace Viewer 泄漏一个 watcher + 一个被它钉住的 VM。
         DisposeNmProfileWatcher();
+        // 事件必须在填充回调清理之后发：视图收到后只退订集合，不能再触碰已取消的填充链。
+        Disposed?.Invoke(this, EventArgs.Empty);
         GC.SuppressFinalize(this);
     }
 }

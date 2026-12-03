@@ -1008,6 +1008,24 @@ public class TraceViewerViewModelTests
         plots["S.B"].Axes.Bottom.Min.Should().Be(10);
         plots["S.B"].Axes.Bottom.Max.Should().Be(20);
     }
+    [Fact]
+    public async Task SaveSessionAsync_Aborts_When_Disposed_During_Snapshot()
+    {
+        var vm = NewVm();
+        var gate = new TaskCompletionSource<TraceSessionBundleDto>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var saveCalls = 0;
+        vm.SnapshotForTest = _ => gate.Task;
+        vm.SaveForTest = (_, _) => saveCalls++;
+
+        var save = vm.SaveSessionAsync(Path.Combine(Path.GetTempPath(), $"never-{Guid.NewGuid():N}.tmtrace"));
+        vm.Dispose();
+        gate.SetResult(new TraceSessionBundleDto());
+        (await save).Should().BeFalse("快照返回后已 Dispose，不得进入写盘");
+
+        saveCalls.Should().Be(0);
+    }
+
     // v3.x (会话状态剥离 Task 3): Reset() 已删除——VM 改 transient 后窗口关闭即
     // 释放实例，无需手工清理窗口级状态。原 Reset_Clears_WatchedSignals_Collection /
     // Reset_Resets_Anchor_To_NaN / Reset_Clears_SamplingRows 用例随之删除。

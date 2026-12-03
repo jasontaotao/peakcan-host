@@ -61,37 +61,48 @@ public sealed partial class AppShellViewModel
 
     /// <summary>
     /// v3.6.0 MINOR T3: File ▸ Save Session... menu command. Pops a
-    /// file-save dialog, hands the chosen path to the open Trace Viewer
-    /// window's <see cref="TraceViewerViewModel.SaveSessionAsync"/>, then
-    /// records it in the MRU list. The Trace Viewer window must be open
-    /// and hold the session state being saved; we do not auto-open it here
-    /// (matches the toolbar behaviour that the menu is replacing).
-    /// v3.x (会话状态剥离 Task 2): 保存的窗口级状态（scrubber / viewport）仍
-    /// 属于 TraceViewerViewModel，故从缓存窗口拿 VM，而不是走 service。
+    /// file-save dialog, hands the chosen path to the shell-held
+    /// <see cref="TraceViewer"/> VM, then records it in the MRU list.
+    /// <para>
+    /// v.x (TraceViewer 工作台迁移): 不再查 <c>WindowHost</c> 缓存。保存前先校验
+    /// 壳的当前 VM 与 <see cref="TraceViewerUsable"/>；对话框返回后再次校验，
+    /// 防止同步模态期间视图被 Remove。视图不可用时提示「请先打开追踪查看器视图」，
+    /// 不弹保存对话框、不写文件——不得为保存而自动物化视图。
+    /// </para>
     /// </summary>
     [RelayCommand]
     private async Task SaveSessionAsync()
     {
+        var vm = TraceViewer;
+        if (vm is null || !TraceViewerUsable)
+        {
+            await PromptTraceViewerNotOpen().ConfigureAwait(true);
+            return;
+        }
+
         var path = _fileDialogs.ShowSaveDialog(
             "Trace Viewer session|*.tmtrace|All files|*.*",
             ".tmtrace",
             null);
         if (string.IsNullOrEmpty(path)) return;
-        // 窗口未打开时无法取得窗口级会话状态，提示后直接返回（不保存）。
-        var vm = _windowHost.GetCached(WindowKey.TraceViewer)?.DataContext as TraceViewerViewModel;
-        if (vm is null)
+
+        // 对话框是同步阻塞的模态调用，但期间视图仍可能被关闭（例如用户用快捷键/其他窗口）。
+        vm = TraceViewer;
+        if (vm is null || !TraceViewerUsable)
         {
-            await _messageBoxPrompt.ShowInformationAsync(
-                "Save Session",
-                "请先打开 Trace Viewer 窗口，再保存会话。",
-                Application.Current?.MainWindow)
-                .ConfigureAwait(true);
+            await PromptTraceViewerNotOpen().ConfigureAwait(true);
             return;
         }
-        await vm.SaveSessionAsync(path)
-            .ConfigureAwait(true);
+
+        if (!await vm.SaveSessionAsync(path).ConfigureAwait(true)) return;
         _recentSessions.Add(path, "trace");
     }
+
+    private Task PromptTraceViewerNotOpen()
+        => _messageBoxPrompt.ShowInformationAsync(
+            "Save Session",
+            "请先打开追踪查看器视图，再保存会话。",
+            Application.Current?.MainWindow);
 
     /// <summary>
     /// v3.6.0 MINOR T3: File ▸ Open Recent ▸ &lt;name&gt; menu command.
