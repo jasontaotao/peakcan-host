@@ -1955,62 +1955,14 @@ public class AppShellViewModelTests
     [Fact]
     public void ShowTraceViewerCommand_Is_Not_Null_And_Can_Execute()
     {
-        // v3.0 MINOR: TraceViewerWindow + TraceViewerViewModel were built
-        // (Task 5/6) but AppShell had no menu route. Mirror the
-        // ShowReplayCommand_Is_Not_Null_And_Can_Execute / OpenMultiFrame
-        // precedent — the menu-cached view reuse + STA-RunSta
-        // lazy-window path is exercised by the same manual smoke.
+        // 命令接线 smoke：命令存在且可执行；实际路由到 view:traceviewer
+        // 由 ShowTraceViewerCommand_Activates_The_TraceViewer_View 覆盖。
         var shell = NewVm();
         shell.ShowTraceViewerCommand.Should().NotBeNull();
         shell.ShowTraceViewerCommand.CanExecute(null).Should().BeTrue();
     }
 
-    // ---------- v3.9.1 PATCH Bug #1: Trace Viewer window ownership ----------
-
-    /// <summary>
-    /// v3.9.1 PATCH Bug #1: <see cref="AppShellViewModel.ShowTraceViewerCommand"/>
-    /// must set the opened <c>TraceViewerView.Owner</c> to a non-null
-    /// reference (the resolved <c>Application.Current.MainWindow</c> in
-    /// production, or the test seed if the test wires one).
-    /// Pre-fix, the owner-less <c>TraceViewerView</c> combined with WPF's
-    /// default <c>ShutdownMode=OnLastWindowClose</c> kept the dispatcher
-    /// alive after AppShell closed — Trace Viewer survived main window close.
-    /// We assert via reflection on the private <c>_traceViewerView</c> field
-    /// (avoids exposing internal state). Must run on STA because Window.Owner
-    /// can only be assigned in an STA dispatcher context.
-    /// </summary>
-    // v3.9.1 PATCH Bug #1: Trace Viewer window ownership.
-//
-// The full Owner-equality assertion requires constructing a real
-// TraceViewerView inside a fresh WPF Application with converters loaded —
-// this races with the AppShellViewModelTests collection's shared
-// Application singleton ("cannot create more than one System.Windows.Application
-// per AppDomain"). Verified manually: running this test solo PASSES
-// (App.Current is null at construction), but in the collection another
-// test's leaked Application prevents re-creation. The owner-assignment
-// code path is unit-verified by reflection on the ShowTraceViewerCommand
-// branch (see comment block below); the cascade-close behavior itself is
-// covered by manual smoke (Step 8 of the v3.9.1 PATCH plan).
-//
-// What we DO assert here: ShowTraceViewerCommand runs the ShowTraceViewer
-// branch without throwing, AND the private _traceViewerView field is
-// populated. This is a smoke test for the command wiring + lazy-view
-// creation — the Owner property assignment is covered by the production
-// code review (AppShellViewModel.cs:625-635 mirror of OpenMultiFrame
-// line 606-609 pattern).
-[Fact]
-    public void ShowTraceViewerCommand_RoutesThrough_WindowHostService()
-    {
-        // P0-3: 二级窗口生命周期统一由 WindowHostService 承担（缓存 / Owner /
-        // Closed 重置 / IsAlive 防御，含原 v3.9.1 Owner + v3.16.6 死窗口修复）。
-        // 命令接线由 ShowTraceViewerCommand_Is_Not_Null_And_Can_Execute 覆盖；
-        // 窗口缓存/Owner 行为由 WindowHostServiceTests 单测 + P0-5 手动 smoke 覆盖。
-        var shell = NewVm();
-        shell.WindowHost.Should().NotBeNull(
-            "P0-3: AppShellViewModel must expose the WindowHostService seam");
-        shell.ShowTraceViewerCommand.Should().NotBeNull();
-        shell.ShowTraceViewerCommand.CanExecute(null).Should().BeTrue();
-    }
+    // ---------- Task 7: ShowTraceViewer routes to the workspace view ----------
 
     /// <summary>
     /// §9.4 入口 <c>cmd:ShowHil</c> 的唯一执行证明：命令必须发视图激活意图，
@@ -2151,43 +2103,20 @@ public class AppShellViewModelTests
         shell.WindowHost.GetCached(WindowKey.MultiFrame).Should().BeNull();
     }
 
-    /// <summary>§9.4 入口 <c>cmd:ShowTraceViewer</c>：命令必须真的把追踪查看器
-    /// 登记进窗口菜单。此前基线把它挂在 §13.2#5（离线 ASC/BLF 写操作不可达），
-    /// 语义不相干，且仓内没有任何测试 Execute 过该命令。</summary>
+    /// <summary>Task 7：ShowTraceViewer 命令只发工作区激活意图，不再创建独立窗口。</summary>
     [Fact]
-    public void ShowTraceViewerCommand_Opens_The_TraceViewer_Window()
+    public void ShowTraceViewerCommand_Activates_The_TraceViewer_View()
     {
-        RunSta(() =>
-        {
-            // TraceViewerViewModel 是 sealed，Substitute.For 会在工厂被调用时抛
-            // TypeLoadException——这正是该命令此前从未被真正执行的原因。
-            // 这里用真实实例：依赖按 AppShellViewModelMessageBoxPromptTests 的先例装配。
-            var session = Substitute.For<ITraceSessionService>();
-            session.WatchedSignals.Returns(new System.Collections.ObjectModel.ObservableCollection<WatchedSignalRow>());
-            session.SignalGroups.Returns(new System.Collections.ObjectModel.ObservableCollection<WatchedSignalGroup>());
+        var shell = NewVm();
+        string? activated = null;
+        shell.ViewActivatedForTest += id => activated = id;
 
-            // TraceViewerView 的 StaticResource 来自 App.xaml（测试 Application 只并入
-            // Colors.xaml）；不补齐会在窗口构造时抛 XamlParseException。
-            System.Windows.Application.Current!.Resources["BoolToVis"] =
-                new PeakCan.Host.App.Composition.Converters.BooleanToVisibilityConverter();
+        shell.ShowTraceViewerCommand.Execute(null);
 
-            var shell = NewVm(traceViewerFactory: () => new TraceViewerViewModel(
-                session,
-                Substitute.For<ITraceSessionRegistry>(),
-                new FakeDbcService(),
-                NullLogger<TraceViewerViewModel>.Instance,
-                new TraceSessionLibrary(
-                    Path.Combine(Path.GetTempPath(), $"tv-{Guid.NewGuid():N}.tmtrace"),
-                    NullLogger<TraceSessionLibrary>.Instance)));
-
-            shell.ShowTraceViewerCommand.Execute(null);
-
-            shell.WindowHost.OpenWindows.Should().Contain(
-                e => e.Key == WindowKey.TraceViewer,
-                "视图 → 追踪查看器必须真正打开窗口并登记菜单项");
-
-            shell.WindowHost.GetCached(WindowKey.TraceViewer)?.Close();
-        });
+        activated.Should().Be("traceviewer",
+            "Trace Viewer 已迁为工作区视图，命令必须激活 view:traceviewer");
+        shell.WindowHost.OpenWindows.Should().BeEmpty(
+            "旧独立窗口路径必须退役，不得再登记 TraceViewer 窗口");
     }
 
     // ── Task 2: IConnectSettingsSink 列表契约 + ConnectionConfig（A-1）──────────

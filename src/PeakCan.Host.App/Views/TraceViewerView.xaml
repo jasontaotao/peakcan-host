@@ -1,6 +1,7 @@
-<Window x:Class="PeakCan.Host.App.Views.TraceViewerView"
+<UserControl x:Class="PeakCan.Host.App.Views.TraceViewerView"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:PeakCan.Host.App.Views"
         xmlns:wpfPlot="clr-namespace:ScottPlot.WPF;assembly=ScottPlot.WPF"
         xmlns:vm="clr-namespace:PeakCan.Host.App.ViewModels"
         xmlns:trace="clr-namespace:PeakCan.Host.App.Services.Trace"
@@ -9,9 +10,7 @@
         d:DataContext="{d:DesignInstance Type=vm:TraceViewerViewModel}"
         xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-        mc:Ignorable="d"
-        Title="追踪查看器"
-        Width="1200" Height="800">
+        mc:Ignorable="d">
     <DockPanel>
         <!-- Toolbar -->
         <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="4">
@@ -157,7 +156,7 @@
                                      DataTemplate materialized). Fix: set Mode="OneWay" on
                                      the MultiBinding so WPF never calls ConvertBack. -->
                                 <RadioButton GroupName="MasterGroup" Margin="0,0,6,0" VerticalAlignment="Center"
-                                             Command="{Binding DataContext.SetMasterCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                             Command="{Binding DataContext.SetMasterCommand, RelativeSource={RelativeSource AncestorType={x:Type local:TraceViewerView}}}"
                                              CommandParameter="{Binding SourceId}"
                                              ToolTip="设为主时钟源">
                                     <RadioButton.IsChecked>
@@ -165,7 +164,7 @@
                                                       Mode="OneWay">
                                             <Binding Path="SourceId"/>
                                             <Binding Path="DataContext.MasterSourceId"
-                                                     RelativeSource="{RelativeSource AncestorType=Window}"/>
+                                                     RelativeSource="{RelativeSource AncestorType={x:Type local:TraceViewerView}}"/>
                                         </MultiBinding>
                                     </RadioButton.IsChecked>
                                 </RadioButton>
@@ -180,7 +179,7 @@
                                          Width="80" Margin="6,0,0,0" Padding="2,0" VerticalAlignment="Center"
                                          ToolTip="按来源过滤（十进制或 0x 十六进制 CAN ID，逗号分隔）。留空 = 继承全局。" />
                                 <Button Margin="6,0,0,0" Padding="4,0"
-                                        Command="{Binding DataContext.RemoveTraceCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                        Command="{Binding DataContext.RemoveTraceCommand, RelativeSource={RelativeSource AncestorType={x:Type local:TraceViewerView}}}"
                                         CommandParameter="{Binding SourceId}"
                                         ToolTip="卸载这条追踪">
                                     <TextBlock Text="{x:Static icons:FluentIconGlyphs.Dismiss}"
@@ -348,7 +347,7 @@
                                         <DataTemplate>
                                             <Button Padding="2,0"
                                                     ToolTip="移除这条监视项"
-                                                    Command="{Binding DataContext.RemoveFromWatchCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                    Command="{Binding DataContext.RemoveFromWatchCommand, RelativeSource={RelativeSource AncestorType={x:Type local:TraceViewerView}}}"
                                                     CommandParameter="{Binding}">
                                                 <TextBlock Text="{x:Static icons:FluentIconGlyphs.Dismiss}"
                                                            FontFamily="Segoe Fluent Icons" />
@@ -416,4 +415,4 @@
             </Border>
         </Grid>
     </DockPanel>
-</Window>
+</UserControl>

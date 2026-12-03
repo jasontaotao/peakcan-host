@@ -38,7 +38,20 @@ internal sealed class ChartCompletionRegistry
             entry.Source.OnCompleted -= entry.Handler;
     }
 
-    /// <summary>退订全部登记项（窗口关闭时调用）。</summary>
+    /// <summary>测试接缝：取出某 key 已登记的 handler，不触发完成事件。</summary>
+    internal bool TryGetHandler(string signalKey, out Action<ProgressiveScatterSource> handler)
+    {
+        if (_entries.TryGetValue(signalKey, out var entry))
+        {
+            handler = entry.Handler;
+            return true;
+        }
+
+        handler = null!;
+        return false;
+    }
+
+    /// <summary>退订全部登记项（VM Dispose / 视图释放时调用）。</summary>
     public void Clear()
     {
         foreach (var (source, handler) in _entries.Values)

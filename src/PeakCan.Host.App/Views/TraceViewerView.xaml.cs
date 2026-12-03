@@ -13,7 +13,7 @@ using ScottPlot.WPF;
 
 namespace PeakCan.Host.App.Views;
 
-public partial class TraceViewerView : Window
+public partial class TraceViewerView : UserControl
 {
     /// <summary>
     /// Task 6 复审 L2：OnCompleted 登记表存 (source, handler) 对，
@@ -26,25 +26,62 @@ public partial class TraceViewerView : Window
     private TextBlock? _tooltipTime;
     private TextBlock? _tooltipValue;
 
+    private TraceViewerViewModel? _vm;
+    private bool _disposed;
+
+    /// <summary>测试接缝：CollectionChanged 处理器累计调用次数（不是订阅者数量）。</summary>
+    internal int SeriesChangedInvocationCountForTest { get; private set; }
+
+    /// <summary>测试接缝：当前完成回调登记数，Dispose 释放后应归零。</summary>
+    internal int CompletedHandlerCountForTest => _completedHandlers.Count;
+
     public TraceViewerView()
     {
         InitializeComponent();
-        // v3.62.0: 窗口关闭时取消所有 OnCompleted 订阅
-        // v3.x (会话状态剥离 Task 3): VM 已 transient——窗口关闭即释放 VM（Dispose
-        // 反注册对 singleton 的订阅），否则每次开/关窗口都会泄漏一个 VM。
-        Closed += (_, _) =>
-        {
-            UnsubscribeAllCompletedHandlers();
-            if (DataContext is TraceViewerViewModel vm)
-            {
-                vm.ChartViewModel.Series.CollectionChanged -= OnChartSeriesCollectionChanged;
-                vm.Dispose();
-            }
-            else if (DataContext is IDisposable disposable)
-            {
-                disposable.Dispose();
-            }
-        };
+        DataContextChanged += OnDataContextChanged;
+        Unloaded += OnUnloaded;
+    }
+
+    public TraceViewerView(TraceViewerViewModel vm) : this()
+    {
+        DataContext = vm;
+    }
+
+    private void OnDataContextChanged(object sender, DependencyPropertyChangedEventArgs e)
+    {
+        if (ReferenceEquals(_vm, e.NewValue as TraceViewerViewModel)) return;
+        DetachVm();
+        _disposed = false;
+        _vm = e.NewValue as TraceViewerViewModel;
+        if (_vm is null) return;
+
+        _vm.ChartViewModel.Series.CollectionChanged += OnChartSeriesCollectionChanged;
+        _vm.Disposed += OnVmDisposed;
+    }
+
+    private void OnVmDisposed(object? sender, EventArgs e) => CleanupAfterDispose();
+
+    private void CleanupAfterDispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        UnsubscribeAllCompletedHandlers();
+        DetachVm();
+    }
+
+    private void DetachVm()
+    {
+        if (_vm is null) return;
+        _vm.ChartViewModel.Series.CollectionChanged -= OnChartSeriesCollectionChanged;
+        _vm.Disposed -= OnVmDisposed;
+        _vm = null;
+    }
+
+    private void OnUnloaded(object sender, RoutedEventArgs e)
+    {
+        // 停靠壳移动视图会触发 Unloaded→Loaded；这里只清 hover 状态，
+        // 不退订集合/完成回调——移动不是移除，VM 与图表状态必须保留。
+        HideTrackerTooltip();
     }
 
     /// <summary>v3.62.0: 取消所有 OnCompleted 订阅（防止内存泄漏）。</summary>
@@ -104,13 +141,16 @@ public partial class TraceViewerView : Window
     }
 
     private void OnChartSeriesCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
-        => ApplySeriesCollectionChange(_completedHandlers, e);
-
-    public TraceViewerView(TraceViewerViewModel vm) : this()
     {
-        DataContext = vm;
-        if (vm is not null)
-            vm.ChartViewModel.Series.CollectionChanged += OnChartSeriesCollectionChanged;
+        SeriesChangedInvocationCountForTest++;
+        ApplySeriesCollectionChange(_completedHandlers, e);
+    }
+
+    /// <summary>测试接缝：触发指定曲线的完成回调，不依赖真实渐进填充完成。</summary>
+    internal void RaiseCompletionForTest(string signalKey, ProgressiveScatterSource source)
+    {
+        if (_completedHandlers.TryGetHandler(signalKey, out var handler))
+            handler(source);
     }
 
     // v3.9.2 PATCH H2: OnAddTraceClick was deleted — v3.9.1 PATCH Bug #2
@@ -204,7 +244,7 @@ public partial class TraceViewerView : Window
         var doc = vm.GetDbcForPicker();
         if (doc is null) return;  // VM already surfaced a status message
         var pickerVm = new DbcTreePickerViewModel(doc);
-        var dialog = new DbcTreePickerWindow(pickerVm) { Owner = this };
+        var dialog = new DbcTreePickerWindow(pickerVm) { Owner = Window.GetWindow(this) };
         if (dialog.ShowDialog() != true) return;
         var added = new List<PeakCan.Host.App.ViewModels.WatchedSignalRow>();
         foreach (var (canId, signalName) in dialog.SelectedSignals)
@@ -434,13 +474,20 @@ public partial class TraceViewerView : Window
         // wired here because UserInputProcessor lives on WpfPlot/IPlotControl.
         ConfigurePlotInteractivity(plot, series, vm);
 
-        // Set up the RefreshCallback (VM → View bridge)
-        series.RefreshCallback = () => plot.Refresh();
+        // Set up the RefreshCallback (VM → View bridge). 视图释放后填充任务可能仍在跑，
+        // 回调必须自带守卫，避免触碰已移除视图与 WpfPlot。
+        series.RefreshCallback = () =>
+        {
+            if (!_disposed) plot.Refresh();
+        };
 
         // Wire the progressive fill callback so background decode triggers UI updates
         if (vm.TryGetActiveFillRequest(series.EffectiveKey, out var fillRequest))
         {
-            fillRequest.RefreshCallback = () => plot.Refresh();
+            fillRequest.RefreshCallback = () =>
+            {
+                if (!_disposed) plot.Refresh();
+            };
         }
 
         // 方案 C-2: 填充完成后基于实际数据重新拟合 X/Y 轴。
@@ -481,8 +528,9 @@ public partial class TraceViewerView : Window
                     }
                 }
 
-                // v3.62.0: 切回 UI 线程操作 UI 元素
-                Application.Current?.Dispatcher.InvokeAsync(() =>
+                // v3.62.0: 切回 UI 线程操作 UI 元素。已排队回调必须自带 _disposed 守卫：
+                // Dispose 只取消任务不够，队列里的回调仍可能晚到。
+                DispatchGuarded(() =>
                 {
                     if (plot.Plot is not null)
                     {
@@ -680,6 +728,30 @@ public partial class TraceViewerView : Window
         plot.Axes.AutoScale();
         plot.Axes.SetLimitsY(yMin, yMax);
     }
+
+    /// <summary>
+    /// 把动作排到 UI 线程执行，统一套 <see cref="_disposed"/> 守卫。
+    /// 视图已释放时，即使回调早已入队也不会再触碰图表。
+    /// </summary>
+    private void DispatchGuarded(Action action)
+    {
+        void Guarded()
+        {
+            if (_disposed) return;
+            action();
+        }
+
+        if (UiDispatchForTest is { } dispatch)
+            _ = dispatch(Guarded);
+        else
+            Application.Current?.Dispatcher.InvokeAsync(Guarded);
+    }
+
+    /// <summary>测试接缝：替换 UI 调度，让已排队的拟合回调时序可控。</summary>
+    internal Func<Action, Task>? UiDispatchForTest { get; set; }
+
+    /// <summary>测试接缝：按生产同一守卫路径入队一个动作。</summary>
+    internal void QueueGuardedActionForTest(Action action) => DispatchGuarded(action);
 
     private void ConfigurePlotInteractivity(WpfPlot plot, TraceChartSeries series, TraceViewerViewModel vm)
     {

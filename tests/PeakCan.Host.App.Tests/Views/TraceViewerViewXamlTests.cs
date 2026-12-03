@@ -91,6 +91,32 @@ public class TraceViewerViewXamlTests
         ((string?)hostTab!.Attribute("Header")).Should().Be("监视列表");
     }
 
+    /// <summary>
+    /// Task 3：TraceViewer 迁入工作区后必须是 UserControl。保留 Window 根元素
+    /// 会让停靠内容变成独立顶层窗口；固定 Width/Height 会在停靠时撑破窗格。
+    /// 4 处 <c>AncestorType=Window</c> 在 UserControl 宿主里会静默失绑，必须
+    /// 改为本视图类型（不能赌最近祖先恰好是 UserControl）。
+    /// </summary>
+    [Fact]
+    public void TraceViewer_Is_A_UserControl_Without_Window_Only_Bindings()
+    {
+        var repoRoot = FindRepoRoot()!;
+        var path = Path.Combine(repoRoot, "src/PeakCan.Host.App/Views/TraceViewerView.xaml");
+        var xaml = File.ReadAllText(path);
+
+        var doc = System.Xml.Linq.XDocument.Load(path);
+        doc.Root!.Name.LocalName.Should().Be("UserControl",
+            "工作区宿主挂 UserControl；保留 Window 根元素会让停靠内容变成独立顶层窗口");
+        doc.Root.Attribute("Title").Should().BeNull("窗口标题由目录 Title 提供");
+        doc.Root.Attribute("Width").Should().BeNull("固定宽度会在停靠时撑破窗格");
+        doc.Root.Attribute("Height").Should().BeNull("固定高度会在停靠时撑破窗格");
+
+        xaml.Should().NotContain("AncestorType=Window",
+            "UserControl 宿主里 AncestorType=Window 会静默失绑，4 处必须改为本视图类型");
+        xaml.Should().Contain("AncestorType={x:Type local:TraceViewerView}");
+        xaml.Should().Contain("xmlns:local=\"clr-namespace:PeakCan.Host.App.Views\"");
+    }
+
     private static string? FindRepoRoot()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);

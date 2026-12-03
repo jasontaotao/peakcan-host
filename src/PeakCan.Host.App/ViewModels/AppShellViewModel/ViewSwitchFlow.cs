@@ -13,7 +13,7 @@ public sealed partial class AppShellViewModel
     // /高密度工作区/大工具 → 窗口。当前映射：
     //   主区域 tab   : 追踪 / DBC / 回放 / 台架（低频任务）
     //   右侧常驻面板  : 发送 / 信号 / 统计 / 批量发送（高频实时，永远与追踪同屏）
-    //   独立窗口      : Trace Viewer（UDS / HIL / ECU 编辑器已迁入工作区视图）
+    //   独立窗口      : （Trace Viewer / UDS / HIL / ECU 编辑器均已迁入工作区视图）
     //   模态对话框    : DbcTreePicker（picker，不属窗口类）；连接设置（P1-2）
     // 新增 surface 时先按此规则归类，再决定放哪。
     // ====================================================================
@@ -24,8 +24,7 @@ public sealed partial class AppShellViewModel
     // Cross-flow callers (stay as plain calls via partial-class visibility):
     //   - Tab Show* methods -> Selected{Main,Right}TabIndex (P1-5 dual TabControl)
     //   - Window Show* methods -> WindowHostService.Show (P0-3)
-    //   - ShowTraceViewer -> _traceViewerFactory() (v3.x session-state extraction)
-    //   - ShowTraceViewer -> Application.Current?.MainWindow (WPF dispatcher)
+    //   - ShowTraceViewer -> ViewActivated("traceviewer")（工作区视图，第 8 批）
     //
     // [RelayCommand] attributes MUST travel with their methods.
 
@@ -177,40 +176,9 @@ public sealed partial class AppShellViewModel
     [RelayCommand]
     private void ShowTraceViewer()
     {
-        // v3.0 MINOR Task 7: Trace Viewer non-modal window from the
-        // AppShell View menu. Closes the v3.0 Pattern A orphan —
-        // TraceViewerView + TraceViewerViewModel + ITraceViewerService
-        // were all built in Tasks 1-6 but AppShell had no menu route.
-        // **No bus writes**: this is a read-only inspection surface
-        // over the loaded ASC + optional DBC. Reuses the OpenMultiFrame
-        // lazy-cached-window pattern (each menu click re-shows the
-        // cached window; closing resets the reference so the next
-        // click opens a fresh window). The window is non-modal and not
-        // owned by AppShell so the user can keep the ASC open while
-        // interacting with the main tabs.
-        // v3.11.1 PATCH M3: factory + cache lifecycle extracted into
-        // ViewSwitcher.ShowWindow. The helper wires the Closed-reset
-        // automatically (v3.9.1 PATCH B1 pattern) so the explicit
-        // Closed subscription is gone. Owner assignment + Show/Activate
-        // stay here because they need Application.Current.MainWindow,
-        // which only resolves inside App.OnStartup's STA context.
-        // P0-3: 生命周期统一走 WindowHostService（缓存/Closed 重置/Owner/IsAlive
-        // 均内置于 service.Show，含 v3.16.6 死窗口防御）。会话级状态在
-        // ITraceSessionService，窗口级状态随窗口实例。
-        var win = _windowHost.Show(WindowKey.TraceViewer, () => new TraceViewerView(_traceViewerFactory()));
-        if (win is null) return; // factory produced an already-closed window
-
-        if (!win.IsVisible)
-        {
-            win.Show();
-        }
-        else
-        {
-            // Already shown — bring to the foreground instead of
-            // re-activating (which on Windows flashes the taskbar
-            // icon for an already-visible window and looks like a bug).
-            win.Activate();
-        }
+        // 第 8 批：Trace Viewer 从独立窗口迁入工作区视图。
+        // 视图生命周期与面板状态由目录/控制器承担，VM 只发意图。
+        ViewActivated?.Invoke("traceviewer");
     }
 
     // --- ECU Script Editor 独立窗口 ---
