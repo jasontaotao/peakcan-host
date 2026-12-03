@@ -82,4 +82,14 @@ public sealed class ViewClosePolicyTests
         policy.Modifiers.Should().HaveFlag(CloseModifier.DomainStop);
         policy.Modifiers.Should().HaveFlag(CloseModifier.Confirm);
     }
+
+    [Fact]
+    public void TraceViewer_Closes_By_Removing_Without_Confirm_Or_DomainStop()
+    {
+        var policy = AppShell.ResolveClosePolicyForTest("traceviewer", isLastLiveUds: false);
+
+        policy.Destination.Should().Be(CloseDestination.Remove);
+        policy.Modifiers.Should().Be(CloseModifier.None,
+            "没有领域任务要停，也没有未保存文档要确认；Remove 释放大图表与 VM");
+    }
 }

@@ -1,10 +1,18 @@
+using System.Collections.ObjectModel;
+using System.IO;
 using System.Threading;
 using System.Windows;
 using FluentAssertions;
+using Microsoft.Extensions.Logging.Abstractions;
+using NSubstitute;
+using PeakCan.Host.App.Services;
+using PeakCan.Host.App.Services.Trace;
 using PeakCan.Host.App.Tests.Collections;
 using PeakCan.Host.App.Tests.ViewModels;
 using PeakCan.Host.App.Tests.ViewModels.Bench;
+using PeakCan.Host.App.ViewModels;
 using PeakCan.Host.App.ViewModels.Xcp;
+using PeakCan.Host.App.Views;
 using PeakCan.Host.App.Workspace.Registry;
 using PeakCan.Host.App.Workspace.Wpf;
 using Xunit;
@@ -317,6 +325,53 @@ public sealed class ViewRegistryTests
         udsOrders.Should().OnlyHaveUniqueItems("MenuOrder 重复会让菜单顺序不稳定");
         udsOrders[0].Should().BeGreaterThan(70,
             "现有目录已占用 10..70；UDS 从 80 起，不挤占既有顺序");
+    }
+
+    // ========================================================================
+    // 第 8 批：TraceViewer 迁入工作区（目录注册）
+    // ========================================================================
+
+    /// <summary>
+    /// 目录工厂会真实执行，<see cref="TraceViewerViewModel"/> 是 sealed，
+    /// <c>Substitute.For&lt;TraceViewerViewModel&gt;()</c> 会在工厂执行时抛
+    /// <c>TypeLoadException</c>——所以必须注入真实 VM 的工厂。
+    /// </summary>
+    private static Func<TraceViewerViewModel> RealTraceViewerFactory()
+    {
+        var session = Substitute.For<ITraceSessionService>();
+        session.WatchedSignals.Returns(new ObservableCollection<WatchedSignalRow>());
+        session.SignalGroups.Returns(new ObservableCollection<WatchedSignalGroup>());
+        var registry = Substitute.For<ITraceSessionRegistry>();
+        registry.Sources.Returns(Array.Empty<TraceSource>());
+        var dbc = Substitute.For<DbcService>(NullLogger<DbcService>.Instance);
+        return () => new TraceViewerViewModel(
+            session, registry, dbc, NullLogger<TraceViewerViewModel>.Instance,
+            new TraceSessionLibrary(
+                Path.Combine(Path.GetTempPath(), $"reg-tv-{Guid.NewGuid():N}.tmtrace"),
+                NullLogger<TraceSessionLibrary>.Instance));
+    }
+
+    [Fact]
+    public void Catalog_Registers_Trace_Viewer_As_A_Floating_Offline_Single_View()
+    {
+        var shell = AppShellViewModelTests.NewVm(traceViewerFactory: RealTraceViewerFactory());
+        var catalog = WorkspaceViewCatalog.Build(shell);
+
+        catalog.TryGet("traceviewer", out var d).Should().BeTrue(
+            "窗口入口迁入工作区后目录必须有 traceviewer");
+        d!.Category.Should().Be(WorkspaceDockLayoutBuilder.MainCategory);
+        d.Capabilities.Should().Be(
+            ViewCapability.Offline | ViewCapability.ReadOnly,
+            "离线 ASC/BLF 分析、零总线写；能力位是 8b 写守卫的唯一依据");
+        d.InstancePolicy.Should().Be(ViewInstancePolicy.Single);
+        d.DefaultPlacement.Should().Be(DefaultPlacement.Floating,
+            "首次菜单打开浮动，不进入启动骨架");
+        d.MenuOrder.Should().Be(48);
+
+        var instance = RunStaWithViewResources(() => d.Factory("traceviewer"));
+        instance.View.Should().BeOfType<TraceViewerView>();
+        instance.ViewModel.Should().BeSameAs(shell.TraceViewer,
+            "工厂必须复用壳创建的当前 VM，不得 new 第二个");
     }
 
     /// <summary>

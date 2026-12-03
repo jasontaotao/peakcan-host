@@ -1908,6 +1908,8 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
             "ecu.editor" => new ViewClosePolicy(CloseDestination.Remove, CloseModifier.Confirm),
             // 6b：关闭录制视图只是收起界面，绝不停录；全局 Stop 是唯一统一停止入口。
             "record" => ViewClosePolicy.Hide(),
+            // 8：离线分析视图没有跨关闭任务；关闭即释放 VM 与图表内存。
+            "traceviewer" => ViewClosePolicy.Remove(),
             // 第 6 批：Bench 关闭复用旧窗口语义（停表 + 清武装 + 锁回），
             // 旧窗口关闭没有确认，这里也不加 Confirm。
             "bench" => ViewClosePolicy.RemoveWithStop(),

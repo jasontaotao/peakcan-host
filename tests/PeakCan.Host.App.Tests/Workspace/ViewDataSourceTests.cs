@@ -24,6 +24,11 @@ public class ViewDataSourceTests
             "trace", "追踪", "main", ViewCapability.Online | ViewCapability.ReadOnly,
             ViewInstancePolicy.Single, DefaultPlacement.Docked,
             _ => new ViewInstance(new object(), new object())));
+        registry.Register(new ViewDescriptor(
+            "traceviewer", "追踪查看器", "main",
+            ViewCapability.Offline | ViewCapability.ReadOnly,
+            ViewInstancePolicy.Single, DefaultPlacement.Floating,
+            _ => new ViewInstance(new object(), new object())));
         var host = new InMemoryWorkspaceDockHost();
         return new WorkspaceViewController(registry, host, _ => ViewClosePolicy.Hide(), domainStop: () => { });
     }
@@ -101,11 +106,20 @@ public class ViewDataSourceTests
     }
 
     [Fact]
-    public void No_View_Returns_OfflineReadOnly()
+    public void TraceViewer_Reports_OfflineReadOnly()
     {
-        // 枚举值先定义，但本批不得有任何代码路径返回它（§11.3）。
         var c = NewController();
-        c.ResolveDataSource("replay").Should().NotBe(ViewDataSource.OfflineReadOnly);
-        c.ResolveDataSource("trace").Should().NotBe(ViewDataSource.OfflineReadOnly);
+        c.ResolveDataSource("traceviewer").Should().Be(ViewDataSource.OfflineReadOnly);
+    }
+
+    [Fact]
+    public void Only_TraceViewer_Returns_OfflineReadOnly()
+    {
+        // 第 8 批：traceviewer 是唯一返回 OfflineReadOnly 的视图；
+        // replay 仍是 Replay，trace 仍是 Realtime。
+        var c = NewController();
+        c.ResolveDataSource("replay").Should().Be(ViewDataSource.Replay);
+        c.ResolveDataSource("trace").Should().Be(ViewDataSource.Realtime);
+        c.ResolveDataSource("traceviewer").Should().Be(ViewDataSource.OfflineReadOnly);
     }
 }

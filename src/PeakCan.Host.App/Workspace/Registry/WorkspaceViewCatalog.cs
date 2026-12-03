@@ -87,6 +87,29 @@ public static class WorkspaceViewCatalog
                 shell.EcuEditor),
             MenuOrder: 47));
 
+        // 第 8 批：TraceViewer 从独立 Window 迁入工作区。默认浮动：
+        // 保留「独立分析窗口」的使用习惯，不改变启动骨架；用户可拖回停靠区。
+        registry.Register(new ViewDescriptor(
+            "traceviewer", "追踪查看器", WorkspaceDockLayoutBuilder.MainCategory,
+            ViewCapability.Offline | ViewCapability.ReadOnly,
+            ViewInstancePolicy.Single, DefaultPlacement.Floating,
+            _ =>
+            {
+                var vm = shell.CreateTraceViewerViewModel();
+                try
+                {
+                    return new ViewInstance(new TraceViewerView(vm), vm);
+                }
+                catch
+                {
+                    // 视图构造失败时 VM 尚未被任何宿主持有，必须在这里释放，
+                    // 否则 transient VM 泄漏且下一次打开会撞「已有当前实例」。
+                    shell.DisposeCurrentTraceViewer();
+                    throw;
+                }
+            },
+            MenuOrder: 48));
+
         // ---- 右栏（右列）。----
         registry.Register(new ViewDescriptor(
             "send", "发送", WorkspaceDockLayoutBuilder.RightCategory,

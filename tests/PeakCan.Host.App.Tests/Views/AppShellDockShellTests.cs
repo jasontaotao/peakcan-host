@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -339,6 +340,32 @@ public sealed class AppShellDockShellTests
             // 4e-4：离线报告源生命周期测试需要壳与目录拿到同一个 LogAnalysis。
             UdsLogAnalysis = udsLogAnalysis,
         };
+    }
+
+    /// <summary>
+    /// 第 8 批：真实 TraceViewer 用例的壳。默认 <c>Substitute.For&lt;TraceViewerViewModel&gt;()</c>
+    /// 是 sealed，目录工厂一执行就抛 <c>TypeLoadException</c>，所以这里注入真实 VM 工厂。
+    /// Task 7/8/10 复用本 helper。
+    /// </summary>
+    internal static AppShell NewShellWithRealTraceViewer(
+        LayoutStateStore store, IFileDialogService? shellDialogs = null,
+        Func<TraceViewerViewModel>? traceViewerFactory = null)
+    {
+        var session = Substitute.For<ITraceSessionService>();
+        session.WatchedSignals.Returns(new ObservableCollection<WatchedSignalRow>());
+        session.SignalGroups.Returns(new ObservableCollection<WatchedSignalGroup>());
+        var registry = Substitute.For<ITraceSessionRegistry>();
+        registry.Sources.Returns(Array.Empty<TraceSource>());
+        var dbc = Substitute.For<DbcService>(NullLogger<DbcService>.Instance);
+        var vm = AppShellViewModelTests.NewVm(
+            shellDialogs: shellDialogs,
+            traceViewerFactory: traceViewerFactory ?? (() =>
+                new TraceViewerViewModel(
+                    session, registry, dbc, NullLogger<TraceViewerViewModel>.Instance,
+                    new TraceSessionLibrary(
+                        Path.Combine(Path.GetTempPath(), $"tv-{Guid.NewGuid():N}.tmtrace"),
+                        NullLogger<TraceSessionLibrary>.Instance))));
+        return NewShell(store, vm);
     }
 
     // ---- 4e-4：UDS 离线报告的源生命周期 ----

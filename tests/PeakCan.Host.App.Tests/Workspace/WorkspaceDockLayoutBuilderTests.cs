@@ -26,7 +26,7 @@ public sealed class WorkspaceDockLayoutBuilderTests
 
     // Floating 视图注册在目录里，但不进入默认骨架；目录断言与树断言必须分开。
     private static readonly string[] ExpectedRegisteredIds =
-        [.. ExpectedDockedIds, "multiframe", "script", "hil", "ecu.editor"];
+        [.. ExpectedDockedIds, "multiframe", "script", "hil", "ecu.editor", "traceviewer"];
 
     [Fact]
     public void Catalog_Registers_All_Eight_Docked_Views()
@@ -102,6 +102,9 @@ public sealed class WorkspaceDockLayoutBuilderTests
         WorkspaceDockLayoutBuilder.FlattenIds(model.Root)
             .Should().NotContain("multiframe",
                 "Floating 只约束首次物化，不应进入默认骨架");
+        WorkspaceDockLayoutBuilder.FlattenIds(model.Root)
+            .Should().NotContain("traceviewer",
+                "traceviewer 默认浮动，不得进入启动骨架；错注册成 Docked 时本用例会红");
     }
 
     [Fact]
