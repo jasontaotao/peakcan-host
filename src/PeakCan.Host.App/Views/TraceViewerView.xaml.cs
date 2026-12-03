@@ -51,6 +51,10 @@ public partial class TraceViewerView : UserControl
     {
         if (ReferenceEquals(_vm, e.NewValue as TraceViewerViewModel)) return;
         DetachVm();
+        // 换绑 VM（A→B，且 A 未 Dispose）时必须清空旧的完成回调登记：
+        // A 的 source 仍持有 handler，闭包会钉住旧 plot 与视图，完成时会
+        // 触碰已脱离的图表。新 VM 的曲线会在其 Loaded 路径重新挂接。
+        UnsubscribeAllCompletedHandlers();
         _disposed = false;
         _vm = e.NewValue as TraceViewerViewModel;
         if (_vm is null) return;
