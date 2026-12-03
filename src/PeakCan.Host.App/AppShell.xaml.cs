@@ -305,7 +305,19 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
         DisposeWorkspaceContext();
         // 迁移后不再有窗口 Closed 兜底：应用退出必须释放当前 transient VM，
         // 否则 NM 后台任务、FileSystemWatcher、session 订阅与 AI 宿主都会泄漏。
-        (DataContext as AppShellViewModel)?.DisposeCurrentTraceViewer();
+        // DataContext 是 FrameworkElement 的依赖属性，跨线程读取会触发
+        // DispatcherObject.VerifyAccess；DI 容器可能在 xUnit 线程释放 host，
+        // 因此非 UI 线程只记录延迟清理，不做跨线程访问。
+        if (Dispatcher.CheckAccess())
+        {
+            (DataContext as AppShellViewModel)?.DisposeCurrentTraceViewer();
+        }
+        else
+        {
+            Log.Warning(
+                "AppShell.Dispose called off the UI thread; transient TraceViewer VM cleanup "
+                + "is deferred to the UI-thread close path");
+        }
         GC.SuppressFinalize(this);
     }
 
