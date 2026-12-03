@@ -99,8 +99,16 @@
   `WorkspaceViewController.StateOf("record")`（`Visible`/`Hidden`/`Removed`/
   `Failed`），再决定 Hide / 激活 / 重新物化 / 重试；执行完调用同一个
   `SyncRecordingPanelOpen(actual)` 回写镜像。
+- 菜单项「视图 → 录制」也必须绑定 `ToggleRecordingPanelCommand`。目录守卫
+  `Every_Catalog_View_Has_A_Menu_Entry_That_Opens_It` 要求每个已注册视图都有
+  菜单入口，不能只保留工具栏 + 快捷键。
 - 菜单、其他代码路径导致视图显示/隐藏时，也走 `SyncRecordingPanelOpen`；
-  镜像回写不反向触发命令。用户手势到控制器只有一条数据流。
+  镜像回写不反向触发命令。用户手势到控制器只有一条数据流。外部关闭/Hide 的
+  统一回写点是控制器新增的 `ViewStateChanged` 事件；壳只更新镜像，不得在该
+  事件里再次调用 Toggle（否则外部关闭会被立刻改回显示）。
+- 用户手势路径调用 `SyncRecordingPanelOpen(actual, forceNotify: true)`：
+  ToggleButton/MenuItem 点击时会先本地翻转 `IsChecked`；若命令失败、镜像值
+  没变，普通 OneWay 绑定不会把控件拉回真值，必须强制发一次 `PropertyChanged`。
 - **可见性真值是工作区状态**，不是 `IsRecordingPanelOpen` 这个可能滞后的镜像。
   判断顺序：`Visible` → Hide；`Hidden`/`NotCreated` → 激活；`Removed` →
   重新物化；`Failed` → 重试并上报。
@@ -167,6 +175,9 @@
   在 `Status` 写明「正在录制，先停止再开始」，不得调用 `StartRecording`。
 - 校验与服务调用必须在同一个 UI 线程同步段内完成，并用 0/1 重入闸挡住快速
   重复点击；不能先 `await` 再检查——那会给第二次点击留出穿过校验的窗口。
+- 重入闸必须能独立验证：测试绕过 `CanExecute`、直接把闸置 1 后执行命令，
+  断言 `StartRecording` 未被调用。只测连续两次点击会被服务真值守卫掩盖，
+  闸删除后测试仍然全绿。
 - 录制中 `OutputPath`、`Format`、`Browse`、`Start` 不可编辑/不可执行；
   `Stop` 与「转为环境...」按既有规则（后者本来就要求未录制）。
 - 解除录制后恢复编辑与开始。
@@ -221,19 +232,21 @@
 | 测试类 | 新增/修改 | 断言 |
 |---|---|---|
 | `ViewRegistryTests` / `WorkspaceDockLayoutBuilderTests` | 目录含 `record`；右栏顺序 send→signal.data→signal.graphics→stats→record | 注册项、工厂复用 `RecordingPanel` |
+| `AvalonDockLayoutSnapshotTests` | 默认骨架右栏集合补 `record` | 默认分屏/比例用例的右栏视图清单与目录一致，不得因新增 Docked 视图漏更新 |
 | `AppShellDockShellTests` | DBC 浮动/停回 | 同一 VM；`SearchText`、`SelectedMessage`、`SelectedMuxValue` 保留 |
 | 同上 | Stats 浮动/停回 | 同一 VM；`PlotModel` 引用不变；series 点数保留 |
 | 同上 | Record 浮动/停回/隐藏 | 同一 VM；`OutputPath`、`Format`、`IsArmed` 保留；`IsRecordingNow` 不变 |
 | 同上 | Record 关闭不停录 | `TryClose("record")` 后 `IsRecordingNow` 仍 true；全局 Stop 后 false |
-| `AppShellShortcutLayoutTests` | `Ctrl+R` | 仍绑定 `ToggleRecordingPanelCommand`；`Record_Ctrl_R_Only_Toggles_Visibility_Not_Recording` 断言录制状态不变 |
+| `AppShellShortcutLayoutTests` | `Ctrl+R` | 仍绑定 `ToggleRecordingPanelCommand`。`Record_Ctrl_R_Only_Toggles_Visibility_Not_Recording` 必须建真实 `AppShell`（测试窗口移屏）打开视图→开始录制→执行同一命令，断言控制器 `Hidden` 且 `IsRecordingNow` 仍 true；纯 VM 没有订阅者，命令空转会让「录制不变」恒真 |
 | `AppShellDockShellTests` | `Record_Toolbar_Toggle_Activates_And_Hides_The_View` | 工具栏命令以控制器状态为真值；显示→Hide→再显示，视图实例/VM 不重建；`IsRecordingPanelOpen` 只是 OneWay 镜像 |
-| 同上 | `Record_External_Close_Writeback_Does_Not_Reenter` | 从菜单/其他路径关闭后属性回写，且不再次触发 Hide/Activate |
+| 同上 | `Record_External_Close_Writeback_Does_Not_Reenter` | 从菜单/其他路径关闭后属性回写，且不再次触发 Hide/Activate；回写由 `ViewStateChanged` 驱动 |
 | 同上 | `Record_Visibility_Uses_Controller_State_Not_Lagging_Property` | 属性与控制器状态故意不一致时，Toggle 以控制器状态为准 |
+| 同上 | `Record_Toggle_Recreates_A_Removed_View_With_The_Same_Vm` | Removed 后 Toggle 重新物化新控件，但复用同一个 `RecordViewModel` |
 | `RecordViewModelTests` | 录制中开始 | 不调用 `StartRecording`，文件不截断；`Status` 明确 |
-| 同上 | 快速重复开始 | 重入闸只允许一次 `StartRecording`；第二次被拒绝 |
+| 同上 | 重入闸 | 直接把闸置 1 后执行命令，断言 `StartRecording` 未被调用；仅连续点击两次会被服务真值守卫掩盖 |
 | `RecordViewModelTests` | 录制中编辑 | `Browse`/`Start` 不可执行；停止后恢复 |
 | `ByteLayoutView` 视图测试 | Popup 生命周期 | 隐藏/Unloaded 后 `CellPopup.IsOpen=false` |
-| `EntryBaselineReconciliationTests` | 基线更新与方法级校验 | 新增 `cmd:ToggleRecordingPanel` → `view:record`（migrated）；`cmd:IsRecordingPanelOpen` 标 `sourceRetired`；`key:Control+R` 保持并改 `view:record`。verification 写 `Class.Method`，方法体必须同时出现 `record`、`ToggleRecordingPanel` 和 `Control+R`；方法不存在或不含 needle 判失败 |
+| `EntryBaselineReconciliationTests` | 基线更新与方法级校验 | 新增 `cmd:ToggleRecordingPanel` → `view:record#toggle`（migrated，sourceEvidence 取提取器首次命中的菜单行）；`cmd:IsRecordingPanelOpen` 标 `sourceRetired`；`key:Control+R` 保持并改 `view:record#toggle`。verification 写 `Class.Method`，方法体必须同时出现 `record`、`ToggleRecordingPanel` 和 `Control+R`；方法不存在或不含 needle 判失败 |
 | 同上 | 方法级校验兼容性 | 既有类名条目全部保持通过；`Class.Method` 方法不存在、方法存在但正文缺 needle 两条反向用例变红 |
 
 ### 4.2 真实 WPF 操作验收
@@ -260,6 +273,9 @@
 | Toggle 以 `IsRecordingPanelOpen` 代替控制器状态 | 可见性真值用例 |
 | 回写时直接调用 Toggle | 外部关闭重入用例 |
 | 删除 `record` 目录注册 | 目录/布局/入口用例 |
+| 删除 `record` 的菜单项 | `Every_Catalog_View_Has_A_Menu_Entry_That_Opens_It` |
+| 删除控制器 `ViewStateChanged` 事件订阅 | `Record_External_Close_Writeback_Does_Not_Reenter` |
+| 把 `Ctrl+R` 用例退回纯 VM（不建壳） | 该断言应被视为假绿；录制不变恒真，无法证明命令不碰录制 |
 | 删除 `ByteLayoutView` 的 `Unloaded` 关闭 Popup | Popup 生命周期用例 |
 | 移动时重建 Stats VM | `ReferenceEquals` 与 series 保留用例 |
 | 恢复底部 Expander 与视图并存 | 单宿主用例（两个 RecordView 实例） |
@@ -272,14 +288,15 @@
 - §13.2#11 的「连续快速切换 Tab 不堆积 Dispatcher 或重复实例」中，
   DBC/Stats/Record 部分；
 - §13.2#10 的 Record 子集：全局 Stop 后文件不再增长、重复 Stop 幂等；
-- 入口基线：工具栏与 `Ctrl+R` 从 panel 迁到 `view:record`，且验证指向
+- 入口基线：工具栏与 `Ctrl+R` 从 panel 迁到 `view:record#toggle`，且验证指向
   **具体测试方法**：
   - 新增 `cmd:ToggleRecordingPanel` →
     `AppShellDockShellTests.Record_Toolbar_Toggle_Activates_And_Hides_The_View`
     （断言命令、`record` 视图、显示→Hide→再显示、实例/VM 不重建）；
   - `key:Control+R` →
     `AppShellShortcutLayoutTests.Record_Ctrl_R_Only_Toggles_Visibility_Not_Recording`
-    （断言快捷键绑定到 `ToggleRecordingPanelCommand`，且录制状态不变）；
+    （断言快捷键绑定到 `ToggleRecordingPanelCommand`，并在真实 `AppShell` 上
+    执行该命令后视图 `Hidden`、录制状态不变；纯 VM 断言视为假绿）；
   - `cmd:IsRecordingPanelOpen` 标 `sourceRetired`（属性保留为镜像，但不再是从
     XAML 提取到的入口），验证指向 `record` 目标视图。
 - 当前 `EntryBaselineReconciliationTests` 的 `verification` 只接受类名；本批
