@@ -94,6 +94,14 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
     // 再走 Materialize；否则宿主只能新建根级窗格，停靠位置丢失（评审 MEDIUM-2）。
     private readonly Dictionary<string, SkeletonSlot> _skeletonSlots = new(StringComparer.Ordinal);
 
+    // 恢复期间被 TryActivateMainView 拒绝的候选：Failed 骨架、Activate 抛错、
+    // 工厂失败都进这里，避免同一轮恢复反复重试同一条死路。
+    private readonly HashSet<string> _rejectedMainViewsThisRestore = new(StringComparer.Ordinal);
+
+    // 存档快照里的活动 anchor（DockTabs.ActiveIndex 指向的视图）。必须在并集补视图
+    // 之前采集：MoveToTab 会把新补的视图设为活动项，之后从真实树读活动项已经失真。
+    private readonly List<string> _restoredActiveAnchorIds = new();
+
     private sealed record SkeletonSlot(
         LayoutAnchorablePane Pane, int Index, LayoutAnchorable Anchorable);
 
@@ -111,6 +119,9 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
 
     /// <summary>测试探针：当前视图控制器；<see cref="InitializeDockShell"/> 运行前为 null。</summary>
     internal WorkspaceViewController? ViewController => _viewController;
+
+    /// <summary>测试挂钩：停靠宿主初始化完成后回调，供用例注入 internal 故障接缝。</summary>
+    internal Action<AvalonDockWorkspaceHost>? DockHostInitializedForTest { get; set; }
 
     // 2b：共享上下文与双向定位的接线。VM 不认识 context，适配器在这里订阅。
     private WorkspaceContext? _workspaceContext;
@@ -420,19 +431,9 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
             _suppressTabIndexActivation = false;
         }
 
-        // Task 8（评审 C9）：换壳后这一选中索引不再由 TabControl 驱动视觉。
-        // 按恢复后的选中项显式激活停靠树里的对应视图，否则重启会停在首个视图上。
-        // 第 7 批：只激活「树里已存在」或「默认 Docked」的视图；Floating 视图
-        // （script/hil/ecu.editor）必须由用户显式菜单/Ctrl+4 打开。
-        // 越界保护：坏 layout.json 时 SelectedMainTabIndex 已由 OnSelectedMainTabIndexChanged
-        // 兜底回 0，这里仍再查一次，避免在任何异常数据上索引越界。
-        var restoredIndex = shell.SelectedMainTabIndex;
-        if (restoredIndex >= 0 && restoredIndex < shell.MainTabs.Count)
-        {
-            var restoredTypeId = shell.MainTabs[restoredIndex].ViewTypeId;
-            if (IsViewInCurrentDockTree(restoredTypeId) || IsDockedByDefault(restoredTypeId))
-                ActivateMainView(restoredTypeId);
-        }
+        // 恢复索引只写 VM 状态；真正的激活统一由 EnsureMainViewActivated 的候选循环
+        // 完成，避免「先按 SelectedMainTabIndex 激活」抢在活动 anchor 前面。
+        // 候选顺序见 MainViewRestoreCandidates：活动 anchor → 选中索引 → 其余可见主视图。
     }
 
     /// <summary>
@@ -451,12 +452,17 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
     /// </summary>
     private bool TryRestoreDockLayout(AppShellViewModel shell, LayoutStateDto state)
     {
+        _restoredActiveAnchorIds.Clear();
         if (state.DockLayoutJson is not { Length: > 0 } json) return false;
         if (DockHost is not AvalonDockWorkspaceHost host) return false;
 
         try
         {
             var restored = DockModel.Deserialize(json);
+            // 活动 anchor 必须在并集之前从存档采集：UnionMissingDockedViews 通过
+            // MoveToTab 补回缺失视图，而 MoveToTab 会把新项设为活动项——union 之后
+            // 真实树的活动项往往是刚补回的视图，不再是用户上次停靠的活动视图。
+            CollectActiveAnchorIds(restored.Root, _restoredActiveAnchorIds);
             // 2c：先把实例→类型映射灌进控制器，prune / 并集 / 标题才能按类型解析。
             AdoptPersistedInstances(state);
             // 版本降级：快照里可能残留当前目录没有的 id。先剪掉，避免留下无法关闭的空白锚点。
@@ -488,7 +494,29 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
             // 2c：快照没被采用，实例登记必须退回默认骨架那一批；
             // 否则分配器里留着快照的实例，保存时会把它们写回盘上，下次启动被并集复活。
             RegisterDefaultSkeletonInstances();
+            // 快照被拒绝：活动 anchor 也不再成立，别让候选循环去激活幽灵项。
+            _restoredActiveAnchorIds.Clear();
             return false;
+        }
+    }
+
+    /// <summary>
+    /// 收集存档停靠树里的活动项：<see cref="DockTabs.ActiveIndex"/> 指向的视图。
+    /// 单视图 <see cref="DockLeaf"/> 没有组内活动项概念（分屏快照会有多个叶子），
+    /// 其活动性由真实树判定，不在这里收集。
+    /// </summary>
+    private static void CollectActiveAnchorIds(DockNode? node, List<string> ids)
+    {
+        switch (node)
+        {
+            case DockTabs tabs:
+                if (tabs.ActiveIndex >= 0 && tabs.ActiveIndex < tabs.ViewInstanceIds.Count)
+                    ids.Add(tabs.ViewInstanceIds[tabs.ActiveIndex]);
+                break;
+            case DockSplit split:
+                CollectActiveAnchorIds(split.First, ids);
+                CollectActiveAnchorIds(split.Second, ids);
+                break;
         }
     }
 
@@ -668,21 +696,91 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
         return tab is null || tab.IsVisible;
     }
 
-    /// <summary>启动兜底：主区域没有任何激活视图时，激活第一个可见的主视图。</summary>
+    /// <summary>启动兜底：按候选顺序找到第一个真正激活成功的主视图。</summary>
     private void EnsureMainViewActivated()
     {
         if (DataContext is not AppShellViewModel shell || MainDock.Layout is null) return;
-        // 第 7 批：只把主区域 anchor 视为「已点亮」。恢复右栏索引时右栏
-        // anchor 可能已 active；若这里一并算作有激活视图，主区域会保持空白。
-        if (MainDock.Layout.Descendents().OfType<LayoutAnchorable>()
-            .Any(a => a.IsActive
-                      && a.ContentId is { } id
-                      && _viewController?.IsRightPanelView(id) != true))
-            return;
 
-        var firstVisible = FirstVisibleMainViewId(shell);
-        if (firstVisible is not null) ActivateMainView(firstVisible);
+        _rejectedMainViewsThisRestore.Clear();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var candidate in MainViewRestoreCandidates(shell))
+        {
+            if (string.IsNullOrEmpty(candidate)) continue;
+            if (_rejectedMainViewsThisRestore.Contains(candidate)) continue;
+            if (!seen.Add(candidate)) continue;
+
+            // 只认真实激活结果。Materialize 成功但宿主 Activate 抛错时，
+            // 控制器状态可能仍是 Visible；不能用 Visible/Hidden 短路。
+            if (TryActivateMainView(candidate)) return;
+
+            _rejectedMainViewsThisRestore.Add(candidate);
+        }
     }
+
+    /// <summary>
+    /// 启动恢复的候选序列：
+    /// 1. 主区域活动 anchor（用户上次停靠并激活的视图）；
+    /// 2. 存档里的 <see cref="AppShellViewModel.SelectedMainTabIndex"/>；
+    /// 3. 其余可见的 Docked 主视图。
+    /// 重复项由调用方去重；本方法只负责排序，不负责排除集。
+    /// </summary>
+    private IEnumerable<string> MainViewRestoreCandidates(AppShellViewModel shell)
+    {
+        // 1. 主区域活动 anchor：优先恢复用户上次停靠的活动视图。
+        if (_restoredActiveAnchorIds.Count > 0)
+        {
+            // 归档的活动项是权威来源：union 补视图后真实树的活动项会被改写。
+            foreach (var id in _restoredActiveAnchorIds)
+            {
+                if (!IsRestorableMainAnchor(shell, id)) continue;
+                yield return id;
+            }
+        }
+        else if (MainDock.Layout is { } layout)
+        {
+            // 没有存档活动项（首次运行、或旧快照只有叶子节点）：只认库真正置为
+            // 活动的锚点。不能用窗格选中索引兜底——默认骨架由 MoveToTab 搭建，
+            // 选中索引停在最后并入的视图上，并不代表用户上次的活动视图。
+            foreach (var anchorable in layout.Descendents().OfType<LayoutAnchorable>())
+            {
+                if (anchorable.ContentId is not { Length: > 0 } id) continue;
+                if (!IsActiveMainAnchor(anchorable)) continue;
+                if (!IsRestorableMainAnchor(shell, id)) continue;
+                yield return id;
+            }
+        }
+
+        // 2. 存档里的 SelectedMainTabIndex。
+        var index = shell.SelectedMainTabIndex;
+        if (index >= 0 && index < shell.MainTabs.Count)
+        {
+            var typeId = shell.MainTabs[index].ViewTypeId;
+            if (IsViewInCurrentDockTree(typeId) || IsDockedByDefault(typeId))
+                yield return typeId;
+        }
+
+        // 3. 其余可见 Docked 主视图。
+        foreach (var id in VisibleMainViewCandidates(shell))
+            yield return id;
+    }
+
+    /// <summary>主区域候选过滤：已登记、不是右栏、按持久化可见性未隐藏。</summary>
+    private bool IsRestorableMainAnchor(AppShellViewModel shell, string id)
+    {
+        if (_viewController?.ResolveTypeId(id) is not { } typeId) return false;
+        if (_viewController.IsRightPanelView(id)) return false;
+        return IsMainViewVisible(shell, typeId);
+    }
+
+    /// <summary>
+    /// 活动 anchor 判定。<b>只认</b>库置真的 <see cref="LayoutAnchorable.IsActive"/>。
+    /// 不用窗格的 <c>SelectedContentIndex</c> 兜底：空骨架的选中索引可能来自
+    /// 布局构建顺序（默认骨架里最后并入的视图），并不代表用户上次的活动视图；
+    /// 存档快照的活动项由 <see cref="_restoredActiveAnchorIds"/> 单独提供。
+    /// </summary>
+    private static bool IsActiveMainAnchor(LayoutAnchorable anchorable)
+        => anchorable.IsActive;
 
     /// <summary>
     /// Task 10：右栏的启动兜底。旧右栏 TabControl 会把 SelectedIndex 指向的视图实例化，
@@ -950,6 +1048,10 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
         shell.ViewInstanceRequested += OnViewInstanceRequested;
         // 首次激活留给 RestoreLayout 之后的 EnsureMainViewActivated：恢复停靠树必须
         // 在“还没有任何视图被 Attach”时进行，否则 ApplyModel 会拒绝重建骨架。
+
+        // 测试接缝放在最后：此时宿主、控制器与骨架都已就位，注入的故障
+        // 只会影响后续恢复流程，不会干扰初始化本身。
+        DockHostInitializedForTest?.Invoke(host);
     }
 
     /// <summary>
@@ -1130,6 +1232,10 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
     /// </para>
     /// </summary>
     private string? FirstVisibleMainViewId(AppShellViewModel shell)
+        => VisibleMainViewCandidates(shell).FirstOrDefault();
+
+    /// <summary>可见主视图候选（树里已有的实例 + 目录里的 Docked 主标签）。跳过 Failed。</summary>
+    private IEnumerable<string> VisibleMainViewCandidates(AppShellViewModel shell)
     {
         // 先看停靠树：类型匹配、且该实例在树里，就直接用它。
         if (MainDock.Layout is { } layout)
@@ -1141,7 +1247,8 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
                 // 右栏视图不是主区域兜底候选。
                 if (_viewController.IsRightPanelView(id)) continue;
                 if (!IsMainViewVisible(shell, typeId)) continue;
-                return id;
+                if (_viewController.StateOf(id) == ViewInstanceState.Failed) continue;
+                yield return id;
             }
         }
 
@@ -1153,10 +1260,9 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
             // 第 7 批：Floating/Hidden 视图不是启动激活候选，避免空工作区
             // 被浮动脚本兜底弹出。
             if (!IsDockedByDefault(tab.ViewTypeId)) continue;
-            return tab.ViewTypeId;
+            if (_viewController?.StateOf(tab.ViewTypeId) == ViewInstanceState.Failed) continue;
+            yield return tab.ViewTypeId;
         }
-
-        return null;
     }
 
     private bool IsViewInCurrentDockTree(string viewTypeId)

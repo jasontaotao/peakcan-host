@@ -52,6 +52,9 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
     /// <summary>测试接缝：在浮动（Detach）时抛错，模拟首次物化失败。</summary>
     internal Action<string>? FloatFailureForTest { get; set; }
 
+    /// <summary>测试接缝：在真实 Activate 前抛错一次，用于验证恢复候选循环。</summary>
+    internal Action<string>? ActivateFailureForTest { get; set; }
+
     public AvalonDockWorkspaceHost(DockingManager manager)
     {
         _manager = manager ?? throw new ArgumentNullException(nameof(manager));
@@ -351,6 +354,7 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
     /// </remarks>
     public void Activate(string viewInstanceId)
     {
+        ActivateFailureForTest?.Invoke(viewInstanceId);
         var attachment = Require(viewInstanceId);
 
         if (attachment.Anchorable.IsFloating)

@@ -487,8 +487,153 @@ public sealed class AppShellDockShellTests
         });
     }
 
-    // ---- 4e-4：UDS 离线报告的源生命周期 ----
+    // ---- 第 8 批：启动恢复的活动 anchor（Task 8 候选循环）----
 
+    /// <summary>
+    /// 保存的停靠快照：traceviewer 在主区域标签组里且是活动项，DBC 同组排第二。
+    /// 活动锚点必须在 DBC 之前被恢复，否则「先按 SelectedMainTabIndex 激活」的
+    /// 旧路径会抢走主区域。
+    /// </summary>
+    private static string TraceViewerActiveAnchorJson()
+    {
+        var model = new DockModel();
+        model.ReplaceRoot(new DockTabs(["traceviewer", "dbc"], ActiveIndex: 0));
+        return model.Serialize();
+    }
+
+    [Fact]
+    public void TraceViewer_Restore_With_Active_Docked_View_Materializes_It()
+    {
+        RunSta(() =>
+        {
+            var store = NewStore();
+            store.Set(new LayoutStateDto(
+                RightPanelWidth: 300,
+                SelectedMainTabIndex: 1, // 指向 DBC：不得先物化它
+                SelectedRightTabIndex: 0,
+                DockLayoutJson: TraceViewerActiveAnchorJson()));
+            var shell = NewShellWithRealTraceViewer(store);
+            try
+            {
+                ShowShell(shell);
+
+                var vm = (AppShellViewModel)shell.DataContext;
+                shell.ViewController!.StateOf("traceviewer").Should().Be(ViewInstanceState.Visible,
+                    "活动 anchor 必须真正物化，不能只因为它 Visible/Hidden 就『保持』");
+                vm.TraceViewer.Should().NotBeNull();
+                shell.ViewController.StateOf("dbc").Should().Be(ViewInstanceState.NotCreated,
+                    "活动 anchor 成功后不得再物化 SelectedMainTabIndex 指向的视图");
+            }
+            finally { shell.Close(); }
+        });
+    }
+
+    [Fact]
+    public void TraceViewer_Restore_With_Unrecoverable_Active_Skeleton_Falls_Back()
+    {
+        RunSta(() =>
+        {
+            var registry = new WorkspaceViewRegistry();
+            registry.Register(new ViewDescriptor(
+                "traceviewer", "追踪查看器", WorkspaceDockLayoutBuilder.MainCategory,
+                ViewCapability.Offline | ViewCapability.ReadOnly,
+                ViewInstancePolicy.Single, DefaultPlacement.Floating,
+                _ => throw new InvalidOperationException("boom"), MenuOrder: 48));
+            registry.Register(new ViewDescriptor(
+                "dbc", "DBC", WorkspaceDockLayoutBuilder.MainCategory,
+                ViewCapability.Offline | ViewCapability.ReadOnly,
+                ViewInstancePolicy.Single, DefaultPlacement.Docked,
+                _ => new ViewInstance(new Border(), new object()), MenuOrder: 20));
+
+            var store = NewStore();
+            store.Set(new LayoutStateDto(
+                RightPanelWidth: 300,
+                SelectedMainTabIndex: 1,
+                SelectedRightTabIndex: 0,
+                DockLayoutJson: TraceViewerActiveAnchorJson()));
+            var shell = NewShell(store);
+            shell.TestViewRegistry = registry;
+            try
+            {
+                ShowShell(shell);
+
+                shell.ViewController!.FailureReasonOf("traceviewer").Should().NotBeNull(
+                    "失败原因必须可读，不能只停在一个空状态上");
+                shell.ViewController.StateOf("dbc").Should().Be(ViewInstanceState.Visible,
+                    "活动骨架失败后必须落到下一个可物化主视图，主区域不得空白");
+            }
+            finally { shell.Close(); }
+        });
+    }
+
+    [Fact]
+    public void TraceViewer_Restore_When_Activate_Throws_Falls_Back()
+    {
+        RunSta(() =>
+        {
+            var store = NewStore();
+            store.Set(new LayoutStateDto(
+                RightPanelWidth: 300,
+                SelectedMainTabIndex: 1, // 第二候选：DBC
+                SelectedRightTabIndex: 0,
+                DockLayoutJson: TraceViewerActiveAnchorJson()));
+            var shell = NewShellWithRealTraceViewer(store);
+            var calls = new List<string>();
+            shell.DockHostInitializedForTest = host =>
+            {
+                host.ActivateFailureForTest = id =>
+                {
+                    calls.Add(id);
+                    host.ActivateFailureForTest = null;
+                    throw new InvalidOperationException("activate boom");
+                };
+            };
+            try
+            {
+                ShowShell(shell);
+
+                calls.Should().StartWith(["traceviewer"],
+                    "第一候选必须真的 Materialize/Attach 并尝试 Activate 一次");
+                shell.ViewController!.StateOf("traceviewer").Should().Be(ViewInstanceState.Visible,
+                    "Activate 抛错不改控制器状态；正因如此不能用 Visible 短路");
+                shell.ViewController.StateOf("dbc").Should().Be(ViewInstanceState.Visible,
+                    "Activate 抛错后必须继续候选，不得因状态仍是 Visible 而提前返回");
+            }
+            finally { shell.Close(); }
+        });
+    }
+
+    [Fact]
+    public void TraceViewer_Restore_With_Active_Skeleton_Does_Not_Reuse_Failed_Candidate()
+    {
+        RunSta(() =>
+        {
+            var factoryCalls = 0;
+            var store = NewStore();
+            store.Set(new LayoutStateDto(
+                RightPanelWidth: 300,
+                SelectedMainTabIndex: 1,
+                SelectedRightTabIndex: 0,
+                DockLayoutJson: TraceViewerActiveAnchorJson()));
+            var shell = NewShellWithRealTraceViewer(store, traceViewerFactory: () =>
+            {
+                factoryCalls++;
+                throw new InvalidOperationException("factory boom");
+            });
+            try
+            {
+                ShowShell(shell);
+
+                factoryCalls.Should().Be(1, "Failed 候选只允许尝试一次");
+                shell.ViewController!.StateOf("traceviewer").Should().Be(ViewInstanceState.Failed);
+                shell.ViewController.StateOf("dbc").Should().Be(ViewInstanceState.Visible,
+                    "FirstVisibleMainViewId/候选查询必须跳过 Failed，落到下一个可物化主视图");
+            }
+            finally { shell.Close(); }
+        });
+    }
+
+    // ---- 4e-4：UDS 离线报告的源生命周期 ----
     private static UdsLogAnalysisViewModel NewLogAnalysis()
         => new(
             Substitute.For<IUdsOfflineTraceLoader>(),
