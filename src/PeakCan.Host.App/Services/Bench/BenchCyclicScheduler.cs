@@ -49,6 +49,9 @@ public sealed partial class BenchCyclicScheduler : IDisposable
     /// </summary>
     private int _tickInFlight;
 
+    /// <summary>在途 tick 的完成信号；<see cref="StopAsync"/> 等它收尾。</summary>
+    private TaskCompletionSource<bool>? _tickDone;
+
     public BenchCyclicScheduler(
         ITimerFactory timerFactory,
         DbcEncodeService encoder,
@@ -116,6 +119,23 @@ public sealed partial class BenchCyclicScheduler : IDisposable
     public void Stop(BenchStopReason reason)
     {
         lock (_gate) { StopInner(reason); }
+    }
+
+    /// <summary>
+    /// 停表并等待在途 tick 收尾。全局 Stop 用它；UI 的同步
+    /// <see cref="Stop"/> 保持原语义（不阻塞 UI 线程）。
+    /// </summary>
+    public async Task StopAsync(BenchStopReason reason)
+    {
+        Task? inFlight;
+        lock (_gate)
+        {
+            StopInner(reason);
+            inFlight = _tickInFlight == 0 ? null : _tickDone?.Task;
+        }
+
+        if (inFlight is not null)
+            await inFlight.ConfigureAwait(false);
     }
 
     /// <summary>
@@ -251,8 +271,16 @@ public sealed partial class BenchCyclicScheduler : IDisposable
     private void OnTick(Func<BenchSendPlan?> planProvider, long gen)
     {
         // 极小周期下回调可能重叠：上一拍还在跑就丢弃本拍（不排队，避免把总线拖进补拍风暴）。
-        // 闸门必须在任何等待之前落下，并由 finally 释放，Stop 才能在拍内正常取 _gate。
-        if (Interlocked.CompareExchange(ref _tickInFlight, 1, 0) != 0) return;
+        // 闸门与完成信号必须在同一把锁里建立；StopAsync 才能在拍内安全取 _gate
+        // 并拿到一个不会为 null 的等待任务。
+        TaskCompletionSource<bool> done;
+        lock (_gate)
+        {
+            if (_tickInFlight != 0) return;
+            _tickInFlight = 1;
+            done = _tickDone = new TaskCompletionSource<bool>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+        }
 
         try
         {
@@ -291,7 +319,12 @@ public sealed partial class BenchCyclicScheduler : IDisposable
         }
         finally
         {
-            Volatile.Write(ref _tickInFlight, 0);
+            lock (_gate)
+            {
+                _tickInFlight = 0;
+                _tickDone = null;
+            }
+            done.TrySetResult(true);
         }
     }
 

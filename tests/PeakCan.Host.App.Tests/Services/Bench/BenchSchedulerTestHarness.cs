@@ -37,8 +37,13 @@ internal sealed class FakeSendService : SendService
     /// <summary>接下来的 N 次 SendAsync 返回失败；-1 = 永久失败。</summary>
     public int FailNext { get; set; }
 
+    /// <summary>可选的发送钩子；用于制造「在途 tick」而不真正发总线。</summary>
+    public Func<CanFrame, ValueTask<Result<Unit>>>? SendOverride { get; set; }
+
     public override ValueTask<Result<Unit>> SendAsync(CanFrame frame, CancellationToken ct = default)
     {
+        if (SendOverride is not null) return SendOverride(frame);
+
         Sent.Add(frame);
         if (FailNext < 0) return ValueTask.FromResult(Result<Unit>.Fail(ErrorCode.IoError, "fake failure"));
         if (FailNext > 0)

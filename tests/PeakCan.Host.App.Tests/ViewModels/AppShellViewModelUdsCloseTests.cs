@@ -111,6 +111,13 @@ public sealed class AppShellViewModelUdsCloseTests
     [Fact]
     public void The_Uds_Branch_Only_Covers_Uds_Type_Ids()
     {
+        // 第 6 批：Bench 关闭必须复用旧窗口的领域停止（停表 + 清武装），
+        // 但不能退化成默认 Hide；旧窗口关闭没有确认，这里也不加 Confirm。
+        var bench = AppShell.ResolveClosePolicyForTest("bench", isLastLiveUds: false);
+        bench.Destination.Should().Be(CloseDestination.Remove);
+        bench.Modifiers.Should().HaveFlag(CloseModifier.DomainStop);
+        bench.Modifiers.Should().NotHaveFlag(CloseModifier.Confirm);
+
         AppShell.ResolveClosePolicyForTest("replay", isLastLiveUds: true)
             .Modifiers.Should().HaveFlag(CloseModifier.Confirm,
                 "Replay 的 policy 由它自己的分支决定，不受 UDS 的「最后一个」判定影响");

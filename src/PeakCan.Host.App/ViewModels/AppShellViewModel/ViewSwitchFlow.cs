@@ -12,9 +12,9 @@ public sealed partial class AppShellViewModel
     // ====================================================================
     // P1-6 (D5 入口语义规则): 需要与主界面持续并看 → 常驻面板/tab；独立生命周期
     // /高密度工作区/大工具 → 窗口。当前映射：
-    //   主区域 tab   : 追踪 / DBC / 回放（低频任务）
-    //   右侧常驻面板  : 发送 / 信号 / 统计（高频实时，永远与追踪同屏）
-    //   独立窗口      : Trace Viewer / UDS / Multi-frame / ECU 脚本编辑器 / HIL
+    //   主区域 tab   : 追踪 / DBC / 回放 / 台架（低频任务）
+    //   右侧常驻面板  : 发送 / 信号 / 统计 / 批量发送（高频实时，永远与追踪同屏）
+    //   独立窗口      : Trace Viewer / UDS / ECU 脚本编辑器 / HIL
     //   模态对话框    : DbcTreePicker（picker，不属窗口类）；连接设置（P1-2）
     // 新增 surface 时先按此规则归类，再决定放哪。
     // ====================================================================
@@ -142,30 +142,10 @@ public sealed partial class AppShellViewModel
     [RelayCommand]
     private void OpenMultiFrame()
     {
-        // v2.1.7 PATCH: Multi-frame send window from the AppShell View
-        // menu. Closes the v2.1.0 MINOR Pattern A2 orphan — the window
-        // + VM were fully built and SendView held a button to open it,
-        // but AppShell had no menu route. Each menu click opens a fresh
-        // window instance pointing at the shared singleton VM (matches
-        // SendViewModel's lazy-show pattern; if both menus are used,
-        // two independent windows coexist — acceptable for this PATCH;
-        // window-state consolidation is a separate refactor).
-        // v3.11.1 PATCH M3 spec notes OpenMultiFrame as one of the 3
-        // secondary-window commands using the ShowWindow path, but the
-        // current behaviour opens a FRESH window on every click (no
-        // cache) — preserving that semantics here means a plain
-        // factory invocation is correct. If a future PATCH wants to
-        // cache the window, swap to ViewSwitcher.ShowWindow with a
-        // nullable cache field (matches the Trace Viewer precedent).
-        // P0-3: 统一走 WindowHostService —— AppShell 与 SendView 两个入口现在
-        // 共享同一单例缓存（此前 AppShell 每次新建、SendView 缓存，可并存两个窗口）。
-        var win = _windowHost.Show(WindowKey.MultiFrame, () => new MultiFrameSendWindow(_multiFrameSendViewModel));
-        if (win is null) return;
-
-        if (!win.IsVisible)
-            win.Show();
-        else
-            win.Activate();
+        // 第 6 批：批量发送迁为工作区视图（view:multiframe）。
+        // 菜单与 SendView 按钮都只发视图意图；壳的 ViewActivated 处理器负责
+        // 物化/浮动/前置。旧 WindowHostService 路径退役，避免两个宿主并存。
+        ViewActivated?.Invoke("multiframe");
     }
 
     [RelayCommand]
@@ -183,26 +163,23 @@ public sealed partial class AppShellViewModel
             win.Activate();
     }
 
+    /// <summary>SendView 的批量发送按钮经 VM 事件路由到工作区视图。</summary>
+    private void OnMultiFrameOpenRequested(object? sender, EventArgs e)
+        => ViewActivated?.Invoke("multiframe");
+
     [RelayCommand]
     private void ShowBenchPanel()
     {
-        // Task 18：台架面板（spec §5.1）。独立非模态窗口，与 UDS/HIL 同款
-        // WindowHostService 生命周期；窗口关闭 = 停周期（OnWindowClosed），
-        // VM singleton 保留卡片/值/武装，重新开窗显示停止态。
-        if (_benchPanelViewModel is not { } benchVm) return;
-
-        var win = _windowHost.Show(WindowKey.BenchPanel, () =>
+        // 第 6 批：台架面板迁为主区域工作区视图（view:bench）。
+        // 关闭语义由 ResolveClosePolicyCore 的 RemoveWithStop 承担，
+        // 不再创建独立窗口，也不会出现窗口/视图两个宿主。
+        if (_benchPanelViewModel is null)
         {
-            var w = new BenchPanelWindow { DataContext = benchVm };
-            w.Closed += (_, _) => benchVm.OnWindowClosed();
-            return w;
-        });
-        if (win is null) return;
+            StatusMessage = "台架面板不可用：未注入 BenchPanelViewModel";
+            return;
+        }
 
-        if (!win.IsVisible)
-            win.Show();
-        else
-            win.Activate();
+        ViewActivated?.Invoke("bench");
     }
 
     [RelayCommand]

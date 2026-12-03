@@ -16,14 +16,18 @@ using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 using PeakCan.Host.App;
 using PeakCan.Host.App.Services;
+using PeakCan.Host.App.Services.MultiFrame;
 using PeakCan.Host.App.Services.Ui;
 using PeakCan.Host.App.Services.Uds;
 using PeakCan.Host.App.Tests.Collections;
 using PeakCan.Host.App.Tests.Services;
 using PeakCan.Host.App.Tests.ViewModels;
 using PeakCan.Host.App.ViewModels;
+using PeakCan.Host.App.Models.Bench;
+using PeakCan.Host.App.Tests.ViewModels.Bench;
 using PeakCan.Host.App.ViewModels.Uds;
 using PeakCan.Host.App.ViewModels.Xcp;
+using PeakCan.Host.App.Views.Bench;
 using PeakCan.Host.App.Workspace.Docking;
 using PeakCan.Host.App.Workspace.Registry;
 using PeakCan.Host.App.Workspace.Wpf;
@@ -2037,6 +2041,250 @@ public sealed class AppShellDockShellTests
 
     // ---- 第 5 批：XCP 工作区迁移（移动/隐藏/关闭/回放写回守卫）----
 
+    // ---- 第 6 批：MultiFrame 浮动/后台语义、Bench 移动锁回与关闭 ----
+
+    private static void EnsureBoolToVisibilityResource()
+    {
+        if (!Application.Current!.Resources.Contains("BoolToVis"))
+        {
+            Application.Current.Resources["BoolToVis"] =
+                new PeakCan.Host.App.Composition.Converters.BooleanToVisibilityConverter();
+        }
+    }
+
+    [Fact]
+    public void MultiFrame_First_Open_Floats_And_Hide_Keeps_The_Sequence_Running()
+    {
+        RunSta(() =>
+        {
+            var send = new BlockingSendService();
+            var multiFrame = new MultiFrameSendViewModel(new SequenceSendService(send));
+            var shellVm = AppShellViewModelTests.NewVm(multiFrameVmOverride: multiFrame);
+            var shell = NewShell(NewStore(), shellVm);
+            try
+            {
+                ShowShell(shell);
+                shellVm.OpenMultiFrameCommand.Execute(null);
+                Pump();
+
+                var anchorable = FindAnchorable(shell.MainDock, "multiframe");
+                anchorable.IsFloating.Should().BeTrue(
+                    "默认 Floating 的视图首次从菜单打开时必须浮动，而不是停靠");
+                var view = shell.DockHost!.GetView("multiframe");
+                shell.DockHost.GetViewModel("multiframe").Should().BeSameAs(
+                    shellVm.MultiFrameSend, "视图必须复用 DI 单例 VM");
+
+                // RunSta 不一定安装 WPF SynchronizationContext；显式装上，
+                // 让序列续体回到 STA，而不是在线程池上触发 CanExecuteChanged。
+                SynchronizationContext.SetSynchronizationContext(
+                    new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
+                multiFrame.SendCommand.Execute(null);
+                send.Started.Task.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+                multiFrame.IsRunning.Should().BeTrue("前置：真实序列已在跑");
+
+                shell.ViewController!.TryClose("multiframe", _ => true).Should().BeTrue();
+                multiFrame.IsRunning.Should().BeTrue(
+                    "关闭/隐藏批量发送视图不得停止序列；全局 Stop 才是停止入口");
+
+                send.Release.TrySetResult();
+                var deadline = DateTime.UtcNow.AddSeconds(5);
+                while (multiFrame.IsRunning && DateTime.UtcNow < deadline) Pump();
+                multiFrame.IsRunning.Should().BeFalse("放行后序列应正常收尾");
+
+                shellVm.OpenMultiFrameCommand.Execute(null);
+                Pump();
+                shell.DockHost.GetView("multiframe").Should().BeSameAs(view,
+                    "重新打开不得重建视图实例");
+            }
+            finally { shell.Close(); }
+        });
+    }
+
+    [Fact]
+    public void MultiFrame_Floating_Window_Close_Goes_Through_The_Close_Policy()
+    {
+        RunSta(() =>
+        {
+            var shellVm = AppShellViewModelTests.NewVm();
+            var shell = NewShell(NewStore(), shellVm);
+            try
+            {
+                ShowShell(shell);
+                shellVm.OpenMultiFrameCommand.Execute(null);
+                Pump();
+
+                shellVm.MultiFrameSend.IsRunning = true;
+                var floating = shell.MainDock.FloatingWindows.Single();
+
+                // 模拟用户点标题栏 X：库因 CanClose/CanHide=false 会取消，
+                // 宿主必须翻译成 CloseRequested，由控制器按 Hide 策略处理。
+                floating.Close();
+                Pump();
+
+                shell.ViewController!.StateOf("multiframe")
+                    .Should().Be(ViewInstanceState.Hidden,
+                        "浮动窗 X 必须走关闭策略（multiframe=Hide），不能被库静默吞掉");
+                floating.IsVisible.Should().BeFalse(
+                    "隐藏后不得留下一个空的浮动窗壳");
+                shellVm.MultiFrameSend.IsRunning.Should().BeTrue(
+                    "隐藏浮动窗不得停止序列");
+                shell.DockHost!.IsAttached("multiframe").Should().BeTrue(
+                    "Hide 保留实例，可重新唤回");
+
+                shellVm.OpenMultiFrameCommand.Execute(null);
+                Pump();
+                shell.ViewController.StateOf("multiframe")
+                    .Should().Be(ViewInstanceState.Visible, "再次激活必须能唤回");
+                shellVm.MultiFrameSend.IsRunning.Should().BeTrue();
+            }
+            finally { shell.Close(); }
+        });
+    }
+
+    [Fact]
+    public void MultiFrame_First_Materialize_Before_Host_Loaded_Does_Not_Throw()
+    {
+        RunSta(() =>
+        {
+            var shellVm = AppShellViewModelTests.NewVm();
+            var shell = NewShell(NewStore(), shellVm);
+            var exercised = false;
+            try
+            {
+                shell.SourceInitialized += (_, _) =>
+                {
+                    shell.DockHost.Should().NotBeNull();
+                    // 宿主尚未 Loaded：Materialize 会 Attach 后 Detach；Activate 不得
+                    // 因「浮动控件还没创建」抛 InvalidOperationException。
+                    shell.ViewController!.Activate("multiframe");
+                    FindAnchorable(shell.MainDock, "multiframe").IsFloating
+                        .Should().BeTrue("Detach 返回即浮动模型成立");
+                    exercised = true;
+                };
+
+                Application.Current!.MainWindow = shell;
+                shell.Show();
+                Pump();
+
+                exercised.Should().BeTrue("前置：未 Loaded 的首次物化分支确实走到");
+            }
+            finally { shell.Close(); }
+        });
+    }
+
+    [Fact]
+    public void Bench_Detach_Reattach_Keeps_Cards_And_Locks_Graphics()
+    {
+        RunSta(() =>
+        {
+            using var bench = new BenchPanelHarness();
+            var shellVm = AppShellViewModelTests.NewVm(benchVm: bench.Vm);
+            var shell = NewShell(NewStore(), shellVm);
+            try
+            {
+                EnsureBoolToVisibilityResource();
+                ShowShell(shell);
+                bench.Vm.AddSignals(new[] { (0x3A1u, "Fault") }, BenchCardRole.Ctrl);
+                var card = bench.Vm.Groups[0].Cards.Single();
+                card.Value = 42;
+                card.IsGraphicallyUnlocked = true;
+
+                shellVm.ShowBenchPanelCommand.Execute(null);
+                Pump();
+
+                var view = shell.DockHost!.GetView("bench");
+                shell.DockHost.GetViewModel("bench").Should().BeSameAs(bench.Vm);
+                shell.DockHost.Detach("bench");
+                WaitUntilFloating(FindAnchorable(shell.MainDock, "bench"));
+
+                card.IsGraphicallyUnlocked.Should().BeFalse(
+                    "移出视觉树/切走视图必须锁回图形编辑态");
+
+                shell.DockHost.Reattach("bench");
+                Pump();
+
+                shell.DockHost.GetView("bench").Should().BeSameAs(view, "移动不重建视图");
+                shell.DockHost.GetViewModel("bench").Should().BeSameAs(bench.Vm);
+                card.Value.Should().Be(42, "锁回不得丢卡片值");
+                card.IsGraphicallyUnlocked.Should().BeFalse(
+                    "停回后仍需保持锁定，除非用户再次显式解锁");
+            }
+            finally { shell.Close(); }
+        });
+    }
+
+    [Fact]
+    public void Bench_Floating_Window_Close_Removes_And_Stops()
+    {
+        RunSta(() =>
+        {
+            using var bench = new BenchPanelHarness();
+            var shellVm = AppShellViewModelTests.NewVm(benchVm: bench.Vm);
+            var shell = NewShell(NewStore(), shellVm);
+            try
+            {
+                EnsureBoolToVisibilityResource();
+                ShowShell(shell);
+                bench.Vm.AddSignals(new[] { (0x3A1u, "Fault") }, BenchCardRole.Ctrl);
+                var card = bench.Vm.Groups[0].Cards.Single();
+                card.IsArmed = true;
+                card.IsGraphicallyUnlocked = true;
+
+                shellVm.ShowBenchPanelCommand.Execute(null);
+                Pump();
+                shell.DockHost!.Detach("bench");
+                WaitUntilFloating(FindAnchorable(shell.MainDock, "bench"));
+
+                var floating = shell.MainDock.FloatingWindows.Single();
+                floating.Close();
+                Pump();
+
+                shell.ViewController!.StateOf("bench")
+                    .Should().Be(ViewInstanceState.Removed,
+                        "浮动 bench 的 X 必须走 RemoveWithStop，而不是被库吞掉");
+                bench.Scheduler.Status.IsRunning.Should().BeFalse();
+                card.IsArmed.Should().BeFalse("RemoveWithStop 必须清武装");
+                card.IsGraphicallyUnlocked.Should().BeFalse("RemoveWithStop 必须锁回");
+                shell.DockHost.IsAttached("bench").Should().BeFalse();
+            }
+            finally { shell.Close(); }
+        });
+    }
+
+    [Fact]
+    public void Bench_Close_Stops_Disarms_And_Locks_But_Keeps_Cards()
+    {
+        RunSta(() =>
+        {
+            using var bench = new BenchPanelHarness();
+            var shellVm = AppShellViewModelTests.NewVm(benchVm: bench.Vm);
+            var shell = NewShell(NewStore(), shellVm);
+            try
+            {
+                EnsureBoolToVisibilityResource();
+                ShowShell(shell);
+                bench.Vm.AddSignals(new[] { (0x3A1u, "Fault") }, BenchCardRole.Ctrl);
+                var card = bench.Vm.Groups[0].Cards.Single();
+                card.Value = 7;
+                card.IsArmed = true;
+                card.IsGraphicallyUnlocked = true;
+
+                shellVm.ShowBenchPanelCommand.Execute(null);
+                Pump();
+
+                shell.ViewController!.TryClose("bench", _ => true).Should().BeTrue();
+
+                shell.DockHost!.IsAttached("bench").Should().BeFalse("关闭策略是 Remove");
+                bench.Scheduler.Status.IsRunning.Should().BeFalse();
+                card.IsArmed.Should().BeFalse("关闭视图必须清武装");
+                card.IsGraphicallyUnlocked.Should().BeFalse("关闭视图必须锁回");
+                card.Value.Should().Be(7, "关闭视图不得删除卡片或值");
+                bench.Vm.Groups.SelectMany(g => g.Cards).Should().Contain(card);
+            }
+            finally { shell.Close(); }
+        });
+    }
+
     [Fact]
     public void Xcp_Detach_Reattach_Keeps_Vm_And_Tab_State()
     {
@@ -2266,6 +2514,29 @@ public sealed class AppShellDockShellTests
         Dispatcher.CurrentDispatcher.BeginInvoke(
             DispatcherPriority.ApplicationIdle, new Action(() => frame.Continue = false));
         Dispatcher.PushFrame(frame);
+    }
+
+    /// <summary>阻塞在第一次 SendAsync，制造「隐藏时序列仍在跑」。</summary>
+    private sealed class BlockingSendService : SendService
+    {
+        public TaskCompletionSource Started { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public BlockingSendService()
+            : base(Microsoft.Extensions.Logging.Abstractions.NullLogger<SendService>.Instance)
+        {
+        }
+
+        public override async ValueTask<Result<Unit>> SendAsync(
+            CanFrame frame, CancellationToken ct = default)
+        {
+            Started.TrySetResult();
+            await Release.Task.ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            return Result<Unit>.Ok(default);
+        }
     }
 
     private static void RunSta(Action body)

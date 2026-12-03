@@ -97,9 +97,9 @@
       "entryKind": "menu",
       "newLocation": "view:multiframe",
       "ownerSpec": "total",
-      "verification": "AppShellViewModelTests",
-      "currentLocation": "window:MultiFrame",
-      "migrationStatus": "pending"
+      "verification": "AppShellViewModelTests.OpenMultiFrameCommand_Activates_The_MultiFrame_View",
+      "currentLocation": "view:multiframe",
+      "migrationStatus": "migrated"
     },
     {
       "oldEntryId": "cmd:OpenRecentSessionCommand",
@@ -167,9 +167,9 @@
       "entryKind": "menu",
       "newLocation": "view:bench",
       "ownerSpec": "total",
-      "verification": "AppShellViewModelTests",
-      "currentLocation": "window:BenchPanel",
-      "migrationStatus": "pending"
+      "verification": "AppShellViewModelTests.ShowBenchPanelCommand_Activates_The_Bench_View",
+      "currentLocation": "view:bench",
+      "migrationStatus": "migrated"
     },
     {
       "oldEntryId": "cmd:ShowDbc",
@@ -583,7 +583,7 @@
     },
     {
       "oldEntryId": "righttab:信号",
-      "sourceEvidence": "AppShellViewModel.cs:621",
+      "sourceEvidence": "AppShellViewModel.cs:626",
       "entryKind": "tab",
       "newLocation": "view:signal.data",
       "ownerSpec": "total",
@@ -593,7 +593,7 @@
     },
     {
       "oldEntryId": "righttab:发送",
-      "sourceEvidence": "AppShellViewModel.cs:618",
+      "sourceEvidence": "AppShellViewModel.cs:623",
       "entryKind": "tab",
       "newLocation": "view:send",
       "ownerSpec": "total",
@@ -603,7 +603,7 @@
     },
     {
       "oldEntryId": "righttab:统计",
-      "sourceEvidence": "AppShellViewModel.cs:622",
+      "sourceEvidence": "AppShellViewModel.cs:627",
       "entryKind": "tab",
       "newLocation": "view:stats",
       "ownerSpec": "total",
@@ -613,7 +613,7 @@
     },
     {
       "oldEntryId": "tab:DBC",
-      "sourceEvidence": "AppShellViewModel.cs:601",
+      "sourceEvidence": "AppShellViewModel.cs:606",
       "entryKind": "tab",
       "newLocation": "view:dbc",
       "ownerSpec": "total",
@@ -623,7 +623,7 @@
     },
     {
       "oldEntryId": "tab:Dbc",
-      "sourceEvidence": "AppShellViewModel.cs:761",
+      "sourceEvidence": "AppShellViewModel.cs:766",
       "entryKind": "tab",
       "newLocation": "view:dbc",
       "ownerSpec": "total",
@@ -633,7 +633,7 @@
     },
     {
       "oldEntryId": "tab:Replay",
-      "sourceEvidence": "AppShellViewModel.cs:762",
+      "sourceEvidence": "AppShellViewModel.cs:767",
       "entryKind": "tab",
       "newLocation": "view:replay",
       "ownerSpec": "total",
@@ -643,7 +643,7 @@
     },
     {
       "oldEntryId": "tab:Script",
-      "sourceEvidence": "AppShellViewModel.cs:763",
+      "sourceEvidence": "AppShellViewModel.cs:768",
       "entryKind": "tab",
       "newLocation": "view:script",
       "ownerSpec": "total",
@@ -653,7 +653,7 @@
     },
     {
       "oldEntryId": "tab:Trace",
-      "sourceEvidence": "AppShellViewModel.cs:760",
+      "sourceEvidence": "AppShellViewModel.cs:765",
       "entryKind": "tab",
       "newLocation": "view:trace",
       "ownerSpec": "total",
@@ -663,7 +663,7 @@
     },
     {
       "oldEntryId": "tab:XCP",
-      "sourceEvidence": "AppShellViewModel.cs:613",
+      "sourceEvidence": "AppShellViewModel.cs:618",
       "entryKind": "tab",
       "newLocation": "view:xcp.realtime",
       "ownerSpec": "total",
@@ -673,7 +673,7 @@
     },
     {
       "oldEntryId": "tab:Xcp",
-      "sourceEvidence": "AppShellViewModel.cs:764",
+      "sourceEvidence": "AppShellViewModel.cs:769",
       "entryKind": "tab",
       "newLocation": "view:xcp.realtime",
       "ownerSpec": "total",
@@ -683,7 +683,7 @@
     },
     {
       "oldEntryId": "tab:回放",
-      "sourceEvidence": "AppShellViewModel.cs:602",
+      "sourceEvidence": "AppShellViewModel.cs:607",
       "entryKind": "tab",
       "newLocation": "view:replay",
       "ownerSpec": "total",
@@ -693,7 +693,7 @@
     },
     {
       "oldEntryId": "tab:脚本",
-      "sourceEvidence": "AppShellViewModel.cs:607",
+      "sourceEvidence": "AppShellViewModel.cs:612",
       "entryKind": "tab",
       "newLocation": "view:script",
       "ownerSpec": "total",
@@ -703,7 +703,7 @@
     },
     {
       "oldEntryId": "tab:追踪",
-      "sourceEvidence": "AppShellViewModel.cs:600",
+      "sourceEvidence": "AppShellViewModel.cs:605",
       "entryKind": "tab",
       "newLocation": "view:trace",
       "ownerSpec": "total",
@@ -717,13 +717,14 @@
       "entryKind": "window",
       "newLocation": "view:bench",
       "ownerSpec": "total",
-      "verification": "AppShellViewModelTests",
-      "currentLocation": "window:BenchPanel",
-      "migrationStatus": "pending"
+      "verification": "AppShellViewModelTests.ShowBenchPanelCommand_Activates_The_Bench_View",
+      "currentLocation": "view:bench",
+      "migrationStatus": "migrated",
+      "sourceRetired": true
     },
     {
       "oldEntryId": "window:EcuScriptEditor",
-      "sourceEvidence": "ViewSwitchFlow.cs:252",
+      "sourceEvidence": "ViewSwitchFlow.cs:229",
       "entryKind": "window",
       "newLocation": "view:ecu.editor",
       "ownerSpec": "total",
@@ -733,7 +734,7 @@
     },
     {
       "oldEntryId": "window:Hil",
-      "sourceEvidence": "ViewSwitchFlow.cs:177",
+      "sourceEvidence": "ViewSwitchFlow.cs:157",
       "entryKind": "window",
       "newLocation": "view:hil",
       "ownerSpec": "total",
@@ -747,13 +748,14 @@
       "entryKind": "window",
       "newLocation": "view:multiframe",
       "ownerSpec": "total",
-      "verification": "AppShellViewModelTests",
-      "currentLocation": "window:MultiFrame",
-      "migrationStatus": "pending"
+      "verification": "AppShellViewModelTests.OpenMultiFrameCommand_Activates_The_MultiFrame_View",
+      "currentLocation": "view:multiframe",
+      "migrationStatus": "migrated",
+      "sourceRetired": true
     },
     {
       "oldEntryId": "window:TraceViewer",
-      "sourceEvidence": "ViewSwitchFlow.cs:231",
+      "sourceEvidence": "ViewSwitchFlow.cs:208",
       "entryKind": "window",
       "newLocation": "view:traceviewer",
       "ownerSpec": "total",

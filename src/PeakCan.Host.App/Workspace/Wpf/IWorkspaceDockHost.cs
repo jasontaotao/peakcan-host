@@ -60,6 +60,13 @@ public interface IWorkspaceDockHost
     /// </summary>
     bool IsAttached(string viewInstanceId);
 
+    /// <summary>
+    /// 布局里是否已有该实例的骨架锚点（尚未挂内容也算）。
+    /// 用于区分「恢复出来的已停靠视图」与「首次物化的浮动视图」：
+    /// 前者不能在 Materialize 时被重新弹成浮动窗。
+    /// </summary>
+    bool IsViewPlaced(string viewInstanceId);
+
     /// <summary>折叠或展开视图，不销毁 View/ViewModel（§5.4 Hide）。</summary>
     void SetVisible(string viewInstanceId, bool visible);
 
@@ -81,4 +88,10 @@ public interface IWorkspaceDockHost
 
     /// <summary>活动视图变化。参数是新的实例 ID；无活动内容时为 null。</summary>
     event Action<string?>? ActiveViewChanged;
+
+    /// <summary>
+    /// 用户请求关闭浮动窗（标题栏 X）。宿主只负责上报，不自己关：
+    /// 关闭去向与领域停止必须由控制器按 <c>ViewClosePolicy</c> 统一编排。
+    /// </summary>
+    event Action<string>? CloseRequested;
 }

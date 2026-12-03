@@ -34,6 +34,9 @@ public sealed partial class MultiFrameSendViewModel
         RefreshProgressMax();
 
         _runCts = new CancellationTokenSource();
+        // 与 IsRunning 同一同步段登记，Stop 抢在任务登记前会误判「没在跑」。
+        _runDone = new TaskCompletionSource<bool>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
         var ct = _runCts.Token;
         var mode = IsConcurrent ? SequenceSendService.Mode.Concurrent : SequenceSendService.Mode.Sequential;
 
@@ -60,6 +63,8 @@ public sealed partial class MultiFrameSendViewModel
         finally
         {
             IsRunning = false;
+            _runDone?.TrySetResult(true);
+            _runDone = null;
             _runCts?.Dispose();
             _runCts = null;
         }
@@ -74,6 +79,18 @@ public sealed partial class MultiFrameSendViewModel
     }
 
     private bool CanStop() => IsRunning;
+
+    /// <summary>
+    /// 取消并等待当前序列收尾。全局 Stop 的参与者用它，保证 StopAsync 返回时
+    /// 不会再发起新帧；在途单帧允许完成。
+    /// </summary>
+    public async Task StopAndWaitAsync()
+    {
+        _runCts?.Cancel();
+        var done = _runDone;
+        if (done is not null)
+            await done.Task.ConfigureAwait(true);
+    }
 
     private string ModeLabel() => IsConcurrent ? "concurrent" : $"sequential @ {DelayMs}ms";
 }

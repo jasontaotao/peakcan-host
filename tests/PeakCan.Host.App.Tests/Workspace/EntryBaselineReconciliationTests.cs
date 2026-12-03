@@ -93,25 +93,46 @@ public sealed class EntryBaselineReconciliationTests
                 continue;
             }
 
-            if (!testClassSources.TryGetValue(v, out var source))
+            // verification 支持两种形态：类名（旧格式）与 类名.方法名。
+            // 方法级是 §9.4 的收紧：类里出现关键词不等于这个方法断言了它。
+            var dot = v.IndexOf('.');
+            var className = dot < 0 ? v : v[..dot];
+            var methodName = dot < 0 ? null : v[(dot + 1)..];
+
+            if (!testClassSources.TryGetValue(className, out var source))
             {
                 failures.Add($"'{entry.OldEntryId}': verification '{v}' 不是已存在的测试类");
                 continue;
             }
 
+            string? methodBody = null;
+            if (methodName is not null)
+            {
+                methodBody = MethodBody(source, methodName);
+                if (methodBody is null)
+                {
+                    failures.Add(
+                        $"'{entry.OldEntryId}': verification '{v}' 指的方法不存在——"
+                        + "方法级校验必须同时命中类名与方法体，不能只写类名");
+                    continue;
+                }
+            }
+
+            var evidence = methodBody ?? source;
+
             // sourceRetired 的记录（window:Uds、nested 页签）证明的是「旧入口迁到了
             // 哪个视图」，旧符号已从源码删除（WindowKey.Uds 没了），拿它做 needle
-            // 只会永远失败。改为要求：指名的测试类里真的出现了**目标视图 ID**。
+            // 只会永远失败。改为要求：指名的测试里真的出现了**目标视图 ID**。
             if (entry.SourceRetired == true)
             {
                 var target = entry.NewLocation.StartsWith("view:", StringComparison.Ordinal)
                     ? entry.NewLocation["view:".Length..]
                     : null;
-                if (target is null || !source.Contains(target, StringComparison.Ordinal))
+                if (target is null || !evidence.Contains(target, StringComparison.Ordinal))
                 {
                     failures.Add(
                         $"'{entry.OldEntryId}': sourceRetired 记录指向 {v}，"
-                        + $"但该类正文没有出现目标视图 '{target}'——verification 必须证明迁移终点");
+                        + $"但该方法正文没有出现目标视图 '{target}'——verification 必须证明迁移终点");
                 }
                 continue;
             }
@@ -136,10 +157,10 @@ public sealed class EntryBaselineReconciliationTests
                 accepted = [needle, needle[..^"Command".Length]];
             }
 
-            if (!accepted.Any(n => source.Contains(n, StringComparison.Ordinal)))
+            if (!accepted.Any(n => evidence.Contains(n, StringComparison.Ordinal)))
             {
                 failures.Add(
-                    $"'{entry.OldEntryId}': 指向 {v}，但该测试类正文没有出现 "
+                    $"'{entry.OldEntryId}': 指向 {v}，但该测试正文没有出现 "
                     + $"'{string.Join("' 或 '", accepted)}'——"
                     + "verification 必须指向真正执行该入口的测试（§9.4）");
             }
@@ -151,6 +172,54 @@ public sealed class EntryBaselineReconciliationTests
             failures.Count == 0,
             "§9.4：verification 是可执行的覆盖证明，不是类名存在性检查。\n"
             + string.Join("\n", failures));
+    }
+
+    /// <summary>
+    /// 取测试方法的正文（含大括号）。找不到同名方法返回 null。
+    /// 只做测试源码的朴素大括号匹配：方法体里没有字符串化的大括号，够用。
+    /// </summary>
+    internal static string? MethodBody(string source, string methodName)
+    {
+        var index = 0;
+        while ((index = source.IndexOf(methodName, index, StringComparison.Ordinal)) >= 0)
+        {
+            var after = index + methodName.Length;
+            while (after < source.Length && source[after] is ' ' or '\t') after++;
+            if (after >= source.Length || source[after] != '(')
+            {
+                index = after;
+                continue;
+            }
+
+            // 排除调用点：声明行必须带返回类型/修饰符。
+            var lineStart = source.LastIndexOf('\n', index);
+            var declarationPrefix = source[(lineStart + 1)..index];
+            if (!declarationPrefix.Contains("void", StringComparison.Ordinal)
+                && !declarationPrefix.Contains("Task", StringComparison.Ordinal)
+                && !declarationPrefix.Contains("bool", StringComparison.Ordinal))
+            {
+                index = after;
+                continue;
+            }
+
+            var open = source.IndexOf('{', after);
+            if (open < 0) return null;
+
+            var depth = 0;
+            for (var i = open; i < source.Length; i++)
+            {
+                if (source[i] == '{') depth++;
+                else if (source[i] == '}')
+                {
+                    depth--;
+                    if (depth == 0) return source[open..(i + 1)];
+                }
+            }
+
+            return null;
+        }
+
+        return null;
     }
 
     private static readonly XNamespace PresentationNamespace =
@@ -335,9 +404,11 @@ public sealed class EntryBaselineReconciliationTests
     [Fact]
     public void Every_View_Location_In_The_Entry_Map_Exists_In_The_View_Catalog()
     {
-        // D6：生产 DI（AppHostBuilder）一定注入 XCP，目录因此恒有 8 个视图。
-        // 不注入 XCP 只能把 xcp.realtime 写成白名单例外——那正是本测试要避免的。
-        var catalog = WorkspaceViewCatalog.Build(AppShellViewModelTests.NewVm(xcpVm: new XcpViewModel()),
+        // D6：生产 DI（AppHostBuilder）一定注入 XCP 与 Bench，目录才是生产形状。
+        // 不注入只能写成白名单例外——那正是本测试要避免的。
+        using var bench = new PeakCan.Host.App.Tests.ViewModels.Bench.BenchPanelHarness();
+        var catalog = WorkspaceViewCatalog.Build(
+            AppShellViewModelTests.NewVm(xcpVm: new XcpViewModel(), benchVm: bench.Vm),
             aiVm: AppShellViewModelTests.NewAiConversationVm());
         var known = catalog.All.Select(d => d.ViewTypeId).ToHashSet(StringComparer.Ordinal);
 
@@ -362,9 +433,11 @@ public sealed class EntryBaselineReconciliationTests
             "uds.session", "uds.did", "uds.routine", "uds.dtc", "uds.flash", "uds.logAnalysis",
             // 4e-1：AI 分析（默认收起）。
             "ai",
+            // 第 6 批：Bench 停靠视图 + MultiFrame 浮动视图。
+            "bench", "multiframe",
         ];
         known.Should().BeEquivalentTo(expectedViewIds,
-            "生产形状的视图目录恰好是 16 个已注册视图（含 XCP、4b 的 6 个 UDS 视图与 4e-1 的 ai）");
+            "生产形状的视图目录恰好是 18 个已注册视图（含 XCP、UDS 6、AI、Bench、MultiFrame）");
 
         // 4b 裁决：不要求每个视图都有一条自己的入口记录。
         // UDS 6 个视图在旧外壳里共用「UDS 诊断」一个菜单 + 一个窗口，
@@ -374,7 +447,7 @@ public sealed class EntryBaselineReconciliationTests
         // 反向检查（基线指向的视图必须存在）+ Every_Catalog_View_Has_A_Menu_Entry。
         migratedViewIds.Should().Contain(
             ["dbc", "replay", "script", "send", "signal.data", "signal.graphics", "stats", "trace",
-             "xcp.realtime", "uds.session"],
+             "xcp.realtime", "uds.session", "bench", "multiframe"],
             "这些视图在旧外壳里各有独立入口，必须有 migrated 记录，否则循环空转");
 
         foreach (var raw in migratedViewIds)
@@ -435,6 +508,9 @@ public sealed class EntryBaselineReconciliationTests
             ["uds.logAnalysis"] = "ShowUdsLogAnalysisCommand",
             // 4e-1：ai 视图默认收起，菜单是它唯一入口。
             ["ai"] = "ShowAiViewCommand",
+            // 第 6 批：旧窗口入口迁到视图后，菜单命令必须仍能到达。
+            ["bench"] = "ShowBenchPanelCommand",
+            ["multiframe"] = "OpenMultiFrameCommand",
         };
 
         var missing = new List<string>();

@@ -1,5 +1,6 @@
 using PeakCan.Host.App.ViewModels;
 using PeakCan.Host.App.Views;
+using PeakCan.Host.App.Views.Bench;
 using PeakCan.Host.App.Views.Uds;
 using PeakCan.Host.App.Views.Xcp;
 using PeakCan.Host.App.Workspace.Wpf;
@@ -70,6 +71,18 @@ public static class WorkspaceViewCatalog
             _ => new ViewInstance(new SendView { DataContext = shell.SendViewModel }, shell.SendViewModel),
             MenuOrder: 50));
 
+        // 第 6 批：MultiFrame 从独立窗口迁为工作区视图。Floating 表示
+        // 「首次从菜单/SendView 打开时浮动」，不进入默认骨架（§9.2 的
+        // 总线发送预设尚未实现，不能让每次启动都弹一个空窗口）。
+        registry.Register(new ViewDescriptor(
+            "multiframe", "批量发送", WorkspaceDockLayoutBuilder.RightCategory,
+            ViewCapability.Online | ViewCapability.Write,
+            ViewInstancePolicy.Single, DefaultPlacement.Floating,
+            _ => new ViewInstance(
+                new MultiFrameSendView { DataContext = shell.MultiFrameSend },
+                shell.MultiFrameSend),
+            MenuOrder: 76));
+
         // 2a：Signal 已拆成 graphics/data 两个视图（子 spec §4.2.1）。
         // signal.data 保留原 ID 与位置，signal.graphics 是新增（Task 5 注册）。
         registry.Register(new ViewDescriptor(
@@ -94,6 +107,18 @@ public static class WorkspaceViewCatalog
             ViewInstancePolicy.Single, DefaultPlacement.Docked,
             _ => new ViewInstance(new StatsView { DataContext = shell.StatsViewModel }, shell.StatsViewModel),
             MenuOrder: 70));
+
+        // 第 6 批：Bench 从独立窗口迁为主区域停靠视图。只有注入 VM 时才注册，
+        // 与 XCP 同款可选注册——既有测试不注入时目录少一项，生产组合根必须注入。
+        if (shell.BenchPanel is { } bench)
+        {
+            registry.Register(new ViewDescriptor(
+                "bench", "台架", WorkspaceDockLayoutBuilder.MainCategory,
+                ViewCapability.Online | ViewCapability.Write,
+                ViewInstancePolicy.Single, DefaultPlacement.Docked,
+                _ => new ViewInstance(new BenchPanelView { DataContext = bench }, bench),
+                MenuOrder: 55));
+        }
 
         // XCP 仅在注入时存在（与 MainTabs 的追加条件一致）。
         if (shell.XcpViewModel is { } xcp)

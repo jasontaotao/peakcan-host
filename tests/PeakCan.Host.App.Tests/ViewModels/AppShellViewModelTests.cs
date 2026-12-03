@@ -176,7 +176,9 @@ public class AppShellViewModelTests
         // 因此默认替身只能保证"不执行命令"的用例通过。需要真执行时注入真实实例。
         Func<TraceViewerViewModel>? traceViewerFactory = null,
         // Task 10：顶部测量命令与状态文字需要协调器；不传即 null（命令置灰）。
-        PeakCan.Host.App.Services.Measurement.GlobalMeasurementCoordinator? measurementCoordinator = null)
+        PeakCan.Host.App.Services.Measurement.GlobalMeasurementCoordinator? measurementCoordinator = null,
+        // 第 6 批：真实 WPF 用例需要注入可控的 MultiFrame VM（阻塞发送）。
+        MultiFrameSendViewModel? multiFrameVmOverride = null)
     {
         // v3.6.0 MINOR T3: RecentSessionsService + IFileDialogService
         // added to AppShellViewModel ctor. Both have no on-disk side
@@ -189,6 +191,8 @@ public class AppShellViewModelTests
         var recentTemp = System.IO.Path.Combine(
             System.IO.Path.GetTempPath(),
             $"recent-{System.Guid.NewGuid():N}.json");
+        var multiFrameVm = multiFrameVmOverride ?? new MultiFrameSendViewModel(
+            new SequenceSendService(new SendService(NullLogger<SendService>.Instance)));
         return new AppShellViewModel(
             new ChannelRouter(),
             NullLogger<AppShellViewModel>.Instance,
@@ -199,7 +203,12 @@ public class AppShellViewModelTests
             new DbcViewModel(new FakeDbcService(),
                              new SignalViewModel(),
                              NullLogger<DbcViewModel>.Instance),
-            new SendViewModel(new SendService(NullLogger<SendService>.Instance), NullLogger<SendViewModel>.Instance, new SendViewModelTests.FakeCyclicSendService(), null),
+            new SendViewModel(
+                new SendService(NullLogger<SendService>.Instance),
+                NullLogger<SendViewModel>.Instance,
+                new SendViewModelTests.FakeCyclicSendService(),
+                null,
+                multiFrameVm: multiFrameVm),
             new SignalViewModel(),
             new StatsViewModel(),
             scriptVm ?? new ScriptViewModel(NullLogger<ScriptViewModel>.Instance,
@@ -214,7 +223,7 @@ public class AppShellViewModelTests
                     Substitute.For<IAscLocator>(),
                     new TraceSessionLibrary(Path.Combine(Path.GetTempPath(), $"tmtrace-{Guid.NewGuid():N}.tmtrace"), NullLogger<TraceSessionLibrary>.Instance),
                     new RecentSessionsService(NullLogger<RecentSessionsService>.Instance, Path.Combine(Path.GetTempPath(), $"recent-{Guid.NewGuid():N}.json"))),
-                new MultiFrameSendViewModel(new SequenceSendService(new SendService(NullLogger<SendService>.Instance))),
+                multiFrameVm,
                 Substitute.For<ITraceSessionService>(),
                 traceViewerFactory ?? (() => Substitute.For<TraceViewerViewModel>()),
                 new PeakCan.Host.App.Services.Trace.RecentSessionsService(
@@ -2035,29 +2044,22 @@ public class AppShellViewModelTests
     //   无 CanExecute 委托时恒为真；把方法体改成空实现这两条仍会绿。
     //   真实补法需要引入对话框 seam（同 IFileDialogService 风格），属后续批次。
 
-    /// <summary>§9.4 入口 <c>cmd:ShowBenchPanel</c>：命令必须真的把台架面板
-    /// 登记进窗口菜单。未注入 BenchPanelViewModel 时安全空转（见 ViewSwitchFlow）。</summary>
+    /// <summary>§9.4 入口 <c>cmd:ShowBenchPanel</c>：命令必须把台架视图带到
+    /// 用户面前。迁移后不再创建独立窗口；未注入 BenchPanelViewModel 时安全空转。</summary>
     [Fact]
-    public void ShowBenchPanelCommand_Opens_The_Bench_Panel_Window()
+    public void ShowBenchPanelCommand_Activates_The_Bench_View()
     {
-        RunSta(() =>
-        {
-            using var bench = new BenchPanelHarness();
-            var shell = NewVm(benchVm: bench.Vm);
+        using var bench = new BenchPanelHarness();
+        var shell = NewVm(benchVm: bench.Vm);
+        string? activated = null;
+        shell.ViewActivatedForTest += id => activated = id;
 
-            // BenchPanelWindow 的 StaticResource 来自 App.xaml，测试 Application
-            // 只并入了 Colors.xaml；不补齐会在命令接线之前就抛 XamlParseException。
-            System.Windows.Application.Current!.Resources["BoolToVis"] =
-                new PeakCan.Host.App.Composition.Converters.BooleanToVisibilityConverter();
+        shell.ShowBenchPanelCommand.Execute(null);
 
-            shell.ShowBenchPanelCommand.Execute(null);
-
-            shell.WindowHost.OpenWindows.Should().Contain(
-                e => e.Key == WindowKey.BenchPanel,
-                "视图 → 台架面板必须真正打开窗口并登记菜单项");
-
-            shell.WindowHost.GetCached(WindowKey.BenchPanel)?.Close();
-        });
+        activated.Should().Be("bench",
+            "台架面板已迁为工作区视图，命令必须激活 view:bench");
+        shell.WindowHost.GetCached(WindowKey.BenchPanel).Should().BeNull(
+            "旧窗口路径必须退役，不能让两个宿主并存");
     }
 
     /// <summary>§9.4 入口 <c>cmd:ShowEcuScriptEditor</c>：命令必须真的把 ECU
@@ -2105,24 +2107,36 @@ public class AppShellViewModelTests
             "SecOC 设置是工具栏常驻入口，任何时候都必须可执行");
     }
 
-    /// <summary>§9.4 入口 <c>cmd:OpenMultiFrame</c>：命令必须真的把多帧发送窗口
-    /// 登记进窗口菜单。此前基线把它挂在 §13.2#9（采集时关全部视图再重开 Trace），
-    /// 语义不相干，且仓内没有任何测试 Execute 过该命令。</summary>
+    /// <summary>§9.4 入口 <c>cmd:OpenMultiFrame</c>：命令必须把批量发送视图
+    /// 带到用户面前。迁移后不再创建独立窗口。</summary>
     [Fact]
-    public void OpenMultiFrameCommand_Opens_The_MultiFrame_Window()
+    public void OpenMultiFrameCommand_Activates_The_MultiFrame_View()
     {
-        RunSta(() =>
-        {
-            var shell = NewVm();
+        var shell = NewVm();
+        string? activated = null;
+        shell.ViewActivatedForTest += id => activated = id;
 
-            shell.OpenMultiFrameCommand.Execute(null);
+        shell.OpenMultiFrameCommand.Execute(null);
 
-            shell.WindowHost.OpenWindows.Should().Contain(
-                e => e.Key == WindowKey.MultiFrame,
-                "视图 → 多帧发送必须真正打开窗口并登记菜单项");
+        activated.Should().Be("multiframe",
+            "批量发送已迁为工作区视图，命令必须激活 view:multiframe");
+        shell.WindowHost.GetCached(WindowKey.MultiFrame).Should().BeNull(
+            "旧窗口路径必须退役，不能让两个宿主并存");
+    }
 
-            shell.WindowHost.GetCached(WindowKey.MultiFrame)?.Close();
-        });
+    /// <summary>SendView 的「批量发送…」经 SendViewModel 事件路由到同一个
+    /// 工作区视图；不得再自行打开窗口。</summary>
+    [Fact]
+    public void SendViewModel_MultiFrame_Request_Routes_To_The_Workspace_View()
+    {
+        var shell = NewVm();
+        string? activated = null;
+        shell.ViewActivatedForTest += id => activated = id;
+
+        shell.SendViewModel.OpenMultiFrameSendCommand.Execute(null);
+
+        activated.Should().Be("multiframe");
+        shell.WindowHost.GetCached(WindowKey.MultiFrame).Should().BeNull();
     }
 
     /// <summary>§9.4 入口 <c>cmd:ShowTraceViewer</c>：命令必须真的把追踪查看器

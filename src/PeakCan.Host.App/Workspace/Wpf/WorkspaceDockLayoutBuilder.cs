@@ -21,29 +21,16 @@ public static class WorkspaceDockLayoutBuilder
 
         var model = new DockModel();
 
-        // 第一遍只放停靠视图：同类别叠成 Tab 组，跨类别停到根的右边缘。
-        // 浮动视图留到第二遍——DockModel.Float 要求视图已经在停靠树里。
-        var floating = new List<ViewDescriptor>();
+        // 只有 Docked 进入默认骨架。Hidden 与 Floating 都表示「默认不占地方」：
+        // Hidden 由菜单打开后停靠；Floating 由菜单首次物化后浮动（控制器负责
+        // Detach）。§9.2 的「总线发送」预设不在本批实现；若把 Floating 在这里
+        // 预开，每次启动都会弹一个空的批量发送窗。
         foreach (var descriptor in registry.MenuItems())
         {
-            // Hidden = 默认收起：不进骨架、也不进浮动列表（它不是 Floating）。
-            // 仍注册在目录里，用户经菜单打开时由控制器正常物化。
-            if (descriptor.DefaultPlacement == DefaultPlacement.Hidden) continue;
-
-            if (descriptor.DefaultPlacement == DefaultPlacement.Floating)
-            {
-                floating.Add(descriptor);
+            if (descriptor.DefaultPlacement is DefaultPlacement.Hidden or DefaultPlacement.Floating)
                 continue;
-            }
 
             PlaceDocked(model, registry, descriptor);
-        }
-
-        foreach (var descriptor in floating)
-        {
-            PlaceDocked(model, registry, descriptor);
-            model.Float(descriptor.ViewTypeId,
-                new FloatingState(descriptor.ViewTypeId, Left: 200, Top: 150, Width: 900, Height: 600));
         }
 
         return model;

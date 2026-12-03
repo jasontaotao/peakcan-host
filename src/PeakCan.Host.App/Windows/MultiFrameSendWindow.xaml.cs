@@ -18,10 +18,4 @@ public partial class MultiFrameSendWindow : Window
         InitializeComponent();
         DataContext = viewModel;
     }
-
-    /// <summary>
-    /// v2.1.0 MINOR: close button handler. Closes the window; the VM
-    /// is owned by the DI container and disposed on host shutdown.
-    /// </summary>
-    private void OnCloseClick(object sender, RoutedEventArgs e) => Close();
 }

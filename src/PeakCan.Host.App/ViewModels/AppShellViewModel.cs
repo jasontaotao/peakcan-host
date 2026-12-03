@@ -190,11 +190,8 @@ public sealed partial class AppShellViewModel : ObservableObject, IConnectSettin
     // navigation route reached it. Wiring the VM through DI + ctor is the first
     // half of the fix; AppShell.xaml menu entry is the second half.
     private readonly ReplayViewModel _replayViewModel;
-    // v2.1.7 PATCH: Multi-frame send window was reachable only via the
-    // SendView button (Pattern A2 orphan since v2.1.0 MINOR). AppShell now
-    // holds the shared MultiFrameSendViewModel and opens a new
-    // MultiFrameSendWindow on menu click. SendViewModel keeps its own
-    // independent window instance — both point at the same singleton VM.
+    // 第 6 批：MultiFrame 已迁为工作区视图（view:multiframe）。菜单与
+    // SendView 按钮都只发视图意图，共享这个 DI 单例 VM；不再创建独立窗口。
     private readonly MultiFrameSendViewModel _multiFrameSendViewModel;
     // v3.x (会话状态剥离 Task 2): Trace 会话打开/保存命令改走
     // ITraceSessionService（会话级状态的唯一归属）。Trace Viewer 窗口的
@@ -236,12 +233,12 @@ public sealed partial class AppShellViewModel : ObservableObject, IConnectSettin
     // invocation (which always persists user intent).
     private bool _suppressNextPersist;
 
-    // View instances are created by the TabSpec factories on first tab
+    // View instances are created by the TabSpec/dock factories on first
     // activation, so the shell ctor stays STA-free. Secondary windows are
     // cached by WindowHostService (DI singleton).
-    // P0-3: the 5 secondary windows (Trace Viewer / UDS / ECU Script Editor /
-    // Multi-frame / HIL) are cached by WindowHostService (DI singleton) — no
-    // per-VM window cache fields remain.
+    // P0-3: remaining secondary windows (Trace Viewer / UDS / ECU Script
+    // Editor / HIL) are cached by WindowHostService — MultiFrame was migrated
+    // to the workspace in batch 6 and no longer uses this path.
     private readonly WindowHostService _windowHost;
     private readonly IEnumerable<ICanDeviceProvider> _deviceProviders;
     // Task 18：台架面板 VM（DI singleton——卡片/武装/布局跨窗口开关保持）。
@@ -418,6 +415,12 @@ public sealed partial class AppShellViewModel : ObservableObject, IConnectSettin
     public SignalViewModel SignalViewModel => _signalViewModel;
     public StatsViewModel StatsViewModel => _statsViewModel;
 
+    /// <summary>批量发送视图与（测试用）旧窗口共用同一个 VM 单例。</summary>
+    public MultiFrameSendViewModel MultiFrameSend => _multiFrameSendViewModel;
+
+    /// <summary>台架面板可能未注入；未注入时目录不注册 bench（与 XCP 同款可选注册）。</summary>
+    public BenchPanelViewModel? BenchPanel => _benchPanelViewModel;
+
     /// <summary>XCP 可能未注入（与 MainTabs 的条件追加一致），未注入时为 null。</summary>
     public XcpViewModel? XcpViewModel => _xcpViewModel;
 
@@ -532,6 +535,8 @@ public sealed partial class AppShellViewModel : ObservableObject, IConnectSettin
         _hilViewModel.OpenEcuEditorRequested += OnOpenEcuEditorRequested;
         // M5: Recording panel hands the recorded trace to the preview dialog.
         _recordingPanel.TraceToEnvironmentRequested += OnTraceToEnvironmentRequested;
+        // 第 6 批：SendView 的「批量发送…」与菜单入口汇合到同一工作区视图。
+        _sendViewModel.MultiFrameOpenRequested += OnMultiFrameOpenRequested;
         // v3.6.0 MINOR T3: MRU list + file-dialog wiring. The
         // RecentSessionsService is a singleton; subscribing to its
         // PropertyChanged keeps the AppShell menu in sync with

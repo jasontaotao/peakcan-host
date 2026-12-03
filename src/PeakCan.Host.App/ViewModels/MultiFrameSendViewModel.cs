@@ -40,6 +40,9 @@ public sealed partial class MultiFrameSendViewModel : ObservableObject, IDisposa
     // refresh catch block — was a silent-logging regression (W1).
     private readonly ILogger<MultiFrameSendViewModel> _logger;
     private CancellationTokenSource? _runCts;
+    // 运行完成信号：必须在第一个 await 之前建立，StopAndWaitAsync 才能等到
+    // 序列真正收尾，而不是只 Cancel 就宣称已停止。
+    private TaskCompletionSource<bool>? _runDone;
     private readonly DispatcherTimer _progressPollTimer;
     // v3.0.9 PATCH: mirror of v3.0.8 SendViewModel pattern. Multi-frame
     // is the highest-throughput caller (iterations × frames per second),

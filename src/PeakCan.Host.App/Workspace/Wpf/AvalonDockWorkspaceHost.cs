@@ -41,6 +41,7 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
     private readonly DockingManager _manager;
     private readonly Dictionary<string, Attachment> _attachments = new(StringComparer.Ordinal);
     private readonly HashSet<string> _detached = new(StringComparer.Ordinal);
+    private bool _suppressFloatingClose;
 
     public AvalonDockWorkspaceHost(DockingManager manager)
     {
@@ -50,6 +51,10 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
         // 用户点标签时底层库直接改 ActiveContent，不经过控制器 Activate；
         // 必须由宿主自己把这次变化翻译成实例 ID 上报（3a-1）。
         _manager.ActiveContentChanged += OnActiveContentChanged;
+
+        // 浮动窗标题栏 X 在 CanClose/CanHide=false 时会被库静默取消。
+        // 宿主统一接住 Closing，翻译成 CloseRequested，让控制器按关闭策略处理。
+        _manager.LayoutFloatingWindowControlCreated += OnFloatingWindowControlCreated;
     }
 
     /// <summary>
@@ -63,6 +68,9 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
 
     /// <summary>活动视图变化。参数是新的实例 ID；无活动内容时为 null。</summary>
     public event Action<string?>? ActiveViewChanged;
+
+    /// <inheritdoc />
+    public event Action<string>? CloseRequested;
 
     /// <summary>供布局快照捕获使用（§5.3）。</summary>
     public DockingManager Manager => _manager;
@@ -242,6 +250,11 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
     /// </summary>
     private void ShowWhenHostWindowIsLoaded(LayoutFloatingWindowControl floating)
     {
+        // CreateFloatingWindow 不一定触发 LayoutFloatingWindowControlCreated；
+        // 两条路径都挂，先退订避免重复触发。
+        floating.Closing -= OnFloatingWindowClosing;
+        floating.Closing += OnFloatingWindowClosing;
+
         var host = Window.GetWindow(_manager);
         if (host is null || host.IsLoaded)
         {
@@ -297,7 +310,15 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
         // 不要用 LayoutContent.Dock()：单窗格布局下原窗格被回收时，它会把内容
         // 放回浮动窗自身且不抛异常（AvalonDock 5.1.0 已知限制，ADR §5.2）。
         // DockAllFloatingWindows 是库对单内容回停给出的替代路径。
-        _manager.DockAllFloatingWindows();
+        _suppressFloatingClose = true;
+        try
+        {
+            _manager.DockAllFloatingWindows();
+        }
+        finally
+        {
+            _suppressFloatingClose = false;
+        }
 
         PruneFloatingWindows(floatingWindows);
         RemovePaneIfEmpty(attachment.Pane);
@@ -325,16 +346,17 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
         {
             // 注意：LayoutContent.Root 是 ILayoutRoot，LayoutFloatingWindow 并不实现
             // 它，因此不能用 Root 判定浮动；沿用 Reattach 已有的 Parent 链查找。
-            var windowModel = FindFloatingWindow(attachment.Anchorable);
-            var window = windowModel is null
-                ? null
-                : _manager.FloatingWindows.FirstOrDefault(w => ReferenceEquals(w.Model, windowModel));
-            if (window is null)
-                throw new InvalidOperationException(
-                    $"view instance '{viewInstanceId}' is floating but its window control was not found");
+            var windowModel = FindFloatingWindow(attachment.Anchorable)
+                ?? throw new InvalidOperationException(
+                    $"view instance '{viewInstanceId}' is floating but its layout model was not found");
 
+            // 首次物化时 Detach 只建立浮动模型；宿主窗口尚未 Loaded 时，
+            // 承载控件可能还没创建。此时设置 IsActive 即可，显示时自然是活动内容；
+            // 不能因为「窗口控件暂时不存在」抛异常，否则首次从菜单打开必然失败。
             attachment.Anchorable.IsActive = true;
-            window.Activate();
+            var window = _manager.FloatingWindows.FirstOrDefault(
+                w => ReferenceEquals(w.Model, windowModel));
+            window?.Activate();
             return;
         }
 
@@ -346,6 +368,9 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
     /// 上层控制器维护（§5.1）。
     /// </remarks>
     public bool IsAttached(string viewInstanceId) => _attachments.ContainsKey(viewInstanceId);
+
+    /// <inheritdoc />
+    public bool IsViewPlaced(string viewInstanceId) => HasAnchorFor(viewInstanceId);
 
     /// <remarks>
     /// AvalonDock 的折叠是 <c>Hide()</c> / <c>Show()</c>：内容在
@@ -383,7 +408,15 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
                 // LayoutFloatingWindowControlHelper.GetLayoutControlByMousePosition。
                 // 走已实测稳定的 DockAllFloatingWindows 把内容停回，再按普通停靠内容关闭；
                 // 这会顺带停回其它浮动窗（与 Reattach 的全局语义一致）。
-                _manager.DockAllFloatingWindows();
+                _suppressFloatingClose = true;
+                try
+                {
+                    _manager.DockAllFloatingWindows();
+                }
+                finally
+                {
+                    _suppressFloatingClose = false;
+                }
                 PruneFloatingWindows(floatingWindows);
                 SyncDetachedState();
 
@@ -684,6 +717,35 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
 
     private void OnActiveContentChanged(object? sender, EventArgs e)
         => ActiveViewChanged?.Invoke(ResolveInstanceId(_manager.ActiveContent));
+
+    private void OnFloatingWindowControlCreated(
+        object? sender, LayoutFloatingWindowControlCreatedEventArgs e)
+    {
+        e.LayoutFloatingWindowControl.Closing -= OnFloatingWindowClosing;
+        e.LayoutFloatingWindowControl.Closing += OnFloatingWindowClosing;
+    }
+
+    /// <summary>
+    /// 用户点浮动窗 X：取消库自己的关闭（CanClose/CanHide=false 时它本来也会取消），
+    /// 上报实例 ID，让控制器按 ViewClosePolicy 决定 Hide/Remove/DomainStop。
+    /// </summary>
+    private void OnFloatingWindowClosing(object? sender, CancelEventArgs e)
+    {
+        if (_suppressFloatingClose) return;
+        if (sender is not LayoutFloatingWindowControl control) return;
+
+        // 同一浮动窗可能被用户拼成多标签：优先关闭当前活动内容；
+        // 没有活动标记时退回第一个带 ContentId 的锚点。
+        var anchorables = control.Model?.Descendents()
+            .OfType<LayoutAnchorable>()
+            .Where(a => a.ContentId is not null)
+            .ToArray() ?? Array.Empty<LayoutAnchorable>();
+        var anchorable = anchorables.FirstOrDefault(a => a.IsActive) ?? anchorables.FirstOrDefault();
+        if (anchorable?.ContentId is not { } viewInstanceId) return;
+
+        e.Cancel = true;
+        CloseRequested?.Invoke(viewInstanceId);
+    }
 
     private sealed record Attachment(
         object View,

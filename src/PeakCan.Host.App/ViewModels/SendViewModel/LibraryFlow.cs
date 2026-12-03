@@ -1,10 +1,7 @@
 using System.Globalization;
-using System.Windows;
 using CommunityToolkit.Mvvm.Input;
 using Microsoft.Extensions.Logging;
 using PeakCan.Host.App.Services;
-using PeakCan.Host.App.Services.Ui;
-using PeakCan.Host.App.Windows;
 
 namespace PeakCan.Host.App.ViewModels;
 
@@ -124,39 +121,19 @@ public sealed partial class SendViewModel
     [LoggerMessage(EventId = 2002, Level = LogLevel.Error, Message = "Delete '{Name}' from library failed")]
     private static partial void LogDeleteFromLibraryFailed(ILogger logger, Exception ex, string name);
 
-    // v2.1.0 MINOR: open the multi-frame send window (non-modal).
-    // P0-3: window lifecycle + cache moved to WindowHostService (DI
-    // singleton shared with the AppShell View menu) — no per-VM field.
+    // 第 6 批：批量发送迁为工作区视图。这里只发意图，由壳激活
+    // view:multiframe；不再自行创建窗口，避免工作区与旧窗口两个宿主并存。
 
     [RelayCommand]
     private void OpenMultiFrameSend()
     {
-        if (_multiFrameVm is null)
+        if (_multiFrameVm is null || MultiFrameOpenRequested is null)
         {
-            Status = "Multi-frame window unavailable";
+            Status = "Multi-frame view unavailable";
             return;
         }
-        // P0-3: 与 AppShell 的 View 菜单共享同一 WindowHostService 单例缓存
-        // —— 两个入口打开的是同一窗口（此前各自缓存可并存两个实例）。
-        var win = _windowHost.Show(WindowKey.MultiFrame, () => new MultiFrameSendWindow(_multiFrameVm));
-        if (win is null)
-        {
-            Status = "Multi-frame window unavailable";
-            return;
-        }
-        if (!win.IsVisible)
-        {
-            win.Show();
-        }
-        else if (win.WindowState == WindowState.Minimized)
-        {
-            win.WindowState = WindowState.Normal;
-            win.Activate();
-        }
-        else
-        {
-            win.Activate();
-        }
-        Status = "Multi-frame send window opened";
+
+        MultiFrameOpenRequested.Invoke(this, EventArgs.Empty);
+        Status = "Multi-frame view requested";
     }
 }

@@ -8,6 +8,62 @@ namespace PeakCan.Host.App.Tests.Workspace;
 
 public sealed class WorkspaceViewControllerTests
 {
+    [Fact]
+    public void Materialize_Does_Not_Refloat_A_Restored_Placed_View()
+    {
+        // 用户上次把 multiframe 停回主布局并保存；重启恢复后骨架里已有锚点。
+        // 首次激活不得再按 DefaultPlacement 把它弹成浮动窗。
+        var registry = new WorkspaceViewRegistry();
+        registry.Register(new ViewDescriptor(
+            "multiframe", "批量发送", "right", ViewCapability.None,
+            ViewInstancePolicy.Single, DefaultPlacement.Floating,
+            _ => new ViewInstance(new object(), new object())));
+        var host = new PreplacedHost();
+        var controller = new WorkspaceViewController(
+            registry, host, _ => ViewClosePolicy.Hide(), _ => { });
+
+        controller.Activate("multiframe");
+
+        host.DetachCalls.Should().Be(0,
+            "恢复出来已经放置的实例不得被默认 Floating 重新弹出");
+    }
+
+    [Fact]
+    public void Materialize_Detach_Failure_Rolls_Back_The_Attachment()
+    {
+        var registry = new WorkspaceViewRegistry();
+        registry.Register(new ViewDescriptor(
+            "multiframe", "批量发送", "right", ViewCapability.None,
+            ViewInstancePolicy.Single, DefaultPlacement.Floating,
+            _ => new ViewInstance(new object(), new object())));
+        var host = new DetachThenThrowingHost();
+        var controller = new WorkspaceViewController(
+            registry, host, _ => ViewClosePolicy.Hide(), _ => { });
+
+        var act = () => controller.Activate("multiframe");
+
+        act.Should().Throw<InvalidOperationException>().WithMessage("*float failed*");
+        controller.StateOf("multiframe").Should().Be(ViewInstanceState.Failed);
+        host.IsAttached("multiframe").Should().BeFalse(
+            "Detach 失败必须回滚 Attach，否则下次重试永远撞 already attached");
+    }
+
+    [Fact]
+    public void Materialize_Honors_Floating_Default_Placement()
+    {
+        var harness = new Harness();
+        harness.Registry.Register(new ViewDescriptor(
+            "multiframe", "批量发送", "right", ViewCapability.None,
+            ViewInstancePolicy.Single, DefaultPlacement.Floating,
+            _ => new ViewInstance(new object(), new object())));
+
+        harness.CreateController().Activate("multiframe");
+
+        harness.Host.IsAttached("multiframe").Should().BeTrue();
+        harness.Host.IsFloating("multiframe").Should().BeTrue(
+            "DefaultPlacement.Floating 必须在首次物化后真的浮动，而不是只写枚举");
+    }
+
     private sealed class Harness
     {
         public WorkspaceViewRegistry Registry { get; } = new();
@@ -153,10 +209,16 @@ public sealed class WorkspaceViewControllerTests
     {
         protected InMemoryWorkspaceDockHost Inner { get; } = new();
 
+        public event Action<string>? CloseRequested
+        {
+            add => Inner.CloseRequested += value;
+            remove => Inner.CloseRequested -= value;
+        }
+
         public void Attach(string viewInstanceId, object view, object viewModel)
             => Inner.Attach(viewInstanceId, view, viewModel);
 
-        public void Detach(string viewInstanceId) => Inner.Detach(viewInstanceId);
+        public virtual void Detach(string viewInstanceId) => Inner.Detach(viewInstanceId);
 
         public void Reattach(string viewInstanceId) => Inner.Reattach(viewInstanceId);
 
@@ -167,6 +229,8 @@ public sealed class WorkspaceViewControllerTests
         public void Activate(string viewInstanceId) => Inner.Activate(viewInstanceId);
 
         public bool IsAttached(string viewInstanceId) => Inner.IsAttached(viewInstanceId);
+
+        public virtual bool IsViewPlaced(string viewInstanceId) => Inner.IsViewPlaced(viewInstanceId);
 
         public void SetVisible(string viewInstanceId, bool visible)
             => Inner.SetVisible(viewInstanceId, visible);
@@ -186,6 +250,28 @@ public sealed class WorkspaceViewControllerTests
     /// 测试替身：Close 先真的从宿主脱离，再抛异常——模拟 AvalonDock 宿主
     /// "浮动内容停不回主布局时已摘掉锚点但仍报错"的真实路径。
     /// </summary>
+    private sealed class PreplacedHost : HostProxy
+    {
+        public int DetachCalls { get; private set; }
+
+        public override bool IsViewPlaced(string viewInstanceId) => true;
+
+        public override void Detach(string viewInstanceId) => DetachCalls++;
+
+        public override void Close(string viewInstanceId) { }
+    }
+
+    private sealed class DetachThenThrowingHost : HostProxy
+    {
+        public override void Detach(string viewInstanceId)
+        {
+            Inner.Detach(viewInstanceId);
+            throw new InvalidOperationException("float failed");
+        }
+
+        public override void Close(string viewInstanceId) => Inner.Close(viewInstanceId);
+    }
+
     private sealed class DetachingThenThrowingHost : HostProxy
     {
         public override void Close(string viewInstanceId)

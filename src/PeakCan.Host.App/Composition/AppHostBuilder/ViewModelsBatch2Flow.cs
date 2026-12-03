@@ -285,9 +285,6 @@ public partial class AppHostBuilder
                 dbcSend: sp.GetRequiredService<DbcSendViewModel>(),
                 multiFrameVm: sp.GetRequiredService<MultiFrameSendViewModel>(),
                 rateLimitRejectedCountProvider: rejectedCountProvider,
-                // P0-3: shared secondary-window host (DI singleton — same
-                // instance as AppShellViewModel so Multi-frame is one window).
-                windowHost: sp.GetRequiredService<WindowHostService>(),
                 // Task 19: J1939 send sub-panel (DI auto-resolves the VM +
                 // its J1939CyclicSendService dependency).
                 j1939Send: sp.GetRequiredService<J1939SendViewModel>());

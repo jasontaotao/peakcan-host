@@ -2,6 +2,7 @@ using System.IO;
 using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using PeakCan.Host.App.Services;
+using PeakCan.Host.App.Services.MultiFrame;
 using PeakCan.Host.App.ViewModels;
 using PeakCan.Host.App.Tests.Collections;
 using PeakCan.HIL.Core;
@@ -632,5 +633,27 @@ public class SendViewModelLibraryRegressionTests : IDisposable
 
         act.Should().NotThrow();
         vm.Status.Should().StartWith("FAIL:");
+    }
+
+    [Fact]
+    public void OpenMultiFrameSend_Raises_The_View_Request_Event()
+    {
+        // 第 6 批：SendView 不再自己打开窗口，只把意图交给壳；
+        // 壳负责激活 view:multiframe 并保证单宿主。
+        var multiFrame = new MultiFrameSendViewModel(
+            new SequenceSendService(new SendService(NullLogger<SendService>.Instance)));
+        using var vm = new SendViewModel(
+            new StubSendService(),
+            NullLogger<SendViewModel>.Instance,
+            new StubCyclicSendService(),
+            library: null,
+            multiFrameVm: multiFrame);
+        var raised = 0;
+        vm.MultiFrameOpenRequested += (_, _) => raised++;
+
+        vm.OpenMultiFrameSendCommand.Execute(null);
+
+        raised.Should().Be(1, "命令必须把打开批量发送的意图交给壳，而不是自己开窗口");
+        vm.Status.Should().Contain("Multi-frame");
     }
 }

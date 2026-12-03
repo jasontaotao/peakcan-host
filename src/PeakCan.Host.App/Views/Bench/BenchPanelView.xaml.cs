@@ -29,6 +29,13 @@ public partial class BenchPanelView : UserControl
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
         DataContextChanged += (_, _) => AttachOwnerProvider();
+        // 第 6 批：切 Tab / Hide 时视觉树可能不卸载，Unloaded 锁回不一定会触发。
+        // 视图不可见即锁回所有图形编辑态，避免用户在后台留一个可拖拽的控件。
+        IsVisibleChanged += (_, _) =>
+        {
+            if (!IsVisible && DataContext is BenchPanelViewModel vm)
+                vm.LockAllGraphics();
+        };
     }
 
     private void OnLoaded(object sender, RoutedEventArgs e)
@@ -69,6 +76,11 @@ public partial class BenchPanelView : UserControl
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
+        // spec §3.4：Unloaded 是锁回兜底。IsVisibleChanged 覆盖切 Tab/Hide，
+        // Unloaded 覆盖换模板/移除视觉树；两条都不能少。
+        if (DataContext is BenchPanelViewModel vm)
+            vm.LockAllGraphics();
+
         _feedbackTimer?.Stop();
         _statusTimer?.Stop();
         _feedbackTimer = null;

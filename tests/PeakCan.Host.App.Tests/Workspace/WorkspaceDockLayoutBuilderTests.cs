@@ -23,6 +23,10 @@ public sealed class WorkspaceDockLayoutBuilderTests
         "uds.session", "uds.did", "uds.routine", "uds.dtc", "uds.flash", "uds.logAnalysis",
     };
 
+    // Floating 视图注册在目录里，但不进入默认骨架；目录断言与树断言必须分开。
+    private static readonly string[] ExpectedRegisteredIds =
+        [.. ExpectedDockedIds, "multiframe"];
+
     [Fact]
     public void Catalog_Registers_All_Eight_Docked_Views()
     {
@@ -30,8 +34,8 @@ public sealed class WorkspaceDockLayoutBuilderTests
         var registry = WorkspaceViewCatalog.Build(shell);
 
         registry.All.Select(d => d.ViewTypeId).Should().BeEquivalentTo(
-            ExpectedDockedIds,
-            "主区域四项 + 右栏四项 + UDS 六项；XCP 未注入时不出现");
+            ExpectedRegisteredIds,
+            "停靠视图 + 浮动视图（multiframe）；Bench/XCP 未注入时不出现");
     }
 
     [Fact]
@@ -82,6 +86,21 @@ public sealed class WorkspaceDockLayoutBuilderTests
 
         WorkspaceDockLayoutBuilder.FlattenIds(model.Root).Should().BeEquivalentTo(
             ExpectedDockedIds);
+    }
+
+    [Fact]
+    public void Build_Does_Not_Preopen_Floating_Views()
+    {
+        // §9.2 的「总线发送」是布局预设，不是默认骨架；本批不实现预设，
+        // 因此 MultiFrame 不应在每次启动时弹出一个空的浮动窗。
+        var shell = AppShellViewModelTests.NewVm();
+        var registry = WorkspaceViewCatalog.Build(shell);
+
+        var model = WorkspaceDockLayoutBuilder.Build(registry);
+
+        WorkspaceDockLayoutBuilder.FlattenIds(model.Root)
+            .Should().NotContain("multiframe",
+                "Floating 只约束首次物化，不应进入默认骨架");
     }
 
     [Fact]
@@ -138,10 +157,10 @@ public sealed class WorkspaceDockLayoutBuilderTests
     }
 
     [Fact]
-    public void Build_Honors_Floating_Default_Placement()
+    public void Build_Does_Not_Preopen_Floating_Default_Placement()
     {
-        // 目录里暂时没有 Floating 视图，用合成目录钉住第二遍浮动逻辑：
-        // DockModel.Float 要求视图已在停靠树中，构建器必须先放置再摘出。
+        // Floating 的语义是「首次物化后浮动」，不是「启动即打开」。
+        // 默认骨架不预开它；控制器在 Materialize 时负责 Attach → Detach。
         var registry = new WorkspaceViewRegistry();
         registry.Register(new ViewDescriptor(
             "anchor", "锚点", WorkspaceDockLayoutBuilder.MainCategory,
@@ -155,12 +174,12 @@ public sealed class WorkspaceDockLayoutBuilderTests
 
         var model = WorkspaceDockLayoutBuilder.Build(registry);
 
-        model.FloatingWindows.Select(f => f.ViewInstanceId).Should().Contain("float.view",
-            "DefaultPlacement.Floating 的视图必须进浮动列表");
+        model.FloatingWindows.Should().BeEmpty(
+            "默认骨架不预开 Floating 视图，避免每次启动弹出空工具窗");
         WorkspaceDockLayoutBuilder.FlattenIds(model.Root).Should().NotContain("float.view",
-            "浮动视图不得同时留在停靠树里（§5.1 身份唯一）");
+            "Floating 视图不进入默认停靠树");
         WorkspaceDockLayoutBuilder.FlattenIds(model.Root).Should().Contain("anchor",
-            "其余停靠视图不受浮动放置影响");
+            "其余停靠视图不受影响");
     }
 
     [Fact]

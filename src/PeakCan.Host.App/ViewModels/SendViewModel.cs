@@ -6,8 +6,6 @@ using CommunityToolkit.Mvvm.Input;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using PeakCan.Host.App.Services;
-using PeakCan.Host.App.Services.Ui;
-using PeakCan.Host.App.Windows;
 using PeakCan.HIL.Core;
 
 namespace PeakCan.Host.App.ViewModels;
@@ -141,10 +139,6 @@ public sealed partial class SendViewModel : ObservableObject, IHostedService, ID
     // Instead we lazy-create the window in OpenMultiFrameSend.
     private readonly MultiFrameSendViewModel? _multiFrameVm;
 
-    // P0-3: window-lifecycle host (DI singleton in production; per-test
-    // fallback new instance).
-    private readonly WindowHostService _windowHost;
-
     // Task 19: J1939 sub-panel VM (singleton in DI). The SendView XAML
     // binds its controls via {Binding J1939.*}. May be null in unit tests
     // that pre-date Task 19; production DI always provides it (same
@@ -158,7 +152,13 @@ public sealed partial class SendViewModel : ObservableObject, IHostedService, ID
     /// </summary>
     public J1939SendViewModel? J1939 => _j1939;
 
-    public SendViewModel(SendService svc, ILogger<SendViewModel> logger, ICyclicSendService cyclic, SendFrameLibrary? library, DbcSendViewModel? dbcSend = null, MultiFrameSendViewModel? multiFrameVm = null, Func<long>? rateLimitRejectedCountProvider = null, WindowHostService? windowHost = null, J1939SendViewModel? j1939Send = null)
+    /// <summary>
+    /// 「批量发送…」的视图请求。SendView 不再自行打开窗口；壳订阅后激活
+    /// <c>view:multiframe</c>，保证工作区与旧入口只有一个宿主。
+    /// </summary>
+    public event EventHandler? MultiFrameOpenRequested;
+
+    public SendViewModel(SendService svc, ILogger<SendViewModel> logger, ICyclicSendService cyclic, SendFrameLibrary? library, DbcSendViewModel? dbcSend = null, MultiFrameSendViewModel? multiFrameVm = null, Func<long>? rateLimitRejectedCountProvider = null, J1939SendViewModel? j1939Send = null)
     {
         _svc = svc ?? throw new ArgumentNullException(nameof(svc));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
@@ -172,8 +172,6 @@ public sealed partial class SendViewModel : ObservableObject, IHostedService, ID
         // Multi-frame VM may be null in unit tests that pre-date
         // v2.1.0; production DI always provides it.
         _multiFrameVm = multiFrameVm;
-        // P0-3: window host (DI singleton in production; isolated per-test).
-        _windowHost = windowHost ?? new WindowHostService();
         // Task 19: J1939 sub-panel VM (null in pre-Task-19 unit tests;
         // production DI always provides it).
         _j1939 = j1939Send;

@@ -374,4 +374,62 @@ public sealed class MultiFrameSendViewModelTests
         sut5.Poll();
         sut5.RateLimitRejectedVisibility.Should().Be(System.Windows.Visibility.Visible);
     }
+
+    /// <summary>阻塞在第一次 SendAsync，直到测试放行；用来制造「Stop 时序列仍在跑」。</summary>
+    private sealed class BlockingSendService : PeakCan.Host.App.Services.SendService
+    {
+        public TaskCompletionSource Started { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public BlockingSendService()
+            : base(Microsoft.Extensions.Logging.Abstractions.NullLogger<PeakCan.Host.App.Services.SendService>.Instance)
+        {
+        }
+
+        public override async ValueTask<Result<Unit>> SendAsync(
+            CanFrame frame, CancellationToken ct = default)
+        {
+            Started.TrySetResult();
+            await Release.Task.ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            return Result<Unit>.Ok(default);
+        }
+    }
+
+    [Fact]
+    public async Task StopAndWaitAsync_Waits_Until_The_Running_Sequence_Ends()
+    {
+        // 第 6 批：全局 Stop 不能只 Cancel 就报 Stopped；必须等运行任务收尾。
+        var send = new BlockingSendService();
+        var vm = new MultiFrameSendViewModel(new SequenceSendService(send));
+
+        vm.SendCommand.Execute(null);
+        await send.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var stop = vm.StopAndWaitAsync();
+        stop.IsCompleted.Should().BeFalse("序列还在 SendAsync 里，Stop 不得提前返回");
+
+        send.Release.TrySetResult();
+        await stop.WaitAsync(TimeSpan.FromSeconds(5));
+
+        vm.IsRunning.Should().BeFalse("运行任务收尾后 IsRunning 必须为 false");
+    }
+
+    [Fact]
+    public async Task StopAndWaitAsync_Immediately_After_Start_Does_Not_Miss_The_Run_Task()
+    {
+        // spec §3.3：开始后立即 Stop 的竞态。_runDone 必须在第一个 await 前登记，
+        // 否则 Stop 会以为「没在跑」直接返回。
+        var send = new BlockingSendService();
+        var vm = new MultiFrameSendViewModel(new SequenceSendService(send));
+
+        vm.SendCommand.Execute(null);
+        var stop = vm.StopAndWaitAsync();
+        send.Release.TrySetResult();
+
+        await stop.WaitAsync(TimeSpan.FromSeconds(5));
+        vm.IsRunning.Should().BeFalse();
+    }
 }

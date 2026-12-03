@@ -328,6 +328,77 @@ public sealed class BenchPanelFinalFixTests
         (await h.Vm.StartAsync(owner: null)).Should().BeFalse("关窗后不得沿用旧武装直接启动");
     }
 
+    [Fact]
+    public async Task StopAllGroupsAsync_Waits_For_The_InFlight_Tick()
+    {
+        using var h = new BenchPanelHarness();
+        h.Vm.AddSignals(new[] { (0x3A1u, "Fault") }, BenchCardRole.Ctrl);
+        h.Vm.Groups[0].Cards.Single().IsArmed = true;
+        // 未武装信号要从最近一帧 ECU 数据回填；没有基线帧时调度器会跳过整条报文。
+        h.PushBaseline(new byte[] { 0, 0, 0, 0, 0, 0, 0, 0 });
+
+        var started = new TaskCompletionSource<bool>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<bool>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var sent = 0;
+        h.SendService.SendOverride = async _ =>
+        {
+            Interlocked.Increment(ref sent);
+            started.TrySetResult(true);
+            await release.Task.ConfigureAwait(false);
+            return Result<Unit>.Ok(default);
+        };
+
+        (await h.Vm.StartAsync(owner: null)).Should().BeTrue();
+        var tick = Task.Run(() => h.Timers.CreatedCyclicTimers.Last().Fire());
+        var first = await Task.WhenAny(started.Task, Task.Delay(TimeSpan.FromSeconds(2)));
+        first.Should().BeSameAs(started.Task,
+            $"targets={h.Vm.PlanSnapshot?.Targets.Count}, sent={h.SendService.Sent.Count}, " +
+            $"timerFires={h.Timers.CreatedCyclicTimers.Last().FireCount}, running={h.Scheduler.Status.IsRunning}");
+
+        var stop = h.Vm.StopAllGroupsAsync();
+        stop.IsCompleted.Should().BeFalse(
+            "在途 tick 还在 SendAsync 里，全局 Stop 不得提前报已停止");
+
+        // 视图 200ms 轮询会在等待窗口内跑：调度器已停，但批量停止尚未收尾。
+        // 此时不得解锁 Start，也不得把 IsRunning 翻成 false。
+        h.Vm.PollSchedulerStatus();
+        h.Vm.IsRunning.Should().BeTrue("Stop 等待期间状态仍属于「停止中」");
+        h.Vm.CanStart.Should().BeFalse("Stop 未收尾前不得重新启动");
+        h.Vm.CanSendOnce.Should().BeFalse("Stop 未收尾前不得发送一次");
+
+        release.TrySetResult(true);
+        await stop.WaitAsync(TimeSpan.FromSeconds(5));
+        await tick.WaitAsync(TimeSpan.FromSeconds(5));
+
+        h.Scheduler.Status.IsRunning.Should().BeFalse();
+        h.Vm.IsRunning.Should().BeFalse();
+
+        // 已排队但未执行的 tick 在 Stop 后不得再发帧。
+        var sentAfterStop = Volatile.Read(ref sent);
+        var timer = h.Timers.CreatedCyclicTimers.Last();
+        timer.TickCallback(timer.State);
+        Volatile.Read(ref sent).Should().Be(sentAfterStop,
+            "Stop 返回后不得再有新帧");
+    }
+
+    [Fact]
+    public void Closing_Window_Locks_Every_Graphically_Unlocked_Card_Without_Losing_Value()
+    {
+        using var h = new BenchPanelHarness();
+        h.Vm.AddSignals(new[] { (0x3A1u, "Fault") }, BenchCardRole.Ctrl);
+        var card = h.Vm.Groups[0].Cards.Single();
+        card.Value = 42;
+        card.IsGraphicallyUnlocked = true;
+
+        h.Vm.OnWindowClosed();
+
+        card.IsGraphicallyUnlocked.Should().BeFalse(
+            "关闭视图必须锁回图形编辑态，不能留一个「看起来关了、其实还能拖」的窗口");
+        card.Value.Should().Be(42, "锁回只清解锁态，不得丢卡片值");
+    }
+
     // ---- 5 交付前收紧：武装口径 / 空白红条 / Factor=0 预检 ----
 
     [Fact]

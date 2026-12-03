@@ -724,7 +724,7 @@ public partial class AppHostBuilder
             secOcBadgeJoiner: sp.GetRequiredService<PeakCan.Host.App.Services.SecOc.SecOcBadgeJoiner>(),
             // S3-T8（D1）：XCP 主 tab VM——显式工厂必须显式转发可选参（见上注）。
             xcpViewModel: sp.GetRequiredService<PeakCan.Host.App.ViewModels.Xcp.XcpViewModel>(),
-            // Task 18：台架面板 VM（独立窗口；显式工厂转发可选参）。
+            // 第 6 批：台架面板 VM（工作区 view:bench；显式工厂转发可选参）。
             benchPanelViewModel: sp.GetRequiredService<PeakCan.Host.App.ViewModels.Bench.BenchPanelViewModel>(),
             // 3b：全局测量协调器。真正消费它的是 VM（`_measurement`），不是 AppShell 窗口属性。
             // 这里漏转发 → 顶部永远显示「无采集控制」、开始/停止永远置灰，且无编译错。

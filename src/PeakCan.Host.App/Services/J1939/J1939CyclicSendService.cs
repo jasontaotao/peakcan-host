@@ -46,6 +46,9 @@ public sealed class J1939CyclicSendService : IDisposable
     private ICyclicTimer? _timer;
     private J1939SendSpec? _spec;
     private int _inFlight;
+    // 在途 tick 的完成信号：StopAsync 要等 BAM/RTS-CTS 把 7 帧发完，
+    // 不能只停表就宣称「已停止」。
+    private TaskCompletionSource<bool>? _inFlightDone;
     // 修订（有据，task-19）：brief 原稿 SuccessCount/FailureCount 为自动属性 +
     // OnTick 里 Interlocked.Increment(ref SuccessCount)——CS0206（属性不可作 ref 实参），
     // 实测无法编译。按 CyclicDbcSendService 先例改私有字段 + Interlocked.Read 只读属性，
@@ -97,11 +100,38 @@ public sealed class J1939CyclicSendService : IDisposable
         }
     }
 
+    /// <summary>
+    /// 停表并等待在途 tick（BAM/RTS-CTS 的 7 帧）收尾。全局 Stop 用它；
+    /// <see cref="Stop"/> 保持同步语义给宿主 Dispose。
+    /// </summary>
+    public async Task StopAsync()
+    {
+        Stop();
+
+        Task? inFlight;
+        lock (_gate)
+        {
+            inFlight = _inFlight == 0 ? null : _inFlightDone?.Task;
+        }
+
+        if (inFlight is not null)
+            await inFlight.ConfigureAwait(false);
+    }
+
     private async void OnTick(object? state)
     {
-        var spec = _spec;
-        if (spec is null || Interlocked.CompareExchange(ref _inFlight, 1, 0) != 0)
-            return;   // 上一轮未完成（BAM 7 包在途）→ 跳过本轮
+        J1939SendSpec? spec;
+        TaskCompletionSource<bool> done;
+        lock (_gate)
+        {
+            spec = _spec;
+            if (spec is null || _inFlight != 0)
+                return;   // 已停表，或上一轮（BAM 7 包在途）→ 跳过本轮
+
+            _inFlight = 1;
+            done = _inFlightDone = new TaskCompletionSource<bool>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+        }
 
         try
         {
@@ -126,7 +156,12 @@ public sealed class J1939CyclicSendService : IDisposable
         }
         finally
         {
-            Interlocked.Exchange(ref _inFlight, 0);
+            lock (_gate)
+            {
+                _inFlight = 0;
+                _inFlightDone = null;
+            }
+            done.TrySetResult(true);
         }
     }
 

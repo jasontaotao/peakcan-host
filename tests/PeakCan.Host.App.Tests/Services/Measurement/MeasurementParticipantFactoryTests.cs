@@ -1,16 +1,24 @@
 using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
 using PeakCan.Host.App.Composition;
+using PeakCan.Host.App.Models.Bench;
 using PeakCan.Host.App.Services;
 using PeakCan.Host.App.Services.J1939;
 using PeakCan.Host.App.Services.Measurement;
+using PeakCan.Host.App.Services.MultiFrame;
 using PeakCan.Host.App.Services.Scripting;
 using PeakCan.Host.App.Tests.Collections;
+using PeakCan.Host.App.Tests.Services;
+using PeakCan.Host.App.Tests.Services.Bench;
+using PeakCan.Host.App.Tests.ViewModels.Bench;
 using PeakCan.Host.App.ViewModels;
 using PeakCan.Host.App.ViewModels.Bench;
 using PeakCan.Host.App.ViewModels.Uds;
 using PeakCan.Host.App.ViewModels.Uds.FlashPipeline;
 using PeakCan.Host.App.ViewModels.Xcp;
+using PeakCan.HIL.Core;
+using PeakCan.HIL.Core.J1939;
+using PeakCan.Host.Core.J1939;
 using PeakCan.Host.Core.Replay;
 using PeakCan.Host.Infrastructure.Channel;
 using Xunit;
@@ -133,11 +141,154 @@ public class MeasurementParticipantFactoryTests
             "不提示的话用户不知道停保活会让 ECU 退出非默认会话");
     }
 
+    [Fact]
+    public async Task Dbc_Cyclic_Participant_Stop_Actually_Stops_The_Service()
+    {
+        using var host = new AppHostBuilder().Build();
+        var cyclic = host.Services.GetRequiredService<CyclicDbcSendService>();
+        var message = BenchTestDbc.ThreeSignals();
+        cyclic.Start(
+            () => (message, new Dictionary<string, double>(StringComparer.Ordinal)),
+            TimeSpan.FromSeconds(10));
+        cyclic.IsRunning.Should().BeTrue("前置：DBC 周期发送已在跑");
+
+        var coordinator = BuildCoordinator(host.Services);
+        var participant = coordinator.Participants.Single(p => p.ParticipantId == "send.cyclic.dbc");
+
+        await participant.StopAsync(CancellationToken.None);
+
+        cyclic.IsRunning.Should().BeFalse(
+            "参与者必须真的调 CyclicDbcSendService.Stop()，不能只报 Stopped");
+    }
+
+    [Fact]
+    public async Task J1939_Participant_Stop_Waits_For_The_InFlight_Tick()
+    {
+        using var host = new AppHostBuilder().Build();
+        var timers = new FakeTimerFactory();
+        var j1939 = new J1939CyclicSendService(timers);
+        var started = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var layer = new J1939TpLayer(
+            (_, _) => ValueTask.FromResult(Result<Unit>.Ok(default)),
+            new J1939TpOptions { BamIntervalMs = 0 });
+        j1939.Start(new J1939SendSpec(
+            layer,
+            SingleFrameSend: async (_, _) =>
+            {
+                started.TrySetResult(true);
+                await release.Task.ConfigureAwait(false);
+                return Result<Unit>.Ok(default);
+            },
+            Pgn: 0x2600, Priority: 6, Sa: 0x56, Da: null,
+            Payload: new byte[] { 1 }, Mode: TpMode.Single),
+            TimeSpan.FromSeconds(1));
+        timers.CreatedCyclicTimers.Single().Fire();
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var coordinator = BuildCoordinator(host.Services, j1939: j1939);
+        var participant = coordinator.Participants.Single(p => p.ParticipantId == "send.cyclic.j1939");
+
+        var stop = participant.StopAsync(CancellationToken.None);
+        stop.IsCompleted.Should().BeFalse(
+            "J1939 在途 BAM/单帧发送未收尾，全局 Stop 不得提前报 Stopped");
+
+        release.TrySetResult(true);
+        await stop.WaitAsync(TimeSpan.FromSeconds(5));
+        j1939.IsRunning.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task MultiFrame_Participant_Stop_Waits_For_The_Running_Sequence()
+    {
+        using var host = new AppHostBuilder().Build();
+        var send = new BlockingSendService();
+        var multiFrame = new MultiFrameSendViewModel(new SequenceSendService(send));
+
+        multiFrame.SendCommand.Execute(null);
+        await send.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var coordinator = BuildCoordinator(host.Services, multiFrame: multiFrame);
+        var participant = coordinator.Participants.Single(p => p.ParticipantId == "send.multiframe");
+
+        var stop = participant.StopAsync(CancellationToken.None);
+        stop.IsCompleted.Should().BeFalse(
+            "MultiFrame 运行任务仍在 SendAsync 里，全局 Stop 不得提前返回");
+
+        send.Release.TrySetResult();
+        await stop.WaitAsync(TimeSpan.FromSeconds(5));
+        multiFrame.IsRunning.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Bench_Participant_Stop_Waits_For_The_InFlight_Tick()
+    {
+        using var host = new AppHostBuilder().Build();
+        using var bench = new BenchPanelHarness();
+        bench.Vm.AddSignals(new[] { (0x3A1u, "Fault") }, BenchCardRole.Ctrl);
+        bench.Vm.Groups[0].Cards.Single().IsArmed = true;
+        bench.PushBaseline(new byte[8]);
+
+        var started = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        bench.SendService.SendOverride = async _ =>
+        {
+            started.TrySetResult(true);
+            await release.Task.ConfigureAwait(false);
+            return Result<Unit>.Ok(default);
+        };
+
+        (await bench.Vm.StartAsync(owner: null)).Should().BeTrue();
+        var tick = Task.Run(() => bench.Timers.CreatedCyclicTimers.Last().Fire());
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var coordinator = BuildCoordinator(host.Services, bench: bench.Vm);
+        var participant = coordinator.Participants.Single(p => p.ParticipantId == "bench.cyclic");
+
+        var stop = participant.StopAsync(CancellationToken.None);
+        stop.IsCompleted.Should().BeFalse(
+            "Bench 在途 tick 仍在发送，全局 Stop 不得提前返回");
+
+        release.TrySetResult(true);
+        await stop.WaitAsync(TimeSpan.FromSeconds(5));
+        await tick.WaitAsync(TimeSpan.FromSeconds(5));
+        bench.Scheduler.Status.IsRunning.Should().BeFalse();
+        bench.Vm.IsRunning.Should().BeFalse();
+    }
+
+    /// <summary>阻塞在 SendAsync，直到测试放行；用来制造「Stop 时序列仍在跑」。</summary>
+    private sealed class BlockingSendService : SendService
+    {
+        public TaskCompletionSource Started { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public BlockingSendService()
+            : base(Microsoft.Extensions.Logging.Abstractions.NullLogger<SendService>.Instance)
+        {
+        }
+
+        public override async ValueTask<Result<Unit>> SendAsync(
+            CanFrame frame, CancellationToken ct = default)
+        {
+            Started.TrySetResult();
+            await Release.Task.ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            return Result<Unit>.Ok(default);
+        }
+    }
+
     /// <summary>
     /// 按生产接线的同一套依赖构造协调器。顺序与 <see cref="MeasurementParticipantDependencies"/>
     /// 的声明顺序一致；漏解一个依赖就是编译错或 DI 异常，不会静默。
     /// </summary>
-    private static GlobalMeasurementCoordinator BuildCoordinator(IServiceProvider sp)
+    private static GlobalMeasurementCoordinator BuildCoordinator(
+        IServiceProvider sp,
+        BenchPanelViewModel? bench = null,
+        J1939CyclicSendService? j1939 = null,
+        MultiFrameSendViewModel? multiFrame = null)
     {
         var deps = new MeasurementParticipantDependencies(
             sp.GetRequiredService<ChannelRouter>(),
@@ -146,13 +297,13 @@ public class MeasurementParticipantFactoryTests
             sp.GetRequiredService<XcpAcquisitionPanelViewModel>(),
             sp.GetRequiredService<IReplayService>(),
             sp.GetRequiredService<ReplayViewModel>(),
-            sp.GetRequiredService<BenchPanelViewModel>(),
+            bench ?? sp.GetRequiredService<BenchPanelViewModel>(),
             sp.GetRequiredService<CyclicSendService>(),
             sp.GetRequiredService<SendViewModel>(),
             sp.GetRequiredService<CyclicDbcSendService>(),
             sp.GetRequiredService<DbcSendViewModel>(),
-            sp.GetRequiredService<J1939CyclicSendService>(),
-            sp.GetRequiredService<MultiFrameSendViewModel>(),
+            j1939 ?? sp.GetRequiredService<J1939CyclicSendService>(),
+            multiFrame ?? sp.GetRequiredService<MultiFrameSendViewModel>(),
             sp.GetRequiredService<ScriptEngine>(),
             sp.GetRequiredService<ScriptViewModel>(),
             sp.GetRequiredService<HilViewModel>(),

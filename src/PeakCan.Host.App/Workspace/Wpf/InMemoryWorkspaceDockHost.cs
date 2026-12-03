@@ -20,6 +20,12 @@ public sealed class InMemoryWorkspaceDockHost : IWorkspaceDockHost
     /// <summary>活动视图变化。参数是新的实例 ID；无活动内容时为 null。</summary>
     public event Action<string?>? ActiveViewChanged;
 
+    /// <inheritdoc />
+    public event Action<string>? CloseRequested;
+
+    /// <summary>测试钩子：模拟用户点浮动窗标题栏 X。</summary>
+    public void RequestClose(string viewInstanceId) => CloseRequested?.Invoke(viewInstanceId);
+
     public void Attach(string viewInstanceId, object view, object viewModel)
     {
         if (!_attached.TryAdd(viewInstanceId, (view, viewModel)))
@@ -63,6 +69,9 @@ public sealed class InMemoryWorkspaceDockHost : IWorkspaceDockHost
 
     public bool IsAttached(string viewInstanceId) => _attached.ContainsKey(viewInstanceId);
 
+    /// <summary>内存宿主没有独立骨架；已 Attach 即视为已放置。</summary>
+    public bool IsViewPlaced(string viewInstanceId) => _attached.ContainsKey(viewInstanceId);
+
     public void SetVisible(string viewInstanceId, bool visible)
     {
         if (!_attached.ContainsKey(viewInstanceId))
@@ -84,6 +93,18 @@ public sealed class InMemoryWorkspaceDockHost : IWorkspaceDockHost
             throw new InvalidOperationException($"view instance '{viewInstanceId}' is not attached");
 
         return !_hidden.Contains(viewInstanceId);
+    }
+
+    /// <summary>
+    /// 测试探针：当前是否登记在浮动集合里。与 <see cref="IsVisible"/> 同款——
+    /// 可见性/浮动是控制器状态，不塞进 <see cref="IWorkspaceDockHost"/> 接口。
+    /// </summary>
+    public bool IsFloating(string viewInstanceId)
+    {
+        if (!_attached.ContainsKey(viewInstanceId))
+            throw new InvalidOperationException($"view instance '{viewInstanceId}' is not attached");
+
+        return _detached.Contains(viewInstanceId);
     }
 
     public void Close(string viewInstanceId)

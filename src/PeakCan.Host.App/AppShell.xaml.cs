@@ -774,6 +774,9 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
         DockHost = host;
         _viewController = new WorkspaceViewController(
             _viewRegistry, host, ResolveClosePolicy, DomainStopForClose);
+        // 浮动窗 X 走与标签关闭相同的策略（Hide/Remove/DomainStop），
+        // 不再被 AvalonDock 的 CanClose=false 静默吞掉。
+        host.CloseRequested += OnFloatingCloseRequested;
 
         // 2b：共享上下文与双向定位的接线点。VM 不认识 context，适配器在这里订阅。
         _workspaceContext = new WorkspaceContext();
@@ -1413,6 +1416,23 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
     /// </summary>
     private void OnViewActivated(string viewTypeId) => ActivateMainView(viewTypeId);
 
+    /// <summary>浮动窗标题栏 X：按类型关闭策略执行，失败写状态栏、不静默。</summary>
+    private void OnFloatingCloseRequested(string viewInstanceId)
+    {
+        // 主窗退出时 owned 浮动窗会被级联关闭，不能再弹一次关闭确认。
+        if (IsClosing) return;
+        if (_viewController is null) return;
+
+        try
+        {
+            _viewController.TryClose(viewInstanceId, ConfirmClose);
+        }
+        catch (Exception ex) when (DataContext is AppShellViewModel shell)
+        {
+            shell.StatusMessage = $"关闭浮动视图失败：{ex.Message}";
+        }
+    }
+
     /// <summary>激活停靠树里的视图（主区域与右栏共用同一条路径）。</summary>
     private void ActivateMainView(string viewInstanceIdOrTypeId)
         => TryActivateMainView(viewInstanceIdOrTypeId);
@@ -1694,6 +1714,9 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
             "trace" => ViewClosePolicy.Hide(),
             "replay" => ViewClosePolicy.RemoveWithStopAndConfirm(),
             "script" => ViewClosePolicy.RemoveWithStopAndConfirm(),
+            // 第 6 批：Bench 关闭复用旧窗口语义（停表 + 清武装 + 锁回），
+            // 旧窗口关闭没有确认，这里也不加 Confirm。
+            "bench" => ViewClosePolicy.RemoveWithStop(),
             // §5.2.3：UDS 一族看「是不是最后一个」——最后一个才停 5 项。
             // **必须带 Confirm**：§5.3/§9.1 要求「最后一个恰好是 uds.flash 时（或刷写中）先确认」，
             // 而 TryClose 只在 policy 有 Confirm 位时才调确认委托。用 RemoveWithStop()
@@ -1740,9 +1763,18 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
     private void DomainStopForClose(string viewInstanceId)
     {
         var typeId = _viewController?.ResolveTypeId(viewInstanceId);
-        if (typeId is null || !typeId.StartsWith("uds.", StringComparison.Ordinal)) return;
+        if (typeId is null) return;
 
         if (DataContext is not AppShellViewModel shell) return;
+
+        // 第 6 批：Bench 关闭走旧窗口的领域停止入口（停表 + 清武装 + 锁回）。
+        if (string.Equals(typeId, "bench", StringComparison.Ordinal))
+        {
+            shell.BenchPanel?.OnWindowClosed();
+            return;
+        }
+
+        if (!typeId.StartsWith("uds.", StringComparison.Ordinal)) return;
 
         StopUdsDomainForClose(shell.Uds);
         // 4e-4：真正的关闭/丢弃。StopForWindowClose 产生的 Report=null 被 tracker

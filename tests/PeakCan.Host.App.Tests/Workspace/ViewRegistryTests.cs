@@ -3,6 +3,7 @@ using System.Windows;
 using FluentAssertions;
 using PeakCan.Host.App.Tests.Collections;
 using PeakCan.Host.App.Tests.ViewModels;
+using PeakCan.Host.App.Tests.ViewModels.Bench;
 using PeakCan.Host.App.ViewModels.Xcp;
 using PeakCan.Host.App.Workspace.Registry;
 using PeakCan.Host.App.Workspace.Wpf;
@@ -174,6 +175,31 @@ public sealed class ViewRegistryTests
         AppShell.UdsViewTypeIds.OrderBy(id => id, StringComparer.Ordinal)
             .Should().Equal(catalogUdsIds,
                 "关窗判据的视图列表必须与目录完全一致，否则「最后一个」会判错");
+    }
+
+    [Fact]
+    public void Catalog_Registers_MultiFrame_As_Floating_And_Bench_When_Injected()
+    {
+        var withoutBench = WorkspaceViewCatalog.Build(AppShellViewModelTests.NewVm());
+
+        withoutBench.TryGet("multiframe", out var multiFrame).Should().BeTrue(
+            "MultiFrame 必须成为工作区视图，旧窗口入口才有迁移终点");
+        multiFrame!.DefaultPlacement.Should().Be(DefaultPlacement.Floating,
+            "MultiFrame 默认浮动打开，但不应进入默认骨架");
+        multiFrame.InstancePolicy.Should().Be(ViewInstancePolicy.Single,
+            "MultiFrameSendViewModel 是 DI 单例，多实例会争同一序列");
+        withoutBench.TryGet("bench", out _).Should().BeFalse(
+            "未注入 BenchPanelViewModel 时目录不注册 bench（与 xcp 同款可选注册）");
+
+        using var bench = new BenchPanelHarness();
+        var withBench = WorkspaceViewCatalog.Build(
+            AppShellViewModelTests.NewVm(benchVm: bench.Vm));
+
+        withBench.TryGet("bench", out var benchView).Should().BeTrue(
+            "生产组合根注入 BenchPanelViewModel 后，bench 必须在目录里");
+        benchView!.DefaultPlacement.Should().Be(DefaultPlacement.Docked,
+            "Bench 是主区域停靠视图，不是独立窗口");
+        benchView.Category.Should().Be(WorkspaceDockLayoutBuilder.MainCategory);
     }
 
     [Fact]

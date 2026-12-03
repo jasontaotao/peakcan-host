@@ -69,20 +69,20 @@ internal static class MeasurementParticipantFactory
             new MeasurementParticipant(
                 "send.cyclic.j1939", "J1939 周期发送", stopOrder: 1,
                 isActive: () => d.CyclicJ1939Send.IsRunning,
-                stop: _ => { d.CyclicJ1939Send.Stop(); return Task.CompletedTask; }),
+                stop: _ => d.CyclicJ1939Send.StopAsync()),
 
-            // MultiFrame 的 Stop 是 private 的 [RelayCommand]，只能经命令触发。
-            // 命令属性由源生成器产出为 public，Execute 走它的 CanExecute 之外的直调。
+            // MultiFrame 的 StopAndWaitAsync 取消并等待运行任务收尾；
+            // 不能只 Execute StopCommand（它只 Cancel，IsRunning 异步翻转）。
             new MeasurementParticipant(
                 "send.multiframe", "多帧发送", stopOrder: 1,
                 isActive: () => d.MultiFrame.IsRunning,
-                stop: _ => { d.MultiFrame.StopCommand.Execute(null); return Task.CompletedTask; },
+                stop: _ => d.MultiFrame.StopAndWaitAsync(),
                 stateSource: d.MultiFrame, activePropertyNames: [nameof(MultiFrameSendViewModel.IsRunning)]),
 
             new MeasurementParticipant(
                 "bench.cyclic", "台架周期发送", stopOrder: 1,
                 isActive: () => d.Bench.IsRunning,
-                stop: _ => { d.Bench.StopAllGroups(); return Task.CompletedTask; },
+                stop: _ => d.Bench.StopAllGroupsAsync(),
                 stateSource: d.Bench, activePropertyNames: [nameof(BenchPanelViewModel.IsRunning)]),
 
             new MeasurementParticipant(

@@ -235,18 +235,43 @@ public sealed class WorkspaceViewController
         if (!alreadyAllocated)
             _allocator.Adopt(viewInstanceId, descriptor.ViewTypeId, ordinal: 1);
 
+        // 恢复布局可能已经把该视图放在停靠树里（用户上次把它停回并保存）。
+        // 这种情况不能再按 DefaultPlacement 弹成浮动窗；只有「首次物化、
+        // 骨架里本来没有它」才应用 Floating。
+        var alreadyPlaced = _host.IsViewPlaced(viewInstanceId);
+
         try
         {
             var instance = descriptor.Factory(viewInstanceId);
             _host.Attach(viewInstanceId, instance.View, instance.ViewModel);
+
+            // §9.2/§9.3：Floating 是「首次打开时浮动」，不是「启动即打开」。
+            if (descriptor.DefaultPlacement == DefaultPlacement.Floating && !alreadyPlaced)
+                _host.Detach(viewInstanceId);
+
             _states[viewInstanceId] = ViewInstanceState.Visible;
             _failures.Remove(viewInstanceId);
         }
         catch (Exception ex)
         {
+            // Attach 成功但 Detach 失败时，宿主里仍留着这个附件；不回滚的话
+            // 下次重试会撞「already attached」永远失败，视图变失败占位。
+            var reason = ex.Message;
+            if (_host.IsAttached(viewInstanceId))
+            {
+                try
+                {
+                    _host.Close(viewInstanceId);
+                }
+                catch (Exception rollback)
+                {
+                    reason += $"；回滚失败：{rollback.Message}";
+                }
+            }
+
             // 失败要记录原因供 UI 显示，但不能吞掉——重新抛出，由调用方决定是否展示。
             _states[viewInstanceId] = ViewInstanceState.Failed;
-            _failures[viewInstanceId] = ex.Message;
+            _failures[viewInstanceId] = reason;
             // 2c §3.3：工厂失败后释放预留，不占名额。只释放本次刚补登记的那个；
             // 已登记过的实例（重试路径）保持原有分配。
             if (!alreadyAllocated) _allocator.Release(viewInstanceId);

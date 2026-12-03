@@ -77,6 +77,12 @@ public sealed partial class BenchPanelViewModel : ObservableObject
     /// <summary>「全部停发」是用户动作：轮询不得把它改写成通用的「已停止」，直到再次启动。</summary>
     private bool _stoppedAllByUser;
 
+    /// <summary>
+    /// 全量停止正在等待在途 tick。期间 200ms 轮询不得把 <see cref="IsRunning"/>
+    /// 提前翻成 false，否则 Start 会重新可用并与旧停止续体交错。
+    /// </summary>
+    private bool _stopAllInFlight;
+
     /// <summary>用户可见状态文案的保留时长；超过后状态区回落「已保存」（spec §5.1）。</summary>
     private const int StatusMessageTtlMs = 5000;
 
@@ -194,8 +200,8 @@ public sealed partial class BenchPanelViewModel : ObservableObject
     /// <summary>启动按钮是否可用（spec §5.1）：有活动通道 + 至少一张已武装且可发送的控制卡。</summary>
     public bool CanStart => StartDisabledReason is null;
 
-    /// <summary>「发送一次」是否可用（spec §5.1 / §7.3）：周期运行中禁用，避免叠加帧。</summary>
-    public bool CanSendOnce => !IsRunning;
+    /// <summary>「发送一次」是否可用（spec §5.1 / §7.3）：周期运行中/停止中禁用，避免叠加帧。</summary>
+    public bool CanSendOnce => !IsRunning && !_stopAllInFlight;
 
     /// <summary>「发送一次」Tooltip（禁用时说明原因）。</summary>
     public string SendOnceTooltip => IsRunning ? "周期发送中" : "对当前计划发送一次";
@@ -205,6 +211,7 @@ public sealed partial class BenchPanelViewModel : ObservableObject
     {
         get
         {
+            if (_stopAllInFlight) return "正在停止…";
             if (IsRunning) return "周期发送中";
             if (_sendService.ActiveChannel is null) return "无活动通道";
             if (!HasArmedCtrlCard)
@@ -754,6 +761,12 @@ public sealed partial class BenchPanelViewModel : ObservableObject
             SetStatusError(true);
             return;
         }
+        if (_stopAllInFlight)
+        {
+            // 命令 CanExecute 之外的第二道闸：防止 Stop 等待窗口内的竞态点击。
+            StatusText = "正在停止，请稍候";
+            return;
+        }
         await StartAsync(OwnerProvider?.Invoke()).ConfigureAwait(true);
     }
 
@@ -843,6 +856,12 @@ public sealed partial class BenchPanelViewModel : ObservableObject
 
     public async Task<bool> StartAsync(Window? owner)
     {
+        if (_stopAllInFlight)
+        {
+            StatusText = "正在停止，请稍候";
+            return false;
+        }
+
         // 确认框是异步的：两次并发点击会各起一块 timer，这里必须挡掉后一次。
         if (Interlocked.CompareExchange(ref _startInFlight, 1, 0) != 0)
         {
@@ -1166,8 +1185,8 @@ public sealed partial class BenchPanelViewModel : ObservableObject
     }
 
     /// <summary>
-    /// 面板窗口关闭（View 调用）：停表 + 清空所有卡的武装，不写布局
-    /// （spec §9.4：每次变更已落盘，关窗不额外写）。
+    /// 台架视图关闭（旧独立窗口或工作区 view:bench 都走这里）：停表 + 锁回 +
+    /// 清空所有卡的武装，不写布局（spec §9.4：每次变更已落盘，关窗不额外写）。
     /// controller 定案：武装不跨窗口会话——重开面板必须重新武装并再次确认
     /// （spec §13 step 8 的读法；§10 的「会话内保留」让位于更安全的语义）。
     /// </summary>
@@ -1181,6 +1200,10 @@ public sealed partial class BenchPanelViewModel : ObservableObject
         SetErrorStop(false);
         _lastReportedStopReason = null;
 
+        // 关闭视图 = 结束本次编辑会话：先锁回图形编辑态，再清武装。
+        // 锁回不能只依赖控件的 Unloaded——隐藏/切 Tab 时视觉树可能不卸载。
+        LockAllGraphics();
+
         // 武装是会话级（spec §7.1），但关窗即结束本次会话：重开必须重新武装/确认。
         foreach (var group in Groups)
             foreach (var card in group.Cards)
@@ -1189,9 +1212,58 @@ public sealed partial class BenchPanelViewModel : ObservableObject
         RefreshStartCommand();
     }
 
+    /// <summary>
+    /// 锁回所有卡片的图形编辑态。视图隐藏、切 Tab、关闭视图时都要调用；
+    /// 只清 <see cref="BenchCardViewModel.IsGraphicallyUnlocked"/>，不碰值/武装。
+    /// </summary>
+    public void LockAllGraphics()
+    {
+        foreach (var group in Groups)
+            foreach (var card in group.Cards)
+                card.IsGraphicallyUnlocked = false;
+    }
+
     public void StopAllGroups()
     {
-        _scheduler.Stop(BenchStopReason.Manual);
+        // 异步全局 Stop 已持有停止中护栏：按钮再点一次不得把护栏清回 false，
+        // 否则 200ms 轮询会在旧 Stop 续体之前重新解锁 Start。
+        if (_stopAllInFlight) return;
+
+        _stopAllInFlight = true;
+        try
+        {
+            _scheduler.Stop(BenchStopReason.Manual);
+            ApplyStoppedAllState();
+        }
+        finally
+        {
+            _stopAllInFlight = false;
+            RefreshStartCommand();
+        }
+    }
+
+    /// <summary>
+    /// 全局 Stop 用：停表并等待在途 tick 收尾，再落盘/刷新。
+    /// UI 的同步 <see cref="StopAllGroups"/> 保持原语义（不阻塞 UI 线程）。
+    /// </summary>
+    public async Task StopAllGroupsAsync()
+    {
+        _stopAllInFlight = true;
+        RefreshStartCommand();
+        try
+        {
+            await _scheduler.StopAsync(BenchStopReason.Manual).ConfigureAwait(true);
+            ApplyStoppedAllState();
+        }
+        finally
+        {
+            _stopAllInFlight = false;
+            RefreshStartCommand();
+        }
+    }
+
+    private void ApplyStoppedAllState()
+    {
         // 逐组改状态会各自触发一次落盘；批量操作只需最终写一次。
         _suppressGroupSync = true;
         try
@@ -1256,7 +1328,13 @@ public sealed partial class BenchPanelViewModel : ObservableObject
                 or BenchStopReason.DbReload;
         SetErrorStop(errorStop);
 
-        if (status.IsRunning)
+        if (_stopAllInFlight)
+        {
+            // StopAllGroupsAsync 还在等旧 tick：调度器已停，但本次批量停止尚未收尾。
+            // 保持 IsRunning=true / Start 禁用，直到续体统一收尾；否则用户能在此窗口
+            // 重新启动一个调度器，随后被旧 Stop 的续体标成「已全部停发」。
+        }
+        else if (status.IsRunning)
         {
             _lastReportedStopReason = null;
             IsRunning = true;
