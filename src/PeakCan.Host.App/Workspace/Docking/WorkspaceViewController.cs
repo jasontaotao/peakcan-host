@@ -71,6 +71,13 @@ public sealed class WorkspaceViewController
     /// </summary>
     public event Action<string>? ViewInstanceRemoved;
 
+    /// <summary>
+    /// 实例状态变化（Visible / Hidden / Removed / Failed）。壳用它把 toolbar 镜像、
+    /// 菜单勾选这类外部呈现与控制器真值同步；Hide/关闭不触发 <see cref="ViewInstanceRemoved"/>，
+    /// 只在状态事件里可见。
+    /// </summary>
+    public event Action<string>? ViewStateChanged;
+
     /// <summary>当前已登记的实例分配（标题、持久化映射都从这里取）。</summary>
     public IReadOnlyList<InstanceAllocation> Allocations => _allocator.Snapshot();
 
@@ -225,7 +232,7 @@ public sealed class WorkspaceViewController
                 return;
             case ViewInstanceState.Hidden:
                 _host.SetVisible(viewInstanceId, visible: true);
-                _states[viewInstanceId] = ViewInstanceState.Visible;
+                SetState(viewInstanceId, ViewInstanceState.Visible);
                 return;
         }
 
@@ -249,7 +256,7 @@ public sealed class WorkspaceViewController
             if (descriptor.DefaultPlacement == DefaultPlacement.Floating && !alreadyPlaced)
                 _host.Detach(viewInstanceId);
 
-            _states[viewInstanceId] = ViewInstanceState.Visible;
+            SetState(viewInstanceId, ViewInstanceState.Visible);
             _failures.Remove(viewInstanceId);
         }
         catch (Exception ex)
@@ -270,7 +277,7 @@ public sealed class WorkspaceViewController
             }
 
             // 失败要记录原因供 UI 显示，但不能吞掉——重新抛出，由调用方决定是否展示。
-            _states[viewInstanceId] = ViewInstanceState.Failed;
+            SetState(viewInstanceId, ViewInstanceState.Failed);
             _failures[viewInstanceId] = reason;
             // 2c §3.3：工厂失败后释放预留，不占名额。只释放本次刚补登记的那个；
             // 已登记过的实例（重试路径）保持原有分配。
@@ -297,7 +304,7 @@ public sealed class WorkspaceViewController
 
         if (StateOf(viewInstanceId) is not ViewInstanceState.Visible) return;
         _host.SetVisible(viewInstanceId, visible: false);
-        _states[viewInstanceId] = ViewInstanceState.Hidden;
+        SetState(viewInstanceId, ViewInstanceState.Hidden);
     }
 
     /// <summary>
@@ -390,10 +397,16 @@ public sealed class WorkspaceViewController
     /// </summary>
     private void CompleteRemoval(string viewInstanceId)
     {
-        _states[viewInstanceId] = ViewInstanceState.Removed;
+        SetState(viewInstanceId, ViewInstanceState.Removed);
         _failures.Remove(viewInstanceId);
         ViewInstanceRemoved?.Invoke(viewInstanceId);
         _allocator.Release(viewInstanceId);
+    }
+
+    private void SetState(string viewInstanceId, ViewInstanceState state)
+    {
+        _states[viewInstanceId] = state;
+        ViewStateChanged?.Invoke(viewInstanceId);
     }
 
     private ViewDescriptor ResolveDescriptor(string viewInstanceId)

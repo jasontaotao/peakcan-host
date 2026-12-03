@@ -20,6 +20,7 @@ public sealed class WorkspaceDockLayoutBuilderTests
         // 2a：Signal 拆成 data/graphics 两项（子 spec §4.2.1）。
         // 4b：UDS 一族 6 个视图全部停靠在主区域。
         "trace", "dbc", "replay", "script", "send", "signal.data", "signal.graphics", "stats",
+        "record",
         "uds.session", "uds.did", "uds.routine", "uds.dtc", "uds.flash", "uds.logAnalysis",
     };
 
@@ -134,8 +135,9 @@ public sealed class WorkspaceDockLayoutBuilderTests
             "uds.session", "uds.did", "uds.routine", "uds.dtc", "uds.flash", "uds.logAnalysis");
 
         var rightTabs = split.Second.Should().BeOfType<DockTabs>().Which;
-        // MenuOrder 50/60/65/70：signal.graphics 紧跟 signal.data，在 stats 之前。
-        rightTabs.ViewInstanceIds.Should().Equal("send", "signal.data", "signal.graphics", "stats");
+        // MenuOrder 50/60/65/70/75：signal.graphics 紧跟 signal.data；record 在 stats 之后。
+        rightTabs.ViewInstanceIds.Should().Equal(
+            "send", "signal.data", "signal.graphics", "stats", "record");
     }
 
     [Fact]

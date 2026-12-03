@@ -834,6 +834,8 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
 
         // 实例移除 → 发布者 Dispose。挂在控制器的移除事件上，不挂 Loaded/Unloaded。
         _viewController.ViewInstanceRemoved += OnViewInstanceRemoved;
+        // 6b：任何路径改变录制视图状态（含外部 TryClose/Hide）都要回写工具栏镜像。
+        _viewController.ViewStateChanged += OnViewStateChanged;
 
         // 3a-1：活动视图变化 → 顶部数据来源。用户点标签页时激活不经过控制器的 Activate，
         // 所以必须订阅宿主的 ActiveContentChanged（Task 9 已接好）。
@@ -861,6 +863,9 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
         // §3.7：VM 发激活意图，壳执行。多目标命令（ShowSignals）需要打开两个视图，
         // 单靠 SelectedRightTabIndex 只能激活一个。
         SubscribeViewActivation(shell);
+        // 6b：录制工具栏/Ctrl+R 只切换视图可见性。VM 发意图，壳读控制器状态执行。
+        shell.ToggleRecordingPanelRequested -= OnToggleRecordingPanelRequested;
+        shell.ToggleRecordingPanelRequested += OnToggleRecordingPanelRequested;
         // 2c：实例级动作（新建 / 移除 Trace）由 VM 发意图，壳执行。
         shell.ViewInstanceRequested -= OnViewInstanceRequested;
         shell.ViewInstanceRequested += OnViewInstanceRequested;
@@ -922,6 +927,10 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
     private void OnActiveViewChanged(string? instanceId)
     {
         if (DataContext is not AppShellViewModel shell) return;
+
+        // 6b：活动视图变化是用户点录制标签等路径的回写点。必须放在右栏早退之前，
+        // 因为 record 正是右栏视图。
+        SyncRecordingPanelOpenFromController();
 
         // 右栏：忽略（保留上一个主区域来源），不清空。
         if (instanceId is not null && _viewController?.IsRightPanelView(instanceId) == true) return;
@@ -1407,7 +1416,54 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
             return;
         }
 
+        SyncRecordingPanelOpenFromController();
         WireDockSkeleton(shell);
+    }
+
+    /// <summary>
+    /// 6b：工具栏/Ctrl+R 的显示/隐藏。可见性真值是控制器状态，不是滞后的
+    /// <see cref="AppShellViewModel.IsRecordingPanelOpen"/>；执行后回写镜像。
+    /// </summary>
+    private void OnToggleRecordingPanelRequested()
+    {
+        if (DataContext is not AppShellViewModel shell || _viewController is null) return;
+
+        try
+        {
+            if (_viewController.StateOf("record") == ViewInstanceState.Visible)
+                _viewController.SetVisible("record", visible: false);
+            else
+                TryActivateMainView("record");
+        }
+        catch (Exception ex)
+        {
+            ReportActivationFailure("record", ex);
+        }
+        finally
+        {
+            // 用户手势：即使最终可见性没变也要通知，把控件本地翻转的勾选态拉回真值。
+            SyncRecordingPanelOpenFromController(forceNotify: true);
+        }
+
+        WireDockSkeleton(shell);
+    }
+
+    /// <summary>控制器状态事件 → 录制镜像。其他视图的状态变化与本镜像无关。</summary>
+    private void OnViewStateChanged(string viewInstanceId)
+    {
+        if (!string.Equals(
+                _viewController?.ResolveTypeId(viewInstanceId), "record", StringComparison.Ordinal))
+            return;
+        SyncRecordingPanelOpenFromController();
+    }
+
+    /// <summary>把控制器里的录制视图可见性回写到工具栏镜像。</summary>
+    private void SyncRecordingPanelOpenFromController(bool forceNotify = false)
+    {
+        if (DataContext is not AppShellViewModel shell || _viewController is null) return;
+        shell.SyncRecordingPanelOpen(
+            _viewController.StateOf("record") == ViewInstanceState.Visible,
+            forceNotify);
     }
 
     /// <summary>
@@ -1431,6 +1487,8 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
         {
             shell.StatusMessage = $"关闭浮动视图失败：{ex.Message}";
         }
+
+        SyncRecordingPanelOpenFromController();
     }
 
     /// <summary>激活停靠树里的视图（主区域与右栏共用同一条路径）。</summary>
@@ -1466,6 +1524,8 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
             EnsureInstanceWiring(viewInstanceId);
             // 2c §3.5：激活成功后上报活动 Trace 实例，快捷键据此分派。
             ReportActiveTraceInstance(viewInstanceId);
+            // 6b：菜单/代码路径激活录制视图后，工具栏镜像必须跟上。
+            SyncRecordingPanelOpenFromController();
             return true;
         }
         catch (Exception ex)
@@ -1714,6 +1774,8 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
             "trace" => ViewClosePolicy.Hide(),
             "replay" => ViewClosePolicy.RemoveWithStopAndConfirm(),
             "script" => ViewClosePolicy.RemoveWithStopAndConfirm(),
+            // 6b：关闭录制视图只是收起界面，绝不停录；全局 Stop 是唯一统一停止入口。
+            "record" => ViewClosePolicy.Hide(),
             // 第 6 批：Bench 关闭复用旧窗口语义（停表 + 清武装 + 锁回），
             // 旧窗口关闭没有确认，这里也不加 Confirm。
             "bench" => ViewClosePolicy.RemoveWithStop(),

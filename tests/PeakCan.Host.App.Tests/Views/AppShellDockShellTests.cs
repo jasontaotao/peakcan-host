@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using System.Windows.Threading;
 using System.Xml.Linq;
@@ -27,6 +28,7 @@ using PeakCan.Host.App.Models.Bench;
 using PeakCan.Host.App.Tests.ViewModels.Bench;
 using PeakCan.Host.App.ViewModels.Uds;
 using PeakCan.Host.App.ViewModels.Xcp;
+using PeakCan.Host.App.Views;
 using PeakCan.Host.App.Views.Bench;
 using PeakCan.Host.App.Workspace.Docking;
 using PeakCan.Host.App.Workspace.Registry;
@@ -61,7 +63,7 @@ public sealed class AppShellDockShellTests
 
     // Task 10：右栏并入同一停靠树，默认骨架与恢复并集都必须覆盖它们。
     // 2a：Signal 拆成 data/graphics 两项（子 spec §4.2.1）。
-    private static readonly string[] RightViews = { "send", "signal.data", "signal.graphics", "stats" };
+    private static readonly string[] RightViews = { "send", "signal.data", "signal.graphics", "stats", "record" };
 
     // 4b：UDS 六项全部停靠在主区域（MenuOrder 80..85），且**不在 MainTabs 里**——
     // 它们没有「主标签可见性开关」，所以不受 VisibleMainTabs 影响，始终计入可见集合。
@@ -270,6 +272,9 @@ public sealed class AppShellDockShellTests
         model.AddView("stats", target: "trace", DockSide.Right);
         model.MoveToTab("signal.data", "stats");
         model.MoveToTab("signal.graphics", "stats");
+        // 6b：record 也是右栏 docked 视图；快照必须含它，否则并集会在末尾补一项，
+        // 「原样应用」断言就不再是在验证快照本身。send 最后并入以保持活动项不变。
+        model.MoveToTab("record", "stats");
         model.MoveToTab("send", "stats");
         // 4b：UDS 六项也必须在快照里，否则并集会把它们补进 trace 标签组，
         // 「原样应用」断言就不再是在验证快照本身。并入 trace 组与默认骨架一致。
@@ -293,7 +298,7 @@ public sealed class AppShellDockShellTests
         return model.Serialize();
     }
 
-    private static LayoutStateStore NewStore() => new(
+    internal static LayoutStateStore NewStore() => new(
         NullLogger<LayoutStateStore>.Instance,
         Path.Combine(Path.GetTempPath(), $"dock-restore-{Guid.NewGuid():N}.json"));
 
@@ -301,7 +306,7 @@ public sealed class AppShellDockShellTests
     /// 2c：多实例测试必须给真实工厂与扇出中枢；不给就退回只服务主实例的退化工厂，
     /// 第二条 trace 会在目录工厂里显式抛错（那正是退化工厂的设计意图）。
     /// </summary>
-    private static AppShell NewShell(LayoutStateStore store, AppShellViewModel? vm = null,
+    internal static AppShell NewShell(LayoutStateStore store, AppShellViewModel? vm = null,
         bool withAiView = false, UdsLogAnalysisViewModel? udsLogAnalysis = null,
         XcpViewModel? xcpVm = null)
     {
@@ -463,11 +468,31 @@ public sealed class AppShellDockShellTests
         });
     }
 
-    private static void ShowShell(AppShell shell)
+    internal static void ShowShell(AppShell shell)
     {
+        // 测试窗口一律移出屏幕且不抢焦点：这些用例只需要 WPF 的 Loaded/布局生命周期，
+        // 真实窗口弹到桌面上会打断用户的其他工作。
+        shell.ShowActivated = false;
+        shell.ShowInTaskbar = false;
+        shell.WindowStartupLocation = WindowStartupLocation.Manual;
+        shell.Left = -32000;
+        shell.Top = -32000;
+        // 浮动窗是独立顶层窗口，单独移出屏幕；否则测试期间会弹到用户桌面。
+        shell.MainDock.LayoutFloatingWindowControlCreated -= HideTestFloatingWindow;
+        shell.MainDock.LayoutFloatingWindowControlCreated += HideTestFloatingWindow;
         Application.Current!.MainWindow = shell;
         shell.Show();
         Pump();
+    }
+
+    private static void HideTestFloatingWindow(
+        object? sender, LayoutFloatingWindowControlCreatedEventArgs e)
+    {
+        e.LayoutFloatingWindowControl.ShowActivated = false;
+        e.LayoutFloatingWindowControl.ShowInTaskbar = false;
+        e.LayoutFloatingWindowControl.WindowStartupLocation = WindowStartupLocation.Manual;
+        e.LayoutFloatingWindowControl.Left = -32000;
+        e.LayoutFloatingWindowControl.Top = -32000;
     }
 
     private static IReadOnlyList<string> DockedIds(AppShell shell)
@@ -2050,6 +2075,12 @@ public sealed class AppShellDockShellTests
             Application.Current.Resources["BoolToVis"] =
                 new PeakCan.Host.App.Composition.Converters.BooleanToVisibilityConverter();
         }
+        // DbcView 行详情里的 ByteLayoutView 需要这个调色板转换器；测试不加载 App.xaml。
+        if (!Application.Current.Resources.Contains("ByteLayoutPaletteBrush"))
+        {
+            Application.Current.Resources["ByteLayoutPaletteBrush"] =
+                new PeakCan.Host.App.Composition.Converters.ByteLayoutPaletteBrushConverter();
+        }
     }
 
     [Fact]
@@ -2285,6 +2316,343 @@ public sealed class AppShellDockShellTests
         });
     }
 
+    // ---- 第 6b 批：DBC / Stats / Record 移动与关闭语义 ----
+
+    [Fact]
+    public void ByteLayout_Popup_Closes_When_The_View_Is_Hidden_Or_Unloaded()
+    {
+        RunSta(() =>
+        {
+            // 测试不加载 App.xaml；ByteLayoutView 的调色板转换器由 App 资源提供。
+            Application.Current!.Resources["ByteLayoutPaletteBrush"] =
+                new PeakCan.Host.App.Composition.Converters.ByteLayoutPaletteBrushConverter();
+            var view = new ByteLayoutView();
+            var window = new Window
+            {
+                Content = view,
+                Width = 320,
+                Height = 240,
+                ShowActivated = false,
+                ShowInTaskbar = false,
+                WindowStartupLocation = WindowStartupLocation.Manual,
+                Left = -32000,
+                Top = -32000,
+            };
+            try
+            {
+                window.Show();
+                Pump();
+                var popup = (Popup)view.FindName("CellPopup")!;
+                popup.PlacementTarget = view;
+                popup.Placement = PlacementMode.Top;
+
+                popup.IsOpen = true;
+                window.Hide();
+                Pump();
+                popup.IsOpen.Should().BeFalse(
+                    "DBC 视图隐藏后不得留下脱离父窗口的位布局 Popup");
+
+                window.Show();
+                Pump();
+                popup.IsOpen = true;
+                window.Content = null;
+                Pump();
+                popup.IsOpen.Should().BeFalse("Unloaded 后 Popup 必须关闭");
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Fact]
+    public void Dbc_Detach_Reattach_Keeps_Search_Selection_And_Mux()
+    {
+        RunSta(() =>
+        {
+            var dbcService = new DbcService(NullLogger<DbcService>.Instance);
+            var dbcVm = new DbcViewModel(
+                dbcService, new SignalViewModel(), NullLogger<DbcViewModel>.Instance);
+            var shellVm = AppShellViewModelTests.NewVm(dbcVm: dbcVm);
+            var shell = NewShell(NewStore(), shellVm);
+            try
+            {
+                EnsureBoolToVisibilityResource();
+                ShowShell(shell);
+                RaiseDbcLoaded(dbcService, MuxMessage());
+
+                shellVm.ShowDbcCommand.Execute(null);
+                Pump();
+
+                dbcVm.SearchText = "Mux";
+                var selected = dbcVm.FilteredMessages.Single();
+                dbcVm.SelectedMessage = selected;
+                dbcVm.SelectedMuxValue = 1;
+
+                shell.DockHost!.Detach("dbc");
+                WaitUntilFloating(FindAnchorable(shell.MainDock, "dbc"));
+                shell.DockHost.Reattach("dbc");
+                Pump();
+
+                shell.DockHost.GetViewModel("dbc").Should().BeSameAs(dbcVm,
+                    "移动只换承载位置，不重建 DBC VM");
+                dbcVm.SearchText.Should().Be("Mux", "搜索条件不得因移动丢失");
+                dbcVm.SelectedMessage.Should().BeSameAs(selected, "选中消息不得因移动丢失");
+                dbcVm.SelectedMuxValue.Should().Be((ushort?)1, "mux 分支不得因移动回退");
+                dbcVm.LayoutSnapshot!.EffectiveMuxValue.Should().Be((ushort?)1);
+            }
+            finally { shell.Close(); }
+        });
+    }
+
+    [Fact]
+    public void Stats_Detach_Reattach_Keeps_The_Vm_And_Series_Points()
+    {
+        RunSta(() =>
+        {
+            var shellVm = AppShellViewModelTests.NewVm();
+            var shell = NewShell(NewStore(), shellVm);
+            try
+            {
+                ShowShell(shell);
+                var stats = shellVm.StatsViewModel;
+                var pointsBefore = stats.FpsSeries.Count;
+                stats.FpsSeries.Add(12.5);
+                stats.FpsSeries.Add(13.5);
+                var plot = stats.PlotModel;
+
+                shellVm.ShowStatsCommand.Execute(null);
+                Pump();
+
+                shell.DockHost!.Detach("stats");
+                WaitUntilFloating(FindAnchorable(shell.MainDock, "stats"));
+                shell.DockHost.Reattach("stats");
+                Pump();
+
+                shell.DockHost.GetViewModel("stats").Should().BeSameAs(stats,
+                    "移动不得重建 Stats VM");
+                stats.PlotModel.Should().BeSameAs(plot, "PlotModel 引用不得因移动替换");
+                stats.FpsSeries.Should().HaveCount(pointsBefore + 2,
+                    "移动不得清空 1 Hz 采样窗口");
+                stats.FpsSeries[^2].Should().Be(12.5);
+                stats.FpsSeries[^1].Should().Be(13.5);
+            }
+            finally { shell.Close(); }
+        });
+    }
+
+    [Fact]
+    public void Record_Detach_Reattach_And_Close_Keep_The_Recording_Session()
+    {
+        RunSta(() =>
+        {
+            var rec = new RecordService(NullLogger<RecordService>.Instance);
+            var recordVm = new RecordViewModel(rec, NullLogger<RecordViewModel>.Instance)
+            {
+                OutputPath = Path.Combine(Path.GetTempPath(), $"pch-rec-{Guid.NewGuid():N}.asc"),
+                Format = RecordService.RecordFormat.Asc,
+                IsArmed = true,
+            };
+            var shellVm = AppShellViewModelTests.NewVm(recordVm: recordVm);
+            var shell = NewShell(NewStore(), shellVm);
+            try
+            {
+                ShowShell(shell);
+                recordVm.StartCommand.Execute(null);
+                rec.IsRecording.Should().BeTrue("前置：录制已开始");
+
+                shellVm.ToggleRecordingPanelCommand.Execute(null);
+                Pump();
+                var view = shell.DockHost!.GetView("record");
+
+                shell.DockHost.Detach("record");
+                WaitUntilFloating(FindAnchorable(shell.MainDock, "record"));
+                shell.DockHost.Reattach("record");
+                Pump();
+
+                shell.DockHost.GetView("record").Should().BeSameAs(view,
+                    "移动不得重建 RecordView");
+                shell.DockHost.GetViewModel("record").Should().BeSameAs(recordVm,
+                    "移动不得重建 RecordViewModel");
+                recordVm.OutputPath.Should().NotBeNullOrWhiteSpace();
+                recordVm.IsArmed.Should().BeTrue("移动不得丢武装状态");
+                rec.IsRecording.Should().BeTrue("移动不得停录");
+
+                shell.ViewController!.TryClose("record", _ => true).Should().BeTrue();
+                rec.IsRecording.Should().BeTrue(
+                    "关闭录制视图只是隐藏界面；全局 Stop 才是停止入口");
+
+                shellVm.ToggleRecordingPanelCommand.Execute(null);
+                Pump();
+                shell.DockHost.GetView("record").Should().BeSameAs(view,
+                    "隐藏后重新打开不得重建视图");
+                rec.IsRecording.Should().BeTrue();
+
+                // 真实参与者：全局 Stop 必须停录。
+                Action<Action> marshal = action => action();
+                var participant = new PeakCan.Host.App.Services.Measurement.RecordParticipant(
+                    rec, recordVm, marshal);
+                participant.StopAsync(CancellationToken.None).GetAwaiter().GetResult();
+                rec.IsRecording.Should().BeFalse("全局 Stop 停止录制并写 footer");
+            }
+            finally { shell.Close(); }
+        });
+    }
+
+    [Fact]
+    public void Record_Toolbar_Toggle_Activates_And_Hides_The_View()
+    {
+        RunSta(() =>
+        {
+            var shellVm = AppShellViewModelTests.NewVm();
+            var shell = NewShell(NewStore(), shellVm);
+            try
+            {
+                ShowShell(shell);
+                shell.ViewController!.StateOf("record").Should().Be(
+                    ViewInstanceState.NotCreated, "录制视图默认不物化");
+
+                shellVm.ToggleRecordingPanelCommand.Execute(null);
+                Pump();
+
+                shell.ViewController.StateOf("record").Should().Be(ViewInstanceState.Visible);
+                shellVm.IsRecordingPanelOpen.Should().BeTrue("工具栏镜像随控制器状态更新");
+                var view = shell.DockHost!.GetView("record");
+                shell.DockHost.GetViewModel("record").Should().BeSameAs(shellVm.RecordingPanel);
+
+                shellVm.ToggleRecordingPanelCommand.Execute(null);
+                Pump();
+                shell.ViewController.StateOf("record").Should().Be(ViewInstanceState.Hidden);
+                shellVm.IsRecordingPanelOpen.Should().BeFalse();
+
+                shellVm.ToggleRecordingPanelCommand.Execute(null);
+                Pump();
+                shell.ViewController.StateOf("record").Should().Be(ViewInstanceState.Visible);
+                shellVm.IsRecordingPanelOpen.Should().BeTrue();
+                shell.DockHost.GetView("record").Should().BeSameAs(view,
+                    "显示→隐藏→再显示不得重建视图");
+            }
+            finally { shell.Close(); }
+        });
+    }
+
+    [Fact]
+    public void Record_External_Close_Writeback_Does_Not_Reenter()
+    {
+        RunSta(() =>
+        {
+            var shellVm = AppShellViewModelTests.NewVm();
+            var shell = NewShell(NewStore(), shellVm);
+            try
+            {
+                ShowShell(shell);
+                shellVm.ToggleRecordingPanelCommand.Execute(null);
+                Pump();
+                shellVm.IsRecordingPanelOpen.Should().BeTrue();
+
+                shell.ViewController!.TryClose("record", _ => true).Should().BeTrue();
+                Pump();
+
+                shell.ViewController.StateOf("record").Should().Be(ViewInstanceState.Hidden);
+                shellVm.IsRecordingPanelOpen.Should().BeFalse(
+                    "外部关闭必须回写镜像，且回写不得再次触发隐藏/激活");
+            }
+            finally { shell.Close(); }
+        });
+    }
+
+    [Fact]
+    public void Record_Toggle_Recreates_A_Removed_View_With_The_Same_Vm()
+    {
+        RunSta(() =>
+        {
+            var shellVm = AppShellViewModelTests.NewVm();
+            var shell = NewShell(NewStore(), shellVm);
+            try
+            {
+                ShowShell(shell);
+                shellVm.ToggleRecordingPanelCommand.Execute(null);
+                Pump();
+                var oldView = shell.DockHost!.GetView("record");
+
+                // 显式移除（Remove 策略）后，Toggle 必须重新物化，而不是对着 Removed 空转。
+                shell.ViewController!.TryClose(
+                    "record", _ => true, ViewClosePolicy.Remove()).Should().BeTrue();
+                Pump();
+                shell.ViewController.StateOf("record").Should().Be(ViewInstanceState.Removed);
+                shellVm.IsRecordingPanelOpen.Should().BeFalse();
+
+                shellVm.ToggleRecordingPanelCommand.Execute(null);
+                Pump();
+
+                shell.ViewController.StateOf("record").Should().Be(ViewInstanceState.Visible);
+                shell.DockHost.GetViewModel("record").Should().BeSameAs(shellVm.RecordingPanel,
+                    "重新物化必须复用同一个 RecordViewModel 单例");
+                shell.DockHost.GetView("record").Should().NotBeSameAs(oldView,
+                    "Removed 后视图实例已销毁，重新物化会新建控件");
+                shellVm.IsRecordingPanelOpen.Should().BeTrue();
+            }
+            finally { shell.Close(); }
+        });
+    }
+
+    [Fact]
+    public void Record_Visibility_Uses_Controller_State_Not_Lagging_Property()
+    {
+        RunSta(() =>
+        {
+            var shellVm = AppShellViewModelTests.NewVm();
+            var shell = NewShell(NewStore(), shellVm);
+            try
+            {
+                ShowShell(shell);
+                shellVm.ToggleRecordingPanelCommand.Execute(null);
+                Pump();
+                shell.ViewController!.StateOf("record").Should().Be(ViewInstanceState.Visible);
+
+                // 镜像被外部改坏：控制器说 Visible，Toggle 必须执行 Hide。
+                shellVm.IsRecordingPanelOpen = false;
+                shellVm.ToggleRecordingPanelCommand.Execute(null);
+                Pump();
+                shell.ViewController.StateOf("record").Should().Be(ViewInstanceState.Hidden,
+                    "Toggle 必须以控制器状态为真值，不能读滞后的镜像");
+
+                // 反向：控制器 Hidden、镜像被改成 true，Toggle 必须重新显示。
+                shellVm.IsRecordingPanelOpen = true;
+                shellVm.ToggleRecordingPanelCommand.Execute(null);
+                Pump();
+                shell.ViewController.StateOf("record").Should().Be(ViewInstanceState.Visible);
+                shellVm.IsRecordingPanelOpen.Should().BeTrue();
+            }
+            finally { shell.Close(); }
+        });
+    }
+
+    // 6b：DBC 移动用例需要主动广播 DbcLoaded；反射调用避免给生产服务开测试专用 API。
+    private static void RaiseDbcLoaded(DbcService service, params PeakCan.HIL.Core.Dbc.Message[] messages)
+    {
+        var doc = new PeakCan.HIL.Core.Dbc.DbcDocument(
+            "", new List<PeakCan.HIL.Core.Dbc.Node>(), messages,
+            new Dictionary<uint, PeakCan.HIL.Core.Dbc.Message>(),
+            new Dictionary<string, PeakCan.HIL.Core.Dbc.ValueTable>());
+        typeof(DbcService).GetEvent(nameof(DbcService.DbcLoaded))!.RaiseMethod(service, doc);
+    }
+
+    private static PeakCan.HIL.Core.Dbc.Message MuxMessage()
+    {
+        var sig = (string name, ushort start, bool muxor, bool muxed, ushort? mux) =>
+            new PeakCan.HIL.Core.Dbc.Signal(
+                name, start, 8, PeakCan.HIL.Core.Dbc.ByteOrder.LittleEndian,
+                PeakCan.HIL.Core.Dbc.ValueType.Unsigned, 1, 0, 0, 0,
+                "", Array.Empty<string>(), muxor, muxed, mux);
+        return new PeakCan.HIL.Core.Dbc.Message(
+            0x100, "MuxMsg", 8, "ECU",
+            new List<PeakCan.HIL.Core.Dbc.Signal>
+            {
+                sig("Mode", 0, true, false, null),
+                sig("A", 8, false, true, 0),
+                sig("B", 16, false, true, 1),
+            }, true, 0);
+    }
+
     [Fact]
     public void Xcp_Detach_Reattach_Keeps_Vm_And_Tab_State()
     {
@@ -2508,12 +2876,23 @@ public sealed class AppShellDockShellTests
 
     // ---- STA helpers（照 AppShellViewLayoutTests）----
 
-    private static void Pump()
+    internal static void Pump()
     {
         var frame = new DispatcherFrame();
         Dispatcher.CurrentDispatcher.BeginInvoke(
             DispatcherPriority.ApplicationIdle, new Action(() => frame.Continue = false));
         Dispatcher.PushFrame(frame);
+
+        // 库内部 CreateFloatingWindow 路径未必触发 Created 事件；每次泵完再兜底
+        // 把解算出来的浮动窗移出屏幕，避免测试窗口打断用户。
+        if (Application.Current?.MainWindow is AppShell shell)
+        {
+            foreach (var floating in shell.MainDock.FloatingWindows)
+            {
+                floating.Left = -32000;
+                floating.Top = -32000;
+            }
+        }
     }
 
     /// <summary>阻塞在第一次 SendAsync，制造「隐藏时序列仍在跑」。</summary>
@@ -2539,7 +2918,7 @@ public sealed class AppShellDockShellTests
         }
     }
 
-    private static void RunSta(Action body)
+    internal static void RunSta(Action body)
     {
         if (Thread.CurrentThread.GetApartmentState() == ApartmentState.STA)
         {

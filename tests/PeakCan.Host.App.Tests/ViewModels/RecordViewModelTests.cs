@@ -1,4 +1,5 @@
 using System.IO;
+using System.Reflection;
 using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using PeakCan.Host.App.Services;
@@ -80,6 +81,103 @@ public class RecordViewModelTests
         vm.FrameCount.Should().Be(2);
         vm.IsRecording.Should().BeTrue();
         await rec.StopAsync(System.Threading.CancellationToken.None);
+    }
+
+    [Fact]
+    public void Start_While_Recording_Does_Not_Reopen_The_File_And_Explains_Why()
+    {
+        var rec = new RecordService(NullLogger<RecordService>.Instance);
+        var recPath = Path.Combine(Path.GetTempPath(), $"pch-rec-{Guid.NewGuid():N}.asc");
+        rec.StartRecording(recPath, RecordService.RecordFormat.Asc);
+
+        var restarts = 0;
+        rec.RecordingStateChanged += () => restarts++;
+
+        var secondPath = Path.Combine(Path.GetTempPath(), $"pch-rec-{Guid.NewGuid():N}.asc");
+        var vm = new RecordViewModel(rec, NullLogger<RecordViewModel>.Instance)
+        {
+            OutputPath = secondPath,
+            Format = RecordService.RecordFormat.Asc,
+        };
+
+        // 模拟 200 ms 轮询还没跟上：镜像仍是 false，命令会真的进入执行体。
+        vm.IsRecording.Should().BeFalse("前置：镜像滞后，必须由服务真值挡住");
+
+        vm.StartCommand.Execute(null);
+
+        restarts.Should().Be(0, "录制中开始不得走 StartRecording——那会截断当前文件");
+        File.Exists(secondPath).Should().BeFalse("第二次开始不得创建新文件");
+        vm.Status.Should().Contain("正在录制");
+        rec.IsRecording.Should().BeTrue();
+        rec.StopRecording();
+    }
+
+    [Fact]
+    public void Start_Reentry_Gate_Rejects_A_Second_Enter_While_One_Is_In_Progress()
+    {
+        var rec = new RecordService(NullLogger<RecordService>.Instance);
+        var vm = new RecordViewModel(rec, NullLogger<RecordViewModel>.Instance)
+        {
+            OutputPath = Path.Combine(Path.GetTempPath(), $"pch-rec-{Guid.NewGuid():N}.asc"),
+            Format = RecordService.RecordFormat.Asc,
+        };
+
+        // 模拟并发的第二次进入：闸门已被第一次 Start 占用。
+        // 直接调用 Execute 绕过 CanExecute，证明拒绝来自命令体内的 0/1 闸，
+        // 而不是按钮禁用——否则快速重复点击的同步段保护就没有被测试。
+        var gate = typeof(RecordViewModel).GetField(
+            "_startGate", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        gate.SetValue(vm, 1);
+        vm.StartCommand.Execute(null);
+        rec.IsRecording.Should().BeFalse("闸门被占用时不得进入 StartRecording");
+
+        gate.SetValue(vm, 0);
+        vm.StartCommand.Execute(null);
+        rec.IsRecording.Should().BeTrue("闸门释放后第一次进入正常开始");
+        rec.StopRecording();
+    }
+
+    [Fact]
+    public void Recording_Disables_Path_Browse_And_Start_Until_Stopped()
+    {
+        var rec = new RecordService(NullLogger<RecordService>.Instance);
+        var recPath = Path.Combine(Path.GetTempPath(), $"pch-rec-{Guid.NewGuid():N}.asc");
+        rec.StartRecording(recPath, RecordService.RecordFormat.Asc);
+        var vm = new RecordViewModel(rec, NullLogger<RecordViewModel>.Instance)
+        {
+            OutputPath = recPath,
+        };
+
+        vm.PollNow();
+
+        vm.CanEditRecordingSettings.Should().BeFalse("录制中路径不可编辑");
+        vm.BrowseCommand.CanExecute(null).Should().BeFalse();
+        vm.StartCommand.CanExecute(null).Should().BeFalse();
+
+        rec.StopRecording();
+        vm.PollNow();
+
+        vm.CanEditRecordingSettings.Should().BeTrue("停止后恢复编辑");
+        vm.BrowseCommand.CanExecute(null).Should().BeTrue();
+        vm.StartCommand.CanExecute(null).Should().BeTrue();
+    }
+
+    [Fact]
+    public void Stop_Twice_Is_Idempotent()
+    {
+        var rec = new RecordService(NullLogger<RecordService>.Instance);
+        var vm = new RecordViewModel(rec, NullLogger<RecordViewModel>.Instance)
+        {
+            OutputPath = Path.Combine(Path.GetTempPath(), $"pch-rec-{Guid.NewGuid():N}.asc"),
+        };
+        vm.StartCommand.Execute(null);
+        rec.IsRecording.Should().BeTrue();
+
+        vm.StopCommand.Execute(null);
+        var act = () => vm.StopCommand.Execute(null);
+
+        act.Should().NotThrow("重复 Stop 必须幂等（§13.2#10 Record 子集）");
+        rec.IsRecording.Should().BeFalse();
     }
 
     [Fact]

@@ -95,6 +95,11 @@
                 <!-- 2a：Signal 拆成数据/曲线后，曲线需要独立入口（§3.7）。 -->
                 <MenuItem Header="信号曲线(_Q)" Command="{Binding ShowSignalGraphicsCommand}" />
                 <MenuItem Header="统计(_A)" Command="{Binding ShowStatsCommand}" InputGestureText="Ctrl+Shift+3" />
+                <!-- 6b：录制视图的菜单入口与工具栏/Ctrl+R 共用同一条可见性命令。 -->
+                <MenuItem Header="录制(_Z)"
+                          Command="{Binding ToggleRecordingPanelCommand}"
+                          IsChecked="{Binding IsRecordingPanelOpen, Mode=OneWay}"
+                          IsCheckable="True" />
                 <MenuItem Header="UDS 诊断(_U)" Command="{Binding ShowUdsCommand}" />
                 <!-- §3.3：复合入口只开会话/DID/DTC，这三个是低频/离线视图，
                      必须各有独立入口——否则关掉后不可达。 -->
@@ -213,9 +218,12 @@
                 <TextBlock Text="{Binding MeasurementStatusText}" VerticalAlignment="Center"
                            Margin="6,0" FontWeight="SemiBold" />
                 <Separator />
-                <ToggleButton IsChecked="{Binding IsRecordingPanelOpen, Mode=TwoWay}"
+                <!-- 6b：OneWay 镜像 + 命令。IsRecordingPanelOpen 只反映控制器状态，
+                     setter 不得反向触发显示/隐藏，否则属性与控制器会互相递归。 -->
+                <ToggleButton IsChecked="{Binding IsRecordingPanelOpen, Mode=OneWay}"
+                              Command="{Binding ToggleRecordingPanelCommand}"
                               Padding="6,2"
-                              ToolTip="显示/隐藏录制面板 (Ctrl+R)"
+                              ToolTip="显示/隐藏录制视图 (Ctrl+R)"
                               AutomationProperties.Name="录制">
                     <StackPanel Orientation="Horizontal">
                         <TextBlock Text="{x:Static icons:FluentIconGlyphs.Record}"
@@ -262,21 +270,8 @@
                 </Border>
             </StatusBarItem>
         </StatusBar>
-        <!-- v3.50.1 PATCH-A: Recording panel as a docked Expander. Always
-             mounted (cheap), only expanded when the toolbar toggle is on.
-             DataContext = RecordingPanel (the RecordViewModel singleton
-             wired in via DI). Shared by all tabs — the panel survives
-             CurrentView swaps. -->
-        <!-- v3.50.1 PATCH-A: Always-mounted Recording Expander. Toolbar
-             ToggleButton's IsChecked drives IsRecordingPanelOpen which
-             both expands/collapses the expander. The expander is
-             always present (collapsed = 0 vertical space); visibility
-             and height collapse automatically. -->
-        <Expander DockPanel.Dock="Bottom"
-                  Header="录制"
-                  IsExpanded="{Binding IsRecordingPanelOpen}">
-            <views:RecordView DataContext="{Binding RecordingPanel}" />
-        </Expander>
+        <!-- 6b：录制已迁入右栏停靠视图（record），底部 Expander 删除。
+             唯一宿主避免两个 RecordView 同时存在、各自绑定同一 VM。 -->
         <!-- Task 10：主内容区 = 同一棵停靠树（主区域 + 右栏实时面板）。左右两个宿主
              会让布局保存出现两份真相，所以旧的右栏 TabControl / GridSplitter / 像素列宽
              全部移除；右栏宽度改由停靠树的分隔比例承载（旧值见 LegacyLayoutMigration）。

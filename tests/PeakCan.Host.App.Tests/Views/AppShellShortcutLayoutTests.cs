@@ -7,7 +7,13 @@ using System.Text.RegularExpressions;
 using System.Windows.Input;
 using System.Xml.Linq;
 using FluentAssertions;
+using Microsoft.Extensions.Logging.Abstractions;
+using PeakCan.Host.App.Services;
+using PeakCan.Host.App.Services.Ui;
+using PeakCan.Host.App.Tests.Collections;
+using PeakCan.Host.App.Tests.ViewModels;
 using PeakCan.Host.App.ViewModels;
+using PeakCan.Host.App.Workspace.Docking;
 using Xunit;
 
 namespace PeakCan.Host.App.Tests.Views;
@@ -22,6 +28,7 @@ namespace PeakCan.Host.App.Tests.Views;
 /// 所以这里逐条把"宣称"和"实现"对上。
 /// </para>
 /// </summary>
+[Collection(WpfAppTestCollection.Name)]
 public sealed class AppShellShortcutLayoutTests
 {
     private static readonly XNamespace P = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
@@ -134,6 +141,66 @@ public sealed class AppShellShortcutLayoutTests
         // 与 CanExecute 无关，挂一个"经常不可用"的裸键等于废掉该键的全局默认行为。
         bindings.Should().OnlyContain(b => b.Modifiers.Length > 0,
             "窗口级快捷键必须带修饰键");
+    }
+
+    /// <summary>
+    /// 第 6b 批：<c>Control+R</c> 只切换录制视图的可见性，绝不映射成开始/停止录制。
+    /// 录制是写文件动作，面板可见性不能代替它——隐藏视图不等于停止录制。
+    /// </summary>
+    [Fact]
+    public void Record_Ctrl_R_Only_Toggles_Visibility_Not_Recording()
+    {
+        var doc = LoadXaml("src", "PeakCan.Host.App", "AppShell.xaml");
+        var ctrlR = KeyBindings(doc).Single(
+            b => b.Key == "R" && b.Modifiers == "Control");
+
+        CommandName(ctrlR.Command).Should().Be("ToggleRecordingPanelCommand",
+            "Control+R 必须绑定 ToggleRecordingPanelCommand");
+        ctrlR.Command.Should().Contain("ToggleRecordingPanel");
+
+        // 真实壳才能证明「按键只切换可见性」：纯 VM 没有订阅者，命令是空转，
+        // 录音状态不变是恒真的。走与 Ctrl+R 相同的命令路径，并断言视图确实隐藏。
+        AppShellDockShellTests.RunSta(() =>
+        {
+            var rec = new RecordService(NullLogger<RecordService>.Instance);
+            var recordVm = new RecordViewModel(rec, NullLogger<RecordViewModel>.Instance)
+            {
+                OutputPath = Path.Combine(Path.GetTempPath(), $"pch-rec-{Guid.NewGuid():N}.asc"),
+            };
+            var shellVm = AppShellViewModelTests.NewVm(recordVm: recordVm);
+            var store = new LayoutStateStore(
+                NullLogger<LayoutStateStore>.Instance,
+                Path.Combine(Path.GetTempPath(), $"shortcut-record-{Guid.NewGuid():N}.json"));
+            var shell = AppShellDockShellTests.NewShell(store, shellVm);
+            try
+            {
+                AppShellDockShellTests.ShowShell(shell);
+
+                // 先打开录制视图，再开始录制；随后同一命令（Ctrl+R）必须只隐藏视图。
+                shellVm.ToggleRecordingPanelCommand.Execute(null);
+                AppShellDockShellTests.Pump();
+                shell.ViewController!.StateOf("record").Should().Be(ViewInstanceState.Visible);
+
+                recordVm.StartCommand.Execute(null);
+                rec.IsRecording.Should().BeTrue("前置：录制已开始");
+
+                // Ctrl+R 绑定到 ToggleRecordingPanelCommand（上方已断言）；
+                // 执行同一命令等价于按下该快捷键。
+                shellVm.ToggleRecordingPanelCommand.Execute(null);
+                AppShellDockShellTests.Pump();
+
+                shell.ViewController!.StateOf("record").Should().Be(ViewInstanceState.Hidden,
+                    "Control+R 只切换视图可见性");
+                rec.IsRecording.Should().BeTrue(
+                    "隐藏视图不得停止录制——停止入口是视图内「停止」与全局 Stop");
+            }
+            finally
+            {
+                rec.StopRecording();
+                recordVm.Dispose();
+                shell.Close();
+            }
+        });
     }
 
     [Fact]

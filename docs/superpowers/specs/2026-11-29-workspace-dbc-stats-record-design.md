@@ -1,7 +1,8 @@
 # 第 6b 批子 spec：DBC / Stats / Record 工作区迁移
 
 - 日期：2026-12-03（草稿）
-- 状态：待评审；未开始实施
+- 状态：已实施（2026-12-03）；实施台账见
+  `.superpowers/sdd/2026-12-03-workspace-send-bench-spec/6b-implementation.md`
 - 上级：总 spec §12.2 第 6 项、§9.2「总线发送」预设、§10 文档边界
 - 同批兄弟文档：`2026-11-29-workspace-send-bench-design.md`（Send / MultiFrame / Bench）
 

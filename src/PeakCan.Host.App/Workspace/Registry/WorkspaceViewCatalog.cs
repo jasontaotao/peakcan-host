@@ -108,6 +108,15 @@ public static class WorkspaceViewCatalog
             _ => new ViewInstance(new StatsView { DataContext = shell.StatsViewModel }, shell.StatsViewModel),
             MenuOrder: 70));
 
+        // 6b：录制从底部常驻 Expander 迁为右栏停靠视图，排在统计之后。
+        // ReadOnly 指「不写总线/ECU」——录制写的是本机文件，不得标 Write。
+        registry.Register(new ViewDescriptor(
+            "record", "录制", WorkspaceDockLayoutBuilder.RightCategory,
+            ViewCapability.Online | ViewCapability.ReadOnly,
+            ViewInstancePolicy.Single, DefaultPlacement.Docked,
+            _ => new ViewInstance(new RecordView { DataContext = shell.RecordingPanel }, shell.RecordingPanel),
+            MenuOrder: 75));
+
         // 第 6 批：Bench 从独立窗口迁为主区域停靠视图。只有注入 VM 时才注册，
         // 与 XCP 同款可选注册——既有测试不注入时目录少一项，生产组合根必须注入。
         if (shell.BenchPanel is { } bench)

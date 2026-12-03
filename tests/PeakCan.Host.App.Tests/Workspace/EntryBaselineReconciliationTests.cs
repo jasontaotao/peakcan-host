@@ -435,9 +435,11 @@ public sealed class EntryBaselineReconciliationTests
             "ai",
             // 第 6 批：Bench 停靠视图 + MultiFrame 浮动视图。
             "bench", "multiframe",
+            // 6b：录制从底部 Expander 迁入右栏停靠视图。
+            "record",
         ];
         known.Should().BeEquivalentTo(expectedViewIds,
-            "生产形状的视图目录恰好是 18 个已注册视图（含 XCP、UDS 6、AI、Bench、MultiFrame）");
+            "生产形状的视图目录恰好是 19 个已注册视图（含 XCP、UDS 6、AI、Bench、MultiFrame、Record）");
 
         // 4b 裁决：不要求每个视图都有一条自己的入口记录。
         // UDS 6 个视图在旧外壳里共用「UDS 诊断」一个菜单 + 一个窗口，
@@ -495,6 +497,8 @@ public sealed class EntryBaselineReconciliationTests
             ["signal.data"] = "ShowSignalsCommand",
             ["signal.graphics"] = "ShowSignalGraphicsCommand",
             ["stats"] = "ShowStatsCommand",
+            // 6b：录制视图从底部 Expander 迁入右栏，菜单项与工具栏共用切换命令。
+            ["record"] = "ToggleRecordingPanelCommand",
             // 4b：UDS 拆成 6 个视图。「UDS 诊断」是复合入口，只开会话/DID/DTC。
             // 其余三个各有独立菜单项（§3.3 末句）——**必须指到各自的命令**：
             // 首版把它们全映射到 ShowUdsCommand，而复合入口并不打开它们，
@@ -568,12 +572,13 @@ public sealed class EntryBaselineReconciliationTests
             .Distinct(StringComparer.Ordinal)
             .Should().NotBeEmpty("pending 必须至少声明一个最终目标视图");
 
-        // D2 实测裁决：record 不是独立窗口（WindowKey 里没有 Record），
-        // 它现在是工具栏开关 + 底部停靠面板；写成 window:Record 是假现状。
+        // 6b 实测裁决：record 已从「工具栏开关 + 底部停靠面板」迁为右栏工作区视图。
+        // 旧的 IsChecked 属性入口标 sourceRetired，只保留为镜像；快捷键与工具栏命令
+        // 都以 view:record 为终点。
         baseline.Single(e => e.OldEntryId == "cmd:IsRecordingPanelOpen")
-            .CurrentLocation.Should().Be("panel:recording");
+            .CurrentLocation.Should().Be("view:record");
         baseline.Single(e => e.OldEntryId == "key:Control+R")
-            .CurrentLocation.Should().Be("panel:recording#toggle");
+            .CurrentLocation.Should().Be("view:record#toggle");
 
         // 其余 pending 窗口入口：现状就是 id 里的那个 WindowKey。
         foreach (var entry in pending.Where(e => e.OldEntryId.StartsWith("window:", StringComparison.Ordinal)))
@@ -607,7 +612,8 @@ public sealed class EntryBaselineReconciliationTests
         //     nested 页签审计记录，78 → 86；`window:Uds` 按 §3.4 保留并标 migrated
         //     （而不是删掉），所以总数是 87 而不是 86。
         // 4e-1：ai 视图新增 cmd:ShowAiView 一条，87 → 88。
-        baseline.Should().HaveCount(88, "入口基线是 88 条机器可读记录（§9.4），增删必须同步改这里");
+        // 6b：录制视图新增 cmd:ToggleRecordingPanel 一条，88 → 89。
+        baseline.Should().HaveCount(89, "入口基线是 89 条机器可读记录（§9.4），增删必须同步改这里");
         baseline.Should().Contain(e => e.MigrationStatus == "migrated",
             "必须至少有一条已迁入记录，否则 migrated 相关断言全部空转");
         baseline.Should().Contain(e => e.MigrationStatus == "pending",

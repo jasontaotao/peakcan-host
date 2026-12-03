@@ -9,7 +9,9 @@
     <StackPanel Margin="8" Orientation="Vertical">
         <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
             <TextBlock Text="输出:" Width="80" VerticalAlignment="Center" />
-            <TextBox Text="{Binding OutputPath}" Width="400" />
+            <!-- 6b：录制中路径不可编辑；CanExecute 另挡 Browse/Start。 -->
+            <TextBox Text="{Binding OutputPath}" Width="400"
+                     IsEnabled="{Binding CanEditRecordingSettings, Mode=OneWay}" />
             <Button Content="浏览..." Command="{Binding BrowseCommand}" Margin="8,0,0,0" />
         </StackPanel>
         <StackPanel Orientation="Horizontal" Margin="0,0,0,4">

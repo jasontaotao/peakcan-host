@@ -768,6 +768,11 @@ public sealed partial class AppShellViewModel : ObservableObject, IConnectSettin
     internal const int ScriptTabIndex = 3;
     internal const int XcpTabIndex = 4;
 
+    /// <summary>
+    /// 6b：工具栏高亮镜像。可见性真值是工作区控制器的 <c>record</c> 实例状态；
+    /// 本属性只由壳在操作后回写（<see cref="SyncRecordingPanelOpen"/>），
+    /// setter 不得触发任何显示/隐藏逻辑。
+    /// </summary>
     [ObservableProperty]
     private bool _isRecordingPanelOpen;
 
@@ -784,10 +789,32 @@ public sealed partial class AppShellViewModel : ObservableObject, IConnectSettin
         win.ShowDialog();
     }
 
+    /// <summary>
+    /// 6b：VM 只发意图，由壳读取 <c>WorkspaceViewController.StateOf("record")</c> 执行。
+    /// <see cref="IsRecordingPanelOpen"/> 是镜像，不是可见性真值。
+    /// </summary>
+    internal event Action? ToggleRecordingPanelRequested;
+
     [RelayCommand]
-    private void ToggleRecordingPanel()
+    private void ToggleRecordingPanel() => ToggleRecordingPanelRequested?.Invoke();
+
+    /// <summary>
+    /// 壳执行显示/隐藏后回写工具栏镜像。只写属性，不触发命令。
+    /// <para>
+    /// <paramref name="forceNotify"/>：ToggleButton/MenuItem 点击时先在本地翻转
+    /// IsChecked，若操作失败、镜像值没变，OneWay 绑定不会把控件拉回真值。
+    /// 只有用户手势路径需要强制通知；普通状态同步不制造重复通知。
+    /// </para>
+    /// </summary>
+    internal void SyncRecordingPanelOpen(bool isOpen, bool forceNotify = false)
     {
-        IsRecordingPanelOpen = !IsRecordingPanelOpen;
+        if (IsRecordingPanelOpen == isOpen)
+        {
+            if (forceNotify) OnPropertyChanged(nameof(IsRecordingPanelOpen));
+            return;
+        }
+
+        IsRecordingPanelOpen = isOpen;
     }
 
 

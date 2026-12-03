@@ -30,7 +30,9 @@ namespace PeakCan.Host.App.Tests.Workspace;
 public sealed class AvalonDockLayoutSnapshotTests
 {
     // 2a：Signal 拆成 data/graphics 两项（子 spec §4.2.1）。
-    private static readonly string[] RightViewIds = { "send", "signal.data", "signal.graphics", "stats" };
+    // 6b：record 迁入右栏并进入默认骨架（MenuOrder 75）。
+    private static readonly string[] RightViewIds =
+        { "send", "signal.data", "signal.graphics", "stats", "record" };
 
     private static DockModel TwoLeafModel()
     {

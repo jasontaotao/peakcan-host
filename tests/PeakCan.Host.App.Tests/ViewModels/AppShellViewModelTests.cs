@@ -178,7 +178,9 @@ public class AppShellViewModelTests
         // Task 10：顶部测量命令与状态文字需要协调器；不传即 null（命令置灰）。
         PeakCan.Host.App.Services.Measurement.GlobalMeasurementCoordinator? measurementCoordinator = null,
         // 第 6 批：真实 WPF 用例需要注入可控的 MultiFrame VM（阻塞发送）。
-        MultiFrameSendViewModel? multiFrameVmOverride = null)
+        MultiFrameSendViewModel? multiFrameVmOverride = null,
+        // 第 6b 批：DBC 移动状态用例需要能主动触发 DbcLoaded 的真实 DBC VM。
+        DbcViewModel? dbcVm = null)
     {
         // v3.6.0 MINOR T3: RecentSessionsService + IFileDialogService
         // added to AppShellViewModel ctor. Both have no on-disk side
@@ -200,7 +202,7 @@ public class AppShellViewModelTests
             new SendService(NullLogger<SendService>.Instance),
             probe ?? new FakeChannelProbe(),
             new FakeChannelFactory(),
-            new DbcViewModel(new FakeDbcService(),
+            dbcVm ?? new DbcViewModel(new FakeDbcService(),
                              new SignalViewModel(),
                              NullLogger<DbcViewModel>.Instance),
             new SendViewModel(
@@ -1855,17 +1857,22 @@ public class AppShellViewModelTests
     // requirement. v3.50.1 redo: Recording lives in a docked Expander
     // surfaced from the AppShell toolbar via ToggleRecordingPanel.
     [Fact]
-    public void RecordingPanel_Is_Wired_And_ToggleCommand_Opens()
+    public void RecordingPanel_Is_Wired_And_ToggleCommand_Requests_A_View_Toggle()
     {
         var shell = NewVm();
         shell.RecordingPanel.Should().NotBeNull("AppShell must surface the DI-injected RecordViewModel singleton");
         shell.ToggleRecordingPanelCommand.Should().NotBeNull();
         shell.ToggleRecordingPanelCommand.CanExecute(null).Should().BeTrue();
-        shell.IsRecordingPanelOpen.Should().BeFalse("panel defaults to closed");
+        shell.IsRecordingPanelOpen.Should().BeFalse("mirror defaults to closed");
+
+        var requests = 0;
+        shell.ToggleRecordingPanelRequested += () => requests++;
         shell.ToggleRecordingPanelCommand.Execute(null);
-        shell.IsRecordingPanelOpen.Should().BeTrue("first toggle opens the panel");
-        shell.ToggleRecordingPanelCommand.Execute(null);
-        shell.IsRecordingPanelOpen.Should().BeFalse("second toggle closes the panel");
+        requests.Should().Be(1, "命令只发显示/隐藏意图，由壳读控制器状态执行");
+        shell.IsRecordingPanelOpen.Should().BeFalse("命令不得自行翻转镜像");
+
+        shell.SyncRecordingPanelOpen(true);
+        shell.IsRecordingPanelOpen.Should().BeTrue("镜像由壳回写");
     }
 
     // --- v2.1.4 PATCH: ShowReplay routing ---

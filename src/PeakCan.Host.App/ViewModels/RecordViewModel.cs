@@ -71,14 +71,20 @@ public sealed partial class RecordViewModel : ObservableObject, IHostedService, 
         };
         _pollTimer.Tick += (_, _) => PollNow();
         _pollTimer.Start();
+        // 200 ms 轮询之外的状态翻转（视图内开始/停止、全局 Stop）立即刷新，
+        // 让「录制中不可编辑」与 CanExecute 不用等下一拍。
+        _record.RecordingStateChanged += OnRecordingStateChanged;
     }
 
     /// <summary>v1.2.11 PATCH review fix: stop the poll timer on dispose.</summary>
     public void Dispose()
     {
+        _record.RecordingStateChanged -= OnRecordingStateChanged;
         _pollTimer.Stop();
         GC.SuppressFinalize(this);
     }
+
+    private void OnRecordingStateChanged() => new Action(PollNow).RunOnUiPost();
 
     // v1.2.12 PATCH Item 6: IHostedService no-op implementations. The VM
     // is a passive sink — it doesn't start/stop background work; the
@@ -97,6 +103,15 @@ public sealed partial class RecordViewModel : ObservableObject, IHostedService, 
     internal bool IsRecordingNow => _record.IsRecording;
 
     /// <summary>
+    /// 录制中路径/公式/浏览/开始不可编辑。绑定镜像随 200 ms 轮询更新；
+    /// 真正的拒绝仍由 <see cref="IsRecordingNow"/> 在执行体内把关（镜像可能滞后）。
+    /// </summary>
+    public bool CanEditRecordingSettings => !IsRecording;
+
+    /// <summary>快速重复点击的 0/1 重入闸：校验与 StartRecording 在同一同步段。</summary>
+    private int _startGate;
+
+    /// <summary>
     /// v1.2.11: test-only entry to force a poll cycle. Production paths
     /// trigger polls via the DispatcherTimer Tick; tests bypass that
     /// because the test dispatcher doesn't pump messages.
@@ -105,12 +120,21 @@ public sealed partial class RecordViewModel : ObservableObject, IHostedService, 
     {
         IsRecording = _record.IsRecording;
         FrameCount = _record.FrameCount;
+        OnPropertyChanged(nameof(CanEditRecordingSettings));
         OpenTraceToEnvironmentCommand.NotifyCanExecuteChanged();
+        BrowseCommand.NotifyCanExecuteChanged();
+        StartCommand.NotifyCanExecuteChanged();
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanEditRecordingSettings))]
     private void Browse()
     {
+        if (_record.IsRecording)
+        {
+            Status = "正在录制，先停止再修改输出路径";
+            return;
+        }
+
         var dlg = new SaveFileDialog
         {
             Filter = Format == RecordService.RecordFormat.Asc ? "Vector ASC (*.asc)|*.asc" : "CSV (*.csv)|*.csv",
@@ -126,20 +150,30 @@ public sealed partial class RecordViewModel : ObservableObject, IHostedService, 
 
     private bool CanOpenTraceToEnvironment() => !IsRecording && !string.IsNullOrWhiteSpace(OutputPath);
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanEditRecordingSettings))]
     private void Start()
     {
-        if (string.IsNullOrWhiteSpace(OutputPath))
-        {
-            Status = "Output path is required";
-            return;
-        }
+        if (Interlocked.CompareExchange(ref _startGate, 1, 0) != 0) return;
+
         try
         {
+            // 以服务真值判定，不能用 200 ms 轮询镜像：用户刚点完开始又点一次时，
+            // 镜像可能仍是 false，而 StartRecording 会静默截断当前文件。
+            if (_record.IsRecording)
+            {
+                Status = "正在录制，先停止再开始";
+                return;
+            }
+
+            if (string.IsNullOrWhiteSpace(OutputPath))
+            {
+                Status = "Output path is required";
+                return;
+            }
+
             var dir = Path.GetDirectoryName(OutputPath);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
             _record.StartRecording(OutputPath, Format);
-            OpenTraceToEnvironmentCommand.NotifyCanExecuteChanged();
             Status = $"Recording → {OutputPath}";
             var formatName = Format.ToString();
             LogStart(_logger, OutputPath, formatName);
@@ -149,6 +183,11 @@ public sealed partial class RecordViewModel : ObservableObject, IHostedService, 
             Status = $"FAIL: {ex.Message}";
             LogStartFailed(_logger, OutputPath, ex);
         }
+        finally
+        {
+            Interlocked.Exchange(ref _startGate, 0);
+            SyncServiceState();
+        }
     }
 
     [RelayCommand]
@@ -157,7 +196,6 @@ public sealed partial class RecordViewModel : ObservableObject, IHostedService, 
         try
         {
             _record.StopRecording();
-            OpenTraceToEnvironmentCommand.NotifyCanExecuteChanged();
             Status = $"Stopped ({FrameCount} frames)";
             LogStop(_logger, FrameCount);
         }
@@ -165,6 +203,23 @@ public sealed partial class RecordViewModel : ObservableObject, IHostedService, 
         {
             Status = $"FAIL stopping: {ex.Message}";
         }
+        finally
+        {
+            SyncServiceState();
+        }
+    }
+
+    /// <summary>
+    /// 服务状态变化后立即刷新镜像与 CanExecute，不等下一次 200 ms 轮询。
+    /// </summary>
+    private void SyncServiceState()
+    {
+        IsRecording = _record.IsRecording;
+        FrameCount = _record.FrameCount;
+        OnPropertyChanged(nameof(CanEditRecordingSettings));
+        OpenTraceToEnvironmentCommand.NotifyCanExecuteChanged();
+        BrowseCommand.NotifyCanExecuteChanged();
+        StartCommand.NotifyCanExecuteChanged();
     }
 
     private static string DefaultPath()

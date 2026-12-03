@@ -13,6 +13,12 @@ public partial class ByteLayoutView : UserControl
     {
         InitializeComponent();
         DataContextChanged += (_, _) => ClosePopup();
+        // AvalonDock 隐藏视图（自动隐藏/切换标签）不一定触发 Unloaded，
+        // 必须同时监听可见性，否则 Popup 会脱离父窗口留在屏幕上。
+        IsVisibleChanged += (_, _) =>
+        {
+            if (!IsVisible) ClosePopup();
+        };
         Unloaded += (_, _) => ClosePopup();
     }
 

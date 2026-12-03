@@ -203,6 +203,28 @@ public sealed class ViewRegistryTests
     }
 
     [Fact]
+    public void Catalog_Registers_Record_As_A_Docked_Right_Panel_View_Reusing_The_Shell_Vm()
+    {
+        var shell = AppShellViewModelTests.NewVm();
+        var catalog = WorkspaceViewCatalog.Build(shell);
+
+        catalog.TryGet("record", out var record).Should().BeTrue(
+            "录制必须成为工作区视图；底部 Expander 不再是宿主");
+        record!.Category.Should().Be(WorkspaceDockLayoutBuilder.RightCategory);
+        record.DefaultPlacement.Should().Be(DefaultPlacement.Docked);
+        record.InstancePolicy.Should().Be(ViewInstancePolicy.Single,
+            "RecordViewModel 是 DI 单例，多实例会争同一个文件写入");
+        record.Capabilities.Should().Be(
+            ViewCapability.Online | ViewCapability.ReadOnly,
+            "录制写本机文件、不写总线；不得标 Write 被卷进总线写守卫");
+        record.MenuOrder.Should().BeGreaterThan(70, "录制排在统计之后");
+
+        var instance = RunStaWithViewResources(() => record.Factory("record"));
+        instance.ViewModel.Should().BeSameAs(shell.RecordingPanel,
+            "视图工厂必须复用 DI 的 RecordViewModel 单例");
+    }
+
+    [Fact]
     public void Catalog_Registers_All_Six_Uds_Views()
     {
         var registry = WorkspaceViewCatalog.Build(

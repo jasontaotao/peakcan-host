@@ -189,15 +189,36 @@ public class AppShellShortcutTests
     }
 
     [Fact]
-    public void Recording_Panel_Shortcut_Toggles_Panel()
+    public void Recording_Panel_Shortcut_Requests_A_Toggle_From_The_Shell()
     {
         var vm = AppShellViewModelTests.NewVm();
-        vm.IsRecordingPanelOpen.Should().BeFalse();
+        var requests = 0;
+        vm.ToggleRecordingPanelRequested += () => requests++;
+        vm.IsRecordingPanelOpen.Should().BeFalse("镜像默认关闭");
 
+        // 6b：命令只发意图，由壳读控制器状态执行；VM 测试没有壳，
+        // 属性不得被命令自己翻转（否则会与控制器形成第二份可见性真值）。
         vm.ToggleRecordingPanelCommand.Execute(null);
-        vm.IsRecordingPanelOpen.Should().BeTrue();
-        vm.ToggleRecordingPanelCommand.Execute(null);
-        vm.IsRecordingPanelOpen.Should().BeFalse();
+        requests.Should().Be(1);
+        vm.IsRecordingPanelOpen.Should().BeFalse("命令不得直接改镜像");
+
+        vm.SyncRecordingPanelOpen(true);
+        vm.IsRecordingPanelOpen.Should().BeTrue("镜像只由壳回写");
+    }
+
+    [Fact]
+    public void Recording_Mirror_Always_Notifies_So_A_Failed_Toggle_Resets_The_Control()
+    {
+        var vm = AppShellViewModelTests.NewVm();
+        var changed = new List<string?>();
+        vm.PropertyChanged += (_, e) => changed.Add(e.PropertyName);
+
+        // 镜像值本来就是 false；切换失败时壳仍回写 false。OneWay 绑定
+        // 只在通知到达时才会把 ToggleButton/MenuItem 的本地翻转拉回真值。
+        vm.SyncRecordingPanelOpen(false, forceNotify: true);
+
+        changed.Should().Contain(nameof(AppShellViewModel.IsRecordingPanelOpen),
+            "值相同也必须通知，否则失败的切换会让控件停留在错误的勾选态");
     }
 
     [Fact]
