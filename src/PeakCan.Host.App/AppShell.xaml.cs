@@ -94,8 +94,8 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
     // 再走 Materialize；否则宿主只能新建根级窗格，停靠位置丢失（评审 MEDIUM-2）。
     private readonly Dictionary<string, SkeletonSlot> _skeletonSlots = new(StringComparer.Ordinal);
 
-    // 恢复期间被 TryActivateMainView 拒绝的候选：Failed 骨架、Activate 抛错、
-    // 工厂失败都进这里，避免同一轮恢复反复重试同一条死路。
+    // 恢复期间被 TryActivateMainView 拒绝的候选（按解析后的实例 ID 记录）：
+    // Failed 骨架、Activate 抛错、工厂失败都进这里，避免同一轮恢复反复重试同一条死路。
     private readonly HashSet<string> _rejectedMainViewsThisRestore = new(StringComparer.Ordinal);
 
     // 存档快照里的活动 anchor（DockTabs.ActiveIndex 指向的视图）。必须在并集补视图
@@ -707,14 +707,23 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
         foreach (var candidate in MainViewRestoreCandidates(shell))
         {
             if (string.IsNullOrEmpty(candidate)) continue;
-            if (_rejectedMainViewsThisRestore.Contains(candidate)) continue;
-            if (!seen.Add(candidate)) continue;
+
+            // 多实例视图：候选可能是类型 ID（SelectedMainTabIndex / 可见候选），
+            // 必须先解析成实例 ID 再去重与记失败。否则 trace#2 失败后 "trace"
+            // 会再次解析回同一个实例并重试，破坏「失败候选只尝试一次」。
+            // TryActivateMainView 内部还会再解析一次；传入实例 ID 是幂等的。
+            var instanceId = ResolveInstanceForActivation(candidate) ?? candidate;
+
+            // 已 Failed 的实例不在本轮重试：工厂失败 / 失败骨架都不能复活。
+            if (_viewController?.StateOf(instanceId) == ViewInstanceState.Failed) continue;
+            if (_rejectedMainViewsThisRestore.Contains(instanceId)) continue;
+            if (!seen.Add(instanceId)) continue;
 
             // 只认真实激活结果。Materialize 成功但宿主 Activate 抛错时，
             // 控制器状态可能仍是 Visible；不能用 Visible/Hidden 短路。
-            if (TryActivateMainView(candidate)) return;
+            if (TryActivateMainView(instanceId)) return;
 
-            _rejectedMainViewsThisRestore.Add(candidate);
+            _rejectedMainViewsThisRestore.Add(instanceId);
         }
     }
 

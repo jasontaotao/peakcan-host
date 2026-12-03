@@ -633,6 +633,73 @@ public sealed class AppShellDockShellTests
         });
     }
 
+    /// <summary>
+    /// 多实例恢复夹具：快照里只有 <c>trace#2</c>（用户移除过基础实例），
+    /// 且它是活动 anchor。类型 ID <c>trace</c> 会解析回同一个 trace#2，
+    /// 用来验证候选去重必须按解析后的实例 ID 而不是原始候选字符串。
+    /// </summary>
+    private static string SecondaryTraceActiveAnchorJson()
+    {
+        var model = new DockModel();
+        model.ReplaceRoot(new DockTabs(["trace#2", "dbc"], ActiveIndex: 0));
+        return model.Serialize();
+    }
+
+    private static string SecondaryTraceOnlyTypeMap() => InstanceTypeMap.Serialize(new[]
+    {
+        new InstanceAllocation("trace#2", "trace", 2),
+        new InstanceAllocation("dbc", "dbc", 1),
+    });
+
+    [Fact]
+    public void TraceViewer_Restore_With_Failed_Multi_Instance_Anchor_Does_Not_Retry_Via_Type()
+    {
+        RunSta(() =>
+        {
+            var factoryCalls = new List<string>();
+            var registry = new WorkspaceViewRegistry();
+            registry.Register(new ViewDescriptor(
+                "trace", "追踪", WorkspaceDockLayoutBuilder.MainCategory,
+                ViewCapability.Online | ViewCapability.ReadOnly,
+                ViewInstancePolicy.Multiple, DefaultPlacement.Docked,
+                id =>
+                {
+                    factoryCalls.Add(id);
+                    if (id == "trace#2") throw new InvalidOperationException("trace#2 boom");
+                    return new ViewInstance(new Border(), new object());
+                },
+                MenuOrder: 10));
+            registry.Register(new ViewDescriptor(
+                "dbc", "DBC", WorkspaceDockLayoutBuilder.MainCategory,
+                ViewCapability.Offline | ViewCapability.ReadOnly,
+                ViewInstancePolicy.Single, DefaultPlacement.Docked,
+                _ => new ViewInstance(new Border(), new object()), MenuOrder: 20));
+
+            var store = NewStore();
+            store.Set(new LayoutStateDto(
+                RightPanelWidth: 300,
+                SelectedMainTabIndex: 0, // 类型 ID "trace"：解析后仍是 trace#2，不得重试
+                SelectedRightTabIndex: 0,
+                DockLayoutJson: SecondaryTraceActiveAnchorJson(),
+                InstanceTypes: SecondaryTraceOnlyTypeMap()));
+            var shell = NewShell(store);
+            shell.TestViewRegistry = registry;
+            try
+            {
+                ShowShell(shell);
+
+                factoryCalls.Should().Equal(["trace#2"],
+                    "类型候选 trace 解析回 trace#2 后必须被排除集挡住，不得二次调用工厂");
+                shell.ViewController!.StateOf("trace#2").Should().Be(ViewInstanceState.Failed);
+                shell.ViewController.StateOf("trace").Should().Be(ViewInstanceState.NotCreated,
+                    "没有基础 trace 实例时不得凭空物化一个");
+                shell.ViewController.StateOf("dbc").Should().Be(ViewInstanceState.Visible,
+                    "被拒绝的多实例 anchor 之后必须落到下一个可物化主视图");
+            }
+            finally { shell.Close(); }
+        });
+    }
+
     // ---- 4e-4：UDS 离线报告的源生命周期 ----
     private static UdsLogAnalysisViewModel NewLogAnalysis()
         => new(
