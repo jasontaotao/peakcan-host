@@ -107,8 +107,12 @@ public sealed class InMemoryWorkspaceDockHost : IWorkspaceDockHost
         return _detached.Contains(viewInstanceId);
     }
 
-    public void Close(string viewInstanceId)
+    public WorkspaceDockCloseResult Close(string viewInstanceId)
     {
+        // 内存宿主没有可残留的布局锚点：未知 id 视为已经关闭。
+        if (!_attached.ContainsKey(viewInstanceId))
+            return WorkspaceDockCloseResult.Closed;
+
         _attached.Remove(viewInstanceId);
         _detached.Remove(viewInstanceId);
         _hidden.Remove(viewInstanceId);
@@ -119,6 +123,8 @@ public sealed class InMemoryWorkspaceDockHost : IWorkspaceDockHost
             _activeViewInstanceId = null;
             ActiveViewChanged?.Invoke(null);
         }
+
+        return WorkspaceDockCloseResult.Closed;
     }
 
     private (object View, object Vm) Lookup(string id) =>

@@ -43,6 +43,15 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
     private readonly HashSet<string> _detached = new(StringComparer.Ordinal);
     private bool _suppressFloatingClose;
 
+    /// <summary>测试接缝：在 DetachContent 之前抛错，模拟内容脱离失败。</summary>
+    internal Action<string>? DetachContentFailureForTest { get; set; }
+
+    /// <summary>测试接缝：在清理空窗格之前抛错，模拟布局清理失败。</summary>
+    internal Action<string>? PaneCleanupFailureForTest { get; set; }
+
+    /// <summary>测试接缝：在浮动（Detach）时抛错，模拟首次物化失败。</summary>
+    internal Action<string>? FloatFailureForTest { get; set; }
+
     public AvalonDockWorkspaceHost(DockingManager manager)
     {
         _manager = manager ?? throw new ArgumentNullException(nameof(manager));
@@ -226,6 +235,8 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
     /// </remarks>
     public void Detach(string viewInstanceId)
     {
+        FloatFailureForTest?.Invoke(viewInstanceId);
+
         var attachment = Require(viewInstanceId);
         if (attachment.Anchorable.IsFloating)
         {
@@ -389,58 +400,100 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
         }
     }
 
-    public void Close(string viewInstanceId)
+    /// <summary>
+    /// 两态关闭：只有内容、附件登记、布局锚点全部清理完成才返回
+    /// <see cref="WorkspaceDockCloseResult.Closed"/>。
+    /// </summary>
+    /// <remarks>
+    /// 失败时先把内容/锚点尽力恢复到可继续运行的状态，再返回
+    /// <see cref="WorkspaceDockCloseResult.ContentRetained"/>；恢复本身失败时异常照常抛出，
+    /// 调用方一律按 ContentRetained 处理。附件登记只在完全关闭后移除，不得放在 finally 里。
+    /// </remarks>
+    public WorkspaceDockCloseResult Close(string viewInstanceId)
     {
-        if (!_attachments.TryGetValue(viewInstanceId, out var attachment)) return;
+        if (!_attachments.TryGetValue(viewInstanceId, out var attachment))
+        {
+            // 未知实例：只有同时确认没有布局锚点才算已关闭；
+            // 空骨架锚点也是内容宿主，不能报 Closed。
+            return HasAnchorFor(viewInstanceId)
+                ? WorkspaceDockCloseResult.ContentRetained
+                : WorkspaceDockCloseResult.Closed;
+        }
 
-        // Minor-3：布局操作可能抛异常；登记清理必须无条件执行，避免半更新。
         try
         {
-            var anchorable = attachment.Anchorable;
-            if (anchorable.IsFloating)
-            {
-                // 同 Reattach：捕获本宿主全部浮动窗后逐个做防御性清理；直接调用
-                // DockAllFloatingWindows() 本身已会移除空浮动窗模型。
-                var floatingWindows = CaptureFloatingWindows();
-
-                // 直接关闭浮动内容（或先 Hide 再关闭承载 control）都会触发
-                // AvalonDock 5.1.0 的 HwndSource 消息钩子 NRE：
-                // LayoutFloatingWindowControlHelper.GetLayoutControlByMousePosition。
-                // 走已实测稳定的 DockAllFloatingWindows 把内容停回，再按普通停靠内容关闭；
-                // 这会顺带停回其它浮动窗（与 Reattach 的全局语义一致）。
-                _suppressFloatingClose = true;
-                try
-                {
-                    _manager.DockAllFloatingWindows();
-                }
-                finally
-                {
-                    _suppressFloatingClose = false;
-                }
-                PruneFloatingWindows(floatingWindows);
-                SyncDetachedState();
-
-                if (anchorable.IsFloating)
-                    throw new InvalidOperationException(
-                        $"view instance '{viewInstanceId}' is still floating after DockAllFloatingWindows");
-
-                DetachContent(anchorable);
-                RemovePaneIfEmpty(attachment.Pane);
-            }
-            else
-            {
-                DetachContent(anchorable);
-                RemovePaneIfEmpty(attachment.Pane);
-            }
-
-            // 宿主不再持有视图；调用方仍然拥有 View / ViewModel 实例。
-            anchorable.Content = null;
-        }
-        finally
-        {
+            CloseCore(attachment);
+            // 完全关闭后才移除附件登记——不得放在 finally 里。
             _attachments.Remove(viewInstanceId);
             _detached.Remove(viewInstanceId);
+            return WorkspaceDockCloseResult.Closed;
         }
+        catch (Exception)
+        {
+            // 失败时尽量把内容/锚点恢复到可继续运行的状态；
+            // 恢复不了就保持现状并返回 ContentRetained，由控制器保留实例。
+            RestoreContent(attachment);
+            return WorkspaceDockCloseResult.ContentRetained;
+        }
+    }
+
+    /// <summary>
+    /// 关闭的实际布局操作。任何一步失败都向上抛，由 <see cref="Close"/> 统一恢复并返回
+    /// ContentRetained；本方法不得自行吞异常。
+    /// </summary>
+    private void CloseCore(Attachment attachment)
+    {
+        var anchorable = attachment.Anchorable;
+        if (anchorable.IsFloating)
+        {
+            // 同 Reattach：捕获本宿主全部浮动窗后逐个做防御性清理；直接调用
+            // DockAllFloatingWindows() 本身已会移除空浮动窗模型。
+            var floatingWindows = CaptureFloatingWindows();
+
+            // 直接关闭浮动内容（或先 Hide 再关闭承载 control）都会触发
+            // AvalonDock 5.1.0 的 HwndSource 消息钩子 NRE：
+            // LayoutFloatingWindowControlHelper.GetLayoutControlByMousePosition。
+            // 走已实测稳定的 DockAllFloatingWindows 把内容停回，再按普通停靠内容关闭；
+            // 这会顺带停回其它浮动窗（与 Reattach 的全局语义一致）。
+            _suppressFloatingClose = true;
+            try
+            {
+                _manager.DockAllFloatingWindows();
+            }
+            finally
+            {
+                _suppressFloatingClose = false;
+            }
+            PruneFloatingWindows(floatingWindows);
+            SyncDetachedState();
+
+            if (anchorable.IsFloating)
+                throw new InvalidOperationException(
+                    $"view instance '{anchorable.ContentId}' is still floating after DockAllFloatingWindows");
+        }
+
+        var id = anchorable.ContentId ?? "";
+        DetachContentFailureForTest?.Invoke(id);
+        DetachContent(anchorable);
+        PaneCleanupFailureForTest?.Invoke(id);
+        RemovePaneIfEmpty(attachment.Pane);
+
+        // 宿主不再持有视图；调用方仍然拥有 View / ViewModel 实例。
+        anchorable.Content = null;
+    }
+
+    /// <summary>
+    /// 尽力把附件恢复到可继续运行的状态：内容、锚点、窗格三层缺哪层补哪层。
+    /// 无法恢复时允许抛出——调用方一律按 ContentRetained 处理。
+    /// </summary>
+    private void RestoreContent(Attachment attachment)
+    {
+        if (attachment.Anchorable.Content is null)
+            attachment.Anchorable.Content = attachment.View;
+        if (attachment.Anchorable.Parent is null)
+            attachment.Pane.Children.Add(attachment.Anchorable);
+        if (attachment.Pane.Parent is null)
+            RootPanel.Children.Add(attachment.Pane);
     }
 
     /// <summary>

@@ -70,12 +70,17 @@ public interface IWorkspaceDockHost
     /// <summary>折叠或展开视图，不销毁 View/ViewModel（§5.4 Hide）。</summary>
     void SetVisible(string viewInstanceId, bool visible);
 
-    /// <summary>关闭视图：从布局和宿主登记中移除；未知 id 无副作用。</summary>
+    /// <summary>
+    /// 关闭视图：从布局和宿主登记中移除。
+    /// <para>失败时实现必须先尝试把内容恢复到可继续运行的状态并返回
+    /// <see cref="WorkspaceDockCloseResult.ContentRetained"/>；无法恢复时可以抛异常，
+    /// 调用方一律按 ContentRetained 处理。</para>
+    /// </summary>
     /// <remarks>
     /// 关闭浮动内容时，底层库可能要求先把内容停回主布局；实现可能因此顺带改变
     /// 其它浮动窗的位置（与 <see cref="Reattach"/> 的全局限制同源）。
     /// </remarks>
-    void Close(string viewInstanceId);
+    WorkspaceDockCloseResult Close(string viewInstanceId);
 
     /// <summary>
     /// 当前活动视图的实例 ID；无活动内容时为 null。

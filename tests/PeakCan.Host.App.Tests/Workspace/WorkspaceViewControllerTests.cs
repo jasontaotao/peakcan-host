@@ -243,7 +243,7 @@ public sealed class WorkspaceViewControllerTests
             remove => Inner.ActiveViewChanged -= value;
         }
 
-        public abstract void Close(string viewInstanceId);
+        public abstract WorkspaceDockCloseResult Close(string viewInstanceId);
     }
 
     /// <summary>
@@ -258,7 +258,8 @@ public sealed class WorkspaceViewControllerTests
 
         public override void Detach(string viewInstanceId) => DetachCalls++;
 
-        public override void Close(string viewInstanceId) { }
+        public override WorkspaceDockCloseResult Close(string viewInstanceId)
+            => WorkspaceDockCloseResult.Closed;
     }
 
     private sealed class DetachThenThrowingHost : HostProxy
@@ -269,16 +270,18 @@ public sealed class WorkspaceViewControllerTests
             throw new InvalidOperationException("float failed");
         }
 
-        public override void Close(string viewInstanceId) => Inner.Close(viewInstanceId);
+        public override WorkspaceDockCloseResult Close(string viewInstanceId)
+            => Inner.Close(viewInstanceId);
     }
 
-    private sealed class DetachingThenThrowingHost : HostProxy
+    /// <summary>
+    /// 测试替身：Close 先真的从宿主脱离，再返回 Closed——新契约用返回值表达
+    /// “内容已完全关闭”，不再靠异常传达部分完成。
+    /// </summary>
+    private sealed class DetachingThenClosedHost : HostProxy
     {
-        public override void Close(string viewInstanceId)
-        {
-            Inner.Close(viewInstanceId);
-            throw new InvalidOperationException($"view instance '{viewInstanceId}' is still floating");
-        }
+        public override WorkspaceDockCloseResult Close(string viewInstanceId)
+            => Inner.Close(viewInstanceId);
     }
 
     /// <summary>
@@ -287,8 +290,20 @@ public sealed class WorkspaceViewControllerTests
     /// </summary>
     private sealed class ThrowingWithoutDetachingHost : HostProxy
     {
-        public override void Close(string viewInstanceId)
+        public override WorkspaceDockCloseResult Close(string viewInstanceId)
             => throw new InvalidOperationException($"view instance '{viewInstanceId}' refused to close");
+    }
+
+    /// <summary>测试替身：Close 返回「内容仍保留」，用于验证控制器不完成移除。</summary>
+    private sealed class ContentRetainingHost : HostProxy
+    {
+        public int CloseCalls { get; private set; }
+
+        public override WorkspaceDockCloseResult Close(string viewInstanceId)
+        {
+            CloseCalls++;
+            return WorkspaceDockCloseResult.ContentRetained;
+        }
     }
 
     [Fact]
@@ -456,21 +471,21 @@ public sealed class WorkspaceViewControllerTests
     }
 
     [Fact]
-    public void Throwing_Close_After_Detach_Reconciles_To_Removed_And_Allows_Rematerialize()
+    public void Closed_Close_After_Detach_Completes_Removal_And_Allows_Rematerialize()
     {
-        // 宿主先脱离再抛异常时，控制器必须对账为 Removed；
-        // 否则后续 Activate 会走 Visible 快路径，撞宿主 "not attached" 且无法从菜单恢复。
+        // 新契约用返回值表达「先脱离、再报告关闭完成」：宿主返回 Closed 后控制器
+        // 必须完成移除；否则后续 Activate 会走 Visible 快路径，撞宿主
+        // "not attached" 且无法从菜单恢复。（旧契约用「先脱离再抛异常」表达同一场景。）
         var registry = new WorkspaceViewRegistry();
         registry.Register(new ViewDescriptor(
             "floating", "浮动视图", "main", ViewCapability.None,
             ViewInstancePolicy.Single, DefaultPlacement.Floating,
             _ => new ViewInstance(new object(), new object())));
-        var host = new DetachingThenThrowingHost();
+        var host = new DetachingThenClosedHost();
         var controller = new WorkspaceViewController(registry, host, _ => ViewClosePolicy.Remove(), () => { });
         controller.Activate("floating");
 
-        var close = () => controller.TryClose("floating", _ => true);
-        close.Should().Throw<InvalidOperationException>().WithMessage("*floating*");
+        controller.TryClose("floating", _ => true).Should().BeTrue();
 
         host.IsAttached("floating").Should().BeFalse();
         controller.StateOf("floating").Should().Be(ViewInstanceState.Removed);

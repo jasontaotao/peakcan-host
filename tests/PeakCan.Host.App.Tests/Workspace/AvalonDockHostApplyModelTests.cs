@@ -328,6 +328,54 @@ public sealed class AvalonDockHostApplyModelTests
         });
     }
 
+    [Fact]
+    public void Close_Detach_Failure_Keeps_Content_Attached()
+    {
+        // 两态契约：内容脱离失败时必须返回 ContentRetained，且附件登记、内容、
+        // 布局锚点全部保持在可继续运行的状态——绝不能报 Closed。
+        RunSta(() =>
+        {
+            var host = new AvalonDockWorkspaceHost(new DockingManager());
+            var view = new Border();
+            var vm = new object();
+            host.Attach("trace", view, vm);
+            host.DetachContentFailureForTest = _ => throw new InvalidOperationException("detach boom");
+
+            var result = host.Close("trace");
+
+            result.Should().Be(WorkspaceDockCloseResult.ContentRetained);
+            host.IsAttached("trace").Should().BeTrue("失败时附件登记必须保留");
+            host.GetView("trace").Should().BeSameAs(view);
+            host.GetViewModel("trace").Should().BeSameAs(vm);
+            view.Parent.Should().NotBeNull("内容必须仍在视觉树/布局树里可继续运行");
+            host.HasAnchorFor("trace").Should().BeTrue();
+        });
+    }
+
+    [Fact]
+    public void Close_PaneCleanup_Failure_Keeps_Content_Attached()
+    {
+        // 内容已从窗格摘出、但窗格清理失败时，必须把锚点恢复到布局里，
+        // 不能留下「内容已脱离但布局未清」的半关闭态。
+        RunSta(() =>
+        {
+            var host = new AvalonDockWorkspaceHost(new DockingManager());
+            var view = new Border();
+            var vm = new object();
+            host.Attach("trace", view, vm);
+            host.PaneCleanupFailureForTest = _ => throw new InvalidOperationException("pane boom");
+
+            var result = host.Close("trace");
+
+            result.Should().Be(WorkspaceDockCloseResult.ContentRetained);
+            host.IsAttached("trace").Should().BeTrue();
+            host.GetView("trace").Should().BeSameAs(view);
+            host.GetViewModel("trace").Should().BeSameAs(vm);
+            host.HasAnchorFor("trace").Should().BeTrue();
+            view.Parent.Should().NotBeNull("恢复后内容必须重新可承载");
+        });
+    }
+
     /// <summary>
     /// Run <paramref name="body"/> on an STA thread (DockingManager is a WPF
     /// FrameworkElement). Cleans any Application leaked by a parallel test
