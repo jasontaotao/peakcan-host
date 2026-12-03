@@ -71,6 +71,23 @@ public class ScriptViewTests
     /// test instantiation).
     /// </summary>
     [Fact]
+    public void Navigation_Seam_Does_Not_Count_Unloaded_Loaded_Without_A_Page()
+    {
+        RunSta(() =>
+        {
+            var view = new ScriptView { DataContext = null };
+
+            // 没有 WebView2 Runtime 时 EnsureCoreWebView2Async 失败并被
+            // OnWebView2InitFailed 接住，不应误报一次导航。
+            view.RaiseLoadedForTesting();
+            view.RaiseUnloadedForTesting();
+
+            view.NavigationCountForTest.Should().Be(0,
+                "没有成功 NavigateToString 时计数不得增加");
+        });
+    }
+
+    [Fact]
     public void Unloaded_Is_Safe_And_Idempotent()
     {
         RunSta(() =>

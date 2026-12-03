@@ -1,4 +1,5 @@
 using FluentAssertions;
+using PeakCan.Host.App;
 using PeakCan.Host.App.Workspace.Registry;
 using Xunit;
 
@@ -49,5 +50,36 @@ public sealed class ViewClosePolicyTests
         var policy = ViewClosePolicy.RemoveWithStopAndConfirm();
         policy.Modifiers.Should().HaveFlag(CloseModifier.Confirm,
             "取消确认必须能回到'什么都没发生'，所以 Confirm 是前置修饰而不是终态");
+    }
+
+    [Fact]
+    public void Hil_Closes_By_Hiding_Not_Stopping()
+    {
+        var policy = AppShell.ResolveClosePolicyForTest("hil", isLastLiveUds: false);
+
+        policy.Destination.Should().Be(CloseDestination.Hide);
+        policy.Modifiers.Should().Be(CloseModifier.None,
+            "关闭视图不是 HIL 的停止入口；全局 Stop/视图内 Stop 才停");
+    }
+
+    [Fact]
+    public void EcuEditor_Closes_With_Confirm_But_Not_DomainStop()
+    {
+        var policy = AppShell.ResolveClosePolicyForTest("ecu.editor", isLastLiveUds: false);
+
+        policy.Destination.Should().Be(CloseDestination.Remove);
+        policy.Modifiers.Should().HaveFlag(CloseModifier.Confirm);
+        policy.Modifiers.Should().NotHaveFlag(CloseModifier.DomainStop,
+            "Reset 只能发生在成功移除之后，不能在 DomainStop 阶段提前清空");
+    }
+
+    [Fact]
+    public void Script_Closes_With_Stop_And_Confirm()
+    {
+        var policy = AppShell.ResolveClosePolicyForTest("script", isLastLiveUds: false);
+
+        policy.Destination.Should().Be(CloseDestination.Remove);
+        policy.Modifiers.Should().HaveFlag(CloseModifier.DomainStop);
+        policy.Modifiers.Should().HaveFlag(CloseModifier.Confirm);
     }
 }

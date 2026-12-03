@@ -36,7 +36,12 @@ public sealed partial class AppShellViewModel
     // 主区域索引常量统一放在 AppShellViewModel.cs（ViewSwitchFlow 与本文件共用）。
 
     private bool IsReplayTabActive => SelectedMainTabIndex == ReplayTabIndex;
-    private bool IsScriptTabActive => SelectedMainTabIndex == ScriptTabIndex;
+
+    // 7：页面快捷键按活动页实例 ID 分派。壳一旦上报过（包括上报 null），
+    // 就不再回退索引——否则关闭全部视图后旧脚本索引会重新生效。
+    private bool IsScriptTabActive => _activePageViewReported
+        ? string.Equals(ActivePageViewInstanceId, "script", StringComparison.Ordinal)
+        : SelectedMainTabIndex == ScriptTabIndex;
 
     /// <summary>
     /// 当前活动的 Trace 实例 ID（壳在锚点激活时写入；null = 没有活动的 Trace 视图）。
@@ -153,7 +158,15 @@ public sealed partial class AppShellViewModel
     // ====================================================================
 
     [RelayCommand]
-    private void ShowScript() => TryNavigate("script");
+    private void ShowScript()
+    {
+        // 第 7 批：脚本是 Floating 视图，不能只改索引——索引已经是脚本时
+        // 赋值同值不会发 PropertyChanged，壳不会激活。必须显式发意图。
+        var index = FindMainTabIndexByViewTypeId("script");
+        if (index >= 0 && MainTabs[index].IsVisible && SelectedMainTabIndex != index)
+            SelectedMainTabIndex = index;
+        ViewActivated?.Invoke("script");
+    }
 
     /// <summary>Ctrl+5：未注入 XcpViewModel 时 MainTabs 只有 4 项，命令不可用。</summary>
     [RelayCommand(CanExecute = nameof(CanShowXcp))]

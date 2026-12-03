@@ -17,9 +17,13 @@ using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 using PeakCan.Host.App;
 using PeakCan.Host.App.Services;
+using PeakCan.Host.App.Services.HilPanel;
 using PeakCan.Host.App.Services.MultiFrame;
+using PeakCan.Host.App.Services.Scripting;
+using PeakCan.Host.App.Services.Trace;
 using PeakCan.Host.App.Services.Ui;
 using PeakCan.Host.App.Services.Uds;
+using PeakCan.HIL.Core.HIL;
 using PeakCan.Host.App.Tests.Collections;
 using PeakCan.Host.App.Tests.Services;
 using PeakCan.Host.App.Tests.ViewModels;
@@ -36,6 +40,9 @@ using PeakCan.Host.App.Workspace.Wpf;
 using PeakCan.HIL.Core;
 using PeakCan.HIL.Core.Uds.Database;
 using PeakCan.Host.Core.Analysis.Uds;
+using PeakCan.Host.Core.HIL;
+using PeakCan.Host.Core.HIL.Analysis;
+using PeakCan.Host.Infrastructure.HIL.Reporting;
 using PeakCan.Host.Core.Uds.Database;
 using Xunit;
 
@@ -56,10 +63,10 @@ public sealed class AppShellDockShellTests
     private static readonly XNamespace X = "http://schemas.microsoft.com/winfx/2006/xaml";
 
     // "TRS" 持久化子集对应的主视图（隐藏 DBC）。
-    private static readonly string[] ExpectedVisibleMainViews = { "trace", "replay", "script" };
+    private static readonly string[] ExpectedVisibleMainViews = { "trace", "replay" };
 
     // 默认布局下全部主视图（本批无 XCP 注入）。
-    private static readonly string[] AllMainViews = { "trace", "dbc", "replay", "script" };
+    private static readonly string[] AllMainViews = { "trace", "dbc", "replay" };
 
     // Task 10：右栏并入同一停靠树，默认骨架与恢复并集都必须覆盖它们。
     // 2a：Signal 拆成 data/graphics 两项（子 spec §4.2.1）。
@@ -285,7 +292,8 @@ public sealed class AppShellDockShellTests
     }
 
     /// <summary>
-    /// Task 9 时代的快照形状：只有主区域四个视图，没有任何右栏视图。
+    /// Task 9 时代的快照形状：只有主区域 Docked 视图，没有任何右栏视图。
+    /// 第 7 批起 script 是 Floating，不再属于该旧快照形状。
     /// 用于证明升级后并集会在根级补出右列（MEDIUM-1）。
     /// </summary>
     private static string MainOnlySplitJson()
@@ -294,7 +302,6 @@ public sealed class AppShellDockShellTests
         model.AddView("trace", target: null, DockSide.Center);
         model.AddView("dbc", target: "trace", DockSide.Right);
         model.AddView("replay", target: "dbc", DockSide.Right);
-        model.AddView("script", target: "replay", DockSide.Bottom);
         return model.Serialize();
     }
 
@@ -308,9 +315,11 @@ public sealed class AppShellDockShellTests
     /// </summary>
     internal static AppShell NewShell(LayoutStateStore store, AppShellViewModel? vm = null,
         bool withAiView = false, UdsLogAnalysisViewModel? udsLogAnalysis = null,
-        XcpViewModel? xcpVm = null)
+        XcpViewModel? xcpVm = null, HilViewModel? hilVm = null,
+        HilPanelStateStore? hilPanelStateStore = null)
     {
-        var shellVm = vm ?? AppShellViewModelTests.NewVm(xcpVm: xcpVm);
+        var shellVm = vm ?? AppShellViewModelTests.NewVm(
+            xcpVm: xcpVm, hilVm: hilVm, hilPanelStateStore: hilPanelStateStore);
         var hub = new PeakCan.Host.App.Services.Trace.TraceInstanceHub();
         hub.Register(shellVm.TraceViewModel);
         return new AppShell
@@ -1298,8 +1307,9 @@ public sealed class AppShellDockShellTests
                 ShowShell(shell);
 
                 DockedIds(shell).Should().BeEquivalentTo(
-                    AllDockedViews,
-                    "可见但缺席于快照的视图（含右栏）必须被并集规则加回，不能静默消失");
+                    AllDockedViews.Append("script"),
+                    "可见但缺席于快照的视图（含右栏）必须被并集规则加回；"
+                    + "快照显式含 script 时保留它");
             }
             finally
             {
@@ -1326,8 +1336,10 @@ public sealed class AppShellDockShellTests
             {
                 ShowShell(shell);
 
-                DockedIds(shell).Should().BeEquivalentTo(VisibleDockedViews,
-                    "隐藏的 DBC 即使出现在存档快照里，恢复后也必须再次被摘除");
+                DockedIds(shell).Should().BeEquivalentTo(
+                    VisibleDockedViews.Append("script"),
+                    "隐藏的 DBC 即使出现在存档快照里，恢复后也必须再次被摘除；"
+                    + "快照显式含 script 时保留它");
             }
             finally
             {
@@ -2065,6 +2077,372 @@ public sealed class AppShellDockShellTests
     }
 
     // ---- 第 5 批：XCP 工作区迁移（移动/隐藏/关闭/回放写回守卫）----
+
+    [Fact]
+    public void Restore_With_Legacy_Script_Selection_Does_Not_Materialize_The_Floating_Script()
+    {
+        RunSta(() =>
+        {
+            var store = NewStore();
+            store.Set(new LayoutStateDto(
+                RightPanelWidth: 300,
+                SelectedMainTabIndex: AppShellViewModel.ScriptTabIndex,
+                // 右栏索引非 0：恢复右栏时不得让 EnsureMainViewActivated 误以为
+                // 主区域已经点亮（H1）。
+                SelectedRightTabIndex: 2));
+            var shell = NewShell(store);
+            try
+            {
+                ShowShell(shell);
+
+                shell.ViewController!.StateOf("script").Should()
+                    .Be(ViewInstanceState.NotCreated,
+                    "旧 SelectedMainTabIndex 指向浮动脚本时，启动不得自动物化");
+                shell.DockHost!.IsAttached("script").Should().BeFalse();
+                shell.MainDock.FloatingWindows.Should().BeEmpty(
+                    "启动阶段不得弹出浮动脚本窗口");
+                shell.ViewController.StateOf("trace").Should()
+                    .Be(ViewInstanceState.Visible,
+                    "主区域必须落到默认骨架内的第一个可见视图，不能空白");
+            }
+            finally { shell.Close(); }
+        });
+    }
+
+    [Fact]
+    public void Hidden_Docked_Main_Tabs_Do_Not_Fall_Back_To_The_Floating_Script()
+    {
+        RunSta(() =>
+        {
+            var store = NewStore();
+            store.Set(new LayoutStateDto(
+                RightPanelWidth: 300,
+                SelectedMainTabIndex: 0,
+                SelectedRightTabIndex: 0,
+                CompactTables: false,
+                VisibleMainTabs: "D"));
+            var shell = NewShell(store);
+            try
+            {
+                ShowShell(shell);
+
+                shell.ViewController!.StateOf("dbc").Should()
+                    .Be(ViewInstanceState.Visible, "只保留 DBC 时启动应落到 DBC");
+                shell.ViewController.StateOf("script").Should()
+                    .Be(ViewInstanceState.NotCreated,
+                    "不得用浮动脚本兜底");
+                shell.MainDock.FloatingWindows.Should().BeEmpty();
+            }
+            finally { shell.Close(); }
+        });
+    }
+
+    // ---- 第 7 批：HIL / ECU Editor 工作区语义 ----
+
+    private static void EnsureHilResources()
+    {
+        Application.Current!.Resources["EmptyStringToVisibilityConverter"] =
+            new PeakCan.Host.App.Composition.Converters.EmptyStringToVisibilityConverter();
+        Application.Current.Resources["BoolToVis"] =
+            new PeakCan.Host.App.Composition.Converters.BooleanToVisibilityConverter();
+    }
+
+    private static void WaitUntil(Func<bool> condition, int timeoutMs = 5000)
+    {
+        var deadline = Environment.TickCount64 + timeoutMs;
+        while (Environment.TickCount64 < deadline)
+        {
+            if (condition()) return;
+            Pump();
+            Thread.Sleep(10);
+        }
+        throw new TimeoutException("condition not met in time");
+    }
+
+    [Fact]
+    public void Script_First_Open_Floats_With_The_Catalog_Title()
+    {
+        RunSta(() =>
+        {
+            var shellVm = AppShellViewModelTests.NewVm();
+            var shell = NewShell(NewStore(), shellVm);
+            try
+            {
+                ShowShell(shell);
+                shellVm.ShowScriptCommand.Execute(null);
+                Pump();
+
+                var anchorable = FindAnchorable(shell.MainDock, "script");
+                anchorable.IsFloating.Should().BeTrue("脚本默认 Floating");
+                anchorable.Title.Should().Be("脚本",
+                    "首次物化后必须补目录标题，不能停留在原始实例 ID");
+            }
+            finally { shell.Close(); }
+        });
+    }
+
+    [Fact]
+    public void Active_View_Change_Feeds_The_Page_Projection_Including_The_Right_Panel()
+    {
+        RunSta(() =>
+        {
+            var shellVm = AppShellViewModelTests.NewVm();
+            var shell = NewShell(NewStore(), shellVm);
+            try
+            {
+                ShowShell(shell);
+                shellVm.ShowScriptCommand.Execute(null);
+                Pump();
+                shellVm.ActivePageViewInstanceId.Should().Be("script");
+
+                var mainBefore = shellVm.ActiveViewInstanceId;
+                shellVm.ShowSendCommand.Execute(null);
+                Pump();
+
+                shellVm.ActivePageViewInstanceId.Should().Be("send",
+                    "右栏激活也要更新快捷键分派的投影");
+                shellVm.ActiveViewInstanceId.Should().Be(mainBefore,
+                    "顶部主区域数据来源不得因点右栏跳走");
+            }
+            finally { shell.Close(); }
+        });
+    }
+
+    [Fact]
+    public void Script_Move_Keeps_The_Same_View_And_Navigation_Count()
+    {
+        RunSta(() =>
+        {
+            var shellVm = AppShellViewModelTests.NewVm();
+            var shell = NewShell(NewStore(), shellVm);
+            try
+            {
+                ShowShell(shell);
+                shellVm.ShowScriptCommand.Execute(null);
+                Pump();
+                var view = shell.DockHost!.GetView("script")
+                    .Should().BeOfType<ScriptView>().Which;
+                // 等首次页面导航完成再记录基线；否则会测到“初次加载尚未完成”
+                // 而不是“移动导致重新导航”。
+                WaitUntil(() => view.NavigationCountForTest > 0, 10_000);
+                var navigations = view.NavigationCountForTest;
+
+                shell.DockHost.Detach("script");
+                WaitUntilFloating(FindAnchorable(shell.MainDock, "script"));
+                shell.DockHost.Reattach("script");
+                Pump();
+
+                shell.DockHost.GetView("script").Should().BeSameAs(view,
+                    "浮动/停回不得重建脚本视图");
+                view.NavigationCountForTest.Should().Be(navigations,
+                    "移动不得重新 NavigateToString（会丢光标/选区/撤销历史）");
+            }
+            finally { shell.Close(); }
+        });
+    }
+
+    [Fact]
+    public void Hil_Hide_Does_Not_Cancel_The_Running_Suite()
+    {
+        RunSta(() =>
+        {
+            var runner = Substitute.For<IHilRunnerService>();
+            var tcs = new TaskCompletionSource<TestSuiteResult>();
+            CancellationToken? runToken = null;
+            runner.RunAsync(Arg.Any<HilRunRequest>(), Arg.Any<IProgress<TestProgress>>(),
+                    Arg.Do<CancellationToken>(t => runToken = t))
+                .Returns(tcs.Task);
+            var hil = new HilViewModel(
+                runner, NullLogger<HilViewModel>.Instance,
+                Substitute.For<IFileDialogService>(),
+                Substitute.For<IHilAnalysisService>(),
+                Substitute.For<IHilReportService>());
+            var shellVm = AppShellViewModelTests.NewVm(hilVm: hil);
+            var shell = NewShell(NewStore(), shellVm);
+            try
+            {
+                EnsureHilResources();
+                ShowShell(shell);
+                shellVm.ShowHilCommand.Execute(null);
+                Pump();
+                shell.ViewController!.StateOf("hil").Should().Be(ViewInstanceState.Visible);
+                FindAnchorable(shell.MainDock, "hil").IsFloating.Should().BeTrue(
+                    "HIL 默认 Floating，首次打开必须浮动");
+                shell.DockHost!.GetViewModel("hil").Should().BeSameAs(hil);
+                FindAnchorable(shell.MainDock, "hil").Title.Should().Be("HIL 测试",
+                    "首次物化的浮动视图必须使用目录标题，不能显示原始实例 ID");
+
+                _ = hil.RunAsync();
+                WaitUntil(() => hil.IsRunning);
+
+                // 走真实关闭策略（hil=Hide），不是直接 SetVisible——否则把策略
+                // 改成 RemoveWithStop 这条用例仍会绿。
+                shell.ViewController.TryClose("hil", (_, _) => true).Should().BeTrue();
+                Pump();
+                shell.ViewController.StateOf("hil").Should().Be(ViewInstanceState.Hidden);
+
+                tcs.Task.IsCompleted.Should().BeFalse("Hide 不是停止，运行任务必须仍在跑");
+                hil.IsRunning.Should().BeTrue("视图隐藏后 HIL 仍在运行");
+                runToken!.Value.IsCancellationRequested.Should().BeFalse(
+                    "隐藏视图不得取消 HIL 运行 token");
+
+                tcs.SetResult(new TestSuiteResult("S", 1, 1, 0, 0, 1, [], []));
+                WaitUntil(() => !hil.IsRunning);
+            }
+            finally
+            {
+                shell.Close();
+            }
+        });
+    }
+
+    [Fact]
+    public void Hil_Panel_State_Is_Applied_Once_And_Saved_On_Hide()
+    {
+        RunSta(() =>
+        {
+            var suitePath = Path.Combine(Path.GetTempPath(), $"hil-{Guid.NewGuid():N}.suite.json");
+            File.WriteAllText(suitePath, """{"cases":[{"id":"a","name":"A"}]}""");
+            var storePath = Path.Combine(Path.GetTempPath(), $"hil-panel-{Guid.NewGuid():N}.json");
+            try
+            {
+                var store = new HilPanelStateStore(NullLogger<HilPanelStateStore>.Instance, storePath);
+                store.Set(new HilPanelStateDto(
+                    "TraceReplay", "dbc.dbc", suitePath, "trace.asc", "ecu.ecu.json", "", "",
+                    false, true, false, ["a"], null));
+
+                var hil = new HilViewModel(
+                    Substitute.For<IHilRunnerService>(), NullLogger<HilViewModel>.Instance,
+                    Substitute.For<IFileDialogService>(),
+                    Substitute.For<IHilAnalysisService>(),
+                    Substitute.For<IHilReportService>());
+                var shellVm = AppShellViewModelTests.NewVm(hilVm: hil, hilPanelStateStore: store);
+                var shell = NewShell(NewStore(), shellVm, hilPanelStateStore: store);
+                try
+                {
+                    EnsureHilResources();
+                    ShowShell(shell);
+                    shellVm.ShowHilCommand.Execute(null);
+                    WaitUntil(() => hil.SuitePath == suitePath);
+                    hil.AvailableCases.Single(c => c.Id == "a").IsSelected.Should().BeTrue();
+                    var view = shell.DockHost!.GetView("hil").Should().BeOfType<HilView>().Which;
+                    view.PanelStateApplyCountForTest.Should().Be(1,
+                        "首次挂载只应用一次面板状态");
+
+                    hil.DbcPath = "changed.dbc";
+                    // 移动/停回不得用磁盘旧值覆盖用户刚改的路径。
+                    shell.DockHost.Detach("hil");
+                    WaitUntilFloating(FindAnchorable(shell.MainDock, "hil"));
+                    shell.DockHost.Reattach("hil");
+                    Pump();
+                    shell.DockHost.GetView("hil").Should().BeSameAs(view,
+                        "移动不得重建 HIL 视图");
+                    view.PanelStateApplyCountForTest.Should().Be(1,
+                        "移动/停回不得重复 Apply 面板状态");
+                    hil.DbcPath.Should().Be("changed.dbc",
+                        "移动/停回不得用磁盘旧值覆盖用户刚改的路径");
+
+                    shell.ViewController!.SetVisible("hil", visible: false);
+                    Pump();
+                    store.Get()!.DbcPath.Should().Be("changed.dbc",
+                        "隐藏时应写回当前面板状态");
+                }
+                finally { shell.Close(); }
+            }
+            finally
+            {
+                if (File.Exists(suitePath)) File.Delete(suitePath);
+                if (File.Exists(storePath)) File.Delete(storePath);
+            }
+        });
+    }
+
+    [Fact]
+    public void Hil_Panel_State_Is_Captured_On_Confirmed_Exit_But_Not_On_Cancel()
+    {
+        RunSta(() =>
+        {
+            var storePath = Path.Combine(Path.GetTempPath(), $"hil-exit-{Guid.NewGuid():N}.json");
+            try
+            {
+                var store = new HilPanelStateStore(NullLogger<HilPanelStateStore>.Instance, storePath);
+                store.Set(new HilPanelStateDto(
+                    "TraceReplay", "old.dbc", "", "", "", "", "",
+                    false, true, false, [], null));
+                var hil = new HilViewModel(
+                    Substitute.For<IHilRunnerService>(), NullLogger<HilViewModel>.Instance,
+                    Substitute.For<IFileDialogService>(),
+                    Substitute.For<IHilAnalysisService>(),
+                    Substitute.For<IHilReportService>());
+                var prompt = Substitute.For<IMessageBoxPrompt>();
+                prompt.Confirm(default!, default!, default).ReturnsForAnyArgs(false);
+                var shellVm = AppShellViewModelTests.NewVm(hilVm: hil, hilPanelStateStore: store);
+                var shell = NewShell(NewStore(), shellVm, hilPanelStateStore: store);
+                shell.Prompt = prompt;
+                try
+                {
+                    EnsureHilResources();
+                    ShowShell(shell);
+                    shellVm.ShowHilCommand.Execute(null);
+                    WaitUntil(() => hil.DbcPath == "old.dbc");
+                    hil.DbcPath = "changed.dbc";
+                    hil.IsRunning = true; // 制造退出风险，让首次 Close 走到确认
+
+                    shell.Close();
+                    Pump();
+                    shell.IsVisible.Should().BeTrue();
+                    store.Get()!.DbcPath.Should().Be("old.dbc",
+                        "取消退出时不得提前写盘");
+
+                    hil.IsRunning = false;
+                    prompt.Confirm(default!, default!, default).ReturnsForAnyArgs(true);
+                    shell.Close();
+                    Pump();
+                    store.Get()!.DbcPath.Should().Be("changed.dbc",
+                        "确认退出后才捕获 HIL 面板状态");
+                }
+                finally
+                {
+                    if (shell.IsVisible) shell.Close();
+                }
+            }
+            finally { if (File.Exists(storePath)) File.Delete(storePath); }
+        });
+    }
+
+    [Fact]
+    public void EcuEditor_Close_Resets_Only_After_Confirmed_Removal()
+    {
+        RunSta(() =>
+        {
+            var editor = new EcuScriptEditorViewModel(
+                Substitute.For<IFileDialogService>(),
+                Substitute.For<IMessageBoxPrompt>(),
+                NullLogger<EcuScriptEditorViewModel>.Instance);
+            editor.EditorText = "dirty";
+            var shellVm = AppShellViewModelTests.NewVm(ecuEditorVm: editor);
+            var shell = NewShell(NewStore(), shellVm);
+            try
+            {
+                ShowShell(shell);
+                shellVm.ShowEcuScriptEditorCommand.Execute(null);
+                Pump();
+                shell.ViewController!.StateOf("ecu.editor").Should().Be(ViewInstanceState.Visible);
+                FindAnchorable(shell.MainDock, "ecu.editor").Title.Should()
+                    .Be("ECU 脚本编辑器");
+
+                shell.ViewController.TryClose("ecu.editor", (_, _) => false)
+                    .Should().BeFalse("用户取消确认");
+                editor.EditorText.Should().Be("dirty", "取消关闭不得清空内容");
+
+                shell.ViewController.TryClose("ecu.editor", (_, _) => true)
+                    .Should().BeTrue();
+                editor.EditorText.Should().Be("", "确认并成功移除后才 Reset");
+                editor.HasUnsavedChanges.Should().BeFalse();
+            }
+            finally { shell.Close(); }
+        });
+    }
 
     // ---- 第 6 批：MultiFrame 浮动/后台语义、Bench 移动锁回与关闭 ----
 

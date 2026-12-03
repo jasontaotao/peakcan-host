@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
 using Microsoft.Web.WebView2.Core;
+using PeakCan.Host.App.Services.HilPanel;
 using PeakCan.Host.App.ViewModels;
 
 namespace PeakCan.Host.App.Views;
@@ -14,7 +15,17 @@ public partial class HilView : UserControl
 {
     private HilViewModel? _vm;
     private bool _isLoaded;
+    private bool _panelStateApplied;
     private string? _webView2Error;
+
+    /// <summary>
+    /// HIL 面板状态的独立持久化（第 7 批从 HilWindow 迁入）。目录工厂注入；
+    /// null 时不持久化（单元测试/设计器）。
+    /// </summary>
+    public HilPanelStateStore? PanelStateStore { get; set; }
+
+    /// <summary>测试接缝：只应在首次挂载时 +1；移动/停回不得重复 Apply。</summary>
+    internal int PanelStateApplyCountForTest { get; private set; }
 
     public HilView()
     {
@@ -31,6 +42,18 @@ public partial class HilView : UserControl
         _vm.PropertyChanged += OnVmPropertyChanged;
         UpdateReportPanel();
         _vm.RefreshAvailableChannels();
+
+        // 面板状态只在首次挂载时应用一次：移动/浮动会触发 Unloaded→Loaded，
+        // 重复 Apply 会把用户刚改的路径覆盖成磁盘旧值（第 7 批）。
+        if (PanelStateStore is not null && !_panelStateApplied)
+        {
+            await PanelStateStore.LoadAsync(default);
+            if (!_isLoaded || _vm is null) return;
+            _vm.ApplyPanelState(PanelStateStore.Get());
+            _vm.LoadHistory();
+            _panelStateApplied = true;
+            PanelStateApplyCountForTest++;
+        }
 
         try
         {
@@ -53,6 +76,10 @@ public partial class HilView : UserControl
         _isLoaded = false;
         if (_vm is not null)
             _vm.PropertyChanged -= OnVmPropertyChanged;
+        // 只在成功应用过状态后才写回：首次异步加载未完成就被卸载时，
+        // 当前 VM 还是默认值，写回会覆盖磁盘上的用户配置。
+        if (_panelStateApplied && PanelStateStore is not null && DataContext is HilViewModel panelVm)
+            PanelStateStore.Set(panelVm.CapturePanelState());
     }
 
     private void OnVmPropertyChanged(object? sender, PropertyChangedEventArgs e)

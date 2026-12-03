@@ -85,17 +85,35 @@ internal static class MeasurementParticipantFactory
                 stop: _ => d.Bench.StopAllGroupsAsync(),
                 stateSource: d.Bench, activePropertyNames: [nameof(BenchPanelViewModel.IsRunning)]),
 
+            // 第 7 批：脚本/HIL 的 Stop 是异步请求。等待真实执行任务收尾（有界），
+            // 超时交给 recheckActiveAfterStop 报 PartiallyStopped，不得立即谎报已停止。
             new MeasurementParticipant(
                 "script", "脚本", stopOrder: 1,
                 isActive: () => d.ScriptEngine.IsRunning,
-                stop: _ => { d.ScriptEngine.Stop(); return Task.CompletedTask; },
-                stateSource: d.ScriptVm, activePropertyNames: [nameof(ScriptViewModel.IsRunning)]),
+                stop: async _ =>
+                {
+                    d.ScriptVm.RequestStop();
+                    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                    try { await d.ScriptEngine.WaitForCompletionAsync(timeout.Token); }
+                    catch (OperationCanceledException) { /* 超时：由活动真值复核报部分停止 */ }
+                },
+                stateSource: d.ScriptVm, recheckActiveAfterStop: true,
+                activePropertyNames: [nameof(ScriptViewModel.IsRunning)]),
 
             new MeasurementParticipant(
                 "hil.run", "HIL 运行", stopOrder: 1,
                 isActive: () => d.Hil.IsRunning,
-                stop: _ => { d.Hil.StopCommand.Execute(null); return Task.CompletedTask; },
-                stateSource: d.Hil, activePropertyNames: [nameof(HilViewModel.IsRunning)]),
+                stop: async ct =>
+                {
+                    d.Hil.StopCommand.Execute(null);
+                    if (d.Hil.RunCommand.ExecutionTask is { } task)
+                    {
+                        try { await task.WaitAsync(TimeSpan.FromSeconds(5), ct); }
+                        catch (TimeoutException) { /* 超时：部分停止 */ }
+                    }
+                },
+                stateSource: d.Hil, recheckActiveAfterStop: true,
+                activePropertyNames: [nameof(HilViewModel.IsRunning)]),
 
             // HIL 试运行：StopCommand 只 cancel _runCts（正式运行），对试运行无效——
             // 试运行用的是 AsyncRelayCommand 自己的 CancellationToken。
@@ -104,8 +122,17 @@ internal static class MeasurementParticipantFactory
             new MeasurementParticipant(
                 "hil.trial", "HIL 试运行", stopOrder: 1,
                 isActive: () => d.Hil.IsTrialing,
-                stop: _ => { d.Hil.TrialRunEnvironmentCommand.Cancel(); return Task.CompletedTask; },
-                stateSource: d.Hil, activePropertyNames: [nameof(HilViewModel.IsTrialing)]),
+                stop: async ct =>
+                {
+                    d.Hil.TrialRunEnvironmentCommand.Cancel();
+                    if (d.Hil.TrialRunEnvironmentCommand.ExecutionTask is { } task)
+                    {
+                        try { await task.WaitAsync(TimeSpan.FromSeconds(5), ct); }
+                        catch (TimeoutException) { /* 超时：部分停止 */ }
+                    }
+                },
+                stateSource: d.Hil, recheckActiveAfterStop: true,
+                activePropertyNames: [nameof(HilViewModel.IsTrialing)]),
 
             new MeasurementParticipant(
                 "uds.testerpresent", "TesterPresent 保活", stopOrder: 1,

@@ -16,6 +16,11 @@ public sealed partial class ScriptViewModel
     //
     // [RelayCommand] attributes MUST travel with their methods.
 
+    private bool _stopRequested;
+
+    /// <summary>脚本引擎的服务真值（含取消请求后、任务真正收尾前的窗口）。</summary>
+    public bool IsEngineRunning => _engine.IsRunning;
+
     /// <summary>Run the current script.</summary>
     [RelayCommand(CanExecute = nameof(CanRun))]
     private async Task RunAsync()
@@ -23,6 +28,7 @@ public sealed partial class ScriptViewModel
         if (string.IsNullOrWhiteSpace(ScriptText)) return;
 
         IsRunning = true;
+        _stopRequested = false;
         StatusText = "Running...";
         OutputLines.Clear();
 
@@ -30,7 +36,12 @@ public sealed partial class ScriptViewModel
         {
             var result = await _engine.RunAsync(ScriptText).ConfigureAwait(true);
 
-            if (result.Success)
+            if (_stopRequested)
+            {
+                StatusText = "Stopped";
+                LogScriptStopped(_logger);
+            }
+            else if (result.Success)
             {
                 StatusText = "Completed";
                 LogScriptCompleted(_logger);
@@ -48,21 +59,30 @@ public sealed partial class ScriptViewModel
         }
         finally
         {
+            _stopRequested = false;
             IsRunning = false;
         }
     }
 
-    private bool CanRun() => !IsRunning;
+    // 第 7 批：Stop 只是请求，不能提前把 IsRunning 翻 false。
+    // 引擎任务可能仍在收尾；CanRun 同时看引擎真值，防止后台未退出时重入。
+    private bool CanRun() => !IsRunning && !_engine.IsRunning;
+
+    /// <summary>
+    /// 发出停止请求。可在关闭视图/全局 Stop 时直接调用；不阻塞 UI，
+    /// 也不提前改写 IsRunning（由 RunAsync 的 finally 负责）。
+    /// </summary>
+    public void RequestStop()
+    {
+        if (!_engine.IsRunning) return;
+        _stopRequested = true;
+        _engine.Stop();
+        StatusText = "正在停止...";
+    }
 
     /// <summary>Stop the running script.</summary>
     [RelayCommand(CanExecute = nameof(CanStop))]
-    private void Stop()
-    {
-        _engine.Stop();
-        StatusText = "Stopped";
-        IsRunning = false;
-        LogScriptStopped(_logger);
-    }
+    private void Stop() => RequestStop();
 
-    private bool CanStop() => IsRunning;
+    private bool CanStop() => IsRunning || _engine.IsRunning;
 }

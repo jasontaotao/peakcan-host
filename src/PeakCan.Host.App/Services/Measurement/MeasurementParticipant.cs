@@ -17,6 +17,7 @@ internal sealed class MeasurementParticipant : IMeasurementParticipant
     private readonly Func<CancellationToken, Task<StartOutcome?>>? _start;
     private readonly INotifyPropertyChanged? _stateSource;
     private readonly string[] _activePropertyNames;
+    private readonly bool _recheckActiveAfterStop;
 
     public MeasurementParticipant(
         string participantId,
@@ -28,6 +29,7 @@ internal sealed class MeasurementParticipant : IMeasurementParticipant
         string? stopConfirmation = null,
         Func<CancellationToken, Task<StartOutcome?>>? start = null,
         INotifyPropertyChanged? stateSource = null,
+        bool recheckActiveAfterStop = false,
         params string[] activePropertyNames)
     {
         ParticipantId = participantId ?? throw new ArgumentNullException(nameof(participantId));
@@ -37,6 +39,7 @@ internal sealed class MeasurementParticipant : IMeasurementParticipant
         _stop = stop ?? throw new ArgumentNullException(nameof(stop));
         HasResidualAfterStop = hasResidualAfterStop;
         StopConfirmation = stopConfirmation;
+        _recheckActiveAfterStop = recheckActiveAfterStop;
         _start = start;
         _stateSource = stateSource;
         _activePropertyNames = activePropertyNames;
@@ -72,6 +75,15 @@ internal sealed class MeasurementParticipant : IMeasurementParticipant
         {
             // 不得吞异常后报成功（总 spec §6.3）。原因带给用户。
             return new StopOutcome(ParticipantId, DisplayName, StopStatus.Failed, ex.Message);
+        }
+
+        // 第 7 批：异步任务（脚本/HIL）取消后可能仍在收尾。以活动真值复核，
+        // 不得把「已发取消请求」汇成「已停止」（总 spec §6.3 三态内表达）。
+        if (_recheckActiveAfterStop && _isActive())
+        {
+            return new StopOutcome(
+                ParticipantId, DisplayName, StopStatus.PartiallyStopped,
+                "任务仍在收尾，已发取消请求");
         }
 
         return new StopOutcome(

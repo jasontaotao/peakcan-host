@@ -131,6 +131,12 @@ public partial class ScriptView : UserControl
     internal void RaiseLoadedForTesting() => OnLoaded(this, new RoutedEventArgs());
     internal void RaiseUnloadedForTesting() => OnUnloaded(this, new RoutedEventArgs());
 
+    /// <summary>
+    /// 第 7 批：脚本视图导航次数接缝。浮动/停回不得重新 NavigateToString
+    /// （会重建整页 DOM、丢光标/选区/撤销历史）。
+    /// </summary>
+    internal int NavigationCountForTest { get; private set; }
+
     // v1.2.12 PATCH Item 7: wrap WebView2 init + NavigateToString in
     // try/catch. A missing or broken WebView2 Evergreen Runtime used to
     // throw into the async void sink and bubble up to
@@ -206,6 +212,7 @@ public partial class ScriptView : UserControl
             _navigationPending = true;
             try
             {
+                NavigationCountForTest++;
                 EditorWebView.NavigateToString(ScriptEditorHtml.Build(_viewModel.ScriptText));
             }
             catch

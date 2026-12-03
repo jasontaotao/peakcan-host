@@ -19,14 +19,14 @@ public sealed class WorkspaceDockLayoutBuilderTests
     {
         // 2a：Signal 拆成 data/graphics 两项（子 spec §4.2.1）。
         // 4b：UDS 一族 6 个视图全部停靠在主区域。
-        "trace", "dbc", "replay", "script", "send", "signal.data", "signal.graphics", "stats",
+        "trace", "dbc", "replay", "send", "signal.data", "signal.graphics", "stats",
         "record",
         "uds.session", "uds.did", "uds.routine", "uds.dtc", "uds.flash", "uds.logAnalysis",
     };
 
     // Floating 视图注册在目录里，但不进入默认骨架；目录断言与树断言必须分开。
     private static readonly string[] ExpectedRegisteredIds =
-        [.. ExpectedDockedIds, "multiframe"];
+        [.. ExpectedDockedIds, "multiframe", "script", "hil", "ecu.editor"];
 
     [Fact]
     public void Catalog_Registers_All_Eight_Docked_Views()
@@ -131,7 +131,7 @@ public sealed class WorkspaceDockLayoutBuilderTests
         var mainTabs = split.First.Should().BeOfType<DockTabs>().Which;
         // 4b：UDS 六项 MenuOrder 80..85，全部并入主区域标签组，排在既有四项之后。
         mainTabs.ViewInstanceIds.Should().Equal(
-            "trace", "dbc", "replay", "script",
+            "trace", "dbc", "replay",
             "uds.session", "uds.did", "uds.routine", "uds.dtc", "uds.flash", "uds.logAnalysis");
 
         var rightTabs = split.Second.Should().BeOfType<DockTabs>().Which;

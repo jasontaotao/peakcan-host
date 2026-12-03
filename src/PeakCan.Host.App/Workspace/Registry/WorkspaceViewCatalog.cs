@@ -59,9 +59,33 @@ public static class WorkspaceViewCatalog
         registry.Register(new ViewDescriptor(
             "script", "脚本", WorkspaceDockLayoutBuilder.MainCategory,
             ViewCapability.Offline | ViewCapability.Write,
-            ViewInstancePolicy.Single, DefaultPlacement.Docked,
+            // 第 7 批：总 spec §9.3 要求 Script 默认浮动；首次打开时由控制器 Detach。
+            ViewInstancePolicy.Single, DefaultPlacement.Floating,
             _ => new ViewInstance(new ScriptView { DataContext = shell.ScriptViewModel }, shell.ScriptViewModel),
             MenuOrder: 40));
+
+        // ---- 第 7 批：HIL / ECU 编辑器最终接入（§9.3：默认浮动、可停靠）。----
+        registry.Register(new ViewDescriptor(
+            "hil", "HIL 测试", WorkspaceDockLayoutBuilder.MainCategory,
+            ViewCapability.Online | ViewCapability.Write,
+            ViewInstancePolicy.Single, DefaultPlacement.Floating,
+            _ => new ViewInstance(
+                new HilView
+                {
+                    DataContext = shell.HilPanel,
+                    PanelStateStore = shell.HilPanelStateStore,
+                },
+                shell.HilPanel),
+            MenuOrder: 46));
+
+        registry.Register(new ViewDescriptor(
+            "ecu.editor", "ECU 脚本编辑器", WorkspaceDockLayoutBuilder.MainCategory,
+            ViewCapability.Offline | ViewCapability.ReadOnly,
+            ViewInstancePolicy.Single, DefaultPlacement.Floating,
+            _ => new ViewInstance(
+                new EcuScriptEditorView { DataContext = shell.EcuEditor },
+                shell.EcuEditor),
+            MenuOrder: 47));
 
         // ---- 右栏（右列）。----
         registry.Register(new ViewDescriptor(

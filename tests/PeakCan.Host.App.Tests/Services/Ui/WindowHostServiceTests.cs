@@ -108,9 +108,9 @@ public sealed class WindowHostServiceTests : IDisposable
         RunSta(() =>
         {
             var host = new WindowHostService();
-            var first = host.Show(WindowKey.Hil, () => new Window())!;
+            var first = host.Show(WindowKey.MultiFrame, () => new Window())!;
 
-            var second = host.Show(WindowKey.Hil, () => new Window())!;
+            var second = host.Show(WindowKey.MultiFrame, () => new Window())!;
 
             second.Should().BeSameAs(first);
             host.OpenWindows.Should().HaveCount(1);
@@ -123,14 +123,14 @@ public sealed class WindowHostServiceTests : IDisposable
         RunSta(() =>
         {
             var host = new WindowHostService();
-            var win = host.Show(WindowKey.Hil, () => new Window())!;
+            var win = host.Show(WindowKey.MultiFrame, () => new Window())!;
             host.OpenWindows.Should().HaveCount(1);
 
             win.Close();
 
             host.OpenWindows.Should().BeEmpty();
             // Closed-reset: a subsequent Show builds a fresh window.
-            var win2 = host.Show(WindowKey.Hil, () => new Window())!;
+            var win2 = host.Show(WindowKey.MultiFrame, () => new Window())!;
             win2.Should().NotBeSameAs(win);
         });
     }
@@ -141,12 +141,12 @@ public sealed class WindowHostServiceTests : IDisposable
         RunSta(() =>
         {
             var host = new WindowHostService();
-            host.Show(WindowKey.Hil, () => new Window());
             host.Show(WindowKey.MultiFrame, () => new Window());
+            host.Show(WindowKey.BenchPanel, () => new Window());
 
             host.OpenWindows.Should().HaveCount(2);
             host.OpenWindows.Select(e => e.Key)
-                .Should().BeEquivalentTo(new[] { WindowKey.Hil, WindowKey.MultiFrame });
+                .Should().BeEquivalentTo(new[] { WindowKey.MultiFrame, WindowKey.BenchPanel });
         });
     }
 
@@ -190,9 +190,9 @@ public sealed class WindowHostServiceTests : IDisposable
         RunSta(() =>
         {
             var host = new WindowHostService();
-            var win = host.Show(WindowKey.Hil, () => new Window());
+            var win = host.Show(WindowKey.MultiFrame, () => new Window());
             win.Should().NotBeNull();
-            var entry = host.OpenWindows.Single(e => e.Key == WindowKey.Hil);
+            var entry = host.OpenWindows.Single(e => e.Key == WindowKey.MultiFrame);
             win!.IsVisible.Should().BeFalse("Show 只建窗口并登记菜单项，显示由调用方负责");
 
             entry.ActivateCommand.Execute(null);
@@ -210,10 +210,10 @@ public sealed class WindowHostServiceTests : IDisposable
         RunSta(() =>
         {
             var store = new WindowStateStore(NullLogger<WindowStateStore>.Instance, TempPath());
-            store.Set(WindowKey.Hil, new WindowStateDto(50, 60, 1100, 700, "Normal"));
+            store.Set(WindowKey.MultiFrame, new WindowStateDto(50, 60, 1100, 700, "Normal"));
             var win = new Window();
 
-            WindowHostService.ApplyStoredState(win, WindowKey.Hil, store);
+            WindowHostService.ApplyStoredState(win, WindowKey.MultiFrame, store);
 
             win.Width.Should().Be(1100);
             win.Height.Should().Be(700);
@@ -229,7 +229,7 @@ public sealed class WindowHostServiceTests : IDisposable
             var store = new WindowStateStore(NullLogger<WindowStateStore>.Instance, TempPath());
             var win = new Window { Width = 500, Height = 400 };
 
-            WindowHostService.ApplyStoredState(win, WindowKey.Hil, store);
+            WindowHostService.ApplyStoredState(win, WindowKey.MultiFrame, store);
 
             win.Width.Should().Be(500);
             win.Height.Should().Be(400);
@@ -243,7 +243,7 @@ public sealed class WindowHostServiceTests : IDisposable
         {
             var store = new WindowStateStore(NullLogger<WindowStateStore>.Instance, TempPath());
             var host = new WindowHostService(store);
-            var win = host.Show(WindowKey.Hil, () => new Window())!;
+            var win = host.Show(WindowKey.MultiFrame, () => new Window())!;
             win.Width = 900;
             win.Height = 640;
             win.Left = 20;
@@ -251,7 +251,7 @@ public sealed class WindowHostServiceTests : IDisposable
 
             win.Close();
 
-            var state = store.Get(WindowKey.Hil);
+            var state = store.Get(WindowKey.MultiFrame);
             state.Should().NotBeNull("closing a cached window must persist its geometry");
             state!.Width.Should().Be(900);
             state.Height.Should().Be(640);
@@ -299,10 +299,10 @@ public sealed class WindowHostServiceTests : IDisposable
                 WindowState = WindowState.Maximized,
             };
 
-            WindowHostService.SaveState(win1, WindowKey.Hil, store);
+            WindowHostService.SaveState(win1, WindowKey.MultiFrame, store);
 
             var win2 = new Window();
-            WindowHostService.ApplyStoredState(win2, WindowKey.Hil, store);
+            WindowHostService.ApplyStoredState(win2, WindowKey.MultiFrame, store);
 
             win2.Width.Should().Be(800);
             win2.Height.Should().Be(600);

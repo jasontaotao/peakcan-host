@@ -59,6 +59,18 @@ public sealed partial class ScriptEngine : IDisposable
     }
 
     /// <summary>
+    /// 等待当前执行任务结束（第 7 批：全局 Stop / 关闭确认后需要知道真实
+    /// 收尾，而不是只发取消）。没有任务时立即完成；不改变 V8 生命周期。
+    /// 超时由调用方传入的 <paramref name="ct"/> 控制。
+    /// </summary>
+    public Task WaitForCompletionAsync(CancellationToken ct)
+    {
+        Task? task;
+        lock (_lock) task = _executionTask;
+        return task is null ? Task.CompletedTask : task.WaitAsync(ct);
+    }
+
+    /// <summary>
     /// Back-compat constructor. Equivalent to passing
     /// <see cref="ScriptEngineOptions.Default"/>; delegates to the
     /// 6-arg ctor so existing callers and tests see no behavior change.

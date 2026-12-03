@@ -127,7 +127,7 @@ public sealed class WindowStateStoreTests : IDisposable
         // Arrange
         var store = NewStore(NewPath());
         store.Set(WindowKey.TraceViewer, new WindowStateDto(1, 2, 1100, 700, "Normal"));
-        store.Set(WindowKey.Hil, new WindowStateDto(3, 4, 900, 600, "Normal"));
+        store.Set(WindowKey.MultiFrame, new WindowStateDto(3, 4, 900, 600, "Normal"));
 
         // Act — overwrite TraceViewer, leave Hil untouched.
         store.Set(WindowKey.TraceViewer, new WindowStateDto(5, 6, 1150, 720, "Maximized"));
@@ -135,7 +135,7 @@ public sealed class WindowStateStoreTests : IDisposable
         // Assert
         store.Get(WindowKey.TraceViewer).Should().BeEquivalentTo(
             new WindowStateDto(5, 6, 1150, 720, "Maximized"));
-        store.Get(WindowKey.Hil).Should().BeEquivalentTo(
+        store.Get(WindowKey.MultiFrame).Should().BeEquivalentTo(
             new WindowStateDto(3, 4, 900, 600, "Normal"));
     }
 

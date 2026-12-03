@@ -17,7 +17,8 @@ public class NoRawColorGuardTests
     {
         "AppShell.xaml",
         "Views/DbcTreePickerWindow.xaml", "Views/DbcView.xaml",
-        "Views/HilView.xaml", "Views/RecordView.xaml", "Views/ReplayView.xaml",
+        "Views/HilView.xaml", "Views/EcuScriptEditorView.xaml",
+        "Views/RecordView.xaml", "Views/ReplayView.xaml",
         "Views/ScriptView.xaml", "Views/SendView.xaml",
         // 2a：SignalView 拆成 graphics/data 两个视图（子 spec §4.2.1），两者都必须纳入守卫。
         "Views/SignalDataView.xaml", "Views/SignalGraphicsView.xaml",
@@ -26,7 +27,6 @@ public class NoRawColorGuardTests
         "Views/Bench/BenchPanelView.xaml",
         "Views/TraceViewerViewChatPanel.xaml",
         "Windows/ConnectionSettingsWindow.xaml",
-        "Windows/EcuScriptEditorWindow.xaml",
         "Windows/MultiFrameSendWindow.xaml",
         // 4b：UdsWindow 拆成 6 个工作区视图，守卫随之转到新文件上。
         "Views/Uds/UdsSessionView.xaml", "Views/Uds/UdsDidView.xaml",

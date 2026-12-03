@@ -205,6 +205,10 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
     /// </summary>
     internal bool IsClosing { get; set; }
 
+    // 第 7 批：恢复持久化索引时暂停「索引 → 激活」桥，避免旧存档指向
+    // Floating 脚本时在启动阶段凭空物化一个浮动窗口。
+    private bool _suppressTabIndexActivation;
+
     /// <summary>
     /// 退出确认用的弹窗通道。生产 DI 在 <c>WindowAndHostedServicesFlow</c> 注入
     /// 单例；默认真实现且**永不为 null**——没注入就静默放行退出，等于把最后一道门
@@ -218,11 +222,19 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
         // 在跑的刷写会被取消、ECU 可能停在编程会话；脚本页里未保存的草稿也会随进程
         // 消失。先问，再置闩锁——用户点「否」时本次关闭被取消、级联不会发生，
         // IsClosing 也就不该点亮。
-        if (ShouldCancelExit(Prompt, IsFlashingNow(), HasUnsavedScriptNow(), this))
+        var exitRisks = new ExitRisks(
+            Flashing: IsFlashingNow(),
+            UnsavedScript: HasUnsavedScriptNow(),
+            ScriptRunning: IsScriptRunningNow(),
+            HilRunning: IsHilRunningNow(),
+            HilTrialing: IsHilTrialingNow(),
+            UnsavedEcuEditor: HasUnsavedEcuEditorNow());
+        if (ShouldCancelExit(Prompt, exitRisks, this))
         {
             e.Cancel = true;
             return;
         }
+
         // 2 s 防抖窗口内的最后几个字还没落盘，这里补一次。**必须放在置闩锁之前**：
         // 下面可能弹模态框，模态框会泵消息，排在 Background 的"复位回调"会提前执行，
         // 在用户还在做决定时就把 IsClosing 清掉——级联关子窗口时那道"假选择"
@@ -238,6 +250,18 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
             e.Cancel = true;
             return;
         }
+
+        // 第 7 批：所有退出确认都通过后才捕获 HIL 面板状态。两个取消路径
+        // （风险确认 / 草稿写失败）都已 return，应用仍在运行，不得提前写盘；
+        // 只在该视图已物化（Visible/Hidden）时写，避免用空字段覆盖用户配置。
+        if (DataContext is AppShellViewModel hilShell
+            && hilShell.HilPanelStateStore is { } hilStateStore
+            && _viewController is { } vc
+            && vc.StateOf("hil") is ViewInstanceState.Visible or ViewInstanceState.Hidden)
+        {
+            hilStateStore.Set(hilShell.HilPanel.CapturePanelState());
+        }
+
         // 退出级联会接着关闭二级窗口；先置位，让它们跳过"关窗会中断刷写"的确认
         // （那时候点「否」也救不回刷写，只会给用户一个假的选择）。
         IsClosing = true;
@@ -301,29 +325,60 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
     private bool HasUnsavedScriptNow()
         => DataContext is AppShellViewModel shell && shell.HasUnsavedScript;
 
+    private bool IsScriptRunningNow()
+        => DataContext is AppShellViewModel shell && shell.ScriptViewModel.IsEngineRunning;
+
+    private bool IsHilRunningNow()
+        => DataContext is AppShellViewModel shell && shell.HilPanel.IsRunning;
+
+    private bool IsHilTrialingNow()
+        => DataContext is AppShellViewModel shell && shell.HilPanel.IsTrialing;
+
+    private bool HasUnsavedEcuEditorNow()
+        => DataContext is AppShellViewModel shell && shell.EcuEditor.HasUnsavedChanges;
+
+    /// <summary>退出风险集合（第 7 批把参数从两个扩成显式集合）。</summary>
+    internal sealed record ExitRisks(
+        bool Flashing,
+        bool UnsavedScript,
+        bool ScriptRunning,
+        bool HilRunning,
+        bool HilTrialing,
+        bool UnsavedEcuEditor);
+
     /// <summary>
     /// 退出前的危险任务确认。<c>Closing</c> 不能 await，所以必须走同步
     /// <see cref="IMessageBoxPrompt.Confirm"/>——在 UI 线程上阻塞等异步
     /// <c>ShowAsync</c> 会和 dispatcher 互等死锁（与子窗口关窗拦截同一理由）。
-    /// 一次列出**所有**在进行的任务（刷写 / 未保存的脚本），与断开确认的写法一致。
+    /// 一次列出**所有**在进行的任务，与断开确认的写法一致。
     /// 都没有时直接放行：每次退出都弹一次，用户会条件反射点「是」。
     /// </summary>
     /// <returns><c>true</c> = 取消本次退出。</returns>
     internal static bool ShouldCancelExit(
-        IMessageBoxPrompt prompt, bool isFlashing, bool hasUnsavedScript, Window? owner)
+        IMessageBoxPrompt prompt, ExitRisks risks, Window? owner)
     {
         ArgumentNullException.ThrowIfNull(prompt);
-        if (!isFlashing && !hasUnsavedScript) return false;
+        ArgumentNullException.ThrowIfNull(risks);
 
-        var risks = new List<string>(2);
-        if (isFlashing)
-            risks.Add("• 正在刷写：退出会让刷写中途失败，ECU 可能停留在编程会话，严重时无法启动。");
-        if (hasUnsavedScript)
-            risks.Add("• 脚本页有未保存的改动：退出后会保留为草稿，但没有写入原文件。");
+        var lines = new List<string>(6);
+        if (risks.Flashing)
+            lines.Add("• 正在刷写：退出会让刷写中途失败，ECU 可能停留在编程会话，严重时无法启动。");
+        if (risks.UnsavedScript)
+            lines.Add("• 脚本页有未保存的改动：退出后会保留为草稿，但没有写入原文件。");
+        if (risks.ScriptRunning)
+            lines.Add("• 脚本正在运行：退出会中止执行。");
+        if (risks.HilRunning)
+            lines.Add("• HIL 正在运行：退出会中止当前运行。");
+        if (risks.HilTrialing)
+            lines.Add("• HIL 正在试运行：退出会中止试运行。");
+        if (risks.UnsavedEcuEditor)
+            lines.Add("• ECU 脚本编辑器有未保存的修改：退出会丢失这些内容。");
+
+        if (lines.Count == 0) return false;
 
         return !prompt.Confirm(
             "确认退出",
-            "当前有进行中的任务：\n\n" + string.Join("\n", risks) + "\n\n仍要退出吗？",
+            "当前有进行中的任务：\n\n" + string.Join("\n", lines) + "\n\n仍要退出吗？",
             owner);
     }
 
@@ -347,18 +402,33 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
         // 有快照时快照自己的比例才是真相，不能再被旧字段覆盖。
         // 先恢复可见子集与密度，再选中标签：恢复可见性会把选中项从隐藏页移走，
         // 顺序反了会先落到隐藏页、再被兜底逻辑跳一次（状态栏多一条无谓提示）。
-        shell.RestoreVisibleMainTabs(s.VisibleMainTabs);
-        shell.IsCompactTables = s.CompactTables;
-        shell.SelectedMainTabIndex = s.SelectedMainTabIndex;
-        shell.SelectedRightTabIndex = s.SelectedRightTabIndex;
+        // 第 7 批：恢复索引期间暂停索引→激活桥；否则旧存档指向 Floating 脚本
+        // 时，给 SelectedMainTabIndex 赋值就会物化一个浮动脚本窗口。
+        _suppressTabIndexActivation = true;
+        try
+        {
+            shell.RestoreVisibleMainTabs(s.VisibleMainTabs);
+            shell.IsCompactTables = s.CompactTables;
+            shell.SelectedMainTabIndex = s.SelectedMainTabIndex;
+            shell.SelectedRightTabIndex = s.SelectedRightTabIndex;
+        }
+        finally
+        {
+            _suppressTabIndexActivation = false;
+        }
+
         // Task 8（评审 C9）：换壳后这一选中索引不再由 TabControl 驱动视觉。
         // 按恢复后的选中项显式激活停靠树里的对应视图，否则重启会停在首个视图上。
+        // 第 7 批：只激活「树里已存在」或「默认 Docked」的视图；Floating 视图
+        // （script/hil/ecu.editor）必须由用户显式菜单/Ctrl+4 打开。
         // 越界保护：坏 layout.json 时 SelectedMainTabIndex 已由 OnSelectedMainTabIndexChanged
         // 兜底回 0，这里仍再查一次，避免在任何异常数据上索引越界。
         var restoredIndex = shell.SelectedMainTabIndex;
         if (restoredIndex >= 0 && restoredIndex < shell.MainTabs.Count)
         {
-            ActivateMainView(shell.MainTabs[restoredIndex].ViewTypeId);
+            var restoredTypeId = shell.MainTabs[restoredIndex].ViewTypeId;
+            if (IsViewInCurrentDockTree(restoredTypeId) || IsDockedByDefault(restoredTypeId))
+                ActivateMainView(restoredTypeId);
         }
     }
 
@@ -599,7 +669,13 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
     private void EnsureMainViewActivated()
     {
         if (DataContext is not AppShellViewModel shell || MainDock.Layout is null) return;
-        if (MainDock.Layout.Descendents().OfType<LayoutAnchorable>().Any(a => a.IsActive)) return;
+        // 第 7 批：只把主区域 anchor 视为「已点亮」。恢复右栏索引时右栏
+        // anchor 可能已 active；若这里一并算作有激活视图，主区域会保持空白。
+        if (MainDock.Layout.Descendents().OfType<LayoutAnchorable>()
+            .Any(a => a.IsActive
+                      && a.ContentId is { } id
+                      && _viewController?.IsRightPanelView(id) != true))
+            return;
 
         var firstVisible = FirstVisibleMainViewId(shell);
         if (firstVisible is not null) ActivateMainView(firstVisible);
@@ -886,6 +962,15 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
     {
         var typeId = _viewController?.ResolveTypeId(viewInstanceId);
 
+        // 7：ECU 编辑器只在宿主真正移除成功后结束会话。放在 DomainStop 阶段
+        // 会在 Close 抛错但视图仍附着时提前清空内容（§2.4）。
+        if (string.Equals(typeId, "ecu.editor", StringComparison.Ordinal))
+        {
+            if (DataContext is AppShellViewModel shellVm)
+                shellVm.EcuEditor.Reset();
+            return;
+        }
+
         if (string.Equals(typeId, "trace", StringComparison.Ordinal))
         {
             if (_tracePublishers.Remove(viewInstanceId, out var publisher)) publisher.Dispose();
@@ -931,6 +1016,9 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
         // 6b：活动视图变化是用户点录制标签等路径的回写点。必须放在右栏早退之前，
         // 因为 record 正是右栏视图。
         SyncRecordingPanelOpenFromController();
+
+        // 7：页面快捷键分派要覆盖右栏/浮动视图；顶部数据来源仍只由主区域更新。
+        shell.SetActivePageView(instanceId);
 
         // 右栏：忽略（保留上一个主区域来源），不清空。
         if (instanceId is not null && _viewController?.IsRightPanelView(instanceId) == true) return;
@@ -1038,6 +1126,8 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
             {
                 if (anchorable.ContentId is not { Length: > 0 } id) continue;
                 if (_viewController?.ResolveTypeId(id) is not { } typeId) continue;
+                // 右栏视图不是主区域兜底候选。
+                if (_viewController.IsRightPanelView(id)) continue;
                 if (!IsMainViewVisible(shell, typeId)) continue;
                 return id;
             }
@@ -1047,11 +1137,32 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
         {
             var tab = shell.MainTabs[i];
             if (!tab.IsVisible) continue;
-            if (_viewRegistry?.TryGet(tab.ViewTypeId, out _) == true) return tab.ViewTypeId;
+            if (_viewRegistry?.TryGet(tab.ViewTypeId, out _) != true) continue;
+            // 第 7 批：Floating/Hidden 视图不是启动激活候选，避免空工作区
+            // 被浮动脚本兜底弹出。
+            if (!IsDockedByDefault(tab.ViewTypeId)) continue;
+            return tab.ViewTypeId;
         }
 
         return null;
     }
+
+    private bool IsViewInCurrentDockTree(string viewTypeId)
+    {
+        if (MainDock.Layout is null) return false;
+        foreach (var anchorable in MainDock.Layout.Descendents().OfType<LayoutAnchorable>())
+        {
+            if (anchorable.ContentId is not { Length: > 0 } id) continue;
+            if (string.Equals(_viewController?.ResolveTypeId(id), viewTypeId, StringComparison.Ordinal))
+                return true;
+        }
+        return false;
+    }
+
+    private bool IsDockedByDefault(string viewTypeId)
+        => _viewRegistry?.TryGet(viewTypeId, out var descriptor) == true
+           && descriptor is not null
+           && descriptor.DefaultPlacement == DefaultPlacement.Docked;
 
     /// <summary>
     /// 从骨架里移除已隐藏（持久化偏好）的主标签 anchorable。停靠库的 <c>Hide()</c>
@@ -1183,6 +1294,7 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
 
         if (e.PropertyName == nameof(AppShellViewModel.SelectedMainTabIndex))
         {
+            if (_suppressTabIndexActivation) return;
             var index = shell.SelectedMainTabIndex;
             if (index < 0 || index >= shell.MainTabs.Count) return;
             ActivateMainView(shell.MainTabs[index].ViewTypeId);
@@ -1193,6 +1305,9 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
         // 右侧选中项都必须改由停靠树承接，否则快捷键会静默变成空操作。
         if (e.PropertyName == nameof(AppShellViewModel.SelectedRightTabIndex))
         {
+            // 恢复期间由 EnsureRightViewActivated 统一激活，避免右栏先于
+            // 主区域点亮（第 7 批 H1）。
+            if (_suppressTabIndexActivation) return;
             var index = shell.SelectedRightTabIndex;
             if (index < 0 || index >= shell.RightTabs.Count) return;
             ActivateMainView(shell.RightTabs[index].ViewTypeId);
@@ -1516,6 +1631,12 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
 
         try
         {
+            // 第 7 批：首次物化的浮动视图由宿主新建 anchorable，标题会退回原始
+            // 实例 ID（"hil"/"script"/"ecu.editor"），脏标记桥也不认识这个新锚点。
+            // 记下是否首次创建，成功激活后补一次骨架接线。
+            var existedBefore = _viewController.StateOf(viewInstanceId)
+                is ViewInstanceState.Visible or ViewInstanceState.Hidden;
+
             _viewController.Activate(viewInstanceId);
             // 2c §3.9：激活可能刚刚物化了一个实例（恢复路径只登记映射、不建 VM，
             // VM 是首次激活时由工厂建的）。发布者必须在这里补建——只在「新建」路径
@@ -1526,6 +1647,12 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
             ReportActiveTraceInstance(viewInstanceId);
             // 6b：菜单/代码路径激活录制视图后，工具栏镜像必须跟上。
             SyncRecordingPanelOpenFromController();
+            if (!existedBefore && DataContext is AppShellViewModel shellVm)
+            {
+                // 补标题、脏标记桥与激活订阅；只对首次物化做，避免每次点标签
+                // 都重建整套订阅。
+                WireDockSkeleton(shellVm);
+            }
             return true;
         }
         catch (Exception ex)
@@ -1774,6 +1901,11 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
             "trace" => ViewClosePolicy.Hide(),
             "replay" => ViewClosePolicy.RemoveWithStopAndConfirm(),
             "script" => ViewClosePolicy.RemoveWithStopAndConfirm(),
+            // 7：HIL 关闭只收起界面，运行/试运行继续；停止走视图内 Stop/全局 Stop。
+            "hil" => ViewClosePolicy.Hide(),
+            // 7：编辑器关闭先确认；Reset 只在成功移除后由 ViewInstanceRemoved 执行，
+            // 不放在 DomainStop，避免宿主 Close 失败时丢内容。
+            "ecu.editor" => new ViewClosePolicy(CloseDestination.Remove, CloseModifier.Confirm),
             // 6b：关闭录制视图只是收起界面，绝不停录；全局 Stop 是唯一统一停止入口。
             "record" => ViewClosePolicy.Hide(),
             // 第 6 批：Bench 关闭复用旧窗口语义（停表 + 清武装 + 锁回），
@@ -1836,6 +1968,14 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
             return;
         }
 
+        // 7：脚本关闭发出停止请求。Stop 是请求语义，不在这里等待收尾；
+        // 引擎真正结束前顶部状态仍按 IsRunning 显示。
+        if (string.Equals(typeId, "script", StringComparison.Ordinal))
+        {
+            shell.ScriptViewModel.RequestStop();
+            return;
+        }
+
         if (!typeId.StartsWith("uds.", StringComparison.Ordinal)) return;
 
         StopUdsDomainForClose(shell.Uds);
@@ -1891,6 +2031,43 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
     }
 
     /// <summary>
+    /// 关闭确认理由（第 7 批）：在 UDS-only 判定之上补 Script / ECU Editor。
+    /// 纯函数，测试可直驱。
+    /// </summary>
+    internal static string? ClosePromptReasonForView(
+        string? viewTypeId,
+        bool isScriptRunning,
+        bool hasUnsavedScript,
+        bool hasUnsavedEcuEditor,
+        bool isUdsView,
+        bool isLastLiveUds,
+        bool isFlashing,
+        bool hasUnsavedTransportEdits)
+    {
+        if (string.Equals(viewTypeId, "script", StringComparison.Ordinal))
+        {
+            var risks = new List<string>(2);
+            if (isScriptRunning)
+                risks.Add("• 脚本仍在运行：关闭会请求停止脚本。");
+            if (hasUnsavedScript)
+                risks.Add("• 脚本有未保存的修改：关闭后保留为草稿，但不会写入原文件。");
+            return risks.Count == 0
+                ? null
+                : "关闭脚本视图：\n\n" + string.Join("\n", risks) + "\n\n仍要关闭吗？";
+        }
+
+        if (string.Equals(viewTypeId, "ecu.editor", StringComparison.Ordinal) && hasUnsavedEcuEditor)
+        {
+            return "ECU 脚本编辑器有未保存的修改：\n\n"
+                 + "• 关闭会丢弃这些内容，且无法恢复。\n\n"
+                 + "仍要关闭吗？";
+        }
+
+        return ClosePromptReasonForTest(
+            isUdsView, isLastLiveUds, isFlashing, hasUnsavedTransportEdits);
+    }
+
+    /// <summary>
     /// 传给 <see cref="WorkspaceViewController.TryClose"/> 的确认委托。
     /// <para>
     /// 只在「关最后一个 uds.* 且有危险」时弹框。其余情况（Replay/Script 的 Confirm 修饰）
@@ -1904,7 +2081,11 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
         var typeId = _viewController?.ResolveTypeId(viewInstanceId);
         var isUdsView = typeId?.StartsWith("uds.", StringComparison.Ordinal) == true;
 
-        var reason = ClosePromptReasonForTest(
+        var reason = ClosePromptReasonForView(
+            typeId,
+            isScriptRunning: shell.ScriptViewModel.IsEngineRunning,
+            hasUnsavedScript: shell.ScriptViewModel.HasUnsavedChanges,
+            hasUnsavedEcuEditor: shell.EcuEditor.HasUnsavedChanges,
             isUdsView: isUdsView,
             isLastLiveUds: isUdsView && IsLastLiveUdsInstance(viewInstanceId),
             isFlashing: shell.Uds.Flash.IsFlashing,
@@ -1912,10 +2093,13 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
 
         if (reason is null) return true;
 
-        return Prompt.Confirm(
-            shell.Uds.Flash.IsFlashing ? "刷写进行中" : "有未保存的编辑",
-            reason,
-            this);
+        var title = typeId switch
+        {
+            "script" => "关闭脚本视图",
+            "ecu.editor" => "关闭 ECU 编辑器",
+            _ => shell.Uds.Flash.IsFlashing ? "刷写进行中" : "有未保存的编辑",
+        };
+        return Prompt.Confirm(title, reason, this);
     }
 
     private void OnExit(object sender, RoutedEventArgs e) => Close();

@@ -437,9 +437,11 @@ public sealed class EntryBaselineReconciliationTests
             "bench", "multiframe",
             // 6b：录制从底部 Expander 迁入右栏停靠视图。
             "record",
+            // 7：HIL 与 ECU 编辑器从独立窗口迁入工作区浮动视图。
+            "hil", "ecu.editor",
         ];
         known.Should().BeEquivalentTo(expectedViewIds,
-            "生产形状的视图目录恰好是 19 个已注册视图（含 XCP、UDS 6、AI、Bench、MultiFrame、Record）");
+            "生产形状的视图目录恰好是 21 个已注册视图（含 XCP、UDS 6、AI、Bench、MultiFrame、Record、HIL、ECU Editor）");
 
         // 4b 裁决：不要求每个视图都有一条自己的入口记录。
         // UDS 6 个视图在旧外壳里共用「UDS 诊断」一个菜单 + 一个窗口，
@@ -449,7 +451,7 @@ public sealed class EntryBaselineReconciliationTests
         // 反向检查（基线指向的视图必须存在）+ Every_Catalog_View_Has_A_Menu_Entry。
         migratedViewIds.Should().Contain(
             ["dbc", "replay", "script", "send", "signal.data", "signal.graphics", "stats", "trace",
-             "xcp.realtime", "uds.session", "bench", "multiframe"],
+             "xcp.realtime", "uds.session", "bench", "multiframe", "hil", "ecu.editor"],
             "这些视图在旧外壳里各有独立入口，必须有 migrated 记录，否则循环空转");
 
         foreach (var raw in migratedViewIds)
@@ -515,6 +517,9 @@ public sealed class EntryBaselineReconciliationTests
             // 第 6 批：旧窗口入口迁到视图后，菜单命令必须仍能到达。
             ["bench"] = "ShowBenchPanelCommand",
             ["multiframe"] = "OpenMultiFrameCommand",
+            // 7：窗口入口迁为工作区视图后，菜单命令仍必须能到达。
+            ["hil"] = "ShowHilCommand",
+            ["ecu.editor"] = "ShowEcuScriptEditorCommand",
         };
 
         var missing = new List<string>();
@@ -613,7 +618,8 @@ public sealed class EntryBaselineReconciliationTests
         //     （而不是删掉），所以总数是 87 而不是 86。
         // 4e-1：ai 视图新增 cmd:ShowAiView 一条，87 → 88。
         // 6b：录制视图新增 cmd:ToggleRecordingPanel 一条，88 → 89。
-        baseline.Should().HaveCount(89, "入口基线是 89 条机器可读记录（§9.4），增删必须同步改这里");
+        // 7：pref:ShowScriptTab 随脚本主标签可见性开关退役，89 → 88。
+        baseline.Should().HaveCount(88, "入口基线是 88 条机器可读记录（§9.4），增删必须同步改这里");
         baseline.Should().Contain(e => e.MigrationStatus == "migrated",
             "必须至少有一条已迁入记录，否则 migrated 相关断言全部空转");
         baseline.Should().Contain(e => e.MigrationStatus == "pending",

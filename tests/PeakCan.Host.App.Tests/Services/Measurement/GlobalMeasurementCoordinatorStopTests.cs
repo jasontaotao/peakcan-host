@@ -50,6 +50,27 @@ public class GlobalMeasurementCoordinatorStopTests
     }
 
     [Fact]
+    public async Task Partially_Stopped_Participant_Releases_Busy_And_Keeps_Running_State()
+    {
+        var stillActive = true;
+        var p = new MeasurementParticipant(
+            "async", "异步任务", stopOrder: 1,
+            isActive: () => stillActive,
+            stop: _ => Task.CompletedTask,
+            recheckActiveAfterStop: true);
+        var c = NewCoordinator([p], new FakePrompt());
+
+        var report = await c.StopAsync(null, CancellationToken.None);
+
+        report.Outcomes.Should().ContainSingle().Which.Status
+            .Should().Be(StopStatus.PartiallyStopped);
+        report.Summary.Should().Contain("部分停止");
+        c.IsBusy.Should().BeFalse("部分停止也必须释放 busy");
+        c.State.Should().Be(MeasurementState.Running,
+            "任务仍在收尾，宏观状态不得谎报 Stopped/Faulted");
+    }
+
+    [Fact]
     public async Task Second_Stop_After_A_Real_Stop_Is_Idempotent()
     {
         // M5：原用例名叫 Second_Stop，实际只跑了一次 Stop（计划本来就空），

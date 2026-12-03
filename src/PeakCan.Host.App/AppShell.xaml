@@ -126,7 +126,6 @@
                     <MenuItem Header="追踪" IsCheckable="True" IsChecked="{Binding ShowTraceTab, Mode=TwoWay}" />
                     <MenuItem Header="DBC" IsCheckable="True" IsChecked="{Binding ShowDbcTab, Mode=TwoWay}" />
                     <MenuItem Header="回放" IsCheckable="True" IsChecked="{Binding ShowReplayTab, Mode=TwoWay}" />
-                    <MenuItem Header="脚本" IsCheckable="True" IsChecked="{Binding ShowScriptTab, Mode=TwoWay}" />
                     <MenuItem Header="XCP" IsCheckable="True" IsEnabled="{Binding HasXcpTab}" IsChecked="{Binding ShowXcpTab, Mode=TwoWay}" />
                 </MenuItem>
                 <MenuItem Header="紧凑表格(_D)" IsCheckable="True"

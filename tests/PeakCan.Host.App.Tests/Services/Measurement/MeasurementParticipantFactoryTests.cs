@@ -1,5 +1,8 @@
+using System.IO;
 using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using NSubstitute;
 using PeakCan.Host.App.Composition;
 using PeakCan.Host.App.Models.Bench;
 using PeakCan.Host.App.Services;
@@ -17,10 +20,16 @@ using PeakCan.Host.App.ViewModels.Uds;
 using PeakCan.Host.App.ViewModels.Uds.FlashPipeline;
 using PeakCan.Host.App.ViewModels.Xcp;
 using PeakCan.HIL.Core;
+using PeakCan.HIL.Core.HIL;
+using PeakCan.Host.Core;
+using PeakCan.Host.Core.HIL;
+using PeakCan.Host.Core.HIL.Analysis;
 using PeakCan.HIL.Core.J1939;
+using PeakCan.Host.Core.HIL.Contracts;
 using PeakCan.Host.Core.J1939;
 using PeakCan.Host.Core.Replay;
 using PeakCan.Host.Infrastructure.Channel;
+using PeakCan.Host.Infrastructure.HIL.Reporting;
 using Xunit;
 
 namespace PeakCan.Host.App.Tests.Services.Measurement;
@@ -280,6 +289,93 @@ public class MeasurementParticipantFactoryTests
         }
     }
 
+    [Fact]
+    public async Task Hil_Trial_Participant_Waits_For_The_Trial_Task_And_Cancels_Its_Token()
+    {
+        using var host = new AppHostBuilder().Build();
+        var suitePath = Path.Combine(Path.GetTempPath(), $"trial-{Guid.NewGuid():N}.suite.json");
+        await File.WriteAllTextAsync(suitePath,
+            """{"name":"S","cases":[],"globalCaseFixtureKeys":[],"suiteFixtureKeys":[],"config":{},"channels":[]}""");
+        try
+        {
+            var source = new ConnectedChannelsSource();
+            source.Publish([new HilViewModel.ConnectedChannel(
+                0x51, BaudRate.CanFd1Mbps, true, "USB1", Substitute.For<ICanChannel>())]);
+            var trialService = Substitute.For<ITrialRunService>();
+            var trialTcs = new TaskCompletionSource<TrialRunResult>();
+            CancellationToken? trialToken = null;
+            trialService.RunAsync(Arg.Any<string>(), Arg.Any<IReadOnlyList<TrialChannelContext>>(),
+                    Arg.Do<CancellationToken>(t => trialToken = t))
+                .Returns(trialTcs.Task);
+
+            var hil = new HilViewModel(
+                Substitute.For<IHilRunnerService>(), NullLogger<HilViewModel>.Instance,
+                Substitute.For<IFileDialogService>(), Substitute.For<IHilAnalysisService>(),
+                Substitute.For<IHilReportService>(),
+                connectedChannelsSource: source,
+                trialRunService: trialService);
+            hil.SelectedMode = HilMode.Hardware;
+            hil.SuitePath = suitePath;
+            hil.RefreshAvailableChannels();
+
+            var coordinator = BuildCoordinator(host.Services, hil: hil);
+            var participant = coordinator.Participants.Single(p => p.ParticipantId == "hil.trial");
+
+            hil.TrialRunEnvironmentCommand.Execute(null);
+            await WaitUntilAsync(() => hil.IsTrialing);
+
+            var stopTask = participant.StopAsync(CancellationToken.None);
+            await Task.Delay(50);
+
+            stopTask.IsCompleted.Should().BeFalse(
+                "试运行任务未收尾前，参与者不得立即返回「已停止」");
+            hil.IsTrialing.Should().BeTrue();
+            trialToken!.Value.IsCancellationRequested.Should().BeTrue(
+                "hil.trial 必须取消试运行命令的 token，而不是 StopCommand 的 _runCts");
+
+            trialTcs.SetResult(new TrialRunResult(true, [], IsFullHandshakeCheck: true));
+            var outcome = await stopTask;
+
+            outcome.Status.Should().Be(StopStatus.Stopped);
+            hil.IsTrialing.Should().BeFalse();
+        }
+        finally
+        {
+            if (File.Exists(suitePath)) File.Delete(suitePath);
+        }
+    }
+
+    [Fact]
+    public async Task Recheck_Active_After_Stop_Reports_Partially_Stopped()
+    {
+        var stillActive = true;
+        var participant = new MeasurementParticipant(
+            "x", "X", stopOrder: 1,
+            isActive: () => stillActive,
+            stop: _ => Task.CompletedTask,
+            recheckActiveAfterStop: true);
+
+        var outcome = await participant.StopAsync(CancellationToken.None);
+
+        outcome.Status.Should().Be(StopStatus.PartiallyStopped);
+        outcome.Detail.Should().Contain("仍在收尾");
+
+        stillActive = false;
+        (await participant.StopAsync(CancellationToken.None)).Status
+            .Should().Be(StopStatus.Stopped);
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> condition, int timeoutMs = 5000)
+    {
+        var deadline = Environment.TickCount64 + timeoutMs;
+        while (Environment.TickCount64 < deadline)
+        {
+            if (condition()) return;
+            await Task.Delay(10);
+        }
+        throw new TimeoutException("condition not met in time");
+    }
+
     /// <summary>
     /// 按生产接线的同一套依赖构造协调器。顺序与 <see cref="MeasurementParticipantDependencies"/>
     /// 的声明顺序一致；漏解一个依赖就是编译错或 DI 异常，不会静默。
@@ -288,7 +384,8 @@ public class MeasurementParticipantFactoryTests
         IServiceProvider sp,
         BenchPanelViewModel? bench = null,
         J1939CyclicSendService? j1939 = null,
-        MultiFrameSendViewModel? multiFrame = null)
+        MultiFrameSendViewModel? multiFrame = null,
+        HilViewModel? hil = null)
     {
         var deps = new MeasurementParticipantDependencies(
             sp.GetRequiredService<ChannelRouter>(),
@@ -306,7 +403,7 @@ public class MeasurementParticipantFactoryTests
             multiFrame ?? sp.GetRequiredService<MultiFrameSendViewModel>(),
             sp.GetRequiredService<ScriptEngine>(),
             sp.GetRequiredService<ScriptViewModel>(),
-            sp.GetRequiredService<HilViewModel>(),
+            hil ?? sp.GetRequiredService<HilViewModel>(),
             sp.GetRequiredService<SessionPanelViewModel>(),
             sp.GetRequiredService<FlashPanelViewModel>());
 

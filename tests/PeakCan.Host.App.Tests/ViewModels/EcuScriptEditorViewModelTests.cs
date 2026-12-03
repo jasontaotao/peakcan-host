@@ -409,4 +409,52 @@ public sealed class EcuScriptEditorViewModelTests
         }
         finally { if (File.Exists(path)) File.Delete(path); }
     }
+
+    // ── 第 7 批：首次种子与脏状态通知 ──
+
+    [Fact]
+    public void SeedIfEmpty_Loads_The_Hil_Path_Only_When_The_Session_Is_Blank()
+    {
+        var path = TempFile(ValidJson);
+        try
+        {
+            _vm.SeedIfEmpty(path);
+
+            _vm.EditorText.Should().Be(ValidJson);
+            _vm.FilePath.Should().Be(path);
+            _vm.HasUnsavedChanges.Should().BeFalse("种子装载建立的是干净基线");
+
+            _vm.EditorText = "user edit";
+            _vm.SeedIfEmpty(TempFile(ValidJson));
+
+            _vm.EditorText.Should().Be("user edit", "已有内容（即使未保存）不得被 HIL 路径覆盖");
+        }
+        finally { if (File.Exists(path)) File.Delete(path); }
+    }
+
+    [Fact]
+    public void HasUnsavedChanges_Notifies_On_Edit_Load_Save_And_Reset()
+    {
+        var path = TempFile(ValidJson);
+        var changes = new List<string?>();
+        _vm.PropertyChanged += (_, e) => changes.Add(e.PropertyName);
+        try
+        {
+            _vm.SeedIfEmpty(path);
+            changes.Should().Contain(nameof(EcuScriptEditorViewModel.HasUnsavedChanges));
+
+            changes.Clear();
+            _vm.EditorText = ValidJson + " ";
+            changes.Should().Contain(nameof(EcuScriptEditorViewModel.HasUnsavedChanges));
+
+            changes.Clear();
+            _vm.SaveCommand.Execute(null); // FilePath 已设置，直接保存
+            changes.Should().Contain(nameof(EcuScriptEditorViewModel.HasUnsavedChanges));
+
+            changes.Clear();
+            _vm.Reset();
+            changes.Should().Contain(nameof(EcuScriptEditorViewModel.HasUnsavedChanges));
+        }
+        finally { if (File.Exists(path)) File.Delete(path); }
+    }
 }

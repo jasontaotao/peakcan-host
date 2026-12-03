@@ -43,6 +43,24 @@ public partial class EcuScriptEditorViewModel : ObservableObject
             ? "ECU Script Editor"
             : $"ECU Script Editor - {Path.GetFileName(value)}";
 
+    /// <summary>编辑内容变化时刷新脏状态（第 7 批补的通知）。</summary>
+    partial void OnEditorTextChanged(string value)
+        => OnPropertyChanged(nameof(HasUnsavedChanges));
+
+    /// <summary>
+    /// 首次打开时从 HIL 当前路径种子；只在空白会话（无文本、无文件、
+    /// 无未保存修改）时生效，已有内容绝不被覆盖（第 7 批）。
+    /// </summary>
+    public void SeedIfEmpty(string? path)
+    {
+        if (string.IsNullOrEmpty(EditorText)
+            && string.IsNullOrEmpty(FilePath)
+            && !HasUnsavedChanges)
+        {
+            LoadInitialPath(path);
+        }
+    }
+
     public EcuScriptEditorViewModel(
         IFileDialogService fileDialog,
         IMessageBoxPrompt messageBox,
@@ -132,6 +150,7 @@ public partial class EcuScriptEditorViewModel : ObservableObject
         ErrorMessage = IsValidEcuScript ? null : validateError;
         _savedText = content;
         FilePath = path;   // 最后设 -> 回填 handler 读到已更新的 IsValidEcuScript
+        OnPropertyChanged(nameof(HasUnsavedChanges));
         StatusMessage = IsValidEcuScript
             ? $"Opened {path}"
             : $"Opened {path} (not a valid ECU script)";
@@ -180,6 +199,7 @@ public partial class EcuScriptEditorViewModel : ObservableObject
         IsValidEcuScript = true;
         _savedText = EditorText;
         FilePath = path;
+        OnPropertyChanged(nameof(HasUnsavedChanges));
         StatusMessage = $"Saved {path}";
     }
 
@@ -240,5 +260,6 @@ public partial class EcuScriptEditorViewModel : ObservableObject
         IsValidEcuScript = false;
         ErrorMessage = null;
         StatusMessage = "Ready";
+        OnPropertyChanged(nameof(HasUnsavedChanges));
     }
 }

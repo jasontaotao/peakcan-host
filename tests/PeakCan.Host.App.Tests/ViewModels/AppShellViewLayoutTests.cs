@@ -59,7 +59,6 @@ public sealed class AppShellViewLayoutTests
         var vm = NewVm();
         vm.ShowDbcTab = false;
         vm.ShowReplayTab = false;
-        vm.ShowScriptTab = false;
 
         vm.ShowTraceTab = false;
 
@@ -72,14 +71,14 @@ public sealed class AppShellViewLayoutTests
     public void Navigating_To_A_Hidden_Tab_Is_Refused_With_A_Message()
     {
         var vm = NewVm();
-        vm.ShowScriptTab = false;
+        vm.ShowDbcTab = false;
         vm.SelectedMainTabIndex = 0;
 
-        // 菜单与快捷键共用 ShowScriptCommand。
-        vm.ShowScriptCommand.Execute(null);
+        // 菜单与快捷键共用 ShowDbcCommand；隐藏页仍应被拒绝。
+        vm.ShowDbcCommand.Execute(null);
 
         vm.SelectedMainTabIndex.Should().Be(0);
-        vm.MainTabs[3].IsVisible.Should().BeFalse();
+        vm.MainTabs[1].IsVisible.Should().BeFalse();
         vm.StatusMessage.Should().Contain("已隐藏");
     }
 
@@ -121,7 +120,6 @@ public sealed class AppShellViewLayoutTests
         var vm = NewVm();
         vm.ShowDbcTab = false;
         vm.ShowReplayTab = false;
-        vm.ShowScriptTab = false;
 
         var changes = new List<(string ViewTypeId, bool Visible)>();
         vm.MainTabVisibilityChanged += (id, visible) => changes.Add((id, visible));
@@ -141,9 +139,11 @@ public sealed class AppShellViewLayoutTests
         var changes = new List<(string ViewTypeId, bool Visible)>();
         vm.MainTabVisibilityChanged += (id, visible) => changes.Add((id, visible));
 
-        vm.RestoreVisibleMainTabs("TRS");
+        vm.RestoreVisibleMainTabs("TR");
 
         vm.ShowDbcTab.Should().BeFalse();
+        vm.MainTabs[3].IsVisible.Should().BeTrue(
+            "脚本已退役为主标签可见性开关之外，S 键被忽略");
         changes.Should().BeEmpty("持久化恢复不是用户实时切换，不得走可见性桥接");
     }
 
@@ -194,18 +194,18 @@ public sealed class AppShellViewLayoutTests
     public void Persisted_Subset_Round_Trips_By_Key()
     {
         var vm = NewVm();
-        vm.ShowScriptTab = false;
+        vm.ShowReplayTab = false;
         var persisted = vm.PersistedVisibleMainTabs();
-        persisted.Should().Be("TDR", "持久化按 key 拼串，不能用索引");
+        persisted.Should().Be("TD", "持久化按 key 拼串，不能用索引；脚本不参与该子集");
 
         var restored = NewVm();
         restored.RestoreVisibleMainTabs(persisted);
 
-        restored.ShowScriptTab.Should().BeFalse();
-        restored.MainTabs[3].IsVisible.Should().BeFalse();
+        restored.ShowReplayTab.Should().BeFalse();
+        restored.MainTabs[2].IsVisible.Should().BeFalse();
+        restored.MainTabs[3].IsVisible.Should().BeTrue("脚本项恒可见，但不由此偏好控制");
         restored.ShowTraceTab.Should().BeTrue();
         restored.ShowDbcTab.Should().BeTrue();
-        restored.ShowReplayTab.Should().BeTrue();
     }
 
     [Fact]
@@ -249,7 +249,6 @@ public sealed class AppShellViewLayoutTests
                      nameof(AppShellViewModel.ShowTraceTab),
                      nameof(AppShellViewModel.ShowDbcTab),
                      nameof(AppShellViewModel.ShowReplayTab),
-                     nameof(AppShellViewModel.ShowScriptTab),
                      nameof(AppShellViewModel.ShowXcpTab),
                      nameof(AppShellViewModel.IsCompactTables),
                  })
@@ -262,7 +261,7 @@ public sealed class AppShellViewLayoutTests
     public void Preference_Properties_Are_Real_On_The_ViewModel()
     {
         var type = typeof(AppShellViewModel);
-        foreach (var name in new[] { "ShowTraceTab", "ShowDbcTab", "ShowReplayTab", "ShowScriptTab", "ShowXcpTab", "IsCompactTables" })
+        foreach (var name in new[] { "ShowTraceTab", "ShowDbcTab", "ShowReplayTab", "ShowXcpTab", "IsCompactTables" })
         {
             var prop = type.GetProperty(name, BindingFlags.Public | BindingFlags.Instance);
             prop.Should().NotBeNull($"{name} 不存在，菜单绑定会静默失败");

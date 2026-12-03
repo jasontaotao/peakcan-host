@@ -12,6 +12,10 @@ using PeakCan.Host.App.Services.Ui;
 using PeakCan.Host.App.Tests.Collections;
 using PeakCan.Host.App.Tests.ViewModels;
 using PeakCan.Host.App.ViewModels;
+using PeakCan.HIL.Core;
+using PeakCan.Host.Core.HIL;
+using PeakCan.Host.Core.HIL.Analysis;
+using PeakCan.Host.Infrastructure.HIL.Reporting;
 using Xunit;
 
 namespace PeakCan.Host.App.Tests.Windows;
@@ -32,7 +36,7 @@ public sealed class AppShellExitGuardTests
     {
         var prompt = Substitute.For<IMessageBoxPrompt>();
 
-        var cancel = AppShell.ShouldCancelExit(prompt, isFlashing: false, hasUnsavedScript: false, owner: null);
+        var cancel = AppShell.ShouldCancelExit(prompt, Risks(), owner: null);
 
         cancel.Should().BeFalse("没在刷写就不该拦退出");
         prompt.DidNotReceiveWithAnyArgs().Confirm(default!, default!, default);
@@ -44,7 +48,7 @@ public sealed class AppShellExitGuardTests
         var prompt = Substitute.For<IMessageBoxPrompt>();
         prompt.Confirm(default!, default!, default).ReturnsForAnyArgs(false);
 
-        var cancel = AppShell.ShouldCancelExit(prompt, isFlashing: true, hasUnsavedScript: false, owner: null);
+        var cancel = AppShell.ShouldCancelExit(prompt, Risks(flashing: true), owner: null);
 
         cancel.Should().BeTrue("用户选了「否」，程序不能退出");
         prompt.Received(1).Confirm(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<Window?>());
@@ -56,7 +60,7 @@ public sealed class AppShellExitGuardTests
         var prompt = Substitute.For<IMessageBoxPrompt>();
         prompt.Confirm(default!, default!, default).ReturnsForAnyArgs(true);
 
-        var cancel = AppShell.ShouldCancelExit(prompt, isFlashing: true, hasUnsavedScript: false, owner: null);
+        var cancel = AppShell.ShouldCancelExit(prompt, Risks(flashing: true), owner: null);
 
         cancel.Should().BeFalse();
     }
@@ -68,7 +72,7 @@ public sealed class AppShellExitGuardTests
         prompt.Confirm(default!, default!, default).ReturnsForAnyArgs(false);
 
         var cancel = AppShell.ShouldCancelExit(
-            prompt, isFlashing: false, hasUnsavedScript: true, owner: null);
+            prompt, Risks(unsavedScript: true), owner: null);
 
         cancel.Should().BeTrue("脚本还没写进原文件，退出前必须让用户确认");
         prompt.Received(1).Confirm(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<Window?>());
@@ -86,7 +90,7 @@ public sealed class AppShellExitGuardTests
                 return true;
             });
 
-        AppShell.ShouldCancelExit(prompt, isFlashing: false, hasUnsavedScript: true, owner: null);
+        AppShell.ShouldCancelExit(prompt, Risks(unsavedScript: true), owner: null);
 
         captured.Should().NotBeNull();
         captured.Should().Contain("草稿", "内容会落盘成草稿，文案要说清楚");
@@ -105,7 +109,7 @@ public sealed class AppShellExitGuardTests
                 return true;
             });
 
-        AppShell.ShouldCancelExit(prompt, isFlashing: true, hasUnsavedScript: true, owner: null);
+        AppShell.ShouldCancelExit(prompt, Risks(flashing: true, unsavedScript: true), owner: null);
 
         captured.Should().NotBeNull();
         captured.Should().Contain("刷写");
@@ -124,11 +128,183 @@ public sealed class AppShellExitGuardTests
                 return true;
             });
 
-        AppShell.ShouldCancelExit(prompt, isFlashing: true, hasUnsavedScript: false, owner: null);
+        AppShell.ShouldCancelExit(prompt, Risks(flashing: true), owner: null);
 
         captured.Should().NotBeNull();
         captured.Should().Contain("刷写", "要写明退出会打断刷写");
         captured.Should().Contain("编程会话", "要写明 ECU 会停在什么状态");
+    }
+
+    private static AppShell.ExitRisks Risks(
+        bool flashing = false, bool unsavedScript = false, bool scriptRunning = false,
+        bool hilRunning = false, bool hilTrialing = false, bool unsavedEditor = false)
+        => new(flashing, unsavedScript, scriptRunning, hilRunning, hilTrialing, unsavedEditor);
+
+    [Fact]
+    public void Exit_With_Script_Running_Explains_The_Abort()
+    {
+        string? captured = null;
+        var prompt = Substitute.For<IMessageBoxPrompt>();
+        prompt.Confirm(default!, default!, default)
+            .ReturnsForAnyArgs(ci => { captured = ci.ArgAt<string>(1); return false; });
+
+        var cancel = AppShell.ShouldCancelExit(prompt, Risks(scriptRunning: true), owner: null);
+
+        cancel.Should().BeTrue();
+        captured.Should().Contain("脚本正在运行").And.Contain("中止执行");
+    }
+
+    [Fact]
+    public void Exit_With_Hil_Run_Or_Trial_Lists_Both()
+    {
+        string? captured = null;
+        var prompt = Substitute.For<IMessageBoxPrompt>();
+        prompt.Confirm(default!, default!, default)
+            .ReturnsForAnyArgs(ci => { captured = ci.ArgAt<string>(1); return false; });
+
+        var cancel = AppShell.ShouldCancelExit(
+            prompt, Risks(hilRunning: true, hilTrialing: true), owner: null);
+
+        cancel.Should().BeTrue();
+        captured.Should().Contain("HIL 正在运行").And.Contain("HIL 正在试运行");
+    }
+
+    [Fact]
+    public void Exit_With_Unsaved_Ecu_Editor_Explains_Data_Loss()
+    {
+        string? captured = null;
+        var prompt = Substitute.For<IMessageBoxPrompt>();
+        prompt.Confirm(default!, default!, default)
+            .ReturnsForAnyArgs(ci => { captured = ci.ArgAt<string>(1); return false; });
+
+        var cancel = AppShell.ShouldCancelExit(prompt, Risks(unsavedEditor: true), owner: null);
+
+        cancel.Should().BeTrue();
+        captured.Should().Contain("ECU 脚本编辑器").And.Contain("丢失");
+    }
+
+    [Fact]
+    public void Real_Close_With_Unsaved_Ecu_Editor_Is_Cancelled_When_User_Declines()
+    {
+        RunSta(() =>
+        {
+            var editor = new EcuScriptEditorViewModel(
+                Substitute.For<IFileDialogService>(),
+                Substitute.For<IMessageBoxPrompt>(),
+                NullLogger<EcuScriptEditorViewModel>.Instance);
+            editor.EditorText = "dirty";
+            var prompt = Substitute.For<IMessageBoxPrompt>();
+            prompt.Confirm(default!, default!, default).ReturnsForAnyArgs(false);
+
+            var shell = new AppShell
+            {
+                DataContext = AppShellViewModelTests.NewVm(
+                    ecuEditorVm: editor, prompt: prompt),
+                Prompt = prompt,
+                WindowStateStore = null,
+                LayoutStateStore = null,
+            };
+            Application.Current!.MainWindow = shell;
+            shell.Show();
+            Pump();
+
+            shell.Close();
+            Pump();
+
+            shell.IsVisible.Should().BeTrue("用户选了「否」，窗口必须还在");
+            editor.EditorText.Should().Be("dirty", "取消退出不得清空编辑器");
+            prompt.Received(1).Confirm(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<Window?>());
+
+            editor.Reset(); // 变干净后再关，不应再问
+            shell.Close();
+            Pump();
+
+            shell.IsVisible.Should().BeFalse();
+            prompt.Received(1).Confirm(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<Window?>());
+        });
+    }
+
+    [Fact]
+    public void Real_Close_With_Hil_Running_Is_Cancelled_When_User_Declines()
+    {
+        RunSta(() =>
+        {
+            var hil = new HilViewModel(
+                Substitute.For<IHilRunnerService>(), NullLogger<HilViewModel>.Instance,
+                Substitute.For<IFileDialogService>(), Substitute.For<IHilAnalysisService>(),
+                Substitute.For<IHilReportService>())
+            {
+                IsRunning = true,
+            };
+            var prompt = Substitute.For<IMessageBoxPrompt>();
+            prompt.Confirm(default!, default!, default).ReturnsForAnyArgs(false);
+
+            var shell = new AppShell
+            {
+                DataContext = AppShellViewModelTests.NewVm(hilVm: hil, prompt: prompt),
+                Prompt = prompt,
+                WindowStateStore = null,
+                LayoutStateStore = null,
+            };
+            Application.Current!.MainWindow = shell;
+            shell.Show();
+            Pump();
+
+            shell.Close();
+            Pump();
+
+            shell.IsVisible.Should().BeTrue("用户选了「否」，窗口必须还在");
+            hil.IsRunning.Should().BeTrue("取消退出不得停止 HIL");
+            prompt.Received(1).Confirm(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<Window?>());
+
+            hil.IsRunning = false;
+            shell.Close();
+            Pump();
+
+            shell.IsVisible.Should().BeFalse();
+            prompt.Received(1).Confirm(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<Window?>());
+        });
+    }
+
+    [Fact]
+    public void Real_Close_With_Hil_Trialing_Is_Cancelled_When_User_Declines()
+    {
+        RunSta(() =>
+        {
+            var hil = new HilViewModel(
+                Substitute.For<IHilRunnerService>(), NullLogger<HilViewModel>.Instance,
+                Substitute.For<IFileDialogService>(), Substitute.For<IHilAnalysisService>(),
+                Substitute.For<IHilReportService>())
+            {
+                IsTrialing = true,
+            };
+            var prompt = Substitute.For<IMessageBoxPrompt>();
+            prompt.Confirm(default!, default!, default).ReturnsForAnyArgs(false);
+
+            var shell = new AppShell
+            {
+                DataContext = AppShellViewModelTests.NewVm(hilVm: hil, prompt: prompt),
+                Prompt = prompt,
+                WindowStateStore = null,
+                LayoutStateStore = null,
+            };
+            Application.Current!.MainWindow = shell;
+            shell.Show();
+            Pump();
+
+            shell.Close();
+            Pump();
+
+            shell.IsVisible.Should().BeTrue();
+            hil.IsTrialing.Should().BeTrue("取消退出不得取消试运行");
+            prompt.Received(1).Confirm(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<Window?>());
+
+            hil.IsTrialing = false;
+            shell.Close();
+            Pump();
+
+            shell.IsVisible.Should().BeFalse();
+        });
     }
 
     // STA 辅助照抄 AppShellLayoutPersistenceTests：AppShell 是 WPF Window，

@@ -13,7 +13,7 @@
     },
     {
       "oldEntryId": "cmd:ActivateCommand",
-      "sourceEvidence": "AppShell.xaml:146",
+      "sourceEvidence": "AppShell.xaml:145",
       "entryKind": "menu",
       "newLocation": "command:window-activate",
       "ownerSpec": "total",
@@ -33,7 +33,7 @@
     },
     {
       "oldEntryId": "cmd:Connect",
-      "sourceEvidence": "AppShell.xaml:174",
+      "sourceEvidence": "AppShell.xaml:173",
       "entryKind": "toolbar",
       "newLocation": "command:connect",
       "ownerSpec": "total",
@@ -43,7 +43,7 @@
     },
     {
       "oldEntryId": "cmd:Disconnect",
-      "sourceEvidence": "AppShell.xaml:209",
+      "sourceEvidence": "AppShell.xaml:208",
       "entryKind": "toolbar",
       "newLocation": "command:disconnect",
       "ownerSpec": "total",
@@ -74,7 +74,7 @@
     },
     {
       "oldEntryId": "cmd:OpenConnectionSettings",
-      "sourceEvidence": "AppShell.xaml:155",
+      "sourceEvidence": "AppShell.xaml:154",
       "entryKind": "toolbar",
       "newLocation": "modal:connection",
       "ownerSpec": "total",
@@ -94,7 +94,7 @@
     },
     {
       "oldEntryId": "cmd:OpenMultiFrame",
-      "sourceEvidence": "AppShell.xaml:136",
+      "sourceEvidence": "AppShell.xaml:135",
       "entryKind": "menu",
       "newLocation": "view:multiframe",
       "ownerSpec": "total",
@@ -114,7 +114,7 @@
     },
     {
       "oldEntryId": "cmd:OpenSecOcSettings",
-      "sourceEvidence": "AppShell.xaml:164",
+      "sourceEvidence": "AppShell.xaml:163",
       "entryKind": "toolbar",
       "newLocation": "modal:secoc",
       "ownerSpec": "total",
@@ -184,13 +184,13 @@
     },
     {
       "oldEntryId": "cmd:ShowEcuScriptEditor",
-      "sourceEvidence": "AppShell.xaml:135",
+      "sourceEvidence": "AppShell.xaml:134",
       "entryKind": "menu",
       "newLocation": "view:ecu.editor",
       "ownerSpec": "total",
-      "verification": "AppShellViewModelTests",
-      "currentLocation": "window:EcuScriptEditor",
-      "migrationStatus": "pending"
+      "verification": "AppShellViewModelTests.ShowEcuScriptEditorCommand_Activates_The_Ecu_Editor_View",
+      "currentLocation": "view:ecu.editor",
+      "migrationStatus": "migrated"
     },
     {
       "oldEntryId": "cmd:ShowAiView",
@@ -208,9 +208,9 @@
       "entryKind": "menu",
       "newLocation": "view:hil",
       "ownerSpec": "total",
-      "verification": "AppShellViewModelTests",
-      "currentLocation": "window:Hil",
-      "migrationStatus": "pending"
+      "verification": "AppShellViewModelTests.ShowHilCommand_Activates_The_Hil_View",
+      "currentLocation": "view:hil",
+      "migrationStatus": "migrated"
     },
     {
       "oldEntryId": "cmd:ShowReplay",
@@ -304,7 +304,7 @@
     },
     {
       "oldEntryId": "cmd:ShowTraceViewer",
-      "sourceEvidence": "AppShell.xaml:134",
+      "sourceEvidence": "AppShell.xaml:133",
       "entryKind": "menu",
       "newLocation": "view:traceviewer",
       "ownerSpec": "total",
@@ -534,7 +534,7 @@
     },
     {
       "oldEntryId": "pref:IsCompactTables",
-      "sourceEvidence": "AppShell.xaml:132",
+      "sourceEvidence": "AppShell.xaml:131",
       "entryKind": "menu",
       "newLocation": "pref:compact-tables",
       "ownerSpec": "total",
@@ -563,16 +563,6 @@
       "migrationStatus": "migrated"
     },
     {
-      "oldEntryId": "pref:ShowScriptTab",
-      "sourceEvidence": "AppShell.xaml:129",
-      "entryKind": "menu",
-      "newLocation": "pref:visible-main-tabs",
-      "ownerSpec": "total",
-      "verification": "AppShellViewLayoutTests",
-      "currentLocation": "pref:visible-main-tabs",
-      "migrationStatus": "migrated"
-    },
-    {
       "oldEntryId": "pref:ShowTraceTab",
       "sourceEvidence": "AppShell.xaml:126",
       "entryKind": "menu",
@@ -584,7 +574,7 @@
     },
     {
       "oldEntryId": "pref:ShowXcpTab",
-      "sourceEvidence": "AppShell.xaml:130",
+      "sourceEvidence": "AppShell.xaml:129",
       "entryKind": "menu",
       "newLocation": "pref:visible-main-tabs",
       "ownerSpec": "total",
@@ -594,7 +584,7 @@
     },
     {
       "oldEntryId": "righttab:信号",
-      "sourceEvidence": "AppShellViewModel.cs:626",
+      "sourceEvidence": "AppShellViewModel.cs:635",
       "entryKind": "tab",
       "newLocation": "view:signal.data",
       "ownerSpec": "total",
@@ -604,7 +594,7 @@
     },
     {
       "oldEntryId": "righttab:发送",
-      "sourceEvidence": "AppShellViewModel.cs:623",
+      "sourceEvidence": "AppShellViewModel.cs:632",
       "entryKind": "tab",
       "newLocation": "view:send",
       "ownerSpec": "total",
@@ -614,7 +604,7 @@
     },
     {
       "oldEntryId": "righttab:统计",
-      "sourceEvidence": "AppShellViewModel.cs:627",
+      "sourceEvidence": "AppShellViewModel.cs:636",
       "entryKind": "tab",
       "newLocation": "view:stats",
       "ownerSpec": "total",
@@ -624,7 +614,7 @@
     },
     {
       "oldEntryId": "tab:DBC",
-      "sourceEvidence": "AppShellViewModel.cs:606",
+      "sourceEvidence": "AppShellViewModel.cs:615",
       "entryKind": "tab",
       "newLocation": "view:dbc",
       "ownerSpec": "total",
@@ -634,7 +624,7 @@
     },
     {
       "oldEntryId": "tab:Dbc",
-      "sourceEvidence": "AppShellViewModel.cs:766",
+      "sourceEvidence": "AppShellViewModel.cs:775",
       "entryKind": "tab",
       "newLocation": "view:dbc",
       "ownerSpec": "total",
@@ -644,7 +634,7 @@
     },
     {
       "oldEntryId": "tab:Replay",
-      "sourceEvidence": "AppShellViewModel.cs:767",
+      "sourceEvidence": "AppShellViewModel.cs:776",
       "entryKind": "tab",
       "newLocation": "view:replay",
       "ownerSpec": "total",
@@ -654,7 +644,7 @@
     },
     {
       "oldEntryId": "tab:Script",
-      "sourceEvidence": "AppShellViewModel.cs:768",
+      "sourceEvidence": "AppShellViewModel.cs:777",
       "entryKind": "tab",
       "newLocation": "view:script",
       "ownerSpec": "total",
@@ -664,7 +654,7 @@
     },
     {
       "oldEntryId": "tab:Trace",
-      "sourceEvidence": "AppShellViewModel.cs:765",
+      "sourceEvidence": "AppShellViewModel.cs:774",
       "entryKind": "tab",
       "newLocation": "view:trace",
       "ownerSpec": "total",
@@ -674,7 +664,7 @@
     },
     {
       "oldEntryId": "tab:XCP",
-      "sourceEvidence": "AppShellViewModel.cs:618",
+      "sourceEvidence": "AppShellViewModel.cs:627",
       "entryKind": "tab",
       "newLocation": "view:xcp.realtime",
       "ownerSpec": "total",
@@ -684,7 +674,7 @@
     },
     {
       "oldEntryId": "tab:Xcp",
-      "sourceEvidence": "AppShellViewModel.cs:769",
+      "sourceEvidence": "AppShellViewModel.cs:778",
       "entryKind": "tab",
       "newLocation": "view:xcp.realtime",
       "ownerSpec": "total",
@@ -694,7 +684,7 @@
     },
     {
       "oldEntryId": "tab:回放",
-      "sourceEvidence": "AppShellViewModel.cs:607",
+      "sourceEvidence": "AppShellViewModel.cs:616",
       "entryKind": "tab",
       "newLocation": "view:replay",
       "ownerSpec": "total",
@@ -704,7 +694,7 @@
     },
     {
       "oldEntryId": "tab:脚本",
-      "sourceEvidence": "AppShellViewModel.cs:612",
+      "sourceEvidence": "AppShellViewModel.cs:621",
       "entryKind": "tab",
       "newLocation": "view:script",
       "ownerSpec": "total",
@@ -714,7 +704,7 @@
     },
     {
       "oldEntryId": "tab:追踪",
-      "sourceEvidence": "AppShellViewModel.cs:605",
+      "sourceEvidence": "AppShellViewModel.cs:614",
       "entryKind": "tab",
       "newLocation": "view:trace",
       "ownerSpec": "total",
@@ -739,9 +729,10 @@
       "entryKind": "window",
       "newLocation": "view:ecu.editor",
       "ownerSpec": "total",
-      "verification": "AppShellViewModelTests",
-      "currentLocation": "window:EcuScriptEditor",
-      "migrationStatus": "pending"
+      "verification": "AppShellViewModelTests.ShowEcuScriptEditorCommand_Activates_The_Ecu_Editor_View",
+      "currentLocation": "view:ecu.editor",
+      "migrationStatus": "migrated",
+      "sourceRetired": true
     },
     {
       "oldEntryId": "window:Hil",
@@ -749,9 +740,10 @@
       "entryKind": "window",
       "newLocation": "view:hil",
       "ownerSpec": "total",
-      "verification": "AppShellViewModelTests",
-      "currentLocation": "window:Hil",
-      "migrationStatus": "pending"
+      "verification": "AppShellViewModelTests.ShowHilCommand_Activates_The_Hil_View",
+      "currentLocation": "view:hil",
+      "migrationStatus": "migrated",
+      "sourceRetired": true
     },
     {
       "oldEntryId": "window:MultiFrame",
@@ -766,7 +758,7 @@
     },
     {
       "oldEntryId": "window:TraceViewer",
-      "sourceEvidence": "ViewSwitchFlow.cs:208",
+      "sourceEvidence": "ViewSwitchFlow.cs:200",
       "entryKind": "window",
       "newLocation": "view:traceviewer",
       "ownerSpec": "total",
@@ -787,7 +779,7 @@
     },
     {
       "oldEntryId": "cmd:StartMeasurement",
-      "sourceEvidence": "AppShell.xaml:212",
+      "sourceEvidence": "AppShell.xaml:211",
       "entryKind": "toolbar",
       "newLocation": "command:start-measurement",
       "ownerSpec": "total",
@@ -797,7 +789,7 @@
     },
     {
       "oldEntryId": "cmd:StopMeasurement",
-      "sourceEvidence": "AppShell.xaml:215",
+      "sourceEvidence": "AppShell.xaml:214",
       "entryKind": "toolbar",
       "newLocation": "command:stop-measurement",
       "ownerSpec": "total",

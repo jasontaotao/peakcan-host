@@ -93,6 +93,23 @@ public sealed partial class AppShellViewModel
     }
 
     /// <summary>
+    /// 活动页投影（第 7 批）：覆盖主区域、右栏与浮动视图，只服务页面快捷键分派。
+    /// 与 <see cref="ActiveViewInstanceId"/> 分开：后者是顶部数据来源/关闭目标，
+    /// 右栏激活时不得改变主区域来源。
+    /// </summary>
+    public void SetActivePageView(string? instanceId)
+    {
+        ActivePageViewInstanceId = instanceId;
+        _activePageViewReported = true;
+        OnPropertyChanged(nameof(ActivePageViewInstanceId));
+    }
+
+    /// <summary>当前活动页实例 ID；null = 无活动页。</summary>
+    public string? ActivePageViewInstanceId { get; private set; }
+
+    private bool _activePageViewReported;
+
+    /// <summary>
     /// 当前活动视图的实例 ID；null = 无活动内容。
     /// <para>
     /// 2c 时这个参数被刻意丢弃（当时只需要 dataSource），4c 的「关闭当前视图」

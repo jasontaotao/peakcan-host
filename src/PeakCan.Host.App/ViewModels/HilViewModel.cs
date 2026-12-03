@@ -578,7 +578,7 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
 
     /// <summary>
     /// G3: 刷新硬件通道下拉（已连接通道）+ 多通道置灰标记 + 保留上次选择。
-    /// 调用时机：HilWindow Loaded + 每次 Run 前（provider 是拉模式无通知，不做连接状态实时推送）。
+    /// 调用时机：HilView Loaded + 每次 Run 前（provider 是拉模式无通知，不做连接状态实时推送）。
     /// </summary>
     public void RefreshAvailableChannels()
     {
@@ -1201,6 +1201,8 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
     internal void ApplyPanelState(HilPanelStateDto? state)
     {
         if (state is null) return;
+        // 套件必须先恢复：后面的 LoadCaseList 与 SelectedCaseIds 都以它为前提。
+        SuitePath = state.SuitePath;
         DbcPath = state.DbcPath;
         if (Enum.TryParse<HilMode>(state.SelectedMode, out var mode)) SelectedMode = mode;
         TracePath = state.TracePath;
@@ -1214,7 +1216,7 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
         if (!string.IsNullOrEmpty(SuitePath))
         {
             LoadCaseList(SuitePath);
-            var ids = state.SelectedCaseIds.ToHashSet(StringComparer.Ordinal);
+            var ids = (state.SelectedCaseIds ?? []).ToHashSet(StringComparer.Ordinal);
             foreach (var item in AvailableCases)
                 item.IsSelected = ids.Contains(item.Id);
         }

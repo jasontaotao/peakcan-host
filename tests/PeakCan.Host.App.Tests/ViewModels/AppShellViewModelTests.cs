@@ -180,7 +180,11 @@ public class AppShellViewModelTests
         // 第 6 批：真实 WPF 用例需要注入可控的 MultiFrame VM（阻塞发送）。
         MultiFrameSendViewModel? multiFrameVmOverride = null,
         // 第 6b 批：DBC 移动状态用例需要能主动触发 DbcLoaded 的真实 DBC VM。
-        DbcViewModel? dbcVm = null)
+        DbcViewModel? dbcVm = null,
+        // 第 7 批：真实 Close / 隐藏运行用例需要注入阻塞的 HIL VM。
+        HilViewModel? hilVm = null,
+        EcuScriptEditorViewModel? ecuEditorVm = null,
+        PeakCan.Host.App.Services.HilPanel.HilPanelStateStore? hilPanelStateStore = null)
     {
         // v3.6.0 MINOR T3: RecentSessionsService + IFileDialogService
         // added to AppShellViewModel ctor. Both have no on-disk side
@@ -236,10 +240,11 @@ public class AppShellViewModelTests
                 // (the 2 missing-.asc call sites route through this).
                 prompt ?? Substitute.For<PeakCan.Host.App.Services.Trace.IMessageBoxPrompt>(),
                 // Phase 4: HilViewModel ctor arg
-                new HilViewModel(Substitute.For<IHilRunnerService>(), NullLogger<HilViewModel>.Instance, Substitute.For<IFileDialogService>(), Substitute.For<IHilAnalysisService>(), Substitute.For<IHilReportService>()),
-                new EcuScriptEditorViewModel(Substitute.For<IFileDialogService>(), Substitute.For<IMessageBoxPrompt>(), NullLogger<EcuScriptEditorViewModel>.Instance),
+                hilVm ?? new HilViewModel(Substitute.For<IHilRunnerService>(), NullLogger<HilViewModel>.Instance, Substitute.For<IFileDialogService>(), Substitute.For<IHilAnalysisService>(), Substitute.For<IHilReportService>()),
+                ecuEditorVm ?? new EcuScriptEditorViewModel(Substitute.For<IFileDialogService>(), Substitute.For<IMessageBoxPrompt>(), NullLogger<EcuScriptEditorViewModel>.Instance),
                 xcpViewModel: xcpVm,
                 benchPanelViewModel: benchVm,
+                hilPanelStateStore: hilPanelStateStore,
                 measurementCoordinator: measurementCoordinator);
     }
 
@@ -2008,34 +2013,22 @@ public class AppShellViewModelTests
     }
 
     /// <summary>
-    /// §9.4 入口 <c>cmd:ShowHil</c> 的唯一执行证明：命令必须真的把 HIL 窗口
-    /// 登记进窗口菜单。此前基线把它挂在只断言 <c>WindowKey.Hil</c> 几何持久化的
-    /// 用例上，正文里没有 <c>ShowHilCommand</c>，属于假覆盖。
+    /// §9.4 入口 <c>cmd:ShowHil</c> 的唯一执行证明：命令必须发视图激活意图，
+    /// 且不得再创建旧窗口（第 7 批迁入工作区）。
     /// </summary>
     [Fact]
-    public void ShowHilCommand_Opens_The_Hil_Window()
+    public void ShowHilCommand_Activates_The_Hil_View()
     {
-        RunSta(() =>
-        {
-            var shell = NewVm();
+        var shell = NewVm();
+        string? activated = null;
+        shell.ViewActivatedForTest += id => activated = id;
 
-            // HilView 的两个 StaticResource 来自 App.xaml（测试 Application 只并入了
-            // Colors.xaml）；不补齐的话窗口构造会在窗口代码之前就抛 XamlParseException，
-            // 测到的不是命令接线。
-            System.Windows.Application.Current!.Resources["EmptyStringToVisibilityConverter"] =
-                new PeakCan.Host.App.Composition.Converters.EmptyStringToVisibilityConverter();
-            System.Windows.Application.Current.Resources["BoolToVis"] =
-                new PeakCan.Host.App.Composition.Converters.BooleanToVisibilityConverter();
+        shell.ShowHilCommand.Execute(null);
 
-            shell.ShowHilCommand.Execute(null);
-
-            shell.WindowHost.OpenWindows.Should().Contain(
-                e => e.Key == WindowKey.Hil,
-                "视图 → HIL 测试必须真正打开窗口并登记菜单项");
-
-            // 关闭窗口让 Closed-reset 清掉缓存，避免窗口残留影响后续用例。
-            shell.WindowHost.GetCached(WindowKey.Hil)?.Close();
-        });
+        activated.Should().Be("hil",
+            "HIL 已迁为工作区视图，命令必须激活 view:hil");
+        shell.WindowHost.OpenWindows.Should().BeEmpty(
+            "旧窗口路径必须退役，不能让两个宿主并存");
     }
 
     // ── §9.4 入口覆盖：四个此前零测试的窗口/模态命令 ──────────────────────
@@ -2069,23 +2062,35 @@ public class AppShellViewModelTests
             "旧窗口路径必须退役，不能让两个宿主并存");
     }
 
-    /// <summary>§9.4 入口 <c>cmd:ShowEcuScriptEditor</c>：命令必须真的把 ECU
-    /// 脚本编辑器登记进窗口菜单。</summary>
     [Fact]
-    public void ShowEcuScriptEditorCommand_Opens_The_Ecu_Editor_Window()
+    public void Hil_OpenEcuEditor_Routes_To_The_Same_View_Intent()
     {
-        RunSta(() =>
-        {
-            var shell = NewVm();
+        var shell = NewVm();
+        string? activated = null;
+        shell.ViewActivatedForTest += id => activated = id;
 
-            shell.ShowEcuScriptEditorCommand.Execute(null);
+        shell.HilPanel.OpenEcuEditorCommand.Execute(null);
 
-            shell.WindowHost.OpenWindows.Should().Contain(
-                e => e.Key == WindowKey.EcuScriptEditor,
-                "视图 → ECU 脚本编辑器必须真正打开窗口并登记菜单项");
+        activated.Should().Be("ecu.editor",
+            "HIL 按钮与菜单必须汇合到同一个工作区视图入口");
+        shell.WindowHost.OpenWindows.Should().BeEmpty();
+    }
 
-            shell.WindowHost.GetCached(WindowKey.EcuScriptEditor)?.Close();
-        });
+    /// <summary>§9.4 入口 <c>cmd:ShowEcuScriptEditor</c>：命令必须发视图激活
+    /// 意图，且不得再创建旧窗口。</summary>
+    [Fact]
+    public void ShowEcuScriptEditorCommand_Activates_The_Ecu_Editor_View()
+    {
+        var shell = NewVm();
+        string? activated = null;
+        shell.ViewActivatedForTest += id => activated = id;
+
+        shell.ShowEcuScriptEditorCommand.Execute(null);
+
+        activated.Should().Be("ecu.editor",
+            "ECU 编辑器已迁为工作区视图，命令必须激活 view:ecu.editor");
+        shell.WindowHost.OpenWindows.Should().BeEmpty(
+            "旧窗口路径必须退役，不能让两个宿主并存");
     }
 
     /// <summary>§9.4 入口 <c>cmd:OpenConnectionSettings</c>：<b>弱断言</b>——

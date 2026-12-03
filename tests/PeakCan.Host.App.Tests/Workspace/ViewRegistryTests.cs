@@ -225,6 +225,52 @@ public sealed class ViewRegistryTests
     }
 
     [Fact]
+    public void Catalog_Registers_Hil_And_EcuEditor_As_Floating_Main_Views_Reusing_The_Shell_Vms()
+    {
+        var shell = AppShellViewModelTests.NewVm();
+        var catalog = WorkspaceViewCatalog.Build(shell);
+
+        catalog.TryGet("script", out var script).Should().BeTrue();
+        script!.DefaultPlacement.Should().Be(DefaultPlacement.Floating,
+            "第 7 批按总 spec §9.3 把脚本改为默认浮动");
+
+        catalog.TryGet("hil", out var hil).Should().BeTrue(
+            "HIL 必须成为工作区视图；独立窗口入口才有迁移终点");
+        hil!.Category.Should().Be(WorkspaceDockLayoutBuilder.MainCategory);
+        hil.DefaultPlacement.Should().Be(DefaultPlacement.Floating,
+            "HIL 默认浮动打开，但不应进入默认骨架");
+        hil.InstancePolicy.Should().Be(ViewInstancePolicy.Single,
+            "HilViewModel 是 DI 单例，多实例会争同一运行/面板状态");
+        hil.Capabilities.Should().Be(ViewCapability.Online | ViewCapability.Write);
+
+        catalog.TryGet("ecu.editor", out var editor).Should().BeTrue(
+            "ECU 编辑器必须成为工作区视图");
+        editor!.Category.Should().Be(WorkspaceDockLayoutBuilder.MainCategory);
+        editor.DefaultPlacement.Should().Be(DefaultPlacement.Floating);
+        editor.InstancePolicy.Should().Be(ViewInstancePolicy.Single);
+        editor.Capabilities.Should().Be(
+            ViewCapability.Offline | ViewCapability.ReadOnly,
+            "编辑器只读写本机 JSON，不写总线/ECU");
+
+        // 目录工厂要实例化真实 UserControl；HIL 视图的 XAML 还依赖两个转换器，
+        // 测试 Application 默认只合并 Colors.xaml，这里显式补齐。
+        var hilInstance = RunStaWithViewResources(() =>
+        {
+            Application.Current!.Resources["EmptyStringToVisibilityConverter"] =
+                new PeakCan.Host.App.Composition.Converters.EmptyStringToVisibilityConverter();
+            Application.Current.Resources["BoolToVis"] =
+                new PeakCan.Host.App.Composition.Converters.BooleanToVisibilityConverter();
+            return hil.Factory("hil");
+        });
+        hilInstance.ViewModel.Should().BeSameAs(shell.HilPanel,
+            "视图工厂必须复用 DI 的 HilViewModel 单例");
+
+        var editorInstance = RunStaWithViewResources(() => editor.Factory("ecu.editor"));
+        editorInstance.ViewModel.Should().BeSameAs(shell.EcuEditor,
+            "视图工厂必须复用 DI 的 EcuScriptEditorViewModel 单例");
+    }
+
+    [Fact]
     public void Catalog_Registers_All_Six_Uds_Views()
     {
         var registry = WorkspaceViewCatalog.Build(

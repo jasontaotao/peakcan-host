@@ -29,7 +29,6 @@ public sealed partial class AppShellViewModel
     private bool _showTraceTab = true;
     private bool _showDbcTab = true;
     private bool _showReplayTab = true;
-    private bool _showScriptTab = true;
     private bool _showXcpTab = true;
 
     /// <summary>视图 → 主标签 → 追踪。取消勾选即从标签栏隐藏（不影响数据）。</summary>
@@ -53,12 +52,8 @@ public sealed partial class AppShellViewModel
         set => SetMainTabVisible(ReplayTabIndex, value, ref _showReplayTab, nameof(ShowReplayTab));
     }
 
-    /// <summary>视图 → 主标签 → 脚本。</summary>
-    public bool ShowScriptTab
-    {
-        get => _showScriptTab;
-        set => SetMainTabVisible(ScriptTabIndex, value, ref _showScriptTab, nameof(ShowScriptTab));
-    }
+    // 第 7 批：ShowScriptTab 退役。脚本改为 Floating 后不再有主标签可控制；
+    // MainTabs 里的脚本项只为脏标记与兼容索引保留，IsVisible 恒为 true。
 
     /// <summary>视图 → 主标签 → XCP（未注入 XcpViewModel 时该项不存在，始终不可见）。</summary>
     public bool ShowXcpTab
@@ -70,14 +65,25 @@ public sealed partial class AppShellViewModel
     /// <summary>是否注入了 XCP 主标签。没注入时菜单项要禁用（勾了也没有页可显示）。</summary>
     public bool HasXcpTab => MainTabs.Count > XcpTabIndex;
 
-    private int VisibleMainTabCount() => MainTabs.Count(t => t.IsVisible);
+    /// <summary>
+    /// 参与「主标签可见子集」的项数。脚本已改为 Floating（第 7 批），
+    /// 不再属于可隐藏的主标签集合；若把它算进来，隐藏 DBC/Replay 后
+    /// 「最后一个标签」守卫会误判 Script 仍是可见页而放行。
+    /// </summary>
+    private int VisibleMainTabCount()
+        => MainTabs.Where((_, i) => i != ScriptTabIndex).Count(t => t.IsVisible);
+
+    private int VisibleMainTabTotal()
+        => Math.Max(0, MainTabs.Count - 1); // 排除 ScriptTabIndex
 
     private int FirstVisibleMainTabIndex()
     {
         for (var i = 0; i < MainTabs.Count; i++)
         {
+            if (i == ScriptTabIndex) continue;
             if (MainTabs[i].IsVisible) return i;
         }
+        // 全部 Docked 主标签都隐藏时允许空工作区；不得用浮动脚本兜底。
         return 0;
     }
 
@@ -86,6 +92,8 @@ public sealed partial class AppShellViewModel
         if (field == value) return;
         // 没注入 XCP 时第 5 项根本不存在——静默保持"不可见"，不要抛。
         if (index >= MainTabs.Count) return;
+        // 脚本已退役为浮动视图，不再参与主标签可见性开关。
+        if (index == ScriptTabIndex) return;
 
         if (!value && VisibleMainTabCount() <= 1)
         {
@@ -248,23 +256,32 @@ public sealed partial class AppShellViewModel
 
     /// <summary>持久化：全部可见时返回 null（旧 layout.json 缺字段同样表示"全显示"）。</summary>
     internal string? PersistedVisibleMainTabs()
-        => VisibleMainTabCount() == MainTabs.Count
+        => VisibleMainTabCount() == VisibleMainTabTotal()
             ? null
-            : string.Concat(MainTabs.Where(t => t.IsVisible).Select(t => t.Key));
+            : string.Concat(MainTabs
+                .Where((t, i) => i != ScriptTabIndex && t.IsVisible)
+                .Select(t => t.Key));
 
     /// <summary>
     /// 恢复持久化的可见子集。未知 key / 空串直接忽略——宁可回到"全显示"，
     /// 也不要把所有标签藏光（那会得到一个空标签栏且无从恢复）。
+    /// 第 7 批：脚本 key（S）被忽略，脚本项恒可见（Floating 视图不参与该子集）。
     /// </summary>
     internal void RestoreVisibleMainTabs(string? keys)
     {
         if (string.IsNullOrEmpty(keys)) return;
 
         var wanted = new HashSet<char>(keys);
-        if (!MainTabs.Any(t => t.Key.Length > 0 && wanted.Contains(t.Key[0]))) return;
+        if (!MainTabs.Where((_, i) => i != ScriptTabIndex)
+                .Any(t => t.Key.Length > 0 && wanted.Contains(t.Key[0]))) return;
 
         for (var i = 0; i < MainTabs.Count; i++)
         {
+            if (i == ScriptTabIndex)
+            {
+                MainTabs[i].IsVisible = true;
+                continue;
+            }
             var visible = MainTabs[i].Key.Length > 0 && wanted.Contains(MainTabs[i].Key[0]);
             MainTabs[i].IsVisible = visible;
             SetShowField(i, visible);
@@ -273,7 +290,6 @@ public sealed partial class AppShellViewModel
         OnPropertyChanged(nameof(ShowTraceTab));
         OnPropertyChanged(nameof(ShowDbcTab));
         OnPropertyChanged(nameof(ShowReplayTab));
-        OnPropertyChanged(nameof(ShowScriptTab));
         OnPropertyChanged(nameof(ShowXcpTab));
 
         // 只修"选中了隐藏页"；越界由 OnSelectedMainTabIndexChanged 统一兜底，
@@ -292,7 +308,7 @@ public sealed partial class AppShellViewModel
             case TraceTabIndex: _showTraceTab = value; break;
             case DbcTabIndex: _showDbcTab = value; break;
             case ReplayTabIndex: _showReplayTab = value; break;
-            case ScriptTabIndex: _showScriptTab = value; break;
+            // ScriptTabIndex 已退役：不参与可见性字段。
             case XcpTabIndex: _showXcpTab = value; break;
         }
     }

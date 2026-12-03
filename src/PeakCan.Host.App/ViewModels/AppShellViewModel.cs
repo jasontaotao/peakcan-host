@@ -418,6 +418,15 @@ public sealed partial class AppShellViewModel : ObservableObject, IConnectSettin
     /// <summary>批量发送视图与（测试用）旧窗口共用同一个 VM 单例。</summary>
     public MultiFrameSendViewModel MultiFrameSend => _multiFrameSendViewModel;
 
+    /// <summary>HIL 工作区视图复用的 VM 单例（§4.1；第 7 批）。</summary>
+    public HilViewModel HilPanel => _hilViewModel;
+
+    /// <summary>ECU 脚本编辑器工作区视图复用的 VM 单例（第 7 批）。</summary>
+    public EcuScriptEditorViewModel EcuEditor => _ecuScriptEditorViewModel;
+
+    /// <summary>HIL 面板状态的独立持久化（不属于工作区布局）。</summary>
+    public HilPanelStateStore? HilPanelStateStore => _hilPanelStateStore;
+
     /// <summary>台架面板可能未注入；未注入时目录不注册 bench（与 XCP 同款可选注册）。</summary>
     public BenchPanelViewModel? BenchPanel => _benchPanelViewModel;
 

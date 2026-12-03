@@ -250,6 +250,36 @@ public class AppShellShortcutTests
         vm.SelectedMainTabIndex.Should().Be(3);
     }
 
+    [Fact]
+    public void ShowScript_Activates_Even_When_The_Index_Already_Points_At_Script()
+    {
+        var vm = AppShellViewModelTests.NewVm();
+        vm.SelectedMainTabIndex = AppShellViewModel.ScriptTabIndex;
+        string? activated = null;
+        vm.ViewActivatedForTest += id => activated = id;
+
+        // 索引同值不会发 PropertyChanged；第 7 批要求显式发视图意图。
+        vm.ShowScriptCommand.Execute(null);
+
+        activated.Should().Be("script",
+            "脚本是 Floating 视图，不能只靠索引变化触发激活");
+    }
+
+    [Fact]
+    public void Script_Hotkeys_Do_Not_Act_On_The_Background_Script_When_Another_Page_Is_Active()
+    {
+        var (vm, scriptDialog, _) = NewVmWithScriptDialog();
+        vm.SelectedMainTabIndex = AppShellViewModel.ScriptTabIndex;
+        vm.SetActivePageView("hil");
+
+        vm.SaveScriptAsCommand.Execute(null);
+
+        scriptDialog.DidNotReceiveWithAnyArgs()
+            .ShowSaveDialog(default!, default, default);
+        vm.StatusMessage.Should().Contain("脚本页",
+            "活动页不是脚本时不得操作后台脚本，且必须给出提示");
+    }
+
     // ---- Ctrl+S 分流 / Ctrl+Shift+S ----
     //
     // 脚本 VM 用**独立的**对话框替身：AppShell 自己也有一份 IFileDialogService（保存会话），

@@ -3,7 +3,6 @@ using CommunityToolkit.Mvvm.Input;
 using PeakCan.Host.App.Composition;
 using PeakCan.Host.App.Services.Ui;
 using PeakCan.Host.App.Views;
-using PeakCan.Host.App.Windows;
 
 namespace PeakCan.Host.App.ViewModels;
 
@@ -14,7 +13,7 @@ public sealed partial class AppShellViewModel
     // /高密度工作区/大工具 → 窗口。当前映射：
     //   主区域 tab   : 追踪 / DBC / 回放 / 台架（低频任务）
     //   右侧常驻面板  : 发送 / 信号 / 统计 / 批量发送（高频实时，永远与追踪同屏）
-    //   独立窗口      : Trace Viewer / UDS / ECU 脚本编辑器 / HIL
+    //   独立窗口      : Trace Viewer（UDS / HIL / ECU 编辑器已迁入工作区视图）
     //   模态对话框    : DbcTreePicker（picker，不属窗口类）；连接设置（P1-2）
     // 新增 surface 时先按此规则归类，再决定放哪。
     // ====================================================================
@@ -151,16 +150,9 @@ public sealed partial class AppShellViewModel
     [RelayCommand]
     private void ShowHil()
     {
-        // Sprint 3: HIL testing panel (offline trace-replay + hardware-in-the-loop)
-        // P0-3: HIL 迁独立窗口 —— 测试执行时需与主窗口 Trace 并排观察数据链路
-        // 层通讯（user 2026-08-14 判定）。HilWindow 承载原 HilView。
-        var win = _windowHost.Show(WindowKey.Hil, () => new HilWindow(_hilPanelStateStore) { DataContext = _hilViewModel });
-        if (win is null) return;
-
-        if (!win.IsVisible)
-            win.Show();
-        else
-            win.Activate();
+        // 第 7 批：HIL 从独立窗口迁为工作区视图（默认浮动）。
+        // 视图生命周期与面板状态由目录/控制器承担，VM 只发意图。
+        ViewActivated?.Invoke("hil");
     }
 
     /// <summary>SendView 的批量发送按钮经 VM 事件路由到工作区视图。</summary>
@@ -226,19 +218,10 @@ public sealed partial class AppShellViewModel
     [RelayCommand]
     private void ShowEcuScriptEditor()
     {
-        var win = _windowHost.Show(WindowKey.EcuScriptEditor, () =>
-        {
-            var w = new EcuScriptEditorWindow(_ecuScriptEditorViewModel);
-            _ecuScriptEditorViewModel.LoadInitialPath(_hilViewModel.EcuScriptPath);
-            w.Closed += (_, _) => _ecuScriptEditorViewModel.Reset();
-            return w;
-        });
-        if (win is null) return;
-
-        if (!win.IsVisible)
-            win.Show();
-        else
-            win.Activate();
+        // 第 7 批：编辑器从独立窗口迁为工作区视图。种子只在这里发生，
+        // 且 SeedIfEmpty 内部保证已有内容不被 HIL 当前路径覆盖。
+        _ecuScriptEditorViewModel.SeedIfEmpty(_hilViewModel.EcuScriptPath);
+        ViewActivated?.Invoke("ecu.editor");
     }
 
     private void OnOpenEcuEditorRequested() => ShowEcuScriptEditorCommand.Execute(null);
