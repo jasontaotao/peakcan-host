@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
 using AvalonDock;
+using AvalonDock.Controls;
 using AvalonDock.Layout;
 using PeakCan.Host.App.Workspace.Docking;
 
@@ -19,10 +20,10 @@ namespace PeakCan.Host.App.Workspace.Wpf;
 /// <c>LayoutAnchorable</c>，不构造新的视图或 ViewModel。
 /// </para>
 /// <para>
-/// 时序：<c>LayoutContent.Float()</c> 在宿主窗口尚未显示时会被库推迟到
-/// <c>Loaded</c>（ADR §5.8）。因此 <see cref="Detach"/> 之后不要同步断言
-/// “已经浮动”；<see cref="Reattach"/> 会检测“已请求 Detach 但尚未真正浮动”并抛异常，
-/// 不会静默成功。
+/// 时序：<see cref="Detach"/> 用 <c>DockingManager.CreateFloatingWindow</c> 建立浮动模型，
+/// 返回时 <c>IsFloating</c> 已为真；宿主窗口尚未 Loaded 时，浮动窗的 <c>Show()</c>
+/// 推迟到 <c>Loaded</c>（ADR §5.8）。<see cref="Reattach"/> 会检测“已请求 Detach
+/// 但尚未浮动”并抛异常，不会静默成功。
 /// </para>
 /// <para>
 /// 线程：所有方法都必须在 WPF UI 线程调用（DockingManager 的布局模型有线程亲和性）。
@@ -211,9 +212,9 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
     private static void CancelLibraryClose(object? sender, CancelEventArgs e) => e.Cancel = true;
 
     /// <remarks>
-    /// 浮动可能异步生效（ADR §5.8）。调用方必须等到目标视图真正
-    /// <c>IsFloating == true</c> 后再调用 <see cref="Reattach"/>；
-    /// 否则 <see cref="Reattach"/> 会抛 <see cref="InvalidOperationException"/>，而不是静默成功。
+    /// 返回时浮动模型已建立（<c>IsFloating == true</c>）；宿主窗口尚未 Loaded 时，
+    /// 浮动窗显示会推迟到 Loaded（ADR §5.8）。<see cref="Reattach"/> 仍会检测
+    /// “已请求 Detach 但未浮动”并抛 <see cref="InvalidOperationException"/>。
     /// </remarks>
     public void Detach(string viewInstanceId)
     {
@@ -224,9 +225,49 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
             return;
         }
 
-        // 浮动路径没有 Dock() 的单窗格陷阱；Float() 异步生效见类注释。
-        attachment.Anchorable.Float();
+        // 不用 LayoutContent.Float()：那是**用户拖拽**入口，会 AttachDrag 并经
+        // Dispatcher 排队 Show；无鼠标的自动化环境里浮动窗可能先被关闭，随后
+        // Show 抛「窗口已关闭」。程序化分离直接建浮动窗口，再由宿主决定何时显示。
+        var floating = _manager.CreateFloatingWindow(attachment.Anchorable, isContentImmutable: false)
+            ?? throw new InvalidOperationException(
+                $"view instance '{viewInstanceId}' cannot be floated " +
+                "(AllowFloatingWindows=false 或 CanFloat=false)");
+        ShowWhenHostWindowIsLoaded(floating);
         _detached.Add(viewInstanceId);
+    }
+
+    /// <summary>
+    /// 宿主窗口已加载就立即显示浮动窗；尚未加载则等 Loaded 后再显示
+    /// （ADR §5.8 的延迟语义，替代库内部 <c>ShowWhenHostWindowIsShown</c>）。
+    /// </summary>
+    private void ShowWhenHostWindowIsLoaded(LayoutFloatingWindowControl floating)
+    {
+        var host = Window.GetWindow(_manager);
+        if (host is null || host.IsLoaded)
+        {
+            floating.Show();
+            return;
+        }
+
+        // 浮窗可能在宿主 Loaded 之前就被 Reattach/Close 关闭（DockAll 会 Close 它）。
+        // 此时必须退订 Loaded，否则宿主首次显示时会对已关闭窗口 Show() → UI 线程崩溃。
+        var closed = false;
+        void OnFloatingClosed(object? sender, EventArgs e)
+        {
+            closed = true;
+            floating.Closed -= OnFloatingClosed;
+            host.Loaded -= OnHostLoaded;
+        }
+        void OnHostLoaded(object? sender, RoutedEventArgs e)
+        {
+            host.Loaded -= OnHostLoaded;
+            floating.Closed -= OnFloatingClosed;
+            if (!closed)
+                floating.Show();
+        }
+
+        floating.Closed += OnFloatingClosed;
+        host.Loaded += OnHostLoaded;
     }
 
     /// <remarks>

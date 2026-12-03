@@ -66,10 +66,12 @@ public sealed class XcpWritebackViewModelTests
 
     private static string Sha => "a" + new string('0', 63);
 
-    private static (XcpCardPanelViewModel Cards, MemorySlaveTransport Slave, XcpTransportSpy Spy, XcpMaster Master,
+    internal static (XcpCardPanelViewModel Cards, MemorySlaveTransport Slave, XcpTransportSpy Spy, XcpMaster Master,
         XcpWritebackViewModel Vm, List<(string Name, uint Addr, ValueContract C)> Cals) Make(
         Func<XcpMaster?>? masterProvider = null,
-        System.Collections.Generic.IReadOnlyList<string>? measured = null)
+        System.Collections.Generic.IReadOnlyList<string>? measured = null,
+        Func<PeakCan.Host.Core.Xcp.Abstractions.IXcpTransport, PeakCan.Host.Core.Xcp.Abstractions.IXcpTransport>? wrapTransport = null,
+        TimeSpan? commandTimeout = null)
     {
         var (doc, contracts, cals) = Fixture.Value;
         var cards = new XcpCardPanelViewModel();
@@ -77,8 +79,10 @@ public sealed class XcpWritebackViewModelTests
             cards.AddWatch(name, "CHARACTERISTIC", contract);
 
         var slave = new MemorySlaveTransport();
-        var spy = new XcpTransportSpy(slave);
-        var master = new XcpMaster(spy, new XcpMasterOptions(MasterId, TimeSpan.FromMilliseconds(100), 0));
+        var inner = wrapTransport is null ? (PeakCan.Host.Core.Xcp.Abstractions.IXcpTransport)slave : wrapTransport(slave);
+        var spy = new XcpTransportSpy(inner);
+        var master = new XcpMaster(spy, new XcpMasterOptions(
+            MasterId, commandTimeout ?? TimeSpan.FromMilliseconds(100), 0));
 
         var vm = new XcpWritebackViewModel(
             cards,
@@ -234,7 +238,7 @@ public sealed class XcpWritebackViewModelTests
         await vm.ApplyParameterSetCommand.ExecuteAsync(null); // 清 pending
     }
 
-    private static string NewParamFile(List<(string Name, uint Addr, ValueContract C)> cals)
+    internal static string NewParamFile(List<(string Name, uint Addr, ValueContract C)> cals)
     {
         var path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"s5app_{Guid.NewGuid():N}.json");
         var set = CalibrationParameterSet.Export(

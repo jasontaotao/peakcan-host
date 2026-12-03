@@ -51,6 +51,31 @@ public sealed partial class XcpViewModel : ObservableObject
     /// <summary>S6-T5 参数集 diff 面板（spec D7 第四页；可空注入）。</summary>
     public XcpDiffPanelViewModel? Diff { get; }
 
+    /// <summary>回放 Tab 的索引（0 实时采集 / 1 回放 / 2 MAP / 3 diff）。</summary>
+    public const int ReplayTabIndex = 1;
+
+    private int _selectedMainTabIndex;
+
+    /// <summary>主区 Tab 的当前选择（回放态守卫与移动状态探针）。</summary>
+    public int SelectedMainTabIndex
+    {
+        get => _selectedMainTabIndex;
+        set
+        {
+            // TwoWay 绑定在视觉树卸载/重挂时可能把 TabControl 的瞬态 -1 回写；
+            // 那不是用户切换。忽略负值，避免回放守卫被短暂解除。
+            if (value < 0)
+                return;
+            if (!SetProperty(ref _selectedMainTabIndex, value))
+                return;
+            OnPropertyChanged(nameof(IsReplayTabActive));
+            Writeback?.SetReplayActive(value == ReplayTabIndex);
+        }
+    }
+
+    /// <summary>回放 Tab 是否处于活动状态（本批「回放态」的唯一口径）。</summary>
+    public bool IsReplayTabActive => SelectedMainTabIndex == ReplayTabIndex;
+
     /// <summary>
     /// 可空注入构造（保既有 VM 测试构造模式：无参可建）。
     /// DI 路径四面板均为 singleton，经本构造原样组装（AppHostBuilderXcpTests 钉住）。
@@ -75,6 +100,8 @@ public sealed partial class XcpViewModel : ObservableObject
         Record = record ?? new XcpRecordPanelViewModel(Acquisition, Cards, Connection);
         // S5-T4：写回面板（可空——无写回接线时卡片写按钮禁用，零行为变化）。
         Writeback = writeback;
+        // 第 5 批：初始即实时采集页；与 Tab 变化的推送共用同一入口。
+        Writeback?.SetReplayActive(IsReplayTabActive);
         // S6-T3：回放面板（可空注入，与 Writeback 同款保既有 VM 测试构造）。
         Replay = replay;
         // S6-T4：MAP 面板（缺省自建——A2L 加载后的 MAP 清单装配走本类接线）。

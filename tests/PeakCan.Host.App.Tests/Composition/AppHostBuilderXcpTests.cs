@@ -50,6 +50,25 @@ public class AppHostBuilderXcpTests
     }
 
     [Fact]
+    public void Production_DI_Wires_The_Replay_Write_Guard()
+    {
+        // 第 5 批：writeback 在 XcpViewModel 之前创建，由 XcpViewModel 主动推送
+        // 回放态；生产形状解析后必须是同一个 writeback 实例观察到守卫。
+        using var host = new AppHostBuilder().Build();
+        var sp = host.Services;
+        var vm = sp.GetRequiredService<XcpViewModel>();
+        var writeback = sp.GetRequiredService<XcpWritebackViewModel>();
+
+        vm.Writeback.Should().BeSameAs(writeback);
+
+        vm.SelectedMainTabIndex = XcpViewModel.ReplayTabIndex;
+        writeback.IsReplayActive.Should().BeTrue("切到回放页必须关闭写回入口");
+
+        vm.SelectedMainTabIndex = 0;
+        writeback.IsReplayActive.Should().BeFalse("切回实时页必须恢复既有门禁");
+    }
+
+    [Fact]
     public void Acquisition_Gets_Broadcast_Sink_Wrapping_Card_And_Record_Sinks()
     {
         // S4-T5（spec D4）：采集出站 = 广播 sink（卡片 sink + 记录 sink fan-out）。

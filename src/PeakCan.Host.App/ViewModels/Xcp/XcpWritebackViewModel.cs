@@ -85,10 +85,38 @@ public partial class XcpWritebackViewModel : ObservableObject
     private CalibrationVariantDelta? _loadedDelta;
     private CalibrationParameterSet? _baselineSet;
 
+    /// <summary>回放 Tab 是否活动（第 5 批回放态写回守卫；由 XcpViewModel 推送）。</summary>
+    public bool IsReplayActive { get; private set; }
+
+    private int _replayEpoch;
+
+    /// <summary>
+    /// 更新回放态（第 5 批守卫）。仅在 <c>false → true</c> 跃迁时递增
+    /// <see cref="_replayEpoch"/> 并取消待确认清单；重复推送无副作用。
+    /// </summary>
+    public void SetReplayActive(bool active)
+    {
+        if (active == IsReplayActive)
+            return;
+
+        IsReplayActive = active;
+        if (!active)
+            return;
+
+        _replayEpoch++;
+        if (PendingReport is not null)
+        {
+            PendingReport = null;
+            StatusText = "已切换到回放页，待确认的下发已取消；切回实时采集页后重新对账。";
+        }
+    }
+
     /// <summary>D5 行内写值链路：卡片契约 → 段映射唯一入口 → writer（写 + 回读）。</summary>
     public async Task<CalibrationWriteOutcome> WriteSingleAsync(XcpCardViewModel card, double physicalValue)
     {
         ArgumentNullException.ThrowIfNull(card);
+        if (IsReplayActive)
+            return CalibrationWriteOutcome.Rejected("回放页禁止写回：切回实时采集页后再写值");
         var master = _masterProvider();
         if (master is null)
             return CalibrationWriteOutcome.WriteFailed("采集未运行（无协议连接），拒绝写值");
@@ -163,6 +191,14 @@ public partial class XcpWritebackViewModel : ObservableObject
     [RelayCommand(CanExecute = nameof(CanApply))]
     private async Task ApplyParameterSetAsync()
     {
+        if (IsReplayActive)
+        {
+            StatusText = "回放页禁止写回：切回实时采集页后再下发。";
+            return;
+        }
+        // 回放纪元：对账 await 期间进入过回放页，本次结果必须作废（即使已切回）。
+        var replayEpochAtStart = _replayEpoch;
+
         if (string.IsNullOrWhiteSpace(ParameterSetPath) || !File.Exists(ParameterSetPath))
         {
             StatusText = "下发失败：参数集文件不存在。";
@@ -231,6 +267,13 @@ public partial class XcpWritebackViewModel : ObservableObject
             {
                 var preview = await reconciler.ReconcileAsync(set, new ContractSet(loaded), ct: default)
                     .ConfigureAwait(true);
+                // 先于 diffs 统计/状态文案/赋值检查：跨越回放态的对账结果一律作废。
+                if (replayEpochAtStart != _replayEpoch)
+                {
+                    PendingReport = null;
+                    StatusText = "已切换到回放页，对账结果未保留；切回实时采集页后重新下发。";
+                    return;
+                }
                 var diffs = preview.Entries.Count(e => e.Status == CalibrationEntryStatus.DiffFound);
                 if (diffs == 0)
                 {

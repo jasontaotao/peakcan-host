@@ -21,9 +21,9 @@ public interface IWorkspaceDockHost
 
     /// <summary>把已接入的视图移出主布局（实现可选择浮动窗口承接）。</summary>
     /// <remarks>
-    /// 实现可能是异步的（例如 WPF 库把 Float 推迟到窗口 Loaded）。调用方必须等到
-    /// 视图真正处于“已分离 / 浮动”状态后再调用 <see cref="Reattach"/>；否则实现应
-    /// 抛异常，而不是静默成功。
+    /// 实现返回时浮动模型可能已建立，但窗口显示可能延迟到宿主 Loaded（例如 WPF 库）。
+    /// 调用方必须确认视图处于“已分离 / 浮动”状态后再调用 <see cref="Reattach"/>；
+    /// 否则实现应抛异常，而不是静默成功。
     /// </remarks>
     void Detach(string viewInstanceId);
 

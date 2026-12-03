@@ -1,9 +1,12 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
 using System.Windows.Threading;
 using System.Xml.Linq;
 using AvalonDock;
@@ -20,6 +23,7 @@ using PeakCan.Host.App.Tests.Services;
 using PeakCan.Host.App.Tests.ViewModels;
 using PeakCan.Host.App.ViewModels;
 using PeakCan.Host.App.ViewModels.Uds;
+using PeakCan.Host.App.ViewModels.Xcp;
 using PeakCan.Host.App.Workspace.Docking;
 using PeakCan.Host.App.Workspace.Registry;
 using PeakCan.Host.App.Workspace.Wpf;
@@ -294,9 +298,10 @@ public sealed class AppShellDockShellTests
     /// 第二条 trace 会在目录工厂里显式抛错（那正是退化工厂的设计意图）。
     /// </summary>
     private static AppShell NewShell(LayoutStateStore store, AppShellViewModel? vm = null,
-        bool withAiView = false, UdsLogAnalysisViewModel? udsLogAnalysis = null)
+        bool withAiView = false, UdsLogAnalysisViewModel? udsLogAnalysis = null,
+        XcpViewModel? xcpVm = null)
     {
-        var shellVm = vm ?? AppShellViewModelTests.NewVm();
+        var shellVm = vm ?? AppShellViewModelTests.NewVm(xcpVm: xcpVm);
         var hub = new PeakCan.Host.App.Services.Trace.TraceInstanceHub();
         hub.Register(shellVm.TraceViewModel);
         return new AppShell
@@ -2030,6 +2035,229 @@ public sealed class AppShellDockShellTests
         });
     }
 
+    // ---- 第 5 批：XCP 工作区迁移（移动/隐藏/关闭/回放写回守卫）----
+
+    [Fact]
+    public void Xcp_Detach_Reattach_Keeps_Vm_And_Tab_State()
+    {
+        RunSta(() =>
+        {
+            var xcp = new XcpViewModel();
+            var shellVm = AppShellViewModelTests.NewVm(xcpVm: xcp);
+            var shell = NewShell(NewStore(), shellVm);
+            try
+            {
+                ShowShell(shell);
+                shellVm.ShowXcpCommand.Execute(null);
+                Pump();
+
+                var view = (FrameworkElement)shell.DockHost!.GetView("xcp.realtime");
+                var viewModel = shell.DockHost.GetViewModel("xcp.realtime");
+                var tab = (TabControl)view.FindName("MainTabControl")!;
+                tab.SelectedIndex = XcpViewModel.ReplayTabIndex;
+                Pump();
+                xcp.SelectedMainTabIndex.Should().Be(XcpViewModel.ReplayTabIndex,
+                    "前置：控件切页已同步到 VM");
+
+                xcp.Acquisition.IsAcquiring = true;
+                var cardsBefore = xcp.Cards;
+                var anchorable = FindAnchorable(shell.MainDock, "xcp.realtime");
+                anchorable.IsFloating.Should().BeFalse("前置：Detach 之前不浮动");
+
+                shell.DockHost.Detach("xcp.realtime");
+                WaitUntilFloating(anchorable);
+                shell.DockHost.Reattach("xcp.realtime");
+                Pump();
+
+                shell.DockHost.GetView("xcp.realtime").Should().BeSameAs(view,
+                    "移动只换承载位置，不重建 View");
+                shell.DockHost.GetViewModel("xcp.realtime").Should().BeSameAs(viewModel,
+                    "移动不重建 ViewModel");
+                ((TabControl)view.FindName("MainTabControl")).SelectedIndex
+                    .Should().Be(XcpViewModel.ReplayTabIndex,
+                        "真实 TabControl 的选中页不得在移动后回跳");
+                xcp.SelectedMainTabIndex.Should().Be(XcpViewModel.ReplayTabIndex);
+                xcp.Cards.Should().BeSameAs(cardsBefore);
+                xcp.Acquisition.IsAcquiring.Should().BeTrue("移动不停止采集任务");
+            }
+            finally { shell.Close(); }
+        });
+    }
+
+    [Fact]
+    public void Xcp_Detach_During_SourceInitialized_Then_Reattach_Does_Not_Show_A_Closed_Floating_Window()
+    {
+        // 未 Loaded 的宿主：Detach 把 Show 推迟到 Loaded；若此前 Reattach 已把浮窗
+        // Close，Loaded 回调不得再对已关闭窗口 Show（否则 UI 线程崩溃）。
+        RunSta(() =>
+        {
+            var xcp = new XcpViewModel();
+            var shellVm = AppShellViewModelTests.NewVm(xcpVm: xcp);
+            var shell = NewShell(NewStore(), shellVm);
+            var exercised = false;
+            try
+            {
+                shell.SourceInitialized += (_, _) =>
+                {
+                    // 壳自己的 SourceInitialized 已先执行：DockHost/ViewController 就位，
+                    // 但窗口尚未 Loaded。
+                    shell.DockHost.Should().NotBeNull();
+                    shell.ViewController!.Activate("xcp.realtime");
+                    var anchorable = FindAnchorable(shell.MainDock, "xcp.realtime");
+
+                    shell.DockHost!.Detach("xcp.realtime");
+                    anchorable.IsFloating.Should().BeTrue("Detach 返回即浮动模型成立");
+
+                    shell.DockHost.Reattach("xcp.realtime");
+                    anchorable.IsFloating.Should().BeFalse("Reattach 已停回并关闭浮窗");
+                    exercised = true;
+                };
+
+                Application.Current!.MainWindow = shell;
+                shell.Show();
+                Pump();
+
+                exercised.Should().BeTrue("前置：未 Loaded 的延迟 Show 分支确实走到");
+            }
+            finally { shell.Close(); }
+        });
+    }
+
+    [Fact]
+    public void Xcp_Hide_Show_Keeps_Tab_State()
+    {
+        RunSta(() =>
+        {
+            var xcp = new XcpViewModel();
+            var shellVm = AppShellViewModelTests.NewVm(xcpVm: xcp);
+            var shell = NewShell(NewStore(), shellVm);
+            try
+            {
+                ShowShell(shell);
+                shellVm.ShowXcpCommand.Execute(null);
+                Pump();
+
+                var view = (FrameworkElement)shell.DockHost!.GetView("xcp.realtime");
+                var tab = (TabControl)view.FindName("MainTabControl")!;
+                tab.SelectedIndex = XcpViewModel.ReplayTabIndex;
+                Pump();
+
+                shell.ViewController!.TryClose("xcp.realtime", _ => true);
+                Pump();
+
+                shell.ViewController.StateOf("xcp.realtime").Should().Be(ViewInstanceState.Hidden);
+                shell.DockHost.IsAttached("xcp.realtime").Should().BeTrue("Hide 不摘锚点");
+                xcp.SelectedMainTabIndex.Should().Be(XcpViewModel.ReplayTabIndex,
+                    "隐藏期间的视觉树卸载不得把选择推成 -1/0");
+
+                shell.ViewController.SetVisible("xcp.realtime", true);
+                Pump();
+
+                shell.DockHost.GetView("xcp.realtime").Should().BeSameAs(view);
+                ((TabControl)view.FindName("MainTabControl")).SelectedIndex
+                    .Should().Be(XcpViewModel.ReplayTabIndex);
+                xcp.SelectedMainTabIndex.Should().Be(XcpViewModel.ReplayTabIndex);
+            }
+            finally { shell.Close(); }
+        });
+    }
+
+    [Fact]
+    public void Xcp_Close_Policy_Is_Hide_And_Does_Not_Stop_Acquisition()
+    {
+        var policy = AppShell.ResolveClosePolicyForTest("xcp.realtime", isLastLiveUds: false);
+        policy.Destination.Should().Be(CloseDestination.Hide);
+        policy.Modifiers.Should().Be(CloseModifier.None, "Hide 不附带 Confirm/DomainStop");
+
+        RunSta(() =>
+        {
+            var xcp = new XcpViewModel();
+            var shellVm = AppShellViewModelTests.NewVm(xcpVm: xcp);
+            var shell = NewShell(NewStore(), shellVm);
+            try
+            {
+                ShowShell(shell);
+                shellVm.ShowXcpCommand.Execute(null);
+                Pump();
+
+                var stops = 0;
+                xcp.Acquisition.IsAcquiring = true;
+                xcp.Acquisition.BeforeStopAsync = () => { stops++; return Task.CompletedTask; };
+
+                shell.ViewController!.TryClose("xcp.realtime", _ => true);
+                Pump();
+
+                shell.ViewController.StateOf("xcp.realtime").Should().Be(ViewInstanceState.Hidden);
+                shell.DockHost!.IsAttached("xcp.realtime").Should().BeTrue();
+                stops.Should().Be(0, "隐藏 XCP 视图不得停止采集");
+
+                // 对照：探针本身有效。放在 Hide 断言之后，因为 StopAsync 会改状态。
+                xcp.Acquisition.StopAsync().GetAwaiter().GetResult();
+                stops.Should().Be(1);
+            }
+            finally { shell.Close(); }
+        });
+    }
+
+    [Fact]
+    public void Xcp_Replay_Rejection_Is_Visible_In_The_Writeback_Band()
+    {
+        RunSta(() =>
+        {
+            var cards = new XcpCardPanelViewModel();
+            var writeback = new XcpWritebackViewModel(cards) { ParameterSetPath = "dummy.json" };
+            var xcp = new XcpViewModel(cards: cards, writeback: writeback);
+            var shellVm = AppShellViewModelTests.NewVm(xcpVm: xcp);
+            var shell = NewShell(NewStore(), shellVm);
+            try
+            {
+                ShowShell(shell);
+                shellVm.ShowXcpCommand.Execute(null);
+                Pump();
+
+                var view = (FrameworkElement)shell.DockHost!.GetView("xcp.realtime");
+                var tab = (TabControl)view.FindName("MainTabControl")!;
+                tab.SelectedIndex = XcpViewModel.ReplayTabIndex;
+                Pump();
+
+                writeback.ApplyParameterSetCommand.Execute(null);
+                Pump();
+
+                writeback.StatusText.Should().Contain("回放页禁止写回");
+                FindText(view, writeback.StatusText!).Should().NotBeNull(
+                    "拒绝原因必须在写回带的状态行里可见，而不是只在 VM 里");
+            }
+            finally { shell.Close(); }
+        });
+    }
+
+    private static void WaitUntilFloating(LayoutAnchorable anchorable)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (!anchorable.IsFloating && DateTime.UtcNow < deadline)
+        {
+            Pump();
+            Thread.Sleep(10);
+        }
+        anchorable.IsFloating.Should().BeTrue(
+            "Detach 返回应已建立浮动模型；未浮动就 Reattach 会抛异常");
+    }
+
+    private static string? FindText(DependencyObject root, string expected)
+    {
+        var queue = new Queue<DependencyObject>();
+        queue.Enqueue(root);
+        while (queue.Count > 0)
+        {
+            var node = queue.Dequeue();
+            if (node is TextBlock block && string.Equals(block.Text, expected, StringComparison.Ordinal))
+                return block.Text;
+            for (var i = 0; i < VisualTreeHelper.GetChildrenCount(node); i++)
+                queue.Enqueue(VisualTreeHelper.GetChild(node, i));
+        }
+        return null;
+    }
+
     // ---- STA helpers（照 AppShellViewLayoutTests）----
 
     private static void Pump()
@@ -2060,6 +2288,8 @@ public sealed class AppShellDockShellTests
         thread.Join(TimeSpan.FromSeconds(30));
         LeakedApplicationReset.CleanupLeakedApplication();
         if (thread.IsAlive) throw new TimeoutException("STA thread did not complete within 30 s.");
-        if (caught is not null) throw caught;
+        // 保留原始堆栈：throw caught 会把堆栈重置到本行，WPF 用例的失败点会丢失。
+        if (caught is not null)
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(caught).Throw();
     }
 }

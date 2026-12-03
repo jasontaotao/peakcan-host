@@ -244,7 +244,8 @@
 
         <!-- ===== 主区：左卡片总览（显示集）/ 右采集覆盖清单 + 归因合并表 ===== -->
         <!-- S6-T3（D7）：主区改 TabControl——实时采集（原归因合并表区迁移）/ 回放。 -->
-        <TabControl Grid.Row="3" Margin="0,8,0,0">
+        <TabControl x:Name="MainTabControl" Grid.Row="3" Margin="0,8,0,0"
+                    SelectedIndex="{Binding SelectedMainTabIndex, Mode=TwoWay}">
             <TabItem Header="实时采集">
                         <Grid Grid.Row="3" Margin="0,8,0,0">
             <Grid.ColumnDefinitions>

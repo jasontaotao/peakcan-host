@@ -28,7 +28,13 @@ public sealed class XcpViewLayoutTests
     private static readonly XNamespace P =
         "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
 
+    private static readonly XNamespace X =
+        "http://schemas.microsoft.com/winfx/2006/xaml";
+
     private static readonly string[] Panels = { "Connection", "Acquisition" };
+
+    private static readonly string[] MainTabHeaders =
+        ["实时采集", "回放", "MAP 可视化", "参数集 diff"];
 
     private static XDocument LoadXcpView()
     {
@@ -137,6 +143,26 @@ public sealed class XcpViewLayoutTests
         LoadXcpView().Descendants()
             .Where(e => (string?)e.Attribute("Property") == "IsExpanded")
             .Should().BeEmpty("明细默认收起，Style 里也不许偷偷设成展开");
+    }
+
+    [Fact]
+    public void The_main_area_is_four_tabs_in_order_with_a_two_way_selection_binding()
+    {
+        var doc = LoadXcpView();
+        var tab = doc.Descendants(P + "TabControl")
+            .Single(e => (string?)e.Attribute(X + "Name") == "MainTabControl");
+
+        ((string?)tab.Attribute("SelectedIndex"))
+            .Should().Be("{Binding SelectedMainTabIndex, Mode=TwoWay}",
+                "Tab 选择必须归 VM；回放态守卫与移动状态测试都依赖它");
+
+        // ReplayTabIndex 必须与「回放」页的顺序一致。
+        tab.Elements(P + "TabItem")
+            .Select(e => (string?)e.Attribute("Header"))
+            .Should().Equal(MainTabHeaders);
+        XcpViewModel.ReplayTabIndex.Should().Be(
+            Array.IndexOf(MainTabHeaders, "回放"),
+            "VM 常量与 XAML 顺序脱节会把守卫挂到错误的 Tab");
     }
 
     [Fact]
