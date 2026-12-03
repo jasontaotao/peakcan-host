@@ -1003,6 +1003,9 @@ public sealed partial class TraceViewerViewModel : INmPanelNavigator
 
     internal async Task RunNmAnalysisAsync((double Start, double End)? window)
     {
+        // 关窗后不再启动分析：已排队的 dispatcher/直跑分支都从这里兜底。
+        if (_disposed) return;
+        NmAnalysisRunCountForTest++;
         // 旧请求只取消不 Dispose：取消令牌仍可能被在途的 Task.Run 使用。
         _nmCts?.Cancel();
         // spec §9.4：取消与超时都走同一条 partial 路径；用标志区分状态文案。
@@ -1172,21 +1175,31 @@ public sealed partial class TraceViewerViewModel : INmPanelNavigator
     /// </summary>
     private void OnNmProfileFilesChanged(IReadOnlyList<string> affectedIds)
     {
+        if (_disposed) return;
+
         InvalidateNmCache();
         // 作废在途运行：递增代数会让 IsCurrentNmRun 的比对失败，结果被丢弃。
         Interlocked.Increment(ref _nmProfileGeneration);
+        var generation = _nmProfileGeneration;
 
-        var dispatcher = System.Windows.Application.Current?.Dispatcher;
+        // 排队回调也必须带 disposed/generation 双守卫：watcher 在关窗瞬间抛事件时，
+        // 回调可能已经在 dispatcher 队列里排队，晚于 Dispose 执行。
+        Func<Action, Task>? dispatcher = NmDispatchForTest;
+        if (dispatcher is null && System.Windows.Application.Current?.Dispatcher is { } d)
+            dispatcher = action => d.BeginInvoke(action).Task;
+
         if (dispatcher is null)
         {
             // 无 UI（测试/无窗口）：直接重算。测试注入的假 watcher 不会走到这里
-            // 除非它主动调——那时重算仍应发生。
+            // 除非它主动调——那时重算仍应发生，除非已 Dispose 或代数已变。
+            if (_disposed || generation != _nmProfileGeneration) return;
             _ = RunNmAnalysisAsync(null);
             return;
         }
 
-        dispatcher.BeginInvoke(() =>
+        _ = dispatcher(() =>
         {
+            if (_disposed || generation != _nmProfileGeneration) return;
             NmProfileWatcherStatus = affectedIds.Count == 0
                 ? ""
                 : $"profile 已更新：{string.Join("、", affectedIds)}（已重算）";
@@ -1276,6 +1289,19 @@ public sealed partial class TraceViewerViewModel : INmPanelNavigator
 
     /// <summary>测试接缝：读取当前 profile 代数（验证 watcher 失效后它递增）。</summary>
     internal int NmProfileGenerationForTest => _nmProfileGeneration;
+
+    /// <summary>测试接缝：分析实际启动次数（Dispose 后排队分支必须为零增长）。</summary>
+    internal int NmAnalysisRunCountForTest { get; private set; }
+
+    /// <summary>测试接缝：当前分析的 CTS；Dispose 后必须为 null。</summary>
+    internal CancellationTokenSource? NmCtsForTest => _nmCts;
+
+    /// <summary>测试接缝：替换 UI Dispatcher 排队，让回调时序可控。</summary>
+    internal Func<Action, Task>? NmDispatchForTest { get; set; }
+
+    /// <summary>测试接缝：直接调用 profile 变更处理器（不经 watcher/文件系统）。</summary>
+    internal Action<IReadOnlyList<string>> NmProfileFilesChangedForTest
+        => OnNmProfileFilesChanged;
 
     internal void ApplyNmReport(NmToolSnapshot snapshot)
     {

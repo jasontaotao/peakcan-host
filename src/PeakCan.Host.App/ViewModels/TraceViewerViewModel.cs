@@ -76,6 +76,16 @@ public sealed partial class TraceViewerViewModel : ObservableObject, IDisposable
         return false;
     }
 
+    /// <summary>测试接缝：读取填充引擎以替换 Dispatcher/批次等待时序。</summary>
+    internal ChartFillEngine FillEngineForTest => _fillEngine;
+
+    /// <summary>测试接缝：走生产路径登记并启动一次填充（不依赖 View）。</summary>
+    internal void StartFillForTest(string signalKey, FillRequest request)
+    {
+        _activeFillRequests[signalKey] = request;
+        _fillEngine.Start(signalKey, request);
+    }
+
     public bool TryGetPlot(string signalKey, out Plot plot)
     {
         return _activePlots.TryGetValue(signalKey, out plot!);
@@ -463,6 +473,17 @@ public sealed partial class TraceViewerViewModel : ObservableObject, IDisposable
         _registry.SourcesChanged -= OnRegistrySourcesChanged;
         // 对话 CTS 已随对话迁入单例 AiConversationViewModel。**窗口关闭不再取消在途聊天**：
         // 关窗 ≠ 对话结束，单例对话继续跑（§5.1「_chatCts 生命周期改造」）。
+        // 图表填充：取消后台任务，并封住已入队的回调。
+        // FillRequest.RefreshCallback 是可变属性，必须置空操作而不是 null——
+        // 取消竞态中的填充循环仍可能调用它。
+        _fillEngine.Dispose();
+        foreach (var request in _activeFillRequests.Values)
+            request.RefreshCallback = () => { };
+        _activeFillRequests.Clear();
+        foreach (var series in ChartViewModel.Series)
+            series.RefreshCallback = null;
+        _activePlots.Clear();
+        ChartViewModel.PlotResolver = null;
         // NM 面板分析同样在后台跑：Cancel + Dispose，防止关窗后继续回写绑定集合。
         _nmCts?.Cancel();
         _nmCts?.Dispose();

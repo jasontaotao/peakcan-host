@@ -14,6 +14,18 @@ public sealed class ChartFillEngine : IDisposable
 {
     private readonly Dictionary<string, FillTask> _tasks = new();
     private readonly object _lock = new();
+    private volatile bool _disposed;
+
+    /// <summary>测试接缝：替换 Dispatcher.InvokeAsync，让排队时序可控。</summary>
+    internal Func<Action, Task>? DispatchForTest { get; set; }
+
+    /// <summary>测试接缝：每批之间等待，让用例在填充循环中途 Remove。</summary>
+    internal Func<Task>? BetweenBatchesForTest { get; set; }
+
+    private Task DispatchAsync(Action action)
+        => DispatchForTest is { } dispatch
+            ? dispatch(action)
+            : Application.Current.Dispatcher.InvokeAsync(action).Task;
 
     public int BatchSize { get; set; } = 500;
 
@@ -73,12 +85,15 @@ public sealed class ChartFillEngine : IDisposable
             request.Source.AddPoints(coords);
             filled += batch.Count;
 
-            await Application.Current.Dispatcher.InvokeAsync(() =>
+            await DispatchAsync(() =>
             {
-                if (ct.IsCancellationRequested) return;
+                if (ct.IsCancellationRequested || _disposed) return;
                 request.Source.MaxRenderIndex = request.Source.Count;
                 request.RefreshCallback();
             });
+
+            if (BetweenBatchesForTest is { } between)
+                await between();
 
             OnProgressChanged?.Invoke(signalKey, filled, (double)filled / totalFrames);
         }
@@ -91,7 +106,11 @@ public sealed class ChartFillEngine : IDisposable
     public event Action<string, int, double>? OnProgressChanged;
     public event Action<string>? OnCompleted;
 
-    public void Dispose() => CancelAll();
+    public void Dispose()
+    {
+        _disposed = true;
+        CancelAll();
+    }
 
     /// <summary>Adaptive gap threshold: median frame interval × multiplier.</summary>
     public static double CalculateGapThreshold(IReadOnlyList<ReplayFrame> frames, double multiplier = 3.0)

@@ -94,7 +94,7 @@ public class TraceViewerViewModelTests
     // (CanAddTrace_True_When_IsLoading_False_Regardless_Of_Argument)
     // depends on. Delegates to the real TraceSessionLibrary ctor with a
     // per-test temp path (mirrors AppShellViewModelTests.NewFakeSessionLibrary).
-    private static TraceViewerViewModel NewVm()
+    internal static TraceViewerViewModel NewVm()
         => new TraceViewerViewModel(MakeFakeSession(),
             MakeFakeRegistry(),
             MakeFakeDbcService(),
@@ -1029,5 +1029,90 @@ public class TraceViewerViewModelTests
     // v3.x (会话状态剥离 Task 3): Reset() 已删除——VM 改 transient 后窗口关闭即
     // 释放实例，无需手工清理窗口级状态。原 Reset_Clears_WatchedSignals_Collection /
     // Reset_Resets_Anchor_To_NaN / Reset_Clears_SamplingRows 用例随之删除。
+
+    // ===== Task 4: Dispose 清理填充链路与 NM 排队回调 =====
+
+    [Fact]
+    public async Task Dispose_Cancels_Fill_And_Drops_Queued_Callbacks()
+    {
+        var vm = NewVm();
+        var queue = new Queue<Action>();
+        var refresh = 0;
+        vm.FillEngineForTest.DispatchForTest = action =>
+        {
+            queue.Enqueue(action);
+            return Task.CompletedTask;
+        };
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        vm.FillEngineForTest.BetweenBatchesForTest = () => gate.Task;
+
+        var frames = Enumerable.Range(0, 5000)
+            .Select(i => new ReplayFrame(
+                Timestamp: i, Id: 0x100, Dlc: 1, Data: new byte[] { 0x01 },
+                Flags: FrameFlags.None))
+            .ToList();
+        var signal = new Signal(
+            "S", 0, 8, ByteOrder.LittleEndian, ValueType.Unsigned,
+            1.0, 0.0, 0, 255, "", Array.Empty<string>());
+        var request = new FillRequest(
+            "sig", frames, signal,
+            new ProgressiveScatterSource(), 1.0)
+        {
+            RefreshCallback = () => refresh++,
+        };
+        vm.StartFillForTest("sig", request);
+
+        // 先证明未 Dispose 时放行会执行一次 —— 否则后面的「零增长」是空转。
+        await WaitUntilAsync(() => queue.Count > 0);
+        queue.Dequeue().Invoke();
+        refresh.Should().Be(1);
+
+        queue.Enqueue(() => request.RefreshCallback());
+        vm.Dispose();
+        while (queue.Count > 0) queue.Dequeue().Invoke();
+        refresh.Should().Be(1, "Dispose 后已排队的刷新回调不得再触碰视图");
+
+        gate.SetResult();
+        var settleDeadline = Environment.TickCount64 + 150;
+        while (Environment.TickCount64 < settleDeadline)
+            await Task.Delay(10);
+        refresh.Should().Be(1);
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> condition, int timeoutMs = 2000)
+    {
+        var deadline = Environment.TickCount64 + timeoutMs;
+        while (!condition() && Environment.TickCount64 < deadline)
+            await Task.Delay(10);
+        condition().Should().BeTrue("条件在超时内未成立");
+    }
+
+    [Fact]
+    public void Dispose_Drops_Queued_Nm_Dispatch()
+    {
+        var vm = NewVm();
+        var queue = new Queue<Action>();
+        vm.NmDispatchForTest = action =>
+        {
+            queue.Enqueue(action);
+            return Task.CompletedTask;
+        };
+
+        vm.NmProfileFilesChangedForTest(["profile.json"]);
+        queue.Count.Should().Be(1);
+
+        // 先证明未 Dispose 时放行会真的启动分析。
+        var before = vm.NmAnalysisRunCountForTest;
+        queue.Dequeue().Invoke();
+        vm.NmAnalysisRunCountForTest.Should().Be(before + 1);
+
+        vm.NmProfileFilesChangedForTest(["profile.json"]);
+        vm.Dispose();
+        while (queue.Count > 0) queue.Dequeue().Invoke();
+
+        vm.NmAnalysisRunCountForTest.Should().Be(before + 1,
+            "Dispose 后已排队的 dispatcher 分支不得重启 NM 分析");
+        vm.NmCtsForTest.Should().BeNull();
+    }
 }
 
