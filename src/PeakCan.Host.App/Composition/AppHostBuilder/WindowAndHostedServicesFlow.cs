@@ -69,7 +69,15 @@ public partial class AppHostBuilder
                     workspacePaths,
                     workspaceRecent,
                     sp.GetRequiredService<WorkspaceViewStateCodecRegistry>(),
-                    sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<WorkspaceCoordinator>>()),
+                    sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<WorkspaceCoordinator>>(),
+                    // 9b：恢复宿主必须是 DI 单例（AppServicesFlow 已注册）；在这里
+                    // new 第二个会让 ReplayViewModel.StagingServiceFactory 未接线。
+                    // 资源选择提示的生产实现由 Task 9/10 接入；未接线时含需决策资源
+                    // 的工作区按取消处理，绝不静默自动选择。
+                    RecoveryHost: sp.GetRequiredService<
+                        PeakCan.Host.App.Workspace.Recovery.IWorkspaceRecoveryHost>(),
+                    ContentHasher: sp.GetRequiredService<
+                        PeakCan.Host.App.Workspace.Recovery.IWorkspaceContentHasher>()),
                 // 9a §5.3：浮动窗恢复按各显示器 WorkArea 夹取。漏注入没有编译错，
                 // 显示器断开后恢复的窗口会停在屏幕外——组合根显式注入并配接线断言。
                 WorkspaceScreenGeometry = new PeakCan.Host.App.Workspace.Wpf.WpfWorkspaceScreenGeometry(),

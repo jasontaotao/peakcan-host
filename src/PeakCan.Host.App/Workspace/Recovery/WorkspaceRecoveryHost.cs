@@ -101,19 +101,44 @@ public sealed class WorkspaceRecoveryHost : IWorkspaceRecoveryHost
         {
             ct.ThrowIfCancellationRequested();
 
+            // 资源级决策在选组之前生效：Skip 的资源不参与 staging；Relocate/UseNew
+            // 覆盖 bundle 路径（原路径缺失时也必须以新路径为准）。UseAsNew 不改加载
+            // 文件，只改变 binding 身份（由协调器迁移）。
+            var skippedResources = new HashSet<string>(StringComparer.Ordinal);
+            var effectivePaths = new Dictionary<string, string>(
+                inspection.BundlePathsByResourceId, StringComparer.Ordinal);
+            foreach (var decision in decisions.Resources)
+            {
+                switch (decision.Kind)
+                {
+                    case WorkspaceDecisionKind.Skip:
+                        skippedResources.Add(decision.ResourceId);
+                        warnings.Add($"ResourceSkipped:{decision.ResourceId}");
+                        break;
+                    case WorkspaceDecisionKind.Relocate:
+                    case WorkspaceDecisionKind.UseNew:
+                        if (!string.IsNullOrWhiteSpace(decision.NewPath))
+                            effectivePaths[decision.ResourceId] = decision.NewPath!;
+                        break;
+                    case WorkspaceDecisionKind.UseAsNew:
+                        break;
+                }
+            }
+
             // 约束（9b）：一次恢复只支持一个 TraceViewer bundle 和一个 Replay 源。
             // 多余资源一律不 stage（不加载、不泄漏），只发结构化 warning 并命名
             // 被跳过的资源，便于用户/日志定位。
             var traceGroups = plan.Bindings
                 .Where(b => b.Binding.Domain == WorkspaceSourceDomain.TraceViewer
-                         && b.Binding.ResourceId is not null)
+                         && b.Binding.ResourceId is not null
+                         && !skippedResources.Contains(b.Binding.ResourceId))
                 .GroupBy(b => b.Binding.ResourceId!, StringComparer.Ordinal)
                 .ToList();
 
             if (traceGroups.Count > 0)
             {
                 var supported = traceGroups[0];
-                if (inspection.BundlePathsByResourceId.TryGetValue(supported.Key, out var bundlePath))
+                if (effectivePaths.TryGetValue(supported.Key, out var bundlePath))
                 {
                     traceStaging = await _trace.StageSessionAsync(bundlePath, ct).ConfigureAwait(true);
                     // 源缺失由 staging 自己产出唯一的 BundleSourceMissing:<path> 告警。
@@ -130,13 +155,14 @@ public sealed class WorkspaceRecoveryHost : IWorkspaceRecoveryHost
 
             var replayBindings = plan.Bindings
                 .Where(b => b.Binding.Domain == WorkspaceSourceDomain.Replay
-                         && b.Binding.ResourceId is not null)
+                         && b.Binding.ResourceId is not null
+                         && !skippedResources.Contains(b.Binding.ResourceId))
                 .ToList();
             if (replayBindings.Count > 0)
             {
                 ct.ThrowIfCancellationRequested();
                 var supported = replayBindings[0].Binding.ResourceId!;
-                if (inspection.BundlePathsByResourceId.TryGetValue(supported, out var replayPath))
+                if (effectivePaths.TryGetValue(supported, out var replayPath))
                 {
                     replayStaging = await _replay.StageReplayAsync(replayPath, ct).ConfigureAwait(true);
                     warnings.AddRange(replayStaging.Warnings);
@@ -151,8 +177,18 @@ public sealed class WorkspaceRecoveryHost : IWorkspaceRecoveryHost
             }
 
             // Bindings 供 Task 7 的保存投影复用；staging 只按计划生效，不做身份迁移
-            // （UseAsNew 的迁移由协调器的 WorkspaceDecisionPlanner 负责）。
-            var bindings = plan.Bindings.Select(b => b.Binding).ToList();
+            // （UseAsNew 的迁移由协调器的 WorkspaceDecisionPlanner 负责）。用户为某个
+            // binding 选定的运行时源按 bundle 源 id 记账，使后续保存投影能看到它。
+            var chosenSources = decisions.Bindings
+                .Where(d => !string.IsNullOrWhiteSpace(d.RuntimeSourceId))
+                .ToDictionary(d => d.BindingKey, d => d.RuntimeSourceId!, StringComparer.Ordinal);
+            var bindings = plan.Bindings
+                .Where(b => b.Binding.ResourceId is null
+                            || !skippedResources.Contains(b.Binding.ResourceId))
+                .Select(b => chosenSources.TryGetValue(b.Binding.Key, out var chosen)
+                    ? b.Binding with { BundleSourceId = chosen }
+                    : b.Binding)
+                .ToList();
             return new WorkspaceStagedSession(traceStaging, replayStaging, warnings, bindings);
         }
         catch

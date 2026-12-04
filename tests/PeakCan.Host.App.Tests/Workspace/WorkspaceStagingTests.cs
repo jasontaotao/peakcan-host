@@ -232,6 +232,99 @@ public sealed class WorkspaceStagingTests : IDisposable
     }
 
     [Fact]
+    public async Task StageAsync_Relocated_Resource_Uses_Decision_Path()
+    {
+        var asc = Asc("a.asc");
+        var (service, library, _) = MakeService();
+        var movedBundle = Path.Combine(_dir, "moved.tmtrace");
+        library.Save(Bundle(asc), movedBundle);
+
+        var spy = new SpyRegistry(new TraceSessionRegistry(
+            Substitute.For<ITracePalette>(), NullLoggerFactory.Instance));
+        service.StagingRegistryFactory = () => spy;
+
+        var host = new WorkspaceRecoveryHost(
+            service, MakeReplay(), library, new Sha256WorkspaceContentHasher());
+        var plan = NewPlan(
+            NewBinding("r1", WorkspaceSourceDomain.TraceViewer,
+                "src:11111111-1111-1111-1111-111111111111"));
+        // 原 bundle 已不存在（真实流程里 InspectAsync 不会产出路径），
+        // Relocate 决策把它指向移动后的副本。
+        var inspection = NewInspection();
+        var decisions = new WorkspaceDecisionSet(
+            [new WorkspaceResourceDecision("r1", WorkspaceDecisionKind.Relocate, movedBundle)],
+            []);
+
+        var staged = await host.StageAsync(
+            inspection, plan, decisions, CancellationToken.None);
+
+        staged.Trace.Should().NotBeNull("Relocate 决策路径必须用于 staging");
+        spy.LoadCount.Should().Be(1);
+        staged.Warnings.Should().NotContain(w => w.StartsWith("BundleMissing:", StringComparison.Ordinal));
+        staged.Dispose();
+    }
+
+    [Fact]
+    public async Task StageAsync_Skipped_Resource_Is_Not_Staged_And_Warns()
+    {
+        var asc = Asc("a.asc");
+        var (service, library, _) = MakeService();
+        var bundle = Path.Combine(_dir, "skip.tmtrace");
+        library.Save(Bundle(asc), bundle);
+
+        var spy = new SpyRegistry(new TraceSessionRegistry(
+            Substitute.For<ITracePalette>(), NullLoggerFactory.Instance));
+        service.StagingRegistryFactory = () => spy;
+
+        var host = new WorkspaceRecoveryHost(
+            service, MakeReplay(), library, new Sha256WorkspaceContentHasher());
+        var plan = NewPlan(
+            NewBinding("r1", WorkspaceSourceDomain.TraceViewer,
+                "src:11111111-1111-1111-1111-111111111111"));
+        var inspection = NewInspection(("r1", bundle));
+        var decisions = new WorkspaceDecisionSet(
+            [new WorkspaceResourceDecision("r1", WorkspaceDecisionKind.Skip, null)],
+            []);
+
+        var staged = await host.StageAsync(
+            inspection, plan, decisions, CancellationToken.None);
+
+        staged.Trace.Should().BeNull("Skip 的资源不得 staging");
+        spy.LoadCount.Should().Be(0);
+        staged.Warnings.Should().Contain("ResourceSkipped:r1");
+        staged.Bindings.Should().BeEmpty("Skip 资源的 binding 不得进入 staging 结果");
+        staged.Dispose();
+    }
+
+    [Fact]
+    public async Task StageAsync_Chosen_Runtime_Source_Marks_Returned_Binding()
+    {
+        var asc = Asc("a.asc");
+        var (service, library, _) = MakeService();
+        var bundle = Path.Combine(_dir, "chosen.tmtrace");
+        library.Save(Bundle(asc, "bundle-A"), bundle);
+
+        var host = new WorkspaceRecoveryHost(
+            service, MakeReplay(), library, new Sha256WorkspaceContentHasher());
+        var plan = NewPlan(
+            NewBinding("r1", WorkspaceSourceDomain.TraceViewer,
+                "src:11111111-1111-1111-1111-111111111111"));
+        var inspection = NewInspection(("r1", bundle));
+        var decisions = new WorkspaceDecisionSet([], [
+            new WorkspaceBindingDecision(
+                "binding:TraceViewer:src:11111111-1111-1111-1111-111111111111",
+                WorkspaceDecisionKind.UseNew, "bundle-A"),
+        ]);
+
+        var staged = await host.StageAsync(
+            inspection, plan, decisions, CancellationToken.None);
+
+        staged.Bindings.Should().ContainSingle()
+            .Which.BundleSourceId.Should().Be("bundle-A");
+        staged.Dispose();
+    }
+
+    [Fact]
     public async Task StageAsync_Disposes_Trace_Staging_When_Replay_Staging_Throws()
     {
         var asc = Asc("a.asc");

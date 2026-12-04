@@ -10,6 +10,7 @@ using PeakCan.Host.App.ViewModels;
 using PeakCan.Host.App.Views;
 using PeakCan.Host.App.Workspace.Docking;
 using PeakCan.Host.App.Workspace.Layout;
+using PeakCan.Host.App.Workspace.Recovery;
 using PeakCan.Host.App.Workspace.Registry;
 using PeakCan.Host.App.Workspace.Wpf;
 using Serilog;
@@ -26,7 +27,10 @@ public sealed record WorkspaceRuntimeServices(
     WorkspacePaths Paths,
     WorkspaceRecentStore Recent,
     WorkspaceViewStateCodecRegistry Codecs,
-    ILogger<WorkspaceCoordinator> Logger);
+    ILogger<WorkspaceCoordinator> Logger,
+    IWorkspaceRecoveryHost? RecoveryHost = null,
+    IWorkspaceResourceChoicePrompt? ChoicePrompt = null,
+    IWorkspaceContentHasher? ContentHasher = null);
 
 /// <summary>把同步的 <see cref="WorkspaceStore.Load"/> 适配成协调器需要的异步加载接缝。</summary>
 public sealed class WorkspaceStoreLoader : IWorkspaceDocumentLoader
@@ -108,7 +112,10 @@ public partial class AppShell
             runtime.Store, new WorkspaceStoreLoader(runtime.Store), _viewRegistry,
             runtime.Codecs, _workspaceSession, _workspaceAdapter,
             WorkspaceClosePromptForTest ?? new WpfWorkspaceClosePrompt(),
-            runtime.Recent, runtime.Logger);
+            runtime.Recent, runtime.Logger,
+            // 9b：资源恢复宿主/哈希器/选择提示。null 只在未注入（测试/设计器）
+            // 时出现；含 resources/sessionBindings 的文档会显式失败，不会静默降级。
+            runtime.RecoveryHost, runtime.ChoicePrompt, runtime.ContentHasher);
         runtime.Store.Registry = _viewRegistry; // 生产校验单实例 instance == type
         _workspaceImport = new WorkspaceImportService(
             runtime.Paths, new WorkspaceFileStore(), runtime.Store,

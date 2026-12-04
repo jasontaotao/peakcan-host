@@ -4,8 +4,10 @@ using System.Windows;
 using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
+using PeakCan.Host.App.Services.Trace;
 using PeakCan.Host.App.Workspace.Docking;
 using PeakCan.Host.App.Workspace.Layout;
+using PeakCan.Host.App.Workspace.Recovery;
 using PeakCan.Host.App.Workspace.Registry;
 using PeakCan.Host.App.Workspace.Wpf;
 using Xunit;
@@ -1414,6 +1416,7 @@ public sealed class WorkspaceCoordinatorTests
 
     [Theory]
     [InlineData(WorkspaceOperation.Preparing)]
+    [InlineData(WorkspaceOperation.AwaitingResourceChoices)]
     [InlineData(WorkspaceOperation.TearingDown)]
     [InlineData(WorkspaceOperation.Restoring)]
     [InlineData(WorkspaceOperation.Saving)]
@@ -1449,6 +1452,300 @@ public sealed class WorkspaceCoordinatorTests
         result.Ok.Should().BeTrue();
         File.Exists(resource).Should().BeTrue("新建工作区不删除任何资源文件");
         session.CurrentPath.Should().BeNull();
+    }
+
+    // ---------- Task 7: 资源恢复决策、staging 与保存 overlay ----------
+
+    [Fact]
+    public void AwaitingResourceChoices_Does_Not_Mark_Dirty_Or_Advance_Revision()
+    {
+        var (coordinator, _, session, _) = NewCoordinator();
+        coordinator.SetStateForTest(WorkspaceOperation.AwaitingResourceChoices);
+        var revision = session.Revision;
+
+        coordinator.MarkLayoutDirty();
+
+        session.Revision.Should().Be(revision);
+        session.IsDirty.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Open_With_Resources_Requires_RecoveryHost()
+    {
+        var document = DocumentWithState("""{"zoom":1}""") with
+        {
+            Resources = new JsonArray(new JsonObject { ["id"] = "r1", ["kind"] = "asc", ["path"] = "a.asc" }),
+        };
+        var (coordinator, _, _, path) = NewCoordinator(document);
+
+        var result = await coordinator.OpenAsync(path, null);
+
+        result.Ok.Should().BeFalse();
+        result.Error.Should().Be(WorkspaceLoadError.IoError);
+        result.Message.Should().Contain("恢复宿主未配置");
+    }
+
+    [Fact]
+    public async Task Open_With_Resources_Requires_ContentHasher()
+    {
+        var document = DocumentWithState("""{"zoom":1}""") with
+        {
+            Resources = new JsonArray(new JsonObject { ["id"] = "r1", ["kind"] = "asc", ["path"] = "a.asc" }),
+        };
+        var (coordinator, _, _, path) = NewCoordinator(document);
+        var withHost = coordinator.WithRecoveryForTest(new FailingHost(), null, null);
+
+        var result = await withHost.OpenAsync(path, null);
+
+        result.Ok.Should().BeFalse();
+        result.Message.Should().Contain("内容哈希器未配置");
+    }
+
+    [Fact]
+    public async Task ResourceChoice_Cancel_Leaves_Old_Identity_And_Does_Not_Teardown()
+    {
+        var document = DocumentWithState("""{"zoom":1}""") with
+        {
+            Resources = new JsonArray(new JsonObject
+            {
+                ["id"] = "r1", ["kind"] = "asc", ["path"] = "a.asc", ["pathKind"] = "relative",
+            }),
+            SessionBindings = new JsonArray(new JsonObject
+            {
+                ["resourceId"] = "r1", ["viewInstance"] = "traceviewer",
+                ["sourceDomain"] = "TraceViewer",
+                ["persistedSourceId"] = "src:11111111-1111-1111-1111-111111111111",
+            }),
+        };
+        var source = WriteDocument(document);
+        var (coordinator, shell, session, path) = NewCoordinator();
+        session.SetWorkspace(path);
+        shell.Views.Add(new WorkspaceLiveView("trace", "trace", ViewInstanceState.Visible));
+        var withDeps = coordinator.WithRecoveryForTest(
+            new FailingHost(), new CancellingChoicePrompt(), new Sha256WorkspaceContentHasher());
+
+        var result = await withDeps.OpenAsync(source, null);
+
+        result.Ok.Should().BeFalse();
+        result.Message.Should().Be("已取消");
+        session.CurrentPath.Should().Be(path, "取消决策不得触碰旧身份");
+        shell.Events.Should().NotContain("close:trace", "决策阶段仍在 teardown 之前");
+        withDeps.State.Should().Be(WorkspaceOperation.Idle);
+    }
+
+    [Fact]
+    public async Task Commit_Post_Swap_State_Failure_Enters_PartialRestore()
+    {
+        var dir = Directory.CreateTempSubdirectory();
+        var path = Path.Combine(dir.FullName, "ws.pcworkspace.json");
+        var store = new WorkspaceStore(new WorkspaceFileStore());
+        var document = DocumentWithState("""{"zoom":1}""") with
+        {
+            Resources = new JsonArray(new JsonObject
+            {
+                ["id"] = "r1", ["kind"] = "asc", ["path"] = "a.asc", ["pathKind"] = "relative",
+            }),
+            SessionBindings = new JsonArray(new JsonObject
+            {
+                ["resourceId"] = "r1", ["viewInstance"] = "traceviewer",
+                ["sourceDomain"] = "TraceViewer",
+                ["persistedSourceId"] = "src:11111111-1111-1111-1111-111111111111",
+            }),
+        };
+        store.Save(document, path);
+        var before = File.ReadAllBytes(path);
+
+        var shell = new TestWorkspaceShellAdapter();
+        var session = new WorkspaceSession();
+        var host = new FailingHost { FailOnCommit = true };
+        var coordinator = new WorkspaceCoordinator(
+            store, new ImmediateLoader(store), new WorkspaceViewRegistry(),
+            new WorkspaceViewStateCodecRegistry(), session, shell, new AlwaysSavePrompt(),
+            new RecordingRecent(), NullLogger<WorkspaceCoordinator>.Instance,
+            host, new SkipAllChoicePrompt(), new Sha256WorkspaceContentHasher());
+
+        var result = await coordinator.OpenAsync(path, null);
+
+        result.Ok.Should().BeFalse();
+        result.Message.Should().Contain("部分恢复");
+        result.Warnings.Should().Contain("CommitFailed");
+        session.IsDirty.Should().BeTrue();
+        session.CurrentPath.Should().BeNull();
+        coordinator.CurrentDocument.Should().NotBeNull();
+        coordinator.IsPartialRestore.Should().BeTrue();
+        File.ReadAllBytes(path).Should().Equal(before, "打开失败不得改写原工作区文件");
+    }
+
+    [Fact]
+    public void Ordinary_Save_Does_Not_Modify_Resource_Files()
+    {
+        var (coordinator, _, session, path) = NewCoordinator();
+        var resource = Path.Combine(Path.GetDirectoryName(path)!, "a.dbc");
+        File.WriteAllText(resource, "payload");
+        var before = File.ReadAllBytes(resource);
+        var document = DocumentWithState("""{"zoom":1}""") with
+        {
+            Resources = new JsonArray(new JsonObject
+            {
+                ["id"] = "r1", ["kind"] = "dbc", ["path"] = "a.dbc", ["pathKind"] = "relative",
+            }),
+        };
+        coordinator.SetCurrentDocumentForTest(document, path);
+        session.SetWorkspace(path);
+
+        var result = coordinator.SaveCore();
+
+        result.Ok.Should().BeTrue(result.Message);
+        File.ReadAllBytes(resource).Should().Equal(before);
+    }
+
+    [Fact]
+    public async Task Open_With_Resources_Then_Save_And_Reload_Preserves_Resources_And_Bindings()
+    {
+        var dir = Directory.CreateTempSubdirectory();
+        var path = Path.Combine(dir.FullName, "ws.pcworkspace.json");
+        var store = new WorkspaceStore(new WorkspaceFileStore());
+        var document = DocumentWithState("""{"zoom":1}""") with
+        {
+            Resources = new JsonArray(new JsonObject
+            {
+                ["id"] = "r1", ["kind"] = "asc", ["path"] = "a.asc", ["pathKind"] = "relative",
+                ["role"] = "primary",
+            }),
+            SessionBindings = new JsonArray(new JsonObject
+            {
+                ["resourceId"] = "r1", ["viewInstance"] = "traceviewer",
+                ["sourceDomain"] = "TraceViewer",
+                ["persistedSourceId"] = "src:11111111-1111-1111-1111-111111111111",
+                ["displayName"] = "Logging",
+            }),
+        };
+        store.Save(document, path);
+
+        var shell = new TestWorkspaceShellAdapter();
+        var session = new WorkspaceSession();
+        var coordinator = new WorkspaceCoordinator(
+            store, new ImmediateLoader(store), new WorkspaceViewRegistry(),
+            new WorkspaceViewStateCodecRegistry(), session, shell, new AlwaysSavePrompt(),
+            new RecordingRecent(), NullLogger<WorkspaceCoordinator>.Instance,
+            new FailingHost(), new SkipAllChoicePrompt(), new Sha256WorkspaceContentHasher());
+        // binding 指向 traceviewer；视图必须继续是 live，否则保存投影会按“用户关闭”丢弃，
+        // 写出的 sessionBindings 将引用不存在的视图而无法二次加载。
+        shell.Views.AddRange([
+            new WorkspaceLiveView("trace", "trace", ViewInstanceState.Visible),
+            new WorkspaceLiveView("traceviewer", "traceviewer", ViewInstanceState.Visible),
+        ]);
+
+        var opened = await coordinator.OpenAsync(path, null);
+        opened.Ok.Should().BeTrue(opened.Message);
+        var saved = coordinator.SaveCore();
+        saved.Ok.Should().BeTrue(saved.Message);
+
+        var reloaded = new WorkspaceStore(new WorkspaceFileStore()).Load(path).Document!;
+        reloaded.Resources.Should().ContainSingle()
+            .Which["id"]!.GetValue<string>().Should().Be("r1");
+        reloaded.Resources[0]!["path"]!.GetValue<string>().Should().Be("a.asc");
+        reloaded.Resources[0]!["role"]!.GetValue<string>().Should().Be("primary");
+        reloaded.SessionBindings.Should().ContainSingle()
+            .Which["persistedSourceId"]!.GetValue<string>()
+            .Should().Be("src:11111111-1111-1111-1111-111111111111");
+        reloaded.SessionBindings[0]!["displayName"]!.GetValue<string>().Should().Be("Logging");
+    }
+
+    [Fact]
+    public async Task UseAsNew_Migration_Rewrites_Binding_Once_And_Saves_Without_Duplicates()
+    {
+        var dir = Directory.CreateTempSubdirectory();
+        var path = Path.Combine(dir.FullName, "ws.pcworkspace.json");
+        var store = new WorkspaceStore(new WorkspaceFileStore());
+        var document = DocumentWithState("""{"zoom":1}""") with
+        {
+            Resources = new JsonArray(new JsonObject
+            {
+                ["id"] = "r1", ["kind"] = "asc", ["path"] = "a.asc", ["pathKind"] = "relative",
+            }),
+            SessionBindings = new JsonArray(new JsonObject
+            {
+                ["resourceId"] = "r1", ["viewInstance"] = "traceviewer",
+                ["sourceDomain"] = "TraceViewer",
+                ["persistedSourceId"] = "src:11111111-1111-1111-1111-111111111111",
+                ["customField"] = "keep-me",
+            }),
+        };
+        store.Save(document, path);
+
+        var shell = new TestWorkspaceShellAdapter();
+        var session = new WorkspaceSession();
+        var coordinator = new WorkspaceCoordinator(
+            store, new ImmediateLoader(store), new WorkspaceViewRegistry(),
+            new WorkspaceViewStateCodecRegistry(), session, shell, new AlwaysSavePrompt(),
+            new RecordingRecent(), NullLogger<WorkspaceCoordinator>.Instance,
+            new FailingHost(), new UseAsNewChoicePrompt("r1"), new Sha256WorkspaceContentHasher());
+        shell.Views.AddRange([
+            new WorkspaceLiveView("trace", "trace", ViewInstanceState.Visible),
+            new WorkspaceLiveView("traceviewer", "traceviewer", ViewInstanceState.Visible),
+        ]);
+
+        var opened = await coordinator.OpenAsync(path, null);
+        opened.Ok.Should().BeTrue(opened.Message);
+
+        var migratedId = coordinator.CurrentDocument!.SessionBindings.Single()!
+            ["persistedSourceId"]!.GetValue<string>();
+        migratedId.Should().StartWith("src:")
+            .And.NotBe("src:11111111-1111-1111-1111-111111111111");
+
+        coordinator.SaveCore().Ok.Should().BeTrue();
+        var reloaded = new WorkspaceStore(new WorkspaceFileStore()).Load(path).Document!;
+        reloaded.SessionBindings.Should().ContainSingle(
+            "UseAsNew 迁移后保存不得同时写出旧/新两个 binding");
+        reloaded.SessionBindings[0]!["persistedSourceId"]!.GetValue<string>().Should().Be(migratedId);
+        reloaded.SessionBindings[0]!["customField"]!.GetValue<string>()
+            .Should().Be("keep-me", "迁移必须保留未知字段");
+    }
+
+    private sealed class FailingHost : IWorkspaceRecoveryHost
+    {
+        public bool FailOnCommit { get; set; }
+
+        public Task<WorkspaceRecoveryInspection> InspectAsync(
+            WorkspaceResourceParseResult parsed, string workspacePath, CancellationToken ct)
+            => Task.FromResult(new WorkspaceRecoveryInspection(
+                new Dictionary<string, IReadOnlyList<WorkspaceLocatorCandidate>>(),
+                new Dictionary<string, TraceSessionBundleDto>(),
+                new Dictionary<string, string>()));
+
+        public Task<WorkspaceStagedSession> StageAsync(
+            WorkspaceRecoveryInspection inspection, WorkspaceRestorePlan plan,
+            WorkspaceDecisionSet decisions, CancellationToken ct)
+            => Task.FromResult(new WorkspaceStagedSession(null, null, []));
+
+        public void Commit(WorkspaceStagedSession staged)
+        {
+            if (FailOnCommit) throw new InvalidOperationException("post-swap boom");
+        }
+
+        public void Discard(WorkspaceStagedSession staged) { }
+
+        public Task<IReadOnlyList<WorkspaceLiveSource>> CaptureLiveSourcesAsync(CancellationToken ct)
+            => Task.FromResult<IReadOnlyList<WorkspaceLiveSource>>([]);
+    }
+
+    private sealed class SkipAllChoicePrompt : IWorkspaceResourceChoicePrompt
+    {
+        public WorkspaceResourceChoiceResult Ask(WorkspaceRestorePlan plan, Window? owner)
+            => new([], [], false);
+    }
+
+    private sealed class CancellingChoicePrompt : IWorkspaceResourceChoicePrompt
+    {
+        public WorkspaceResourceChoiceResult Ask(WorkspaceRestorePlan plan, Window? owner)
+            => WorkspaceResourceChoiceResult.Cancel();
+    }
+
+    private sealed class UseAsNewChoicePrompt(string resourceId) : IWorkspaceResourceChoicePrompt
+    {
+        public WorkspaceResourceChoiceResult Ask(WorkspaceRestorePlan plan, Window? owner)
+            => new([new WorkspaceResourceDecision(resourceId, WorkspaceDecisionKind.UseAsNew, null)], [], false);
     }
 }
 

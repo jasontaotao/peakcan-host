@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using System.Windows;
 using Microsoft.Extensions.Logging;
 using PeakCan.Host.App.Workspace.Docking;
+using PeakCan.Host.App.Workspace.Recovery;
 using PeakCan.Host.App.Workspace.Registry;
 using PeakCan.Host.App.Workspace.Wpf;
 
@@ -11,7 +12,7 @@ namespace PeakCan.Host.App.Workspace.Layout;
 
 /// <summary>协调器当前所处的操作阶段（spec §4.2）。保存只在 Idle/Closing 下进行。</summary>
 public enum WorkspaceOperation
-{ Idle, Preparing, TearingDown, Restoring, Saving, Closing }
+{ Idle, Preparing, AwaitingResourceChoices, TearingDown, Restoring, Saving, Closing }
 
 /// <summary>壳上报的活视图条目：实例 id、类型 id 与当前生命周期状态。</summary>
 public sealed record WorkspaceLiveView(
@@ -77,6 +78,25 @@ public enum WorkspaceCloseChoice
 public interface IWorkspaceClosePrompt
 {
     WorkspaceCloseChoice Ask(string title, string message, Window? owner);
+}
+
+/// <summary>资源恢复决策结果：用户选择集合；取消时 <see cref="Cancelled"/> 为 true。</summary>
+public sealed record WorkspaceResourceChoiceResult(
+    IReadOnlyList<WorkspaceResourceDecision> Resources,
+    IReadOnlyList<WorkspaceBindingDecision> Bindings,
+    bool Cancelled)
+{
+    public static WorkspaceResourceChoiceResult Cancel() => new([], [], true);
+}
+
+/// <summary>
+/// 资源恢复选择提示（缺失/变化/未解析时收集用户决策）。未配置时协调器按取消处理：
+/// 绝不静默自动选择或丢弃资源（spec §5.2）。
+/// </summary>
+public interface IWorkspaceResourceChoicePrompt
+{
+    /// <summary>展示资源状态并收集决策；用户取消返回 Cancelled=true。</summary>
+    WorkspaceResourceChoiceResult Ask(WorkspaceRestorePlan plan, Window? owner);
 }
 
 /// <summary>
@@ -220,6 +240,17 @@ public sealed class WorkspaceCoordinator
     private readonly Dictionary<string, JsonNode> _pinnedViewStates = new(StringComparer.Ordinal);
     private readonly HashSet<string> _failedViewInstances = new(StringComparer.Ordinal);
 
+    // 9b 资源恢复/保存投影。全部可空：文档无 resources/sessionBindings 时 9a 行为不变。
+    private readonly IWorkspaceRecoveryHost? _recoveryHost;
+    private readonly IWorkspaceResourceChoicePrompt? _choicePrompt;
+    private readonly IWorkspaceContentHasher? _contentHasher;
+    private WorkspaceRestoreOverlay _overlay = new();
+
+    /// <summary>SaveCoreAsync 捕获的 live 投影；只在保存事务内有效。</summary>
+    private JsonArray? _capturedResources;
+    private JsonArray? _capturedBindings;
+    private bool _hasCapturedProjection;
+
     public WorkspaceCoordinator(
         WorkspaceStore store,
         IWorkspaceDocumentLoader loader,
@@ -229,7 +260,10 @@ public sealed class WorkspaceCoordinator
         IWorkspaceShellAdapter shell,
         IWorkspaceClosePrompt closePrompt,
         IWorkspaceRecentSink recent,
-        ILogger<WorkspaceCoordinator> logger)
+        ILogger<WorkspaceCoordinator> logger,
+        IWorkspaceRecoveryHost? recoveryHost = null,
+        IWorkspaceResourceChoicePrompt? choicePrompt = null,
+        IWorkspaceContentHasher? contentHasher = null)
     {
         _store = store ?? throw new ArgumentNullException(nameof(store));
         _loader = loader ?? throw new ArgumentNullException(nameof(loader));
@@ -240,6 +274,9 @@ public sealed class WorkspaceCoordinator
         _closePrompt = closePrompt ?? throw new ArgumentNullException(nameof(closePrompt));
         _recent = recent ?? throw new ArgumentNullException(nameof(recent));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        _recoveryHost = recoveryHost;
+        _choicePrompt = choicePrompt;
+        _contentHasher = contentHasher;
     }
 
     public WorkspaceOperation State { get; private set; } = WorkspaceOperation.Idle;
@@ -288,53 +325,63 @@ public sealed class WorkspaceCoordinator
         State = WorkspaceOperation.Saving;
         try
         {
-            var captureRevision = _session.Revision;
-            var warnings = new List<string>();
-            var document = BuildDocument(
-                warnings, out var liveViews, out var captureError, out var captureMessage);
-            if (document is null)
-                return new WorkspaceSaveResult(false, captureError, captureMessage, warnings);
-
-            var path = _session.CurrentPath;
-            if (path is null)
-            {
-                return new WorkspaceSaveResult(false, WorkspaceSaveError.InvalidPath,
-                    "工作区尚未命名，必须另存为", warnings);
-            }
-
-            if (closingToken?.IsCancelled == true)
-                return new WorkspaceSaveResult(false, null, "cancelled", warnings);
-
-            var saved = _store.Save(document, path);
-            warnings.AddRange(saved.Warnings);
-            if (!saved.Ok)
-                return new WorkspaceSaveResult(false, saved.Error, saved.Message, warnings);
-
-            WorkspaceDocument parsed;
-            try
-            {
-                parsed = ParseSaved(document, path);
-            }
-            catch (Exception ex)
-            {
-                // 文件已成功替换，但内存底座解析失败：显式报错，不更新身份/dirty。
-                _logger.LogError(ex, "workspace document reload after save failed");
-                return new WorkspaceSaveResult(
-                    false, WorkspaceSaveError.Serialization, ex.Message, warnings);
-            }
-
-            _session.MarkSaved(captureRevision);
-            _currentDocument = parsed;
-            _partialRestore = false;
-            // 已经有 live 条目且声明了 codec 的失败视图视为已解决；未知占位继续 pin。
-            _failedViewInstances.RemoveWhere(id =>
-                liveViews.Any(v => v.InstanceId == id && _codecs.TryGet(v.TypeId, out _)));
-            return new WorkspaceSaveResult(true, null, null, warnings);
+            return SaveCoreCore(closingToken);
         }
         finally
         {
             State = previous;
         }
+    }
+
+    /// <summary>
+    /// 同步保存主体（9a 行为）：不发起新的 live 捕获，沿用当前 overlay 与文档底座。
+    /// 调用方必须已完成 State 门禁。
+    /// </summary>
+    private WorkspaceSaveResult SaveCoreCore(WorkspaceOperationToken? closingToken)
+    {
+        var captureRevision = _session.Revision;
+        var warnings = new List<string>();
+        var document = BuildDocument(
+            warnings, out var liveViews, out var captureError, out var captureMessage);
+        if (document is null)
+            return new WorkspaceSaveResult(false, captureError, captureMessage, warnings);
+
+        var path = _session.CurrentPath;
+        if (path is null)
+        {
+            return new WorkspaceSaveResult(false, WorkspaceSaveError.InvalidPath,
+                "工作区尚未命名，必须另存为", warnings);
+        }
+
+        if (closingToken?.IsCancelled == true)
+            return new WorkspaceSaveResult(false, null, "cancelled", warnings);
+
+        var saved = _store.Save(document, path);
+        warnings.AddRange(saved.Warnings);
+        if (!saved.Ok)
+            return new WorkspaceSaveResult(false, saved.Error, saved.Message, warnings);
+
+        WorkspaceDocument parsed;
+        try
+        {
+            parsed = ParseSaved(document, path);
+        }
+        catch (Exception ex)
+        {
+            // 文件已成功替换，但内存底座解析失败：显式报错，不更新身份/dirty。
+            _logger.LogError(ex, "workspace document reload after save failed");
+            return new WorkspaceSaveResult(
+                false, WorkspaceSaveError.Serialization, ex.Message, warnings);
+        }
+
+        _session.MarkSaved(captureRevision);
+        ResetCapturedProjection();
+        _currentDocument = parsed;
+        _partialRestore = false;
+        // 已经有 live 条目且声明了 codec 的失败视图视为已解决；未知占位继续 pin。
+        _failedViewInstances.RemoveWhere(id =>
+            liveViews.Any(v => v.InstanceId == id && _codecs.TryGet(v.TypeId, out _)));
+        return new WorkspaceSaveResult(true, null, null, warnings);
     }
 
     /// <summary>
@@ -354,44 +401,169 @@ public sealed class WorkspaceCoordinator
         State = WorkspaceOperation.Saving;
         try
         {
-            var warnings = new List<string>();
-            var document = BuildDocument(
-                warnings, out var liveViews, out var captureError, out var captureMessage);
-            if (document is null)
-                return new WorkspaceSaveAsResult(false, captureError, captureMessage, warnings, null);
-
-            if (closingToken?.IsCancelled == true)
-                return new WorkspaceSaveAsResult(false, null, "cancelled", warnings, null);
-
-            var saved = _store.SaveAs(document, _session.CurrentPath ?? newPath, newPath);
-            warnings.AddRange(saved.Warnings);
-            if (!saved.Ok)
-                return new WorkspaceSaveAsResult(false, saved.Error, saved.Message, warnings, null);
-
-            WorkspaceDocument parsed;
-            try
-            {
-                parsed = ParseSaved(saved.Document!, newPath);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "workspace document reload after save-as failed");
-                return new WorkspaceSaveAsResult(
-                    false, WorkspaceSaveError.Serialization, ex.Message, warnings, null);
-            }
-
-            _session.SetWorkspace(newPath);
-            RecordRecent(newPath);
-            _currentDocument = parsed;
-            _partialRestore = false;
-            _failedViewInstances.RemoveWhere(id =>
-                liveViews.Any(v => v.InstanceId == id && _codecs.TryGet(v.TypeId, out _)));
-            return new WorkspaceSaveAsResult(true, null, null, warnings, saved.Document);
+            return SaveAsCoreCore(newPath, closingToken);
         }
         finally
         {
             State = previous;
         }
+    }
+
+    /// <summary>同步另存为主体；调用方必须已完成 State 门禁。</summary>
+    private WorkspaceSaveAsResult SaveAsCoreCore(
+        string newPath, WorkspaceOperationToken? closingToken = null)
+    {
+        var warnings = new List<string>();
+        var document = BuildDocument(
+            warnings, out var liveViews, out var captureError, out var captureMessage);
+        if (document is null)
+            return new WorkspaceSaveAsResult(false, captureError, captureMessage, warnings, null);
+
+        if (closingToken?.IsCancelled == true)
+            return new WorkspaceSaveAsResult(false, null, "cancelled", warnings, null);
+
+        var saved = _store.SaveAs(document, _session.CurrentPath ?? newPath, newPath);
+        warnings.AddRange(saved.Warnings);
+        if (!saved.Ok)
+            return new WorkspaceSaveAsResult(false, saved.Error, saved.Message, warnings, null);
+
+        WorkspaceDocument parsed;
+        try
+        {
+            parsed = ParseSaved(saved.Document!, newPath);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "workspace document reload after save-as failed");
+            return new WorkspaceSaveAsResult(
+                false, WorkspaceSaveError.Serialization, ex.Message, warnings, null);
+        }
+
+        _session.SetWorkspace(newPath);
+        RecordRecent(newPath);
+        ResetCapturedProjection();
+        _currentDocument = parsed;
+        _partialRestore = false;
+        _failedViewInstances.RemoveWhere(id =>
+            liveViews.Any(v => v.InstanceId == id && _codecs.TryGet(v.TypeId, out _)));
+        return new WorkspaceSaveAsResult(true, null, null, warnings, saved.Document);
+    }
+
+    /// <summary>
+    /// 异步保存：先捕获 live 源投影（resources/sessionBindings），再走同步主体。
+    /// 文档无资源/绑定时投影可能为空，overlay 会补回原始底座，不会静默丢项。
+    /// </summary>
+    public async Task<WorkspaceSaveResult> SaveCoreAsync(
+        WorkspaceOperationToken? closingToken = null, CancellationToken ct = default)
+    {
+        if (State is not WorkspaceOperation.Idle
+            && (State != WorkspaceOperation.Closing || closingToken is null))
+            return BusySave();
+        if (closingToken?.IsCancelled == true)
+            return new WorkspaceSaveResult(false, null, "cancelled", []);
+
+        var previous = State;
+        State = WorkspaceOperation.Saving;
+        try
+        {
+            await CaptureLiveProjectionAsync(ct).ConfigureAwait(true);
+            return SaveCoreCore(closingToken);
+        }
+        finally
+        {
+            State = previous;
+        }
+    }
+
+    /// <summary>异步另存为：先捕获 live 源投影，再走同步主体。</summary>
+    public async Task<WorkspaceSaveAsResult> SaveAsCoreAsync(
+        string newPath, CancellationToken ct = default)
+    {
+        if (State != WorkspaceOperation.Idle)
+            return BusySaveAs();
+
+        var previous = State;
+        State = WorkspaceOperation.Saving;
+        try
+        {
+            await CaptureLiveProjectionAsync(ct).ConfigureAwait(true);
+            return SaveAsCoreCore(newPath);
+        }
+        finally
+        {
+            State = previous;
+        }
+    }
+
+    /// <summary>未命名时先询问另存路径再异步保存；选择器返回空表示用户取消。</summary>
+    public async Task<WorkspaceSaveResult> SaveAsync(
+        Func<string?> choosePath, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(choosePath);
+        var path = _session.CurrentPath ?? choosePath();
+        if (string.IsNullOrWhiteSpace(path))
+            return new WorkspaceSaveResult(false, null, "cancelled", []);
+
+        if (_session.CurrentPath is null)
+        {
+            var saveAs = await SaveAsCoreAsync(path, ct).ConfigureAwait(true);
+            return new WorkspaceSaveResult(
+                saveAs.Ok, saveAs.Error, saveAs.Message, saveAs.Warnings);
+        }
+
+        return await SaveCoreAsync(ct: ct).ConfigureAwait(true);
+    }
+
+    public Task<WorkspaceSaveAsResult> SaveAsAsync(string newPath, CancellationToken ct = default)
+        => SaveAsCoreAsync(newPath, ct);
+
+    /// <summary>
+    /// 把 live 运行时源投影成 resources[]/sessionBindings[] 并写入 overlay。
+    /// 只在异步保存路径调用；同步保存（9a/退出收尾）保持原有底座。
+    /// </summary>
+    private async Task CaptureLiveProjectionAsync(CancellationToken ct)
+    {
+        if (_recoveryHost is null || _session.CurrentPath is not { } workspacePath) return;
+
+        var liveSources = await _recoveryHost.CaptureLiveSourcesAsync(ct).ConfigureAwait(true);
+        // 解析当前底座；底座的错误在打开阶段已处理，这里按空底座降级并记录，
+        // 绝不因为投影输入异常而把已有保存流程变成裸异常。
+        WorkspaceResourceParseResult parsed;
+        if (_currentDocument is null)
+        {
+            parsed = WorkspaceResourceParseResult.Empty;
+        }
+        else
+        {
+            try
+            {
+                parsed = WorkspaceResourceDocument.Parse(_currentDocument);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "workspace projection parse failed; using empty base");
+                parsed = WorkspaceResourceParseResult.Empty;
+            }
+        }
+
+        var projection = WorkspaceLiveProjection.Project(
+            parsed, liveSources, workspacePath, _session.NewPersistedSourceId,
+            () => "resource:" + Guid.NewGuid().ToString("D"));
+        _overlay.CaptureOriginal(parsed);
+        foreach (var (key, node) in projection.LiveOverlay)
+            _overlay.MarkLive(key, node);
+        _capturedResources = projection.Resources;
+        _capturedBindings = projection.Bindings;
+        _hasCapturedProjection = true;
+    }
+
+    /// <summary>丢弃 live 投影与 overlay；切换工作区/成功保存后必须回到原始底座。</summary>
+    private void ResetCapturedProjection()
+    {
+        _capturedResources = null;
+        _capturedBindings = null;
+        _hasCapturedProjection = false;
+        _overlay.Clear();
     }
 
     /// <summary>
@@ -586,15 +758,163 @@ public sealed class WorkspaceCoordinator
                 return FailedOpen(
                     load.Error ?? WorkspaceLoadError.Corrupt, load.Message, load.Warnings);
 
+            // ---- 9b 恢复预检：解析资源/绑定并 staging。任何取消/失败都不触碰 live 会话，
+            // 也不改变旧工作区的身份与保存投影（overlay 只在拆除点之后替换）。 ----
+            WorkspaceResourceParseResult? resourceParse = null;
+            WorkspaceRecoveryInspection? inspection = null;
+            WorkspaceRestorePlan? restorePlan = null;
+            WorkspaceStagedSession? staged = null;
+            var decisions = WorkspaceDecisionSet.Empty;
+            var workingDocument = load.Document;
+            var decisionWarnings = new List<string>();
+
+            if (load.Document.Resources.Count > 0 || load.Document.SessionBindings.Count > 0)
+            {
+                try
+                {
+                    resourceParse = WorkspaceResourceDocument.Parse(load.Document);
+                }
+                catch (Exception ex)
+                {
+                    return FailedOpen(
+                        WorkspaceLoadError.Corrupt, $"解析资源失败：{ex.Message}", load.Warnings);
+                }
+
+                if (resourceParse.Errors.Count > 0)
+                {
+                    return FailedOpen(
+                        WorkspaceLoadError.Corrupt, resourceParse.Errors[0], load.Warnings);
+                }
+
+                if (_recoveryHost is null)
+                {
+                    return FailedOpen(WorkspaceLoadError.IoError,
+                        "工作区包含资源/绑定，但恢复宿主未配置", load.Warnings);
+                }
+
+                if (_contentHasher is null)
+                {
+                    return FailedOpen(WorkspaceLoadError.IoError,
+                        "工作区包含资源/绑定，但内容哈希器未配置", load.Warnings);
+                }
+
+                try
+                {
+                    inspection = await _recoveryHost.InspectAsync(
+                        resourceParse, path, token.LinkedToken).ConfigureAwait(true);
+                    restorePlan = await WorkspaceRestorePlanner.PlanAsync(
+                        resourceParse, path, _contentHasher, inspection.CandidatesByBindingKey,
+                        token.LinkedToken).ConfigureAwait(true);
+                    staged = await _recoveryHost.StageAsync(
+                        inspection, restorePlan, decisions, token.LinkedToken).ConfigureAwait(true);
+                    // 计划里的不可恢复提示（forced unresolved / path missing）必须可见；
+                    // parsed.Warnings 已由 load.Warnings 带出，这里只补计划独有的。
+                    decisionWarnings.AddRange(
+                        restorePlan.Warnings.Where(w => !load.Warnings.Contains(w)));
+                }
+                catch (OperationCanceledException)
+                {
+                    return CancelledOpen(load.Warnings);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "workspace staging failed");
+                    return FailedOpen(
+                        WorkspaceLoadError.IoError, $"恢复预检失败：{ex.Message}", load.Warnings);
+                }
+            }
+
+            if (token.IsCancelled || generation != _generation)
+            {
+                staged?.Dispose();
+                return CancelledOpen(load.Warnings);
+            }
+
             if (!TryConfirmSwitch(
                     "切换工作区", BuildSwitchMessage(load.Document, path),
                     load.Warnings, out var confirmFailure))
             {
+                staged?.Dispose();
                 return confirmFailure ?? CancelledOpen(load.Warnings);
             }
 
             if (token.IsCancelled || generation != _generation)
+            {
+                staged?.Dispose();
                 return CancelledOpen(load.Warnings);
+            }
+
+            // ---- 资源决策阶段：仍在 teardown 之前；取消/校验失败只丢弃 staging。 ----
+            if (restorePlan is { NeedsDecisions: true })
+            {
+                State = WorkspaceOperation.AwaitingResourceChoices;
+                var choice = AskResourceChoices(restorePlan, owner);
+                if (choice.Cancelled)
+                {
+                    staged?.Dispose();
+                    return CancelledOpen(load.Warnings);
+                }
+
+                decisions = new WorkspaceDecisionSet(choice.Resources, choice.Bindings);
+                var (migration, errors) = WorkspaceDecisionPlanner.Validate(
+                    restorePlan, decisions, resourceParse!.Bindings, _session.NewPersistedSourceId);
+                if (errors.Count > 0)
+                {
+                    staged?.Dispose();
+                    return FailedOpen(WorkspaceLoadError.Corrupt, errors[0], load.Warnings);
+                }
+
+                if (migration is not null
+                    || decisions.Resources.Count > 0
+                    || decisions.Bindings.Count > 0)
+                {
+                    // Relocate/UseNew/Skip 与 UseAsNew 都会改变 staging 结果；
+                    // 重新 staging 必须仍在 teardown 之前完成（spec §5.4）。
+                    staged?.Dispose();
+                    staged = null;
+                    try
+                    {
+                        staged = await _recoveryHost!.StageAsync(
+                            inspection!, restorePlan, decisions, token.LinkedToken)
+                            .ConfigureAwait(true);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        staged?.Dispose();
+                        return CancelledOpen(load.Warnings);
+                    }
+                    catch (Exception ex)
+                    {
+                        staged?.Dispose();
+                        _logger.LogWarning(ex, "workspace re-staging failed");
+                        return FailedOpen(WorkspaceLoadError.IoError,
+                            $"应用资源决策失败：{ex.Message}", load.Warnings);
+                    }
+                }
+
+                // UseAsNew：把迁移应用到工作文档的 sessionBindings（保留未知字段），
+                // 之后恢复与 _currentDocument 都用迁移后的文档。
+                if (migration is { Bindings.Count: > 0 })
+                {
+                    var updates = migration.Bindings.ToDictionary(
+                        m => m.OldKey, m => m.Updated, StringComparer.Ordinal);
+                    var migrated = new JsonArray();
+                    foreach (var node in workingDocument.SessionBindings)
+                    {
+                        var key = BindingKeyOf(node);
+                        migrated.Add(key is not null && updates.TryGetValue(key, out var updated)
+                            ? updated.ToJson()
+                            : node?.DeepClone());
+                    }
+
+                    workingDocument = workingDocument with { SessionBindings = migrated };
+                    _session.MarkDirty();
+                    if (workingDocument.SharedEvidence is not null)
+                        decisionWarnings.Add("SharedEvidenceNotMigrated");
+                }
+
+                State = WorkspaceOperation.Preparing;
+            }
 
             State = WorkspaceOperation.TearingDown;
             try
@@ -604,31 +924,66 @@ public sealed class WorkspaceCoordinator
             catch (Exception ex)
             {
                 if (token.IsCancelled || generation != _generation)
+                {
+                    staged?.Dispose();
                     return CancelledOpen(load.Warnings);
+                }
+
                 _logger.LogWarning(ex, "workspace switch stop failed");
+                staged?.Dispose();
                 return FailedOpen(
                     WorkspaceLoadError.IoError, $"停止当前任务失败：{ex.Message}", load.Warnings);
             }
 
             if (token.IsCancelled || generation != _generation)
+            {
+                staged?.Dispose();
                 return CancelledOpen(load.Warnings);
+            }
 
             // 从这里开始不可回滚：旧身份已随拆除放弃，旧工作区的失败/pin 元数据不再属于任何身份。
-            // 清除放在此处而不是流程开头，保证取消/失败时旧工作区的保存投影完全不变。
+            // overlay/投影同样只能描述新文档，旧条目绝不能泄漏到后续保存。
             _failedViewInstances.Clear();
             _pinnedViewStates.Clear();
+            ResetCapturedProjection();
             _session.BeginPartialSwitch();
             _currentDocument = null; // 旧文档底座不得在拆除失败后复活已移除视图
             _partialRestore = true;
+            IReadOnlyList<string> stagedWarnings = staged?.Warnings ?? [];
             if (!TeardownLiveViews(load.Warnings, out var teardownResult))
+            {
+                staged?.Dispose();
                 return teardownResult!;
+            }
 
             State = WorkspaceOperation.Restoring;
+            // commit 的 warning 必须与 RestoreDocument 的输出合并：后者会替换 out 列表。
+            var commitWarnings = new List<string>();
+            var commitFailed = false;
+            if (staged is not null)
+            {
+                try
+                {
+                    _recoveryHost!.Commit(staged);
+                }
+                catch (Exception ex)
+                {
+                    // commit 中 swap 后失败：新源可能已生效，只能诚实进入部分恢复；
+                    // 不得 Dispose（staging 可能已 detach，由 live 会话持有）。
+                    _logger.LogError(ex, "workspace commit failed");
+                    commitFailed = true;
+                    commitWarnings.Add("CommitFailed");
+                }
+
+                staged = null;
+            }
+
             var partial = true;
             List<string> warnings = [];
             try
             {
-                partial = RestoreDocument(load.Document, token, out warnings);
+                partial = RestoreDocument(workingDocument, token, out warnings);
+                if (commitFailed) partial = true;
             }
             catch (Exception ex)
             {
@@ -637,6 +992,9 @@ public sealed class WorkspaceCoordinator
                 partial = true;
             }
 
+            warnings.InsertRange(0, commitWarnings);
+            warnings.InsertRange(0, stagedWarnings);
+            warnings.InsertRange(0, decisionWarnings);
             warnings.InsertRange(0, load.Warnings);
             if (generation != _generation)
                 return CancelledOpen(warnings);
@@ -645,17 +1003,19 @@ public sealed class WorkspaceCoordinator
             if (partial || token.IsCancelled)
             {
                 _partialRestore = true;
-                _currentDocument = load.Document;
+                _currentDocument = workingDocument;
                 _session.BeginPartialSwitch();
+                CaptureOverlayOriginal(workingDocument);
                 return new WorkspaceOpenResult(false, null,
                     "工作区仅部分恢复；已进入未命名脏状态，保存将以当前 live 布局为准",
                     warnings, null);
             }
 
-            _currentDocument = load.Document;
+            _currentDocument = workingDocument;
             _partialRestore = false;
             _session.SetWorkspace(path);
             RecordRecent(path);
+            CaptureOverlayOriginal(workingDocument);
             return new WorkspaceOpenResult(true, null, null, warnings, path);
         }
         finally
@@ -709,8 +1069,10 @@ public sealed class WorkspaceCoordinator
                 return CancelledOpen([]);
 
             // 拆除点清除旧工作区的失败/pin 元数据；此前的取消/失败不得改动它。
+            // 新建是未命名工作区：旧 overlay/投影绝不能把已不在 live 的旧资源带进保存。
             _failedViewInstances.Clear();
             _pinnedViewStates.Clear();
+            ResetCapturedProjection();
             _session.BeginPartialSwitch();
             _currentDocument = null;
             _partialRestore = true;
@@ -774,6 +1136,8 @@ public sealed class WorkspaceCoordinator
     public void ApplyStartup(WorkspaceDocument document, string path)
     {
         ArgumentNullException.ThrowIfNull(document);
+        // 启动恢复没有资源 staging（Task 9/10 接线前）；旧 overlay 不得跨会话残留。
+        ResetCapturedProjection();
         _failedViewInstances.Clear();
         _pinnedViewStates.Clear();
 
@@ -1389,15 +1753,23 @@ public sealed class WorkspaceCoordinator
 
     internal WorkspaceCoordinator WithLoader(IWorkspaceDocumentLoader loader)
         => new(_store, loader, _registry, _codecs, _session, _shell,
-            _closePrompt, _recent, _logger);
+            _closePrompt, _recent, _logger, _recoveryHost, _choicePrompt, _contentHasher);
 
     internal WorkspaceCoordinator WithCodecs(WorkspaceViewStateCodecRegistry codecs)
         => new(_store, _loader, _registry, codecs, _session, _shell,
-            _closePrompt, _recent, _logger);
+            _closePrompt, _recent, _logger, _recoveryHost, _choicePrompt, _contentHasher);
 
     internal WorkspaceCoordinator WithClosePrompt(IWorkspaceClosePrompt prompt)
         => new(_store, _loader, _registry, _codecs, _session, _shell,
-            prompt, _recent, _logger);
+            prompt, _recent, _logger, _recoveryHost, _choicePrompt, _contentHasher);
+
+    /// <summary>测试接缝：给基础夹具补资源恢复依赖（宿主/选择提示/哈希器）。</summary>
+    internal WorkspaceCoordinator WithRecoveryForTest(
+        IWorkspaceRecoveryHost? recoveryHost,
+        IWorkspaceResourceChoicePrompt? choicePrompt,
+        IWorkspaceContentHasher? contentHasher)
+        => new(_store, _loader, _registry, _codecs, _session, _shell,
+            _closePrompt, _recent, _logger, recoveryHost, choicePrompt, contentHasher);
 
     /// <summary>测试接缝：壳已持有协调器后替换三向关闭提示（不可换协调器实例）。</summary>
     internal void SetClosePromptForTest(IWorkspaceClosePrompt prompt)
@@ -1420,11 +1792,12 @@ public sealed class WorkspaceCoordinator
     internal void SetStateForTest(WorkspaceOperation state) => State = state;
 
     /// <summary>
-    /// 布局变化入口。恢复期间的布局事件不得把刚打开的工作区误标为未保存。
+    /// 布局变化入口。恢复/资源决策期间的布局事件不得把工作区误标为未保存。
     /// </summary>
     public void MarkLayoutDirty()
     {
         if (State is WorkspaceOperation.Preparing
+            or WorkspaceOperation.AwaitingResourceChoices
             or WorkspaceOperation.TearingDown
             or WorkspaceOperation.Restoring)
         {
@@ -1485,9 +1858,78 @@ public sealed class WorkspaceCoordinator
         var baseDocument = _currentDocument ?? NewEmptyDocument();
         var document = WorkspaceDocumentMerger.Merge(
             baseDocument, live, entries, ReadPreferences(), warnings);
+        if (_hasCapturedProjection)
+        {
+            document = document with
+            {
+                Resources = (JsonArray)_capturedResources!.DeepClone(),
+                SessionBindings = (JsonArray)_capturedBindings!.DeepClone(),
+            };
+        }
+
         error = null;
         message = null;
-        return document;
+        return ApplyOverlay(document);
+    }
+
+    /// <summary>
+    /// 保存投影的最后一步：以原始底座为准，用 live 项覆盖；未恢复项保持原文，
+    /// 绝不把默认值/缺失值当成用户删除（spec §6）。
+    /// </summary>
+    private WorkspaceDocument ApplyOverlay(WorkspaceDocument document)
+    {
+        if (!_overlay.HasEntries) return document;
+        return document with
+        {
+            Resources = _overlay.ApplyResourcesCore(document.Resources),
+            SessionBindings = _overlay.ApplyBindingsCore(document.SessionBindings),
+        };
+    }
+
+    /// <summary>
+    /// Open 成功后捕获原始底座；Live 项由保存投影在 Save 时生成。解析失败只记录：
+    /// _currentDocument 仍是权威底座，同步保存不会因此丢项。
+    /// </summary>
+    private void CaptureOverlayOriginal(WorkspaceDocument document)
+    {
+        if (document.Resources.Count == 0 && document.SessionBindings.Count == 0) return;
+        try
+        {
+            var parsed = WorkspaceResourceDocument.Parse(document);
+            if (parsed.Errors.Count == 0) _overlay.CaptureOriginal(parsed);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "workspace resource overlay capture failed");
+        }
+    }
+
+    /// <summary>
+    /// 询问资源决策。未配置提示时按取消处理：不得静默自动选择或丢弃资源；
+    /// 提示异常同样按取消（拿不到用户选择就绝不能继续破坏性切换）。
+    /// </summary>
+    private WorkspaceResourceChoiceResult AskResourceChoices(
+        WorkspaceRestorePlan plan, Window? owner)
+    {
+        if (_choicePrompt is null) return WorkspaceResourceChoiceResult.Cancel();
+        try
+        {
+            return _choicePrompt.Ask(plan, owner);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "workspace resource choice prompt failed; treating as cancel");
+            return WorkspaceResourceChoiceResult.Cancel();
+        }
+    }
+
+    /// <summary>sessionBindings 条目的稳定 key（与 <see cref="WorkspaceSessionBinding.Key"/> 同口径）。</summary>
+    private static string? BindingKeyOf(JsonNode? node)
+    {
+        if (node is not JsonObject obj) return null;
+        var domain = obj["sourceDomain"] is JsonValue d && d.TryGetValue<string>(out var ds) ? ds : null;
+        var id = obj["persistedSourceId"] is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
+        return domain is null || id is null ? null : $"binding:{domain}:{id}";
     }
 
     /// <summary>
