@@ -5,6 +5,7 @@ using AvalonDock;
 using AvalonDock.Controls;
 using AvalonDock.Layout;
 using PeakCan.Host.App.Workspace.Docking;
+using PeakCan.Host.App.Workspace.Layout;
 
 namespace PeakCan.Host.App.Workspace.Wpf;
 
@@ -54,6 +55,18 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
 
     /// <summary>测试接缝：在真实 Activate 前抛错一次，用于验证恢复候选循环。</summary>
     internal Action<string>? ActivateFailureForTest { get; set; }
+
+    /// <summary>
+    /// 批量 teardown 期间设为 true：单视图关闭路径不得把未受影响的浮动窗口重新浮起来，
+    /// 否则每个视图关闭都会重建窗口（O(n) 次 Show/Close，teardown 抖动且产生窗口闪屏）。
+    /// </summary>
+    public bool SuppressFloatingRefloat { get; set; }
+
+    /// <summary>测试探针：创建浮动窗口控件的次数（Detach 与 refloat 两条路径）。</summary>
+    internal int FloatingWindowCreateCount { get; private set; }
+
+    /// <summary>测试探针：因单视图关闭而重新浮动的窗口组次数。</summary>
+    internal int RefloatCount { get; private set; }
 
     public AvalonDockWorkspaceHost(DockingManager manager)
     {
@@ -109,17 +122,190 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
     {
         ArgumentNullException.ThrowIfNull(model);
 
+        // Task 4：统一走 WorkspaceDockTree 投影；legacy 逐视图浮动列表不在 WPF 骨架
+        // 输入范围内（ApplyModel 历来只建停靠树，浮动由 Detach/ApplyLayout 接管）。
+        ApplyLayout(ToWorkspaceTree(model));
+    }
+
+    /// <summary>捕获当前真实布局（停靠树 + 浮动窗口组）为工作区投影。</summary>
+    public WorkspaceDockTree CaptureLayout()
+        => AvalonDockLayoutSnapshot.CaptureWorkspaceLayout(_manager, ActiveViewInstanceId);
+
+    /// <summary>
+    /// 在无附件时重建停靠树与浮动窗口空骨架（§5.3）。
+    /// <para>
+    /// 浮动窗口先作为普通节点加入根面板，再经 <c>CreateFloatingWindow</c> 移入真实
+    /// 浮动窗并写入 DIP 几何；同一窗口组的其余锚点随后移入同一窗格，恢复 tab 顺序
+    /// 与活动项。单个浮动窗口失败只进入返回结果，根骨架保持可用。
+    /// </para>
+    /// </summary>
+    public WorkspaceLayoutApplyResult ApplyLayout(WorkspaceDockTree layout)
+    {
+        ArgumentNullException.ThrowIfNull(layout);
+
         // 已有附件时重建会丢弃 Anchorable.Content（以及里面挂着的 View），
         // 属于调用方必须先 Close 的编程错误，不能静默覆盖。
         if (_attachments.Count > 0)
             throw new InvalidOperationException(
-                "ApplyModel 只能在挂载任何视图之前调用；已有附件时重建布局会丢内容");
+                "ApplyLayout 只能在挂载任何视图之前调用；已有附件时重建布局会丢内容");
 
-        var root = new LayoutPanel { Orientation = Orientation.Horizontal };
-        if (model.Root is not null)
-            root.Children.Add(BuildNode(model.Root));
+        var rootPanel = new LayoutPanel { Orientation = Orientation.Horizontal };
+        if (layout.Root is not null)
+            rootPanel.Children.Add(BuildNode(DockNodeJson.Parse(layout.Root)));
 
-        _manager.Layout = new LayoutRoot { RootPanel = root };
+        var pending = new List<PendingFloatingWindow>();
+        var failed = new List<WorkspaceFloatingWindow>();
+
+        foreach (var window in layout.FloatingWindows)
+        {
+            if (!WorkspaceFloatingGeometry.IsUsable(
+                    window.Left, window.Top, window.Width, window.Height))
+            {
+                failed.Add(window);
+                continue;
+            }
+
+            ILayoutPanelElement? element = null;
+            try
+            {
+                var node = DockNodeJson.Parse(window.Layout);
+                element = BuildNode(node);
+                rootPanel.Children.Add(element);
+
+                var anchorables = element.Descendents()
+                    .OfType<LayoutAnchorable>()
+                    .ToList();
+                var (_, activeIndex) = FlattenFloatingLayout(node);
+                pending.Add(new PendingFloatingWindow(window, element, anchorables, activeIndex));
+            }
+            catch (Exception)
+            {
+                // 结构非法或不可构建的浮动窗口：跳过该窗口（不进骨架），
+                // 由协调器按目录默认 placement 回退并写 FloatingWindowRestoreFailed warning。
+                if (element is ILayoutElement added && added.Parent is ILayoutContainer parent)
+                    parent.RemoveChild(added);
+                failed.Add(window);
+            }
+        }
+
+        _manager.Layout = new LayoutRoot { RootPanel = rootPanel };
+
+        foreach (var item in pending)
+        {
+            try
+            {
+                FloatGroup(item);
+            }
+            catch (Exception)
+            {
+                // 宿主拒绝创建/搬运时，把该组锚点从布局移除，保证失败窗口不会以半成品
+                // 停靠骨架留在主区域；失败本身经返回值上报，不静默。
+                foreach (var anchorable in item.Anchorables)
+                    DetachContent(anchorable);
+                RemoveIfEmpty(item.Element);
+                failed.Add(item.Window);
+            }
+        }
+
+        return new WorkspaceLayoutApplyResult(failed);
+    }
+
+    /// <summary>把 <see cref="DockModel"/> 投影成工作区树（root + 浮动窗口组）。</summary>
+    private static WorkspaceDockTree ToWorkspaceTree(DockModel model) => new(
+        model.Root is null ? null : DockNodeJson.Write(model.Root),
+        null,
+        model.FloatingWindowGroups.Select(g => new WorkspaceFloatingWindow(
+            g.Left,
+            g.Top,
+            g.Width,
+            g.Height,
+            DockNodeJson.Write(g.Layout),
+            g.Raw)).ToList(),
+        null);
+
+    /// <summary>把一个已加入根面板的浮动窗口组移入真实浮动窗并写几何。</summary>
+    private void FloatGroup(PendingFloatingWindow item)
+    {
+        if (item.Anchorables.Count == 0)
+            throw new InvalidOperationException(
+                "floating window group contains no view instances; cannot create a window");
+
+        var first = item.Anchorables[0];
+        var control = _manager.CreateFloatingWindow(first, isContentImmutable: false)
+            ?? throw new InvalidOperationException(
+                "floating window could not be created " +
+                "(AllowFloatingWindows=false or CanFloat=false)");
+
+        var pane = FindFloatingPane(control)
+            ?? throw new InvalidOperationException(
+                "created floating window has no anchorable pane to receive the group");
+
+        // 同一窗口组的其余锚点移入同一窗格，保持 tab 组关系。
+        foreach (var other in item.Anchorables.Skip(1))
+        {
+            if (other.Parent is { } parent) parent.RemoveChild(other);
+            pane.Children.Add(other);
+        }
+
+        pane.SelectedContentIndex = Math.Clamp(item.ActiveIndex, 0, pane.ChildrenCount - 1);
+        control.Left = item.Window.Left;
+        control.Top = item.Window.Top;
+        control.Width = item.Window.Width;
+        control.Height = item.Window.Height;
+        ShowWhenHostWindowIsLoaded(control);
+
+        // 组内锚点全部移走后，临时停在根面板里的源窗格/面板不再承载内容；
+        // 移除它，避免主区域留下空窗格。
+        RemoveIfEmpty(item.Element);
+    }
+
+    /// <summary>从新建的浮动窗控件里取承载组内锚点的窗格。</summary>
+    private static LayoutAnchorablePane? FindFloatingPane(LayoutFloatingWindowControl control)
+    {
+        if (control.Model is not LayoutAnchorableFloatingWindow window) return null;
+
+        return window.SinglePane as LayoutAnchorablePane
+               ?? window.RootPanel.Children.OfType<LayoutAnchorablePane>().FirstOrDefault();
+    }
+
+    /// <summary>元素不再包含任何停靠内容时从父容器移除（空窗格不留在主布局里）。</summary>
+    private static void RemoveIfEmpty(ILayoutPanelElement element)
+    {
+        if (element is ILayoutContainer container && ContainsContent(container)) return;
+        if (element is ILayoutElement layoutElement && layoutElement.Parent is ILayoutContainer parent)
+            parent.RemoveChild(layoutElement);
+    }
+
+    /// <summary>按树顺序展开浮动窗口内部布局的实例 id 与活动 tab 索引。</summary>
+    private static (IReadOnlyList<string> Ids, int ActiveIndex) FlattenFloatingLayout(DockNode node)
+    {
+        var ids = new List<string>();
+        var activeIndex = 0;
+
+        void Walk(DockNode current)
+        {
+            switch (current)
+            {
+                case DockLeaf leaf:
+                    ids.Add(leaf.ViewInstanceId);
+                    break;
+                case DockTabs tabs:
+                    if (tabs.ActiveIndex >= 0 && tabs.ActiveIndex < tabs.ViewInstanceIds.Count)
+                        activeIndex = ids.Count + tabs.ActiveIndex;
+                    ids.AddRange(tabs.ViewInstanceIds);
+                    break;
+                case DockSplit split:
+                    Walk(split.First);
+                    Walk(split.Second);
+                    break;
+                default:
+                    throw new InvalidOperationException(
+                        $"dock node kind '{current.GetType().Name}' cannot be floated");
+            }
+        }
+
+        Walk(node);
+        return (ids, activeIndex);
     }
 
     public void Attach(string viewInstanceId, object view, object viewModel)
@@ -254,6 +440,7 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
             ?? throw new InvalidOperationException(
                 $"view instance '{viewInstanceId}' cannot be floated " +
                 "(AllowFloatingWindows=false 或 CanFloat=false)");
+        FloatingWindowCreateCount++;
         ShowWhenHostWindowIsLoaded(floating);
         _detached.Add(viewInstanceId);
     }
@@ -448,8 +635,13 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
     private void CloseCore(Attachment attachment)
     {
         var anchorable = attachment.Anchorable;
+        List<FloatingWindowGroup>? refloatGroups = null;
         if (anchorable.IsFloating)
         {
+            // DockAll 是全局的：其它浮动窗也会被停回主布局。关闭目标后必须把未受影响
+            // 的窗口组重新浮起来，否则关一个视图会顺带改变所有浮动窗的归属。
+            refloatGroups = CaptureFloatingGroups();
+
             // 同 Reattach：捕获本宿主全部浮动窗后逐个做防御性清理；直接调用
             // DockAllFloatingWindows() 本身已会移除空浮动窗模型。
             var floatingWindows = CaptureFloatingWindows();
@@ -484,6 +676,103 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
 
         // 宿主不再持有视图；调用方仍然拥有 View / ViewModel 实例。
         anchorable.Content = null;
+
+        // 关闭目标之后才恢复其它浮动窗：目标 id 从组内剔除，其余 tab 保持原顺序/几何。
+        // 批量 teardown 期间 SuppressFloatingRefloat=true，避免每关一个视图就重建窗口。
+        if (refloatGroups is not null && !SuppressFloatingRefloat)
+        {
+            foreach (var group in refloatGroups)
+                RefloatGroup(group, id);
+        }
+    }
+
+    /// <summary>
+    /// 记录当前所有浮动窗口组（DIP 几何取自承载控件）。供关闭路径在
+    /// <c>DockAllFloatingWindows</c> 之后恢复未受影响的窗口。
+    /// </summary>
+    private List<FloatingWindowGroup> CaptureFloatingGroups()
+    {
+        var groups = new List<FloatingWindowGroup>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var control in _manager.FloatingWindows)
+        {
+            if (control.Model is not { } windowModel) continue;
+
+            var node = AvalonDockLayoutSnapshot.ConvertFloatingModel(windowModel, seen);
+            if (node is null) continue;
+
+            groups.Add(new FloatingWindowGroup(
+                control.Left, control.Top, control.Width, control.Height, node));
+        }
+
+        return groups;
+    }
+
+    /// <summary>
+    /// 把一组锚点重新浮起来（关闭未受影响的窗口时用）。组内被关闭的
+    /// <paramref name="excludedId"/> 从布局里剔除；移除位置在活动项之前时活动索引左移，
+    /// 保证剩余 tab 的选中项与关闭前语义一致。
+    /// </summary>
+    private void RefloatGroup(FloatingWindowGroup group, string? excludedId = null)
+    {
+        var (ids, activeIndex) = FlattenFloatingLayout(group.Layout);
+
+        var excludedIndex = excludedId is null ? -1 : IndexOf(ids, excludedId);
+        var wanted = excludedId is null
+            ? ids.ToList()
+            : ids.Where(id => !string.Equals(id, excludedId, StringComparison.Ordinal)).ToList();
+        if (wanted.Count == 0) return;
+
+        var anchorables = wanted
+            .Select(FindAnchorable)
+            .Where(a => a is not null)
+            .Cast<LayoutAnchorable>()
+            .ToList();
+        if (anchorables.Count == 0) return;
+
+        var first = anchorables[0];
+        var control = _manager.CreateFloatingWindow(first, isContentImmutable: false)
+            ?? throw new InvalidOperationException(
+                "floating window could not be recreated after close " +
+                "(AllowFloatingWindows=false or CanFloat=false)");
+        FloatingWindowCreateCount++;
+
+        var pane = FindFloatingPane(control)
+            ?? throw new InvalidOperationException(
+                "recreated floating window has no anchorable pane to receive the group");
+
+        foreach (var other in anchorables.Skip(1))
+        {
+            if (other.Parent is { } parent) parent.RemoveChild(other);
+            pane.Children.Add(other);
+        }
+
+        if (excludedIndex >= 0 && excludedIndex < activeIndex) activeIndex--;
+        pane.SelectedContentIndex = Math.Clamp(activeIndex, 0, pane.ChildrenCount - 1);
+
+        control.Left = group.Left;
+        control.Top = group.Top;
+        control.Width = group.Width;
+        control.Height = group.Height;
+        ShowWhenHostWindowIsLoaded(control);
+
+        RefloatCount++;
+    }
+
+    private LayoutAnchorable? FindAnchorable(string viewInstanceId)
+        => _manager.Layout?.Descendents()
+            .OfType<LayoutAnchorable>()
+            .FirstOrDefault(a => a.ContentId == viewInstanceId);
+
+    private static int IndexOf(IReadOnlyList<string> ids, string value)
+    {
+        for (var i = 0; i < ids.Count; i++)
+        {
+            if (string.Equals(ids[i], value, StringComparison.Ordinal)) return i;
+        }
+
+        return -1;
     }
 
     /// <summary>
@@ -809,4 +1098,11 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
         object ViewModel,
         LayoutAnchorable Anchorable,
         LayoutAnchorablePane Pane);
+
+    /// <summary>ApplyLayout 中待移入浮动窗的窗口组：已加入根面板的节点 + 组内锚点。</summary>
+    private sealed record PendingFloatingWindow(
+        WorkspaceFloatingWindow Window,
+        ILayoutPanelElement Element,
+        IReadOnlyList<LayoutAnchorable> Anchorables,
+        int ActiveIndex);
 }

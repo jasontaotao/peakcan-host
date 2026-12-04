@@ -1,3 +1,7 @@
+using System.Text.Json.Nodes;
+using PeakCan.Host.App.Workspace.Docking;
+using PeakCan.Host.App.Workspace.Layout;
+
 namespace PeakCan.Host.App.Workspace.Wpf;
 
 /// <summary>
@@ -12,6 +16,8 @@ public sealed class InMemoryWorkspaceDockHost : IWorkspaceDockHost
     private readonly Dictionary<string, (object View, object Vm)> _attached = new(StringComparer.Ordinal);
     private readonly HashSet<string> _detached = new(StringComparer.Ordinal);
     private readonly HashSet<string> _hidden = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _placed = new(StringComparer.Ordinal);
+    private WorkspaceDockTree _layout = EmptyLayout;
     private string? _activeViewInstanceId;
 
     /// <summary>当前活动视图的实例 ID；无活动内容时为 null。</summary>
@@ -69,8 +75,9 @@ public sealed class InMemoryWorkspaceDockHost : IWorkspaceDockHost
 
     public bool IsAttached(string viewInstanceId) => _attached.ContainsKey(viewInstanceId);
 
-    /// <summary>内存宿主没有独立骨架；已 Attach 即视为已放置。</summary>
-    public bool IsViewPlaced(string viewInstanceId) => _attached.ContainsKey(viewInstanceId);
+    /// <summary>内存宿主没有独立骨架；已 Attach 或已由 <see cref="ApplyLayout"/> 放置即视为已放置。</summary>
+    public bool IsViewPlaced(string viewInstanceId)
+        => _attached.ContainsKey(viewInstanceId) || _placed.Contains(viewInstanceId);
 
     public void SetVisible(string viewInstanceId, bool visible)
     {
@@ -125,6 +132,55 @@ public sealed class InMemoryWorkspaceDockHost : IWorkspaceDockHost
         }
 
         return WorkspaceDockCloseResult.Closed;
+    }
+
+    // ---------- Task 4：布局捕获 / 恢复（内存语义） ----------
+
+    /// <summary>内存宿主只保存最近一次应用的布局投影；不模拟真实窗口。</summary>
+    public WorkspaceDockTree CaptureLayout() => _layout;
+
+    /// <summary>
+    /// 记录布局并把其中所有实例标记为“已放置”（含浮动窗口组）。
+    /// 内存宿主没有几何/窗口限制，因此不会产生失败窗口。
+    /// </summary>
+    public WorkspaceLayoutApplyResult ApplyLayout(WorkspaceDockTree layout)
+    {
+        ArgumentNullException.ThrowIfNull(layout);
+        _layout = layout;
+        _placed.Clear();
+        foreach (var id in FlattenIds(layout)) _placed.Add(id);
+        return new WorkspaceLayoutApplyResult([]);
+    }
+
+    public static WorkspaceDockTree EmptyLayout => new(null, null, [], null);
+
+    /// <summary>按树顺序展开布局里的全部实例 id（停靠树 + 每个浮动窗口组）。</summary>
+    public static IReadOnlyList<string> FlattenIds(WorkspaceDockTree layout)
+    {
+        var ids = new List<string>();
+
+        void Walk(JsonObject? node)
+        {
+            if (node is null) return;
+
+            switch (DockNodeJson.Parse(node))
+            {
+                case DockLeaf leaf:
+                    ids.Add(leaf.ViewInstanceId);
+                    break;
+                case DockTabs tabs:
+                    ids.AddRange(tabs.ViewInstanceIds);
+                    break;
+                case DockSplit split:
+                    Walk(DockNodeJson.Write(split.First));
+                    Walk(DockNodeJson.Write(split.Second));
+                    break;
+            }
+        }
+
+        Walk(layout.Root);
+        foreach (var window in layout.FloatingWindows) Walk(window.Layout);
+        return ids;
     }
 
     private (object View, object Vm) Lookup(string id) =>

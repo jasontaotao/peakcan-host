@@ -8,6 +8,7 @@ using AvalonDock.Layout;
 using FluentAssertions;
 using PeakCan.Host.App.Tests.Collections;
 using PeakCan.Host.App.Workspace.Docking;
+using PeakCan.Host.App.Workspace.Layout;
 using PeakCan.Host.App.Workspace.Wpf;
 using Xunit;
 
@@ -373,6 +374,57 @@ public sealed class AvalonDockHostApplyModelTests
             host.GetViewModel("trace").Should().BeSameAs(vm);
             host.HasAnchorFor("trace").Should().BeTrue();
             view.Parent.Should().NotBeNull("恢复后内容必须重新可承载");
+        });
+    }
+
+    // ---------- Task 4：ApplyLayout 建 root + 浮动骨架 ----------
+
+    [Fact]
+    public void ApplyLayout_Builds_Root_And_Floating_Skeleton_Without_Attachments()
+    {
+        RunSta(() =>
+        {
+            var host = new AvalonDockWorkspaceHost(new DockingManager());
+            var layout = new WorkspaceDockTree(
+                DockNodeJson.Write(new DockLeaf("trace")),
+                "trace",
+                [
+                    new WorkspaceFloatingWindow(100, 100, 900, 600,
+                        DockNodeJson.Write(new DockTabs(["traceviewer", "vendor.future"], 0)), null),
+                ],
+                null);
+
+            var result = host.ApplyLayout(layout);
+
+            result.FailedWindows.Should().BeEmpty();
+            host.HasAnchorFor("trace").Should().BeTrue();
+            host.IsViewPlaced("traceviewer").Should().BeTrue("IsViewPlaced 必须覆盖浮动骨架");
+            host.IsViewPlaced("vendor.future").Should().BeTrue();
+            var floating = host.Manager.FloatingWindows.Should().ContainSingle().Which;
+            floating.Left.Should().Be(100);
+            floating.Top.Should().Be(100);
+            floating.Width.Should().Be(900);
+            floating.Height.Should().Be(600);
+        });
+    }
+
+    [Fact]
+    public void ApplyLayout_Invalid_Floating_Geometry_Returns_FailedWindow_And_Keeps_Root()
+    {
+        RunSta(() =>
+        {
+            var host = new AvalonDockWorkspaceHost(new DockingManager());
+            var bad = new WorkspaceFloatingWindow(double.NaN, 0, -1, 0,
+                DockNodeJson.Write(new DockLeaf("traceviewer")), null);
+            var layout = new WorkspaceDockTree(
+                DockNodeJson.Write(new DockLeaf("trace")), "trace", [bad], null);
+
+            var result = host.ApplyLayout(layout);
+
+            result.FailedWindows.Should().ContainSingle();
+            host.HasAnchorFor("trace").Should().BeTrue();
+            host.HasAnchorFor("traceviewer").Should().BeFalse(
+                "失败窗口跳过骨架，由协调器按目录默认 placement 回退");
         });
     }
 

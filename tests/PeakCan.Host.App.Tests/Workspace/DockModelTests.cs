@@ -382,4 +382,43 @@ public sealed class DockModelTests
             """{"root":{"kind":"split","orientation":"Horizontal","ratio":0.5,"first":{"kind":"leaf"},"second":{"kind":"leaf","viewInstanceId":"b"}},"floating":[]}""");
         splitAct.Should().Throw<InvalidDataException>();
     }
+
+    // ---------- Task 4：浮动窗口组（窗口组 + DIP 几何） ----------
+
+    [Fact]
+    public void FloatingWindowGroups_RoundTrip_With_Geometry_And_Tab_Order()
+    {
+        var model = new DockModel();
+        model.AddView("trace", null, DockSide.Center);
+        model.AddFloatingWindowGroup(new FloatingWindowGroup(
+            137.5, 83.25, 913.5, 557.25,
+            new DockTabs(["traceviewer", "vendor.future"], 1)));
+
+        var back = DockModel.Deserialize(model.Serialize());
+
+        back.FloatingWindowGroups.Should().ContainSingle();
+        var group = back.FloatingWindowGroups[0];
+        group.Left.Should().Be(137.5);
+        group.Layout.Should().BeOfType<DockTabs>()
+            .Which.ViewInstanceIds.Should().Equal("traceviewer", "vendor.future");
+        group.Layout.As<DockTabs>().ActiveIndex.Should().Be(1);
+    }
+
+    [Fact]
+    public void Legacy_Floating_PerView_Array_Is_Still_Accepted_As_Input()
+    {
+        var json = """
+        {
+          "root": { "kind": "leaf", "viewInstanceId": "trace" },
+          "floating": [
+            { "viewInstanceId": "script", "left": 10, "top": 20, "width": 800, "height": 600 }
+          ]
+        }
+        """;
+
+        var model = DockModel.Deserialize(json);
+
+        model.FloatingWindows.Should().ContainSingle().Which.ViewInstanceId.Should().Be("script");
+        model.FloatingWindowGroups.Should().BeEmpty("legacy 逐视图浮动只作为导入输入，不当作窗口组");
+    }
 }

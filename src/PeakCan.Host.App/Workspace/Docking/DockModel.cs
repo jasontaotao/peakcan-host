@@ -19,10 +19,17 @@ namespace PeakCan.Host.App.Workspace.Docking;
 public sealed class DockModel
 {
     private readonly List<FloatingState> _floating = [];
+    private readonly List<FloatingWindowGroup> _floatingGroups = [];
 
     public DockNode? Root { get; private set; }
 
     public IReadOnlyList<FloatingState> FloatingWindows => _floating;
+
+    /// <summary>
+    /// 浮动窗口组（真实窗口 + DIP 几何 + 组内布局）。legacy <see cref="FloatingWindows"/>
+    /// 只作为旧格式导入输入，不在此列（同一文档不得同时使用两种表达）。
+    /// </summary>
+    public IReadOnlyList<FloatingWindowGroup> FloatingWindowGroups => _floatingGroups;
 
     // 顶层 envelope 的原始 JSON（含未知字段）。内存中新建的 model 为 null。
     private JsonObject? _rawEnvelope;
@@ -82,6 +89,7 @@ public sealed class DockModel
 
         // 全部校验与构造完成后才改浮动列表：失败时模型保持原状。
         _floating.RemoveAll(f => f.ViewInstanceId == viewInstanceId);
+        RemoveFromFloatingGroups(viewInstanceId);
         Root = Replace(Root!, targetInstanceId, tabs);
     }
 
@@ -89,6 +97,10 @@ public sealed class DockModel
     public void Float(string viewInstanceId, FloatingState state)
     {
         RequireInDock(viewInstanceId);
+        // 两种浮动表达互斥（见 Deserialize）：窗口组存在时不得再写 legacy 逐视图浮动。
+        if (_floatingGroups.Count > 0)
+            throw new InvalidOperationException(
+                "legacy per-view floating cannot be added when floating window groups exist");
         // 同一视图不能既在停靠树又在浮动列表（§5.1）。
         if (_floating.Any(f => f.ViewInstanceId == viewInstanceId))
             throw new InvalidOperationException(
@@ -118,12 +130,13 @@ public sealed class DockModel
         Root = Replace(Root, targetInstanceId, replacement);
     }
 
-    /// <summary>关闭视图：从停靠树和浮动列表中都移除；不存在时无副作用。</summary>
+    /// <summary>关闭视图：从停靠树、浮动列表与浮动窗口组中都移除；不存在时无副作用。</summary>
     public void Close(string viewInstanceId)
     {
         if (IsInDock(viewInstanceId))
             Root = Remove(Root!, viewInstanceId);
         _floating.RemoveAll(f => f.ViewInstanceId == viewInstanceId);
+        RemoveFromFloatingGroups(viewInstanceId);
     }
 
     /// <summary>按视图 id 查找其独占的叶子节点；视图位于标签组内时返回 null。</summary>
@@ -137,6 +150,66 @@ public sealed class DockModel
     {
         ArgumentNullException.ThrowIfNull(node);
         Root = node;
+    }
+
+    /// <summary>
+    /// 追加一个浮动窗口组。组内实例 id 不得与停靠树、legacy 浮动列表或其它组重复
+    /// （§5.1 实例身份在整份布局内唯一）。几何只要求四个值有限——非正尺寸是恢复期
+    /// 可报告的失败窗口（ApplyLayout），不是模型层非法操作。
+    /// </summary>
+    public void AddFloatingWindowGroup(FloatingWindowGroup group)
+    {
+        ArgumentNullException.ThrowIfNull(group);
+        EnsureFiniteGeometry(group);
+        EnsureNoLegacyFloatingMix();
+
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        CollectModelIds(Root, seen);
+        foreach (var floating in _floating)
+            AddModelId(floating.ViewInstanceId, seen);
+        foreach (var existing in _floatingGroups)
+            CollectModelIds(existing.Layout, seen);
+        CollectModelIds(group.Layout, seen);
+
+        _floatingGroups.Add(group);
+    }
+
+    /// <summary>
+    /// 整体替换浮动窗口组（快照回写 / 文档投影使用）。先完成全部校验再变更：
+    /// 任一组的 id 冲突或几何非有限时模型保持原状。
+    /// </summary>
+    public void ReplaceFloatingWindowGroups(IReadOnlyList<FloatingWindowGroup> groups)
+    {
+        ArgumentNullException.ThrowIfNull(groups);
+
+        var replacement = groups.ToList();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        CollectModelIds(Root, seen);
+        foreach (var floating in _floating)
+            AddModelId(floating.ViewInstanceId, seen);
+        foreach (var group in replacement)
+        {
+            ArgumentNullException.ThrowIfNull(group);
+            EnsureFiniteGeometry(group);
+            CollectModelIds(group.Layout, seen);
+        }
+
+        if (replacement.Count > 0) EnsureNoLegacyFloatingMix();
+
+        _floatingGroups.Clear();
+        _floatingGroups.AddRange(replacement);
+    }
+
+    /// <summary>
+    /// legacy 逐视图浮动（<see cref="FloatingWindows"/>）与窗口组互斥：
+    /// 序列化会同时写出两套数组，反序列化会拒绝它们并存。模型层提前拦住，
+    /// 避免产生自己都读不回来的快照。
+    /// </summary>
+    private void EnsureNoLegacyFloatingMix()
+    {
+        if (_floating.Count > 0)
+            throw new InvalidOperationException(
+                "floating window groups cannot be mixed with legacy per-view floating entries");
     }
 
     // ---------- 序列化 ----------
@@ -159,6 +232,27 @@ public sealed class DockModel
             o["height"] = f.Height;
             return (JsonNode)o;
         }).ToArray());
+
+        // 仅当存在窗口组时写浮动窗口数组；legacy 文档保持原有 root/floating 形状，
+        // 不凭空多出空数组。原始 envelope 里残留的旧数组必须清掉，否则会写出
+        // 与当前模型不一致的浮动组（例如 ReplaceFloatingWindowGroups([]) 之后）。
+        if (_floatingGroups.Count > 0)
+        {
+            envelope["floatingWindows"] = new JsonArray(_floatingGroups.Select(g =>
+            {
+                var o = g.Raw is null ? new JsonObject() : (JsonObject)g.Raw.DeepClone();
+                o["left"] = g.Left;
+                o["top"] = g.Top;
+                o["width"] = g.Width;
+                o["height"] = g.Height;
+                o["layout"] = DockNodeJson.Write(g.Layout);
+                return (JsonNode)o;
+            }).ToArray());
+        }
+        else
+        {
+            envelope.Remove("floatingWindows");
+        }
 
         return envelope.ToJsonString();
     }
@@ -199,6 +293,44 @@ public sealed class DockModel
             }
         }
 
+        if (document["floatingWindows"] is { } groupsNode)
+        {
+            if (groupsNode is not JsonArray groups)
+                throw new InvalidDataException("dock 'floatingWindows' must be an array");
+
+            foreach (var item in groups)
+            {
+                if (item is not JsonObject window)
+                    throw new InvalidDataException("dock 'floatingWindows' entries must be objects");
+
+                var layout = window["layout"] switch
+                {
+                    JsonObject layoutNode => DockNodeJson.Parse(layoutNode),
+                    null => throw new InvalidDataException(
+                        "dock 'floatingWindows' entry property 'layout' is required"),
+                    _ => throw new InvalidDataException(
+                        "dock 'floatingWindows' entry property 'layout' must be an object"),
+                };
+
+                model._floatingGroups.Add(new FloatingWindowGroup(
+                    ReadRequired<double>(window, "left"),
+                    ReadRequired<double>(window, "top"),
+                    ReadRequired<double>(window, "width"),
+                    ReadRequired<double>(window, "height"),
+                    layout)
+                {
+                    Raw = window,
+                });
+            }
+        }
+
+        // 两种浮动表达互斥：legacy 逐视图浮动只作为导入输入；同时出现时无法判断
+        // 哪个是权威，静默选边会丢窗口组或几何，直接拒绝。
+        if (model._floating.Count > 0 && model._floatingGroups.Count > 0)
+            throw new InvalidDataException(
+                "both 'floating' and 'floatingWindows' are present; " +
+                "legacy per-view floating is import input only and cannot be combined with window groups");
+
         // §5.1 实例身份在“停靠树 + 浮动列表”范围内必须唯一。反序列化是唯一入口：
         // 在这里拒绝重复 id，坏快照会在启动恢复路径被捕获并回退默认布局；
         // 否则重复 id 会一路存活到关闭时的 Capture（那里抛错 → 退出崩溃且坏文件清不掉）。
@@ -206,6 +338,8 @@ public sealed class DockModel
         ValidateUniqueIds(root, seen);
         foreach (var floating in model._floating)
             AddUniqueId(floating.ViewInstanceId, seen);
+        foreach (var group in model._floatingGroups)
+            ValidateUniqueIds(group.Layout, seen);
 
         return model;
     }
@@ -233,6 +367,41 @@ public sealed class DockModel
             throw new InvalidDataException(
                 $"dock view instance id '{viewInstanceId}' appears more than once; " +
                 "view instance ids must be unique across the dock tree and floating windows");
+    }
+
+    /// <summary>模型 API 用的唯一性校验：重复 id 是调用方非法操作（InvalidOperationException）。</summary>
+    private static void CollectModelIds(DockNode? node, HashSet<string> seen)
+    {
+        switch (node)
+        {
+            case DockLeaf leaf:
+                AddModelId(leaf.ViewInstanceId, seen);
+                break;
+            case DockTabs tabs:
+                foreach (var id in tabs.ViewInstanceIds) AddModelId(id, seen);
+                break;
+            case DockSplit split:
+                CollectModelIds(split.First, seen);
+                CollectModelIds(split.Second, seen);
+                break;
+        }
+    }
+
+    private static void AddModelId(string viewInstanceId, HashSet<string> seen)
+    {
+        if (!seen.Add(viewInstanceId))
+            throw new InvalidOperationException(
+                $"view instance '{viewInstanceId}' appears more than once; " +
+                "view instance ids must be unique across the dock tree and floating windows");
+    }
+
+    /// <summary>组几何只要求有限值；正数校验在宿主 ApplyLayout（非正尺寸是可恢复失败的窗口）。</summary>
+    private static void EnsureFiniteGeometry(FloatingWindowGroup group)
+    {
+        if (!double.IsFinite(group.Left) || !double.IsFinite(group.Top)
+            || !double.IsFinite(group.Width) || !double.IsFinite(group.Height))
+            throw new InvalidOperationException(
+                "floating window geometry must contain finite left/top/width/height values");
     }
 
     private static T ReadRequired<T>(JsonObject obj, string name) where T : notnull
@@ -297,6 +466,40 @@ public sealed class DockModel
         if (_floating.Any(f => f.ViewInstanceId == viewInstanceId))
             throw new InvalidOperationException(
                 $"view instance '{viewInstanceId}' is already floating");
+        if (FindInFloatingGroups(viewInstanceId) is not null)
+            throw new InvalidOperationException(
+                $"view instance '{viewInstanceId}' is already in a floating window group");
+    }
+
+    /// <summary>视图是否位于某个浮动窗口组内；返回其所在组的布局（否则 null）。</summary>
+    private DockNode? FindInFloatingGroups(string viewInstanceId)
+    {
+        foreach (var group in _floatingGroups)
+        {
+            if (Find(group.Layout, viewInstanceId) is not null)
+                return group.Layout;
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// 从所有浮动窗口组里摘除视图；组因此变空时整组移除。
+    /// 组内布局复用停靠树的折叠规则，保证单 tab 提升为 leaf。
+    /// </summary>
+    private void RemoveFromFloatingGroups(string viewInstanceId)
+    {
+        for (var i = _floatingGroups.Count - 1; i >= 0; i--)
+        {
+            var group = _floatingGroups[i];
+            if (Find(group.Layout, viewInstanceId) is null) continue;
+
+            var layout = Remove(group.Layout, viewInstanceId);
+            if (layout is null)
+                _floatingGroups.RemoveAt(i);
+            else
+                _floatingGroups[i] = group with { Layout = layout };
+        }
     }
 
     /// <summary>

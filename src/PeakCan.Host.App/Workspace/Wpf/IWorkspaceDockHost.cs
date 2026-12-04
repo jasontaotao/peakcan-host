@@ -1,4 +1,12 @@
+using PeakCan.Host.App.Workspace.Layout;
+
 namespace PeakCan.Host.App.Workspace.Wpf;
+
+/// <summary>
+/// <see cref="IWorkspaceDockHost.ApplyLayout"/> 的结果。失败的浮动窗口由协调器
+/// 按目录默认 placement 回退，并进入“部分恢复”路径（设计 §5.3）。
+/// </summary>
+public sealed record WorkspaceLayoutApplyResult(IReadOnlyList<WorkspaceFloatingWindow> FailedWindows);
 
 /// <summary>
 /// 停靠壳的可替换接口。第三方停靠库只能实现它，不得渗进 ViewModel 层。
@@ -81,6 +89,22 @@ public interface IWorkspaceDockHost
     /// 其它浮动窗的位置（与 <see cref="Reattach"/> 的全局限制同源）。
     /// </remarks>
     WorkspaceDockCloseResult Close(string viewInstanceId);
+
+    /// <summary>
+    /// 捕获当前真实布局（停靠树 + 浮动窗口组）为工作区投影。
+    /// <para>保存前必须调用；返回的是承载库当前树，不是上一次应用的旧快照。</para>
+    /// </summary>
+    WorkspaceDockTree CaptureLayout();
+
+    /// <summary>
+    /// 在无附件时重建停靠树与浮动窗口骨架（只建空锚点，不设置内容）。
+    /// <para>
+    /// 单个浮动窗口几何非法或构建失败时不抛出整次恢复：跳过该窗口并通过
+    /// <see cref="WorkspaceLayoutApplyResult.FailedWindows"/> 上报，由协调器
+    /// 回退目录默认 placement 并标记部分恢复。停靠树构建失败仍抛异常。
+    /// </para>
+    /// </summary>
+    WorkspaceLayoutApplyResult ApplyLayout(WorkspaceDockTree layout);
 
     /// <summary>
     /// 当前活动视图的实例 ID；无活动内容时为 null。

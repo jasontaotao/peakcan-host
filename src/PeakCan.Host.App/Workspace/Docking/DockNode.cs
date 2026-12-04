@@ -49,3 +49,13 @@ public sealed record FloatingState(string ViewInstanceId, double Left, double To
     /// <summary>原始 JSON 子树（浮动项上的未知字段，ADR §8.3）。</summary>
     public JsonObject? Raw { get; init; }
 }
+
+/// <summary>
+/// 浮动窗口组：一个真实浮动窗口的 DIP 几何 + 内部停靠布局（leaf/tabs/split）。
+/// 组内实例 id 与停靠树、legacy 逐视图浮动列表共享同一唯一性域（§5.1）。
+/// </summary>
+public sealed record FloatingWindowGroup(double Left, double Top, double Width, double Height, DockNode Layout)
+{
+    /// <summary>原始 JSON 子树（浮动窗口对象上的未知字段，ADR §8.3）。</summary>
+    public JsonObject? Raw { get; init; }
+}

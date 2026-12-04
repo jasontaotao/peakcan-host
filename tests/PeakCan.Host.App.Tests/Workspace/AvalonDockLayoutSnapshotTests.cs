@@ -9,6 +9,7 @@ using FluentAssertions;
 using PeakCan.Host.App.Tests.Collections;
 using PeakCan.Host.App.Tests.ViewModels;
 using PeakCan.Host.App.Workspace.Docking;
+using PeakCan.Host.App.Workspace.Layout;
 using PeakCan.Host.App.Workspace.Registry;
 using PeakCan.Host.App.Workspace.Wpf;
 using Xunit;
@@ -73,7 +74,7 @@ public sealed class AvalonDockLayoutSnapshotTests
             captured.Root.Should().BeOfType<DockSplit>(
                 "两个叶子在真实树里是同一窗格组的两个窗格，捕获必须还原成分屏");
             captured.FloatingWindows.Should().BeEmpty(
-                "§8.3a：本批不持久化浮动窗几何，捕获结果不得凭空出现浮动项");
+                "本场景没有浮动窗；浮动窗由 FloatingWindowGroups 单独表达");
         });
     }
 
@@ -216,6 +217,51 @@ public sealed class AvalonDockLayoutSnapshotTests
 
         act.Should().Throw<InvalidDataException>()
             .WithMessage("*'trace'*", "错误消息必须点名重复的 id，便于定位坏快照");
+    }
+
+    // ---------- Task 4：浮动窗口按窗口组捕获（DIP 几何） ----------
+
+    [Fact]
+    public void Capture_FloatingWindows_As_Groups_With_DIP_Geometry()
+    {
+        RunSta(() =>
+        {
+            var host = new AvalonDockWorkspaceHost(new DockingManager());
+            host.ApplyModel(TwoLeafModel());
+            host.Attach("trace", new System.Windows.Controls.Border(), new object());
+            host.Detach("trace");
+
+            var captured = AvalonDockLayoutSnapshot.Capture(host.Manager);
+
+            captured.FloatingWindowGroups.Should().ContainSingle();
+            var group = captured.FloatingWindowGroups[0];
+            group.Layout.Should().BeOfType<DockLeaf>().Which.ViewInstanceId.Should().Be("trace");
+            group.Width.Should().BeGreaterThan(0);
+            captured.FindLeaf("trace").Should().BeNull("浮动视图不得同时出现在停靠树里");
+        });
+    }
+
+    [Fact]
+    public void Capture_Floating_Window_Multi_Tab_Group_Preserves_Order_And_ActiveIndex()
+    {
+        RunSta(() =>
+        {
+            var host = new AvalonDockWorkspaceHost(new DockingManager());
+            var layout = new WorkspaceDockTree(
+                DockNodeJson.Write(new DockLeaf("trace")), "trace",
+                [
+                    new WorkspaceFloatingWindow(100, 100, 900, 600,
+                        DockNodeJson.Write(new DockTabs(["traceviewer", "vendor.future"], 1)), null),
+                ],
+                null);
+            host.ApplyLayout(layout);
+
+            var captured = AvalonDockLayoutSnapshot.Capture(host.Manager);
+
+            var group = captured.FloatingWindowGroups.Should().ContainSingle().Which;
+            group.Layout.As<DockTabs>().ViewInstanceIds.Should().Equal("traceviewer", "vendor.future");
+            group.Layout.As<DockTabs>().ActiveIndex.Should().Be(1);
+        });
     }
 
     // ---- Task 10：旧右栏像素宽度 → 分隔比例（§8.4）----

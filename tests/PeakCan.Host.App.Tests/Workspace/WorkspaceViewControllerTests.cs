@@ -1,5 +1,6 @@
 using FluentAssertions;
 using PeakCan.Host.App.Workspace.Docking;
+using PeakCan.Host.App.Workspace.Layout;
 using PeakCan.Host.App.Workspace.Registry;
 using PeakCan.Host.App.Workspace.Wpf;
 using Xunit;
@@ -369,6 +370,12 @@ public sealed class WorkspaceViewControllerTests
         }
 
         public void Reattach(string viewInstanceId) => Inner.Reattach(viewInstanceId);
+
+        // Task 4：布局捕获/恢复契约转发给内存宿主（接口新增成员）。
+        public WorkspaceDockTree CaptureLayout() => Inner.CaptureLayout();
+
+        public WorkspaceLayoutApplyResult ApplyLayout(WorkspaceDockTree layout)
+            => Inner.ApplyLayout(layout);
 
         public object GetView(string viewInstanceId) => Inner.GetView(viewInstanceId);
 

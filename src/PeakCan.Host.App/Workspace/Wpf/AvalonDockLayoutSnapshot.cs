@@ -3,6 +3,7 @@ using System.Windows.Controls;
 using AvalonDock;
 using AvalonDock.Layout;
 using PeakCan.Host.App.Workspace.Docking;
+using PeakCan.Host.App.Workspace.Layout;
 
 namespace PeakCan.Host.App.Workspace.Wpf;
 
@@ -15,10 +16,10 @@ namespace PeakCan.Host.App.Workspace.Wpf;
 /// </summary>
 /// <remarks>
 /// <para>
-/// <b>浮动窗整体不在本批范围（§8.3a）。</b>跨显示器 / DPI 的浮动窗位置与尺寸尚未实现
-/// 持久化，因此本类只遍历停靠树（<see cref="LayoutRoot.RootPanel"/>）。处于浮动状态的
-/// 视图<b>完全不会出现在快照里</b>——不只是几何不保存，连视图项本身都不在；捕获结果的
-/// <see cref="DockModel.FloatingWindows"/> 也始终为空。不要据此认为浮动窗已被保存。
+/// <b>浮动窗按窗口组捕获。</b>每个真实浮动窗口对应一个 <see cref="FloatingWindowGroup"/>
+/// （DIP 几何 + 组内 leaf/tabs/split 布局）；浮动视图不再出现在停靠树里，避免同一实例
+/// 被两处同时保存。多浮动窗的 z-order 与停靠组结构不保证逐字节一致（设计 §2.2），
+/// 但窗口组、实例、tab 顺序/活动项与几何必须恢复。
 /// </para>
 /// <para>
 /// <b>单子容器折叠。</b><see cref="AvalonDockWorkspaceHost.ApplyModel"/> 会在
@@ -35,23 +36,76 @@ namespace PeakCan.Host.App.Workspace.Wpf;
 public static class AvalonDockLayoutSnapshot
 {
     /// <summary>
-    /// 捕获当前停靠树。空工作区返回 <see cref="DockModel.Root"/> 为 null 的模型；
-    /// 浮动窗不作为停靠树的一部分（§8.3a）。
+    /// 捕获当前停靠树与浮动窗口组。空工作区返回 <see cref="DockModel.Root"/> 为 null 的模型。
     /// </summary>
     public static DockModel Capture(DockingManager manager)
     {
         ArgumentNullException.ThrowIfNull(manager);
 
         var model = new DockModel();
-        var rootPanel = manager.Layout?.RootPanel;
-        if (rootPanel is null) return model;
-
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        var node = ConvertContainer(rootPanel.Children, rootPanel.Orientation, seen);
-        if (node is not null) model.ReplaceRoot(node);
 
-        // §8.3a 批边界：浮动窗几何（跨显示器 / DPI）本批不捕获，_floating 保持为空。
+        var rootPanel = manager.Layout?.RootPanel;
+        if (rootPanel is not null)
+        {
+            var node = ConvertContainer(rootPanel.Children, rootPanel.Orientation, seen);
+            if (node is not null) model.ReplaceRoot(node);
+        }
+
+        // §5.3：浮动窗口按窗口组捕获；seen 与停靠树共用，保证实例 id 整份布局唯一。
+        foreach (var control in manager.FloatingWindows)
+        {
+            if (control.Model is not { } windowModel) continue;
+
+            var node = ConvertFloatingModel(windowModel, seen);
+            if (node is null) continue;
+
+            model.AddFloatingWindowGroup(new FloatingWindowGroup(
+                control.Left, control.Top, control.Width, control.Height, node));
+        }
+
         return model;
+    }
+
+    /// <summary>
+    /// 捕获为工作区投影（<see cref="WorkspaceDockTree"/>）：停靠树节点保留原始 JSON，
+    /// 浮动窗口组逐一转成 <see cref="WorkspaceFloatingWindow"/>。
+    /// </summary>
+    public static WorkspaceDockTree CaptureWorkspaceLayout(
+        DockingManager manager, string? activeViewInstanceId)
+    {
+        var dock = Capture(manager);
+        return new WorkspaceDockTree(
+            dock.Root is null ? null : DockNodeJson.Write(dock.Root),
+            activeViewInstanceId,
+            dock.FloatingWindowGroups.Select(g => new WorkspaceFloatingWindow(
+                g.Left, g.Top, g.Width, g.Height, DockNodeJson.Write(g.Layout), g.Raw)).ToList(),
+            Raw: null);
+    }
+
+    /// <summary>
+    /// 把浮动窗口模型转成组内布局。单子容器折叠；多子按水平分屏折叠。
+    /// 文档浮动窗（AvalonDock 的文档窗格）无法用 <see cref="DockModel"/> 表达，
+    /// 必须显式失败——静默丢弃就是布局丢失。
+    /// </summary>
+    internal static DockNode? ConvertFloatingModel(ILayoutElement model, HashSet<string> seen)
+    {
+        ArgumentNullException.ThrowIfNull(model);
+        ArgumentNullException.ThrowIfNull(seen);
+
+        if (model is LayoutDocumentFloatingWindow)
+            throw new NotSupportedException(
+                "document floating windows cannot be represented by DockModel " +
+                "(it models dockable anchorable views only); refusing to drop them silently");
+
+        if (model is not LayoutAnchorableFloatingWindow anchorableWindow)
+            throw new NotSupportedException(
+                $"floating window model '{model.GetType().Name}' cannot be converted into a dock group");
+
+        return ConvertContainer(
+            anchorableWindow.RootPanel.Children.Cast<ILayoutPanelElement>(),
+            Orientation.Horizontal,
+            seen);
     }
 
     private static DockNode? Convert(ILayoutElement element, HashSet<string> seen) => element switch
