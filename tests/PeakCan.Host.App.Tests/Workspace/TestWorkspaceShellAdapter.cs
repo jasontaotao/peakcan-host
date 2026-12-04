@@ -31,6 +31,8 @@ internal sealed class TestWorkspaceShellAdapter : IWorkspaceShellAdapter
     public List<string> Materialized { get; } = [];
     public List<string> Activated { get; } = [];
     public List<string> RegisteredUnknown { get; } = [];
+    public List<(string InstanceId, string TypeId, int Ordinal)> Adopted { get; } = [];
+    public HashSet<string> Placed { get; } = new(StringComparer.Ordinal);
     public List<string> Events { get; } = [];
     public List<WorkspaceDockTree> Rebuilt { get; } = [];
     public WorkspaceDockTree? Applied { get; set; }
@@ -53,12 +55,22 @@ internal sealed class TestWorkspaceShellAdapter : IWorkspaceShellAdapter
 
     public void ApplyDefaultLayout() => Events.Add("apply-default");
 
-    public bool IsViewPlaced(string id) => false;
+    public bool IsViewPlaced(string id)
+    {
+        Events.Add("is-placed:" + id);
+        return Placed.Contains(id);
+    }
 
-    public void ResetInstances() => Events.Add("reset-instances");
+    public void ResetInstances()
+    {
+        Adopted.Clear();
+        Events.Add("reset-instances");
+    }
 
     public void AdoptInstance(string id, string typeId, int ordinal)
     {
+        Adopted.Add((id, typeId, ordinal));
+        Events.Add("adopt:" + id);
     }
 
     public void Materialize(string id)
@@ -212,6 +224,22 @@ internal sealed class ImmediateLoader(WorkspaceStore store) : IWorkspaceDocument
 internal sealed class GatedLoader(TaskCompletionSource<WorkspaceLoadResult> gate) : IWorkspaceDocumentLoader
 {
     public Task<WorkspaceLoadResult> LoadAsync(string path, CancellationToken ct) => gate.Task;
+}
+
+/// <summary>按调用顺序返回不同 gate 的 loader，用于覆盖旧 generation 的迟到结果。</summary>
+internal sealed class SequencedGatedLoader : IWorkspaceDocumentLoader
+{
+    private readonly TaskCompletionSource<WorkspaceLoadResult>[] _gates;
+    private int _index;
+
+    public SequencedGatedLoader(params TaskCompletionSource<WorkspaceLoadResult>[] gates)
+        => _gates = gates;
+
+    public Task<WorkspaceLoadResult> LoadAsync(string path, CancellationToken ct)
+    {
+        var index = Math.Min(Interlocked.Increment(ref _index) - 1, _gates.Length - 1);
+        return _gates[index].Task;
+    }
 }
 
 /// <summary>关闭询问永远选择保存。</summary>

@@ -6,7 +6,9 @@ using NSubstitute;
 using PeakCan.Host.App.Workspace.Docking;
 using PeakCan.Host.App.Workspace.Layout;
 using PeakCan.Host.App.Workspace.Registry;
+using PeakCan.Host.App.Workspace.Wpf;
 using Xunit;
+using static PeakCan.Host.App.Tests.Workspace.WorkspaceTestData;
 
 namespace PeakCan.Host.App.Tests.Workspace;
 
@@ -176,5 +178,383 @@ public sealed class WorkspaceCoordinatorTests
         result.Ok.Should().BeFalse();
         session.CurrentPath.Should().BeNull();
         coordinator.State.Should().Be(WorkspaceOperation.Idle);
+    }
+
+    // ---------- Task 9: Open/New、teardown/restore 与部分恢复 ----------
+
+    [Fact]
+    public async Task Risk_Cancel_Leaves_Identity_Layout_Dirty_Unchanged()
+    {
+        var (coordinator, shell, session, path) = NewCoordinator();
+        var docPath = WriteValidWorkspaceFile();
+        session.SetWorkspace(path);
+        session.MarkDirty();
+        var revision = session.Revision;
+        shell.Views.Add(new WorkspaceLiveView("trace", "trace", ViewInstanceState.Visible));
+        shell.Confirm = (_, _) => false;
+
+        var result = await coordinator.OpenAsync(docPath, owner: null);
+
+        result.Ok.Should().BeFalse();
+        session.CurrentPath.Should().Be(path);
+        session.IsDirty.Should().BeTrue();
+        session.Revision.Should().Be(revision);
+        shell.Materialized.Should().BeEmpty();
+        shell.Events.Should().NotContain("close:trace");
+    }
+
+    [Fact]
+    public async Task StopFailure_Does_Not_Teardown()
+    {
+        var (coordinator, shell, _, _) = NewCoordinator();
+        shell.Views.Add(new WorkspaceLiveView("trace", "trace", ViewInstanceState.Visible));
+        shell.StopAll = _ => throw new IOException("stop failed");
+
+        var result = await coordinator.OpenAsync(WriteValidWorkspaceFile(), null);
+
+        result.Ok.Should().BeFalse();
+        shell.Events.Should().NotContain("close:trace");
+        coordinator.State.Should().Be(WorkspaceOperation.Idle);
+    }
+
+    [Fact]
+    public async Task Late_Prepare_Result_Discarded()
+    {
+        var gate = new TaskCompletionSource<WorkspaceLoadResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var (coordinator, shell, _, _) = NewCoordinator();
+        var gated = new GatedLoader(gate);
+        var c = coordinator.WithLoader(gated);
+
+        var first = c.OpenAsync("slow.pcworkspace.json", null);
+        c.CancelActiveOperationForTest();
+        gate.SetResult(new WorkspaceLoadResult(ValidDocument(), null, null, []));
+
+        var result = await first;
+
+        result.Ok.Should().BeFalse();
+        shell.Materialized.Should().BeEmpty("已取消的 Prepare 结果不得应用");
+        c.State.Should().Be(WorkspaceOperation.Idle);
+    }
+
+    [Fact]
+    public async Task Late_Prepare_From_Old_Generation_Discarded()
+    {
+        var firstGate = new TaskCompletionSource<WorkspaceLoadResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondGate = new TaskCompletionSource<WorkspaceLoadResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var (coordinator, shell, session, _) = NewCoordinator();
+        var c = coordinator.WithLoader(new SequencedGatedLoader(firstGate, secondGate));
+
+        var first = c.OpenAsync("slow.pcworkspace.json", null);
+        // 协调器已回 Idle（不取消 token，确保丢弃原因只能是 generation），首个 Prepare 仍挂在 loader 上。
+        c.SetStateForTest(WorkspaceOperation.Idle);
+        var second = c.OpenAsync("fast.pcworkspace.json", null);
+        secondGate.SetResult(new WorkspaceLoadResult(ValidDocument(), null, null, []));
+        var secondResult = await second;
+
+        firstGate.SetResult(new WorkspaceLoadResult(ValidDocument(), null, null, []));
+        var firstResult = await first;
+
+        secondResult.Ok.Should().BeTrue(secondResult.Message);
+        firstResult.Ok.Should().BeFalse("旧 generation 的 Prepare 结果必须被丢弃");
+        shell.Materialized.Should().Equal("trace");
+        session.CurrentPath.Should().Be("fast.pcworkspace.json");
+        c.State.Should().Be(WorkspaceOperation.Idle);
+    }
+
+    [Fact]
+    public Task Teardown_SecondView_Failure_Enters_Untitled_Dirty_Clean()
+        => TeardownFailureEntersUntitledDirty(startDirty: false);
+
+    [Fact]
+    public Task Teardown_SecondView_Failure_Enters_Untitled_Dirty_DirtyStart()
+        => TeardownFailureEntersUntitledDirty(startDirty: true);
+
+    private static async Task TeardownFailureEntersUntitledDirty(bool startDirty)
+    {
+        var (coordinator, shell, session, path) = NewCoordinator();
+        session.SetWorkspace(path);
+        if (startDirty) session.MarkDirty();
+        shell.Views.AddRange([
+            new WorkspaceLiveView("trace", "trace", ViewInstanceState.Visible),
+            new WorkspaceLiveView("dbc", "dbc", ViewInstanceState.Visible),
+        ]);
+        var closed = 0;
+        shell.Close = _ => ++closed < 2;
+
+        var result = await coordinator.OpenAsync(WriteValidWorkspaceFile(), null);
+
+        result.Ok.Should().BeFalse();
+        session.CurrentPath.Should().BeNull("第一次破坏性拆除后不得保留旧身份");
+        session.IsDirty.Should().BeTrue();
+        coordinator.State.Should().Be(WorkspaceOperation.Idle);
+        File.Exists(path).Should().BeFalse("旧文件从未被写坏");
+    }
+
+    [Fact]
+    public async Task Restore_Factory_Failure_Falls_Back_To_Placeholder_And_Untitled_Dirty()
+    {
+        var (coordinator, shell, session, _) = NewCoordinator();
+        shell.Views.Add(new WorkspaceLiveView("trace", "trace", ViewInstanceState.Visible));
+        shell.MaterializeHandler = id => { if (id == "trace") throw new InvalidOperationException("factory boom"); };
+
+        var result = await coordinator.OpenAsync(WriteValidWorkspaceFile(), null);
+
+        result.Ok.Should().BeFalse();
+        result.Warnings.Should().Contain("ViewRestoreFailed");
+        session.CurrentPath.Should().BeNull();
+        session.IsDirty.Should().BeTrue();
+        coordinator.State.Should().Be(WorkspaceOperation.Idle);
+    }
+
+    [Fact]
+    public async Task Activate_Failure_Falls_Back_Without_Blocking_Commit()
+    {
+        var (coordinator, shell, session, _) = NewCoordinator();
+        shell.Views.Add(new WorkspaceLiveView("trace", "trace", ViewInstanceState.Visible));
+        shell.ActivateHandler = id => { if (id == "trace") throw new InvalidOperationException("activate boom"); };
+
+        var result = await coordinator.OpenAsync(WriteValidWorkspaceFile(), null);
+
+        result.Ok.Should().BeTrue("激活失败只 warning，不阻止身份提交");
+        result.Warnings.Should().Contain("ActivateFailed");
+        session.CurrentPath.Should().NotBeNull();
+        session.IsDirty.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Successful_Open_Then_Save_And_Close_Allowed()
+    {
+        var (coordinator, shell, session, _) = NewCoordinator();
+        shell.Views.Add(new WorkspaceLiveView("trace", "trace", ViewInstanceState.Visible));
+
+        var opened = await coordinator.OpenAsync(WriteValidWorkspaceFile(), null);
+        var saved = coordinator.SaveCore();
+
+        opened.Ok.Should().BeTrue();
+        coordinator.IsPartialRestore.Should().BeFalse();
+        saved.Ok.Should().BeTrue();
+        coordinator.State.Should().Be(WorkspaceOperation.Idle);
+    }
+
+    [Fact]
+    public async Task Restore_Adopts_Instances_Before_Materialize_With_Explicit_Ordinal()
+    {
+        var (coordinator, shell, _, _) = NewCoordinator();
+        var document = ValidDocument() with
+        {
+            Views = [new WorkspaceViewEntry(
+                "trace", "trace#2", WorkspaceLifecycle.Visible, new JsonObject(), null)],
+            DockTree = new WorkspaceDockTree(
+                DockNodeJson.Write(new DockLeaf("trace#2")), "trace#2", [], null),
+        };
+        var source = WriteDocument(document);
+        shell.Views.Add(new WorkspaceLiveView("trace#2", "trace", ViewInstanceState.Visible));
+
+        var result = await coordinator.OpenAsync(source, null);
+
+        result.Ok.Should().BeTrue(result.Message);
+        shell.Adopted.Should().ContainSingle()
+            .Which.Should().Be(("trace#2", "trace", 2), "序号只从显式 #N 约定解析");
+        shell.Events.IndexOf("reset-instances")
+            .Should().BeLessThan(shell.Events.IndexOf("materialize:trace#2"),
+                "实例登记必须先于任何 Materialize");
+    }
+
+    [Fact]
+    public async Task Skeleton_Build_Failure_Enters_Untitled_Dirty_Idle()
+    {
+        var (coordinator, shell, session, _) = NewCoordinator();
+        shell.Views.Add(new WorkspaceLiveView("trace", "trace", ViewInstanceState.Visible));
+        shell.Apply = _ => throw new InvalidOperationException("skeleton boom");
+
+        var result = await coordinator.OpenAsync(WriteValidWorkspaceFile(), null);
+
+        result.Ok.Should().BeFalse();
+        session.CurrentPath.Should().BeNull();
+        session.IsDirty.Should().BeTrue();
+        coordinator.State.Should().Be(WorkspaceOperation.Idle);
+        shell.Events.Should().Contain("apply-default");
+    }
+
+    [Fact]
+    public async Task Skeleton_Failure_Then_Save_Keeps_Original_View_State_And_Refs()
+    {
+        var (coordinator, shell, _, _) = NewCoordinator();
+        var document = DocumentWithState("""{"zoom":7}""");
+        var source = WriteDocument(document);
+        shell.Views.Add(new WorkspaceLiveView("trace", "trace", ViewInstanceState.Visible));
+        shell.Apply = _ => throw new InvalidOperationException("skeleton boom");
+        shell.Capture = () => new WorkspaceDockTree(
+            DockNodeJson.Write(new DockLeaf("trace")), "trace", [], null);
+
+        var opened = await coordinator.OpenAsync(source, null);
+        coordinator.IsPartialRestore.Should().BeTrue("部分恢复标记必须保留到下一次成功保存");
+        var target = Path.Combine(Path.GetDirectoryName(source)!, "saved.pcworkspace.json");
+        var saved = coordinator.SaveAsCore(target);
+
+        opened.Ok.Should().BeFalse();
+        saved.Ok.Should().BeTrue(saved.Message);
+        coordinator.IsPartialRestore.Should().BeFalse("成功保存后部分恢复标记清除");
+        var reloaded = new WorkspaceStore(new WorkspaceFileStore()).Load(target).Document!;
+        reloaded.Views.Single(v => v.InstanceId == "trace").State["zoom"]!.GetValue<int>()
+            .Should().Be(7, "失败/占位视图必须保留原始 state，不能被占位捕获成空对象");
+        reloaded.DockTree.Root.Should().NotBeNull("保存投影使用 live 布局，不是原始停靠树");
+    }
+
+    [Fact]
+    public async Task Skeleton_Failure_Edit_Then_Save_Uses_Live_Layout()
+    {
+        var (coordinator, shell, _, _) = NewCoordinator();
+        var document = DocumentWithState("""{"zoom":7}""");
+        var source = WriteDocument(document);
+        shell.Views.Add(new WorkspaceLiveView("trace", "trace", ViewInstanceState.Visible));
+        shell.Views.Add(new WorkspaceLiveView("dbc", "dbc", ViewInstanceState.Visible));
+        shell.Apply = _ => throw new InvalidOperationException("skeleton boom");
+        // 用户编辑后的 live 布局：dbc 在左、trace 在右（与原始 root 不同）。
+        shell.Capture = () => new WorkspaceDockTree(
+            DockNodeJson.Write(new DockSplit(DockOrientation.Horizontal, 0.4,
+                new DockLeaf("dbc"), new DockLeaf("trace"))),
+            "trace", [], null);
+
+        await coordinator.OpenAsync(source, null);
+        var target = Path.Combine(Path.GetDirectoryName(source)!, "saved-edit.pcworkspace.json");
+        coordinator.SaveAsCore(target).Ok.Should().BeTrue();
+        var saved = new WorkspaceStore(new WorkspaceFileStore()).Load(target).Document!;
+
+        var root = DockNodeJson.Parse(saved.DockTree.Root!);
+        root.As<DockSplit>().First.As<DockLeaf>().ViewInstanceId.Should().Be("dbc",
+            "编辑后保存必须使用 live 布局，不是原始停靠树");
+    }
+
+    [Fact]
+    public async Task PartialRestore_Edit_Then_Save_Uses_Live_State()
+    {
+        var (coordinator, shell, _, _) = NewCoordinator();
+        var document = DocumentWithState("""{"zoom":7}""");
+        var source = WriteDocument(document);
+        var codecs = new WorkspaceViewStateCodecRegistry();
+        var codec = Substitute.For<IWorkspaceViewStateCodec>();
+        codec.Capture("trace").Returns(JsonNode.Parse("""{"zoom":9}""")!);
+        codecs.Register("trace", codec);
+        coordinator = coordinator.WithCodecs(codecs);
+        shell.Views.Add(new WorkspaceLiveView("trace", "trace", ViewInstanceState.Visible));
+        shell.Apply = _ => new WorkspaceLayoutApplyResult([document.DockTree.FloatingWindows[0]]);
+        shell.Capture = () => new WorkspaceDockTree(
+            DockNodeJson.Write(new DockLeaf("trace")), "trace", [], null);
+
+        await coordinator.OpenAsync(source, null);
+        var target = Path.Combine(Path.GetDirectoryName(source)!, "saved-state.pcworkspace.json");
+        coordinator.SaveAsCore(target).Ok.Should().BeTrue();
+        var saved = new WorkspaceStore(new WorkspaceFileStore()).Load(target).Document!;
+
+        saved.Views.Single(v => v.InstanceId == "trace").State["zoom"]!.GetValue<int>()
+            .Should().Be(9, "编辑后的 live state 必须覆盖原始 state");
+    }
+
+    [Fact]
+    public async Task Failed_View_Closed_Then_Save_Does_Not_Reappear()
+    {
+        var (coordinator, shell, _, _) = NewCoordinator();
+        var document = DocumentWithState("""{"zoom":7}""");
+        var source = WriteDocument(document);
+        shell.Apply = _ => new WorkspaceLayoutApplyResult([document.DockTree.FloatingWindows[0]]);
+        shell.Views.Add(new WorkspaceLiveView("trace", "trace", ViewInstanceState.Visible));
+        shell.Capture = () => new WorkspaceDockTree(
+            DockNodeJson.Write(new DockLeaf("trace")), "trace", [], null);
+
+        await coordinator.OpenAsync(source, null);
+        shell.Removed.Add("traceviewer"); // 用户显式关闭失败视图
+        var target = Path.Combine(Path.GetDirectoryName(source)!, "closed.pcworkspace.json");
+        coordinator.SaveAsCore(target).Ok.Should().BeTrue();
+        var saved = new WorkspaceStore(new WorkspaceFileStore()).Load(target).Document!;
+
+        saved.Views.Should().NotContain(v => v.InstanceId == "traceviewer",
+            "失败视图一旦被用户关闭，保存不得把它写回 hidden 复活");
+    }
+
+    [Fact]
+    public async Task PartialRestore_Repeated_Save_Does_Not_Resurrect_Original()
+    {
+        var (coordinator, shell, _, _) = NewCoordinator();
+        var document = DocumentWithState("""{"zoom":7}""");
+        var source = WriteDocument(document);
+        shell.Apply = _ => new WorkspaceLayoutApplyResult([
+            document.DockTree.FloatingWindows[0],
+        ]);
+        shell.Views.Add(new WorkspaceLiveView("trace", "trace", ViewInstanceState.Visible));
+        shell.Capture = () => new WorkspaceDockTree(
+            DockNodeJson.Write(new DockLeaf("trace")), "trace", [], null);
+
+        var opened = await coordinator.OpenAsync(source, null);
+        var target = Path.Combine(Path.GetDirectoryName(source)!, "repeated.pcworkspace.json");
+        coordinator.SaveAsCore(target).Ok.Should().BeTrue();
+        coordinator.SaveCore().Ok.Should().BeTrue();
+        var second = new WorkspaceStore(new WorkspaceFileStore()).Load(target).Document!;
+
+        opened.Warnings.Should().Contain("FloatingWindowRestoreFailed");
+        second.DockTree.FloatingWindows.Should().BeEmpty(
+            "失败的浮动窗口不得在第二次保存时从原始底座复活");
+    }
+
+    [Fact]
+    public async Task NewAsync_Success_Enters_Untitled_Clean()
+    {
+        var (coordinator, shell, session, _) = NewCoordinator();
+        shell.Views.Add(new WorkspaceLiveView("trace", "trace", ViewInstanceState.Visible));
+
+        var result = await coordinator.NewAsync(null);
+
+        result.Ok.Should().BeTrue(result.Message);
+        session.CurrentPath.Should().BeNull();
+        session.IsDirty.Should().BeFalse();
+        shell.Events.Should().Contain("close:trace");
+        coordinator.State.Should().Be(WorkspaceOperation.Idle);
+    }
+
+    [Fact]
+    public async Task NewAsync_Teardown_Failure_Enters_Untitled_Dirty_Without_Restore()
+    {
+        var (coordinator, shell, session, path) = NewCoordinator();
+        session.SetWorkspace(path);
+        shell.Views.Add(new WorkspaceLiveView("trace", "trace", ViewInstanceState.Visible));
+        shell.Close = _ => false;
+
+        var result = await coordinator.NewAsync(null);
+
+        result.Ok.Should().BeFalse();
+        session.CurrentPath.Should().BeNull();
+        session.IsDirty.Should().BeTrue();
+        shell.Materialized.Should().BeEmpty();
+        coordinator.State.Should().Be(WorkspaceOperation.Idle);
+    }
+
+    [Fact]
+    public void ApplyStartup_Success_Commits_Identity_Without_Confirm()
+    {
+        var (coordinator, shell, session, _) = NewCoordinator();
+
+        coordinator.ApplyStartup(ValidDocument(), "startup.pcworkspace.json");
+
+        session.CurrentPath.Should().Be("startup.pcworkspace.json");
+        session.IsDirty.Should().BeFalse();
+        shell.Events.Should().NotContain("confirm-switch");
+        shell.Events.Should().NotContain("stop-all");
+        shell.Events.Should().NotContain("bulk:True");
+        shell.Materialized.Should().Contain("trace");
+        shell.Adopted.Should().ContainSingle().Which.Should().Be(("trace", "trace", 1));
+        coordinator.CurrentDocument.Should().NotBeNull();
+    }
+
+    [Fact]
+    public void ApplyStartup_Partial_Restore_Enters_Untitled_Dirty()
+    {
+        var (coordinator, shell, session, _) = NewCoordinator();
+        shell.MaterializeHandler = _ => throw new InvalidOperationException("factory boom");
+
+        coordinator.ApplyStartup(ValidDocument(), "startup.pcworkspace.json");
+
+        session.CurrentPath.Should().BeNull();
+        session.IsDirty.Should().BeTrue();
+        coordinator.CurrentDocument.Should().NotBeNull("部分恢复仍保留文档底座供后续保存");
     }
 }

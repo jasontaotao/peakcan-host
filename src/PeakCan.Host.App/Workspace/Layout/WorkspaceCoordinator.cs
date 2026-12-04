@@ -30,8 +30,9 @@ public interface IWorkspaceDocumentLoader
 /// <summary>
 /// 一次工作区操作的取消令牌与代数。<see cref="Generation"/> 用于丢弃迟到的
 /// Prepare 结果：只有代数仍是最新一次操作的结果才允许应用。
+/// 令牌持有 <see cref="CancellationTokenSource"/>，由协调器在操作结束时释放。
 /// </summary>
-public sealed class WorkspaceOperationToken
+public sealed class WorkspaceOperationToken : IDisposable
 {
     private readonly CancellationTokenSource _cts;
 
@@ -58,6 +59,9 @@ public sealed class WorkspaceOperationToken
             // 令牌生命周期由协调器管理；已释放后取消是幂等空操作。
         }
     }
+
+    /// <summary>释放底层 linked CTS；调用方必须保证此后不再访问 <see cref="LinkedToken"/>。</summary>
+    public void Dispose() => _cts.Dispose();
 }
 
 /// <summary>关闭/切换前用户对未保存改动的选择。</summary>
@@ -131,14 +135,21 @@ public interface IWorkspaceShellAdapter
     /// <summary>捕获布局偏好（compactTables 等）；壳不知道时为 null。</summary>
     WorkspaceLayoutPreferences? CapturePreferences();
 
+    /// <summary>把文档里的布局偏好应用到当前选项（打开/新建/启动恢复时调用）。</summary>
+    void ApplyPreferences(WorkspaceLayoutPreferences? preferences);
+
     /// <summary>视图是否已被用户显式关闭（区别于“恢复失败”）。</summary>
     bool IsRemoved(string instanceId);
 }
 
+/// <summary>打开工作区的结果。取消时 <see cref="Ok"/> 为 false 且身份保持原样。</summary>
+public sealed record WorkspaceOpenResult(
+    bool Ok, WorkspaceLoadError? Error, string? Message, IReadOnlyList<string> Warnings, string? Path);
+
 /// <summary>
-/// 工作区协调器（spec §4.2/§6.3）。Task 8 只实现保存管线：
-/// 捕获 live 布局与视图状态 → codec → 合并底座 → 写盘 → 按 captureRevision 清脏。
-/// Open/New/关闭流程由 Task 9-11 在同一类上扩展，方法体不在本任务实现。
+/// 工作区协调器（spec §4.2/§6.3）：保存管线（捕获 live 布局与视图状态 → codec →
+/// 合并底座 → 写盘）、打开/新建事务（确认 → 停止 → 拆除 → 恢复 → 提交身份）
+/// 与部分恢复的保存投影。关闭/退出流程由 Task 11 在同一类上扩展。
 /// </summary>
 public sealed class WorkspaceCoordinator
 {
@@ -148,18 +159,16 @@ public sealed class WorkspaceCoordinator
     private readonly IWorkspaceShellAdapter _shell;
     private readonly IWorkspaceRecentSink _recent;
     private readonly ILogger<WorkspaceCoordinator> _logger;
-    private WorkspaceDocument? _currentDocument;
-
-    // Task 9-11 的打开/关闭流程会读取 loader/registry/closePrompt 与操作代数；
-    // Task 8 只建立骨架，尚无读取方。保留声明避免后续任务改变初始化语义，
-    // 此处局部抑制“未使用字段”告警（CS0414 已赋值未读取 / CS0169 从未使用）。
-#pragma warning disable CS0169, CS0414
     private readonly IWorkspaceDocumentLoader _loader;
     private readonly WorkspaceViewRegistry _registry;
-    private readonly IWorkspaceClosePrompt _closePrompt;
+    private WorkspaceDocument? _currentDocument;
     private WorkspaceOperationToken? _activeToken;
     private int _generation;
     private bool _partialRestore;
+
+    // Task 11 的关闭流程才读取 closePrompt；本任务仍无读取方，局部抑制未使用告警。
+#pragma warning disable CS0169, CS0414
+    private readonly IWorkspaceClosePrompt _closePrompt;
 #pragma warning restore CS0169, CS0414
 
     private readonly Dictionary<string, JsonNode> _pinnedViewStates = new(StringComparer.Ordinal);
@@ -192,6 +201,9 @@ public sealed class WorkspaceCoordinator
     public WorkspaceSession Session => _session;
 
     public WorkspaceDocument? CurrentDocument => _currentDocument;
+
+    /// <summary>当前工作区是否处于“部分恢复 / 拆除后未命名”状态（保存以 live 布局为准）。</summary>
+    internal bool IsPartialRestore => _partialRestore;
 
     internal IWorkspaceRecentSink Recent => _recent;
 
@@ -332,6 +344,536 @@ public sealed class WorkspaceCoordinator
             ? new WorkspaceSaveResult(true, null, null, asResult.Warnings)
             : new WorkspaceSaveResult(false, asResult.Error, asResult.Message, asResult.Warnings);
     }
+
+    /// <summary>
+    /// 打开工作区文件。取消/失败时保持旧身份与脏状态；只有完整恢复成功才提交新路径。
+    /// 拆除开始后无法回滚，恢复不完整时进入“未命名脏”状态并以 live 布局保存。
+    /// </summary>
+    public async Task<WorkspaceOpenResult> OpenAsync(
+        string path, Window? owner, CancellationToken ct = default)
+    {
+        if (State != WorkspaceOperation.Idle)
+            return BusyOpen();
+
+        // 上一次部分恢复的失败/pin 不得跨工作区泄漏。
+        _failedViewInstances.Clear();
+        _pinnedViewStates.Clear();
+        var generation = ++_generation;
+        var token = new WorkspaceOperationToken(generation, ct);
+        _activeToken = token;
+        State = WorkspaceOperation.Preparing;
+        try
+        {
+            WorkspaceLoadResult load;
+            try
+            {
+                load = await _loader.LoadAsync(path, token.LinkedToken).ConfigureAwait(true);
+            }
+            catch (OperationCanceledException)
+            {
+                return CancelledOpen([]);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "workspace load failed");
+                return FailedOpen(WorkspaceLoadError.IoError, $"读取工作区失败：{ex.Message}", []);
+            }
+
+            if (token.IsCancelled || generation != _generation)
+                return CancelledOpen(load.Warnings);
+            if (load.Document is null)
+                return FailedOpen(
+                    load.Error ?? WorkspaceLoadError.Corrupt, load.Message, load.Warnings);
+
+            if (!_shell.ConfirmSwitch("切换工作区", BuildSwitchMessage(load.Document, path)))
+                return CancelledOpen(load.Warnings);
+
+            if (token.IsCancelled || generation != _generation)
+                return CancelledOpen(load.Warnings);
+
+            State = WorkspaceOperation.TearingDown;
+            try
+            {
+                await _shell.StopAllForSwitchAsync(token.LinkedToken).ConfigureAwait(true);
+            }
+            catch (Exception ex)
+            {
+                if (token.IsCancelled || generation != _generation)
+                    return CancelledOpen(load.Warnings);
+                _logger.LogWarning(ex, "workspace switch stop failed");
+                return FailedOpen(
+                    WorkspaceLoadError.IoError, $"停止当前任务失败：{ex.Message}", load.Warnings);
+            }
+
+            if (token.IsCancelled || generation != _generation)
+                return CancelledOpen(load.Warnings);
+
+            // 从这里开始不可回滚：旧身份已随拆除放弃。
+            _session.BeginPartialSwitch();
+            _currentDocument = null; // 旧文档底座不得在拆除失败后复活已移除视图
+            _partialRestore = true;
+            if (!TeardownLiveViews(load.Warnings, out var teardownResult))
+                return teardownResult!;
+
+            State = WorkspaceOperation.Restoring;
+            var partial = true;
+            List<string> warnings = [];
+            try
+            {
+                partial = RestoreDocument(load.Document, token, out warnings);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "workspace restore failed");
+                warnings.Add("RestoreFailed");
+                partial = true;
+            }
+
+            warnings.InsertRange(0, load.Warnings);
+            if (generation != _generation)
+                return CancelledOpen(warnings);
+
+            // 拆除后 token 取消无法回滚旧身份：按“部分恢复”诚实上报，绝不伪装成未发生切换。
+            if (partial || token.IsCancelled)
+            {
+                _partialRestore = true;
+                _currentDocument = load.Document;
+                _session.BeginPartialSwitch();
+                return new WorkspaceOpenResult(false, null,
+                    "工作区仅部分恢复；已进入未命名脏状态，保存将以当前 live 布局为准",
+                    warnings, null);
+            }
+
+            _currentDocument = load.Document;
+            _partialRestore = false;
+            _session.SetWorkspace(path);
+            _recent.Add(path);
+            return new WorkspaceOpenResult(true, null, null, warnings, path);
+        }
+        finally
+        {
+            token.Cancel();
+            if (ReferenceEquals(_activeToken, token))
+            {
+                _activeToken = null;
+                State = WorkspaceOperation.Idle;
+            }
+
+            token.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// 新建无标题工作区：确认 → 停止 → 拆除当前视图 → 恢复目录默认布局。
+    /// 成功进入未命名干净状态；拆除/恢复失败保持未命名脏状态。不得删除任何资源文件。
+    /// </summary>
+    public async Task<WorkspaceOpenResult> NewAsync(Window? owner, CancellationToken ct = default)
+    {
+        if (State != WorkspaceOperation.Idle)
+            return BusyOpen();
+
+        _failedViewInstances.Clear();
+        _pinnedViewStates.Clear();
+        var generation = ++_generation;
+        var token = new WorkspaceOperationToken(generation, ct);
+        _activeToken = token;
+        State = WorkspaceOperation.Preparing;
+        try
+        {
+            if (!_shell.ConfirmSwitch("新建工作区", BuildNewMessage()))
+                return CancelledOpen([]);
+            if (token.IsCancelled || generation != _generation)
+                return CancelledOpen([]);
+
+            State = WorkspaceOperation.TearingDown;
+            try
+            {
+                await _shell.StopAllForSwitchAsync(token.LinkedToken).ConfigureAwait(true);
+            }
+            catch (Exception ex)
+            {
+                if (token.IsCancelled || generation != _generation)
+                    return CancelledOpen([]);
+                _logger.LogWarning(ex, "workspace new stop failed");
+                return FailedOpen(
+                    WorkspaceLoadError.IoError, $"停止当前任务失败：{ex.Message}", []);
+            }
+
+            if (token.IsCancelled || generation != _generation)
+                return CancelledOpen([]);
+
+            _session.BeginPartialSwitch();
+            _currentDocument = null;
+            _partialRestore = true;
+            if (!TeardownLiveViews([], out var teardownResult))
+                return teardownResult!;
+
+            State = WorkspaceOperation.Restoring;
+            var partial = true;
+            List<string> warnings = [];
+            try
+            {
+                partial = RestoreDocument(BuildDefaultDocument(), token, out warnings);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "workspace new restore failed");
+                warnings.Add("RestoreFailed");
+                partial = true;
+            }
+
+            if (generation != _generation)
+                return CancelledOpen(warnings);
+
+            if (partial || token.IsCancelled)
+            {
+                _partialRestore = true;
+                _currentDocument = null;
+                return new WorkspaceOpenResult(false, null,
+                    "新建工作区仅部分恢复；已进入未命名脏状态，保存将以当前 live 布局为准",
+                    warnings, null);
+            }
+
+            _currentDocument = null;
+            _partialRestore = false;
+            _session.SetUntitled(dirty: false);
+            return new WorkspaceOpenResult(true, null, null, warnings, null);
+        }
+        finally
+        {
+            token.Cancel();
+            if (ReferenceEquals(_activeToken, token))
+            {
+                _activeToken = null;
+                State = WorkspaceOperation.Idle;
+            }
+
+            token.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// 启动阶段的恢复：调用方保证没有附件与 live 视图。不弹风险确认、不拆除；
+    /// 成功绑定文件身份，部分恢复则进入未命名脏状态。警告写入日志（void 接口）。
+    /// </summary>
+    public void ApplyStartup(WorkspaceDocument document, string path)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        _failedViewInstances.Clear();
+        _pinnedViewStates.Clear();
+
+        var token = new WorkspaceOperationToken(++_generation, CancellationToken.None);
+        _activeToken = token;
+        try
+        {
+            var partial = true;
+            List<string> warnings = [];
+            try
+            {
+                partial = RestoreDocument(document, token, out warnings);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "workspace startup restore failed");
+                warnings.Add("RestoreFailed");
+                partial = true;
+            }
+
+            foreach (var warning in warnings)
+                _logger.LogWarning("workspace startup restore warning: {Warning}", warning);
+
+            _currentDocument = document;
+            if (partial)
+            {
+                _partialRestore = true;
+                _session.BeginPartialSwitch();
+            }
+            else
+            {
+                _partialRestore = false;
+                _session.SetWorkspace(path);
+            }
+        }
+        finally
+        {
+            token.Cancel();
+            if (ReferenceEquals(_activeToken, token))
+                _activeToken = null;
+            token.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// 批量拆除所有 visible/hidden 活视图；失败时返回可直接返回给调用方的结构化结果。
+    /// 成功时 <paramref name="result"/> 为 null。
+    /// </summary>
+    private bool TeardownLiveViews(
+        IReadOnlyList<string> warnings, out WorkspaceOpenResult? result)
+    {
+        result = null;
+        _shell.SetBulkTeardown(true);
+        try
+        {
+            foreach (var live in _shell.LiveViews
+                         .Where(v => v.State is ViewInstanceState.Visible or ViewInstanceState.Hidden)
+                         .ToList())
+            {
+                if (!_shell.CloseView(live.InstanceId))
+                {
+                    result = new WorkspaceOpenResult(
+                        false, null, "视图拆除失败", warnings, null);
+                    return false;
+                }
+            }
+
+            return true;
+        }
+        finally
+        {
+            _shell.SetBulkTeardown(false);
+        }
+    }
+
+    /// <summary>
+    /// 按文档重建骨架并物化视图。调用方必须先完成删除式拆除；任何失败都转为
+    /// warning/partial，不向打开流程裸抛（除非壳违反契约，调用方另做兜底）。
+    /// </summary>
+    private bool RestoreDocument(
+        WorkspaceDocument document, WorkspaceOperationToken token, out List<string> warnings)
+    {
+        warnings = [];
+        var partial = false;
+
+        // 恢复期间壳产生的布局事件不得把刚打开的工作区误标为未保存。
+        _session.BeginRestore();
+        try
+        {
+            // 实例登记必须先于任何 Materialize：多实例 trace#2 只靠目录查不到，
+            // 必须先 AdoptInstance 建立 instance -> type 映射（2c 契约）。
+            _shell.ResetInstances();
+            foreach (var view in document.Views)
+                _shell.AdoptInstance(view.InstanceId, view.TypeId, OrdinalOf(view.InstanceId));
+
+            foreach (var view in document.Views)
+            {
+                if (!_registry.TryGet(view.TypeId, out _))
+                    _shell.RegisterUnknownView(view.InstanceId, view.TypeId);
+            }
+
+            WorkspaceLayoutApplyResult applied;
+            try
+            {
+                applied = _shell.ApplyLayout(document.DockTree);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "workspace skeleton build failed; applying default layout");
+                warnings.Add("SkeletonBuildFailed");
+                partial = true;
+                try
+                {
+                    _shell.ApplyDefaultLayout();
+                }
+                catch (Exception fallback)
+                {
+                    _logger.LogError(fallback, "default layout fallback failed");
+                    warnings.Add("SkeletonFallbackFailed");
+                }
+
+                ApplyPreferencesSafely(document, warnings);
+                foreach (var view in document.Views
+                             .Where(v => v.Lifecycle == WorkspaceLifecycle.Visible))
+                    MaterializeOne(view, token, warnings, ref partial);
+                return true;
+            }
+
+            ApplyPreferencesSafely(document, warnings);
+            foreach (var failedWindow in applied.FailedWindows)
+            {
+                partial = true;
+                warnings.Add("FloatingWindowRestoreFailed");
+                foreach (var id in FlattenIds(failedWindow.Layout))
+                    _failedViewInstances.Add(id);
+            }
+
+            foreach (var view in document.Views
+                         .Where(v => v.Lifecycle == WorkspaceLifecycle.Visible))
+                MaterializeOne(view, token, warnings, ref partial);
+
+            var candidates = BuildActivationCandidates(document);
+            foreach (var id in candidates)
+            {
+                if (token.IsCancelled) break;
+                try
+                {
+                    _shell.Activate(id);
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    warnings.Add("ActivateFailed");
+                    _logger.LogWarning(ex, "workspace activation failed for {Instance}", id);
+                }
+            }
+
+            return partial;
+        }
+        finally
+        {
+            _session.EndRestore();
+        }
+    }
+
+    /// <summary>物化单个视图并应用其状态；失败一律转为 partial + pinned 原始 state。</summary>
+    private void MaterializeOne(
+        WorkspaceViewEntry view, WorkspaceOperationToken token,
+        List<string> warnings, ref bool partial)
+    {
+        if (token.IsCancelled) return;
+        try
+        {
+            _shell.Materialize(view.InstanceId);
+            if (_codecs.TryGet(view.TypeId, out var codec) && codec is not null)
+                codec.Apply(view.InstanceId, view.State.DeepClone());
+        }
+        catch (Exception ex)
+        {
+            partial = true;
+            warnings.Add("ViewRestoreFailed");
+            _failedViewInstances.Add(view.InstanceId);
+            _pinnedViewStates[view.InstanceId] = view.State.DeepClone();
+            _logger.LogWarning(ex, "workspace view restore failed for {Instance}", view.InstanceId);
+        }
+    }
+
+    /// <summary>
+    /// 激活候选顺序：文档活动页（visible）→ 壳当前活动页 → 第一个 visible 条目 → 其余
+    /// visible 条目。去重且保持顺序。
+    /// </summary>
+    private IReadOnlyList<string> BuildActivationCandidates(WorkspaceDocument document)
+    {
+        var candidates = new List<string>();
+
+        void Add(string? id)
+        {
+            if (id is null || candidates.Contains(id)) return;
+            candidates.Add(id);
+        }
+
+        if (document.DockTree.ActiveViewInstanceId is { } activeId
+            && document.Views.Any(v => v.InstanceId == activeId
+                                       && v.Lifecycle == WorkspaceLifecycle.Visible))
+        {
+            Add(activeId);
+        }
+
+        Add(_shell.ActiveViewInstanceId);
+        foreach (var view in document.Views
+                     .Where(v => v.Lifecycle == WorkspaceLifecycle.Visible))
+            Add(view.InstanceId);
+        return candidates;
+    }
+
+    /// <summary>新增工作区的默认文档：目录中 docked 条目 visible，floating/hidden 条目 hidden。</summary>
+    private WorkspaceDocument BuildDefaultDocument()
+    {
+        var model = WorkspaceDockLayoutBuilder.Build(_registry);
+        var views = new List<WorkspaceViewEntry>();
+        foreach (var descriptor in _registry.MenuItems())
+        {
+            views.Add(new WorkspaceViewEntry(
+                descriptor.ViewTypeId,
+                descriptor.ViewTypeId,
+                descriptor.DefaultPlacement == DefaultPlacement.Docked
+                    ? WorkspaceLifecycle.Visible
+                    : WorkspaceLifecycle.Hidden,
+                new JsonObject(),
+                null));
+        }
+
+        return new WorkspaceDocument(
+            1, "", null, views, ToDockTree(model), null,
+            new JsonArray(), new JsonArray(), null, null, new JsonArray(), new JsonObject(), null, null);
+    }
+
+    /// <summary>把纯内存停靠模型转成工作区投影（默认布局没有浮动窗口，保留通用转换）。</summary>
+    private static WorkspaceDockTree ToDockTree(DockModel model)
+    {
+        var floating = model.FloatingWindowGroups
+            .Select(group => new WorkspaceFloatingWindow(
+                group.Left, group.Top, group.Width, group.Height,
+                DockNodeJson.Write(group.Layout), group.Raw))
+            .ToList();
+        return new WorkspaceDockTree(
+            model.Root is null ? null : DockNodeJson.Write(model.Root),
+            null,
+            floating,
+            null);
+    }
+
+    /// <summary>应用偏好失败只 warning，不让壳实现缺陷阻断整次恢复。</summary>
+    private void ApplyPreferencesSafely(WorkspaceDocument document, List<string> warnings)
+    {
+        try
+        {
+            _shell.ApplyPreferences(document.LayoutPreferences);
+        }
+        catch (Exception ex)
+        {
+            warnings.Add("PreferencesApplyFailed");
+            _logger.LogWarning(ex, "workspace layout preferences apply failed");
+        }
+    }
+
+    /// <summary>
+    /// 实例序号只从显式 <c>#N</c> 约定解析（trace#2 → 2）；尾部不是正整数时为 1，
+    /// 不得用前缀猜类型。
+    /// </summary>
+    private static int OrdinalOf(string instanceId)
+    {
+        var hash = instanceId.LastIndexOf('#');
+        return hash >= 0 && int.TryParse(instanceId[(hash + 1)..], out var n) && n > 0 ? n : 1;
+    }
+
+    private static string BuildSwitchMessage(WorkspaceDocument document, string path)
+        => $"打开工作区“{document.Name}”（{path}）将关闭当前布局；未保存的修改会丢失，是否继续？";
+
+    private static string BuildNewMessage()
+        => "新建工作区将关闭当前布局；未保存的修改会丢失，是否继续？";
+
+    private static WorkspaceOpenResult CancelledOpen(IReadOnlyList<string> warnings)
+        => new(false, null, "已取消", warnings, null);
+
+    private static WorkspaceOpenResult FailedOpen(
+        WorkspaceLoadError error, string? message, IReadOnlyList<string> warnings)
+        => new(false, error, message, warnings, null);
+
+    private static WorkspaceOpenResult BusyOpen()
+        => new(false, null, "工作区正在执行其它操作，打开/新建被拒绝", [], null);
+
+    // ---------- 测试接缝（InternalsVisibleTo 可见；不改变生产语义） ----------
+
+    internal WorkspaceCoordinator WithLoader(IWorkspaceDocumentLoader loader)
+        => new(_store, loader, _registry, _codecs, _session, _shell,
+            _closePrompt, _recent, _logger);
+
+    internal WorkspaceCoordinator WithCodecs(WorkspaceViewStateCodecRegistry codecs)
+        => new(_store, _loader, _registry, codecs, _session, _shell,
+            _closePrompt, _recent, _logger);
+
+    internal WorkspaceCoordinator WithClosePrompt(IWorkspaceClosePrompt prompt)
+        => new(_store, _loader, _registry, _codecs, _session, _shell,
+            prompt, _recent, _logger);
+
+    internal void CancelActiveOperationForTest() => _activeToken?.Cancel();
+
+    internal void SetCurrentDocumentForTest(WorkspaceDocument document, string path)
+    {
+        _currentDocument = document;
+        _session.SetWorkspace(path);
+    }
+
+    internal void SetStateForTest(WorkspaceOperation state) => State = state;
 
     /// <summary>
     /// 布局变化入口。恢复期间的布局事件不得把刚打开的工作区误标为未保存。
