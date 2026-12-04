@@ -1,5 +1,6 @@
 using System.IO;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using PeakCan.Host.App.Workspace.Registry;
 
 namespace PeakCan.Host.App.Workspace.Layout;
@@ -121,19 +122,96 @@ public sealed class WorkspaceStore
             file.Warnings);
     }
 
+    /// <summary>
+    /// 另存为：先按旧/新工作区目录重写 resources[].path，再写到新路径。
+    /// 有可信 path/pathKind 的条目（含未知 kind）统一重写为指向同一规范化目标：
+    /// 同卷用 relative，跨卷/UNC 用 absolute，绝对路径原样保留。缺失或非法路径的
+    /// 条目整条原文保留，并发 <c>UnknownResourcePathNotRebased</c> 提示未重定位。
+    /// </summary>
     public WorkspaceSaveAsResult SaveAs(WorkspaceDocument document, string oldPath, string newPath)
     {
-        var copy = document with { OriginPath = newPath };
+        var warnings = new List<string>();
+        var rebased = RebaseResources(document, oldPath, newPath, warnings);
+        var copy = (rebased ?? document) with { OriginPath = newPath };
         var saved = Save(copy, newPath);
         if (!saved.Ok)
             return new WorkspaceSaveAsResult(false, saved.Error, saved.Message, saved.Warnings, null);
 
-        var warnings = saved.Warnings.ToList();
-        // 9a 只复制保留区，不重写 resources[].path；非空时提醒调用方路径未重定位。
-        if (document.Resources.Count > 0)
-            warnings.Add("ReservedResourcesNotRebased");
-
+        warnings.AddRange(saved.Warnings);
         return new WorkspaceSaveAsResult(true, null, null, warnings, copy);
+    }
+
+    /// <summary>
+    /// resources[] 路径重写。无资源时返回 null，调用方沿用原文档；
+    /// 有资源时返回带新 JsonArray 的副本，原文档不被修改。
+    /// </summary>
+    private static WorkspaceDocument? RebaseResources(
+        WorkspaceDocument document, string oldPath, string newPath, List<string> warnings)
+    {
+        if (document.Resources.Count == 0) return null;
+
+        var oldDir = Path.GetDirectoryName(Path.GetFullPath(oldPath)) ?? ".";
+        var newDir = Path.GetDirectoryName(Path.GetFullPath(newPath)) ?? ".";
+        var result = new JsonArray();
+
+        foreach (var node in document.Resources)
+        {
+            if (node is not JsonObject resource)
+            {
+                result.Add(node?.DeepClone());
+                continue;
+            }
+
+            var path = resource["path"] is JsonValue pv && pv.TryGetValue<string>(out var p) ? p : null;
+            var pathKind = resource["pathKind"] is JsonValue pk && pk.TryGetValue<string>(out var pkv)
+                ? pkv : "relative";
+
+            if (string.IsNullOrWhiteSpace(path) || pathKind is not ("relative" or "absolute"))
+            {
+                result.Add(resource.DeepClone());
+                warnings.Add("UnknownResourcePathNotRebased");
+                continue;
+            }
+
+            try
+            {
+                var (rebasedPath, rebasedKind) = RebaseResourcePath(path, pathKind, oldDir, newDir);
+                var rewritten = resource.DeepClone();
+                rewritten["path"] = rebasedPath;
+                rewritten["pathKind"] = rebasedKind;
+                result.Add(rewritten);
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                // 非法路径字符/不可解析形式也按“不可重写”处理：保留原文 + warning，绝不裸抛。
+                result.Add(resource.DeepClone());
+                warnings.Add("UnknownResourcePathNotRebased");
+            }
+        }
+
+        return document with { Resources = result };
+    }
+
+    /// <summary>
+    /// 相对路径重写的唯一算法：同卷 → relative（相对于新目录），跨卷/UNC → absolute。
+    /// 绝对路径原样保留。未知 kind 也走同一规则（只要它带可信 path/pathKind）。
+    /// </summary>
+    internal static (string Path, string PathKind) RebaseResourcePath(
+        string path, string pathKind, string oldDir, string newDir)
+    {
+        if (pathKind == "absolute") return (path, "absolute");
+
+        var absolute = Path.GetFullPath(Path.Combine(oldDir, path));
+        return IsSameVolume(absolute, newDir)
+            ? (Path.GetRelativePath(newDir, absolute), "relative")
+            : (absolute, "absolute");
+    }
+
+    private static bool IsSameVolume(string absolutePath, string directory)
+    {
+        var a = Path.GetPathRoot(Path.GetFullPath(absolutePath)) ?? "";
+        var b = Path.GetPathRoot(Path.GetFullPath(directory)) ?? "";
+        return string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>文件级加载错误 → 文档级错误分类；导入服务复用同一映射，避免两套口径。</summary>

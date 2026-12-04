@@ -250,7 +250,7 @@ public sealed class WorkspaceStoreTests
     }
 
     [Fact]
-    public void SaveAs_NonEmpty_ReservedResources_Returns_Warning_And_Copies_Otherwise()
+    public void SaveAs_NonEmpty_ReservedResources_Rewrites_Paths_Without_Warning()
     {
         var dir = Directory.CreateTempSubdirectory();
         var oldPath = Path.Combine(dir.FullName, "old.pcworkspace.json");
@@ -266,11 +266,102 @@ public sealed class WorkspaceStoreTests
             .SaveAs(document, oldPath, newPath);
 
         result.Ok.Should().BeTrue();
-        result.Warnings.Should().Contain("ReservedResourcesNotRebased");
+        result.Warnings.Should().NotContain("ReservedResourcesNotRebased",
+            "9b 已实现路径重写，不再有保留区未重定位 warning");
+        result.Warnings.Should().NotContain("UnknownResourcePathNotRebased");
         var saved = result.Document!;
         saved.OriginPath.Should().Be(newPath);
         saved.Resources[0]!["path"]!.GetValue<string>().Should().Be("a.dbc",
-            "9a 不重写保留区路径");
+            "同目录另存为时相对路径仍指向同一文件");
+        saved.Resources[0]!["pathKind"]!.GetValue<string>().Should().Be("relative");
+    }
+
+    [Fact]
+    public void SaveAs_Rewrites_Relative_Resource_Paths()
+    {
+        var dir = Directory.CreateTempSubdirectory();
+        var oldPath = Path.Combine(dir.FullName, "old.pcworkspace.json");
+        var newDir = Directory.CreateDirectory(Path.Combine(dir.FullName, "nested")).FullName;
+        var newPath = Path.Combine(newDir, "new.pcworkspace.json");
+        var target = Path.Combine(dir.FullName, "data", "a.asc");
+        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+        File.WriteAllText(target, "payload");
+
+        var document = DocumentBuilder.WithResources(
+            new JsonObject { ["id"] = "r1", ["kind"] = "asc", ["path"] = "data/a.asc", ["pathKind"] = "relative" });
+        var store = new WorkspaceStore(new WorkspaceFileStore());
+
+        var result = store.SaveAs(document, oldPath, newPath);
+
+        result.Ok.Should().BeTrue(result.Message);
+        var saved = store.Load(newPath).Document!;
+        var path = saved.Resources.Single()!["path"]!.GetValue<string>();
+        path.Should().Be("../data/a.asc".Replace('/', Path.DirectorySeparatorChar));
+        Path.GetFullPath(Path.Combine(newDir, path)).Should().Be(Path.GetFullPath(target));
+        result.Warnings.Should().NotContain("ReservedResourcesNotRebased");
+    }
+
+    [Fact]
+    public void RebaseResourcePath_CrossDrive_Becomes_Absolute()
+    {
+        var (path, kind) = WorkspaceStore.RebaseResourcePath(
+            @"C:\data\a.asc", "relative", @"C:\ws", @"D:\ws");
+
+        kind.Should().Be("absolute");
+        path.Should().Be(@"C:\data\a.asc");
+    }
+
+    [Fact]
+    public void RebaseResourcePath_SameDrive_Stays_Relative()
+    {
+        var (path, kind) = WorkspaceStore.RebaseResourcePath(
+            @"C:\data\a.asc", "relative", @"C:\ws", @"C:\ws\nested");
+
+        kind.Should().Be("relative");
+        // newDir 比 oldDir 深一层，目标 C:\data 在共同根之下：需上溯两级。
+        path.Should().Be(Path.Combine("..", "..", "data", "a.asc"));
+    }
+
+    [Fact]
+    public void SaveAs_UnknownKind_With_Valid_Path_Rewrites_To_Same_Target()
+    {
+        var dir = Directory.CreateTempSubdirectory();
+        var oldPath = Path.Combine(dir.FullName, "old.pcworkspace.json");
+        var newDir = Directory.CreateDirectory(Path.Combine(dir.FullName, "nested")).FullName;
+        var newPath = Path.Combine(newDir, "new.pcworkspace.json");
+        var target = Path.Combine(dir.FullName, "data", "a.asc");
+        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+        File.WriteAllText(target, "payload");
+
+        var document = DocumentBuilder.WithResources(
+            new JsonObject { ["id"] = "r1", ["kind"] = "futureKind", ["path"] = "data/a.asc", ["pathKind"] = "relative" });
+
+        var result = new WorkspaceStore(new WorkspaceFileStore()).SaveAs(document, oldPath, newPath);
+
+        result.Ok.Should().BeTrue(result.Message);
+        result.Warnings.Should().NotContain("UnknownResourcePathNotRebased");
+        var saved = new WorkspaceStore(new WorkspaceFileStore()).Load(newPath).Document!;
+        var resource = saved.Resources.Single()!;
+        resource["kind"]!.GetValue<string>().Should().Be("futureKind");
+        var path = resource["path"]!.GetValue<string>();
+        Path.GetFullPath(Path.Combine(newDir, path)).Should().Be(Path.GetFullPath(target));
+    }
+
+    [Fact]
+    public void SaveAs_UnknownKind_Without_Valid_Path_Keeps_Raw_And_Warns()
+    {
+        var dir = Directory.CreateTempSubdirectory();
+        var oldPath = Path.Combine(dir.FullName, "old.pcworkspace.json");
+        var newPath = Path.Combine(dir.FullName, "new.pcworkspace.json");
+        var raw = new JsonObject { ["id"] = "r1", ["kind"] = "futureKind", ["payload"] = 7 };
+        var document = DocumentBuilder.WithResources(raw);
+
+        var result = new WorkspaceStore(new WorkspaceFileStore()).SaveAs(document, oldPath, newPath);
+
+        result.Ok.Should().BeTrue(result.Message);
+        result.Warnings.Should().Contain("UnknownResourcePathNotRebased");
+        var saved = new WorkspaceStore(new WorkspaceFileStore()).Load(newPath).Document!;
+        JsonNode.DeepEquals(saved.Resources.Single()!, raw).Should().BeTrue();
     }
 
     [Fact]
@@ -346,6 +437,21 @@ public sealed class WorkspaceStoreTests
         new WorkspaceDockTree(DockNodeJson.Write(new DockLeaf("trace")), "trace", [], null),
         new WorkspaceLayoutPreferences(false, null),
         new JsonArray(), new JsonArray(), null, null, new JsonArray(), new JsonObject(), null, null);
+
+    /// <summary>
+    /// 最小合法文档：空视图、空停靠树、给定 resources。资源节点先深拷贝，
+    /// 避免调用方传入的节点已挂父节点或与文档共享可变实例。
+    /// </summary>
+    private static class DocumentBuilder
+    {
+        public static WorkspaceDocument WithResources(params JsonNode?[] resources) => new(
+            1, "test", null,
+            [],
+            new WorkspaceDockTree(null, null, [], null),
+            null,
+            new JsonArray(resources.Select(r => r?.DeepClone()).ToArray()),
+            new JsonArray(), null, null, new JsonArray(), new JsonObject(), null, null);
+    }
 
     private const string MinimalJson = """
     {"format":"peakcan-workspace","schemaVersion":1,"views":[],
