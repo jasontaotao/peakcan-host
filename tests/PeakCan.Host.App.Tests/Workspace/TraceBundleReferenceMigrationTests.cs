@@ -46,18 +46,14 @@ public sealed class TraceBundleReferenceMigrationTests
     }
 
     [Fact]
-    public void Does_Not_Fall_Back_To_DisplayName_And_Warns_On_Missing_Map()
+    public void Keeps_Unmapped_Watch_SourceId_And_Warns_On_Missing_Map()
     {
         var dto = new TraceSessionBundleDto
         {
             Playback = new BundlePlaybackDto { MasterSourceId = "gone" },
             WatchedSignals =
             [
-                new BundleWatchedSignalDto
-                {
-                    CanIdHex = "0x100", SignalName = "RPM", SourceId = "gone",
-                    Alias = "same-name",
-                },
+                new BundleWatchedSignalDto { CanIdHex = "0x100", SignalName = "RPM", SourceId = "gone" },
             ],
             Groups = [new BundleGroupDto { Id = "g1", SignalKeys = ["0x100.RPM.gone"] }],
         };
@@ -72,6 +68,105 @@ public sealed class TraceBundleReferenceMigrationTests
         result.WatchedSignals.Single().SourceId.Should().Be("gone", "原文保留以便下次重试");
         result.Groups.Single().SignalKeys.Should().Equal("0x100.RPM.gone");
         result.Warnings.Should().Contain("BundleSourceIdNotMigrated:gone");
+    }
+
+    [Fact]
+    public void GroupKey_DeclaredButUnmappedSourceId_KeepsKeyAndWarns()
+    {
+        var dto = new TraceSessionBundleDto
+        {
+            Sources = [new BundleSourceDto { SourceId = "bundle-g" }],
+            Playback = new BundlePlaybackDto { MasterSourceId = "" },
+            Groups = [new BundleGroupDto { Id = "g1", SignalKeys = ["0x100.RPM.bundle-g"] }],
+        };
+
+        var result = TraceBundleReferenceMigration.Migrate(
+            dto, new Dictionary<string, string>(StringComparer.Ordinal));
+
+        result.MasterSourceId.Should().BeNull();
+        result.Groups.Single().SignalKeys.Should().Equal("0x100.RPM.bundle-g");
+        result.Warnings.Should().Equal("BundleSourceIdNotMigrated:bundle-g");
+    }
+
+    [Fact]
+    public void MissingMaster_WithNoWatchRows_WarnsAndReturnsNullMaster()
+    {
+        var dto = new TraceSessionBundleDto
+        {
+            Playback = new BundlePlaybackDto { MasterSourceId = "gone-master" },
+        };
+
+        var result = TraceBundleReferenceMigration.Migrate(
+            dto, new Dictionary<string, string>(StringComparer.Ordinal));
+
+        result.MasterSourceId.Should().BeNull("映射缺失不得猜");
+        result.WatchedSignals.Should().BeEmpty();
+        result.Warnings.Should().Equal("BundleSourceIdNotMigrated:gone-master");
+    }
+
+    [Fact]
+    public void EmptyMasterAndEmptyWatchSourceId_MapToNull_WithoutWarnings()
+    {
+        var dto = new TraceSessionBundleDto
+        {
+            Playback = new BundlePlaybackDto { MasterSourceId = "" },
+            WatchedSignals =
+            [
+                new BundleWatchedSignalDto { CanIdHex = "0x100", SignalName = "RPM", SourceId = "" },
+            ],
+        };
+
+        var result = TraceBundleReferenceMigration.Migrate(
+            dto, new Dictionary<string, string>(StringComparer.Ordinal));
+
+        result.MasterSourceId.Should().BeNull();
+        result.WatchedSignals.Single().SourceId.Should().BeNull();
+        result.Warnings.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void DuplicateMissingReference_IsWarnedOnce_InFirstOccurrenceOrder()
+    {
+        var dto = new TraceSessionBundleDto
+        {
+            Sources = [new BundleSourceDto { SourceId = "gone" }],
+            Playback = new BundlePlaybackDto { MasterSourceId = "gone" },
+            WatchedSignals =
+            [
+                new BundleWatchedSignalDto { CanIdHex = "0x100", SignalName = "RPM", SourceId = "gone" },
+                new BundleWatchedSignalDto { CanIdHex = "0x101", SignalName = "Temp", SourceId = "also-gone" },
+            ],
+            Groups = [new BundleGroupDto { Id = "g1", SignalKeys = ["0x100.RPM.gone"] }],
+        };
+
+        var result = TraceBundleReferenceMigration.Migrate(
+            dto, new Dictionary<string, string>(StringComparer.Ordinal));
+
+        result.Warnings.Should().Equal(
+            "BundleSourceIdNotMigrated:gone",
+            "BundleSourceIdNotMigrated:also-gone");
+    }
+
+    [Fact]
+    public void Does_Not_Mutate_Input_Dto()
+    {
+        var dto = new TraceSessionBundleDto
+        {
+            Playback = new BundlePlaybackDto { MasterSourceId = "bundle-master" },
+            WatchedSignals =
+            [
+                new BundleWatchedSignalDto { CanIdHex = "0x100", SignalName = "RPM", SourceId = "bundle-master" },
+            ],
+            Groups = [new BundleGroupDto { Id = "g1", SignalKeys = ["0x100.RPM.bundle-master"] }],
+        };
+
+        var result = TraceBundleReferenceMigration.Migrate(
+            dto, new Dictionary<string, string>(StringComparer.Ordinal) { ["bundle-master"] = "runtime-master" });
+
+        dto.Playback!.MasterSourceId.Should().Be("bundle-master");
+        dto.WatchedSignals[0].SourceId.Should().Be("bundle-master");
+        dto.Groups.Single().SignalKeys.Should().Equal("0x100.RPM.bundle-master");
+        result.WatchedSignals[0].SourceId.Should().Be("runtime-master", "迁移结果在新对象上");
     }
 
     [Fact]
