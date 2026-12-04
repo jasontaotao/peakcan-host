@@ -6,12 +6,20 @@ namespace PeakCan.Host.App.Workspace.Recovery;
 
 /// <summary>
 /// 一次恢复预检的只读结果：每个 binding key 的定位候选、每个 tmtrace 资源
-/// 解析出的 bundle DTO 与其绝对路径。
+/// 解析出的 bundle DTO 与其绝对路径，以及资源 id → kind（raw/bundle 分派依据）。
 /// </summary>
 public sealed record WorkspaceRecoveryInspection(
     IReadOnlyDictionary<string, IReadOnlyList<WorkspaceLocatorCandidate>> CandidatesByBindingKey,
     IReadOnlyDictionary<string, TraceSessionBundleDto> BundlesByResourceId,
-    IReadOnlyDictionary<string, string> BundlePathsByResourceId);
+    IReadOnlyDictionary<string, string> BundlePathsByResourceId,
+    IReadOnlyDictionary<string, WorkspaceResourceKind>? ResourceKindsByResourceId = null)
+{
+    public WorkspaceResourceKind KindOf(string resourceId)
+        => ResourceKindsByResourceId is not null
+           && ResourceKindsByResourceId.TryGetValue(resourceId, out var kind)
+            ? kind
+            : WorkspaceResourceKind.Unknown;
+}
 
 /// <summary>
 /// 工作区恢复宿主：预检 → staging → 零加载提交/丢弃 → 采集 live 源。
@@ -55,35 +63,65 @@ public sealed class WorkspaceRecoveryHost : IWorkspaceRecoveryHost
         var candidates = new Dictionary<string, IReadOnlyList<WorkspaceLocatorCandidate>>(StringComparer.Ordinal);
         var bundles = new Dictionary<string, TraceSessionBundleDto>(StringComparer.Ordinal);
         var paths = new Dictionary<string, string>(StringComparer.Ordinal);
+        var kinds = new Dictionary<string, WorkspaceResourceKind>(StringComparer.Ordinal);
         var dir = Path.GetDirectoryName(Path.GetFullPath(workspacePath)) ?? ".";
 
-        foreach (var resource in parsed.Resources
-                     .Where(r => r.Kind == WorkspaceResourceKind.Tmtrace))
+        foreach (var resource in parsed.Resources)
+            kinds[resource.Id] = resource.Kind;
+
+        foreach (var resource in parsed.Resources)
         {
             ct.ThrowIfCancellationRequested();
-            var path = resource.PathKind == "absolute"
-                ? resource.Path : Path.GetFullPath(Path.Combine(dir, resource.Path));
-            if (!File.Exists(path)) continue;
-            var dto = await Task.Run(() => _library.Load(path), ct).ConfigureAwait(true);
-            if (dto is null) continue;
-            bundles[resource.Id] = dto;
-            paths[resource.Id] = path;
-            for (var i = 0; i < dto.Sources.Count; i++)
+            if (resource.Kind == WorkspaceResourceKind.Tmtrace)
             {
-                var s = dto.Sources[i];
-                var candidate = new WorkspaceLocatorCandidate(
-                    s.SourceId, s.SourceId,
-                    string.IsNullOrEmpty(s.ContentHash) ? null : "sha256:" + s.ContentHash, i);
-                foreach (var binding in parsed.Bindings.Where(b => b.ResourceId == resource.Id))
+                var path = resource.PathKind == "absolute"
+                    ? resource.Path : Path.GetFullPath(Path.Combine(dir, resource.Path));
+                if (!File.Exists(path)) continue;
+                var dto = await Task.Run(() => _library.Load(path), ct).ConfigureAwait(true);
+                if (dto is null) continue;
+                bundles[resource.Id] = dto;
+                paths[resource.Id] = path;
+                for (var i = 0; i < dto.Sources.Count; i++)
                 {
+                    var s = dto.Sources[i];
+                    var candidate = new WorkspaceLocatorCandidate(
+                        s.SourceId, s.SourceId,
+                        string.IsNullOrEmpty(s.ContentHash) ? null : "sha256:" + s.ContentHash, i);
+                    foreach (var binding in parsed.Bindings.Where(b => b.ResourceId == resource.Id))
+                    {
+                        if (!candidates.TryGetValue(binding.Key, out var list))
+                            candidates[binding.Key] = list = new List<WorkspaceLocatorCandidate>();
+                        ((List<WorkspaceLocatorCandidate>)list).Add(candidate);
+                    }
+                }
+            }
+            else if (resource.Kind is WorkspaceResourceKind.Asc or WorkspaceResourceKind.Blf)
+            {
+                // 生产捕获记录的是 raw .asc/.blf 路径。只有一个稳定标记（资源 id），
+                // 实际匹配交给指纹；缺失指纹时保持 Unresolved，绝不凭空发明一个。
+                var path = resource.PathKind == "absolute"
+                    ? resource.Path : Path.GetFullPath(Path.Combine(dir, resource.Path));
+                if (!File.Exists(path)) continue;
+                paths[resource.Id] = path;
+                for (var i = 0; i < parsed.Bindings.Count; i++)
+                {
+                    var binding = parsed.Bindings[i];
+                    if (binding.ResourceId != resource.Id
+                        || binding.Domain is not (WorkspaceSourceDomain.TraceViewer
+                            or WorkspaceSourceDomain.Replay))
+                    {
+                        continue;
+                    }
+
                     if (!candidates.TryGetValue(binding.Key, out var list))
                         candidates[binding.Key] = list = new List<WorkspaceLocatorCandidate>();
-                    ((List<WorkspaceLocatorCandidate>)list).Add(candidate);
+                    ((List<WorkspaceLocatorCandidate>)list).Add(new WorkspaceLocatorCandidate(
+                        resource.Id, null, resource.Fingerprint, i));
                 }
             }
         }
 
-        return new WorkspaceRecoveryInspection(candidates, bundles, paths);
+        return new WorkspaceRecoveryInspection(candidates, bundles, paths, kinds);
     }
 
     public async Task<WorkspaceStagedSession> StageAsync(
@@ -125,9 +163,20 @@ public sealed class WorkspaceRecoveryHost : IWorkspaceRecoveryHost
                 }
             }
 
-            // 约束（9b）：一次恢复只支持一个 TraceViewer bundle 和一个 Replay 源。
-            // 多余资源一律不 stage（不加载、不泄漏），只发结构化 warning 并命名
-            // 被跳过的资源，便于用户/日志定位。
+            // 用户为某个 binding 选定的运行时源按 bundle 源 id 记账，使后续保存
+            // 投影能看到它；下面 staging 分派与 restored 记账共用。
+            var chosenSources = decisions.Bindings
+                .Where(d => !string.IsNullOrWhiteSpace(d.RuntimeSourceId))
+                .ToDictionary(d => d.BindingKey, d => d.RuntimeSourceId!, StringComparer.Ordinal);
+
+            // 成功恢复的资源/binding 记账：只有它们从保存 overlay 的 Original 底座
+            // 中移除，用户之后卸载源才不会在下次保存时“复活”。
+            var restoredResourceIds = new List<string>();
+            var restoredBindingKeys = new List<string>();
+
+            // TraceViewer：Tmtrace 走 bundle staging；ASC/BLF 收集所有已决策路径后
+            // 一次性 StageSourcesAsync。多个 raw 源合法；MultipleTraceViewerBundles
+            // Unsupported 只针对 >1 个 bundle。
             var traceGroups = plan.Bindings
                 .Where(b => b.Binding.Domain == WorkspaceSourceDomain.TraceViewer
                          && b.Binding.ResourceId is not null
@@ -137,51 +186,126 @@ public sealed class WorkspaceRecoveryHost : IWorkspaceRecoveryHost
 
             if (traceGroups.Count > 0)
             {
-                var supported = traceGroups[0];
-                if (effectivePaths.TryGetValue(supported.Key, out var bundlePath))
+                var rawPaths = new List<(string ResourceId, string Path)>();
+                string? bundleResourceId = null;
+                string? bundlePath = null;
+                foreach (var group in traceGroups)
                 {
+                    var kind = inspection.KindOf(group.Key);
+                    if (kind is WorkspaceResourceKind.Asc or WorkspaceResourceKind.Blf)
+                    {
+                        if (effectivePaths.TryGetValue(group.Key, out var rawPath))
+                            rawPaths.Add((group.Key, rawPath));
+                        else
+                            warnings.Add($"ResourcePathMissing:{group.Key}");
+                        continue;
+                    }
+
+                    if (bundleResourceId is null)
+                    {
+                        bundleResourceId = group.Key;
+                        if (!effectivePaths.TryGetValue(group.Key, out bundlePath))
+                        {
+                            warnings.Add($"BundleMissing:{group.Key}");
+                            bundlePath = null;
+                        }
+                    }
+                    else
+                    {
+                        warnings.Add($"MultipleTraceViewerBundlesUnsupported:{group.Key}");
+                    }
+                }
+
+                if (bundlePath is not null)
+                {
+                    var bundleGroup = traceGroups.First(g => g.Key == bundleResourceId);
                     traceStaging = await _trace.StageSessionAsync(bundlePath, ct).ConfigureAwait(true);
                     // 源缺失由 staging 自己产出唯一的 BundleSourceMissing:<path> 告警。
                     warnings.AddRange(traceStaging.Warnings);
-                }
-                else
-                {
-                    warnings.Add($"BundleMissing:{supported.Key}");
-                }
+                    if (traceStaging.Registry.Sources.Count > 0)
+                    {
+                        restoredResourceIds.Add(bundleResourceId!);
+                        var dto = inspection.BundlesByResourceId.GetValueOrDefault(bundleResourceId!);
+                        foreach (var status in bundleGroup)
+                        {
+                            var bundleSourceId =
+                                chosenSources.GetValueOrDefault(status.Binding.Key)
+                                ?? status.Binding.BundleSourceId;
+                            if (bundleSourceId is not null
+                                && BundleSourceLoaded(traceStaging, dto, bundleSourceId))
+                            {
+                                restoredBindingKeys.Add(status.Binding.Key);
+                            }
+                        }
+                    }
 
-                foreach (var skipped in traceGroups.Skip(1))
-                    warnings.Add($"MultipleTraceViewerBundlesUnsupported:{skipped.Key}");
+                    // 同一 TraceViewer 会话不可能同时由 bundle 与 raw 文件描述；
+                    // 已 stage bundle 时 raw 资源不加载，但不能静默丢弃。
+                    foreach (var (resourceId, _) in rawPaths)
+                        warnings.Add($"MixedTraceViewerSourcesUnsupported:{resourceId}");
+                }
+                else if (rawPaths.Count > 0)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    traceStaging = await _trace.StageSourcesAsync(
+                        rawPaths.Select(p => p.Path).ToList(), ct).ConfigureAwait(true);
+                    warnings.AddRange(traceStaging.Warnings);
+                    foreach (var (resourceId, path) in rawPaths)
+                    {
+                        if (traceStaging.MissingPaths.Contains(path, StringComparer.OrdinalIgnoreCase))
+                            continue;
+                        restoredResourceIds.Add(resourceId);
+                        foreach (var status in traceGroups.First(g => g.Key == resourceId))
+                            restoredBindingKeys.Add(status.Binding.Key);
+                    }
+                }
             }
 
-            var replayBindings = plan.Bindings
+            var replayGroups = plan.Bindings
                 .Where(b => b.Binding.Domain == WorkspaceSourceDomain.Replay
                          && b.Binding.ResourceId is not null
                          && !skippedResources.Contains(b.Binding.ResourceId))
+                .GroupBy(b => b.Binding.ResourceId!, StringComparer.Ordinal)
                 .ToList();
-            if (replayBindings.Count > 0)
+            if (replayGroups.Count > 0)
             {
                 ct.ThrowIfCancellationRequested();
-                var supported = replayBindings[0].Binding.ResourceId!;
-                if (effectivePaths.TryGetValue(supported, out var replayPath))
+                var supported = replayGroups[0];
+                if (effectivePaths.TryGetValue(supported.Key, out var replayPath))
                 {
-                    replayStaging = await _replay.StageReplayAsync(replayPath, ct).ConfigureAwait(true);
+                    var kind = inspection.KindOf(supported.Key);
+                    replayStaging = kind is WorkspaceResourceKind.Asc or WorkspaceResourceKind.Blf
+                        ? await _replay.StageFileAsync(replayPath, ct).ConfigureAwait(true)
+                        : await _replay.StageReplayAsync(replayPath, ct).ConfigureAwait(true);
                     warnings.AddRange(replayStaging.Warnings);
+                    restoredResourceIds.Add(supported.Key);
+                    foreach (var status in supported)
+                        restoredBindingKeys.Add(status.Binding.Key);
                 }
                 else
                 {
-                    warnings.Add($"ReplayBundleMissing:{supported}");
+                    warnings.Add($"ReplayBundleMissing:{supported.Key}");
                 }
 
-                foreach (var skipped in replayBindings.Skip(1))
-                    warnings.Add($"MultipleReplayBundlesUnsupported:{skipped.Binding.ResourceId}");
+                foreach (var skipped in replayGroups.Skip(1))
+                    warnings.Add($"MultipleReplayBundlesUnsupported:{skipped.Key}");
+            }
+
+            // 资源只有在它的全部 staged binding 都恢复成功时才归 live 所有。
+            // 部分 bundle（某源缺失）时资源必须留在 Original：否则之后卸载唯一
+            // 成功源会写出“binding 指向不存在资源”的悬空文档。
+            var fullyRestoredResourceIds = new HashSet<string>(
+                restoredResourceIds, StringComparer.Ordinal);
+            var restoredKeySet = new HashSet<string>(
+                restoredBindingKeys, StringComparer.Ordinal);
+            foreach (var group in traceGroups.Concat(replayGroups))
+            {
+                if (group.Any(status => !restoredKeySet.Contains(status.Binding.Key)))
+                    fullyRestoredResourceIds.Remove(group.Key);
             }
 
             // Bindings 供 Task 7 的保存投影复用；staging 只按计划生效，不做身份迁移
-            // （UseAsNew 的迁移由协调器的 WorkspaceDecisionPlanner 负责）。用户为某个
-            // binding 选定的运行时源按 bundle 源 id 记账，使后续保存投影能看到它。
-            var chosenSources = decisions.Bindings
-                .Where(d => !string.IsNullOrWhiteSpace(d.RuntimeSourceId))
-                .ToDictionary(d => d.BindingKey, d => d.RuntimeSourceId!, StringComparer.Ordinal);
+            // （UseAsNew 的迁移由协调器的 WorkspaceDecisionPlanner 负责）。
             var bindings = plan.Bindings
                 .Where(b => b.Binding.ResourceId is null
                             || !skippedResources.Contains(b.Binding.ResourceId))
@@ -189,7 +313,9 @@ public sealed class WorkspaceRecoveryHost : IWorkspaceRecoveryHost
                     ? b.Binding with { BundleSourceId = chosen }
                     : b.Binding)
                 .ToList();
-            return new WorkspaceStagedSession(traceStaging, replayStaging, warnings, bindings);
+            return new WorkspaceStagedSession(
+                traceStaging, replayStaging, warnings, bindings,
+                fullyRestoredResourceIds.ToList(), restoredBindingKeys);
         }
         catch
         {
@@ -199,6 +325,21 @@ public sealed class WorkspaceRecoveryHost : IWorkspaceRecoveryHost
             replayStaging?.Dispose();
             throw;
         }
+    }
+
+    /// <summary>
+    /// bundle 内某个 source 是否真的加载成功：映射存在，且（若 DTO 可查）其记录
+    /// 路径不在 <see cref="TraceSessionStaging.MissingPaths"/> 中。
+    /// </summary>
+    private static bool BundleSourceLoaded(
+        TraceSessionStaging staging, TraceSessionBundleDto? dto, string bundleSourceId)
+    {
+        if (!staging.BundleToRuntimeSourceIds.ContainsKey(bundleSourceId)) return false;
+        if (dto is null) return true;
+        var source = dto.Sources.FirstOrDefault(s =>
+            string.Equals(s.SourceId, bundleSourceId, StringComparison.Ordinal));
+        return source is null
+               || !staging.MissingPaths.Contains(source.Path, StringComparer.OrdinalIgnoreCase);
     }
 
     public void Commit(WorkspaceStagedSession staged)
@@ -227,7 +368,8 @@ public sealed class WorkspaceRecoveryHost : IWorkspaceRecoveryHost
                 fingerprint = await _hasher.ComputeAsync(source.Path, ct).ConfigureAwait(false);
             result.Add(new WorkspaceLiveSource(
                 WorkspaceSourceDomain.TraceViewer, "traceviewer",
-                source.SourceId, null, fingerprint, index++, source.DisplayName, null, source.Path));
+                source.SourceId, _trace.GetBundleSourceId(source.SourceId), fingerprint,
+                index++, source.DisplayName, null, source.Path));
         }
         if (_replay.LoadedFilePath is { } replayPath)
         {

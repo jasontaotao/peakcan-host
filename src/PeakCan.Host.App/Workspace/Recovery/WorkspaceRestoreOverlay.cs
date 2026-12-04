@@ -14,13 +14,28 @@ internal sealed class WorkspaceRestoreOverlay
 
     public bool HasEntries => _original.Count > 0 || _live.Count > 0;
 
-    public void CaptureOriginal(WorkspaceResourceParseResult parsed)
+    /// <summary>
+    /// 捕获原始底座。已恢复项（本次 open 的 staging 成功结果）不进入 Original：
+    /// 它们归 live 投影所有，用户移除后必须从保存结果消失；只有未恢复/跳过项
+    /// 才需要按原始引用保留（spec §6）。
+    /// </summary>
+    public void CaptureOriginal(
+        WorkspaceResourceParseResult parsed,
+        IReadOnlySet<string>? restoredResourceIds = null,
+        IReadOnlySet<string>? restoredBindingKeys = null)
     {
         ArgumentNullException.ThrowIfNull(parsed);
         foreach (var resource in parsed.Resources)
+        {
+            if (restoredResourceIds?.Contains(resource.Id) == true) continue;
             _original["resource:" + resource.Id] = resource.Raw.DeepClone();
+        }
+
         foreach (var binding in parsed.Bindings)
+        {
+            if (restoredBindingKeys?.Contains(binding.Key) == true) continue;
             _original[binding.Key] = binding.Raw.DeepClone();
+        }
     }
 
     public void MarkLive(string key, JsonNode node)

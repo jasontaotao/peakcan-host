@@ -97,6 +97,11 @@ public static class WorkspaceDecisionPlanner
             migrations.Add(new WorkspaceBindingMigration(binding.Key, binding with
             {
                 PersistedSourceId = allocateId(),
+                // locator 必须一并清空：旧 bundle id / 指纹属于迁移前的身份，保留会让
+                // WorkspaceBindingAssigner 无法用 locator-less 单候选回退复用新 id，
+                // 异步保存就会为同一源再分配一个 binding（重复项）。
+                BundleSourceId = null,
+                SourceFingerprint = null,
                 // 保留原始条目的未知字段（合并底座），迁移不能丢向前兼容数据。
                 Raw = (JsonObject)binding.Raw.DeepClone(),
             }));

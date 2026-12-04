@@ -4,6 +4,7 @@ using System.Windows;
 using FluentAssertions;
 using NSubstitute;
 using PeakCan.HIL.Core;
+using PeakCan.Host.App.Services.Trace;
 using PeakCan.Host.App.Tests.Collections;
 using PeakCan.Host.App.Tests.ViewModels;
 using PeakCan.Host.App.ViewModels;
@@ -287,6 +288,60 @@ public sealed class WorkspaceResourceChoiceTests : IDisposable
                 binding["resourceId"]!.GetValue<string>().Should()
                     .Be(resource["id"]!.GetValue<string>());
                 binding["persistedSourceId"]!.GetValue<string>().Should().StartWith("src:");
+            }
+            finally
+            {
+                WorkspaceFileOffscreenTests.EnsureShellClosedForTest(shell);
+            }
+        });
+    }
+
+    [Fact]
+    public void Live_Trace_Source_Change_Marks_Workspace_Dirty()
+    {
+        WorkspaceFileOffscreenTests.RunSta(() =>
+        {
+            var registry = Substitute.For<ITraceSessionRegistry>();
+            var shell = WorkspaceFileOffscreenTests.NewShell(
+                out _, traceSessionRegistry: registry);
+            try
+            {
+                WorkspaceFileOffscreenTests.ShowShellForTest(shell);
+                var coordinator = shell.WorkspaceCoordinator!;
+                // 启动骨架自身的布局事件可能已置脏；先把基线归零，单测源事件。
+                coordinator.Session.SetUntitled(dirty: false);
+                coordinator.Session.IsDirty.Should().BeFalse();
+
+                registry.SourcesChanged += Raise.Event<Action>();
+
+                coordinator.Session.IsDirty.Should().BeTrue(
+                    "Trace 源的加载/卸载必须把工作区标脏，关闭时才会提示保存");
+            }
+            finally
+            {
+                WorkspaceFileOffscreenTests.EnsureShellClosedForTest(shell);
+            }
+        });
+    }
+
+    [Fact]
+    public void Replay_Loaded_File_Change_Marks_Workspace_Dirty()
+    {
+        WorkspaceFileOffscreenTests.RunSta(() =>
+        {
+            var vm = AppShellViewModelTests.NewVm();
+            var shell = WorkspaceFileOffscreenTests.NewShell(out _, vm: vm);
+            try
+            {
+                WorkspaceFileOffscreenTests.ShowShellForTest(shell);
+                var coordinator = shell.WorkspaceCoordinator!;
+                coordinator.Session.SetUntitled(dirty: false);
+                coordinator.Session.IsDirty.Should().BeFalse();
+
+                vm.ReplayViewModel.LoadedFilePath = @"C:\traces\live.asc";
+
+                coordinator.Session.IsDirty.Should().BeTrue(
+                    "Replay 载入文件同样改变工作区资源投影，必须置脏");
             }
             finally
             {

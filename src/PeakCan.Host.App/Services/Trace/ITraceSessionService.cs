@@ -68,6 +68,24 @@ public interface ITraceSessionService : INotifyPropertyChanged
     Task<TraceSessionStaging> StageSessionAsync(string path, CancellationToken ct = default);
 
     /// <summary>
+    /// Task 9b 最终修复：把一组原始 ASC/BLF 文件加载到与
+    /// <see cref="StageSessionAsync"/> 相同的隔离 staging registry。用于工作区
+    /// 直接恢复 raw 源（生产捕获记录的是 .asc/.blf，而不是 .tmtrace bundle）。
+    /// 首个成功加载的运行时源成为 master；watch/group/XCP 为空；失败路径记入
+    /// <see cref="TraceSessionStaging.MissingPaths"/> 而不抛。
+    /// </summary>
+    Task<TraceSessionStaging> StageSourcesAsync(
+        IReadOnlyList<string> paths, CancellationToken ct = default);
+
+    /// <summary>
+    /// 返回从 bundle staging 提交的运行时源对应的 bundle 内 source id；
+    /// 非 bundle 来源（raw 加载/当前会话直接加载）返回 null。
+    /// live 捕获用它填充 <c>sessionBindings[].bundleSourceId</c>，避免同一源
+    /// 每次保存都重新分配稳定身份。
+    /// </summary>
+    string? GetBundleSourceId(string runtimeSourceId);
+
+    /// <summary>
     /// 零加载提交：把 staging 的源集合整体换入 live registry，并把迁移后的
     /// 会话状态写入本服务。不得在实现中调用 Load/Unload。
     /// </summary>

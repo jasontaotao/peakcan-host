@@ -95,6 +95,10 @@ public partial class AppHostBuilder
                     PeakCan.Host.App.Services.Trace.TraceInstanceFactory>(),
                 TraceInstanceHub = sp.GetRequiredService<
                     PeakCan.Host.App.Services.Trace.TraceInstanceHub>(),
+                // 9b：Trace 源集合变化必须能把工作区标脏；漏注入时关闭保存不会提示，
+                // 新加载的源会丢失。与 TraceInstanceHub 同款显式接线。
+                TraceSessionRegistry = sp.GetRequiredService<
+                    PeakCan.Host.App.Services.Trace.ITraceSessionRegistry>(),
                 // 3b：全局测量协调器。漏了它按钮永远置灰，且没有任何编译错——
                 // 与 2c 的 TraceInstanceFactory 同款陷阱，所以这里显式接上并配一条断言。
                 MeasurementCoordinator = sp.GetRequiredService<

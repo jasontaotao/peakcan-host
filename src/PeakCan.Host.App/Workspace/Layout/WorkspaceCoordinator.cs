@@ -252,6 +252,14 @@ public sealed class WorkspaceCoordinator
     private IReadOnlyList<string> _capturedProjectionWarnings = [];
     private bool _hasCapturedProjection;
 
+    /// <summary>
+    /// 本次打开真正恢复成功的资源/binding（来自 staging 结果）。保存 overlay 只对
+    /// 未恢复项保留 Original；已恢复项归 live 投影所有，用户卸载后必须消失。
+    /// 生命周期直到下一次成功打开/新建/启动恢复。
+    /// </summary>
+    private HashSet<string> _restoredResourceIds = new(StringComparer.Ordinal);
+    private HashSet<string> _restoredBindingKeys = new(StringComparer.Ordinal);
+
     public WorkspaceCoordinator(
         WorkspaceStore store,
         IWorkspaceDocumentLoader loader,
@@ -332,6 +340,44 @@ public sealed class WorkspaceCoordinator
         State = WorkspaceOperation.Saving;
         try
         {
+            // 关闭走同步 SaveCore：有恢复宿主时必须先捕获 live 源，否则刚加载/卸载的
+            // Trace/Replay 源会随退出丢失。没有宿主（9a/未配置）保持旧路径不变。
+            if (_recoveryHost is not null)
+            {
+                try
+                {
+                    // WPF 关闭发生在 UI 线程；CaptureLiveProjectionAsync 内部全部
+                    // ConfigureAwait(false)，GetResult 不会与 dispatcher 互等。
+                    CaptureLiveProjectionAsync(_session.CurrentPath, CancellationToken.None)
+                        .GetAwaiter().GetResult();
+                }
+                catch (OperationCanceledException)
+                {
+                    ClearCapturedProjection();
+                    return new WorkspaceSaveResult(false, null, "cancelled", []);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
+                    or InvalidOperationException or ArgumentException or NotSupportedException)
+                {
+                    _logger.LogWarning(ex, "workspace live projection capture failed during sync save");
+                    ClearCapturedProjection();
+                    return new WorkspaceSaveResult(
+                        false, WorkspaceSaveError.CaptureFailed, ex.Message, []);
+                }
+
+                try
+                {
+                    var result = SaveCoreCore(closingToken);
+                    if (!result.Ok) ClearCapturedProjection();
+                    return result;
+                }
+                catch
+                {
+                    ClearCapturedProjection();
+                    throw;
+                }
+            }
+
             return SaveCoreCore(closingToken);
         }
         finally
@@ -620,7 +666,7 @@ public sealed class WorkspaceCoordinator
     {
         if (_recoveryHost is null || string.IsNullOrWhiteSpace(workspacePath)) return;
 
-        var liveSources = await _recoveryHost.CaptureLiveSourcesAsync(ct).ConfigureAwait(true);
+        var liveSources = await _recoveryHost.CaptureLiveSourcesAsync(ct).ConfigureAwait(false);
         // 解析当前底座；底座的错误在打开阶段已处理，这里按空底座降级并记录，
         // 绝不因为投影输入异常而把已有保存流程变成裸异常。
         WorkspaceResourceParseResult parsed;
@@ -644,7 +690,7 @@ public sealed class WorkspaceCoordinator
         var projection = WorkspaceLiveProjection.Project(
             parsed, liveSources, workspacePath, _session.NewPersistedSourceId,
             () => "resource:" + Guid.NewGuid().ToString("D"));
-        _overlay.CaptureOriginal(parsed);
+        _overlay.CaptureOriginal(parsed, _restoredResourceIds, _restoredBindingKeys);
         foreach (var (key, node) in projection.LiveOverlay)
             _overlay.MarkLive(key, node);
         _capturedResources = projection.Resources;
@@ -875,6 +921,7 @@ public sealed class WorkspaceCoordinator
             var decisionWarnings = new List<string>();
             var migrationApplied = false;
             var locatorApplied = false;
+            var bindingChoiceApplied = false;
 
             if (load.Document.Resources.Count > 0 || load.Document.SessionBindings.Count > 0)
             {
@@ -1058,6 +1105,16 @@ public sealed class WorkspaceCoordinator
                         }
                     }
 
+                    // I1：用户在候选中选定的运行时源必须写回文档 binding 的
+                    // bundleSourceId（保留稳定 id）。否则下一次保存捕获的 live 源
+                    // 无法与 binding 匹配，会再次提示并可能生成重复 binding。
+                    if (decisions.Bindings.Any(d => !string.IsNullOrWhiteSpace(d.RuntimeSourceId)))
+                    {
+                        workingDocument = ApplyBindingChoiceUpdates(
+                            workingDocument, decisions.Bindings);
+                        bindingChoiceApplied = true;
+                    }
+
                     State = WorkspaceOperation.Preparing;
                 }
                 catch (OperationCanceledException)
@@ -1108,6 +1165,12 @@ public sealed class WorkspaceCoordinator
             _session.BeginPartialSwitch();
             _currentDocument = null; // 旧文档底座不得在拆除失败后复活已移除视图
             _partialRestore = true;
+            // I3：本次 open 真正恢复成功的项不再进入 overlay Original。staged 为 null
+            // （文档无资源）时清空，旧工作区的恢复记账绝不跨身份泄漏。
+            _restoredResourceIds = staged?.RestoredResourceIds
+                .ToHashSet(StringComparer.Ordinal) ?? new HashSet<string>(StringComparer.Ordinal);
+            _restoredBindingKeys = staged?.RestoredBindingKeys
+                .ToHashSet(StringComparer.Ordinal) ?? new HashSet<string>(StringComparer.Ordinal);
             IReadOnlyList<string> stagedWarnings = staged?.Warnings ?? [];
             if (!TeardownLiveViews(load.Warnings, out var teardownResult))
             {
@@ -1176,7 +1239,7 @@ public sealed class WorkspaceCoordinator
             // UseAsNew 迁移或 UseNew/Relocate locator 更新改变了文件内容，成功打开后
             // 必须保持脏：下一次保存才落盘。放在身份 commit 之后、且只在确有变更时
             // 调用一次（teardown 失败不置脏）。
-            if (migrationApplied || locatorApplied) _session.MarkDirty();
+            if (migrationApplied || locatorApplied || bindingChoiceApplied) _session.MarkDirty();
             RecordRecent(path);
             CaptureOverlayOriginal(workingDocument);
             return new WorkspaceOpenResult(true, null, null, warnings, path);
@@ -1236,6 +1299,8 @@ public sealed class WorkspaceCoordinator
             _failedViewInstances.Clear();
             _pinnedViewStates.Clear();
             ResetCapturedProjection();
+            _restoredResourceIds.Clear();
+            _restoredBindingKeys.Clear();
             _session.BeginPartialSwitch();
             _currentDocument = null;
             _partialRestore = true;
@@ -1303,6 +1368,9 @@ public sealed class WorkspaceCoordinator
         ResetCapturedProjection();
         _failedViewInstances.Clear();
         _pinnedViewStates.Clear();
+        // 启动路径不 staging 任何资源：所有条目都按未恢复项保留 Original。
+        _restoredResourceIds.Clear();
+        _restoredBindingKeys.Clear();
 
         var token = new WorkspaceOperationToken(++_generation, CancellationToken.None);
         _activeToken = token;
@@ -2122,7 +2190,8 @@ public sealed class WorkspaceCoordinator
         try
         {
             var parsed = WorkspaceResourceDocument.Parse(document);
-            if (parsed.Errors.Count == 0) _overlay.CaptureOriginal(parsed);
+            if (parsed.Errors.Count == 0)
+                _overlay.CaptureOriginal(parsed, _restoredResourceIds, _restoredBindingKeys);
         }
         catch (Exception ex)
         {
@@ -2237,6 +2306,38 @@ public sealed class WorkspaceCoordinator
         }
 
         return document with { Resources = resources, SessionBindings = bindings };
+    }
+
+    /// <summary>
+    /// 把用户候选选择写回 sessionBindings[].bundleSourceId（稳定身份字段保持原值）。
+    /// 选择只在内存中生效；成功打开后置脏，下一次保存落盘。
+    /// </summary>
+    private static WorkspaceDocument ApplyBindingChoiceUpdates(
+        WorkspaceDocument document, IReadOnlyList<WorkspaceBindingDecision> decisions)
+    {
+        var chosen = decisions
+            .Where(d => !string.IsNullOrWhiteSpace(d.RuntimeSourceId))
+            .ToDictionary(d => d.BindingKey, d => d.RuntimeSourceId!, StringComparer.Ordinal);
+        if (chosen.Count == 0) return document;
+
+        var bindings = new JsonArray();
+        foreach (var node in document.SessionBindings)
+        {
+            var key = BindingKeyOf(node);
+            if (key is not null && chosen.TryGetValue(key, out var bundleSourceId)
+                && node is JsonObject obj)
+            {
+                var updated = (JsonObject)obj.DeepClone();
+                updated["bundleSourceId"] = bundleSourceId;
+                bindings.Add(updated);
+            }
+            else
+            {
+                bindings.Add(node?.DeepClone());
+            }
+        }
+
+        return document with { SessionBindings = bindings };
     }
 
     /// <summary>sessionBindings 条目的稳定 key（与 <see cref="WorkspaceSessionBinding.Key"/> 同口径）。</summary>

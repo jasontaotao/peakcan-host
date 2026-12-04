@@ -427,6 +427,8 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
 
     private void DisposeWorkspaceContext()
     {
+        // 9b：registry/Replay VM 是 DI 单例，必须退订，否则它们持有已关闭的壳。
+        UnwireLiveSourceDirtyTracking();
         _evidenceLocator?.Dispose();
         _evidenceLocator = null;
         foreach (var publisher in _tracePublishers.Values) publisher.Dispose();

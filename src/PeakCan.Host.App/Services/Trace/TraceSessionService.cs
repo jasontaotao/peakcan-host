@@ -72,6 +72,12 @@ public sealed partial class TraceSessionService : ObservableObject, ITraceSessio
     /// <summary>故障注入点：swap 完成后、会话状态提交前触发（测试专用）。</summary>
     internal Action? AfterCommitSourcesForTest { get; set; }
 
+    /// <summary>
+    /// 运行时 source id → bundle 内 source id。只记录 bundle staging 提交/打开的源；
+    /// raw ASC/BLF 源不在其中。live 捕获据此回填 <c>bundleSourceId</c>。
+    /// </summary>
+    private readonly Dictionary<string, string> _runtimeToBundleSourceId = new(StringComparer.Ordinal);
+
     /// <summary>测试探针：最近一次 commit 是否走了成功回滚分支。</summary>
     internal bool LastCommitRolledBackForTest { get; private set; }
 
@@ -179,6 +185,8 @@ public sealed partial class TraceSessionService : ObservableObject, ITraceSessio
         var missing = new List<string>();
         foreach (var src in _registry.Sources.ToList())
             await _registry.UnloadAsync(src.SourceId).ConfigureAwait(true);
+        // 会话整体换源：旧的 bundle 映射不再有效（runtime id 不复用）。
+        _runtimeToBundleSourceId.Clear();
 
         // sourceId → DisplayName 映射，用于 load 后重新盖印 DisplayName / 反查 master。
         var nameBySourceId = dto.Sources.ToDictionary(s => s.SourceId, s => s.DisplayName, StringComparer.Ordinal);
@@ -199,6 +207,7 @@ public sealed partial class TraceSessionService : ObservableObject, ITraceSessio
             try
             {
                 var loaded = await _registry.LoadAsync(loadPath).ConfigureAwait(true);
+                _runtimeToBundleSourceId[loaded.SourceId] = bs.SourceId;
                 // v3.6.0 MINOR T1.B: 从 bundle 恢复 per-source 过滤器 / DisplayName / 颜色。
                 loaded.CanIdFilter = bs.CanIdFilter;
                 if (!string.IsNullOrEmpty(bs.DisplayName) &&
@@ -392,6 +401,67 @@ public sealed partial class TraceSessionService : ObservableObject, ITraceSessio
     }
 
     /// <inheritdoc />
+    public async Task<TraceSessionStaging> StageSourcesAsync(
+        IReadOnlyList<string> paths, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(paths);
+
+        // 与 StageSessionAsync 同口径：staging 必须写进隔离 registry。
+        var stagingRegistry = StagingRegistryFactory?.Invoke()
+                              ?? _registry.CreateStagingRegistry();
+        if (stagingRegistry is null)
+            throw new InvalidOperationException(
+                "staging registry factory 未配置；禁止把 staging 写进 live registry");
+
+        var staging = new TraceSessionStaging
+        {
+            Registry = stagingRegistry,
+            Dbc = _dbcService.CreateStagingClone(),
+            GlobalCanIdFilter = "",
+        };
+
+        try
+        {
+            var firstLoaded = true;
+            foreach (var path in paths)
+            {
+                ct.ThrowIfCancellationRequested();
+                try
+                {
+                    var loaded = await stagingRegistry.LoadAsync(path, ct).ConfigureAwait(true);
+                    // 首个成功加载的源成为 master；raw 源没有 bundle 内的 master 声明。
+                    if (firstLoaded)
+                    {
+                        staging.MigratedMasterSourceId = loaded.SourceId;
+                        firstLoaded = false;
+                    }
+                }
+                catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException
+                    or ReplayException)
+                {
+                    staging.MissingPaths.Add(path);
+                    staging.Warnings.Add($"RawSourceMissing:{path}");
+                    LogSourceMissing(_logger, path, ex);
+                }
+            }
+
+            return staging;
+        }
+        catch
+        {
+            staging.Dispose();
+            throw;
+        }
+    }
+
+    /// <inheritdoc />
+    public string? GetBundleSourceId(string runtimeSourceId)
+        => runtimeSourceId is not null
+           && _runtimeToBundleSourceId.TryGetValue(runtimeSourceId, out var bundleSourceId)
+            ? bundleSourceId
+            : null;
+
+    /// <inheritdoc />
     public void CommitStaged(TraceSessionStaging staging)
     {
         ArgumentNullException.ThrowIfNull(staging);
@@ -411,6 +481,8 @@ public sealed partial class TraceSessionService : ObservableObject, ITraceSessio
         var oldGroups = SignalGroups.ToList();
         var oldXcp = XcpWatchedObjects.ToList();
         var oldDbc = _dbcService.Current;
+        var oldBundleMap = new Dictionary<string, string>(
+            _runtimeToBundleSourceId, StringComparer.Ordinal);
 
         // 纯集合 swap：DetachAll 只移除引用，ReplaceAll 只替换引用——零 load/unload。
         var entries = staging.Registry.DetachAll();
@@ -430,6 +502,10 @@ public sealed partial class TraceSessionService : ObservableObject, ITraceSessio
             ResetCollection(WatchedSignals, staging.WatchedSignals);
             ResetCollection(SignalGroups, staging.SignalGroups);
             ResetCollection(XcpWatchedObjects, staging.XcpWatch);
+            // bundle 映射必须与新源集合同步：raw staging 为空映射，不能残留旧 bundle 身份。
+            _runtimeToBundleSourceId.Clear();
+            foreach (var (bundleId, runtimeId) in staging.BundleToRuntimeSourceIds)
+                _runtimeToBundleSourceId[runtimeId] = bundleId;
             staging.MarkCommitted();
             SessionRestored?.Invoke();
             committed = true;
@@ -447,6 +523,9 @@ public sealed partial class TraceSessionService : ObservableObject, ITraceSessio
                 ResetCollection(WatchedSignals, oldWatched);
                 ResetCollection(SignalGroups, oldGroups);
                 ResetCollection(XcpWatchedObjects, oldXcp);
+                _runtimeToBundleSourceId.Clear();
+                foreach (var (runtimeId, bundleId) in oldBundleMap)
+                    _runtimeToBundleSourceId[runtimeId] = bundleId;
                 var disposed = 0;
                 foreach (var service in newEntries)
                 {

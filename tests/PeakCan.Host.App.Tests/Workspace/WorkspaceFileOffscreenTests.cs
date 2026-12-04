@@ -292,7 +292,8 @@ public sealed class WorkspaceFileOffscreenTests
         ILogger<WorkspaceCoordinator>? coordinatorLogger = null,
         PeakCan.Host.App.Workspace.Recovery.IWorkspaceRecoveryHost? recoveryHost = null,
         PeakCan.Host.App.Workspace.Layout.IWorkspaceResourceChoicePrompt? choicePrompt = null,
-        PeakCan.Host.App.Workspace.Recovery.IWorkspaceContentHasher? contentHasher = null)
+        PeakCan.Host.App.Workspace.Recovery.IWorkspaceContentHasher? contentHasher = null,
+        ITraceSessionRegistry? traceSessionRegistry = null)
     {
         paths = NewPaths();
         var store = new WorkspaceStore(new WorkspaceFileStore());
@@ -311,6 +312,7 @@ public sealed class WorkspaceFileOffscreenTests
                 recoveryHost, choicePrompt, contentHasher),
             WorkspaceStartupPath = startupPath,
             Prompt = prompt,
+            TraceSessionRegistry = traceSessionRegistry,
             // 默认绝不弹真实三向/导入对话框：任何遗漏注入的 Close()/启动导入都按非交互走。
             WorkspaceClosePromptForTest =
                 new ScriptedClosePrompt(WorkspaceCloseChoice.Discard),

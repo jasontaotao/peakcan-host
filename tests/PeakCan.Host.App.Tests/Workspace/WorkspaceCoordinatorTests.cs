@@ -2131,6 +2131,406 @@ public sealed class WorkspaceCoordinatorTests
             "保存往返后共享证据必须逐字段保持原值");
     }
 
+    [Fact]
+    public async Task SaveCore_Captures_Live_Sources_Synchronously()
+    {
+        // 关闭走同步 SaveCore；有恢复宿主时必须先捕获 live 源，否则刚加载的
+        // Trace/Replay 源随退出丢失（I4）。
+        var dir = Directory.CreateTempSubdirectory();
+        var path = Path.Combine(dir.FullName, "ws.pcworkspace.json");
+        var asc = Path.Combine(dir.FullName, "live.asc");
+        File.WriteAllText(asc, "payload");
+        var hasher = new Sha256WorkspaceContentHasher();
+        var fingerprint = await hasher.ComputeAsync(asc);
+        var store = new WorkspaceStore(new WorkspaceFileStore());
+        store.Save(ValidDocument(), path).Ok.Should().BeTrue();
+
+        var shell = new TestWorkspaceShellAdapter();
+        shell.Views.Add(new WorkspaceLiveView("trace", "trace", ViewInstanceState.Visible));
+        var host = new FailingHost
+        {
+            LiveSources =
+            [
+                new WorkspaceLiveSource(
+                    WorkspaceSourceDomain.TraceViewer, "trace", "runtime-1",
+                    "bundle-live", fingerprint, 0, "live", null, asc),
+            ],
+        };
+        var coordinator = new WorkspaceCoordinator(
+            store, new ImmediateLoader(store), new WorkspaceViewRegistry(),
+            new WorkspaceViewStateCodecRegistry(), new WorkspaceSession(), shell,
+            new AlwaysSavePrompt(), new RecordingRecent(),
+            NullLogger<WorkspaceCoordinator>.Instance, host, null, hasher);
+
+        (await coordinator.OpenAsync(path, null)).Ok.Should().BeTrue();
+        var saved = coordinator.SaveCore();
+
+        saved.Ok.Should().BeTrue(saved.Message);
+        var reloaded = store.Load(path).Document!;
+        var resource = reloaded.Resources.Should().ContainSingle().Subject;
+        Path.GetFullPath(Path.Combine(
+                Path.GetDirectoryName(path)!, resource["path"]!.GetValue<string>()))
+            .Should().Be(Path.GetFullPath(asc));
+        var binding = reloaded.SessionBindings.Should().ContainSingle().Subject;
+        binding["bundleSourceId"]!.GetValue<string>().Should().Be("bundle-live");
+        binding["sourceFingerprint"]!.GetValue<string>().Should().Be(fingerprint);
+    }
+
+    [Fact]
+    public async Task Binding_Choice_Persists_Chosen_BundleId_And_Keeps_Persisted_Source_Id()
+    {
+        // I1：用户从两个候选中选第二个后，选择必须写回文档 binding；否则下一次
+        // 保存无法命中既有稳定身份，会生成新 persisted id 并在再次打开时重问。
+        const string persisted = "src:11111111-1111-1111-1111-111111111111";
+        const string staleFp = "sha256:" + "0000000000000000000000000000000000000000000000000000000000000000";
+        var dir = Directory.CreateTempSubdirectory();
+        var path = Path.Combine(dir.FullName, "ws.pcworkspace.json");
+        var asc = Path.Combine(dir.FullName, "trace.asc");
+        File.WriteAllText(asc, "payload");
+        var hasher = new Sha256WorkspaceContentHasher();
+        var fingerprint = await hasher.ComputeAsync(asc);
+        var store = new WorkspaceStore(new WorkspaceFileStore());
+        var document = DocumentWithState("""{"zoom":1}""") with
+        {
+            Resources = new JsonArray(new JsonObject
+            {
+                ["id"] = "r1", ["kind"] = "asc", ["path"] = "trace.asc",
+                ["pathKind"] = "relative", ["fingerprint"] = fingerprint,
+            }),
+            SessionBindings = new JsonArray(new JsonObject
+            {
+                ["resourceId"] = "r1", ["viewInstance"] = "traceviewer",
+                ["sourceDomain"] = "TraceViewer",
+                ["persistedSourceId"] = persisted,
+                ["sourceFingerprint"] = staleFp,
+            }),
+        };
+        store.Save(document, path).Ok.Should().BeTrue();
+
+        var shell = new TestWorkspaceShellAdapter();
+        shell.Views.AddRange([
+            new WorkspaceLiveView("trace", "trace", ViewInstanceState.Visible),
+            new WorkspaceLiveView("traceviewer", "traceviewer", ViewInstanceState.Visible),
+        ]);
+        var host = new FailingHost
+        {
+            InspectionFactory = _ => new WorkspaceRecoveryInspection(
+                new Dictionary<string, IReadOnlyList<WorkspaceLocatorCandidate>>
+                {
+                    [$"binding:TraceViewer:{persisted}"] =
+                    [
+                        new WorkspaceLocatorCandidate("run-a", "bundle-a", staleFp, 0),
+                        new WorkspaceLocatorCandidate("run-b", "bundle-b", staleFp, 1),
+                    ],
+                },
+                new Dictionary<string, TraceSessionBundleDto>(),
+                new Dictionary<string, string>()),
+            LiveSources =
+            [
+                new WorkspaceLiveSource(
+                    WorkspaceSourceDomain.TraceViewer, "traceviewer", "runtime-chosen",
+                    "bundle-b", fingerprint, 0, "chosen", null, asc),
+            ],
+        };
+        var prompt = new ScriptedBindingChoicePrompt("bundle-b");
+        var coordinator = new WorkspaceCoordinator(
+            store, new ImmediateLoader(store), new WorkspaceViewRegistry(),
+            new WorkspaceViewStateCodecRegistry(), new WorkspaceSession(), shell,
+            new AlwaysSavePrompt(), new RecordingRecent(),
+            NullLogger<WorkspaceCoordinator>.Instance, host, prompt, hasher);
+
+        var opened = await coordinator.OpenAsync(path, null);
+
+        opened.Ok.Should().BeTrue(opened.Message);
+        prompt.Asked.Should().BeTrue("两个同指纹候选必须让用户选择");
+        coordinator.Session.IsDirty.Should().BeTrue(
+            "候选选择改变了文档 binding，必须置脏等待保存落盘");
+
+        var saved = await coordinator.SaveCoreAsync();
+        saved.Ok.Should().BeTrue(saved.Message);
+
+        var reloaded = store.Load(path).Document!;
+        var binding = reloaded.SessionBindings.Should().ContainSingle(
+            "选择写回后 live 源必须复用既有 binding，而不是再分配一个").Subject;
+        binding["bundleSourceId"]!.GetValue<string>().Should().Be("bundle-b");
+        binding["persistedSourceId"]!.GetValue<string>().Should().Be(
+            persisted, "选择只改 bundle id，稳定身份不得迁移");
+        binding["sourceFingerprint"]!.GetValue<string>().Should().Be(fingerprint);
+
+        // 重新打开：binding 的 bundle id/指纹都能命中候选，不再询问。
+        host.InspectionFactory = parsed => new WorkspaceRecoveryInspection(
+            parsed.Bindings.ToDictionary(
+                b => b.Key,
+                b => (IReadOnlyList<WorkspaceLocatorCandidate>)
+                [
+                    new WorkspaceLocatorCandidate(
+                        b.BundleSourceId!, b.BundleSourceId, b.SourceFingerprint, 0),
+                ],
+                StringComparer.Ordinal),
+            new Dictionary<string, TraceSessionBundleDto>(),
+            new Dictionary<string, string>());
+        var reopen = coordinator.WithRecoveryForTest(
+            host, new ThrowIfAskedChoicePrompt(), hasher);
+
+        (await reopen.OpenAsync(path, null)).Ok.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task UseAsNew_Then_Async_Save_Reuses_Migrated_Id_With_Stale_Fingerprint()
+    {
+        // I2：UseAsNew 迁移必须清空旧 locator（bundle id/指纹），否则 locator-less
+        // 单候选回退失效，异步保存会给同一源再分配一个 persisted id。
+        const string persisted = "src:11111111-1111-1111-1111-111111111111";
+        const string staleFp = "sha256:" + "1111111111111111111111111111111111111111111111111111111111111111";
+        var dir = Directory.CreateTempSubdirectory();
+        var path = Path.Combine(dir.FullName, "ws.pcworkspace.json");
+        var asc = Path.Combine(dir.FullName, "trace.asc");
+        File.WriteAllText(asc, "payload");
+        var hasher = new Sha256WorkspaceContentHasher();
+        var fingerprint = await hasher.ComputeAsync(asc);
+        var store = new WorkspaceStore(new WorkspaceFileStore());
+        var document = DocumentWithState("""{"zoom":1}""") with
+        {
+            Resources = new JsonArray(new JsonObject
+            {
+                ["id"] = "r1", ["kind"] = "asc", ["path"] = "trace.asc",
+                ["pathKind"] = "relative", ["fingerprint"] = staleFp,
+            }),
+            SessionBindings = new JsonArray(new JsonObject
+            {
+                ["resourceId"] = "r1", ["viewInstance"] = "traceviewer",
+                ["sourceDomain"] = "TraceViewer",
+                ["persistedSourceId"] = persisted,
+                ["bundleSourceId"] = "bundle-old",
+                ["sourceFingerprint"] = staleFp,
+                ["customField"] = "keep-me",
+            }),
+        };
+        store.Save(document, path).Ok.Should().BeTrue();
+
+        var shell = new TestWorkspaceShellAdapter();
+        shell.Views.AddRange([
+            new WorkspaceLiveView("trace", "trace", ViewInstanceState.Visible),
+            new WorkspaceLiveView("traceviewer", "traceviewer", ViewInstanceState.Visible),
+        ]);
+        var host = new FailingHost
+        {
+            LiveSources =
+            [
+                new WorkspaceLiveSource(
+                    WorkspaceSourceDomain.TraceViewer, "traceviewer", "runtime-live",
+                    "bundle-live", fingerprint, 0, "live", null, asc),
+            ],
+        };
+        var coordinator = new WorkspaceCoordinator(
+            store, new ImmediateLoader(store), new WorkspaceViewRegistry(),
+            new WorkspaceViewStateCodecRegistry(), new WorkspaceSession(), shell,
+            new AlwaysSavePrompt(), new RecordingRecent(),
+            NullLogger<WorkspaceCoordinator>.Instance, host,
+            new UseAsNewChoicePrompt("r1"), hasher);
+
+        var opened = await coordinator.OpenAsync(path, null);
+        opened.Ok.Should().BeTrue(opened.Message);
+        var migratedId = coordinator.CurrentDocument!.SessionBindings.Single()!
+            ["persistedSourceId"]!.GetValue<string>();
+        migratedId.Should().NotBe(persisted);
+
+        var saved = await coordinator.SaveCoreAsync();
+        saved.Ok.Should().BeTrue(saved.Message);
+
+        var reloaded = store.Load(path).Document!;
+        var binding = reloaded.SessionBindings.Should().ContainSingle(
+            "UseAsNew 后异步投影必须复用迁移 id，不得生成重复 binding").Subject;
+        binding["persistedSourceId"]!.GetValue<string>().Should().Be(migratedId);
+        binding["bundleSourceId"]!.GetValue<string>().Should().Be("bundle-live");
+        binding["sourceFingerprint"]!.GetValue<string>().Should().Be(fingerprint);
+        binding["customField"]!.GetValue<string>().Should().Be("keep-me");
+
+        // 重新打开：健康资源 + locator 命中，无需任何决策。
+        host.InspectionFactory = parsed => new WorkspaceRecoveryInspection(
+            parsed.Bindings.ToDictionary(
+                b => b.Key,
+                b => (IReadOnlyList<WorkspaceLocatorCandidate>)
+                [
+                    new WorkspaceLocatorCandidate(
+                        b.BundleSourceId!, b.BundleSourceId, b.SourceFingerprint, 0),
+                ],
+                StringComparer.Ordinal),
+            new Dictionary<string, TraceSessionBundleDto>(),
+            new Dictionary<string, string>());
+        var reopen = coordinator.WithRecoveryForTest(
+            host, new ThrowIfAskedChoicePrompt(), hasher);
+
+        (await reopen.OpenAsync(path, null)).Ok.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task Removed_Restored_Source_Does_Not_Resurrect_On_Save()
+    {
+        // I3：成功恢复过的源在用户卸载后必须消失；overlay 不能把它的 Original
+        // 再补回保存结果。
+        const string persisted = "src:11111111-1111-1111-1111-111111111111";
+        var dir = Directory.CreateTempSubdirectory();
+        var path = Path.Combine(dir.FullName, "ws.pcworkspace.json");
+        var asc = Path.Combine(dir.FullName, "trace.asc");
+        File.WriteAllText(asc, "payload");
+        var hasher = new Sha256WorkspaceContentHasher();
+        var fingerprint = await hasher.ComputeAsync(asc);
+        var store = new WorkspaceStore(new WorkspaceFileStore());
+        var document = DocumentWithState("""{"zoom":1}""") with
+        {
+            Resources = new JsonArray(new JsonObject
+            {
+                ["id"] = "r1", ["kind"] = "asc", ["path"] = "trace.asc",
+                ["pathKind"] = "relative", ["fingerprint"] = fingerprint,
+            }),
+            SessionBindings = new JsonArray(new JsonObject
+            {
+                ["resourceId"] = "r1", ["viewInstance"] = "traceviewer",
+                ["sourceDomain"] = "TraceViewer",
+                ["persistedSourceId"] = persisted,
+                ["sourceFingerprint"] = fingerprint,
+            }),
+        };
+        store.Save(document, path).Ok.Should().BeTrue();
+
+        var shell = new TestWorkspaceShellAdapter();
+        shell.Views.AddRange([
+            new WorkspaceLiveView("trace", "trace", ViewInstanceState.Visible),
+            new WorkspaceLiveView("traceviewer", "traceviewer", ViewInstanceState.Visible),
+        ]);
+        var host = new FailingHost
+        {
+            InspectionFactory = _ => new WorkspaceRecoveryInspection(
+                new Dictionary<string, IReadOnlyList<WorkspaceLocatorCandidate>>
+                {
+                    [$"binding:TraceViewer:{persisted}"] =
+                        [new WorkspaceLocatorCandidate("runtime-1", null, fingerprint, 0)],
+                },
+                new Dictionary<string, TraceSessionBundleDto>(),
+                new Dictionary<string, string>()),
+            LiveSources = [],
+            RestoredResourceIds = ["r1"],
+            RestoredBindingKeys = [$"binding:TraceViewer:{persisted}"],
+        };
+        var coordinator = new WorkspaceCoordinator(
+            store, new ImmediateLoader(store), new WorkspaceViewRegistry(),
+            new WorkspaceViewStateCodecRegistry(), new WorkspaceSession(), shell,
+            new AlwaysSavePrompt(), new RecordingRecent(),
+            NullLogger<WorkspaceCoordinator>.Instance, host,
+            new ThrowIfAskedChoicePrompt(), hasher);
+
+        (await coordinator.OpenAsync(path, null)).Ok.Should().BeTrue();
+        // 用户卸载了该源：capture 不再返回任何 live source。
+        var saved = await coordinator.SaveCoreAsync();
+
+        saved.Ok.Should().BeTrue(saved.Message);
+        var reloaded = store.Load(path).Document!;
+        reloaded.Resources.Should().BeEmpty("已恢复源被移除后不得被 overlay 复活");
+        reloaded.SessionBindings.Should().BeEmpty("对应 binding 必须一并消失");
+    }
+
+    [Fact]
+    public async Task Partial_Restore_Keeps_Failed_Original_But_Drops_Removed_Restored_Item()
+    {
+        // I3 部分恢复：成功恢复项卸载后消失，失败/未恢复项仍按 Original 保留。
+        const string persistedOk = "src:11111111-1111-1111-1111-111111111111";
+        const string persistedFailed = "src:22222222-2222-2222-2222-222222222222";
+        var dir = Directory.CreateTempSubdirectory();
+        var path = Path.Combine(dir.FullName, "ws.pcworkspace.json");
+        var asc = Path.Combine(dir.FullName, "trace.asc");
+        File.WriteAllText(asc, "payload");
+        var hasher = new Sha256WorkspaceContentHasher();
+        var fingerprint = await hasher.ComputeAsync(asc);
+        const string staleFp = "sha256:" + "3333333333333333333333333333333333333333333333333333333333333333";
+        var store = new WorkspaceStore(new WorkspaceFileStore());
+        var document = DocumentWithState("""{"zoom":1}""") with
+        {
+            Resources = new JsonArray(
+                new JsonObject
+                {
+                    ["id"] = "r1", ["kind"] = "asc", ["path"] = "trace.asc",
+                    ["pathKind"] = "relative", ["fingerprint"] = fingerprint,
+                },
+                new JsonObject
+                {
+                    ["id"] = "r2", ["kind"] = "asc", ["path"] = "missing.asc",
+                    ["pathKind"] = "relative", ["fingerprint"] = staleFp,
+                }),
+            SessionBindings = new JsonArray(
+                new JsonObject
+                {
+                    ["resourceId"] = "r1", ["viewInstance"] = "traceviewer",
+                    ["sourceDomain"] = "TraceViewer",
+                    ["persistedSourceId"] = persistedOk,
+                    ["sourceFingerprint"] = fingerprint,
+                },
+                new JsonObject
+                {
+                    ["resourceId"] = "r2", ["viewInstance"] = "traceviewer",
+                    ["sourceDomain"] = "TraceViewer",
+                    ["persistedSourceId"] = persistedFailed,
+                    ["sourceFingerprint"] = staleFp,
+                }),
+        };
+        store.Save(document, path).Ok.Should().BeTrue();
+
+        var shell = new TestWorkspaceShellAdapter();
+        shell.Views.AddRange([
+            new WorkspaceLiveView("trace", "trace", ViewInstanceState.Visible),
+            new WorkspaceLiveView("traceviewer", "traceviewer", ViewInstanceState.Visible),
+        ]);
+        var host = new FailingHost
+        {
+            InspectionFactory = _ => new WorkspaceRecoveryInspection(
+                new Dictionary<string, IReadOnlyList<WorkspaceLocatorCandidate>>
+                {
+                    [$"binding:TraceViewer:{persistedOk}"] =
+                        [new WorkspaceLocatorCandidate("runtime-1", null, fingerprint, 0)],
+                },
+                new Dictionary<string, TraceSessionBundleDto>(),
+                new Dictionary<string, string>()),
+            LiveSources = [],
+            RestoredResourceIds = ["r1"],
+            RestoredBindingKeys = [$"binding:TraceViewer:{persistedOk}"],
+        };
+        var coordinator = new WorkspaceCoordinator(
+            store, new ImmediateLoader(store), new WorkspaceViewRegistry(),
+            new WorkspaceViewStateCodecRegistry(), new WorkspaceSession(), shell,
+            new AlwaysSavePrompt(), new RecordingRecent(),
+            NullLogger<WorkspaceCoordinator>.Instance, host,
+            new SkipAllChoicePrompt(), hasher);
+
+        var opened = await coordinator.OpenAsync(path, null);
+        opened.Ok.Should().BeTrue(opened.Message);
+        var saved = await coordinator.SaveCoreAsync();
+        saved.Ok.Should().BeTrue(saved.Message);
+
+        var reloaded = store.Load(path).Document!;
+        reloaded.Resources.Should().ContainSingle()
+            .Which["id"]!.GetValue<string>().Should().Be(
+                "r2", "失败/未恢复项必须按 Original 保留");
+        reloaded.SessionBindings.Should().ContainSingle()
+            .Which["persistedSourceId"]!.GetValue<string>().Should().Be(persistedFailed);
+    }
+
+    private sealed class ScriptedBindingChoicePrompt(string runtimeSourceId)
+        : IWorkspaceResourceChoicePrompt
+    {
+        public bool Asked { get; private set; }
+
+        public WorkspaceResourceChoiceResult Ask(WorkspaceRestorePlan plan, Window? owner)
+        {
+            Asked = true;
+            var choice = plan.Bindings.Single(
+                b => b.Outcome == WorkspaceLocatorOutcome.Choice);
+            return new WorkspaceResourceChoiceResult([], [
+                new WorkspaceBindingDecision(
+                    choice.Binding.Key, WorkspaceDecisionKind.UseNew, runtimeSourceId),
+            ], false);
+        }
+    }
+
     private sealed class FailingHost : IWorkspaceRecoveryHost
     {
         public bool FailOnCommit { get; set; }
@@ -2143,6 +2543,10 @@ public sealed class WorkspaceCoordinatorTests
         { get; set; }
 
         public IReadOnlyList<WorkspaceLiveSource> LiveSources { get; set; } = [];
+
+        public IReadOnlyList<string> RestoredResourceIds { get; set; } = [];
+
+        public IReadOnlyList<string> RestoredBindingKeys { get; set; } = [];
 
         public Exception? CaptureError { get; set; }
 
@@ -2159,7 +2563,8 @@ public sealed class WorkspaceCoordinatorTests
             WorkspaceDecisionSet decisions, CancellationToken ct)
         {
             StageCalls++;
-            return Task.FromResult(new WorkspaceStagedSession(null, null, []));
+            return Task.FromResult(new WorkspaceStagedSession(
+                null, null, [], null, RestoredResourceIds, RestoredBindingKeys));
         }
 
         public void Commit(WorkspaceStagedSession staged)

@@ -156,6 +156,8 @@ public class AppHostBuilderTests
                 "生产壳必须注入资源恢复提示，否则含缺失资源的工作区会被静默按取消处理");
             shell.WorkspaceRuntime.RecoveryHost.Should().NotBeNull();
             shell.WorkspaceRuntime.ContentHasher.Should().NotBeNull();
+            shell.TraceSessionRegistry.Should().NotBeNull(
+                "Trace 源变化是工作区脏源；漏注入时关闭保存不会提示，源引用会丢失");
         });
     }
 

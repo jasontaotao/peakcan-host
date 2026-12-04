@@ -5,6 +5,7 @@ using AvalonDock.Controls;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using PeakCan.Host.App.Services;
+using PeakCan.Host.App.Services.Trace;
 using PeakCan.Host.App.Services.Ui;
 using PeakCan.Host.App.ViewModels;
 using PeakCan.Host.App.Views;
@@ -55,6 +56,13 @@ public partial class AppShell
     public WorkspaceRuntimeServices? WorkspaceRuntime { get; set; }
 
     /// <summary>
+    /// 9b 最终修复：Trace 会话源集合变化要进入工作区脏判定。生产组合根注入
+    /// DI 单例 registry；null 时（legacy/测试壳）不订阅——只有当前工作区有
+    /// recovery host 时才会有资源被捕获，未注入不会静默丢数据。
+    /// </summary>
+    public ITraceSessionRegistry? TraceSessionRegistry { get; set; }
+
+    /// <summary>
     /// 浮动窗口恢复用的显示器 WorkArea 来源。生产组合根注入
     /// <see cref="WpfWorkspaceScreenGeometry"/>；null = 测试/设计器路径不夹取。
     /// 漏注入不会编译错，但显示器断开后恢复的浮动窗可能落在屏幕外。
@@ -76,6 +84,10 @@ public partial class AppShell
     private WorkspaceImportService? _workspaceImport;
     private WorkspaceShellAdapter? _workspaceAdapter;
     private readonly WorkspaceSession _workspaceSession = new();
+
+    // 9b 脏源订阅：registry/Replay VM 都是 DI 单例，必须能退订，避免壳泄漏。
+    private ITraceSessionRegistry? _dirtyTraceRegistry;
+    private ReplayViewModel? _dirtyReplayViewModel;
 
     /// <summary>
     /// 批量拆除期间为 true：关闭一个视图会改变停靠树的选中项，壳的
@@ -150,10 +162,50 @@ public partial class AppShell
             };
         }
 
+        // 9b I4：Trace/Replay 的 live 源变化也必须算工作区变化。否则用户加载/卸载
+        // 源后工作区仍显示“干净”，关闭时不提示保存，下一次打开丢失源引用。
+        if (TraceSessionRegistry is { } registry)
+        {
+            _dirtyTraceRegistry = registry;
+            registry.SourcesChanged += OnTraceSourcesChanged;
+        }
+
+        if (DataContext is AppShellViewModel liveVm)
+        {
+            _dirtyReplayViewModel = liveVm.ReplayViewModel;
+            _dirtyReplayViewModel.PropertyChanged += OnReplayViewModelPropertyChanged;
+        }
+
         // Task 15：工作区菜单命令只发意图；分发与 MRU 刷新统一在壳里做，
         // 身份只在协调器写盘成功后由 Session.CurrentPath 回读。
         if (DataContext is AppShellViewModel shellVm)
             shellVm.WorkspaceCommandRequested += OnWorkspaceCommandRequested;
+    }
+
+    /// <summary>Trace 会话源集合变化：把工作区标记为有未保存修改。</summary>
+    private void OnTraceSourcesChanged() => WorkspaceCoordinator?.MarkLayoutDirty();
+
+    /// <summary>Replay 载入/清空文件同样改变工作区资源投影。</summary>
+    private void OnReplayViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(ReplayViewModel.LoadedFilePath))
+            WorkspaceCoordinator?.MarkLayoutDirty();
+    }
+
+    /// <summary>退订单例上的脏源事件（壳销毁/重建时必须调用，避免委托链泄漏）。</summary>
+    private void UnwireLiveSourceDirtyTracking()
+    {
+        if (_dirtyTraceRegistry is not null)
+        {
+            _dirtyTraceRegistry.SourcesChanged -= OnTraceSourcesChanged;
+            _dirtyTraceRegistry = null;
+        }
+
+        if (_dirtyReplayViewModel is not null)
+        {
+            _dirtyReplayViewModel.PropertyChanged -= OnReplayViewModelPropertyChanged;
+            _dirtyReplayViewModel = null;
+        }
     }
 
     /// <summary>骨架整体替换后重挂标题/脏标记/激活订阅，并清掉指向旧树的运行时槽位。</summary>

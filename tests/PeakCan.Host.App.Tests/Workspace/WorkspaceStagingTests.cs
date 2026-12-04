@@ -14,6 +14,7 @@ using PeakCan.HIL.Core;
 using PeakCan.Host.Core.Replay;
 using PeakCan.Host.Core.Services;
 using Xunit;
+using static PeakCan.Host.App.Tests.Workspace.WorkspaceTestData;
 
 namespace PeakCan.Host.App.Tests.Workspace;
 
@@ -504,6 +505,50 @@ public sealed class WorkspaceStagingTests : IDisposable
     }
 
     [Fact]
+    public async Task StageAsync_Partial_Bundle_Leaves_Resource_Original_When_A_Binding_Is_Unrestored()
+    {
+        // 资源级 restored 只有在全部 staged binding 都成功时成立：否则之后
+        // 卸载唯一成功源会写出 binding 指向不存在资源的悬空文档。
+        var asc = Asc("partial.asc");
+        var missing = Path.Combine(_dir, "partial-gone.asc");
+        var (service, library, _) = MakeService();
+        var dto = Bundle(asc, "bundle-A");
+        dto.Sources.Add(new BundleSourceDto { SourceId = "bundle-B", Path = missing });
+        var bundlePath = Path.Combine(_dir, "partial.tmtrace");
+        library.Save(dto, bundlePath);
+
+        var b1 = new WorkspaceSessionBinding(
+            "r1", "v", WorkspaceSourceDomain.TraceViewer, "TraceViewer",
+            "src:11111111-1111-1111-1111-111111111111", "bundle-A",
+            null, null, null, null, null, new());
+        var b2 = new WorkspaceSessionBinding(
+            "r1", "v", WorkspaceSourceDomain.TraceViewer, "TraceViewer",
+            "src:22222222-2222-2222-2222-222222222222", "bundle-B",
+            null, null, null, null, null, new());
+        var plan = NewPlan(b1, b2);
+        var inspection = new WorkspaceRecoveryInspection(
+            new Dictionary<string, IReadOnlyList<WorkspaceLocatorCandidate>>(),
+            new Dictionary<string, TraceSessionBundleDto> { ["r1"] = dto },
+            new Dictionary<string, string> { ["r1"] = bundlePath },
+            new Dictionary<string, WorkspaceResourceKind>
+            {
+                ["r1"] = WorkspaceResourceKind.Tmtrace,
+            });
+        var host = new WorkspaceRecoveryHost(
+            service, MakeReplay(), library, new Sha256WorkspaceContentHasher());
+
+        var staged = await host.StageAsync(
+            inspection, plan, WorkspaceDecisionSet.Empty, CancellationToken.None);
+
+        staged.RestoredBindingKeys.Should().Contain(b1.Key);
+        staged.RestoredBindingKeys.Should().NotContain(b2.Key);
+        staged.RestoredResourceIds.Should().BeEmpty(
+            "只要还有未恢复 binding，资源必须留在 Original 底座");
+        staged.Trace.Should().NotBeNull();
+        staged.Dispose();
+    }
+
+    [Fact]
     public void Replay_Commit_Resyncs_Mirror_State_To_New_Service()
     {
         var replay = MakeReplay();
@@ -646,10 +691,184 @@ public sealed class WorkspaceStagingTests : IDisposable
             "旧源必须仍在 live registry 中可用，不能被回滚提前释放");
     }
 
+    [Fact]
+    public async Task Raw_Asc_Workspace_Roundtrips_Through_Real_Trace_Session()
+    {
+        // C1 端到端：生产捕获记录 raw .asc（不是 .tmtrace）。保存 → 清空 live
+        // 会话 → 全新 service/host 打开同一文档，必须恢复源而不是停在 Unresolved。
+        var asc = Asc("raw-e2e.asc");
+        var liveRegistry = new TraceSessionRegistry(
+            Substitute.For<ITracePalette>(), NullLoggerFactory.Instance);
+        var (service, library, _) = MakeService(liveRegistry);
+        await liveRegistry.LoadAsync(asc);
+        var hasher = new Sha256WorkspaceContentHasher();
+        var host = new WorkspaceRecoveryHost(service, MakeReplay(), library, hasher);
+        var captured = await host.CaptureLiveSourcesAsync(CancellationToken.None);
+        captured.Should().ContainSingle()
+            .Which.BundleSourceId.Should().BeNull("raw 源没有 bundle 身份");
+
+        var store = new WorkspaceStore(new WorkspaceFileStore());
+        var workspacePath = Path.Combine(_dir, "raw-ws.pcworkspace.json");
+        store.Save(DocumentWithState("""{"zoom":1}"""), workspacePath).Ok.Should().BeTrue();
+        var shell = new TestWorkspaceShellAdapter();
+        shell.Views.AddRange([
+            new WorkspaceLiveView("trace", "trace", ViewInstanceState.Visible),
+            new WorkspaceLiveView("traceviewer", "traceviewer", ViewInstanceState.Visible),
+        ]);
+        var coordinator = new WorkspaceCoordinator(
+            store, new ImmediateLoader(store), new WorkspaceViewRegistry(),
+            new WorkspaceViewStateCodecRegistry(), new WorkspaceSession(), shell,
+            new AlwaysSavePrompt(), new RecordingRecent(),
+            NullLogger<WorkspaceCoordinator>.Instance, host,
+            new NeverAskedChoicePrompt(), hasher);
+
+        (await coordinator.OpenAsync(workspacePath, null)).Ok.Should().BeTrue();
+        var saved = await coordinator.SaveCoreAsync();
+        saved.Ok.Should().BeTrue(saved.Message);
+        var savedDocument = store.Load(workspacePath).Document!;
+        savedDocument.Resources.Should().ContainSingle()
+            .Which["kind"]!.GetValue<string>().Should().Be("asc");
+
+        // 模拟重启：旧 live 会话彻底消失。
+        foreach (var source in liveRegistry.Sources.ToList())
+            await liveRegistry.UnloadAsync(source.SourceId);
+        liveRegistry.Sources.Should().BeEmpty();
+
+        var freshRegistry = new TraceSessionRegistry(
+            Substitute.For<ITracePalette>(), NullLoggerFactory.Instance);
+        var (freshService, freshLibrary, _) = MakeService(freshRegistry);
+        var freshHost = new WorkspaceRecoveryHost(
+            freshService, MakeReplay(), freshLibrary, hasher);
+        var freshShell = new TestWorkspaceShellAdapter();
+        freshShell.Views.AddRange([
+            new WorkspaceLiveView("trace", "trace", ViewInstanceState.Visible),
+            new WorkspaceLiveView("traceviewer", "traceviewer", ViewInstanceState.Visible),
+        ]);
+        var freshCoordinator = new WorkspaceCoordinator(
+            store, new ImmediateLoader(store), new WorkspaceViewRegistry(),
+            new WorkspaceViewStateCodecRegistry(), new WorkspaceSession(), freshShell,
+            new AlwaysSavePrompt(), new RecordingRecent(),
+            NullLogger<WorkspaceCoordinator>.Instance, freshHost,
+            new NeverAskedChoicePrompt(), hasher);
+
+        var opened = await freshCoordinator.OpenAsync(workspacePath, null);
+
+        opened.Ok.Should().BeTrue(opened.Message);
+        opened.Warnings.Should().NotContain(w =>
+            w.StartsWith("BundleMissing", StringComparison.Ordinal)
+            || w.Contains("Unresolved", StringComparison.Ordinal));
+        freshService.Sources.Should().ContainSingle("raw ASC 必须被真实加载");
+        var restored = freshService.Sources[0];
+        restored.Path.Should().Be(Path.GetFullPath(asc));
+        restored.DisplayName.Should().Be("raw-e2e");
+        freshService.MasterSourceId.Should().Be(
+            restored.SourceId, "raw 恢复以首个成功加载源为 master");
+        freshService.WatchedSignals.Should().BeEmpty("raw 恢复没有 bundle watch 数据");
+        freshService.SignalGroups.Should().BeEmpty("raw 恢复没有 bundle group 数据");
+    }
+
+    [Fact]
+    public async Task Raw_Asc_Missing_Relocate_Restores_New_Copy_And_Keeps_Identity()
+    {
+        // C1 回归：缺失 raw 文件 Relocate 到现存副本后必须真实恢复，稳定身份不变。
+        const string persisted = "src:11111111-1111-1111-1111-111111111111";
+        const string staleFp = "sha256:" + "0000000000000000000000000000000000000000000000000000000000000000";
+        var copy = Asc("relocated.asc");
+        var hasher = new Sha256WorkspaceContentHasher();
+        var fingerprint = await hasher.ComputeAsync(copy);
+
+        var store = new WorkspaceStore(new WorkspaceFileStore());
+        var workspacePath = Path.Combine(_dir, "relocate-ws.pcworkspace.json");
+        var document = DocumentWithState("""{"zoom":1}""") with
+        {
+            Resources = new JsonArray(new JsonObject
+            {
+                ["id"] = "r1", ["kind"] = "asc", ["path"] = "missing.asc",
+                ["pathKind"] = "relative", ["fingerprint"] = staleFp,
+            }),
+            SessionBindings = new JsonArray(new JsonObject
+            {
+                ["resourceId"] = "r1", ["viewInstance"] = "traceviewer",
+                ["sourceDomain"] = "TraceViewer",
+                ["persistedSourceId"] = persisted,
+                ["sourceFingerprint"] = staleFp,
+            }),
+        };
+        store.Save(document, workspacePath).Ok.Should().BeTrue();
+
+        var liveRegistry = new TraceSessionRegistry(
+            Substitute.For<ITracePalette>(), NullLoggerFactory.Instance);
+        var (service, library, _) = MakeService(liveRegistry);
+        var host = new WorkspaceRecoveryHost(service, MakeReplay(), library, hasher);
+        var shell = new TestWorkspaceShellAdapter();
+        shell.Views.AddRange([
+            new WorkspaceLiveView("trace", "trace", ViewInstanceState.Visible),
+            new WorkspaceLiveView("traceviewer", "traceviewer", ViewInstanceState.Visible),
+        ]);
+        var coordinator = new WorkspaceCoordinator(
+            store, new ImmediateLoader(store), new WorkspaceViewRegistry(),
+            new WorkspaceViewStateCodecRegistry(), new WorkspaceSession(), shell,
+            new AlwaysSavePrompt(), new RecordingRecent(),
+            NullLogger<WorkspaceCoordinator>.Instance, host,
+            new ScriptedRelocateChoicePrompt("r1", copy), hasher);
+
+        var opened = await coordinator.OpenAsync(workspacePath, null);
+
+        opened.Ok.Should().BeTrue(opened.Message);
+        opened.Warnings.Should().NotContain(w =>
+            w.StartsWith("BundleMissing", StringComparison.Ordinal));
+        service.Sources.Should().ContainSingle();
+        service.Sources[0].Path.Should().Be(Path.GetFullPath(copy));
+        service.MasterSourceId.Should().Be(service.Sources[0].SourceId);
+        coordinator.Session.IsDirty.Should().BeTrue("Relocate 改写了 locator，需保存落盘");
+
+        var saved = await coordinator.SaveCoreAsync();
+        saved.Ok.Should().BeTrue(saved.Message);
+        var reloaded = store.Load(workspacePath).Document!;
+        var binding = reloaded.SessionBindings.Should().ContainSingle().Subject;
+        binding["persistedSourceId"]!.GetValue<string>().Should().Be(
+            persisted, "Relocate 不迁移稳定身份");
+        binding["sourceFingerprint"]!.GetValue<string>().Should().Be(fingerprint);
+        var resource = reloaded.Resources.Should().ContainSingle().Subject;
+        Path.GetFullPath(Path.Combine(
+                Path.GetDirectoryName(workspacePath)!,
+                resource["path"]!.GetValue<string>()))
+            .Should().Be(Path.GetFullPath(copy));
+    }
+
+    [Fact]
+    public async Task CaptureLiveSources_Emits_BundleSourceId_For_Bundle_Loaded_Sources()
+    {
+        // I1 宿主侧：bundle 加载源必须把 bundle 内 source id 带进 live 捕获。
+        var asc = Asc("bundle-id.asc");
+        var (service, library, bundlePath) = MakeService();
+        library.Save(Bundle(asc, "bundle-A"), bundlePath);
+        var staging = await service.StageSessionAsync(bundlePath);
+        service.CommitStaged(staging);
+
+        var runtimeId = service.Sources.Single().SourceId;
+        service.GetBundleSourceId(runtimeId).Should().Be("bundle-A");
+
+        var host = new WorkspaceRecoveryHost(
+            service, MakeReplay(), library, new Sha256WorkspaceContentHasher());
+        var live = await host.CaptureLiveSourcesAsync(CancellationToken.None);
+
+        live.Should().ContainSingle()
+            .Which.BundleSourceId.Should().Be("bundle-A");
+    }
+
     private sealed class NeverAskedChoicePrompt : IWorkspaceResourceChoicePrompt
     {
         public WorkspaceResourceChoiceResult Ask(WorkspaceRestorePlan plan, System.Windows.Window? owner)
             => throw new InvalidOperationException("plan must not require decisions");
+    }
+
+    private sealed class ScriptedRelocateChoicePrompt(string resourceId, string newPath)
+        : IWorkspaceResourceChoicePrompt
+    {
+        public WorkspaceResourceChoiceResult Ask(WorkspaceRestorePlan plan, System.Windows.Window? owner)
+            => new([new WorkspaceResourceDecision(
+                resourceId, WorkspaceDecisionKind.Relocate, newPath)], [], false);
     }
 
     private sealed class SpyRegistry(ITraceSessionRegistry inner) : ITraceSessionRegistry

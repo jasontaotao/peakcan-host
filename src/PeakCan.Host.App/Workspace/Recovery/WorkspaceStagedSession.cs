@@ -8,12 +8,16 @@ public sealed class WorkspaceStagedSession : IDisposable
 {
     internal WorkspaceStagedSession(
         TraceSessionStaging? trace, ReplayStaging? replay, IReadOnlyList<string> warnings,
-        IReadOnlyList<WorkspaceSessionBinding>? bindings = null)
+        IReadOnlyList<WorkspaceSessionBinding>? bindings = null,
+        IReadOnlyList<string>? restoredResourceIds = null,
+        IReadOnlyList<string>? restoredBindingKeys = null)
     {
         Trace = trace;
         Replay = replay;
         Warnings = warnings;
         Bindings = bindings ?? [];
+        RestoredResourceIds = restoredResourceIds ?? [];
+        RestoredBindingKeys = restoredBindingKeys ?? [];
     }
 
     internal TraceSessionStaging? Trace { get; }
@@ -24,6 +28,15 @@ public sealed class WorkspaceStagedSession : IDisposable
 
     /// <summary>本次 staging 依据的 binding 列表；供 Task 7 的保存投影使用。</summary>
     public IReadOnlyList<WorkspaceSessionBinding> Bindings { get; }
+
+    /// <summary>
+    /// 本次 staging 真正恢复成功的资源 id。保存 overlay 只对**未**恢复项保留
+    /// Original：已恢复项归 live 投影所有，用户移除后不得在下次保存时复活。
+    /// </summary>
+    public IReadOnlyList<string> RestoredResourceIds { get; }
+
+    /// <summary>本次 staging 真正恢复成功的 binding key（同 Key 口径）。</summary>
+    public IReadOnlyList<string> RestoredBindingKeys { get; }
 
     public void Dispose()
     {

@@ -143,6 +143,13 @@ public class AppLifecycleShutdownTests : IDisposable
         public Task<TraceSessionStaging> StageSessionAsync(string path, CancellationToken ct = default) =>
             _inner.StageSessionAsync(path, ct);
 
+        public Task<TraceSessionStaging> StageSourcesAsync(
+            IReadOnlyList<string> paths, CancellationToken ct = default) =>
+            _inner.StageSourcesAsync(paths, ct);
+
+        public string? GetBundleSourceId(string runtimeSourceId) =>
+            _inner.GetBundleSourceId(runtimeSourceId);
+
         public void CommitStaged(TraceSessionStaging staging) => _inner.CommitStaged(staging);
 
         public void DiscardStaged(TraceSessionStaging staging) => _inner.DiscardStaged(staging);

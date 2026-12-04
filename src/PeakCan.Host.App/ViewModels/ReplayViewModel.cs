@@ -295,6 +295,48 @@ public sealed partial class ReplayViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>
+    /// Task 9b 最终修复：把原始 ASC/BLF 文件加载进一个全新的
+    /// <see cref="IReplayService"/> 实例（工作区 raw 源恢复）。staging 期间
+    /// live 服务不受影响；调用方必须先 <see cref="CommitStaged"/> 或
+    /// <see cref="DiscardStaged"/>。合成 DTO 只用于携带源路径，
+    /// <see cref="CommitStaged"/> 不消费 DTO 的播放状态。
+    /// </summary>
+    internal async Task<ReplayStaging> StageFileAsync(
+        string path, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(path);
+        var factory = StagingServiceFactory
+                      ?? throw new InvalidOperationException(
+                          "Replay staging factory 未配置；禁止复用 live IReplayService 加载");
+        var service = factory();
+
+        try
+        {
+            await service.LoadAsync(path, ct).ConfigureAwait(true);
+            // 合成 DTO：源路径是唯一有意义的字段；播放状态由 live 服务默认值重置。
+            var dto = new TraceSessionBundleDto
+            {
+                Sources =
+                [
+                    new BundleSourceDto
+                    {
+                        SourceId = "replay",
+                        DisplayName = Path.GetFileNameWithoutExtension(path),
+                        Path = path,
+                    },
+                ],
+            };
+            return new ReplayStaging(service, dto, path);
+        }
+        catch
+        {
+            // 失败路径不得把新建的隔离服务留给 GC（它可能持有解析出的帧缓冲）。
+            (service as IDisposable)?.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>
     /// 零加载提交：停掉旧服务、退订旧事件、换入 staging 服务并只订阅一次。
     /// staging 服务已由 <see cref="StageReplayAsync"/> 加载完成。
     /// </summary>
