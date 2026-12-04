@@ -22,7 +22,10 @@ public sealed record LegacyImportContext(
 public sealed record LegacyImportResult(
     WorkspaceDocument Document, IReadOnlyList<string> Warnings);
 
-/// <summary>旧布局无法映射为工作区文档。只在输入结构/版本非法时抛出，不做静默降级。</summary>
+/// <summary>
+/// 旧布局无法映射为工作区文档。版本、顶层 JSON 结构或 instanceTypes 损坏时抛出；
+/// `dockLayout` 严格解析失败不抛出——先尝试宽松归一化，仍不可读则降级为空停靠树并告警。
+/// </summary>
 public sealed class LegacyImportException : Exception
 {
     public LegacyImportException(WorkspaceLoadError error, string message) : base(message)
