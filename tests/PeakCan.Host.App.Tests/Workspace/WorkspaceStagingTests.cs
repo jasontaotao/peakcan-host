@@ -115,23 +115,133 @@ public sealed class WorkspaceStagingTests : IDisposable
     [Fact]
     public async Task Staging_And_Commit_Migrate_Ids_And_Keep_Live_Untouched_Until_Commit()
     {
-        var asc = Asc("a.asc");
+        var ascA = Asc("a.asc");
+        var ascB = Asc("b.asc");
+        var ascC = Asc("c.asc");
         var (service, library, bundlePath) = MakeService();
-        library.Save(Bundle(asc), bundlePath);
+        // 两个被 watch/group 引用的源 + 一个只加载、不参与引用的源。
+        library.Save(
+            new TraceSessionBundleDto
+            {
+                Sources =
+                [
+                    new BundleSourceDto { SourceId = "bundle-master", Path = ascA, DisplayName = "A" },
+                    new BundleSourceDto { SourceId = "bundle-other", Path = ascB, DisplayName = "B" },
+                    new BundleSourceDto { SourceId = "bundle-unref", Path = ascC, DisplayName = "C" },
+                ],
+                Playback = new BundlePlaybackDto { MasterSourceId = "bundle-master" },
+                WatchedSignals =
+                [
+                    new BundleWatchedSignalDto
+                    { CanIdHex = "0x100", SignalName = "RPM", SourceId = "bundle-master" },
+                    new BundleWatchedSignalDto
+                    { CanIdHex = "0x101", SignalName = "Temp", SourceId = "bundle-other" },
+                ],
+                Groups =
+                [
+                    new BundleGroupDto
+                    {
+                        Id = "g1",
+                        SignalKeys =
+                        [
+                            "0x100.RPM.bundle-master",
+                            "0x101.Temp.bundle-other",
+                        ],
+                    },
+                ],
+            },
+            bundlePath);
 
         var staging = await service.StageSessionAsync(bundlePath);
 
         service.Sources.Should().BeEmpty("staging 期间 live 会话不变");
-        staging.MigratedMasterSourceId.Should().NotBeNull();
-        staging.WatchedSignals.Single().SourceId.Should().Be(staging.MigratedMasterSourceId);
-        staging.SignalGroups.Single().SignalKeys.Single().Should()
-            .EndWith("." + staging.MigratedMasterSourceId);
+        var map = staging.BundleToRuntimeSourceIds;
+        map.Should().HaveCount(3, "三个 bundle 源都必须真实加载并记账");
+        var loadedIds = staging.Registry.Sources.Select(s => s.SourceId).ToList();
+        loadedIds.Should().HaveCount(3);
+        map.Values.Should().OnlyContain(id => loadedIds.Contains(id),
+            "映射值必须是 registry 真实加载出的 source id");
+
+        var master = map["bundle-master"];
+        var other = map["bundle-other"];
+        var unref = map["bundle-unref"];
+        master.Should().NotBe("bundle-master");
+        staging.MigratedMasterSourceId.Should().Be(master);
+        staging.WatchedSignals.Select(w => w.SourceId).Should().Equal(master, other);
+        staging.WatchedSignals.Should().HaveCount(2);
+        staging.SignalGroups.Single().SignalKeys.Should().Equal(
+            $"0x100.RPM.{master}", $"0x101.Temp.{other}");
+        staging.WatchedSignals.Select(w => w.SourceId).Should().NotContain(unref,
+            "未被引用的源不得凭空出现在 watch 列表");
+        staging.SignalGroups.Single().SignalKeys.Should().NotContain(
+            key => key.EndsWith("." + unref, StringComparison.Ordinal));
+
+        var stagedWatched = staging.WatchedSignals
+            .Select(w => (w.CanIdHex, w.SignalName, w.SourceId)).ToList();
+        var stagedGroupIds = staging.SignalGroups.Select(g => g.Id).ToList();
+        var stagedGroupKeys = staging.SignalGroups.Single().SignalKeys.ToList();
 
         service.CommitStaged(staging);
 
-        service.Sources.Should().ContainSingle();
-        service.MasterSourceId.Should().Be(staging.MigratedMasterSourceId);
-        service.WatchedSignals.Single().SourceId.Should().Be(staging.MigratedMasterSourceId);
+        service.Sources.Should().HaveCount(3);
+        service.Sources.Select(s => s.SourceId).Should().BeEquivalentTo(loadedIds);
+        service.MasterSourceId.Should().Be(master);
+        service.WatchedSignals.Select(w => (w.CanIdHex, w.SignalName, w.SourceId))
+            .Should().Equal(stagedWatched);
+        service.SignalGroups.Select(g => g.Id).Should().Equal(stagedGroupIds);
+        service.SignalGroups.Single().SignalKeys.Should().Equal(stagedGroupKeys);
+    }
+
+    [Fact]
+    public async Task Trace_SourceId_Map_Roundtrips()
+    {
+        var ascA = Asc("map-a.asc");
+        var ascB = Asc("map-b.asc");
+        var (service, library, bundlePath) = MakeService();
+        library.Save(
+            new TraceSessionBundleDto
+            {
+                Sources =
+                [
+                    new BundleSourceDto { SourceId = "bundle-A", Path = ascA },
+                    new BundleSourceDto { SourceId = "bundle-B", Path = ascB },
+                ],
+                Playback = new BundlePlaybackDto { MasterSourceId = "bundle-A" },
+                WatchedSignals =
+                [
+                    new BundleWatchedSignalDto
+                    { CanIdHex = "0x100", SignalName = "RPM", SourceId = "bundle-A" },
+                    new BundleWatchedSignalDto
+                    { CanIdHex = "0x101", SignalName = "Temp", SourceId = "bundle-B" },
+                ],
+                Groups =
+                [
+                    new BundleGroupDto
+                    {
+                        Id = "g1",
+                        SignalKeys = ["0x100.RPM.bundle-A", "0x101.Temp.bundle-B"],
+                    },
+                ],
+            },
+            bundlePath);
+
+        var staging = await service.StageSessionAsync(bundlePath);
+
+        var map = staging.BundleToRuntimeSourceIds;
+        map.Keys.Should().BeEquivalentTo(["bundle-A", "bundle-B"]);
+        var loadedIds = staging.Registry.Sources
+            .Select(s => s.SourceId).ToHashSet(StringComparer.Ordinal);
+        loadedIds.Should().HaveCount(2, "staging registry 必须真实加载两个源");
+        map.Values.Should().OnlyContain(id => loadedIds.Contains(id),
+            "BundleToRuntimeSourceIds 的值必须是真实加载 id");
+        map.Values.Should().NotContain("bundle-A");
+        map.Values.Should().NotContain("bundle-B");
+
+        var expected = map.ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
+        service.CommitStaged(staging);
+
+        service.Sources.Select(s => s.SourceId).Should().BeEquivalentTo(expected.Values,
+            "commit 后真实源 id 必须与 staging 映射一一对应（roundtrip）");
     }
 
     [Fact]

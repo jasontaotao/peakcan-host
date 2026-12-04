@@ -874,6 +874,7 @@ public sealed class WorkspaceCoordinator
             var workingDocument = load.Document;
             var decisionWarnings = new List<string>();
             var migrationApplied = false;
+            var locatorApplied = false;
 
             if (load.Document.Resources.Count > 0 || load.Document.SessionBindings.Count > 0)
             {
@@ -1023,6 +1024,19 @@ public sealed class WorkspaceCoordinator
                             decisionWarnings.Add("SharedEvidenceNotMigrated");
                     }
 
+                    // Relocate/UseNew 只改 locator（resources[].path/pathKind/fingerprint
+                    // 与引用该资源的 binding sourceFingerprint），不迁移稳定身份。
+                    // 必须同样在 teardown 之前完成；任一步失败都在副本前中止，
+                    // 由下方 catch 转成结构化失败，绝不会半更新。
+                    if (decisions.Resources.Any(d => d.Kind
+                            is WorkspaceDecisionKind.Relocate or WorkspaceDecisionKind.UseNew))
+                    {
+                        workingDocument = await ApplyResourceLocatorUpdatesAsync(
+                            workingDocument, decisions.Resources, path, token.LinkedToken)
+                            .ConfigureAwait(true);
+                        locatorApplied = true;
+                    }
+
                     State = WorkspaceOperation.Preparing;
                 }
                 catch (OperationCanceledException)
@@ -1138,9 +1152,10 @@ public sealed class WorkspaceCoordinator
             _currentDocument = workingDocument;
             _partialRestore = false;
             _session.SetWorkspace(path);
-            // UseAsNew 迁移改变了文件身份，成功打开后必须保持脏：下一次保存才落盘。
-            // 放在身份 commit 之后、且只在确有迁移时调用一次（teardown 失败不置脏）。
-            if (migrationApplied) _session.MarkDirty();
+            // UseAsNew 迁移或 UseNew/Relocate locator 更新改变了文件内容，成功打开后
+            // 必须保持脏：下一次保存才落盘。放在身份 commit 之后、且只在确有变更时
+            // 调用一次（teardown 失败不置脏）。
+            if (migrationApplied || locatorApplied) _session.MarkDirty();
             RecordRecent(path);
             CaptureOverlayOriginal(workingDocument);
             return new WorkspaceOpenResult(true, null, null, warnings, path);
@@ -2111,6 +2126,100 @@ public sealed class WorkspaceCoordinator
             _logger.LogWarning(ex, "workspace resource choice prompt failed; treating as cancel");
             return WorkspaceResourceChoiceResult.Cancel();
         }
+    }
+
+    /// <summary>
+    /// 把 Relocate/UseNew 决策写回工作文档的 locator：解析新路径并计算指纹，
+    /// 更新引用的 resources[] 条目（path/pathKind/fingerprint）和对应 binding 的
+    /// sourceFingerprint。身份字段（资源 id、persistedSourceId、bundleSourceId）与
+    /// 未知字段一律保留。全部计算成功后才在深拷贝上一次性替换；任何失败都在
+    /// 触碰文档之前抛出，由调用方转成结构化失败（绝不半更新）。
+    /// </summary>
+    private async Task<WorkspaceDocument> ApplyResourceLocatorUpdatesAsync(
+        WorkspaceDocument document,
+        IReadOnlyList<WorkspaceResourceDecision> decisions,
+        string workspacePath,
+        CancellationToken ct)
+    {
+        var updates = decisions
+            .Where(d => d.Kind is WorkspaceDecisionKind.Relocate or WorkspaceDecisionKind.UseNew)
+            .ToList();
+        if (updates.Count == 0) return document;
+
+        var hasher = _contentHasher
+            ?? throw new InvalidOperationException("内容哈希器未配置，无法更新资源 locator");
+        var dir = Path.GetDirectoryName(Path.GetFullPath(workspacePath)) ?? ".";
+
+        // 第一遍只做解析与哈希，不碰文档副本：所有决策都成功才进入第二遍。
+        var locators = new Dictionary<string, (string Path, string PathKind, string Fingerprint)>(
+            StringComparer.Ordinal);
+        foreach (var decision in updates)
+        {
+            ct.ThrowIfCancellationRequested();
+            var newPath = decision.NewPath;
+            if (string.IsNullOrWhiteSpace(newPath))
+                throw new InvalidOperationException($"resource '{decision.ResourceId}' requires NewPath");
+
+            var absolute = Path.IsPathFullyQualified(newPath)
+                ? Path.GetFullPath(newPath)
+                : Path.GetFullPath(Path.Combine(dir, newPath));
+            var fingerprint = await hasher.ComputeAsync(absolute, ct).ConfigureAwait(true);
+            if (fingerprint is null)
+                throw new FileNotFoundException($"资源文件不存在：{absolute}", absolute);
+
+            // 与保存投影同口径：同卷存 relative（相对工作区目录），跨卷存 absolute。
+            var sameVolume = string.Equals(
+                Path.GetPathRoot(absolute), Path.GetPathRoot(dir),
+                StringComparison.OrdinalIgnoreCase);
+            locators[decision.ResourceId] = sameVolume
+                ? (Path.GetRelativePath(dir, absolute), "relative", fingerprint)
+                : (absolute, "absolute", fingerprint);
+        }
+
+        var resources = new JsonArray();
+        var appliedResources = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var node in document.Resources)
+        {
+            if (node is JsonObject resource
+                && resource["id"] is JsonValue idValue
+                && idValue.TryGetValue<string>(out var id)
+                && locators.TryGetValue(id, out var locator))
+            {
+                var updated = (JsonObject)resource.DeepClone();
+                updated["path"] = locator.Path;
+                updated["pathKind"] = locator.PathKind;
+                updated["fingerprint"] = locator.Fingerprint;
+                resources.Add(updated);
+                appliedResources.Add(id);
+            }
+            else
+            {
+                resources.Add(node?.DeepClone());
+            }
+        }
+
+        if (appliedResources.Count != locators.Count)
+            throw new InvalidOperationException("资源决策引用了工作文档中不存在的资源");
+
+        var bindings = new JsonArray();
+        foreach (var node in document.SessionBindings)
+        {
+            if (node is JsonObject binding
+                && binding["resourceId"] is JsonValue resourceValue
+                && resourceValue.TryGetValue<string>(out var resourceId)
+                && locators.TryGetValue(resourceId, out var locator))
+            {
+                var updated = (JsonObject)binding.DeepClone();
+                updated["sourceFingerprint"] = locator.Fingerprint;
+                bindings.Add(updated);
+            }
+            else
+            {
+                bindings.Add(node?.DeepClone());
+            }
+        }
+
+        return document with { Resources = resources, SessionBindings = bindings };
     }
 
     /// <summary>sessionBindings 条目的稳定 key（与 <see cref="WorkspaceSessionBinding.Key"/> 同口径）。</summary>

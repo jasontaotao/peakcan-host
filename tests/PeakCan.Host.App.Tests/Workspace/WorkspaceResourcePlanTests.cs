@@ -149,6 +149,50 @@ public sealed class WorkspaceResourcePlanTests : IDisposable
     }
 
     [Fact]
+    public async Task SameDbc_DifferentInput_DoesNotMatch()
+    {
+        // 硬编码内容 "same-dbc-new" 的 SHA-256：同时验证指纹计算精确性。
+        const string actual =
+            "sha256:c03b35e3562498e5a9dc5b190238b40be45a1fb754754f3a100fc6324642ef11";
+        const string stale = "sha256:" + "1111111111111111111111111111111111111111111111111111111111111111";
+        File("same.dbc", "same-dbc-new");
+        var resource = new WorkspaceResourceEntry(
+            "r1", WorkspaceResourceKind.Dbc, "dbc", "same.dbc", "relative",
+            stale, null, [], new JsonObject());
+        var binding = new WorkspaceSessionBinding(
+            "r1", "trace.viewer", WorkspaceSourceDomain.TraceViewer, "TraceViewer",
+            "src:11111111-1111-1111-1111-111111111111", "bundle-old", stale, 0,
+            null, null, null, new JsonObject());
+        var parse = new WorkspaceResourceParseResult([resource], [binding], [], []);
+        var candidates = new Dictionary<string, IReadOnlyList<WorkspaceLocatorCandidate>>
+        {
+            [binding.Key] =
+                [new WorkspaceLocatorCandidate("runtime-candidate", "bundle-new", actual, 0)],
+        };
+
+        var plan = await WorkspaceRestorePlanner.PlanAsync(
+            parse, Path.Combine(_dir, "ws.pcworkspace.json"),
+            new Sha256WorkspaceContentHasher(), candidates);
+
+        // 同一路径、内容不同 → Changed；实际指纹必须精确等于内容 SHA-256。
+        var status = plan.Resources.Single();
+        status.State.Should().Be(WorkspaceResourceState.Changed);
+        status.ActualFingerprint.Should().Be(actual);
+
+        // bundleSourceId 不同且指纹不同 → 不得 Matched，不得返回候选 id。
+        var located = plan.Bindings.Single();
+        located.Outcome.Should().Be(WorkspaceLocatorOutcome.Unresolved);
+        located.RuntimeSourceId.Should().BeNull();
+        located.CandidateIds.Should().BeEmpty();
+
+        // bundleSourceId 为空时同样不得因同路径/同名而匹配。
+        var locatorless = binding with { BundleSourceId = null };
+        var again = WorkspaceSourceLocator.Locate(locatorless, candidates[binding.Key]);
+        again.Outcome.Should().NotBe(WorkspaceLocatorOutcome.Matched);
+        again.RuntimeSourceId.Should().BeNull();
+    }
+
+    [Fact]
     public async Task Plan_Forces_Unknown_Source_Domain_Unresolved_Even_With_Matching_Candidate()
     {
         const string persisted = "src:11111111-1111-1111-1111-111111111111";
