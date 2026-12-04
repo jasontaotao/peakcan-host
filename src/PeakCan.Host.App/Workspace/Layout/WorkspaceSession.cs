@@ -65,4 +65,10 @@ public sealed class WorkspaceSession
         IsDirty = dirty;
         Revision++;
     }
+
+    /// <summary>
+    /// 分配 workspace 稳定源身份。格式固定 `src:<uuid-D-lowercase>`；
+    /// 只在首次绑定某个源时调用，之后必须复用已有值（spec §4.1）。
+    /// </summary>
+    public string NewPersistedSourceId() => "src:" + Guid.NewGuid().ToString("D");
 }
