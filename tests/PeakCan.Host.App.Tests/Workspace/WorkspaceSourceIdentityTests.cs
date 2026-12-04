@@ -112,4 +112,110 @@ public sealed class WorkspaceSourceIdentityTests
         result.Bindings.Select(b => b.PersistedSourceId).Should().OnlyHaveUniqueItems(
             "同名文件不是同一身份，必须按文件指纹/路径分别分配");
     }
+
+    [Fact]
+    public void Assign_Reuses_By_BundleSourceId_Alone()
+    {
+        var existing = new[]
+        {
+            new WorkspaceSessionBinding(
+                "r1", "trace.viewer", WorkspaceSourceDomain.TraceViewer, "TraceViewer",
+                "src:11111111-1111-1111-1111-111111111111", "bundle-1", null, 0, null, null, null, new()),
+        };
+        var live = new[]
+        {
+            new WorkspaceLiveSource(WorkspaceSourceDomain.TraceViewer, "trace.viewer",
+                "runtime-1", "bundle-1", null, 0, null, null, null),
+        };
+
+        var result = WorkspaceBindingAssigner.Assign(existing, live, () => "src:should-not-be-used");
+
+        result.Bindings.Single().PersistedSourceId.Should().Be(existing[0].PersistedSourceId);
+    }
+
+    [Fact]
+    public void Assign_Reuses_By_Fingerprint_Alone()
+    {
+        var fingerprint = "sha256:" + new string('a', 64);
+        var existing = new[]
+        {
+            new WorkspaceSessionBinding(
+                "r1", "trace.viewer", WorkspaceSourceDomain.TraceViewer, "TraceViewer",
+                "src:11111111-1111-1111-1111-111111111111", null, fingerprint, 0, null, null, null, new()),
+        };
+        var live = new[]
+        {
+            new WorkspaceLiveSource(WorkspaceSourceDomain.TraceViewer, "trace.viewer",
+                "runtime-1", null, fingerprint, 0, null, null, null),
+        };
+
+        var result = WorkspaceBindingAssigner.Assign(existing, live, () => "src:should-not-be-used");
+
+        result.Bindings.Single().PersistedSourceId.Should().Be(existing[0].PersistedSourceId);
+    }
+
+    [Fact]
+    public void Assign_PreferExisting_False_Allocates_New_Ids()
+    {
+        var fingerprint = "sha256:" + new string('a', 64);
+        var existing = new[]
+        {
+            new WorkspaceSessionBinding(
+                "r1", "trace.viewer", WorkspaceSourceDomain.TraceViewer, "TraceViewer",
+                "src:11111111-1111-1111-1111-111111111111", "bundle-1", fingerprint, 0, null, null, null, new()),
+        };
+        var live = new[]
+        {
+            new WorkspaceLiveSource(WorkspaceSourceDomain.TraceViewer, "trace.viewer",
+                "runtime-1", "bundle-1", fingerprint, 0, null, null, null),
+        };
+        var allocated = "src:88888888-8888-8888-8888-888888888888";
+
+        var result = WorkspaceBindingAssigner.Assign(existing, live, () => allocated, preferExisting: false);
+
+        result.Bindings.Single().PersistedSourceId.Should().Be(allocated);
+    }
+
+    [Fact]
+    public void Assign_Duplicate_Key_Reallocates_And_Returns_Warning()
+    {
+        var live = new[]
+        {
+            new WorkspaceLiveSource(WorkspaceSourceDomain.UdsOffline, "uds.logAnalysis",
+                "runtime-a", null, "sha256:" + new string('a', 64), 0, "a.asc", null, null),
+            new WorkspaceLiveSource(WorkspaceSourceDomain.UdsOffline, "uds.logAnalysis",
+                "runtime-b", null, "sha256:" + new string('b', 64), 1, "b.asc", null, null),
+        };
+        var duplicate = "src:66666666-6666-6666-6666-666666666666";
+        var unique = "src:77777777-7777-7777-7777-777777777777";
+        var calls = 0;
+
+        var result = WorkspaceBindingAssigner.Assign(
+            [], live, () => ++calls <= 2 ? duplicate : unique);
+
+        result.Warnings.Should().Contain("DuplicatePersistedSourceKey");
+        result.Bindings.Should().HaveCount(2);
+        result.Bindings.Select(b => b.Key).Should().OnlyHaveUniqueItems();
+        result.RuntimeSourceIds.Should().HaveCount(2);
+        result.RuntimeSourceIds[result.Bindings[0].Key].Should().Be("runtime-a");
+        result.RuntimeSourceIds[result.Bindings[1].Key].Should().Be("runtime-b");
+    }
+
+    [Fact]
+    public void Assign_Duplicate_Key_Still_Duplicate_Throws_With_Key()
+    {
+        var live = new[]
+        {
+            new WorkspaceLiveSource(WorkspaceSourceDomain.UdsOffline, "uds.logAnalysis",
+                "runtime-a", null, null, 0, null, null, null),
+            new WorkspaceLiveSource(WorkspaceSourceDomain.UdsOffline, "uds.logAnalysis",
+                "runtime-b", null, null, 1, null, null, null),
+        };
+        var duplicate = "src:66666666-6666-6666-6666-666666666666";
+
+        var ex = Assert.Throws<InvalidOperationException>(
+            () => WorkspaceBindingAssigner.Assign([], live, () => duplicate));
+
+        ex.Message.Should().Contain($"binding:UdsOffline:{duplicate}");
+    }
 }
