@@ -1,3 +1,5 @@
+using System.Text.Json.Nodes;
+
 namespace PeakCan.Host.App.Workspace.Recovery;
 
 /// <summary>用户在恢复计划上可做的选择（spec §5.2）。</summary>
@@ -95,7 +97,8 @@ public static class WorkspaceDecisionPlanner
             migrations.Add(new WorkspaceBindingMigration(binding.Key, binding with
             {
                 PersistedSourceId = allocateId(),
-                Raw = new(),
+                // 保留原始条目的未知字段（合并底座），迁移不能丢向前兼容数据。
+                Raw = (JsonObject)binding.Raw.DeepClone(),
             }));
         }
 

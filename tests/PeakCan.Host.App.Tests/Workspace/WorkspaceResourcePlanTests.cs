@@ -1,4 +1,5 @@
 using System.IO;
+using System.Text.Json.Nodes;
 using FluentAssertions;
 using PeakCan.Host.App.Workspace.Recovery;
 using Xunit;
@@ -11,7 +12,6 @@ public sealed class WorkspaceResourcePlanTests : IDisposable
     // File("ok.asc") 写入的 "payload" 被判为 Ok；因此这里必须是 "payload"
     // 的真实 SHA-256，否则测试与算法自相矛盾（见任务报告）。
     private const string FpA = "sha256:" + "239f59ed55e737c77147cf55ad0c1b030b6d7ee748a7426952f9b852d5a935e5";
-    private const string FpB = "sha256:" + "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
     private readonly string _dir = Directory.CreateTempSubdirectory().FullName;
 
@@ -76,9 +76,11 @@ public sealed class WorkspaceResourcePlanTests : IDisposable
 
         plan.AffectedViews.Should().ContainSingle(v => v.ViewInstance == "trace.viewer");
         plan.AffectedViews.Single().ResourceIds.Should().Contain("r1");
+        // 计划阶段只读：binding 不得被重写或自动换主源。
+        plan.Bindings.Single().Binding.Should().BeSameAs(parse.Bindings.Single());
+        plan.Bindings.Single().Binding.ResourceId.Should().Be("r1");
         plan.Bindings.Single().Binding.PersistedSourceId.Should()
             .Be("src:11111111-1111-1111-1111-111111111111");
-        plan.Warnings.Should().NotContain(w => w.Contains("auto", StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]
@@ -111,6 +113,77 @@ public sealed class WorkspaceResourcePlanTests : IDisposable
 
         plan.Bindings.Single().Outcome.Should().Be(WorkspaceLocatorOutcome.Unresolved);
         plan.NeedsDecisions.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task Plan_Marks_Empty_Path_Unresolved_With_Warning()
+    {
+        var parse = new WorkspaceResourceParseResult(
+            [Resource("nopath", "", FpA)], [], [], []);
+
+        var plan = await WorkspaceRestorePlanner.PlanAsync(
+            parse, Path.Combine(_dir, "ws.pcworkspace.json"), new Sha256WorkspaceContentHasher(),
+            new Dictionary<string, IReadOnlyList<WorkspaceLocatorCandidate>>());
+
+        var status = plan.Resources.Single();
+        status.State.Should().Be(WorkspaceResourceState.Unresolved);
+        status.ResolvedPath.Should().BeNull();
+        plan.Warnings.Should().Contain("ResourcePathMissing:nopath");
+    }
+
+    [Fact]
+    public async Task Plan_Maps_Hash_Read_Failure_To_Missing_Without_Fingerprint()
+    {
+        File("unreadable.asc");
+        var parse = new WorkspaceResourceParseResult(
+            [Resource("r1", "unreadable.asc", FpA)], [], [], []);
+
+        var plan = await WorkspaceRestorePlanner.PlanAsync(
+            parse, Path.Combine(_dir, "ws.pcworkspace.json"), new ThrowingHasher(),
+            new Dictionary<string, IReadOnlyList<WorkspaceLocatorCandidate>>());
+
+        var status = plan.Resources.Single();
+        status.State.Should().Be(WorkspaceResourceState.Missing);
+        status.ActualFingerprint.Should().BeNull();
+        status.Detail.Should().Be("hash failed");
+    }
+
+    [Fact]
+    public async Task Plan_Forces_Unknown_Source_Domain_Unresolved_Even_With_Matching_Candidate()
+    {
+        const string persisted = "src:11111111-1111-1111-1111-111111111111";
+        var parse = new WorkspaceResourceParseResult(
+            [], [Binding("r1", persisted, domain: WorkspaceSourceDomain.Unknown)], [], []);
+        var candidates = new Dictionary<string, IReadOnlyList<WorkspaceLocatorCandidate>>
+        {
+            ["binding:Unknown:" + persisted] = [new WorkspaceLocatorCandidate("rA", "b1", FpA, 0)],
+        };
+
+        var plan = await WorkspaceRestorePlanner.PlanAsync(
+            parse, Path.Combine(_dir, "ws.pcworkspace.json"), new Sha256WorkspaceContentHasher(),
+            candidates);
+
+        var status = plan.Bindings.Single();
+        status.Outcome.Should().Be(WorkspaceLocatorOutcome.Unresolved);
+        status.RuntimeSourceId.Should().BeNull();
+        status.CandidateIds.Should().BeEmpty();
+        plan.Warnings.Should().Contain(w => w.Contains("UnknownSourceDomain", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Plan_Sync_Forces_Unknown_Source_Domain_Unresolved()
+    {
+        const string persisted = "src:22222222-2222-2222-2222-222222222222";
+        var parsed = new WorkspaceResourceParseResult(
+            [], [Binding(null!, persisted, domain: WorkspaceSourceDomain.Unknown)], [], []);
+        var candidates = new Dictionary<string, IReadOnlyList<WorkspaceLocatorCandidate>>
+        {
+            ["binding:Unknown:" + persisted] = [new WorkspaceLocatorCandidate("rA", "b1", FpA, 0)],
+        };
+
+        var plan = WorkspaceRestorePlanner.Plan(parsed, _dir, candidates);
+
+        plan.Bindings.Single().Outcome.Should().Be(WorkspaceLocatorOutcome.Unresolved);
     }
 
     [Fact]
@@ -195,5 +268,37 @@ public sealed class WorkspaceResourcePlanTests : IDisposable
 
         errors.Should().BeEmpty();
         migration!.Bindings.Should().BeEmpty("Relocate 只更新 locator，persistedSourceId 不变");
+    }
+
+    [Fact]
+    public void Validate_UseAsNew_Preserves_Unknown_Binding_Fields()
+    {
+        var binding = Binding("r1", "src:11111111-1111-1111-1111-111111111111") with
+        {
+            Raw = new JsonObject { ["futureField"] = "keep-me" },
+        };
+        var parsed = new WorkspaceResourceParseResult(
+            [Resource("r1", "ok.asc", FpA)], [binding], [], []);
+        var plan = WorkspaceRestorePlanner.Plan(parsed, _dir,
+            new Dictionary<string, IReadOnlyList<WorkspaceLocatorCandidate>>());
+        var decisions = new WorkspaceDecisionSet(
+            [new WorkspaceResourceDecision("r1", WorkspaceDecisionKind.UseAsNew, null)], []);
+
+        var (migration, errors) = WorkspaceDecisionPlanner.Validate(
+            plan, decisions, parsed.Bindings, () => "src:33333333-3333-3333-3333-333333333333");
+
+        errors.Should().BeEmpty();
+        var updated = migration!.Bindings.Single().Updated;
+        updated.PersistedSourceId.Should().Be("src:33333333-3333-3333-3333-333333333333");
+        updated.ToJson()["futureField"]!.GetValue<string>().Should().Be("keep-me");
+        updated.Raw.Should().NotBeSameAs(binding.Raw,
+            "迁移必须复制原始条目，不能与原 binding 共享可变 JSON");
+    }
+
+    /// <summary>模拟读取失败：planner 必须降级为 Missing，而不是抛出或写空指纹。</summary>
+    private sealed class ThrowingHasher : IWorkspaceContentHasher
+    {
+        public Task<string?> ComputeAsync(string path, CancellationToken ct = default)
+            => throw new IOException("hash failed");
     }
 }

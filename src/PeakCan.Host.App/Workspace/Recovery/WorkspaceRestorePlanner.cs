@@ -116,10 +116,11 @@ public static class WorkspaceRestorePlanner
         foreach (var binding in parsed.Bindings)
         {
             ct.ThrowIfCancellationRequested();
-            if (binding.Domain == WorkspaceSourceDomain.TraceLive)
+            // 实时源没有可重放输入；未知域保留原文但无法匹配到运行时源（spec §3.2/§4.3）。
+            if (binding.Domain is WorkspaceSourceDomain.TraceLive or WorkspaceSourceDomain.Unknown)
             {
                 bindingStatuses.Add(new(binding, WorkspaceLocatorOutcome.Unresolved, null, []));
-                warnings.Add($"LiveSourceHasNoReplayInput:{binding.PersistedSourceId}");
+                warnings.Add(ForcedUnresolvedWarning(binding));
                 continue;
             }
 
@@ -158,7 +159,7 @@ public static class WorkspaceRestorePlanner
         var bindings = parsed.Bindings.Select(b =>
         {
             var candidates = candidatesByBindingKey.TryGetValue(b.Key, out var list) ? list : [];
-            var located = b.Domain == WorkspaceSourceDomain.TraceLive
+            var located = b.Domain is WorkspaceSourceDomain.TraceLive or WorkspaceSourceDomain.Unknown
                 ? new WorkspaceLocatorResult(WorkspaceLocatorOutcome.Unresolved, null, [])
                 : WorkspaceSourceLocator.Locate(b, candidates);
             return new WorkspaceBindingStatus(b, located.Outcome, located.RuntimeSourceId, located.CandidateIds);
@@ -166,4 +167,10 @@ public static class WorkspaceRestorePlanner
 
         return new WorkspaceRestorePlan(statuses, bindings, [], parsed.Warnings.ToList());
     }
+
+    /// <summary>强制 unresolved 的域对应的 warning；未知域不参与自动匹配。</summary>
+    private static string ForcedUnresolvedWarning(WorkspaceSessionBinding binding) =>
+        binding.Domain == WorkspaceSourceDomain.TraceLive
+            ? $"LiveSourceHasNoReplayInput:{binding.PersistedSourceId}"
+            : $"UnknownSourceDomain:{binding.PersistedSourceId}";
 }
