@@ -127,9 +127,22 @@ public sealed class WorkspaceStore
     /// 有可信 path/pathKind 的条目（含未知 kind）统一重写为指向同一规范化目标：
     /// 同卷用 relative，跨卷/UNC 用 absolute，绝对路径原样保留。缺失或非法路径的
     /// 条目整条原文保留，并发 <c>UnknownResourcePathNotRebased</c> 提示未重定位。
+    /// 非法目标路径在触碰资源/写盘前返回 <see cref="WorkspaceSaveError.InvalidPath"/>；
+    /// 非法旧路径退化为“以目标自身为基准”，不向调用方裸抛。
     /// </summary>
     public WorkspaceSaveAsResult SaveAs(WorkspaceDocument document, string oldPath, string newPath)
     {
+        if (FullPathError(newPath) is { } newPathError)
+        {
+            return new WorkspaceSaveAsResult(
+                false, WorkspaceSaveError.InvalidPath, newPathError, [], null);
+        }
+
+        // 旧路径只用于推导重写基准：损坏时以目标路径自身为基准（等价于不重定位），
+        // 绝不让失效的 OriginPath 把另存为变成裸异常。
+        if (FullPathError(oldPath) is not null)
+            oldPath = newPath;
+
         var warnings = new List<string>();
         var rebased = RebaseResources(document, oldPath, newPath, warnings);
         var copy = (rebased ?? document) with { OriginPath = newPath };
@@ -139,6 +152,23 @@ public sealed class WorkspaceStore
 
         warnings.AddRange(saved.Warnings);
         return new WorkspaceSaveAsResult(true, null, null, warnings, copy);
+    }
+
+    /// <summary>
+    /// 路径可解析返回 null；否则返回错误消息（调用方以结构化结果上报）。
+    /// 用于在触碰资源或写盘之前识别非法路径，避免异常越过 SaveAs 的结构化结果契约。
+    /// </summary>
+    private static string? FullPathError(string path)
+    {
+        try
+        {
+            _ = Path.GetFullPath(path);
+            return null;
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or IOException)
+        {
+            return ex.Message;
+        }
     }
 
     /// <summary>

@@ -1,4 +1,5 @@
 using System.IO;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
 using FluentAssertions;
@@ -362,6 +363,125 @@ public sealed class WorkspaceStoreTests
         result.Warnings.Should().Contain("UnknownResourcePathNotRebased");
         var saved = new WorkspaceStore(new WorkspaceFileStore()).Load(newPath).Document!;
         JsonNode.DeepEquals(saved.Resources.Single()!, raw).Should().BeTrue();
+    }
+
+    [Fact]
+    public void RebaseResourcePath_UncTarget_Becomes_Absolute()
+    {
+        // UNC 目标与本地目标目录不同根：必须保留绝对 UNC 形式。
+        var unc = @"\\server\share\logs\trace.asc";
+        var (path, kind) = WorkspaceStore.RebaseResourcePath(
+            unc, "relative", @"\\server\share\proj", @"C:\ws");
+
+        kind.Should().Be("absolute");
+        path.Should().Be(unc);
+    }
+
+    [Fact]
+    public void SaveAs_CrossRoot_Resource_Writes_Absolute_Path()
+    {
+        // 旧工作区位于 UNC、目标在本地临时目录：SaveAs 层面也必须落成 absolute。
+        var dir = Directory.CreateTempSubdirectory();
+        var newDir = Directory.CreateDirectory(Path.Combine(dir.FullName, "nested")).FullName;
+        var newPath = Path.Combine(newDir, "new.pcworkspace.json");
+        var oldPath = @"\\server\share\proj\ws.pcworkspace.json";
+        var document = DocumentBuilder.WithResources(
+            new JsonObject { ["id"] = "r1", ["kind"] = "asc", ["path"] = "data/a.asc", ["pathKind"] = "relative" });
+
+        var result = new WorkspaceStore(new WorkspaceFileStore()).SaveAs(document, oldPath, newPath);
+
+        result.Ok.Should().BeTrue(result.Message);
+        var saved = new WorkspaceStore(new WorkspaceFileStore()).Load(newPath).Document!;
+        var resource = saved.Resources.Single()!;
+        resource["pathKind"]!.GetValue<string>().Should().Be("absolute");
+        resource["path"]!.GetValue<string>().Should().Be(@"\\server\share\proj\data\a.asc");
+    }
+
+    [Fact]
+    public void SaveAs_Absolute_Resource_Path_Stays_Byte_Identical()
+    {
+        var dir = Directory.CreateTempSubdirectory();
+        var oldPath = Path.Combine(dir.FullName, "old.pcworkspace.json");
+        var newPath = Path.Combine(dir.FullName, "new.pcworkspace.json");
+        var target = Path.Combine(dir.FullName, "data", "a.asc");
+        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+        File.WriteAllText(target, "payload");
+        var raw = new JsonObject
+        {
+            ["id"] = "r1",
+            ["kind"] = "asc",
+            ["path"] = target,
+            ["pathKind"] = "absolute",
+            ["role"] = "primary",
+        };
+        var document = DocumentBuilder.WithResources(raw);
+
+        var result = new WorkspaceStore(new WorkspaceFileStore()).SaveAs(document, oldPath, newPath);
+
+        result.Ok.Should().BeTrue(result.Message);
+        result.Warnings.Should().BeEmpty();
+        var saved = new WorkspaceStore(new WorkspaceFileStore()).Load(newPath).Document!;
+        JsonNode.DeepEquals(saved.Resources.Single()!, raw).Should().BeTrue(
+            "pathKind=absolute 的条目必须原样保留");
+    }
+
+    [Fact]
+    public void SaveAs_Does_Not_Modify_Resource_Files()
+    {
+        var dir = Directory.CreateTempSubdirectory();
+        var oldPath = Path.Combine(dir.FullName, "old.pcworkspace.json");
+        var newPath = Path.Combine(dir.FullName, "new.pcworkspace.json");
+        var target = Path.Combine(dir.FullName, "data", "a.asc");
+        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+        File.WriteAllText(target, "payload");
+        var before = SHA256.HashData(File.ReadAllBytes(target));
+
+        var document = DocumentBuilder.WithResources(
+            new JsonObject { ["id"] = "r1", ["kind"] = "asc", ["path"] = "data/a.asc", ["pathKind"] = "relative" });
+        var result = new WorkspaceStore(new WorkspaceFileStore()).SaveAs(document, oldPath, newPath);
+
+        result.Ok.Should().BeTrue(result.Message);
+        SHA256.HashData(File.ReadAllBytes(target)).Should().Equal(
+            before, "SaveAs 只写工作区文件，不得修改被引用的资源文件");
+    }
+
+    [Fact]
+    public void SaveAs_Invalid_NewPath_With_Resources_Returns_InvalidPath()
+    {
+        var dir = Directory.CreateTempSubdirectory();
+        var oldPath = Path.Combine(dir.FullName, "old.pcworkspace.json");
+        var document = DocumentBuilder.WithResources(
+            new JsonObject { ["id"] = "r1", ["kind"] = "asc", ["path"] = "data/a.asc", ["pathKind"] = "relative" });
+
+        var result = new WorkspaceStore(new WorkspaceFileStore())
+            .SaveAs(document, oldPath, string.Empty);
+
+        result.Ok.Should().BeFalse();
+        result.Error.Should().Be(WorkspaceSaveError.InvalidPath);
+        result.Document.Should().BeNull();
+        result.Warnings.Should().BeEmpty("非法目标路径必须在触碰资源/写盘前结构化拒绝");
+    }
+
+    [Fact]
+    public void SaveAs_Malformed_OldPath_Falls_Back_To_NewPath_Base()
+    {
+        var dir = Directory.CreateTempSubdirectory();
+        var newDir = Directory.CreateDirectory(Path.Combine(dir.FullName, "nested")).FullName;
+        var newPath = Path.Combine(newDir, "new.pcworkspace.json");
+        var document = DocumentBuilder.WithResources(
+            new JsonObject { ["id"] = "r1", ["kind"] = "asc", ["path"] = "data/a.asc", ["pathKind"] = "relative" });
+
+        // 旧路径为空（非法）：以目标自身为基准，等价于不重定位，且不得裸抛。
+        var result = new WorkspaceStore(new WorkspaceFileStore())
+            .SaveAs(document, string.Empty, newPath);
+
+        result.Ok.Should().BeTrue(result.Message);
+        var saved = new WorkspaceStore(new WorkspaceFileStore()).Load(newPath).Document!;
+        var path = saved.Resources.Single()!["path"]!.GetValue<string>();
+        path.Should().Be(Path.Combine("data", "a.asc"));
+        Path.GetFullPath(Path.Combine(newDir, path)).Should().Be(
+            Path.GetFullPath(Path.Combine(newDir, "data", "a.asc")),
+            "旧基准失效时相对路径保持相对目标目录不变");
     }
 
     [Fact]

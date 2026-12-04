@@ -426,8 +426,8 @@ public sealed class WorkspaceCoordinator
             return new WorkspaceSaveAsResult(false, null, "cancelled", warnings, null);
 
         // 部分恢复/未命名工作区没有当前路径，但仍需用原始文档的 OriginPath 重定位
-        // resources[].path（Task 8）；两者都缺失时以目标路径自身为旧路径。
-        var oldPath = _currentDocument?.OriginPath ?? _session.CurrentPath ?? newPath;
+        // resources[].path（Task 8）；基准表达式与 live 投影共用。
+        var oldPath = ResourceRebaseBasePath(newPath);
         var saved = _store.SaveAs(document, oldPath, newPath);
         warnings.AddRange(saved.Warnings);
         if (!saved.Ok)
@@ -497,6 +497,15 @@ public sealed class WorkspaceCoordinator
         }
     }
 
+    /// <summary>
+    /// SaveAs 的资源相对路径基准：原始文档位置优先，其次会话路径；两者都缺失时
+    /// 以目标路径自身为基准（未命名工作区没有可重定位的旧基准）。
+    /// live 投影与 <see cref="WorkspaceStore.SaveAs"/> 必须共用这一个表达式，
+    /// 否则以目标目录投影出的相对路径会被 Store 再按旧目录重写一次。
+    /// </summary>
+    private string ResourceRebaseBasePath(string newPath)
+        => _currentDocument?.OriginPath ?? _session.CurrentPath ?? newPath;
+
     /// <summary>异步另存为：先捕获 live 源投影，再走同步主体。</summary>
     public async Task<WorkspaceSaveAsResult> SaveAsCoreAsync(
         string newPath, CancellationToken ct = default)
@@ -510,8 +519,10 @@ public sealed class WorkspaceCoordinator
         {
             try
             {
-                // 未命名/部分恢复也必须按目标路径所在目录投影相对路径（不能依赖 CurrentPath）。
-                await CaptureLiveProjectionAsync(newPath, ct).ConfigureAwait(true);
+                // 投影与 Store 的路径重写必须使用同一个旧基准：Store 负责把旧基准
+                // 下的相对路径重写为目标相对路径，这里提前按目标目录投影会造成二次重写。
+                await CaptureLiveProjectionAsync(ResourceRebaseBasePath(newPath), ct)
+                    .ConfigureAwait(true);
             }
             catch (OperationCanceledException)
             {
@@ -562,7 +573,8 @@ public sealed class WorkspaceCoordinator
     /// <summary>
     /// 把 live 运行时源投影成 resources[]/sessionBindings[] 并写入 overlay。
     /// 只在异步保存路径调用；同步保存（9a/退出收尾）保持原有底座。
-    /// <paramref name="workspacePath"/> 是写盘目标：SaveAs 必须按目标目录投影。
+    /// <paramref name="workspacePath"/> 是相对路径基准（即文档当前/旧位置）；SaveAs 时
+    /// 由 <see cref="WorkspaceStore.SaveAs"/> 统一重写到目标目录，这里不得提前按目标投影。
     /// </summary>
     private async Task CaptureLiveProjectionAsync(string? workspacePath, CancellationToken ct)
     {

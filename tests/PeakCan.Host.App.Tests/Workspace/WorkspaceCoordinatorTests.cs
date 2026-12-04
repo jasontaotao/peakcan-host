@@ -1913,19 +1913,22 @@ public sealed class WorkspaceCoordinatorTests
     [Fact]
     public async Task PartialRestore_SaveAsAsync_Projects_Live_Sources_Relative_To_Target()
     {
-        var sourceDir = Directory.CreateTempSubdirectory();
-        var source = Path.Combine(sourceDir.FullName, "ws.pcworkspace.json");
+        // 深度不对称：旧工作区在 ...\proj\ws.json，live 源在兄弟目录 ...\logs\trace.asc，
+        // 目标在共同根 ...\saved.pcworkspace.json。投影与 Store 重写必须共用同一旧基准，
+        // 否则目标相对路径会被按旧目录二次重写（旧测试的同深度目录会掩盖该错误）。
+        var root = Directory.CreateTempSubdirectory();
+        var projDir = Directory.CreateDirectory(Path.Combine(root.FullName, "proj")).FullName;
+        var source = Path.Combine(projDir, "ws.pcworkspace.json");
         new WorkspaceStore(new WorkspaceFileStore()).Save(ValidDocument(), source).Ok
             .Should().BeTrue();
 
-        var liveDir = Directory.CreateTempSubdirectory();
-        var ascPath = Path.Combine(liveDir.FullName, "trace.asc");
+        var logsDir = Directory.CreateDirectory(Path.Combine(root.FullName, "logs")).FullName;
+        var ascPath = Path.Combine(logsDir, "trace.asc");
         File.WriteAllText(ascPath, "payload");
         var hasher = new Sha256WorkspaceContentHasher();
         var fingerprint = await hasher.ComputeAsync(ascPath);
 
-        var targetDir = Directory.CreateTempSubdirectory();
-        var target = Path.Combine(targetDir.FullName, "saved.pcworkspace.json");
+        var target = Path.Combine(root.FullName, "saved.pcworkspace.json");
 
         var shell = new TestWorkspaceShellAdapter();
         shell.Views.Add(new WorkspaceLiveView("trace", "trace", ViewInstanceState.Visible));
@@ -1957,8 +1960,10 @@ public sealed class WorkspaceCoordinatorTests
         var resource = reloaded.Resources.Single()!;
         var storedPath = resource["path"]!.GetValue<string>();
         resource["pathKind"]!.GetValue<string>().Should().Be("relative");
-        Path.GetFullPath(Path.Combine(targetDir.FullName, storedPath)).Should().Be(
-            Path.GetFullPath(ascPath), "投影必须按 SaveAs 目标目录计算相对路径");
+        storedPath.Should().Be(Path.Combine("logs", "trace.asc"),
+            "目标相对路径只能由 Store 按旧基准重写一次");
+        Path.GetFullPath(Path.Combine(root.FullName, storedPath)).Should().Be(
+            Path.GetFullPath(ascPath), "保存后的相对路径必须解析回真实 live 源");
         resource["fingerprint"]!.GetValue<string>().Should().Be(fingerprint);
         reloaded.SessionBindings.Single()!["bundleSourceId"]!.GetValue<string>().Should().Be("bundle-1");
         session.CurrentPath.Should().Be(target);
