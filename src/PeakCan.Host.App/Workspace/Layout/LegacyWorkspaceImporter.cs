@@ -51,7 +51,13 @@ public static class LegacyWorkspaceImporter
     private const string MissingInstanceTypeWarning = "Import_InstanceTypeMissing:";
     private const string UnknownMainTabWarning = "Import_VisibleMainTabUnknown:";
     private const string RightPanelRatioUnresolvedWarning = "Import_RightPanelRatioUnresolved";
+    private const string LegacyDockLayoutNormalizedWarning = "LegacyDockLayoutNormalized";
+    private const string LegacyDockLayoutUnreadableWarning = "LegacyDockLayoutUnreadable";
     private const string ImportedDocumentName = "导入的布局";
+
+    // 宽松归一化的比例边界：split ratio 必须在开区间 (0,1) 内，越界值夹到这里的哨兵。
+    private const double MinDockSplitRatio = 0.001;
+    private const double MaxDockSplitRatio = 0.999;
 
     /// <summary>旧 window-state 键 → 单实例视图 id（8a 已退役的 TraceViewer 与 AppShell 不在映射内）。</summary>
     private static readonly (string WindowKey, string ViewInstanceId)[] WindowStateFloatingViews =
@@ -61,8 +67,10 @@ public static class LegacyWorkspaceImporter
     ];
 
     /// <summary>
-    /// 把旧布局 JSON 映射为工作区文档。输入损坏或版本不符抛 <see cref="LegacyImportException"/>
-    /// （<see cref="WorkspaceLoadError.Corrupt"/>），成功时返回文档与不阻断的告警。
+    /// 把旧布局 JSON 映射为工作区文档。版本/结构损坏抛 <see cref="LegacyImportException"/>
+    /// （<see cref="WorkspaceLoadError.Corrupt"/>）；`dockLayout` 严格解析失败时先尝试宽松
+    /// 归一化，仍不可读则降级为空停靠树并记 <c>LegacyDockLayoutUnreadable</c> 告警，
+    /// 不阻断整份导入。成功时返回文档与不阻断的告警。
     /// </summary>
     public static LegacyImportResult Import(
         string layoutJson, string windowStateJson, LegacyImportContext context)
@@ -77,10 +85,10 @@ public static class LegacyWorkspaceImporter
         RequireVersion(windowRoot, WindowStateVersion, "window-state.json");
 
         var layout = ReadObject(layoutRoot, "layout", "layout.json");
-        var model = ParseDockModel(layout);
+        var warnings = new List<string>();
+        var model = ParseDockModel(layout, warnings);
         var typeById = ParseInstanceTypes(layout);
 
-        var warnings = new List<string>();
         var entries = BuildViewEntries(model, typeById, warnings);
 
         ApplyVisibleMainTabs(layout, model, entries, context, warnings);
@@ -140,7 +148,7 @@ public static class LegacyWorkspaceImporter
         }
     }
 
-    private static DockModel ParseDockModel(JsonObject layout)
+    private static DockModel ParseDockModel(JsonObject layout, List<string> warnings)
     {
         var dockLayout = ReadOptionalString(layout, "dockLayout", "layout.json 的 layout");
         if (string.IsNullOrWhiteSpace(dockLayout)) return new DockModel();
@@ -152,7 +160,328 @@ public static class LegacyWorkspaceImporter
         catch (Exception ex) when (ex is JsonException or InvalidDataException
             or InvalidOperationException or FormatException)
         {
-            throw Corrupt($"layout.dockLayout 无法解析：{ex.Message}");
+            // 严格解析失败：旧版本或手工编辑的 dockLayout 可能含退役 UI 容忍的
+            // 非规范值。只在严格失败后尝试一次宽松归一化，成功时明确告警。
+            if (TryNormalizeDockLayout(dockLayout, out var normalized)
+                && TryDeserializeNormalized(normalized) is { } lenient)
+            {
+                warnings.Add(LegacyDockLayoutNormalizedWarning);
+                return lenient;
+            }
+
+            // 归一化后仍不可读：不抛 Corrupt、也不静默丢内容——降级为空停靠树并
+            // 明确告警。BuildViewEntries 会把所有实例标为 hidden，视图仍可从菜单
+            // 打开，生成的文档必须是校验器可接受的合法空停靠树。
+            warnings.Add(LegacyDockLayoutUnreadableWarning);
+            return new DockModel();
+        }
+    }
+
+    /// <summary>
+    /// 宽松归一化：把严格解析失败的 dock JSON 修成 <see cref="DockModel.Deserialize"/>
+    /// 可接受的形状。只覆盖旧版本/手工编辑可能出现的非规范值；返回 false 表示
+    /// JSON 本身无法解析或没有任何可修正之处。
+    /// </summary>
+    private static bool TryNormalizeDockLayout(string json, out string normalizedJson)
+    {
+        normalizedJson = json;
+
+        JsonObject? envelope;
+        try
+        {
+            envelope = JsonNode.Parse(json) as JsonObject;
+        }
+        catch (JsonException)
+        {
+            // 连 JSON 都不是：没有任何可归一化的结构，由调用方降级为不可读。
+            return false;
+        }
+
+        if (envelope is null) return false;
+
+        // 在深拷贝上重建节点：JsonNode 的一个节点只能有一个父节点，直接在原树上
+        // 折叠 split / 重建 tabs 会抛 "node already has a parent"。
+        var working = (JsonObject)envelope.DeepClone();
+        var changed = false;
+
+        if (working.TryGetPropertyValue("root", out var rootNode) && rootNode is not null)
+        {
+            if (rootNode is JsonObject rootObject)
+            {
+                var normalizedRoot = NormalizeDockNode(rootObject, out var rootChanged);
+                if (rootChanged)
+                {
+                    changed = true;
+                    working.Remove("root");
+                    if (normalizedRoot is not null)
+                        working["root"] = normalizedRoot;
+                }
+            }
+            else
+            {
+                // root 必须是对象或 null；其它类型没有可恢复语义，丢弃整棵子树。
+                working.Remove("root");
+                changed = true;
+            }
+        }
+
+        if (working.TryGetPropertyValue("floatingWindows", out var groupsNode)
+            && groupsNode is JsonArray groups)
+        {
+            NormalizeFloatingWindowLayouts(groups, ref changed);
+        }
+
+        if (!changed) return false;
+
+        normalizedJson = working.ToJsonString();
+        return true;
+    }
+
+    /// <summary>浮动窗口组里的 layout 也是停靠节点树，必须与应用同一套归一化规则。</summary>
+    private static void NormalizeFloatingWindowLayouts(JsonArray groups, ref bool changed)
+    {
+        for (var i = groups.Count - 1; i >= 0; i--)
+        {
+            if (groups[i] is not JsonObject group) continue;
+            if (group["layout"] is not JsonObject layoutObject) continue;
+
+            var normalizedLayout = NormalizeDockNode(layoutObject, out var layoutChanged);
+            if (!layoutChanged) continue;
+
+            changed = true;
+            if (normalizedLayout is null)
+                groups.RemoveAt(i);
+            else
+                group["layout"] = normalizedLayout;
+        }
+    }
+
+    /// <summary>
+    /// 归一化单个停靠节点。返回 null 表示该子树不可用、必须丢弃；
+    /// <paramref name="changed"/> 为 true 时返回值已脱离原树，可直接挂到新父节点。
+    /// </summary>
+    private static JsonObject? NormalizeDockNode(JsonObject node, out bool changed)
+    {
+        changed = false;
+
+        string? kind;
+        var kindInferred = false;
+        if (node.TryGetPropertyValue("kind", out var kindNode) && kindNode is not null)
+        {
+            // kind 不是字符串属于结构损坏，没有可无歧义恢复的语义。
+            if (kindNode is not JsonValue kindValue
+                || !kindValue.TryGetValue<string>(out var kindText))
+            {
+                changed = true;
+                return null;
+            }
+
+            kind = kindText;
+        }
+        else
+        {
+            kind = InferDockKind(node);
+            kindInferred = kind is not null;
+        }
+
+        if (kind is null)
+        {
+            changed = true;
+            return null;
+        }
+
+        return kind switch
+        {
+            "leaf" => NormalizeDockLeaf(node, kindInferred, out changed),
+            "split" => NormalizeDockSplit(node, kindInferred, out changed),
+            "tabs" => NormalizeDockTabs(node, kindInferred, out changed),
+            // 未知字符串 kind：旧文件里已退役的节点，整棵子树没有恢复语义。
+            _ => DropDockSubtree(out changed),
+        };
+    }
+
+    /// <summary>缺 kind 时按唯一字段族推断；字段互相矛盾或全缺时返回 null（不可无歧义恢复）。</summary>
+    private static string? InferDockKind(JsonObject node)
+    {
+        var hasLeafField = node.ContainsKey("viewInstanceId");
+        var hasTabsField = node.ContainsKey("viewInstanceIds");
+        var hasSplitField = node.ContainsKey("first") || node.ContainsKey("second");
+
+        var families = (hasLeafField ? 1 : 0) + (hasTabsField ? 1 : 0) + (hasSplitField ? 1 : 0);
+        if (families != 1) return null;
+
+        return hasLeafField ? "leaf" : hasTabsField ? "tabs" : "split";
+    }
+
+    private static JsonObject? DropDockSubtree(out bool changed)
+    {
+        changed = true;
+        return null;
+    }
+
+    private static JsonObject? NormalizeDockLeaf(
+        JsonObject node, bool kindInferred, out bool changed)
+    {
+        changed = kindInferred;
+        if (node["viewInstanceId"] is not JsonValue idValue
+            || !idValue.TryGetValue<string>(out var id)
+            || string.IsNullOrEmpty(id))
+        {
+            changed = true;
+            return null;
+        }
+
+        if (!changed) return node;
+
+        var copy = (JsonObject)node.DeepClone();
+        copy["kind"] = "leaf";
+        return copy;
+    }
+
+    private static JsonObject? NormalizeDockSplit(
+        JsonObject node, bool kindInferred, out bool changed)
+    {
+        changed = kindInferred;
+
+        JsonObject? first = null;
+        var firstChanged = false;
+        if (node["first"] is JsonObject firstObject)
+            first = NormalizeDockNode(firstObject, out firstChanged);
+
+        JsonObject? second = null;
+        var secondChanged = false;
+        if (node["second"] is JsonObject secondObject)
+            second = NormalizeDockNode(secondObject, out secondChanged);
+
+        changed |= firstChanged || secondChanged;
+
+        if (first is null && second is null)
+        {
+            changed = true;
+            return null;
+        }
+
+        // 缺失/非法子节点：折叠到存活子树，避免整棵 dock 因一个坏分支不可读。
+        if (first is null || second is null)
+        {
+            changed = true;
+            // 存活节点可能仍挂在旧树上；深拷贝后再交给新父节点。
+            var survivor = first ?? second!;
+            return (JsonObject)survivor.DeepClone();
+        }
+
+        var orientation = ReadDockString(node, "orientation");
+        var orientationValid = orientation is nameof(DockOrientation.Horizontal)
+            or nameof(DockOrientation.Vertical);
+        var ratioValid = TryReadDockRatio(node, out var ratio, out var ratioIsNumeric);
+
+        if (!firstChanged && !secondChanged && orientationValid && ratioValid && !kindInferred)
+            return node;
+
+        changed = true;
+        var copy = (JsonObject)node.DeepClone();
+        copy["kind"] = "split";
+        if (firstChanged) copy["first"] = first;
+        if (secondChanged) copy["second"] = second;
+        if (!orientationValid)
+            copy["orientation"] = nameof(DockOrientation.Horizontal);
+        if (!ratioValid)
+            copy["ratio"] = NormalizeDockRatio(ratio, ratioIsNumeric);
+        return copy;
+    }
+
+    private static JsonObject? NormalizeDockTabs(
+        JsonObject node, bool kindInferred, out bool changed)
+    {
+        changed = kindInferred;
+
+        var ids = new List<string>();
+        if (node["viewInstanceIds"] is JsonArray idsArray)
+        {
+            foreach (var idNode in idsArray)
+            {
+                if (idNode is JsonValue idValue
+                    && idValue.TryGetValue<string>(out var id)
+                    && !string.IsNullOrEmpty(id))
+                {
+                    ids.Add(id);
+                }
+                else
+                {
+                    changed = true;
+                }
+            }
+        }
+        else
+        {
+            changed = true;
+        }
+
+        // 空 id 数组无法承载任何视图，按不可用子树丢弃。
+        if (ids.Count == 0)
+        {
+            changed = true;
+            return null;
+        }
+
+        var activeIndex = 0;
+        if (node["activeIndex"] is JsonValue indexValue
+            && indexValue.TryGetValue<int>(out var index))
+        {
+            activeIndex = Math.Clamp(index, 0, ids.Count - 1);
+            if (activeIndex != index) changed = true;
+        }
+        else
+        {
+            changed = true;
+        }
+
+        if (!changed) return node;
+
+        var copy = (JsonObject)node.DeepClone();
+        copy["kind"] = "tabs";
+        copy["viewInstanceIds"] = new JsonArray(ids.Select(id => (JsonNode)id).ToArray());
+        copy["activeIndex"] = activeIndex;
+        return copy;
+    }
+
+    private static string? ReadDockString(JsonObject node, string name)
+        => node[name] is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
+
+    /// <summary>只有有限且在开区间 (0,1) 内的 ratio 才无需归一化。</summary>
+    private static bool TryReadDockRatio(JsonObject node, out double ratio, out bool isNumeric)
+    {
+        ratio = 0;
+        isNumeric = false;
+        if (node["ratio"] is not JsonValue value || !value.TryGetValue<double>(out var parsed))
+            return false;
+
+        isNumeric = double.IsFinite(parsed);
+        ratio = parsed;
+        return isNumeric && parsed > 0 && parsed < 1;
+    }
+
+    private static double NormalizeDockRatio(double ratio, bool isNumeric)
+    {
+        // 缺失/非数字/非有限值无法按边界夹取，取默认对半；显式越界值夹到开区间边界。
+        if (!isNumeric) return 0.5;
+        if (ratio <= 0) return MinDockSplitRatio;
+        if (ratio >= 1) return MaxDockSplitRatio;
+        return ratio;
+    }
+
+    private static DockModel? TryDeserializeNormalized(string json)
+    {
+        try
+        {
+            return DockModel.Deserialize(json);
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidDataException
+            or InvalidOperationException or FormatException)
+        {
+            // 归一化后仍失败由调用方统一降级为 LegacyDockLayoutUnreadable，
+            // 这里不重复告警、也不吞掉该结论。
+            return null;
         }
     }
 
@@ -252,6 +581,10 @@ public static class LegacyWorkspaceImporter
             if (!context.MainTabKeyToViewTypeId.ContainsKey(key))
                 warnings.Add($"{UnknownMainTabWarning}{key}");
         }
+
+        // 旧 UI 语义：子集里的 key 全部未知时按“全部可见”处理；隐藏所有主视图会
+        // 让工作区看起来像丢内容。未知 key 仍逐条告警，只是不据此隐藏任何视图。
+        if (!keys.Any(context.MainTabKeyToViewTypeId.ContainsKey)) return;
 
         // 视图类型 → 旧标签 key（一个类型只应有一个 key，但不假设唯一）。
         var keysByType = new Dictionary<string, HashSet<char>>(StringComparer.Ordinal);

@@ -93,7 +93,8 @@ public sealed class PhysicalWorkspaceFileSystem : IWorkspaceFileSystem
 /// </summary>
 public sealed class WorkspaceFileStore
 {
-    public const long MaxLoadFileBytes = 8 * 1024 * 1024;
+    /// <summary>工作区文件大小上限；加载与保存共用，避免写出自己永远读不回来的文件。</summary>
+    public const long MaxWorkspaceFileBytes = 8 * 1024 * 1024;
 
     private static readonly ConcurrentDictionary<string, SemaphoreSlim> SaveGates =
         new(StringComparer.OrdinalIgnoreCase);
@@ -132,10 +133,10 @@ public sealed class WorkspaceFileStore
         // 超过上限的文档可以写盘却永远无法重新加载，必须在创建 tmp 前结构化拒绝，
         // 原文件与调用方 dirty/身份均保持原样。
         var payload = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(json);
-        if (payload.LongLength > MaxLoadFileBytes)
+        if (payload.LongLength > MaxWorkspaceFileBytes)
         {
             return new SaveResult(
-                false, $"document exceeds {MaxLoadFileBytes} bytes", WorkspaceFileError.TooLarge);
+                false, $"document exceeds {MaxWorkspaceFileBytes} bytes", WorkspaceFileError.TooLarge);
         }
 
         var gate = SaveGates.GetOrAdd(fullPath, _ => new SemaphoreSlim(1, 1));
@@ -243,12 +244,12 @@ public sealed class WorkspaceFileStore
 
             // 先看元数据再读；两次之间的增长由有界读取兜底（最多读“上限 + 1”字节）。
             var length = _fileSystem.GetLength(fullPath);
-            if (length > MaxLoadFileBytes)
-                return LoadFail($"file exceeds {MaxLoadFileBytes} bytes", WorkspaceFileError.TooLarge);
+            if (length > MaxWorkspaceFileBytes)
+                return LoadFail($"file exceeds {MaxWorkspaceFileBytes} bytes", WorkspaceFileError.TooLarge);
 
-            var bytes = _fileSystem.ReadAllBytes(fullPath, (int)(MaxLoadFileBytes + 1));
-            if (bytes.LongLength > MaxLoadFileBytes)
-                return LoadFail($"file exceeds {MaxLoadFileBytes} bytes", WorkspaceFileError.TooLarge);
+            var bytes = _fileSystem.ReadAllBytes(fullPath, (int)(MaxWorkspaceFileBytes + 1));
+            if (bytes.LongLength > MaxWorkspaceFileBytes)
+                return LoadFail($"file exceeds {MaxWorkspaceFileBytes} bytes", WorkspaceFileError.TooLarge);
 
             var json = DecodeUtf8(bytes);
             try

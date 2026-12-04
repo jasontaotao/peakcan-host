@@ -32,7 +32,7 @@ public sealed class WorkspaceStoreTests
     {
         var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".pcworkspace.json");
         File.WriteAllText(path, "{}");
-        var fs = new GrowingFileSystem(path, WorkspaceFileStore.MaxLoadFileBytes + 1024);
+        var fs = new GrowingFileSystem(path, WorkspaceFileStore.MaxWorkspaceFileBytes + 1024);
         var store = new WorkspaceStore(new WorkspaceFileStore(fs));
 
         var result = store.Load(path);
@@ -312,7 +312,7 @@ public sealed class WorkspaceStoreTests
                     "trace", "trace", WorkspaceLifecycle.Visible,
                     new JsonObject
                     {
-                        ["blob"] = new string('x', (int)WorkspaceFileStore.MaxLoadFileBytes + 1024),
+                        ["blob"] = new string('x', (int)WorkspaceFileStore.MaxWorkspaceFileBytes + 1024),
                     },
                     null),
             ],
@@ -331,7 +331,7 @@ public sealed class WorkspaceStoreTests
     {
         // 中文字符每字符 3 字节：字符数低于上限、UTF-8 字节数超限，必须拒绝。
         var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".json");
-        var json = new string('中', (int)(WorkspaceFileStore.MaxLoadFileBytes / 3) + 1);
+        var json = new string('中', (int)(WorkspaceFileStore.MaxWorkspaceFileBytes / 3) + 1);
 
         var result = new WorkspaceFileStore().Save(path, json);
 

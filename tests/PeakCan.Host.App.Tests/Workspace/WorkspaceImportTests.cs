@@ -190,6 +190,28 @@ public sealed class WorkspaceImportTests
     }
 
     [Fact]
+    public void Import_VisibleMainTabs_All_Unknown_Keeps_All_Main_Views_Visible()
+    {
+        var dock = """
+        {
+          "root":{"kind":"tabs","viewInstanceIds":["trace","dbc","replay"],"activeIndex":0},
+          "floating":[]
+        }
+        """;
+        var layout = Layout(dock).Replace("\"visibleMainTabs\":null", "\"visibleMainTabs\":\"Z\"");
+        var result = LegacyWorkspaceImporter.Import(
+            layout, """{"version":"window-state/v1","windows":{}}""", Context());
+
+        // 旧 UI 语义：全未知子集按“全部可见”处理；但仍要逐条告警，便于诊断。
+        result.Warnings.Should().Contain("Import_VisibleMainTabUnknown:Z");
+        result.Document.Views
+            .Where(v => v.InstanceId is "trace" or "dbc" or "replay")
+            .Should().OnlyContain(v => v.Lifecycle == WorkspaceLifecycle.Visible);
+        var root = DockNodeJson.Parse(result.Document.DockTree.Root!);
+        root.As<DockTabs>().ViewInstanceIds.Should().BeEquivalentTo(["trace", "dbc", "replay"]);
+    }
+
+    [Fact]
     public void Import_SelectedMainTab_Wins_Over_RightTab_When_Both_Valid()
     {
         var dock = """
@@ -245,6 +267,88 @@ public sealed class WorkspaceImportTests
         multiframe.Left.Should().Be(10);
         result.Document.DockTree.FloatingWindows.Should().NotContain(w =>
             DockNodeJson.Parse(w.Layout).As<DockLeaf>().ViewInstanceId == "trace");
+    }
+
+    [Fact]
+    public void Import_Legacy_Dock_Ratio_And_ActiveIndex_Out_Of_Range_Normalize_With_Warning()
+    {
+        var dock = """
+        {
+          "root":{"kind":"split","orientation":"Horizontal","ratio":1.5,
+            "first":{"kind":"leaf","viewInstanceId":"trace"},
+            "second":{"kind":"tabs","viewInstanceIds":["dbc","replay"],"activeIndex":9}},
+          "floating":[]
+        }
+        """;
+        var result = LegacyWorkspaceImporter.Import(
+            Layout(dock), """{"version":"window-state/v1","windows":{}}""", Context());
+
+        result.Warnings.Should().Contain("LegacyDockLayoutNormalized");
+        var root = DockNodeJson.Parse(result.Document.DockTree.Root!);
+        var split = root.Should().BeOfType<DockSplit>().Which;
+        split.Ratio.Should().BeGreaterThan(0).And.BeLessThan(1,
+            "越界比例必须夹进开区间 (0,1)，否则反序列化会再次失败");
+        var tabs = split.Second.Should().BeOfType<DockTabs>().Which;
+        tabs.ActiveIndex.Should().BeInRange(0, tabs.ViewInstanceIds.Count - 1,
+            "活动索引必须夹回有效范围");
+        tabs.ViewInstanceIds.Should().BeEquivalentTo(["dbc", "replay"]);
+    }
+
+    [Fact]
+    public void Import_Legacy_Dock_Missing_Kind_Infers_Leaf_And_Split()
+    {
+        // 旧文件可能没有 kind 字段；按唯一字段族推断：first/second → split，
+        // viewInstanceId → leaf。
+        var dock = """
+        {
+          "root":{"orientation":"Horizontal","ratio":0.5,
+            "first":{"viewInstanceId":"trace"},
+            "second":{"viewInstanceId":"dbc"}},
+          "floating":[]
+        }
+        """;
+        var result = LegacyWorkspaceImporter.Import(
+            Layout(dock), """{"version":"window-state/v1","windows":{}}""", Context());
+
+        result.Warnings.Should().Contain("LegacyDockLayoutNormalized");
+        var root = DockNodeJson.Parse(result.Document.DockTree.Root!);
+        var split = root.Should().BeOfType<DockSplit>().Which;
+        split.First.Should().BeOfType<DockLeaf>().Which.ViewInstanceId.Should().Be("trace");
+        split.Second.Should().BeOfType<DockLeaf>().Which.ViewInstanceId.Should().Be("dbc");
+        result.Document.Views.Single(v => v.InstanceId == "trace").Lifecycle
+            .Should().Be(WorkspaceLifecycle.Visible);
+    }
+
+    [Fact]
+    public void Import_Unreadable_Legacy_DockLayout_Imports_With_Empty_Tree_And_Hidden_Views()
+    {
+        var result = LegacyWorkspaceImporter.Import(
+            Layout("{ not a dock layout"),
+            """{"version":"window-state/v1","windows":{}}""",
+            Context());
+
+        // 不可读的旧 dockLayout 不得让整份导入失败：降级为空停靠树并明确告警。
+        result.Warnings.Should().Contain("LegacyDockLayoutUnreadable");
+        result.Warnings.Should().NotContain("LegacyDockLayoutNormalized");
+        result.Document.DockTree.Root.Should().BeNull();
+        result.Document.DockTree.FloatingWindows.Should().BeEmpty();
+        result.Document.Views.Should().NotBeEmpty();
+        result.Document.Views.Should().OnlyContain(v => v.Lifecycle == WorkspaceLifecycle.Hidden,
+            "空停靠树下所有视图都不可放置，必须标为 hidden 才能通过校验");
+
+        // 生成的文档必须能通过加载校验并完成 Store 往返，否则导入服务会整份拒绝。
+        var json = WorkspaceDocumentJson.Write(result.Document).ToJsonString();
+        var validation = WorkspaceDocumentValidator.Validate(json, originPath: null, Registry());
+        validation.Error.Should().BeNull();
+        validation.Document.Should().NotBeNull();
+
+        var dir = Directory.CreateTempSubdirectory();
+        var path = Path.Combine(dir.FullName, "imported.pcworkspace.json");
+        var store = new WorkspaceStore(new WorkspaceFileStore(), Registry());
+        store.Save(result.Document, path).Ok.Should().BeTrue();
+        var loaded = store.Load(path);
+        loaded.Error.Should().BeNull();
+        loaded.Document.Should().NotBeNull();
     }
 
     // ---------- Task 13: 启动仲裁、文件保护与导入服务 ----------

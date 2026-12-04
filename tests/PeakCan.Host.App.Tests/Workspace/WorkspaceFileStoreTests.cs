@@ -116,12 +116,12 @@ public sealed class WorkspaceFileStoreTests
     public void Save_Payload_At_Load_Limit_Is_Accepted()
     {
         var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".json");
-        var json = new string('a', (int)WorkspaceFileStore.MaxLoadFileBytes);
+        var json = new string('a', (int)WorkspaceFileStore.MaxWorkspaceFileBytes);
 
         var result = new WorkspaceFileStore().Save(path, json);
 
         result.Ok.Should().BeTrue("上限本身必须可保存（加载检查是 >，不是 >=）");
-        new FileInfo(path).Length.Should().Be(WorkspaceFileStore.MaxLoadFileBytes);
+        new FileInfo(path).Length.Should().Be(WorkspaceFileStore.MaxWorkspaceFileBytes);
     }
 
     [Fact]
@@ -131,7 +131,7 @@ public sealed class WorkspaceFileStoreTests
         var path = Path.Combine(dir.FullName, "ws.json");
 
         var result = new WorkspaceFileStore().Save(
-            path, new string('a', (int)WorkspaceFileStore.MaxLoadFileBytes + 1));
+            path, new string('a', (int)WorkspaceFileStore.MaxWorkspaceFileBytes + 1));
 
         result.Ok.Should().BeFalse();
         result.Kind.Should().Be(WorkspaceFileError.TooLarge);

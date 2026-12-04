@@ -444,7 +444,7 @@ public sealed class WorkspaceCoordinatorTests
         public JsonNode Capture(string instanceId)
             => new JsonObject
             {
-                ["blob"] = new string('x', (int)WorkspaceFileStore.MaxLoadFileBytes + 1024),
+                ["blob"] = new string('x', (int)WorkspaceFileStore.MaxWorkspaceFileBytes + 1024),
             };
 
         public void Apply(string instanceId, JsonNode state)
