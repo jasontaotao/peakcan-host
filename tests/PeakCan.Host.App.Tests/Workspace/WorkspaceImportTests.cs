@@ -292,6 +292,8 @@ public sealed class WorkspaceImportTests
         tabs.ActiveIndex.Should().BeInRange(0, tabs.ViewInstanceIds.Count - 1,
             "活动索引必须夹回有效范围");
         tabs.ViewInstanceIds.Should().BeEquivalentTo(["dbc", "replay"]);
+
+        AssertDocumentRoundTrips(result.Document);
     }
 
     [Fact]
@@ -317,6 +319,8 @@ public sealed class WorkspaceImportTests
         split.Second.Should().BeOfType<DockLeaf>().Which.ViewInstanceId.Should().Be("dbc");
         result.Document.Views.Single(v => v.InstanceId == "trace").Lifecycle
             .Should().Be(WorkspaceLifecycle.Visible);
+
+        AssertDocumentRoundTrips(result.Document);
     }
 
     [Fact]
@@ -337,7 +341,13 @@ public sealed class WorkspaceImportTests
             "空停靠树下所有视图都不可放置，必须标为 hidden 才能通过校验");
 
         // 生成的文档必须能通过加载校验并完成 Store 往返，否则导入服务会整份拒绝。
-        var json = WorkspaceDocumentJson.Write(result.Document).ToJsonString();
+        AssertDocumentRoundTrips(result.Document);
+    }
+
+    /// <summary>归一化/降级产出的文档必须能过加载校验并完成真实的 Store 往返。</summary>
+    private static void AssertDocumentRoundTrips(WorkspaceDocument document)
+    {
+        var json = WorkspaceDocumentJson.Write(document).ToJsonString();
         var validation = WorkspaceDocumentValidator.Validate(json, originPath: null, Registry());
         validation.Error.Should().BeNull();
         validation.Document.Should().NotBeNull();
@@ -345,10 +355,56 @@ public sealed class WorkspaceImportTests
         var dir = Directory.CreateTempSubdirectory();
         var path = Path.Combine(dir.FullName, "imported.pcworkspace.json");
         var store = new WorkspaceStore(new WorkspaceFileStore(), Registry());
-        store.Save(result.Document, path).Ok.Should().BeTrue();
+        store.Save(document, path).Ok.Should().BeTrue();
         var loaded = store.Load(path);
         loaded.Error.Should().BeNull();
         loaded.Document.Should().NotBeNull();
+    }
+
+    // ---- 其余归一化分支：非法 orientation、空 tabs id（折叠到存活子树） ----
+
+    [Fact]
+    public void Import_Legacy_Dock_Invalid_Orientation_Defaults_To_Horizontal()
+    {
+        var dock = """
+        {
+          "root":{"kind":"split","orientation":"Diagonal","ratio":0.5,
+            "first":{"kind":"leaf","viewInstanceId":"trace"},
+            "second":{"kind":"leaf","viewInstanceId":"dbc"}},
+          "floating":[]
+        }
+        """;
+        var result = LegacyWorkspaceImporter.Import(
+            Layout(dock), """{"version":"window-state/v1","windows":{}}""", Context());
+
+        result.Warnings.Should().Contain("LegacyDockLayoutNormalized");
+        var split = DockNodeJson.Parse(result.Document.DockTree.Root!).As<DockSplit>();
+        split.Orientation.Should().Be(DockOrientation.Horizontal,
+            "非法 orientation 必须回退到 Horizontal");
+
+        AssertDocumentRoundTrips(result.Document);
+    }
+
+    [Fact]
+    public void Import_Legacy_Dock_Empty_Tabs_Ids_Collapses_To_Surviving_Child()
+    {
+        var dock = """
+        {
+          "root":{"kind":"split","orientation":"Horizontal","ratio":0.5,
+            "first":{"kind":"leaf","viewInstanceId":"trace"},
+            "second":{"kind":"tabs","viewInstanceIds":[],"activeIndex":0}},
+          "floating":[]
+        }
+        """;
+        var result = LegacyWorkspaceImporter.Import(
+            Layout(dock), """{"version":"window-state/v1","windows":{}}""", Context());
+
+        result.Warnings.Should().Contain("LegacyDockLayoutNormalized");
+        var root = DockNodeJson.Parse(result.Document.DockTree.Root!);
+        root.Should().BeOfType<DockLeaf>().Which.ViewInstanceId.Should().Be("trace",
+            "空 tabs id 数组必须丢弃，split 折叠到存活的第一个子节点");
+
+        AssertDocumentRoundTrips(result.Document);
     }
 
     // ---------- Task 13: 启动仲裁、文件保护与导入服务 ----------

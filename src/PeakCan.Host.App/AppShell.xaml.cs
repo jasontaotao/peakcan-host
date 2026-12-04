@@ -200,6 +200,13 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
             {
                 coordinator.ApplyStartup(document, path);
                 (DataContext as AppShellViewModel)?.SetWorkspacePath(path);
+                // 兼容/降级告警必须用户可见：导入成功但带 warning（例如旧 dockLayout
+                // 被宽松归一化）时，若只在返回值/日志里存在，用户会以为布局丢了。
+                if (resolution.Warnings.Count > 0 && DataContext is AppShellViewModel workspaceVm)
+                {
+                    workspaceVm.StatusMessage =
+                        $"工作区已恢复（{resolution.Warnings.Count} 条提示：{resolution.Warnings[0]}）";
+                }
                 workspaceApplied = true;
             }
             else

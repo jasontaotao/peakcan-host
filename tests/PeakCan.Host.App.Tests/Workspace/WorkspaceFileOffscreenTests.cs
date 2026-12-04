@@ -1172,6 +1172,62 @@ public sealed class WorkspaceFileOffscreenTests
         });
     }
 
+    // ---------- 15b. 启动成功但带兼容 warning：状态栏必须可见 ----------
+
+    [Fact]
+    public void WorkspaceStartup_LegacyDockNormalization_Warning_Is_Surfaced_In_StatusBar()
+    {
+        RunSta(() =>
+        {
+            var shell = NewShell(out var paths);
+            Directory.CreateDirectory(Path.GetDirectoryName(paths.LegacyLayout)!);
+            File.WriteAllText(paths.LegacyLayout, LegacyLayoutWithOutOfRangeDockRatio());
+            File.WriteAllText(paths.LegacyWindowState,
+                """{"version":"window-state/v1","windows":{}}""");
+
+            ShowShellForTest(shell);
+            var vm = (AppShellViewModel)shell.DataContext!;
+
+            vm.WorkspacePath.Should().Be(paths.DefaultWorkspace,
+                "越界 ratio 应经宽松归一化后成功导入为默认工作区");
+            vm.StatusMessage.Should().Contain("工作区已恢复")
+                .And.Contain("LegacyDockLayoutNormalized",
+                    "归一化兼容必须出现在用户可见状态栏，不能只存在于返回值/日志");
+
+            CloseShellForTest(shell);
+        });
+    }
+
+    /// <summary>
+    /// 合法 layout.json，但 dockLayout 的 split ratio 越界：严格解析失败、宽松归一化成功。
+    /// </summary>
+    private static string LegacyLayoutWithOutOfRangeDockRatio()
+    {
+        const string dockLayout = """
+        {"root":{"kind":"split","orientation":"Horizontal","ratio":1.5,
+          "first":{"kind":"leaf","viewInstanceId":"trace"},
+          "second":{"kind":"leaf","viewInstanceId":"dbc"}},"floating":[]}
+        """;
+        const string instanceTypes = """
+        [{"id":"trace","type":"trace","ordinal":1},{"id":"dbc","type":"dbc","ordinal":1}]
+        """;
+
+        return new JsonObject
+        {
+            ["version"] = "layout/v1",
+            ["layout"] = new JsonObject
+            {
+                ["rightPanelWidth"] = 300,
+                ["selectedMainTab"] = 0,
+                ["selectedRightTab"] = 0,
+                ["compactTables"] = false,
+                ["visibleMainTabs"] = null,
+                ["dockLayout"] = dockLayout,
+                ["instanceTypes"] = instanceTypes,
+            },
+        }.ToJsonString();
+    }
+
     // ---------- 16. 浮动几何按 WorkArea 夹取（真实宿主接线） ----------
 
     private static AvalonDockWorkspaceHost HostWithScreens(
