@@ -148,7 +148,7 @@ public sealed class DockModel
             ? new JsonObject()
             : (JsonObject)_rawEnvelope.DeepClone();
 
-        envelope["root"] = Root is null ? null : ToJson(Root);
+        envelope["root"] = Root is null ? null : DockNodeJson.Write(Root);
         envelope["floating"] = new JsonArray(_floating.Select(f =>
         {
             var o = f.Raw is null ? new JsonObject() : (JsonObject)f.Raw.DeepClone();
@@ -171,7 +171,7 @@ public sealed class DockModel
         DockNode? root = document["root"] switch
         {
             null => null,
-            JsonObject node => FromJson(node),
+            JsonObject node => DockNodeJson.Parse(node),
             _ => throw new InvalidDataException("dock 'root' must be an object when present"),
         };
 
@@ -233,89 +233,6 @@ public sealed class DockModel
             throw new InvalidDataException(
                 $"dock view instance id '{viewInstanceId}' appears more than once; " +
                 "view instance ids must be unique across the dock tree and floating windows");
-    }
-
-    private static JsonObject ToJson(DockNode node) => node switch
-    {
-        DockLeaf l => WithRaw(l.RawJson, o =>
-        {
-            o["kind"] = "leaf";
-            o["viewInstanceId"] = l.ViewInstanceId;
-        }),
-        DockSplit s => WithRaw(s.RawJson, o =>
-        {
-            o["kind"] = "split";
-            o["orientation"] = s.Orientation.ToString();
-            o["ratio"] = s.Ratio;
-            o["first"] = ToJson(s.First);
-            o["second"] = ToJson(s.Second);
-        }),
-        DockTabs t => WithRaw(t.RawJson, o =>
-        {
-            o["kind"] = "tabs";
-            o["viewInstanceIds"] = new JsonArray(t.ViewInstanceIds.Select(i => (JsonNode)i).ToArray());
-            o["activeIndex"] = t.ActiveIndex;
-        }),
-        UnknownDockNode u => (JsonObject)u.Raw.DeepClone(),
-        _ => throw new InvalidOperationException($"unhandled node kind {node.GetType().Name}"),
-    };
-
-    /// <summary>以 <paramref name="raw"/> 为底，应用受管字段的当前值；raw 为 null 时新建对象。</summary>
-    private static JsonObject WithRaw(JsonObject? raw, Action<JsonObject> write)
-    {
-        var o = raw is null ? new JsonObject() : (JsonObject)raw.DeepClone();
-        write(o);
-        return o;
-    }
-
-    private static DockNode FromJson(JsonObject obj)
-    {
-        var kind = obj["kind"] is { } kindNode
-            ? ReadValue<string>(kindNode, "dock node property 'kind'")
-            : null;
-
-        return kind switch
-        {
-            "leaf" => new DockLeaf(ReadRequired<string>(obj, "viewInstanceId")) { RawJson = obj },
-            "split" => new DockSplit(
-                ReadOrientation(obj),
-                ReadRequired<double>(obj, "ratio"),
-                FromJson(ReadRequiredObject(obj, "first")),
-                FromJson(ReadRequiredObject(obj, "second")))
-            { RawJson = obj },
-            "tabs" => new DockTabs(
-                ReadIds(obj),
-                ReadRequired<int>(obj, "activeIndex"))
-            { RawJson = obj },
-            // 未知 kind（含缺失 kind）：原样保留，写回时无损。
-            _ => new UnknownDockNode(obj),
-        };
-    }
-
-    private static JsonObject ReadRequiredObject(JsonObject obj, string name)
-        => obj[name] as JsonObject
-           ?? throw new InvalidDataException($"dock split property '{name}' must be an object");
-
-    private static DockOrientation ReadOrientation(JsonObject obj)
-    {
-        var text = ReadRequired<string>(obj, "orientation");
-        return Enum.TryParse<DockOrientation>(text, ignoreCase: false, out var orientation)
-            ? orientation
-            : throw new InvalidDataException($"dock split orientation '{text}' is not supported");
-    }
-
-    private static List<string> ReadIds(JsonObject obj)
-    {
-        if (obj["viewInstanceIds"] is not JsonArray ids)
-            throw new InvalidDataException("dock tabs property 'viewInstanceIds' must be an array");
-
-        var result = new List<string>(ids.Count);
-        foreach (var id in ids)
-        {
-            result.Add(ReadValue<string>(id, "dock tabs 'viewInstanceIds' entry"));
-        }
-
-        return result;
     }
 
     private static T ReadRequired<T>(JsonObject obj, string name) where T : notnull
