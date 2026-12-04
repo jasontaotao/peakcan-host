@@ -85,6 +85,30 @@
                 <Separator />
                 <MenuItem Header="退出(_X)" Click="OnExit" />
             </MenuItem>
+            <!-- 9a 工作区菜单：新建/打开/保存/另存 + MRU + 布局重置。
+                 明确不绑 KeyBinding：Ctrl+N/S/Shift+S 仍归脚本与会话语义。 -->
+            <MenuItem Header="工作区(_W)">
+                <MenuItem Header="新建工作区(_N)" Command="{Binding NewWorkspaceCommand}" />
+                <MenuItem Header="打开工作区(_O)..." Command="{Binding OpenWorkspaceCommand}" />
+                <MenuItem Header="保存工作区(_S)" Command="{Binding SaveWorkspaceCommand}" />
+                <MenuItem Header="工作区另存为(_A)..." Command="{Binding SaveWorkspaceAsCommand}" />
+                <Separator />
+                <MenuItem Header="最近工作区(_R)" ItemsSource="{Binding RecentWorkspaces}">
+                    <MenuItem.ItemContainerStyle>
+                        <Style TargetType="MenuItem">
+                            <Setter Property="Header" Value="{Binding}" />
+                            <Setter Property="Command"
+                                    Value="{Binding DataContext.OpenRecentWorkspaceCommand,
+                                                    RelativeSource={RelativeSource AncestorType=MenuItem}}" />
+                            <Setter Property="CommandParameter" Value="{Binding}" />
+                        </Style>
+                    </MenuItem.ItemContainerStyle>
+                </MenuItem>
+                <MenuItem Header="清空最近工作区(_C)" Command="{Binding ClearRecentWorkspacesCommand}" />
+                <Separator />
+                <MenuItem Header="重置当前布局" Command="{Binding ResetLayoutCommand}" />
+                <MenuItem Header="恢复出厂布局" Command="{Binding RestoreFactoryLayoutCommand}" />
+            </MenuItem>
             <MenuItem Header="视图(_V)">
                 <!-- InputGestureText 与 Window.InputBindings 一一对应：
                      显示出来的手势必须真的能按（此前 Ctrl+O / Ctrl+S 就是只显示不生效）。 -->

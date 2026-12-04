@@ -1299,6 +1299,47 @@ public sealed class WorkspaceCoordinatorTests
         coordinator.CurrentDocument.Should().BeSameAs(before, "取消的保存不得替换内存底座");
         File.Exists(path).Should().BeFalse("取消的保存不得写盘");
     }
+
+    // ---------- Task 15: 非 Idle 命令拒绝与 New 的资源文件保护 ----------
+
+    [Theory]
+    [InlineData(WorkspaceOperation.Preparing)]
+    [InlineData(WorkspaceOperation.TearingDown)]
+    [InlineData(WorkspaceOperation.Restoring)]
+    [InlineData(WorkspaceOperation.Saving)]
+    [InlineData(WorkspaceOperation.Closing)]
+    public async Task NonIdle_Rejects_New_Open_Save_SaveAs_Closing(WorkspaceOperation state)
+    {
+        var (coordinator, _, session, path) = NewCoordinator();
+        session.SetWorkspace(path);
+        coordinator.SetStateForTest(state);
+
+        coordinator.SaveCore().Ok.Should().BeFalse();
+        coordinator.SaveAsCore(path + ".x").Ok.Should().BeFalse();
+        (await coordinator.OpenAsync("anything", null)).Ok.Should().BeFalse();
+        (await coordinator.NewAsync(null)).Ok.Should().BeFalse();
+        coordinator.HandleClosing(null, new WorkspaceClosingHooks(
+            () => throw new InvalidOperationException("must not prompt"),
+            () => throw new InvalidOperationException("must not prompt"),
+            () => throw new InvalidOperationException("must not prompt")))
+            .Should().Be(WorkspaceClosingDecision.Stay);
+    }
+
+    [Fact]
+    public async Task New_Does_Not_Delete_Resource_Files()
+    {
+        var (coordinator, shell, session, path) = NewCoordinator();
+        var resource = Path.Combine(Path.GetDirectoryName(path)!, "a.dbc");
+        File.WriteAllText(resource, "dbc");
+        session.SetWorkspace(path);
+        shell.Views.Add(new WorkspaceLiveView("trace", "trace", ViewInstanceState.Visible));
+
+        var result = await coordinator.NewAsync(null);
+
+        result.Ok.Should().BeTrue();
+        File.Exists(resource).Should().BeTrue("新建工作区不删除任何资源文件");
+        session.CurrentPath.Should().BeNull();
+    }
 }
 
 /// <summary>测试用三向提示：固定返回指定选择，并可记录询问时机。</summary>

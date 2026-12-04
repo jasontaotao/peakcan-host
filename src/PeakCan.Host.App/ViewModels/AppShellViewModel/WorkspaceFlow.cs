@@ -1,7 +1,21 @@
 using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
 
 namespace PeakCan.Host.App.ViewModels;
+
+/// <summary>
+/// 工作区菜单命令种类。9a 明确不加快捷键：工作区命令只有菜单入口，
+/// 避免与既有 Ctrl+N / Ctrl+S / Ctrl+Shift+S 的脚本/会话语义冲突。
+/// </summary>
+public enum WorkspaceCommandKind
+{ New, Open, Save, SaveAs, OpenRecent, ClearRecent, ResetCurrentLayout, RestoreFactoryLayout }
+
+/// <summary>
+/// VM 发给壳的工作区命令意图。<see cref="Path"/> 来自文件对话框或最近列表；
+/// 命令层不写盘、不改身份——是否成功只由协调器结果决定。
+/// </summary>
+public sealed record WorkspaceCommandRequest(WorkspaceCommandKind Kind, string? Path = null);
 
 /// <summary>
 /// 工作区切换前的运行时停止入口（Task 14）。集中调用各面板 VM 的公开停止方法；
@@ -14,6 +28,12 @@ namespace PeakCan.Host.App.ViewModels;
 /// </summary>
 public sealed partial class AppShellViewModel
 {
+    /// <summary>
+    /// 菜单命令意图事件（Task 15）。订阅者是壳：它持有协调器与 MRU 运行时；
+    /// VM 不直接调用协调器，保证失败时身份不会被命令层预提交。
+    /// </summary>
+    internal event Action<WorkspaceCommandRequest>? WorkspaceCommandRequested;
+
     /// <summary>最近工作区列表（Task 15 的命令/菜单绑定；Task 14 先供启动刷新）。</summary>
     public ObservableCollection<string> RecentWorkspaces { get; } = [];
 
@@ -33,6 +53,63 @@ public sealed partial class AppShellViewModel
         WorkspacePath = path;
         OnPropertyChanged(nameof(HasWorkspacePath));
     }
+
+    // ---- 工作区菜单命令（Task 15）：全部只发意图，不直接执行 IO ----
+
+    [RelayCommand]
+    private void NewWorkspace() => Request(new(WorkspaceCommandKind.New));
+
+    [RelayCommand]
+    private void OpenWorkspace()
+    {
+        var path = _fileDialogs.ShowOpenDialog(
+            "PeakCan 工作区 (*.pcworkspace.json)|*.pcworkspace.json|所有文件 (*.*)|*.*");
+        if (!string.IsNullOrWhiteSpace(path))
+            Request(new(WorkspaceCommandKind.Open, path));
+    }
+
+    [RelayCommand]
+    private void SaveWorkspace()
+    {
+        // 已命名工作区直接保存；未命名等价于另存为（先让用户选路径）。
+        if (HasWorkspacePath)
+        {
+            Request(new(WorkspaceCommandKind.Save));
+            return;
+        }
+        RequestSaveAs();
+    }
+
+    [RelayCommand]
+    private void SaveWorkspaceAs() => RequestSaveAs();
+
+    [RelayCommand]
+    private void OpenRecentWorkspace(string? path)
+    {
+        if (!string.IsNullOrWhiteSpace(path))
+            Request(new(WorkspaceCommandKind.OpenRecent, path));
+    }
+
+    [RelayCommand]
+    private void ClearRecentWorkspaces() => Request(new(WorkspaceCommandKind.ClearRecent));
+
+    [RelayCommand]
+    private void ResetLayout() => Request(new(WorkspaceCommandKind.ResetCurrentLayout));
+
+    [RelayCommand]
+    private void RestoreFactoryLayout() => Request(new(WorkspaceCommandKind.RestoreFactoryLayout));
+
+    private void RequestSaveAs()
+    {
+        var path = _fileDialogs.ShowSaveDialog(
+            "PeakCan 工作区 (*.pcworkspace.json)|*.pcworkspace.json",
+            "pcworkspace.json", initialDirectory: null);
+        if (!string.IsNullOrWhiteSpace(path))
+            Request(new(WorkspaceCommandKind.SaveAs, path));
+    }
+
+    private void Request(WorkspaceCommandRequest request)
+        => WorkspaceCommandRequested?.Invoke(request);
 
     /// <summary>
     /// 停止所有会随工作区切换而中断的运行时活动：脚本、HIL、批量发送、台架周期发送、

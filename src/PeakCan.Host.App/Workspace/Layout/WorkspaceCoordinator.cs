@@ -270,7 +270,10 @@ public sealed class WorkspaceCoordinator
     /// </summary>
     public WorkspaceSaveResult SaveCore(WorkspaceOperationToken? closingToken = null)
     {
-        if (State is not (WorkspaceOperation.Idle or WorkspaceOperation.Closing))
+        // Closing 期间只有关闭管线（携带其 attempt token）可以保存；菜单/命令触发的
+        // 无令牌保存必须被拒绝，避免与恰好一次的收尾流程竞争（Task 15）。
+        if (State is not WorkspaceOperation.Idle
+            && (State != WorkspaceOperation.Closing || closingToken is null))
             return BusySave();
         if (closingToken?.IsCancelled == true)
             return new WorkspaceSaveResult(false, null, "cancelled", []);
@@ -334,7 +337,9 @@ public sealed class WorkspaceCoordinator
     public WorkspaceSaveAsResult SaveAsCore(
         string newPath, WorkspaceOperationToken? closingToken = null)
     {
-        if (State is not (WorkspaceOperation.Idle or WorkspaceOperation.Closing))
+        // 与 SaveCore 同口径：Closing 只允许携带关闭 attempt token 的保存。
+        if (State is not WorkspaceOperation.Idle
+            && (State != WorkspaceOperation.Closing || closingToken is null))
             return BusySaveAs();
         if (closingToken?.IsCancelled == true)
             return new WorkspaceSaveAsResult(false, null, "cancelled", [], null);

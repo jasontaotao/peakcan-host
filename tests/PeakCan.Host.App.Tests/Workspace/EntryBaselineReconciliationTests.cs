@@ -3,6 +3,7 @@ using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using FluentAssertions;
 using PeakCan.Host.App.Tests.ViewModels;
+using PeakCan.Host.App.Tests.ViewModels.Bench;
 using PeakCan.Host.App.ViewModels.Xcp;
 using PeakCan.Host.App.Workspace.EntryBaseline;
 using PeakCan.Host.App.Workspace.Registry;
@@ -596,11 +597,12 @@ public sealed class EntryBaselineReconciliationTests
         var baseline = EntryBaselineStore.Load(EntryMapJson);
 
         baseline.Should().NotBeEmpty();
-        // spec §9.4 允许三态：migrated / pending / wontfix。测试不得比 spec 更窄——
-        // 后续批次把某个入口合法标为 wontfix 时，这条断言不应把它当成"数据写错"。
-        string[] allowedStatuses = ["migrated", "pending", "wontfix"];
+        // spec §9.4 允许三态：migrated / pending / wontfix。9a 新增的菜单命令以
+        // "new" 登记（源码入口仍在、尚无后续迁移批次的去向判定），不得留空或自造
+        // 第四态之外的值。
+        string[] allowedStatuses = ["migrated", "pending", "wontfix", "new"];
         baseline.Should().OnlyContain(e => allowedStatuses.Contains(e.MigrationStatus),
-            "migrationStatus 只能是 spec §9.4 的 migrated / pending / wontfix 之一，不得留空或自造第四态");
+            "migrationStatus 只能是 migrated / pending / wontfix / new 之一，不得留空或自造未登记状态");
         baseline.Should().OnlyContain(e => !string.IsNullOrWhiteSpace(e.CurrentLocation),
             "每条入口都要记录它当前真实所在");
 
@@ -618,9 +620,56 @@ public sealed class EntryBaselineReconciliationTests
         // 4e-1：ai 视图新增 cmd:ShowAiView 一条，87 → 88。
         // 6b：录制视图新增 cmd:ToggleRecordingPanel 一条，88 → 89。
         // 7：pref:ShowScriptTab 随脚本主标签可见性开关退役，89 → 88。
-        baseline.Should().HaveCount(88, "入口基线是 88 条机器可读记录（§9.4），增删必须同步改这里");
+        // 9a（Task 15）：工作区菜单新增 8 条命令入口（7 个命令 + 最近项命令），88 → 96。
+        baseline.Should().HaveCount(96, "入口基线是 96 条机器可读记录（§9.4），增删必须同步改这里");
         baseline.Should().Contain(e => e.MigrationStatus == "migrated",
             "必须至少有一条已迁入记录，否则 migrated 相关断言全部空转");
+    }
+
+    [Fact]
+    public void New_Entries_Have_Command_Location_And_Are_Not_Pending()
+    {
+        var source = ShellEntryExtractor.Extract(AppShellXaml, ViewSwitchFlow, AppShellVm)
+            .Select(e => e.OldEntryId).ToHashSet(StringComparer.Ordinal);
+        var baseline = EntryBaselineStore.Load(EntryMapJson);
+
+        var newEntries = baseline.Where(e => e.MigrationStatus == "new").ToList();
+        newEntries.Should().HaveCount(8);
+        foreach (var entry in newEntries)
+        {
+            entry.EntryKind.Should().Be("menu");
+            entry.CurrentLocation.Should().Be(entry.NewLocation);
+            entry.NewLocation.Should().StartWith("command:");
+            entry.SourceRetired.Should().NotBeTrue("不得为了绕过 stale/位置检查把 new 标成退役");
+            source.Should().Contain(entry.OldEntryId, "源码入口仍存在，new 才是活跃状态");
+            // range 索引不能出现在 FluentAssertions 的表达式树里：切片先算好，
+            // 断言语义与 brief 相同（存在同名 view:* 条目即视为滞留）。
+            var commandTail = entry.NewLocation["command:".Length..];
+            baseline.Should().NotContain(
+                e => e.NewLocation.StartsWith("view:")
+                     && e.NewLocation.Substring("view:".Length) == commandTail,
+                "命令若已出现同名 view:* 条目，new 必须升级为 migrated，不能滞留");
+        }
+    }
+
+    [Fact]
+    public void New_Entries_Are_Not_Stale_While_Source_Exists()
+    {
+        var source = ShellEntryExtractor.Extract(AppShellXaml, ViewSwitchFlow, AppShellVm)
+            .Select(e => e.OldEntryId).ToHashSet(StringComparer.Ordinal);
+        EntryBaselineStore.Load(EntryMapJson)
+            .Where(e => e.MigrationStatus == "new")
+            .Should().OnlyContain(e => source.Contains(e.OldEntryId));
+    }
+
+    [Fact]
+    public void Command_Entries_Do_Not_Change_View_Catalog_Count()
+    {
+        using var bench = new BenchPanelHarness();
+        var catalog = WorkspaceViewCatalog.Build(
+            AppShellViewModelTests.NewVm(xcpVm: new XcpViewModel(), benchVm: bench.Vm),
+            aiVm: AppShellViewModelTests.NewAiConversationVm());
+        catalog.All.Should().HaveCount(22, "工作区命令不得改变视图目录 id 统计");
     }
 
     [Fact]

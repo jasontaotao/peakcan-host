@@ -4,6 +4,7 @@ using AvalonDock;
 using AvalonDock.Controls;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using PeakCan.Host.App.Services;
 using PeakCan.Host.App.Services.Ui;
 using PeakCan.Host.App.ViewModels;
 using PeakCan.Host.App.Views;
@@ -11,6 +12,7 @@ using PeakCan.Host.App.Workspace.Docking;
 using PeakCan.Host.App.Workspace.Layout;
 using PeakCan.Host.App.Workspace.Registry;
 using PeakCan.Host.App.Workspace.Wpf;
+using Serilog;
 
 namespace PeakCan.Host.App;
 
@@ -133,6 +135,11 @@ public partial class AppShell
                     WorkspaceCoordinator?.MarkLayoutDirty();
             };
         }
+
+        // Task 15：工作区菜单命令只发意图；分发与 MRU 刷新统一在壳里做，
+        // 身份只在协调器写盘成功后由 Session.CurrentPath 回读。
+        if (DataContext is AppShellViewModel shellVm)
+            shellVm.WorkspaceCommandRequested += OnWorkspaceCommandRequested;
     }
 
     /// <summary>骨架整体替换后重挂标题/脏标记/激活订阅，并清掉指向旧树的运行时槽位。</summary>
@@ -170,9 +177,179 @@ public partial class AppShell
         if (WorkspaceRuntime is not { } runtime) return;
         if (DataContext is not AppShellViewModel vm) return;
 
+        FillRecentWorkspaces(vm, runtime);
+    }
+
+    /// <summary>
+    /// 工作区菜单命令入口（Task 15）。未配置工作区运行时的 legacy/设计器路径
+    /// 没有可执行的工作区功能，直接忽略；生产组合根必定注入运行时。
+    /// </summary>
+    private void OnWorkspaceCommandRequested(WorkspaceCommandRequest request)
+    {
+        if (WorkspaceCoordinator is not { } coordinator || WorkspaceRuntime is not { } runtime)
+            return;
+
+        _ = DispatchWorkspaceCommandAsync(coordinator, runtime, request);
+    }
+
+    /// <summary>
+    /// 串行分发一次工作区命令。任何异常都落到日志与状态栏；无论成功、失败或
+    /// 用户取消，最后都从协调器会话回读身份并刷新 MRU——身份绝不在这里预提交。
+    /// </summary>
+    private async Task DispatchWorkspaceCommandAsync(
+        WorkspaceCoordinator coordinator, WorkspaceRuntimeServices runtime,
+        WorkspaceCommandRequest request)
+    {
+        try
+        {
+            switch (request.Kind)
+            {
+                case WorkspaceCommandKind.New:
+                    ApplyOpenResult(
+                        await coordinator.NewAsync(this).ConfigureAwait(true),
+                        "已新建工作区");
+                    break;
+                case WorkspaceCommandKind.Open:
+                case WorkspaceCommandKind.OpenRecent:
+                    ApplyOpenResult(
+                        await coordinator.OpenAsync(request.Path!, this).ConfigureAwait(true),
+                        "工作区已打开");
+                    break;
+                case WorkspaceCommandKind.Save:
+                    ApplySaveResult(coordinator.Save(() => PickWorkspaceSavePath()));
+                    break;
+                case WorkspaceCommandKind.SaveAs:
+                    ApplySaveAsResult(coordinator.SaveAsCore(request.Path!));
+                    break;
+                case WorkspaceCommandKind.ClearRecent:
+                    runtime.Recent.Clear();
+                    SetWorkspaceStatus("已清空最近工作区");
+                    RefreshRecentWorkspaces();
+                    break;
+                case WorkspaceCommandKind.ResetCurrentLayout:
+                    ApplyResetResult(coordinator.ResetCurrentLayout(this), "当前布局已重置");
+                    break;
+                case WorkspaceCommandKind.RestoreFactoryLayout:
+                    ApplyResetResult(coordinator.RestoreFactoryLayout(this), "已恢复出厂布局");
+                    break;
+            }
+        }
+        catch (Exception ex)
+        {
+            // fire-and-forget 分发：异常必须落日志和状态栏，不允许静默吞掉。
+            Log.Error(ex, "workspace command failed");
+            SetWorkspaceStatus($"工作区命令失败：{ex.Message}");
+        }
+        finally
+        {
+            RefreshWorkspaceIdentity(coordinator, runtime);
+        }
+    }
+
+    /// <summary>
+    /// 打开/新建结果：失败必须把结构化错误码与诊断写到状态栏；取消没有错误码，
+    /// 不伪造分类，只显示协调器给出的说明。
+    /// </summary>
+    private void ApplyOpenResult(WorkspaceOpenResult result, string successMessage)
+    {
+        if (DataContext is not AppShellViewModel vm) return;
+
+        if (result.Ok)
+        {
+            vm.StatusMessage = WithWarnings(successMessage, result.Warnings.Count);
+            return;
+        }
+
+        vm.StatusMessage = result.Error is { } error
+            ? $"{error}: {result.Message}"
+            : result.Message ?? "工作区操作未完成";
+    }
+
+    private void ApplySaveResult(WorkspaceSaveResult result)
+    {
+        if (DataContext is not AppShellViewModel vm) return;
+
+        if (result.Ok)
+        {
+            vm.StatusMessage = WithWarnings("工作区已保存", result.Warnings.Count);
+            return;
+        }
+
+        vm.StatusMessage = DescribeSaveFailure(result.Error, result.Message);
+    }
+
+    private void ApplySaveAsResult(WorkspaceSaveAsResult result)
+    {
+        if (DataContext is not AppShellViewModel vm) return;
+
+        if (result.Ok)
+        {
+            vm.StatusMessage = WithWarnings("工作区已另存为", result.Warnings.Count);
+            return;
+        }
+
+        vm.StatusMessage = DescribeSaveFailure(result.Error, result.Message);
+    }
+
+    private void ApplyResetResult(WorkspaceResetResult result, string successMessage)
+    {
+        if (DataContext is not AppShellViewModel vm) return;
+
+        if (result.Ok)
+        {
+            vm.StatusMessage = WithWarnings(successMessage, result.Warnings.Count);
+            return;
+        }
+
+        vm.StatusMessage = result.Message ?? "工作区布局重置失败";
+    }
+
+    /// <summary>保存失败文案：用户取消（无错误码）不算分类失败，不伪造错误码。</summary>
+    private static string DescribeSaveFailure(WorkspaceSaveError? error, string? message)
+        => message == "cancelled"
+            ? "已取消保存"
+            : error is { } code
+                ? $"{code}: {message}"
+                : message ?? "工作区保存失败";
+
+    private static string WithWarnings(string message, int warningCount)
+        => warningCount == 0 ? message : $"{message}（{warningCount} 个警告）";
+
+    private void SetWorkspaceStatus(string message)
+    {
+        if (DataContext is AppShellViewModel vm)
+            vm.StatusMessage = message;
+    }
+
+    /// <summary>
+    /// 身份只从协调器会话回读：SaveAs 失败、非 Idle 拒绝与用户取消都不改变路径；
+    /// MRU 的权威源是 <see cref="WorkspaceRuntimeServices.Recent"/>，每次命令结束后
+    /// 统一回填（保持顺序）。状态栏只在失败分支写。
+    /// </summary>
+    private void RefreshWorkspaceIdentity(
+        WorkspaceCoordinator coordinator, WorkspaceRuntimeServices runtime)
+    {
+        if (DataContext is not AppShellViewModel vm) return;
+        vm.SetWorkspacePath(coordinator.Session.CurrentPath);
+        FillRecentWorkspaces(vm, runtime);
+    }
+
+    private static void FillRecentWorkspaces(
+        AppShellViewModel vm, WorkspaceRuntimeServices runtime)
+    {
         vm.RecentWorkspaces.Clear();
         foreach (var path in runtime.Recent.Entries)
             vm.RecentWorkspaces.Add(path);
+    }
+
+    /// <summary>另存为路径选择；取消返回 null（协调器按“用户取消”处理，不算失败）。</summary>
+    private static string? PickWorkspaceSavePath()
+    {
+        var path = new WpfFileDialogService().ShowSaveDialog(
+            "PeakCan 工作区 (*.pcworkspace.json)|*.pcworkspace.json",
+            "pcworkspace.json",
+            initialDirectory: null);
+        return string.IsNullOrWhiteSpace(path) ? null : path;
     }
 
     /// <summary>
