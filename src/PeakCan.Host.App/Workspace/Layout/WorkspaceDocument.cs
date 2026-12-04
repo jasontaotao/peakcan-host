@@ -62,6 +62,14 @@ public sealed record WorkspaceLoadResult(
     WorkspaceDocument? Document, WorkspaceLoadError? Error, string? Message,
     IReadOnlyList<string> Warnings);
 
+/// <summary>
+/// 加载校验结果：结构/交叉引用校验通过时 Document 非 null；失败时 Document 为 null。
+/// Warnings 携带可恢复问题（如失效的活动视图引用），不阻断加载。
+/// </summary>
+public sealed record WorkspaceValidationResult(
+    WorkspaceDocument? Document, WorkspaceLoadError? Error, string? Message,
+    IReadOnlyList<string> Warnings);
+
 /// <summary>保存结果。</summary>
 public sealed record WorkspaceSaveResult(
     bool Ok, WorkspaceSaveError? Error, string? Message, IReadOnlyList<string> Warnings);

@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using FluentAssertions;
 using PeakCan.Host.App.Workspace.Layout;
+using PeakCan.Host.App.Workspace.Registry;
 using Xunit;
 
 namespace PeakCan.Host.App.Tests.Workspace;
@@ -126,5 +127,189 @@ public sealed class WorkspaceDocumentTests
         document.Views.Should().BeEmpty();
         document.DockTree.Root.Should().BeNull();
         document.DockTree.FloatingWindows.Should().BeEmpty();
+    }
+
+    private static WorkspaceValidationResult Validate(string json, WorkspaceViewRegistry? registry = null)
+        => WorkspaceDocumentValidator.Validate(json, originPath: null, registry);
+
+    [Theory]
+    [InlineData("""{"format":"peakcan-workspace","schemaVersion":2,"views":[],"dockTree":{"root":null,"floatingWindows":[]}}""",
+        WorkspaceLoadError.NewerVersion)]
+    [InlineData("""{"format":"peakcan-workspace","schemaVersion":0,"views":[],"dockTree":{"root":null,"floatingWindows":[]}}""",
+        WorkspaceLoadError.Corrupt)]
+    [InlineData("""{"format":"peakcan-workspace","schemaVersion":1,"views":[],"dockTree":{"root":null,"floatingWindows":[]},"resources":{}}""",
+        WorkspaceLoadError.Corrupt)]
+    [InlineData("""{"format":"peakcan-workspace","schemaVersion":1,"views":[],"dockTree":{"root":null,"floatingWindows":[]},"followOptions":[]}""",
+        WorkspaceLoadError.Corrupt)]
+    public void Load_Rejects_Version_Or_Reserved_Shapes(string json, WorkspaceLoadError expected)
+    {
+        Validate(json).Error.Should().Be(expected);
+    }
+
+    [Fact]
+    public void Load_ReservedSection_WrongShape_Is_Corrupt()
+    {
+        var json = """
+        {
+          "format":"peakcan-workspace","schemaVersion":1,"views":[],
+          "dockTree":{"root":null,"floatingWindows":[]},
+          "sharedEvidence":[]
+        }
+        """;
+
+        Validate(json).Error.Should().Be(WorkspaceLoadError.Corrupt);
+    }
+
+    [Fact]
+    public void Load_Unknown_Dock_Node_Is_Unsupported()
+    {
+        var json = """
+        {
+          "format":"peakcan-workspace","schemaVersion":1,
+          "views":[],
+          "dockTree":{"root":{"kind":"futureNode","payload":1},"floatingWindows":[]}
+        }
+        """;
+
+        var result = Validate(json);
+
+        result.Error.Should().Be(WorkspaceLoadError.UnsupportedNode);
+        result.Document.Should().BeNull("未知节点必须拒绝整个工作区，不能声称可恢复");
+    }
+
+    [Fact]
+    public void Load_Malformed_Dock_Node_Is_Corrupt()
+    {
+        var json = """
+        {
+          "format":"peakcan-workspace","schemaVersion":1,
+          "views":[],
+          "dockTree":{"root":{"kind":"tabs","viewInstanceIds":["a"],"activeIndex":3},"floatingWindows":[]}
+        }
+        """;
+
+        Validate(json).Error.Should().Be(WorkspaceLoadError.Corrupt);
+    }
+
+    [Fact]
+    public void Load_Malformed_Floating_Window_Layout_Is_Corrupt()
+    {
+        // 浮动窗口的 layout 也必须在加载期解析：坏结构不能拖到保存时才以未分类异常暴露。
+        var json = """
+        {
+          "format":"peakcan-workspace","schemaVersion":1,
+          "views":[],
+          "dockTree":{
+            "root":null,
+            "floatingWindows":[
+              {
+                "left":0,"top":0,"width":100,"height":100,
+                "layout":{"kind":"tabs","viewInstanceIds":[],"activeIndex":0}
+              }
+            ]
+          }
+        }
+        """;
+
+        Validate(json).Error.Should().Be(WorkspaceLoadError.Corrupt);
+    }
+
+    [Fact]
+    public void Load_Unknown_Lifecycle_Is_Corrupt()
+    {
+        var json = """
+        {
+          "format":"peakcan-workspace","schemaVersion":1,
+          "views":[{"type":"trace","instance":"trace","lifecycle":"collapsed","state":{}}],
+          "dockTree":{"root":{"kind":"leaf","viewInstanceId":"trace"},"floatingWindows":[]}
+        }
+        """;
+
+        Validate(json).Error.Should().Be(WorkspaceLoadError.Corrupt);
+    }
+
+    [Fact]
+    public void Visible_Appears_Exactly_Once()
+    {
+        var missingVisible = """
+        {
+          "format":"peakcan-workspace","schemaVersion":1,
+          "views":[{"type":"trace","instance":"trace","lifecycle":"visible","state":{}}],
+          "dockTree":{"root":null,"floatingWindows":[]}
+        }
+        """;
+        Validate(missingVisible).Error.Should().Be(WorkspaceLoadError.Corrupt);
+    }
+
+    [Fact]
+    public void Hidden_Not_In_Tree()
+    {
+        var hiddenInTree = """
+        {
+          "format":"peakcan-workspace","schemaVersion":1,
+          "views":[{"type":"trace","instance":"trace","lifecycle":"hidden","state":{}}],
+          "dockTree":{"root":{"kind":"leaf","viewInstanceId":"trace"},"floatingWindows":[]}
+        }
+        """;
+        Validate(hiddenInTree).Error.Should().Be(WorkspaceLoadError.Corrupt);
+    }
+
+    [Fact]
+    public void Duplicate_ViewInstance_Is_Corrupt()
+    {
+        var json = """
+        {
+          "format":"peakcan-workspace","schemaVersion":1,
+          "views":[
+            {"type":"trace","instance":"trace#1","lifecycle":"visible","state":{}},
+            {"type":"trace","instance":"trace#1","lifecycle":"visible","state":{}}
+          ],
+          "dockTree":{"root":{"kind":"leaf","viewInstanceId":"trace#1"},"floatingWindows":[]}
+        }
+        """;
+
+        Validate(json).Error.Should().Be(WorkspaceLoadError.Corrupt);
+    }
+
+    [Fact]
+    public void Invalid_ActiveViewInstance_Falls_Back_With_Warning()
+    {
+        var json = """
+        {
+          "format":"peakcan-workspace","schemaVersion":1,
+          "views":[{"type":"trace","instance":"trace","lifecycle":"visible","state":{}}],
+          "dockTree":{
+            "root":{"kind":"leaf","viewInstanceId":"trace"},
+            "activeViewInstanceId":"missing",
+            "floatingWindows":[]
+          }
+        }
+        """;
+
+        var result = Validate(json);
+
+        result.Error.Should().BeNull();
+        result.Document!.DockTree.ActiveViewInstanceId.Should().BeNull();
+        result.Warnings.Should().Contain("ActiveViewInstanceMissing");
+    }
+
+    [Fact]
+    public void SingleInstanceId_Equals_Type()
+    {
+        var registry = new WorkspaceViewRegistry();
+        registry.Register(new ViewDescriptor(
+            "dbc", "DBC", "main", ViewCapability.ReadOnly,
+            ViewInstancePolicy.Single, DefaultPlacement.Docked, _ => throw new NotSupportedException()));
+
+        var json = """
+        {
+          "format":"peakcan-workspace","schemaVersion":1,
+          "views":[{"type":"dbc","instance":"dbc#2","lifecycle":"visible","state":{}}],
+          "dockTree":{"root":{"kind":"leaf","viewInstanceId":"dbc#2"},"floatingWindows":[]}
+        }
+        """;
+
+        WorkspaceDocumentValidator.Validate(json, null, registry).Error
+            .Should().Be(WorkspaceLoadError.Corrupt);
     }
 }
