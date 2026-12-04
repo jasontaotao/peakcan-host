@@ -96,6 +96,13 @@ public interface IWorkspaceShellAdapter
     /// <summary>重建停靠树骨架；失败的浮动窗口由返回值上报。</summary>
     WorkspaceLayoutApplyResult ApplyLayout(WorkspaceDockTree layout);
 
+    /// <summary>
+    /// 保留现有附件的布局重建：只重排停靠/浮动骨架，不关闭视图、不重建
+    /// View / ViewModel 实例。任何一步失败必须抛出，由协调器用操作前捕获的
+    /// 布局再次调用本方法回滚。
+    /// </summary>
+    void RebuildLayoutPreservingAttachments(WorkspaceDockTree layout);
+
     /// <summary>应用默认布局（新建无标题工作区时）。</summary>
     void ApplyDefaultLayout();
 
@@ -145,6 +152,13 @@ public interface IWorkspaceShellAdapter
 /// <summary>打开工作区的结果。取消时 <see cref="Ok"/> 为 false 且身份保持原样。</summary>
 public sealed record WorkspaceOpenResult(
     bool Ok, WorkspaceLoadError? Error, string? Message, IReadOnlyList<string> Warnings, string? Path);
+
+/// <summary>
+/// 布局重置结果。取消/失败时 <see cref="Ok"/> 为 false 且不改变工作区身份
+/// （回滚也失败时由协调器进入未命名脏状态并明确上报）。
+/// </summary>
+public sealed record WorkspaceResetResult(
+    bool Ok, string? Message, IReadOnlyList<string> Warnings);
 
 /// <summary>
 /// 工作区协调器（spec §4.2/§6.3）：保存管线（捕获 live 布局与视图状态 → codec →
@@ -611,6 +625,197 @@ public sealed class WorkspaceCoordinator
     }
 
     /// <summary>
+    /// 重置当前布局：把 live 布局恢复成当前工作区文档里保存的 dockTree。
+    /// 只重排骨架，不关闭视图、不执行 DomainStop；成功置 dirty，身份/路径不变。
+    /// </summary>
+    public WorkspaceResetResult ResetCurrentLayout(Window? owner)
+    {
+        if (State != WorkspaceOperation.Idle)
+            return BusyReset();
+
+        State = WorkspaceOperation.Preparing;
+        try
+        {
+            WorkspaceDockTree before;
+            try
+            {
+                before = _shell.CaptureLayout();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "workspace layout capture failed before reset");
+                return new WorkspaceResetResult(false, $"捕获当前布局失败：{ex.Message}", []);
+            }
+
+            // 部分恢复后的原始 dockTree 含未能恢复的浮动窗口，按它重建会把失败窗口
+            // 建回来；未命名工作区没有文档布局，此时目标等于 live → no-op
+            // （不重新读文件，也不套用目录默认组合）。
+            var target = _partialRestore
+                ? before
+                : _currentDocument?.DockTree ?? before;
+
+            if (LayoutEquals(before, target))
+                return new WorkspaceResetResult(true, null, []);
+
+            if (!TryConfirmReset(
+                    "重置当前布局", BuildResetCurrentMessage(), out var confirmationFailure))
+            {
+                return confirmationFailure!;
+            }
+
+            return ResetLayout(target, before);
+        }
+        finally
+        {
+            State = WorkspaceOperation.Idle;
+        }
+    }
+
+    /// <summary>
+    /// 恢复出厂布局：按视图目录的 <see cref="DefaultPlacement"/> 组合重建骨架。
+    /// 不读当前文档布局，不删除任何资源；未知视图由壳保留隐藏锚点。
+    /// </summary>
+    public WorkspaceResetResult RestoreFactoryLayout(Window? owner)
+    {
+        if (State != WorkspaceOperation.Idle)
+            return BusyReset();
+
+        State = WorkspaceOperation.Preparing;
+        try
+        {
+            WorkspaceDockTree before;
+            try
+            {
+                before = _shell.CaptureLayout();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "workspace layout capture failed before factory reset");
+                return new WorkspaceResetResult(false, $"捕获当前布局失败：{ex.Message}", []);
+            }
+
+            WorkspaceDockTree target;
+            try
+            {
+                target = WorkspaceDockLayoutBuilder.BuildWorkspaceTree(_registry);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "workspace factory layout build failed");
+                return new WorkspaceResetResult(false, $"构建出厂布局失败：{ex.Message}", []);
+            }
+
+            if (LayoutEquals(before, target))
+                return new WorkspaceResetResult(true, null, []);
+
+            if (!TryConfirmReset(
+                    "恢复出厂布局", BuildRestoreFactoryMessage(), out var confirmationFailure))
+            {
+                return confirmationFailure!;
+            }
+
+            return ResetLayout(target, before);
+        }
+        finally
+        {
+            State = WorkspaceOperation.Idle;
+        }
+    }
+
+    /// <summary>
+    /// 执行布局-only 重建与失败回滚。失败先尝试恢复操作前捕获的布局；只有回滚
+    /// 也失败才按部分恢复进入未命名脏状态。任何异常都转成结构化结果，不裸抛。
+    /// </summary>
+    private WorkspaceResetResult ResetLayout(WorkspaceDockTree target, WorkspaceDockTree before)
+    {
+        State = WorkspaceOperation.Restoring;
+        try
+        {
+            _shell.RebuildLayoutPreservingAttachments(target);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "workspace layout reset failed; rolling back");
+            var warnings = new List<string> { "LayoutResetFailed" };
+            try
+            {
+                _shell.RebuildLayoutPreservingAttachments(before);
+            }
+            catch (Exception rollback)
+            {
+                _logger.LogError(rollback, "workspace layout rollback failed");
+                warnings.Add("LayoutResetRollbackFailed");
+                // 布局已不可信：按部分恢复语义放弃旧身份，后续保存以 live 布局为准。
+                _session.BeginPartialSwitch();
+                return new WorkspaceResetResult(
+                    false, $"重置布局失败且回滚失败：{ex.Message}；{rollback.Message}", warnings);
+            }
+
+            return new WorkspaceResetResult(false, $"重置布局失败：{ex.Message}", warnings);
+        }
+
+        // 只改布局：身份/路径不变，但当前布局已偏离最后一次保存。
+        _session.MarkDirty();
+        return new WorkspaceResetResult(true, null, []);
+    }
+
+    /// <summary>
+    /// 重置确认：只确认“放弃当前布局编辑”。壳异常转成结构化失败（确认失败 ≠ 取消）。
+    /// </summary>
+    private bool TryConfirmReset(
+        string title, string message, out WorkspaceResetResult? failure)
+    {
+        failure = null;
+        try
+        {
+            if (_shell.ConfirmSwitch(title, message))
+                return true;
+            failure = new WorkspaceResetResult(false, "已取消", []);
+            return false;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "workspace reset confirmation failed");
+            failure = new WorkspaceResetResult(false, $"确认重置失败：{ex.Message}", []);
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// 布局等价：比较 root、活动实例、浮动组几何与组内布局；Raw 是合并底座，
+    /// 不参与比较。用于 no-op 判定，避免“重置”把未编辑的布局标脏。
+    /// </summary>
+    private static bool LayoutEquals(WorkspaceDockTree left, WorkspaceDockTree right)
+    {
+        if (!string.Equals(
+                left.ActiveViewInstanceId, right.ActiveViewInstanceId, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        if (!JsonNode.DeepEquals(left.Root, right.Root))
+            return false;
+        if (left.FloatingWindows.Count != right.FloatingWindows.Count)
+            return false;
+
+        for (var i = 0; i < left.FloatingWindows.Count; i++)
+        {
+            var a = left.FloatingWindows[i];
+            var b = right.FloatingWindows[i];
+            if (!a.Left.Equals(b.Left) || !a.Top.Equals(b.Top)
+                || !a.Width.Equals(b.Width) || !a.Height.Equals(b.Height))
+            {
+                return false;
+            }
+
+            if (!JsonNode.DeepEquals(a.Layout, b.Layout))
+                return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>
     /// 批量拆除所有 visible/hidden 活视图；任何壳异常（含批量模式开关）都转为结构化
     /// 失败结果，不向打开流程裸抛。成功时 <paramref name="result"/> 为 null。
     /// </summary>
@@ -879,23 +1084,8 @@ public sealed class WorkspaceCoordinator
         }
 
         return new WorkspaceDocument(
-            1, "", null, views, ToDockTree(model), null,
+            1, "", null, views, WorkspaceDockTreeFactory.FromDockModel(model), null,
             new JsonArray(), new JsonArray(), null, null, new JsonArray(), new JsonObject(), null, null);
-    }
-
-    /// <summary>把纯内存停靠模型转成工作区投影（默认布局没有浮动窗口，保留通用转换）。</summary>
-    private static WorkspaceDockTree ToDockTree(DockModel model)
-    {
-        var floating = model.FloatingWindowGroups
-            .Select(group => new WorkspaceFloatingWindow(
-                group.Left, group.Top, group.Width, group.Height,
-                DockNodeJson.Write(group.Layout), group.Raw))
-            .ToList();
-        return new WorkspaceDockTree(
-            model.Root is null ? null : DockNodeJson.Write(model.Root),
-            null,
-            floating,
-            null);
     }
 
     /// <summary>应用偏好失败只 warning，不让壳实现缺陷阻断整次恢复。</summary>
@@ -949,6 +1139,13 @@ public sealed class WorkspaceCoordinator
 
     private static string BuildNewMessage()
         => "新建工作区将关闭当前布局；未保存的修改会丢失，是否继续？";
+
+    // 重置不停止任何领域任务，确认文案只提布局编辑，不得声称会停止任务。
+    private static string BuildResetCurrentMessage()
+        => "重置当前布局将放弃当前的布局调整，是否继续？";
+
+    private static string BuildRestoreFactoryMessage()
+        => "恢复出厂布局将放弃当前的布局调整，是否继续？";
 
     private static WorkspaceOpenResult CancelledOpen(IReadOnlyList<string> warnings)
         => new(false, null, "已取消", warnings, null);
@@ -1178,6 +1375,9 @@ public sealed class WorkspaceCoordinator
 
     private static WorkspaceSaveResult BusySave()
         => new(false, null, "工作区正在执行其它操作，保存被拒绝", []);
+
+    private static WorkspaceResetResult BusyReset()
+        => new(false, "工作区正在执行其它操作，重置被拒绝", []);
 
     private static WorkspaceSaveAsResult BusySaveAs()
         => new(false, null, "工作区正在执行其它操作，保存被拒绝", [], null);

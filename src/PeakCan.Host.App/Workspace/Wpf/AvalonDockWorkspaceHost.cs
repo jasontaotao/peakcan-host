@@ -124,7 +124,7 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
 
         // Task 4：统一走 WorkspaceDockTree 投影；legacy 逐视图浮动列表不在 WPF 骨架
         // 输入范围内（ApplyModel 历来只建停靠树，浮动由 Detach/ApplyLayout 接管）。
-        ApplyLayout(ToWorkspaceTree(model));
+        ApplyLayout(WorkspaceDockTreeFactory.FromDockModel(model));
     }
 
     /// <summary>捕获当前真实布局（停靠树 + 浮动窗口组）为工作区投影。</summary>
@@ -210,18 +210,177 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
         return new WorkspaceLayoutApplyResult(failed);
     }
 
-    /// <summary>把 <see cref="DockModel"/> 投影成工作区树（root + 浮动窗口组）。</summary>
-    private static WorkspaceDockTree ToWorkspaceTree(DockModel model) => new(
-        model.Root is null ? null : DockNodeJson.Write(model.Root),
-        null,
-        model.FloatingWindowGroups.Select(g => new WorkspaceFloatingWindow(
-            g.Left,
-            g.Top,
-            g.Width,
-            g.Height,
-            DockNodeJson.Write(g.Layout),
-            g.Raw)).ToList(),
-        null);
+    /// <summary>
+    /// 保留附件重建布局：只重排骨架，View / ViewModel 实例原样复用。
+    /// <para>
+    /// 旧布局（含浮动窗口）先整体停回并拆除模型，再按目标投影建新骨架；
+    /// 每个已挂载实例按 <c>ContentId</c> 挂回新锚点。目标里没有的实例在
+    /// <c>LayoutRoot.Hidden</c> 中保留隐藏锚点，实例生命周期仍由控制器决定。
+    /// </para>
+    /// <para>
+    /// 任何一步失败都抛出，且未重新登记的附件保持可达，供协调器用操作前捕获的
+    /// 布局再次调用本方法回滚——视图实例不会因一次失败的重建而丢失。
+    /// </para>
+    /// </summary>
+    public void RebuildLayout(WorkspaceDockTree layout)
+    {
+        ArgumentNullException.ThrowIfNull(layout);
+
+        var snapshot = _attachments
+            .OrderBy(pair => pair.Key, StringComparer.Ordinal)
+            .Select(pair => (pair.Key, pair.Value))
+            .ToList();
+
+        // 1. 浮动内容先停回主布局：DockAll 是库对单窗格浮动给出的稳定回停路径，
+        //    也负责回收空浮动窗。抑制用户关闭上报，避免重建被误判成关闭视图。
+        if (_detached.Count > 0 || _manager.FloatingWindows.Any())
+        {
+            _suppressFloatingClose = true;
+            try
+            {
+                _manager.DockAllFloatingWindows();
+            }
+            finally
+            {
+                _suppressFloatingClose = false;
+            }
+
+            SyncDetachedState();
+        }
+
+        // 2. 只摘内容，不关闭/Dispose 视图实例；随后整棵树会被替换。
+        foreach (var (_, attachment) in snapshot)
+        {
+            DetachContent(attachment.Anchorable);
+            attachment.Anchorable.Content = null;
+        }
+
+        _attachments.Clear();
+        _detached.Clear();
+
+        try
+        {
+            RebuildCore(layout, snapshot);
+        }
+        catch
+        {
+            // 失败时未挂回新骨架的视图仍必须可达：协调器回滚会再次调用本方法，
+            // 依据 _attachments 重新挂载。旧 anchorable 已脱离布局，重复摘除是安全空操作。
+            foreach (var (id, attachment) in snapshot)
+                _attachments.TryAdd(id, attachment);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// 重建骨架并把快照里的视图挂回；内容挂回后才创建浮动窗口控件。
+    /// 只在 <see cref="RebuildLayout"/> 内调用，异常一律上抛。
+    /// </summary>
+    private void RebuildCore(
+        WorkspaceDockTree layout, IReadOnlyList<(string Id, Attachment Attachment)> snapshot)
+    {
+        var rootPanel = new LayoutPanel { Orientation = Orientation.Horizontal };
+        if (layout.Root is not null)
+            rootPanel.Children.Add(BuildNode(DockNodeJson.Parse(layout.Root)));
+
+        // 浮动组先作为普通节点放进根面板占位；此时不创建浮动窗口控件，
+        // 等内容挂回对应锚点后再整体浮起来（否则空窗会先闪一帧）。
+        var pending = new List<PendingFloatingWindow>();
+        foreach (var window in layout.FloatingWindows)
+        {
+            if (!WorkspaceFloatingGeometry.IsUsable(
+                    window.Left, window.Top, window.Width, window.Height))
+            {
+                throw new InvalidOperationException(
+                    "floating window geometry is not usable: " +
+                    $"left={window.Left}, top={window.Top}, " +
+                    $"width={window.Width}, height={window.Height}");
+            }
+
+            var node = DockNodeJson.Parse(window.Layout);
+            var element = BuildNode(node);
+            rootPanel.Children.Add(element);
+
+            var anchorables = element.Descendents()
+                .OfType<LayoutAnchorable>()
+                .ToList();
+            var (_, activeIndex) = FlattenFloatingLayout(node);
+            pending.Add(new PendingFloatingWindow(window, element, anchorables, activeIndex));
+        }
+
+        _manager.Layout = new LayoutRoot { RootPanel = rootPanel };
+
+        // 3. 挂回内容：目标里没有的实例建隐藏锚点保留，state 由控制器维持 Hidden。
+        foreach (var (id, attachment) in snapshot)
+        {
+            if (FindAnchorable(id) is { } anchorable)
+            {
+                AttachContent(id, attachment.View, attachment.ViewModel, anchorable);
+            }
+            else
+            {
+                CreateHiddenAnchorable(id, attachment.View, attachment.ViewModel);
+            }
+        }
+
+        // 4. 内容挂回后才创建浮动窗口控件，并写入保存的 DIP 几何。
+        foreach (var item in pending)
+            FloatGroup(item);
+
+        // 5. 浮动后锚点所在窗格已变化，刷新附件里的 Pane 引用供后续 Close/Reattach 使用。
+        RefreshAttachmentPanes();
+    }
+
+    /// <summary>把快照内容放回新骨架锚点；View 实例只改 DataContext，不重建。</summary>
+    private void AttachContent(
+        string viewInstanceId, object view, object viewModel, LayoutAnchorable anchorable)
+    {
+        if (view is not FrameworkElement element)
+        {
+            throw new ArgumentException(
+                $"view instance '{viewInstanceId}' must be a FrameworkElement for the WPF dock host",
+                nameof(view));
+        }
+
+        element.DataContext = viewModel;
+        anchorable.Content = element;
+        anchorable.CanFloat = true;
+        ApplyLibraryGuards(anchorable);
+
+        var pane = anchorable.Parent as LayoutAnchorablePane
+            ?? throw new InvalidOperationException(
+                $"skeleton anchorable '{viewInstanceId}' is not hosted by an anchorable pane");
+
+        _attachments.Add(viewInstanceId, new Attachment(element, viewModel, anchorable, pane));
+    }
+
+    /// <summary>
+    /// 目标布局里没有的实例：建窗格与空锚点后先挂内容、再 Hide（进入
+    /// <c>LayoutRoot.Hidden</c>）；Hide 会把锚点的 Parent 改为 LayoutRoot，
+    /// 所以附件登记必须先完成。最后移除因此变空的临时窗格。
+    /// </summary>
+    private void CreateHiddenAnchorable(
+        string viewInstanceId, object view, object viewModel)
+    {
+        var anchorable = MakeAnchorable(viewInstanceId);
+        var pane = new LayoutAnchorablePane();
+        pane.Children.Add(anchorable);
+        RootPanel.Children.Add(pane);
+
+        AttachContent(viewInstanceId, view, viewModel, anchorable);
+        anchorable.Hide();
+        RemovePaneIfEmpty(pane);
+    }
+
+    /// <summary>浮动/隐藏后锚点所在窗格可能变化；刷新每个附件的 Pane 引用。</summary>
+    private void RefreshAttachmentPanes()
+    {
+        foreach (var (id, attachment) in _attachments.ToList())
+        {
+            if (attachment.Anchorable.Parent is LayoutAnchorablePane pane)
+                _attachments[id] = attachment with { Pane = pane };
+        }
+    }
 
     /// <summary>把一个已加入根面板的浮动窗口组移入真实浮动窗并写几何。</summary>
     private void FloatGroup(PendingFloatingWindow item)

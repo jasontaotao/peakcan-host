@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using PeakCan.Host.App.Workspace.Docking;
 
 namespace PeakCan.Host.App.Workspace.Layout;
 
@@ -73,6 +74,62 @@ public sealed record WorkspaceValidationResult(
 /// <summary>保存结果。</summary>
 public sealed record WorkspaceSaveResult(
     bool Ok, WorkspaceSaveError? Error, string? Message, IReadOnlyList<string> Warnings);
+
+/// <summary>
+/// 工作区停靠投影与纯内存 <see cref="DockModel"/> 的互转。
+/// <para>
+/// 投影（<see cref="WorkspaceDockTree"/>）是持久化/宿主重建的输入；<see cref="DockModel"/>
+/// 是旧停靠绑定层的快照模型。节点级与浮动窗口级的原始 JSON 都随投影保留
+/// （<see cref="DockNodeJson.Parse"/> / <see cref="WorkspaceFloatingWindow.Raw"/>），
+/// 未知字段不会在这一层丢失。
+/// </para>
+/// </summary>
+public static class WorkspaceDockTreeFactory
+{
+    /// <summary>把纯内存停靠模型转成工作区投影（root + 浮动窗口组）。</summary>
+    public static WorkspaceDockTree FromDockModel(DockModel model)
+    {
+        ArgumentNullException.ThrowIfNull(model);
+
+        return new WorkspaceDockTree(
+            model.Root is null ? null : DockNodeJson.Write(model.Root),
+            null,
+            model.FloatingWindowGroups.Select(group => new WorkspaceFloatingWindow(
+                group.Left,
+                group.Top,
+                group.Width,
+                group.Height,
+                DockNodeJson.Write(group.Layout),
+                group.Raw)).ToList(),
+            null);
+    }
+
+    /// <summary>
+    /// 把工作区投影还原成纯内存停靠模型。root 与每个浮动窗口组的 layout 都经
+    /// <see cref="DockNodeJson.Parse"/> 解析，原始节点 JSON 随解析结果保留。
+    /// </summary>
+    public static DockModel ToDockModel(WorkspaceDockTree tree)
+    {
+        ArgumentNullException.ThrowIfNull(tree);
+
+        var model = new DockModel();
+        if (tree.Root is not null)
+            model.ReplaceRoot(DockNodeJson.Parse(tree.Root));
+
+        model.ReplaceFloatingWindowGroups(tree.FloatingWindows.Select(window =>
+            new FloatingWindowGroup(
+                window.Left,
+                window.Top,
+                window.Width,
+                window.Height,
+                DockNodeJson.Parse(window.Layout))
+            {
+                Raw = window.Raw as JsonObject,
+            }).ToList());
+
+        return model;
+    }
+}
 
 /// <summary>文档解析失败：携带固定的错误分类，供加载管线映射为 <see cref="WorkspaceLoadResult"/>。</summary>
 public sealed class WorkspaceDocumentException : Exception

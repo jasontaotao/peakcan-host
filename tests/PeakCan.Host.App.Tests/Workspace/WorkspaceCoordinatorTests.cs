@@ -763,4 +763,132 @@ public sealed class WorkspaceCoordinatorTests
         session.IsDirty.Should().BeTrue();
         coordinator.CurrentDocument.Should().NotBeNull("部分恢复仍保留文档底座供后续保存");
     }
+
+    // ---------- Task 10: 重置当前布局 / 恢复出厂布局 ----------
+
+    [Fact]
+    public void ResetCurrentLayout_Applies_Saved_Document_Layout()
+    {
+        var (coordinator, shell, session, path) = NewCoordinator();
+        var document = DocumentWithState("""{"zoom":7}""");
+        coordinator.SetCurrentDocumentForTest(document, path);
+        session.SetWorkspace(path);
+        _ = shell.Capture(); // test adapter returns EmptyLayout by default
+        shell.RebuildHandler = layout => { shell.Applied = layout; return new([]); };
+
+        var result = coordinator.ResetCurrentLayout(owner: null);
+
+        result.Ok.Should().BeTrue();
+        shell.Applied!.Root.Should().BeEquivalentTo(document.DockTree.Root,
+            "重置当前布局使用文档里保存的 dockTree，不是目录默认组合");
+        session.IsDirty.Should().BeTrue();
+        session.CurrentPath.Should().Be(path);
+    }
+
+    [Fact]
+    public void ResetCurrentLayout_NoOp_When_Already_Equal()
+    {
+        var (coordinator, shell, session, path) = NewCoordinator();
+        var document = DocumentWithState("""{"zoom":7}""");
+        coordinator.SetCurrentDocumentForTest(document, path);
+        session.SetWorkspace(path);
+        shell.Capture = () => document.DockTree;
+
+        var result = coordinator.ResetCurrentLayout(owner: null);
+
+        result.Ok.Should().BeTrue();
+        shell.Rebuilt.Should().BeEmpty();
+        session.IsDirty.Should().BeFalse("布局没变就不该置 dirty");
+    }
+
+    [Fact]
+    public void RestoreFactoryLayout_Uses_Catalog_Defaults_And_Keeps_Reserved()
+    {
+        var registry = new WorkspaceViewRegistry();
+        registry.Register(new ViewDescriptor(
+            "trace", "追踪", "main", ViewCapability.ReadOnly,
+            ViewInstancePolicy.Single, DefaultPlacement.Docked,
+            _ => throw new NotSupportedException()));
+        var (coordinator, shell, session, path) = NewCoordinator(registry: registry);
+        var document = DocumentWithState("""{"zoom":7}""");
+        coordinator.SetCurrentDocumentForTest(document, path);
+        session.SetWorkspace(path);
+        shell.Views.Add(new WorkspaceLiveView("trace", "trace", ViewInstanceState.Visible));
+        shell.Capture = () => document.DockTree;
+        shell.RebuildHandler = layout => { shell.Applied = layout; return new([]); };
+
+        var result = coordinator.RestoreFactoryLayout(owner: null);
+
+        result.Ok.Should().BeTrue();
+        shell.Applied!.Root.Should().NotBeNull();
+        coordinator.SaveCore(); // 下一次保存必须保留 9b 保留区与视图 state
+        var saved = new WorkspaceStore(new WorkspaceFileStore()).Load(path).Document!;
+        saved.Resources.Should().BeEquivalentTo(document.Resources);
+        saved.FollowOptions.Should().BeEquivalentTo(document.FollowOptions);
+        saved.Views.Single(v => v.InstanceId == "trace").State["zoom"]!.GetValue<int>().Should().Be(7);
+    }
+
+    [Fact]
+    public void Reset_Preserves_Reserved_Sections_And_ViewState()
+    {
+        var (coordinator, shell, session, path) = NewCoordinator();
+        var document = DocumentWithState("""{"zoom":7}""");
+        coordinator.SetCurrentDocumentForTest(document, path);
+        session.SetWorkspace(path);
+        shell.Views.AddRange([
+            new WorkspaceLiveView("trace", "trace", ViewInstanceState.Visible),
+            new WorkspaceLiveView("traceviewer", "traceviewer", ViewInstanceState.Visible),
+        ]);
+        shell.Capture = () => document.DockTree;
+        shell.RebuildHandler = layout => { shell.Applied = layout; return new([]); };
+
+        coordinator.ResetCurrentLayout(owner: null).Ok.Should().BeTrue();
+        coordinator.SaveCore().Ok.Should().BeTrue();
+        var saved = new WorkspaceStore(new WorkspaceFileStore()).Load(path).Document!;
+
+        saved.Resources.Should().BeEquivalentTo(document.Resources);
+        saved.SessionBindings.Should().BeEquivalentTo(document.SessionBindings);
+        saved.SharedEvidence.Should().BeEquivalentTo(document.SharedEvidence);
+        saved.TimeCursor.Should().BeEquivalentTo(document.TimeCursor);
+        saved.LinkGroups.Should().BeEquivalentTo(document.LinkGroups);
+        saved.FollowOptions.Should().BeEquivalentTo(document.FollowOptions);
+        saved.Views.Single(v => v.InstanceId == "trace").State["zoom"]!.GetValue<int>().Should().Be(7);
+    }
+
+    [Fact]
+    public void Reset_Failure_Rolls_Back_Previous_Layout_And_Keeps_Identity()
+    {
+        var (coordinator, shell, session, path) = NewCoordinator();
+        coordinator.SetCurrentDocumentForTest(DocumentWithState("""{"zoom":7}"""), path);
+        session.SetWorkspace(path);
+        var calls = new List<WorkspaceDockTree>();
+        shell.RebuildHandler = layout =>
+        {
+            calls.Add(layout);
+            if (calls.Count == 1) throw new InvalidOperationException("apply boom");
+            return new([]);
+        };
+
+        var result = coordinator.ResetCurrentLayout(owner: null);
+
+        result.Ok.Should().BeFalse();
+        calls.Should().HaveCount(2, "失败后必须用操作前的 capture 回滚");
+        session.CurrentPath.Should().Be(path, "回滚成功时身份不变");
+    }
+
+    [Fact]
+    public void Reset_Rollback_Failure_Enters_Untitled_Dirty()
+    {
+        var (coordinator, shell, session, path) = NewCoordinator();
+        coordinator.SetCurrentDocumentForTest(DocumentWithState("""{"zoom":7}"""), path);
+        session.SetWorkspace(path);
+        shell.RebuildHandler = _ => throw new InvalidOperationException("apply boom");
+
+        var result = coordinator.ResetCurrentLayout(owner: null);
+
+        result.Ok.Should().BeFalse();
+        session.CurrentPath.Should().BeNull();
+        session.IsDirty.Should().BeTrue();
+        coordinator.State.Should().Be(WorkspaceOperation.Idle);
+    }
 }

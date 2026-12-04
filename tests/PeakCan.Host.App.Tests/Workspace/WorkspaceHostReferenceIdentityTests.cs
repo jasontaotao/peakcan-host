@@ -1,9 +1,16 @@
+using System.Threading;
+using System.Windows.Controls;
+using AvalonDock;
 using FluentAssertions;
+using PeakCan.Host.App.Tests.Collections;
+using PeakCan.Host.App.Workspace.Docking;
+using PeakCan.Host.App.Workspace.Layout;
 using PeakCan.Host.App.Workspace.Wpf;
 using Xunit;
 
 namespace PeakCan.Host.App.Tests.Workspace;
 
+[Collection(WpfAppTestCollection.Name)]
 public sealed class WorkspaceHostReferenceIdentityTests
 {
     [Fact]
@@ -104,5 +111,63 @@ public sealed class WorkspaceHostReferenceIdentityTests
         var act = () => host.IsVisible("never-attached");
 
         act.Should().Throw<InvalidOperationException>().WithMessage("*never-attached*");
+    }
+
+    // ---------- Task 10: 保留附件重建布局 ----------
+
+    [Fact]
+    public void RebuildLayoutPreservingAttachments_Keeps_Same_View_And_Vm_Instances()
+    {
+        RunSta(() =>
+        {
+            var manager = new DockingManager();
+            var host = new AvalonDockWorkspaceHost(manager);
+            var model = new DockModel();
+            model.AddView("trace", null, DockSide.Center);
+            model.AddView("dbc", "trace", DockSide.Right);
+            host.ApplyModel(model);
+
+            var view = new Border();
+            var vm = new object();
+            host.Attach("trace", view, vm);
+
+            var target = new DockModel();
+            target.AddView("dbc", null, DockSide.Center);
+            target.AddView("trace", "dbc", DockSide.Right);
+            host.RebuildLayout(WorkspaceDockTreeFactory.FromDockModel(target));
+
+            host.GetView("trace").Should().BeSameAs(view);
+            host.GetViewModel("trace").Should().BeSameAs(vm);
+            host.HasAnchorFor("dbc").Should().BeTrue();
+        });
+    }
+
+    /// <summary>
+    /// 照抄 <c>AvalonDockHostApplyModelTests.RunSta</c>：DockingManager 是
+    /// FrameworkElement，xunit 的 MTA 线程构造它会抛异常。
+    /// </summary>
+    private static void RunSta(Action body)
+    {
+        if (Thread.CurrentThread.GetApartmentState() == ApartmentState.STA)
+        {
+            body();
+            return;
+        }
+
+        Exception? caught = null;
+        var thread = new Thread(() =>
+        {
+            try { body(); }
+            catch (Exception ex) { caught = ex; }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        LeakedApplicationReset.CleanupLeakedApplication();
+        thread.Start();
+        thread.Join(TimeSpan.FromSeconds(30));
+        LeakedApplicationReset.CleanupLeakedApplication();
+
+        if (thread.IsAlive)
+            throw new TimeoutException("STA thread did not complete within 30 s — likely a WPF dispatcher deadlock");
+        if (caught is not null) throw caught;
     }
 }

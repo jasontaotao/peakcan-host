@@ -107,6 +107,22 @@ public interface IWorkspaceDockHost
     WorkspaceLayoutApplyResult ApplyLayout(WorkspaceDockTree layout);
 
     /// <summary>
+    /// 保留已挂载附件重建布局：只重排停靠/浮动骨架，不关闭视图、不重建
+    /// View / ViewModel 实例。
+    /// <para>
+    /// 目标布局里找不到的实例（未知视图）必须建隐藏锚点保留条目，由控制器的
+    /// 视图状态机维持 Hidden；任何一步失败都抛异常，由协调器用操作前捕获的
+    /// 布局再次调用本方法回滚。
+    /// </para>
+    /// <para>
+    /// 默认实现按“无独立承载树”的宿主复用 <see cref="ApplyLayout"/>：它保留
+    /// 实例登记、只替换布局投影。有真实停靠库的宿主必须覆盖本方法，切实做到
+    /// 摘内容 → 重建骨架 → 挂回内容。
+    /// </para>
+    /// </summary>
+    void RebuildLayout(WorkspaceDockTree layout) => ApplyLayout(layout);
+
+    /// <summary>
     /// 当前活动视图的实例 ID；无活动内容时为 null。
     /// <para>
     /// 用户点标签页改变激活时，<b>不经过</b> <c>WorkspaceViewController.Activate</c>——

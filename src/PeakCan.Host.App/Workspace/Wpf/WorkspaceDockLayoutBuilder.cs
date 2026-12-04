@@ -1,4 +1,5 @@
 using PeakCan.Host.App.Workspace.Docking;
+using PeakCan.Host.App.Workspace.Layout;
 using PeakCan.Host.App.Workspace.Registry;
 
 namespace PeakCan.Host.App.Workspace.Wpf;
@@ -35,6 +36,10 @@ public static class WorkspaceDockLayoutBuilder
 
         return model;
     }
+
+    /// <summary>把目录默认放置组合投影成宿主可直接重建的工作区停靠树。</summary>
+    public static WorkspaceDockTree BuildWorkspaceTree(WorkspaceViewRegistry registry)
+        => WorkspaceDockTreeFactory.FromDockModel(Build(registry));
 
     public static IReadOnlyList<string> FlattenIds(DockNode? node) => node switch
     {
