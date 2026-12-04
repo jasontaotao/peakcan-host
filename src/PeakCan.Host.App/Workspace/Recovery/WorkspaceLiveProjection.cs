@@ -41,11 +41,16 @@ internal static class WorkspaceLiveProjection
 
         // 1a. bundle 加载源携带显式工作区资源 id（如恢复成功的 .tmtrace 资源）。
         // 原文档存在该资源时必须复用原条目（id/kind/path/fingerprint/未知字段），
-        // 不得为同一 bundle 再派生一个以 .asc 路径为基准的新资源。
+        // 不得为同一 bundle 再派生一个以 .asc 路径为基准的新资源。多个源共享同一
+        // 资源时，每个源路径都要登记到资源 id（loop 1b 依赖它去重），但资源 JSON
+        // 只写一次。
         foreach (var source in live)
         {
             if (string.IsNullOrWhiteSpace(source.ResourceId)) continue;
             var resourceId = source.ResourceId!;
+            if (!string.IsNullOrWhiteSpace(source.Path))
+                resourceIdByPath[Path.GetFullPath(source.Path!)] = resourceId;
+
             var existing = original.Resources.FirstOrDefault(r =>
                 string.Equals(r.Id, resourceId, StringComparison.Ordinal));
             if (existing is null) continue; // 防御：无原条目时退回路径派生，绝不凭空造引用
@@ -54,13 +59,14 @@ internal static class WorkspaceLiveProjection
             var resource = existing.ToJson();
             resources.Add(resource);
             overlay["resource:" + resourceId] = resource.DeepClone();
-            if (!string.IsNullOrWhiteSpace(source.Path))
-                resourceIdByPath[Path.GetFullPath(source.Path!)] = resourceId;
         }
 
         // 1b. 其余（raw / 无显式身份的源）按规范化路径去重；已有条目复用 id，
-        // 新路径分配新 id。
-        foreach (var source in live.Where(s => !string.IsNullOrWhiteSpace(s.Path)))
+        // 新路径分配新 id。显式身份源（包括共享同一 bundle 资源的多源）绝不在此
+        // 派生路径资源。
+        foreach (var source in live.Where(s =>
+                     string.IsNullOrWhiteSpace(s.ResourceId)
+                     && !string.IsNullOrWhiteSpace(s.Path)))
         {
             var absolute = Path.GetFullPath(source.Path!);
             if (resourceIdByPath.ContainsKey(absolute)) continue;

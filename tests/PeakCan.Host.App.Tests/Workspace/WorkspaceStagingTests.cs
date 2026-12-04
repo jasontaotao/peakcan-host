@@ -810,6 +810,212 @@ public sealed class WorkspaceStagingTests : IDisposable
     }
 
     [Fact]
+    public async Task Restored_MultiSource_Tmtrace_Saves_One_Bundle_Resource_And_No_Phantom_Asc()
+    {
+        // Important 1：两个源共享同一个 bundle 资源时，每个源路径都必须登记到该
+        // 资源 id；保存结果只能是 1 个 tmtrace 资源，不能多出 N-1 个 asc 资源。
+        const string firstId = "src:11111111-1111-1111-1111-111111111111";
+        const string secondId = "src:22222222-2222-2222-2222-222222222222";
+        var ascA = Asc("multi-a.asc");
+        var ascB = Asc("multi-b.asc");
+        var (service, library, bundlePath) = MakeService();
+        library.Save(new TraceSessionBundleDto
+        {
+            Sources =
+            [
+                new BundleSourceDto { SourceId = "bundle-A", Path = ascA, DisplayName = "A" },
+                new BundleSourceDto { SourceId = "bundle-B", Path = ascB, DisplayName = "B" },
+            ],
+            Playback = new BundlePlaybackDto { MasterSourceId = "bundle-A" },
+        }, bundlePath);
+        var hasher = new Sha256WorkspaceContentHasher();
+        var bundleFingerprint = await hasher.ComputeAsync(bundlePath);
+        var storedBundlePath = Path.GetFileName(bundlePath);
+
+        var store = new WorkspaceStore(new WorkspaceFileStore());
+        var workspacePath = Path.Combine(_dir, "multi-ws.pcworkspace.json");
+        var document = DocumentWithState("""{"zoom":1}""") with
+        {
+            Resources = new JsonArray(new JsonObject
+            {
+                ["id"] = "r1", ["kind"] = "tmtrace", ["path"] = storedBundlePath,
+                ["pathKind"] = "relative", ["fingerprint"] = bundleFingerprint,
+            }),
+            SessionBindings = new JsonArray(
+                new JsonObject
+                {
+                    ["resourceId"] = "r1", ["viewInstance"] = "traceviewer",
+                    ["sourceDomain"] = "TraceViewer",
+                    ["persistedSourceId"] = firstId,
+                    ["bundleSourceId"] = "bundle-A",
+                },
+                new JsonObject
+                {
+                    ["resourceId"] = "r1", ["viewInstance"] = "traceviewer",
+                    ["sourceDomain"] = "TraceViewer",
+                    ["persistedSourceId"] = secondId,
+                    ["bundleSourceId"] = "bundle-B",
+                }),
+        };
+        store.Save(document, workspacePath).Ok.Should().BeTrue();
+
+        var shell = new TestWorkspaceShellAdapter();
+        shell.Views.AddRange([
+            new WorkspaceLiveView("trace", "trace", ViewInstanceState.Visible),
+            new WorkspaceLiveView("traceviewer", "traceviewer", ViewInstanceState.Visible),
+        ]);
+        var host = new WorkspaceRecoveryHost(service, MakeReplay(), library, hasher);
+        var coordinator = new WorkspaceCoordinator(
+            store, new ImmediateLoader(store), new WorkspaceViewRegistry(),
+            new WorkspaceViewStateCodecRegistry(), new WorkspaceSession(), shell,
+            new AlwaysSavePrompt(), new RecordingRecent(),
+            NullLogger<WorkspaceCoordinator>.Instance, host,
+            new NeverAskedChoicePrompt(), hasher);
+
+        var opened = await coordinator.OpenAsync(workspacePath, null);
+        opened.Ok.Should().BeTrue(opened.Message);
+        var saved = await coordinator.SaveCoreAsync();
+        saved.Ok.Should().BeTrue(saved.Message);
+
+        var reloaded = store.Load(workspacePath);
+        reloaded.Error.Should().BeNull();
+        var resources = reloaded.Document!.Resources;
+        resources.Should().ContainSingle("同一 bundle 的两个源只能写回一个 bundle 资源");
+        var resource = resources[0]!;
+        resource["id"]!.GetValue<string>().Should().Be("r1");
+        resource["kind"]!.GetValue<string>().Should().Be("tmtrace");
+        resource["path"]!.GetValue<string>().Should().Be(storedBundlePath);
+        resources.Should().NotContain(
+            r => r!["kind"]!.GetValue<string>() == "asc",
+            "显式 bundle 源不得再派生 asc 路径资源");
+        reloaded.Document.SessionBindings.Should().HaveCount(2);
+        reloaded.Document.SessionBindings.Should().OnlyContain(
+            b => b!["resourceId"]!.GetValue<string>() == "r1");
+    }
+
+    [Fact]
+    public async Task Replay_Bundle_Capture_Tags_Bundle_Resource_Only_While_Staged_Path_Is_Loaded()
+    {
+        // Important 2：bundle 恢复后用户直接改开另一个 raw 文件，捕获必须按 raw
+        // 资源保存新路径，不能继续打旧 bundle 资源 id。
+        await RunScenario(keepStagedPath: true);
+        await RunScenario(keepStagedPath: false);
+
+        async Task RunScenario(bool keepStagedPath)
+        {
+            var tag = keepStagedPath ? "staged" : "direct";
+            var replaySource = Asc($"replay-bundle-src-{tag}.asc");
+            var (service, library, _) = MakeService();
+            var bundlePath = Path.Combine(_dir, $"replay-{tag}.tmtrace");
+            var hasher = new Sha256WorkspaceContentHasher();
+            var sourceFingerprint = await hasher.ComputeAsync(replaySource);
+            library.Save(new TraceSessionBundleDto
+            {
+                Sources =
+                [
+                    new BundleSourceDto
+                    {
+                        SourceId = "bundle-R", Path = replaySource, DisplayName = "Replay",
+                        ContentHash = sourceFingerprint!["sha256:".Length..],
+                    },
+                ],
+                Playback = new BundlePlaybackDto { MasterSourceId = "bundle-R" },
+            }, bundlePath);
+            var bundleFingerprint = await hasher.ComputeAsync(bundlePath);
+
+            var store = new WorkspaceStore(new WorkspaceFileStore());
+            var workspacePath = Path.Combine(_dir, $"replay-{tag}-ws.pcworkspace.json");
+            var document = new WorkspaceDocument(
+                1, "replay-ws", null,
+                [
+                    new WorkspaceViewEntry(
+                        "replay", "replay", WorkspaceLifecycle.Visible, new JsonObject(), null),
+                ],
+                new WorkspaceDockTree(
+                    DockNodeJson.Write(new DockLeaf("replay")), "replay", [], null),
+                null,
+                new JsonArray(new JsonObject
+                {
+                    ["id"] = "r1", ["kind"] = "tmtrace",
+                    ["path"] = Path.GetFileName(bundlePath), ["pathKind"] = "relative",
+                    ["fingerprint"] = bundleFingerprint,
+                }),
+                new JsonArray(new JsonObject
+                {
+                    ["resourceId"] = "r1", ["viewInstance"] = "replay",
+                    ["sourceDomain"] = "Replay",
+                    ["persistedSourceId"] = "src:11111111-1111-1111-1111-111111111111",
+                    ["sourceFingerprint"] = sourceFingerprint,
+                }),
+                null, null, new JsonArray(), new JsonObject(), null, null);
+            store.Save(document, workspacePath).Ok.Should().BeTrue();
+
+            var replay = MakeReplay();
+            replay.StagingServiceFactory = () =>
+            {
+                var stagingService = Substitute.For<IReplayService>();
+                stagingService.Loop.Returns(false);
+                stagingService.Speed.Returns(1.0);
+                stagingService.LoadAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+                    .Returns(Task.CompletedTask);
+                return stagingService;
+            };
+            var host = new WorkspaceRecoveryHost(service, replay, library, hasher);
+            var shell = new TestWorkspaceShellAdapter();
+            shell.Views.Add(
+                new WorkspaceLiveView("replay", "replay", ViewInstanceState.Visible));
+            var coordinator = new WorkspaceCoordinator(
+                store, new ImmediateLoader(store), new WorkspaceViewRegistry(),
+                new WorkspaceViewStateCodecRegistry(), new WorkspaceSession(), shell,
+                new AlwaysSavePrompt(), new RecordingRecent(),
+                NullLogger<WorkspaceCoordinator>.Instance, host,
+                new NeverAskedChoicePrompt(), hasher);
+
+            var opened = await coordinator.OpenAsync(workspacePath, null);
+            opened.Ok.Should().BeTrue(opened.Message);
+            replay.LoadedFilePath.Should().Be(Path.GetFullPath(replaySource));
+
+            string? directLoad = null;
+            if (!keepStagedPath)
+            {
+                directLoad = Path.Combine(_dir, "replay-direct.asc");
+                File.WriteAllText(directLoad, "direct-load");
+                replay.LoadedFilePath = directLoad;
+            }
+
+            var saved = await coordinator.SaveCoreAsync();
+            saved.Ok.Should().BeTrue(saved.Message);
+            var reloaded = store.Load(workspacePath);
+            reloaded.Error.Should().BeNull();
+            var resources = reloaded.Document!.Resources;
+            resources.Should().ContainSingle();
+            var resource = resources[0]!;
+
+            if (keepStagedPath)
+            {
+                resource["id"]!.GetValue<string>().Should().Be("r1");
+                resource["kind"]!.GetValue<string>().Should().Be(
+                    "tmtrace", "LoadedFilePath 仍是 bundle 恢复路径时必须复用 bundle 资源");
+                reloaded.Document.SessionBindings.Should().ContainSingle()
+                    .Which["resourceId"]!.GetValue<string>().Should().Be("r1");
+            }
+            else
+            {
+                resource["kind"]!.GetValue<string>().Should().Be(
+                    "asc", "直接打开 raw 文件后必须写 raw 资源，而不是旧 bundle 资源");
+                Path.GetFullPath(Path.Combine(
+                        Path.GetDirectoryName(workspacePath)!,
+                        resource["path"]!.GetValue<string>()))
+                    .Should().Be(Path.GetFullPath(directLoad!),
+                        "新 raw 路径必须真正写入工作区");
+                reloaded.Document.SessionBindings.Should().ContainSingle()
+                    .Which["resourceId"]!.GetValue<string>()
+                    .Should().Be(resource["id"]!.GetValue<string>());
+            }
+        }
+    }
+
+    [Fact]
     public async Task Raw_Asc_Workspace_Roundtrips_Through_Real_Trace_Session()
     {
         // C1 端到端：生产捕获记录 raw .asc（不是 .tmtrace）。保存 → 清空 live

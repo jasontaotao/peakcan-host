@@ -55,6 +55,13 @@ public sealed class WorkspaceRecoveryHost : IWorkspaceRecoveryHost
     /// <summary>Commit 成功的 Replay bundle 对应资源 id；raw Replay 为 null。</summary>
     private string? _replayBundleResourceId;
 
+    /// <summary>
+    /// Commit 成功的 Replay bundle 实际加载路径（bundle 内源文件路径）。捕获时只有
+    /// live <c>LoadedFilePath</c> 仍是该路径才把源归到 bundle 资源；用户随后直接
+    /// 打开另一个 raw 文件必须按 raw 资源处理，否则新路径永远不会被写入。
+    /// </summary>
+    private string? _replayBundleLoadPath;
+
     public WorkspaceRecoveryHost(
         ITraceSessionService trace, ReplayViewModel replay,
         TraceSessionLibrary library, IWorkspaceContentHasher hasher)
@@ -380,6 +387,7 @@ public sealed class WorkspaceRecoveryHost : IWorkspaceRecoveryHost
         {
             _replay.CommitStaged(staged.Replay);
             _replayBundleResourceId = staged.ReplayBundleResourceId;
+            _replayBundleLoadPath = staged.Replay.LoadPath;
         }
     }
 
@@ -415,8 +423,31 @@ public sealed class WorkspaceRecoveryHost : IWorkspaceRecoveryHost
             result.Add(new WorkspaceLiveSource(
                 WorkspaceSourceDomain.Replay, "replay", "replay",
                 null, fingerprint, index, Path.GetFileNameWithoutExtension(replayPath), null,
-                replayPath, _replayBundleResourceId));
+                replayPath, ReplaySourceResourceId(replayPath)));
         }
         return result;
+    }
+
+    /// <summary>
+    /// live Replay 载荷仍是本次 workspace bundle 恢复出的文件时返回 bundle 资源 id；
+    /// 用户随后直接打开别的 raw 文件时返回 null，让它按 raw 路径资源保存。
+    /// 路径按规范化全路径、忽略大小写比较。
+    /// </summary>
+    private string? ReplaySourceResourceId(string loadedPath)
+    {
+        if (_replayBundleResourceId is null || _replayBundleLoadPath is null) return null;
+        try
+        {
+            return string.Equals(
+                Path.GetFullPath(loadedPath), Path.GetFullPath(_replayBundleLoadPath),
+                StringComparison.OrdinalIgnoreCase)
+                ? _replayBundleResourceId
+                : null;
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException
+            or PathTooLongException)
+        {
+            return null;
+        }
     }
 }

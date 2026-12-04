@@ -58,4 +58,67 @@ public sealed class WorkspaceLiveProjectionTests
             try { Directory.Delete(dir.FullName, recursive: true); } catch { }
         }
     }
+
+    [Fact]
+    public void Project_Explicit_ResourceId_Emits_No_Path_Derived_Resources_For_Multi_Source_Bundle()
+    {
+        var dir = Directory.CreateTempSubdirectory();
+        try
+        {
+            var workspacePath = Path.Combine(dir.FullName, "ws.pcworkspace.json");
+            var ascA = Path.Combine(dir.FullName, "a.asc");
+            var ascB = Path.Combine(dir.FullName, "b.asc");
+            File.WriteAllText(ascA, "a");
+            File.WriteAllText(ascB, "b");
+            const string bundleFp =
+                "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+            var raw = new JsonObject
+            {
+                ["id"] = "bundle", ["kind"] = "tmtrace", ["path"] = "bundle.tmtrace",
+                ["pathKind"] = "relative", ["fingerprint"] = bundleFp,
+                ["customField"] = "keep-me",
+            };
+            var parsed = new WorkspaceResourceParseResult(
+                [new WorkspaceResourceEntry(
+                    "bundle", WorkspaceResourceKind.Tmtrace, "tmtrace", "bundle.tmtrace",
+                    "relative", bundleFp, null, [], raw)],
+                [], [], []);
+            var live = new List<WorkspaceLiveSource>
+            {
+                new(WorkspaceSourceDomain.TraceViewer, "traceviewer", "runtime-1", "bundle-A",
+                    "sha256:" + new string('a', 64), 0, "A", null, ascA, "bundle"),
+                new(WorkspaceSourceDomain.TraceViewer, "traceviewer", "runtime-2", "bundle-B",
+                    "sha256:" + new string('b', 64), 1, "B", null, ascB, "bundle"),
+            };
+            var allocatedResources = new List<string>();
+
+            var result = WorkspaceLiveProjection.Project(
+                parsed, live, workspacePath,
+                () => "src:" + Guid.NewGuid().ToString("D"),
+                () =>
+                {
+                    var id = "resource:new" + allocatedResources.Count;
+                    allocatedResources.Add(id);
+                    return id;
+                });
+
+            allocatedResources.Should().BeEmpty(
+                "显式资源身份不得再派生 asc 路径资源");
+            result.Resources.Should().ContainSingle();
+            result.Resources[0]!["id"]!.GetValue<string>().Should().Be("bundle");
+            result.Resources[0]!["kind"]!.GetValue<string>().Should().Be("tmtrace");
+            result.Resources[0]!["path"]!.GetValue<string>().Should().Be("bundle.tmtrace");
+            result.Resources[0]!["fingerprint"]!.GetValue<string>().Should().Be(bundleFp);
+            result.Resources[0]!["customField"]!.GetValue<string>().Should().Be("keep-me");
+
+            result.Bindings.Should().HaveCount(2, "两个 bundle 源各一条 binding");
+            result.Bindings.Should().OnlyContain(
+                b => b!["resourceId"]!.GetValue<string>() == "bundle");
+            result.LiveOverlay.Keys.Should().Contain("resource:bundle");
+        }
+        finally
+        {
+            try { Directory.Delete(dir.FullName, recursive: true); } catch { }
+        }
+    }
 }
