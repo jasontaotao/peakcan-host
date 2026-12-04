@@ -67,6 +67,16 @@ public sealed class WorkspaceResourceDocumentTests
         result.Resources.Single().Fingerprint.Should().Be(GoodFp);
     }
 
+    [Fact]
+    public void Fingerprint_Trailing_Newline_Is_Corrupt()
+    {
+        // .NET 的 $ 会匹配结尾换行；格式校验必须用 \A...\z 锚定，
+        // 否则 "sha256:<64hex>\n" 会被误判合法。
+        var result = WorkspaceResourceDocument.Parse(Doc(
+            [Resource("r1", fingerprint: GoodFp + "\n")], []));
+        result.Errors.Should().ContainMatch("*fingerprint*");
+    }
+
     [Theory]
     [InlineData("md5:abc")]
     [InlineData("sha256:XYZ")]
@@ -87,6 +97,31 @@ public sealed class WorkspaceResourceDocumentTests
     }
 
     [Fact]
+    public void Missing_Resource_Id_Is_Corrupt()
+    {
+        var r = Resource("r1");
+        r.Remove("id");
+        var result = WorkspaceResourceDocument.Parse(Doc([r], []));
+        result.Errors.Should().ContainMatch("*id*");
+    }
+
+    [Fact]
+    public void Absolute_PathKind_Requires_Fully_Qualified_Path()
+    {
+        var result = WorkspaceResourceDocument.Parse(Doc(
+            [Resource("r1", path: "relative/a.dbc", pathKind: "absolute")], []));
+        result.Errors.Should().ContainMatch("*path*");
+    }
+
+    [Fact]
+    public void Absolute_PathKind_Accepts_Fully_Qualified_Path()
+    {
+        var result = WorkspaceResourceDocument.Parse(Doc(
+            [Resource("r1", path: @"C:\logs\a.dbc", pathKind: "absolute")], []));
+        result.Errors.Should().BeEmpty();
+    }
+
+    [Fact]
     public void Binding_ResourceId_Required_For_File_Domains()
     {
         var missing = WorkspaceResourceDocument.Parse(Doc([Resource("r1")], [Binding(resourceId: null)]));
@@ -94,6 +129,23 @@ public sealed class WorkspaceResourceDocumentTests
 
         var live = WorkspaceResourceDocument.Parse(Doc([], [Binding(domain: "TraceLive", resourceId: null)]));
         live.Errors.Should().BeEmpty("实时源没有可重放资源");
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(" ")]
+    public void Relaxed_Domain_Blank_ResourceId_Is_Normalized_To_Null(string blank)
+    {
+        // 宽松域的空白 resourceId 不能泄漏进类型化模型（下游以 ResourceId is not null 判定）。
+        var relaxed = WorkspaceResourceDocument.Parse(Doc(
+            [], [Binding(domain: "TraceLive", resourceId: blank)]));
+        relaxed.Errors.Should().BeEmpty();
+        relaxed.Bindings.Single().ResourceId.Should().BeNull();
+
+        // 严格域的空白 resourceId 仍是错误。
+        var strict = WorkspaceResourceDocument.Parse(Doc(
+            [Resource("r1")], [Binding(resourceId: blank)]));
+        strict.Errors.Should().ContainMatch("*resourceId*");
     }
 
     [Fact]
@@ -157,6 +209,60 @@ public sealed class WorkspaceResourceDocumentTests
         json["id"]!.GetValue<string>().Should().Be("r1");
         json["futureField"]!.GetValue<string>().Should().Be("keep-me");
         json["kind"]!.GetValue<string>().Should().Be("dbc");
+    }
+
+    [Fact]
+    public void Resource_ToJson_Overwrites_Known_Fields_From_Typed_Values()
+    {
+        // 反证用例：Raw 的已知字段与类型化值不同，纯 DeepClone 不能通过。
+        var raw = new JsonObject
+        {
+            ["id"] = "old", ["kind"] = "asc", ["path"] = "old.asc", ["pathKind"] = "absolute",
+            ["fingerprint"] = GoodFp, ["role"] = "secondary", ["ownerViews"] = new JsonArray("oldView"),
+            ["futureField"] = "keep-me",
+        };
+        var entry = new WorkspaceResourceEntry(
+            "r1", WorkspaceResourceKind.Dbc, "dbc", "typed.dbc", "relative",
+            null, "primary", ["trace"], raw);
+
+        var json = entry.ToJson();
+
+        json["id"]!.GetValue<string>().Should().Be("r1");
+        json["kind"]!.GetValue<string>().Should().Be("dbc");
+        json["path"]!.GetValue<string>().Should().Be("typed.dbc");
+        json["pathKind"]!.GetValue<string>().Should().Be("relative");
+        json["fingerprint"].Should().BeNull("类型化 null 必须覆盖原始指纹");
+        json["role"]!.GetValue<string>().Should().Be("primary");
+        json["ownerViews"]!.AsArray().Select(x => x!.GetValue<string>()).Should().Equal("trace");
+        json["futureField"]!.GetValue<string>().Should().Be("keep-me");
+        raw["path"]!.GetValue<string>().Should().Be("old.asc", "ToJson 不得修改 Raw");
+    }
+
+    [Fact]
+    public void Binding_ToJson_Overwrites_Known_Fields_From_Typed_Values()
+    {
+        const string src = "src:11111111-1111-1111-1111-111111111111";
+        var raw = new JsonObject
+        {
+            ["resourceId"] = "old", ["viewInstance"] = "oldView", ["sourceDomain"] = "Signal",
+            ["persistedSourceId"] = src, ["displayName"] = "old-name", ["bundleSourceId"] = "old-bundle",
+            ["futureField"] = "keep-me",
+        };
+        var binding = new WorkspaceSessionBinding(
+            null, "trace", WorkspaceSourceDomain.TraceLive, "TraceLive", src,
+            null, null, null, "sig:1", "typed-name", null, raw);
+
+        var json = binding.ToJson();
+
+        json["resourceId"].Should().BeNull("类型化 null 必须覆盖原始 resourceId");
+        json["viewInstance"]!.GetValue<string>().Should().Be("trace");
+        json["sourceDomain"]!.GetValue<string>().Should().Be("TraceLive");
+        json["persistedSourceId"]!.GetValue<string>().Should().Be(src);
+        json["bundleSourceId"].Should().BeNull("类型化 null 必须覆盖原始 bundleSourceId");
+        json["signalKey"]!.GetValue<string>().Should().Be("sig:1");
+        json["displayName"]!.GetValue<string>().Should().Be("typed-name");
+        json["futureField"]!.GetValue<string>().Should().Be("keep-me");
+        raw["viewInstance"]!.GetValue<string>().Should().Be("oldView", "ToJson 不得修改 Raw");
     }
 
     [Fact]

@@ -17,7 +17,9 @@ public interface IWorkspaceContentHasher
 /// </summary>
 public static partial class WorkspaceFingerprint
 {
-    [GeneratedRegex("^sha256:[0-9a-f]{64}$", RegexOptions.CultureInvariant)]
+    // 用 \A...\z 而非 ^...$：.NET 的 $ 会匹配结尾换行前的换行符，
+    // 会让 "sha256:<64hex>\n" 通过校验。
+    [GeneratedRegex(@"\Asha256:[0-9a-f]{64}\z", RegexOptions.CultureInvariant)]
     private static partial Regex FormatRegex();
 
     public static bool IsValid(string? value) => value is not null && FormatRegex().IsMatch(value);

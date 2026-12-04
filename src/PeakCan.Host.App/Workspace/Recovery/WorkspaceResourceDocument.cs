@@ -1,3 +1,4 @@
+using System.IO;
 using System.Text.Json.Nodes;
 using PeakCan.Host.App.Workspace.Layout;
 
@@ -73,8 +74,9 @@ public sealed record WorkspaceResourceParseResult(
 
 /// <summary>
 /// 把 9a 只透传的 resources[] / sessionBindings[] 解释成类型化模型。
-/// 未知 kind / sourceDomain 允许加载（分别降级为 Unknown 并给 warning），
-/// 结构错误（缺 id、重复 id、非法指纹、非法稳定源 id、重复绑定等）积累到 Errors。
+/// 未知 kind 允许加载并降级为 Unknown（原文保留，不产生 warning）；未知 sourceDomain
+/// 允许加载、降级为 Unknown 并产生 warning。结构错误（缺 id、重复 id、非法指纹、
+/// 非法稳定源 id、重复绑定等）积累到 Errors。
 /// </summary>
 public static class WorkspaceResourceDocument
 {
@@ -116,7 +118,14 @@ public static class WorkspaceResourceDocument
             var path = ReadString(raw, "path") ?? "";
             var pathKind = ReadString(raw, "pathKind") ?? "relative";
             if (pathKind is not ("relative" or "absolute"))
+            {
                 errors.Add($"资源 '{id}' 的 pathKind '{pathKind}' 必须是 relative|absolute");
+            }
+            else if (pathKind == "absolute" && !Path.IsPathFullyQualified(path))
+            {
+                // §3.1：pathKind=absolute 的 path 必须是完全限定路径。
+                errors.Add($"资源 '{id}' 的 path '{path}' 必须是完全限定路径（pathKind=absolute）");
+            }
 
             var fingerprint = ReadString(raw, "fingerprint");
             if (fingerprint is not null && !WorkspaceFingerprint.IsValid(fingerprint))
@@ -148,7 +157,10 @@ public static class WorkspaceResourceDocument
             if (!viewIds.Contains(viewInstance))
                 errors.Add($"binding 的 viewInstance '{viewInstance}' 不存在于 views[]");
 
+            // 空白 resourceId 一律视为未提供：下游以 ResourceId is not null 判定；
+            // 严格域仍会因 null 报错，宽松域则归一为 null。
             var resourceId = ReadString(raw, "resourceId");
+            if (string.IsNullOrWhiteSpace(resourceId)) resourceId = null;
             var rawDomain = ReadString(raw, "sourceDomain") ?? "";
             var domain = KnownDomains.Contains(rawDomain)
                 ? Enum.Parse<WorkspaceSourceDomain>(rawDomain)
@@ -161,12 +173,12 @@ public static class WorkspaceResourceDocument
             if (domain is WorkspaceSourceDomain.TraceViewer or WorkspaceSourceDomain.Replay
                 or WorkspaceSourceDomain.UdsOffline)
             {
-                if (string.IsNullOrWhiteSpace(resourceId))
+                if (resourceId is null)
                     errors.Add($"binding（{rawDomain}）的 resourceId 必须非空");
                 else if (!resourceIds.Contains(resourceId))
                     errors.Add($"binding 的 resourceId '{resourceId}' 不存在于 resources[]");
             }
-            else if (!string.IsNullOrWhiteSpace(resourceId) && !resourceIds.Contains(resourceId))
+            else if (resourceId is not null && !resourceIds.Contains(resourceId))
             {
                 errors.Add($"binding 的 resourceId '{resourceId}' 不存在于 resources[]");
             }
