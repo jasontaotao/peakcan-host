@@ -68,6 +68,18 @@ public static class LegacyLayoutMigration
         return root is not null && TryFindMainRightSplit(root, registry, out ratio);
     }
 
+    /// <summary>只匹配整窗根分屏；不使用递归 TryGetRightPanelRatio（那会误选后代分屏）。</summary>
+    public static bool TryGetRootRightPanelRatio(
+        DockNode? root, WorkspaceViewRegistry registry, out double ratio)
+    {
+        ArgumentNullException.ThrowIfNull(registry);
+
+        ratio = 0;
+        if (root is not DockSplit split || !IsMainRightSplit(split, registry)) return false;
+        ratio = 1 - split.Ratio;
+        return true;
+    }
+
     private static bool TryFindMainRightSplit(
         DockNode node, WorkspaceViewRegistry registry, out double ratio)
     {
