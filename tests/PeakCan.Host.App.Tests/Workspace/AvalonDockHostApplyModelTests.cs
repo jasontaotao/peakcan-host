@@ -428,6 +428,74 @@ public sealed class AvalonDockHostApplyModelTests
         });
     }
 
+    // ---------- Task 4 Step 9：单视图关闭 refloat 与批量抑制 ----------
+
+    [Fact]
+    public void Close_Floating_View_With_Refloat_Suppressed_Does_Not_Recreate_Windows()
+    {
+        // 批量 teardown 语义：协调器/适配器会先设 SuppressFloatingRefloat=true，
+        // 再逐个 Close 全部视图。宿主必须只停回、不重新浮动，避免 O(n) 次窗口重建。
+        RunSta(() =>
+        {
+            var host = new AvalonDockWorkspaceHost(new DockingManager());
+            host.ApplyLayout(MultiTabFloatingLayout());
+            host.Attach("traceviewer", new Border(), new object());
+            host.Attach("vendor.future", new Border(), new object());
+
+            host.SuppressFloatingRefloat = true;
+            var windowsBefore = host.FloatingWindowCreateCount;
+
+            var result = host.Close("traceviewer");
+
+            result.Should().Be(WorkspaceDockCloseResult.Closed);
+            host.RefloatCount.Should().Be(0,
+                "批量 teardown 抑制期间不得重新浮动未受影响窗口");
+            host.FloatingWindowCreateCount.Should().Be(windowsBefore,
+                "抑制期间关闭视图不得重建浮动窗口");
+        });
+    }
+
+    [Fact]
+    public void Close_Floating_View_Without_Suppression_Refloats_Remaining_Tabs()
+    {
+        // 对照组：同一关闭路径在未抑制时必须把同组剩余 tab 重新浮起来，
+        // 证明 SuppressFloatingRefloat 真的在门控 refloat 分支，而不是计数器恒为 0。
+        RunSta(() =>
+        {
+            var host = new AvalonDockWorkspaceHost(new DockingManager());
+            host.ApplyLayout(MultiTabFloatingLayout());
+            host.Attach("traceviewer", new Border(), new object());
+            host.Attach("vendor.future", new Border(), new object());
+
+            var windowsBefore = host.FloatingWindowCreateCount;
+            host.SuppressFloatingRefloat = false;
+
+            var result = host.Close("traceviewer");
+
+            result.Should().Be(WorkspaceDockCloseResult.Closed);
+            host.RefloatCount.Should().BeGreaterThan(0,
+                "未抑制时关闭一个浮动视图必须重新浮动同组其余视图");
+            host.FloatingWindowCreateCount.Should().BeGreaterThan(windowsBefore,
+                "refloat 必须创建一个新的浮动窗口");
+
+            var survivor = host.Manager.Layout!.Descendents()
+                .OfType<LayoutAnchorable>()
+                .Single(a => a.ContentId == "vendor.future");
+            survivor.IsFloating.Should().BeTrue("剩余 tab 必须回到浮动窗口");
+        });
+    }
+
+    /// <summary>根停靠树 + 一个含两个 tab 的浮动窗口组（关闭路径共用夹具）。</summary>
+    private static WorkspaceDockTree MultiTabFloatingLayout()
+        => new(
+            DockNodeJson.Write(new DockLeaf("trace")),
+            "trace",
+            [
+                new WorkspaceFloatingWindow(100, 100, 900, 600,
+                    DockNodeJson.Write(new DockTabs(["traceviewer", "vendor.future"], 0)), null),
+            ],
+            null);
+
     /// <summary>
     /// Run <paramref name="body"/> on an STA thread (DockingManager is a WPF
     /// FrameworkElement). Cleans any Application leaked by a parallel test
