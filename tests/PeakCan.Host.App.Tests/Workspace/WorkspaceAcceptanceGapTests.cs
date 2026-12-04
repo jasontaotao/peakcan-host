@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 using System.Windows;
 using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
+using NSubstitute;
 using PeakCan.Host.App.Services.Trace;
 using PeakCan.Host.App.Workspace.Docking;
 using PeakCan.Host.App.Workspace.Layout;
@@ -14,7 +15,8 @@ namespace PeakCan.Host.App.Tests.Workspace;
 
 /// <summary>
 /// 9b §8 验收缺口（Task 10）：四域连续保存稳定 id、UseNew/Relocate locator 更新、
-/// 资源级部分恢复保存与重试。全部使用真实临时文件与真实 WorkspaceStore.Load 核对。
+/// SaveAs original/live 重写、资源级部分恢复保存与重试。
+/// 全部使用真实临时文件与真实 WorkspaceStore.Load 核对。
 /// </summary>
 public sealed class WorkspaceAcceptanceGapTests : IDisposable
 {
@@ -22,7 +24,6 @@ public sealed class WorkspaceAcceptanceGapTests : IDisposable
     private const string ReplayId = "src:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
     private const string UdsId = "src:cccccccc-cccc-cccc-cccc-cccccccccccc";
     private const string SignalId = "src:dddddddd-dddd-dddd-dddd-dddddddddddd";
-    private const string SecondId = "src:eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee";
 
     private readonly string _dir = Directory.CreateTempSubdirectory().FullName;
 
@@ -224,14 +225,36 @@ public sealed class WorkspaceAcceptanceGapTests : IDisposable
                         ["persistedSourceId"]!.GetValue<string>(),
                     $"{domain} 的稳定 id 不得在连续保存间漂移");
         }
+
+        // SaveAs 腿：换目录后四个域的稳定 id 必须原样保留。
+        var targetDir = Directory.CreateDirectory(Path.Combine(_dir, "saved")).FullName;
+        var targetPath = Path.Combine(targetDir, "ws.pcworkspace.json");
+        var saveAs = await coordinator.SaveAsAsync(targetPath);
+        saveAs.Ok.Should().BeTrue(saveAs.Message);
+        var saveAsReload = Store.Load(targetPath);
+        saveAsReload.Error.Should().BeNull(saveAsReload.Message);
+        AssertStableIds(saveAsReload.Document!, "SaveAs 后");
+        foreach (var (domain, id) in expected)
+        {
+            BindingOf(saveAsReload.Document!.SessionBindings, domain)!
+                ["persistedSourceId"]!.GetValue<string>().Should().Be(id,
+                $"{domain} 的稳定 id 必须在 SaveAs 后保留");
+        }
     }
 
     [Fact]
-    public async Task UseNew_Updates_Locator_Only_And_Keeps_Persisted_Id()
+    public Task UseNew_Updates_Locator_Only_And_Keeps_Persisted_Id()
+        => AssertLocatorOnlyUpdate(WorkspaceDecisionKind.UseNew);
+
+    [Fact]
+    public Task Relocate_Updates_Locator_Only_And_Keeps_Persisted_Id()
+        => AssertLocatorOnlyUpdate(WorkspaceDecisionKind.Relocate);
+
+    private async Task AssertLocatorOnlyUpdate(WorkspaceDecisionKind kind)
     {
-        // old.asc 不存在 → 资源 Missing，触发 UseNew 决策；候选指纹与 binding 一致。
+        // old.asc 不存在 → 资源 Missing，触发 Relocate/UseNew 决策；候选指纹与 binding 一致。
         const string oldFingerprint = "sha256:" + "0000000000000000000000000000000000000000000000000000000000000000";
-        var newPath = WriteAsc("new.asc", "new-payload");
+        var newPath = WriteAsc($"new-{kind}.asc", "new-payload");
         var newFingerprint = await Hasher.ComputeAsync(newPath);
         var newBytes = File.ReadAllBytes(newPath);
 
@@ -254,17 +277,16 @@ public sealed class WorkspaceAcceptanceGapTests : IDisposable
             ],
         };
         var prompt = new ScriptedChoicePrompt(
-            [new WorkspaceResourceDecision("r1", WorkspaceDecisionKind.UseNew, newPath)], []);
+            [new WorkspaceResourceDecision("r1", kind, newPath)], []);
         var coordinator = NewCoordinator(
             new TestWorkspaceShellAdapter(), new WorkspaceSession(), host, prompt);
 
         var opened = await coordinator.OpenAsync(WorkspacePath, null);
 
         opened.Ok.Should().BeTrue(opened.Message);
-        host.StagedDecisions.Should().NotBeEmpty("UseNew 决策必须在 teardown 前重新 staging");
+        host.StagedDecisions.Should().NotBeEmpty("locator 决策必须在 teardown 前重新 staging");
         host.StagedDecisions[^1].Resources.Should().ContainSingle()
-            .Which.Should().Be(new WorkspaceResourceDecision(
-                "r1", WorkspaceDecisionKind.UseNew, newPath));
+            .Which.Should().Be(new WorkspaceResourceDecision("r1", kind, newPath));
         coordinator.Session.IsDirty.Should().BeTrue(
             "locator 已被改写，必须保持脏等待下一次保存落盘");
 
@@ -276,7 +298,7 @@ public sealed class WorkspaceAcceptanceGapTests : IDisposable
         var loaded = reloaded.Document!;
         loaded.Resources.Should().ContainSingle();
         var resource = loaded.Resources[0]!.AsObject();
-        resource["id"]!.GetValue<string>().Should().Be("r1", "UseNew 只更新 locator，不换资源 id");
+        resource["id"]!.GetValue<string>().Should().Be("r1", "locator 更新不换资源 id");
         resource["pathKind"]!.GetValue<string>().Should().Be("relative");
         Path.GetFullPath(Path.Combine(_dir, resource["path"]!.GetValue<string>()))
             .Should().Be(Path.GetFullPath(newPath));
@@ -287,7 +309,7 @@ public sealed class WorkspaceAcceptanceGapTests : IDisposable
         loaded.SessionBindings.Should().ContainSingle();
         var binding = loaded.SessionBindings[0]!.AsObject();
         binding["persistedSourceId"]!.GetValue<string>().Should().Be(
-            TraceId, "UseNew 不迁移稳定身份");
+            TraceId, "locator 更新不迁移稳定身份");
         binding["bundleSourceId"]!.GetValue<string>().Should().Be("bundle-1");
         binding["sourceFingerprint"]!.GetValue<string>().Should().Be(
             newFingerprint, "引用资源的 binding 必须同步新指纹");
@@ -295,7 +317,208 @@ public sealed class WorkspaceAcceptanceGapTests : IDisposable
 
         File.ReadAllBytes(newPath).Should().Equal(newBytes, "保存工作区不得改写资源文件");
         File.Exists(Path.Combine(_dir, "old.asc")).Should().BeFalse(
-            "UseNew 不创建/不删除任何资源文件");
+            "决策不创建/不删除任何资源文件");
+    }
+
+    [Fact]
+    public async Task UseNew_Second_Target_Missing_Fails_Atomically_And_Disposes_Staging()
+    {
+        const string oldFingerprint = "sha256:" + "0000000000000000000000000000000000000000000000000000000000000000";
+        var firstPath = WriteAsc("first-new.asc", "first-new");
+        var missingPath = Path.Combine(_dir, "missing-new.asc");
+        var document = HiddenDocument(
+            new JsonArray(
+                Resource("r1", "old1.asc", oldFingerprint),
+                Resource("r2", "old2.asc", oldFingerprint)),
+            new JsonArray(
+                Binding("r1", "traceviewer", "TraceViewer", TraceId,
+                    "bundle-1", oldFingerprint),
+                Binding("r2", "replay", "Replay", ReplayId,
+                    "bundle-2", oldFingerprint)));
+        Store.Save(document, WorkspacePath).Ok.Should().BeTrue();
+
+        var stagingRegistries = new List<ITraceSessionRegistry>();
+        var host = new GapRecoveryHost
+        {
+            Inspection = Inspection(
+                ($"binding:TraceViewer:{TraceId}", "runtime-1", "bundle-1", oldFingerprint),
+                ($"binding:Replay:{ReplayId}", "runtime-2", "bundle-2", oldFingerprint)),
+            StagingFactory = () =>
+            {
+                var registry = Substitute.For<ITraceSessionRegistry>();
+                stagingRegistries.Add(registry);
+                return new WorkspaceStagedSession(
+                    new TraceSessionStaging { Registry = registry }, null, []);
+            },
+        };
+        var prompt = new ScriptedChoicePrompt(
+            [
+                new WorkspaceResourceDecision("r1", WorkspaceDecisionKind.UseNew, firstPath),
+                new WorkspaceResourceDecision("r2", WorkspaceDecisionKind.UseNew, missingPath),
+            ], []);
+        var session = new WorkspaceSession();
+        var coordinator = NewCoordinator(
+            new TestWorkspaceShellAdapter(), session, host, prompt);
+        coordinator.SetCurrentDocumentForTest(document, WorkspacePath);
+
+        var opened = await coordinator.OpenAsync(WorkspacePath, null);
+
+        opened.Ok.Should().BeFalse();
+        opened.Error.Should().Be(WorkspaceLoadError.IoError,
+            "缺失目标文件是 IO 失败，不是文档损坏");
+        opened.Message.Should().Contain("应用资源决策失败");
+        coordinator.CurrentDocument.Should().BeSameAs(document,
+            "失败不得提交半更新的工作文档");
+        coordinator.Session.CurrentPath.Should().Be(WorkspacePath);
+
+        // 第一个资源/binding 的 locator 与稳定身份保持原值，没有任何半更新。
+        ResourceOf(coordinator.CurrentDocument!.Resources, "r1")!
+            ["path"]!.GetValue<string>().Should().Be("old1.asc");
+        ResourceOf(coordinator.CurrentDocument!.Resources, "r1")!
+            ["fingerprint"]!.GetValue<string>().Should().Be(oldFingerprint);
+        BindingOf(coordinator.CurrentDocument!.SessionBindings, "TraceViewer")!
+            ["persistedSourceId"]!.GetValue<string>().Should().Be(TraceId);
+        BindingOf(coordinator.CurrentDocument!.SessionBindings, "TraceViewer")!
+            ["sourceFingerprint"]!.GetValue<string>().Should().Be(oldFingerprint);
+
+        stagingRegistries.Should().HaveCount(2, "初始 staging + 决策后重新 staging");
+        foreach (var registry in stagingRegistries)
+            registry.Received(1).DisposeAllSources();
+    }
+
+    [Fact]
+    public async Task UseNew_Malformed_Target_Classifies_As_InvalidPath()
+    {
+        const string oldFingerprint = "sha256:" + "0000000000000000000000000000000000000000000000000000000000000000";
+        var document = HiddenDocument(
+            new JsonArray(Resource("r1", "old.asc", oldFingerprint)),
+            new JsonArray(Binding(
+                "r1", "traceviewer", "TraceViewer", TraceId, "bundle-1", oldFingerprint)));
+        Store.Save(document, WorkspacePath).Ok.Should().BeTrue();
+        var host = new GapRecoveryHost
+        {
+            Inspection = Inspection(
+                ($"binding:TraceViewer:{TraceId}", "runtime-1", "bundle-1", oldFingerprint)),
+        };
+        var prompt = new ScriptedChoicePrompt(
+            [new WorkspaceResourceDecision("r1", WorkspaceDecisionKind.UseNew, "bad\0path")], []);
+        var coordinator = NewCoordinator(
+            new TestWorkspaceShellAdapter(), new WorkspaceSession(), host, prompt);
+
+        var opened = await coordinator.OpenAsync(WorkspacePath, null);
+
+        opened.Ok.Should().BeFalse();
+        opened.Error.Should().Be(WorkspaceLoadError.InvalidPath,
+            "非法路径必须是 InvalidPath，而不是 IoError/Corrupt");
+        opened.Message.Should().Contain("资源路径无效");
+    }
+
+    [Fact]
+    public async Task SaveAs_Rewrites_Original_And_Live_To_Same_Target()
+    {
+        // 旧工作区在 proj/old、资源在兄弟 logs、目标在 target：旧→目标基准深度不同，
+        // 能抓住“投影按目标预重写 + Store 再重写”的双重 rebase。
+        var oldDir = Directory.CreateDirectory(Path.Combine(_dir, "proj", "old")).FullName;
+        var logsDir = Directory.CreateDirectory(Path.Combine(_dir, "logs")).FullName;
+        var targetDir = Directory.CreateDirectory(Path.Combine(_dir, "target")).FullName;
+        var oldWorkspace = Path.Combine(oldDir, "ws.pcworkspace.json");
+        var targetPath = Path.Combine(targetDir, "ws.pcworkspace.json");
+        var tracePath = Path.Combine(logsDir, "trace.asc");
+        var replayPath = Path.Combine(logsDir, "replay.asc");
+        File.WriteAllText(tracePath, "trace-live");
+        File.WriteAllText(replayPath, "replay-original");
+        var traceBytes = File.ReadAllBytes(tracePath);
+        var replayBytes = File.ReadAllBytes(replayPath);
+        var traceFp = await Hasher.ComputeAsync(tracePath);
+        var replayFp = await Hasher.ComputeAsync(replayPath);
+        const string staleFp =
+            "sha256:" + "1111111111111111111111111111111111111111111111111111111111111111";
+        var traceRel = Path.GetRelativePath(oldDir, tracePath);
+        var replayRel = Path.GetRelativePath(oldDir, replayPath);
+
+        // r2 只以 overlay Original 形式存在（用户 Skip，未恢复 live）；r1 有 live 源。
+        var originalReplayResource = Resource(
+            "r2", replayRel, staleFp, "customResourceField", "keep-resource");
+        var originalReplayBinding = Binding(
+            "r2", "replay", "Replay", ReplayId, "bundle-2", null,
+            "customBindingField", "keep-binding");
+        var document = HiddenDocument(
+            new JsonArray(
+                Resource("r1", traceRel, staleFp),
+                originalReplayResource),
+            new JsonArray(
+                Binding("r1", "traceviewer", "TraceViewer", TraceId, "bundle-1"),
+                originalReplayBinding));
+        Store.Save(document, oldWorkspace).Ok.Should().BeTrue();
+
+        var host = new GapRecoveryHost
+        {
+            Inspection = Inspection(
+                ($"binding:TraceViewer:{TraceId}", "runtime-1", "bundle-1", traceFp!),
+                ($"binding:Replay:{ReplayId}", "runtime-2", "bundle-other", replayFp!)),
+            LiveSources =
+            [
+                new WorkspaceLiveSource(
+                    WorkspaceSourceDomain.TraceViewer, "traceviewer", "runtime-1",
+                    "bundle-1", traceFp, 0, "trace", null, tracePath),
+            ],
+        };
+        var prompt = new SkipAllNeededChoicePrompt();
+        var coordinator = NewCoordinator(
+            new TestWorkspaceShellAdapter(), new WorkspaceSession(), host, prompt,
+            new WorkspaceStore(new WorkspaceFileStore()));
+
+        var opened = await coordinator.OpenAsync(oldWorkspace, null);
+        opened.Ok.Should().BeTrue(opened.Message);
+
+        var firstSave = await coordinator.SaveCoreAsync();
+        firstSave.Ok.Should().BeTrue(firstSave.Message);
+        var oldBytes = File.ReadAllBytes(oldWorkspace);
+
+        var saveAs = await coordinator.SaveAsAsync(targetPath);
+        saveAs.Ok.Should().BeTrue(saveAs.Message);
+
+        File.ReadAllBytes(oldWorkspace).Should().Equal(oldBytes,
+            "SaveAs 不得改写原工作区文件");
+
+        var reloaded = Store.Load(targetPath);
+        reloaded.Error.Should().BeNull(reloaded.Message);
+        var loaded = reloaded.Document!;
+        loaded.Resources.Should().HaveCount(2, "Original 与 Live 条目必须同时存在");
+
+        // Live 条目：使用 live 指纹，路径按旧基准→目标目录重写一次。
+        var liveResource = ResourceOf(loaded.Resources, "r1")!;
+        liveResource["fingerprint"]!.GetValue<string>().Should().Be(traceFp);
+        var liveStored = liveResource["path"]!.GetValue<string>();
+        liveStored.Should().Be(Path.GetRelativePath(targetDir, tracePath),
+            "Live 路径只能重写一次（旧基准→目标），不得被目标基准二次重写");
+        Path.GetFullPath(Path.Combine(targetDir, liveStored)).Should()
+            .Be(Path.GetFullPath(tracePath), "保存后必须解析回真实 live 源");
+
+        // Original 条目：除路径外逐字段保持原样（含 stale 指纹与未知字段）。
+        var originalResource = ResourceOf(loaded.Resources, "r2")!;
+        originalResource["id"]!.GetValue<string>().Should().Be("r2");
+        originalResource["fingerprint"]!.GetValue<string>().Should().Be(staleFp,
+            "未恢复资源必须保留原始指纹，不得被投影默认值改写");
+        originalResource["customResourceField"]!.GetValue<string>().Should().Be("keep-resource");
+        var originalStored = originalResource["path"]!.GetValue<string>();
+        originalStored.Should().Be(Path.GetRelativePath(targetDir, replayPath),
+            "Original 路径与 Live 路径共用同一旧→目标重写口径");
+        Path.GetFullPath(Path.Combine(targetDir, originalStored)).Should()
+            .Be(Path.GetFullPath(replayPath), "Original 资源仍指向原文件位置");
+
+        var liveBinding = BindingOf(loaded.SessionBindings, "TraceViewer")!;
+        liveBinding["persistedSourceId"]!.GetValue<string>().Should().Be(TraceId);
+        liveBinding["sourceFingerprint"]!.GetValue<string>().Should().Be(traceFp);
+        var originalBinding = BindingOf(loaded.SessionBindings, "Replay")!;
+        originalBinding["persistedSourceId"]!.GetValue<string>().Should().Be(ReplayId);
+        originalBinding["bundleSourceId"]!.GetValue<string>().Should().Be("bundle-2");
+        originalBinding.ContainsKey("sourceFingerprint").Should().BeFalse(
+            "未恢复 binding 的 locator 必须保持原始形状（无 live 指纹）");
+        originalBinding["customBindingField"]!.GetValue<string>().Should().Be("keep-binding");
+
+        File.ReadAllBytes(tracePath).Should().Equal(traceBytes);
+        File.ReadAllBytes(replayPath).Should().Equal(replayBytes);
     }
 
     [Fact]
@@ -460,7 +683,8 @@ public sealed class WorkspaceAcceptanceGapTests : IDisposable
 
         public List<WorkspaceDecisionSet> StagedDecisions { get; } = [];
 
-        public int CommitCalls { get; private set; }
+        /// <summary>可选：为每次 staging 生成带可观测资源的 staging 容器。</summary>
+        public Func<WorkspaceStagedSession>? StagingFactory { get; set; }
 
         public Task<WorkspaceRecoveryInspection> InspectAsync(
             WorkspaceResourceParseResult parsed, string workspacePath, CancellationToken ct)
@@ -471,10 +695,11 @@ public sealed class WorkspaceAcceptanceGapTests : IDisposable
             WorkspaceDecisionSet decisions, CancellationToken ct)
         {
             StagedDecisions.Add(decisions);
-            return Task.FromResult(new WorkspaceStagedSession(null, null, []));
+            return Task.FromResult(StagingFactory?.Invoke()
+                ?? new WorkspaceStagedSession(null, null, []));
         }
 
-        public void Commit(WorkspaceStagedSession staged) => CommitCalls++;
+        public void Commit(WorkspaceStagedSession staged) { }
 
         public void Discard(WorkspaceStagedSession staged) { }
 

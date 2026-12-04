@@ -16,6 +16,7 @@ public partial class WorkspaceResourceChoiceDialog : Window
     public const string SkipOption = "跳过";
     public const string UseAsNewOption = "作为新源";
     public const string RelocateOption = "重新定位…";
+    public const string UseNewOption = "使用新文件…";
     public const string NoSelectionOption = "请选择…";
 
     public WorkspaceResourceChoiceDialog(WorkspaceRestorePlan plan)
@@ -70,8 +71,8 @@ public partial class WorkspaceResourceChoiceDialog : Window
     }
 
     /// <summary>
-    /// 应用资源行的选择。Relocate 通过 <paramref name="pickPath"/> 选文件；
-    /// 取消或选择器异常一律退回 Skip 并清空路径，绝不让 Relocate 停留在无路径状态。
+    /// 应用资源行的选择。Relocate/UseNew 通过 <paramref name="pickPath"/> 选文件；
+    /// 取消或选择器异常一律退回 Skip 并清空路径，绝不让决策停留在无路径状态。
     /// </summary>
     internal void SelectResourceOption(
         ResourceChoiceRow row, string option, Func<string?> pickPath)
@@ -81,7 +82,7 @@ public partial class WorkspaceResourceChoiceDialog : Window
 
         row.NewPath = null;
         row.SelectedOption = option;
-        if (!string.Equals(option, RelocateOption, StringComparison.Ordinal))
+        if (option is not (RelocateOption or UseNewOption))
             return;
 
         string? path;
@@ -103,7 +104,11 @@ public partial class WorkspaceResourceChoiceDialog : Window
         {
             row.SelectedOption = SkipOption;
             if (!pickerFailed)
-                StatusText.Text = "已取消重新定位，资源保持“跳过”。";
+            {
+                StatusText.Text = option == RelocateOption
+                    ? "已取消重新定位，资源保持“跳过”。"
+                    : "已取消选择新文件，资源保持“跳过”。";
+            }
             return;
         }
 
@@ -121,11 +126,15 @@ public partial class WorkspaceResourceChoiceDialog : Window
                     UseAsNewOption => WorkspaceDecisionKind.UseAsNew,
                     RelocateOption when !string.IsNullOrWhiteSpace(row.NewPath)
                         => WorkspaceDecisionKind.Relocate,
+                    UseNewOption when !string.IsNullOrWhiteSpace(row.NewPath)
+                        => WorkspaceDecisionKind.UseNew,
                     _ => WorkspaceDecisionKind.Skip,
                 };
                 return new WorkspaceResourceDecision(
                     row.Status.ResourceId, kind,
-                    kind == WorkspaceDecisionKind.Relocate ? row.NewPath : null);
+                    kind is WorkspaceDecisionKind.Relocate or WorkspaceDecisionKind.UseNew
+                        ? row.NewPath
+                        : null);
             })
             .ToList();
 
@@ -142,14 +151,16 @@ public partial class WorkspaceResourceChoiceDialog : Window
             return;
 
         var option = combo.SelectedItem as string ?? SkipOption;
-        SelectResourceOption(row, option, () => PickRelocatePath(row));
+        SelectResourceOption(row, option, () => PickResourcePath(row, option));
     }
 
-    private string? PickRelocatePath(ResourceChoiceRow row)
+    private string? PickResourcePath(ResourceChoiceRow row, string option)
     {
         var dialog = new OpenFileDialog
         {
-            Title = $"重新定位资源 {row.Status.ResourceId}",
+            Title = option == RelocateOption
+                ? $"重新定位资源 {row.Status.ResourceId}"
+                : $"使用新文件 {row.Status.ResourceId}",
             Filter = "所有文件|*.*",
             CheckFileExists = true,
         };
@@ -215,6 +226,7 @@ public partial class WorkspaceResourceChoiceDialog : Window
             // UseAsNew 必须至少有一个 binding 可迁移，否则决策校验会整体失败。
             if (hasBinding) options.Add(UseAsNewOption);
             options.Add(RelocateOption);
+            options.Add(UseNewOption);
             Options = options;
         }
 

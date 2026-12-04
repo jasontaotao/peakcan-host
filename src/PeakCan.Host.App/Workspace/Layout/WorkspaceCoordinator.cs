@@ -1027,14 +1027,35 @@ public sealed class WorkspaceCoordinator
                     // Relocate/UseNew 只改 locator（resources[].path/pathKind/fingerprint
                     // 与引用该资源的 binding sourceFingerprint），不迁移稳定身份。
                     // 必须同样在 teardown 之前完成；任一步失败都在副本前中止，
-                    // 由下方 catch 转成结构化失败，绝不会半更新。
+                    // 绝不会半更新。缺失/读失败归 IoError，非法路径归 InvalidPath。
                     if (decisions.Resources.Any(d => d.Kind
                             is WorkspaceDecisionKind.Relocate or WorkspaceDecisionKind.UseNew))
                     {
-                        workingDocument = await ApplyResourceLocatorUpdatesAsync(
-                            workingDocument, decisions.Resources, path, token.LinkedToken)
-                            .ConfigureAwait(true);
-                        locatorApplied = true;
+                        try
+                        {
+                            workingDocument = await ApplyResourceLocatorUpdatesAsync(
+                                workingDocument, decisions.Resources, path, token.LinkedToken)
+                                .ConfigureAwait(true);
+                            locatorApplied = true;
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            throw;
+                        }
+                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                        {
+                            staged?.Dispose();
+                            _logger.LogWarning(ex, "workspace resource locator update failed");
+                            return FailedOpen(WorkspaceLoadError.IoError,
+                                $"应用资源决策失败：{ex.Message}", load.Warnings);
+                        }
+                        catch (Exception ex) when (ex is ArgumentException or NotSupportedException)
+                        {
+                            staged?.Dispose();
+                            _logger.LogWarning(ex, "workspace resource locator path invalid");
+                            return FailedOpen(WorkspaceLoadError.InvalidPath,
+                                $"资源路径无效：{ex.Message}", load.Warnings);
+                        }
                     }
 
                     State = WorkspaceOperation.Preparing;
@@ -2167,13 +2188,9 @@ public sealed class WorkspaceCoordinator
             if (fingerprint is null)
                 throw new FileNotFoundException($"资源文件不存在：{absolute}", absolute);
 
-            // 与保存投影同口径：同卷存 relative（相对工作区目录），跨卷存 absolute。
-            var sameVolume = string.Equals(
-                Path.GetPathRoot(absolute), Path.GetPathRoot(dir),
-                StringComparison.OrdinalIgnoreCase);
-            locators[decision.ResourceId] = sameVolume
-                ? (Path.GetRelativePath(dir, absolute), "relative", fingerprint)
-                : (absolute, "absolute", fingerprint);
+            // 与保存投影共用同一规范化口径：同卷存 relative，跨卷存 absolute。
+            var (stored, pathKind) = WorkspaceResourcePaths.Normalize(absolute, dir);
+            locators[decision.ResourceId] = (stored, pathKind, fingerprint);
         }
 
         var resources = new JsonArray();

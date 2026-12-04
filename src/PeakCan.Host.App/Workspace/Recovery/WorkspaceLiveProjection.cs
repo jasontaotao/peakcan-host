@@ -49,14 +49,8 @@ internal static class WorkspaceLiveProjection
             var id = existing?.Id ?? allocateResourceId();
             resourceIdByPath[absolute] = id;
 
-            var pathKind = "relative";
-            var stored = Path.GetRelativePath(dir, absolute);
-            if (!string.Equals(
-                    Path.GetPathRoot(absolute), Path.GetPathRoot(dir), StringComparison.OrdinalIgnoreCase))
-            {
-                pathKind = "absolute";
-                stored = absolute;
-            }
+            // 与恢复决策的 locator 写回共用同一规范化口径，二者不得漂移。
+            var (stored, pathKind) = WorkspaceResourcePaths.Normalize(absolute, dir);
 
             var resource = existing?.ToJson() ?? new JsonObject();
             resource["id"] = id;

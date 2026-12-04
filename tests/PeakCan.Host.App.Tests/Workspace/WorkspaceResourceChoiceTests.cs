@@ -88,7 +88,8 @@ public sealed class WorkspaceResourceChoiceTests : IDisposable
             dialog.ResourceRows[0].Options.Should().Equal(
                 WorkspaceResourceChoiceDialog.SkipOption,
                 WorkspaceResourceChoiceDialog.UseAsNewOption,
-                WorkspaceResourceChoiceDialog.RelocateOption);
+                WorkspaceResourceChoiceDialog.RelocateOption,
+                WorkspaceResourceChoiceDialog.UseNewOption);
             dialog.ResourceRows[1].HasDecision.Should().BeFalse(
                 "健康资源不得默认进入 Skip 决策");
             dialog.ResourceRows[1].Options.Should().NotContain(
@@ -122,6 +123,15 @@ public sealed class WorkspaceResourceChoiceTests : IDisposable
             dialog.CollectResourceDecisions().Should().ContainSingle().Which.Should().Be(
                 new WorkspaceResourceDecision(
                     "missing", WorkspaceDecisionKind.Relocate, "new.asc"));
+
+            // “使用新文件…”与 Relocate 共用文件选择器，但产出 UseNew 决策。
+            dialog.SelectResourceOption(
+                dialog.ResourceRows[0], WorkspaceResourceChoiceDialog.UseNewOption,
+                () => "fresh.asc");
+            dialog.CollectResourceDecisions().Should().ContainSingle().Which.Should().Be(
+                new WorkspaceResourceDecision(
+                    "missing", WorkspaceDecisionKind.UseNew, "fresh.asc"));
+
             dialog.CollectBindingDecisions().Should().ContainSingle().Which.Should().Be(
                 new WorkspaceBindingDecision(
                     "binding:TraceViewer:src:11111111-1111-1111-1111-111111111111",
@@ -162,6 +172,17 @@ public sealed class WorkspaceResourceChoiceTests : IDisposable
             row.NewPath.Should().BeNull();
             dialog.StatusMessage.Should().Contain("文件选择失败")
                 .And.Contain("picker boom", "异常原因必须在状态行可见");
+
+            // UseNew 与 Relocate 共用取消语义：绝不能留下无路径决策。
+            dialog.SelectResourceOption(
+                row, WorkspaceResourceChoiceDialog.UseNewOption, () => null);
+
+            row.SelectedOption.Should().Be(WorkspaceResourceChoiceDialog.SkipOption,
+                "取消选择新文件必须退回跳过");
+            row.NewPath.Should().BeNull();
+            dialog.StatusMessage.Should().Contain("已取消");
+            dialog.CollectResourceDecisions().Should().ContainSingle()
+                .Which.Kind.Should().Be(WorkspaceDecisionKind.Skip);
         });
     }
 
