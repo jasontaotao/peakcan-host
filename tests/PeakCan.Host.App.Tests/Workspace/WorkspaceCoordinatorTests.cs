@@ -38,6 +38,20 @@ public sealed class WorkspaceCoordinatorTests
         return (coordinator, shell, session, path);
     }
 
+    /// <summary>同 <see cref="DocumentWithState"/>，但给 traceviewer 一个可辨识的原始 state。</summary>
+    private static WorkspaceDocument DocumentWithViewerState(string viewerStateJson)
+    {
+        var document = DocumentWithState("""{"zoom":7}""");
+        return document with
+        {
+            Views =
+            [
+                document.Views[0],
+                document.Views[1] with { State = JsonNode.Parse(viewerStateJson)! },
+            ],
+        };
+    }
+
     [Fact]
     public void SaveCore_CaptureFailure_Zero_Writes_KeepsDirtyRevisionAndPath()
     {
@@ -494,6 +508,198 @@ public sealed class WorkspaceCoordinatorTests
         opened.Warnings.Should().Contain("FloatingWindowRestoreFailed");
         second.DockTree.FloatingWindows.Should().BeEmpty(
             "失败的浮动窗口不得在第二次保存时从原始底座复活");
+    }
+
+    [Fact]
+    public async Task Cancelled_Open_Preserves_Failed_View_Metadata()
+    {
+        var (coordinator, shell, session, _) = NewCoordinator();
+        var document = DocumentWithViewerState("""{"scroll":12}""");
+        var source = WriteDocument(document);
+        shell.Apply = _ => new WorkspaceLayoutApplyResult([document.DockTree.FloatingWindows[0]]);
+        shell.Views.Add(new WorkspaceLiveView("trace", "trace", ViewInstanceState.Visible));
+        shell.Capture = () => new WorkspaceDockTree(
+            DockNodeJson.Write(new DockLeaf("trace")), "trace", [], null);
+
+        var first = await coordinator.OpenAsync(source, null);
+        first.Ok.Should().BeFalse("浮动窗口恢复失败必须进入部分恢复");
+        coordinator.IsPartialRestore.Should().BeTrue();
+
+        shell.Confirm = (_, _) => false;
+        var cancelled = await coordinator.OpenAsync(WriteValidWorkspaceFile(), null);
+
+        cancelled.Ok.Should().BeFalse();
+        session.CurrentPath.Should().BeNull("取消不得给部分工作区安上身份");
+        session.IsDirty.Should().BeTrue();
+        coordinator.IsPartialRestore.Should().BeTrue("取消不得清掉部分恢复状态");
+
+        var target = Path.Combine(Path.GetDirectoryName(source)!, "after-cancel.pcworkspace.json");
+        coordinator.SaveAsCore(target).Ok.Should().BeTrue();
+        var saved = new WorkspaceStore(new WorkspaceFileStore()).Load(target).Document!;
+
+        var viewer = saved.Views.Single(v => v.InstanceId == "traceviewer");
+        viewer.Lifecycle.Should().Be(WorkspaceLifecycle.Hidden,
+            "取消的打开不得丢掉失败视图的保留资格");
+        viewer.State["scroll"]!.GetValue<int>().Should().Be(12,
+            "取消的打开不得丢掉失败视图的原始 state");
+    }
+
+    [Fact]
+    public async Task Partial_New_SaveAs_Keeps_Default_Document_Base()
+    {
+        var registry = new WorkspaceViewRegistry();
+        registry.Register(new ViewDescriptor(
+            "trace", "追踪", WorkspaceDockLayoutBuilder.MainCategory,
+            ViewCapability.None, ViewInstancePolicy.Single, DefaultPlacement.Docked,
+            _ => throw new InvalidOperationException("test adapter does not use the factory")));
+        var (coordinator, shell, session, path) = NewCoordinator(registry: registry);
+        shell.Apply = _ => throw new InvalidOperationException("skeleton boom");
+        shell.MaterializeHandler = _ => throw new InvalidOperationException("factory boom");
+
+        var result = await coordinator.NewAsync(null);
+
+        result.Ok.Should().BeFalse();
+        coordinator.IsPartialRestore.Should().BeTrue();
+        coordinator.CurrentDocument.Should().NotBeNull("部分新建仍须保留默认文档底座");
+        session.CurrentPath.Should().BeNull();
+        session.IsDirty.Should().BeTrue();
+
+        var target = Path.Combine(Path.GetDirectoryName(path)!, "new-partial.pcworkspace.json");
+        coordinator.SaveAsCore(target).Ok.Should().BeTrue();
+        var saved = new WorkspaceStore(new WorkspaceFileStore()).Load(target).Document!;
+
+        saved.Views.Should().ContainSingle(v => v.InstanceId == "trace",
+            "未能物化的默认视图必须由默认文档底座保留");
+        saved.Views.Single(v => v.InstanceId == "trace").Lifecycle
+            .Should().Be(WorkspaceLifecycle.Hidden);
+    }
+
+    [Fact]
+    public async Task Cancelled_Restore_Pins_Unprocessed_Views_On_Save()
+    {
+        var (coordinator, shell, _, _) = NewCoordinator();
+        var document = DocumentWithViewerState("""{"scroll":12}""");
+        var source = WriteDocument(document);
+        shell.Views.Add(new WorkspaceLiveView("trace", "trace", ViewInstanceState.Visible));
+        var materialized = 0;
+        shell.MaterializeHandler = _ =>
+        {
+            if (++materialized == 1)
+                coordinator.CancelActiveOperationForTest();
+        };
+
+        var opened = await coordinator.OpenAsync(source, null);
+
+        opened.Ok.Should().BeFalse();
+        opened.Warnings.Should().Contain("ViewRestoreSkipped");
+        coordinator.IsPartialRestore.Should().BeTrue();
+
+        var target = Path.Combine(Path.GetDirectoryName(source)!, "cancelled-restore.pcworkspace.json");
+        coordinator.SaveAsCore(target).Ok.Should().BeTrue();
+        var saved = new WorkspaceStore(new WorkspaceFileStore()).Load(target).Document!;
+
+        var viewer = saved.Views.Single(v => v.InstanceId == "traceviewer");
+        viewer.Lifecycle.Should().Be(WorkspaceLifecycle.Hidden,
+            "取消后未处理的视图必须按失败视图保留");
+        viewer.State["scroll"]!.GetValue<int>().Should().Be(12,
+            "取消后未处理的视图必须 pin 原始 state");
+    }
+
+    [Fact]
+    public async Task Registration_Failure_Pins_All_Visible_Views_On_Save()
+    {
+        var (coordinator, shell, _, _) = NewCoordinator();
+        var document = DocumentWithViewerState("""{"scroll":12}""");
+        var source = WriteDocument(document);
+        shell.ResetInstancesHandler = () => throw new InvalidOperationException("reset boom");
+
+        var opened = await coordinator.OpenAsync(source, null);
+
+        opened.Ok.Should().BeFalse();
+        opened.Warnings.Should().Contain("RestoreFailed");
+        opened.Warnings.Should().Contain("ViewRestoreSkipped");
+
+        var target = Path.Combine(Path.GetDirectoryName(source)!, "registration-failed.pcworkspace.json");
+        coordinator.SaveAsCore(target).Ok.Should().BeTrue();
+        var saved = new WorkspaceStore(new WorkspaceFileStore()).Load(target).Document!;
+
+        saved.Views.Should().Contain(v => v.InstanceId == "traceviewer"
+                                          && v.Lifecycle == WorkspaceLifecycle.Hidden,
+            "注册失败后所有未处理视图都必须按失败视图保留");
+        saved.Views.Single(v => v.InstanceId == "traceviewer").State["scroll"]!
+            .GetValue<int>().Should().Be(12);
+    }
+
+    [Fact]
+    public async Task ConfirmSwitch_Exception_Returns_Structured_Failure()
+    {
+        var (coordinator, shell, session, path) = NewCoordinator();
+        session.SetWorkspace(path);
+        session.MarkDirty();
+        var revision = session.Revision;
+        shell.Confirm = (_, _) => throw new InvalidOperationException("confirm boom");
+
+        var result = await coordinator.OpenAsync(WriteValidWorkspaceFile(), null);
+
+        result.Ok.Should().BeFalse();
+        result.Error.Should().Be(WorkspaceLoadError.IoError);
+        result.Message.Should().Contain("confirm boom");
+        session.CurrentPath.Should().Be(path);
+        session.Revision.Should().Be(revision);
+        shell.Events.Should().NotContain("close:trace");
+        coordinator.State.Should().Be(WorkspaceOperation.Idle);
+    }
+
+    [Fact]
+    public async Task CloseView_Exception_Returns_Untitled_Dirty_Structured_Failure()
+    {
+        var (coordinator, shell, session, path) = NewCoordinator();
+        session.SetWorkspace(path);
+        shell.Views.Add(new WorkspaceLiveView("trace", "trace", ViewInstanceState.Visible));
+        shell.Close = _ => throw new InvalidOperationException("close boom");
+
+        var result = await coordinator.OpenAsync(WriteValidWorkspaceFile(), null);
+
+        result.Ok.Should().BeFalse();
+        result.Message.Should().Contain("close boom");
+        session.CurrentPath.Should().BeNull();
+        session.IsDirty.Should().BeTrue();
+        coordinator.State.Should().Be(WorkspaceOperation.Idle);
+    }
+
+    [Fact]
+    public async Task BulkTeardown_Exception_Returns_Untitled_Dirty_Structured_Failure()
+    {
+        var (coordinator, shell, session, path) = NewCoordinator();
+        session.SetWorkspace(path);
+        shell.BulkTeardownHandler = _ => throw new InvalidOperationException("bulk boom");
+
+        var result = await coordinator.OpenAsync(WriteValidWorkspaceFile(), null);
+
+        result.Ok.Should().BeFalse();
+        result.Message.Should().Contain("bulk boom");
+        session.CurrentPath.Should().BeNull();
+        session.IsDirty.Should().BeTrue();
+        coordinator.State.Should().Be(WorkspaceOperation.Idle);
+    }
+
+    [Fact]
+    public async Task BulkTeardown_Reset_Exception_Returns_Untitled_Dirty_Failure()
+    {
+        var (coordinator, shell, session, path) = NewCoordinator();
+        session.SetWorkspace(path);
+        shell.BulkTeardownHandler = active =>
+        {
+            if (!active) throw new InvalidOperationException("bulk reset boom");
+        };
+
+        var result = await coordinator.OpenAsync(WriteValidWorkspaceFile(), null);
+
+        result.Ok.Should().BeFalse();
+        result.Message.Should().Contain("bulk reset boom");
+        session.CurrentPath.Should().BeNull();
+        session.IsDirty.Should().BeTrue();
+        coordinator.State.Should().Be(WorkspaceOperation.Idle);
     }
 
     [Fact]

@@ -25,6 +25,8 @@ internal sealed class TestWorkspaceShellAdapter : IWorkspaceShellAdapter
     public Action FinalWrites { get; set; } = () => { };
     public Action<string> MaterializeHandler { get; set; } = _ => { };
     public Action<string> ActivateHandler { get; set; } = _ => { };
+    public Action? ResetInstancesHandler { get; set; }
+    public Action<bool>? BulkTeardownHandler { get; set; }
     public Func<WorkspaceLayoutPreferences?> Preferences { get; set; } = () => null;
     public Action<WorkspaceLayoutPreferences?> ApplyPreferencesHandler { get; set; } = _ => { };
     public Func<WorkspaceDockTree, WorkspaceLayoutApplyResult> RebuildHandler { get; set; } = _ => new([]);
@@ -63,6 +65,7 @@ internal sealed class TestWorkspaceShellAdapter : IWorkspaceShellAdapter
 
     public void ResetInstances()
     {
+        ResetInstancesHandler?.Invoke();
         Adopted.Clear();
         Events.Add("reset-instances");
     }
@@ -115,6 +118,7 @@ internal sealed class TestWorkspaceShellAdapter : IWorkspaceShellAdapter
 
     public void SetBulkTeardown(bool active)
     {
+        BulkTeardownHandler?.Invoke(active);
         BulkTeardown = active;
         Events.Add("bulk:" + active);
     }

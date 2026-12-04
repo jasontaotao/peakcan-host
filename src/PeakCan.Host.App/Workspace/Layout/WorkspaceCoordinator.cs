@@ -355,9 +355,6 @@ public sealed class WorkspaceCoordinator
         if (State != WorkspaceOperation.Idle)
             return BusyOpen();
 
-        // 上一次部分恢复的失败/pin 不得跨工作区泄漏。
-        _failedViewInstances.Clear();
-        _pinnedViewStates.Clear();
         var generation = ++_generation;
         var token = new WorkspaceOperationToken(generation, ct);
         _activeToken = token;
@@ -385,8 +382,12 @@ public sealed class WorkspaceCoordinator
                 return FailedOpen(
                     load.Error ?? WorkspaceLoadError.Corrupt, load.Message, load.Warnings);
 
-            if (!_shell.ConfirmSwitch("切换工作区", BuildSwitchMessage(load.Document, path)))
-                return CancelledOpen(load.Warnings);
+            if (!TryConfirmSwitch(
+                    "切换工作区", BuildSwitchMessage(load.Document, path),
+                    load.Warnings, out var confirmFailure))
+            {
+                return confirmFailure ?? CancelledOpen(load.Warnings);
+            }
 
             if (token.IsCancelled || generation != _generation)
                 return CancelledOpen(load.Warnings);
@@ -408,7 +409,10 @@ public sealed class WorkspaceCoordinator
             if (token.IsCancelled || generation != _generation)
                 return CancelledOpen(load.Warnings);
 
-            // 从这里开始不可回滚：旧身份已随拆除放弃。
+            // 从这里开始不可回滚：旧身份已随拆除放弃，旧工作区的失败/pin 元数据不再属于任何身份。
+            // 清除放在此处而不是流程开头，保证取消/失败时旧工作区的保存投影完全不变。
+            _failedViewInstances.Clear();
+            _pinnedViewStates.Clear();
             _session.BeginPartialSwitch();
             _currentDocument = null; // 旧文档底座不得在拆除失败后复活已移除视图
             _partialRestore = true;
@@ -425,7 +429,7 @@ public sealed class WorkspaceCoordinator
             catch (Exception ex)
             {
                 _logger.LogError(ex, "workspace restore failed");
-                warnings.Add("RestoreFailed");
+                if (!warnings.Contains("RestoreFailed")) warnings.Add("RestoreFailed");
                 partial = true;
             }
 
@@ -472,16 +476,14 @@ public sealed class WorkspaceCoordinator
         if (State != WorkspaceOperation.Idle)
             return BusyOpen();
 
-        _failedViewInstances.Clear();
-        _pinnedViewStates.Clear();
         var generation = ++_generation;
         var token = new WorkspaceOperationToken(generation, ct);
         _activeToken = token;
         State = WorkspaceOperation.Preparing;
         try
         {
-            if (!_shell.ConfirmSwitch("新建工作区", BuildNewMessage()))
-                return CancelledOpen([]);
+            if (!TryConfirmSwitch("新建工作区", BuildNewMessage(), [], out var confirmFailure))
+                return confirmFailure ?? CancelledOpen([]);
             if (token.IsCancelled || generation != _generation)
                 return CancelledOpen([]);
 
@@ -502,6 +504,9 @@ public sealed class WorkspaceCoordinator
             if (token.IsCancelled || generation != _generation)
                 return CancelledOpen([]);
 
+            // 拆除点清除旧工作区的失败/pin 元数据；此前的取消/失败不得改动它。
+            _failedViewInstances.Clear();
+            _pinnedViewStates.Clear();
             _session.BeginPartialSwitch();
             _currentDocument = null;
             _partialRestore = true;
@@ -509,16 +514,17 @@ public sealed class WorkspaceCoordinator
                 return teardownResult!;
 
             State = WorkspaceOperation.Restoring;
+            var defaultDocument = BuildDefaultDocument();
             var partial = true;
             List<string> warnings = [];
             try
             {
-                partial = RestoreDocument(BuildDefaultDocument(), token, out warnings);
+                partial = RestoreDocument(defaultDocument, token, out warnings);
             }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "workspace new restore failed");
-                warnings.Add("RestoreFailed");
+                if (!warnings.Contains("RestoreFailed")) warnings.Add("RestoreFailed");
                 partial = true;
             }
 
@@ -528,7 +534,8 @@ public sealed class WorkspaceCoordinator
             if (partial || token.IsCancelled)
             {
                 _partialRestore = true;
-                _currentDocument = null;
+                // 部分恢复仍以构造出的默认文档为底座，否则未物化的默认视图会在下次保存时消失。
+                _currentDocument = defaultDocument;
                 return new WorkspaceOpenResult(false, null,
                     "新建工作区仅部分恢复；已进入未命名脏状态，保存将以当前 live 布局为准",
                     warnings, null);
@@ -604,123 +611,203 @@ public sealed class WorkspaceCoordinator
     }
 
     /// <summary>
-    /// 批量拆除所有 visible/hidden 活视图；失败时返回可直接返回给调用方的结构化结果。
-    /// 成功时 <paramref name="result"/> 为 null。
+    /// 批量拆除所有 visible/hidden 活视图；任何壳异常（含批量模式开关）都转为结构化
+    /// 失败结果，不向打开流程裸抛。成功时 <paramref name="result"/> 为 null。
     /// </summary>
     private bool TeardownLiveViews(
         IReadOnlyList<string> warnings, out WorkspaceOpenResult? result)
     {
         result = null;
-        _shell.SetBulkTeardown(true);
+        var ok = false;
         try
         {
+            _shell.SetBulkTeardown(true);
             foreach (var live in _shell.LiveViews
                          .Where(v => v.State is ViewInstanceState.Visible or ViewInstanceState.Hidden)
                          .ToList())
             {
-                if (!_shell.CloseView(live.InstanceId))
+                bool closed;
+                try
+                {
+                    closed = _shell.CloseView(live.InstanceId);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "workspace view teardown failed for {Instance}", live.InstanceId);
+                    result = new WorkspaceOpenResult(
+                        false, null, $"视图拆除失败：{ex.Message}", warnings, null);
+                    return false;
+                }
+
+                if (!closed)
                 {
                     result = new WorkspaceOpenResult(
-                        false, null, "视图拆除失败", warnings, null);
+                        false, null, "视图拆除失败（内容仍保留）", warnings, null);
                     return false;
                 }
             }
 
-            return true;
+            ok = true;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "workspace teardown failed");
+            result = new WorkspaceOpenResult(
+                false, null, $"视图拆除失败：{ex.Message}", warnings, null);
+            ok = false;
         }
         finally
         {
-            _shell.SetBulkTeardown(false);
+            // 退出批量模式失败本身也是降级状态：已发生则升级为结构化失败；
+            // 若已有更早的失败，保留原始异常消息，不覆盖。
+            try
+            {
+                _shell.SetBulkTeardown(false);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "workspace bulk teardown reset failed");
+                if (ok)
+                {
+                    result = new WorkspaceOpenResult(
+                        false, null, $"退出批量拆除失败：{ex.Message}", warnings, null);
+                    ok = false;
+                }
+            }
         }
+
+        return ok;
     }
 
     /// <summary>
-    /// 按文档重建骨架并物化视图。调用方必须先完成删除式拆除；任何失败都转为
-    /// warning/partial，不向打开流程裸抛（除非壳违反契约，调用方另做兜底）。
+    /// 按文档重建骨架并物化视图。调用方必须先完成删除式拆除；任何失败或取消都转为
+    /// warning/partial，并把未处理的 visible 视图按失败保留，避免保存时被当成已移除。
     /// </summary>
     private bool RestoreDocument(
         WorkspaceDocument document, WorkspaceOperationToken token, out List<string> warnings)
     {
         warnings = [];
         var partial = false;
+        var processed = new HashSet<string>(StringComparer.Ordinal);
 
         // 恢复期间壳产生的布局事件不得把刚打开的工作区误标为未保存。
         _session.BeginRestore();
         try
         {
-            // 实例登记必须先于任何 Materialize：多实例 trace#2 只靠目录查不到，
-            // 必须先 AdoptInstance 建立 instance -> type 映射（2c 契约）。
-            _shell.ResetInstances();
-            foreach (var view in document.Views)
-                _shell.AdoptInstance(view.InstanceId, view.TypeId, OrdinalOf(view.InstanceId));
-
-            foreach (var view in document.Views)
-            {
-                if (!_registry.TryGet(view.TypeId, out _))
-                    _shell.RegisterUnknownView(view.InstanceId, view.TypeId);
-            }
-
-            WorkspaceLayoutApplyResult applied;
             try
             {
-                applied = _shell.ApplyLayout(document.DockTree);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "workspace skeleton build failed; applying default layout");
-                warnings.Add("SkeletonBuildFailed");
-                partial = true;
-                try
+                // 实例登记必须先于任何 Materialize：多实例 trace#2 只靠目录查不到，
+                // 必须先 AdoptInstance 建立 instance -> type 映射（2c 契约）。
+                _shell.ResetInstances();
+                foreach (var view in document.Views)
+                    _shell.AdoptInstance(view.InstanceId, view.TypeId, OrdinalOf(view.InstanceId));
+
+                foreach (var view in document.Views)
                 {
-                    _shell.ApplyDefaultLayout();
-                }
-                catch (Exception fallback)
-                {
-                    _logger.LogError(fallback, "default layout fallback failed");
-                    warnings.Add("SkeletonFallbackFailed");
+                    if (!_registry.TryGet(view.TypeId, out _))
+                        _shell.RegisterUnknownView(view.InstanceId, view.TypeId);
                 }
 
-                ApplyPreferencesSafely(document, warnings);
-                foreach (var view in document.Views
-                             .Where(v => v.Lifecycle == WorkspaceLifecycle.Visible))
-                    MaterializeOne(view, token, warnings, ref partial);
-                return true;
-            }
-
-            ApplyPreferencesSafely(document, warnings);
-            foreach (var failedWindow in applied.FailedWindows)
-            {
-                partial = true;
-                warnings.Add("FloatingWindowRestoreFailed");
-                foreach (var id in FlattenIds(failedWindow.Layout))
-                    _failedViewInstances.Add(id);
-            }
-
-            foreach (var view in document.Views
-                         .Where(v => v.Lifecycle == WorkspaceLifecycle.Visible))
-                MaterializeOne(view, token, warnings, ref partial);
-
-            var candidates = BuildActivationCandidates(document);
-            foreach (var id in candidates)
-            {
-                if (token.IsCancelled) break;
+                WorkspaceLayoutApplyResult? applied = null;
                 try
                 {
-                    _shell.Activate(id);
-                    break;
+                    applied = _shell.ApplyLayout(document.DockTree);
                 }
                 catch (Exception ex)
                 {
-                    warnings.Add("ActivateFailed");
-                    _logger.LogWarning(ex, "workspace activation failed for {Instance}", id);
-                }
-            }
+                    _logger.LogWarning(ex, "workspace skeleton build failed; applying default layout");
+                    warnings.Add("SkeletonBuildFailed");
+                    partial = true;
+                    try
+                    {
+                        _shell.ApplyDefaultLayout();
+                    }
+                    catch (Exception fallback)
+                    {
+                        _logger.LogError(fallback, "default layout fallback failed");
+                        warnings.Add("SkeletonFallbackFailed");
+                    }
 
-            return partial;
+                    ApplyPreferencesSafely(document, warnings);
+                }
+
+                if (applied is not null)
+                {
+                    ApplyPreferencesSafely(document, warnings);
+                    foreach (var failedWindow in applied.FailedWindows)
+                    {
+                        partial = true;
+                        warnings.Add("FloatingWindowRestoreFailed");
+                        foreach (var id in FlattenIds(failedWindow.Layout))
+                            _failedViewInstances.Add(id);
+                    }
+                }
+
+                foreach (var view in document.Views
+                             .Where(v => v.Lifecycle == WorkspaceLifecycle.Visible))
+                {
+                    if (token.IsCancelled) break;
+                    processed.Add(view.InstanceId);
+                    MaterializeOne(view, token, warnings, ref partial);
+                }
+
+                if (applied is not null)
+                {
+                    var candidates = BuildActivationCandidates(document);
+                    foreach (var id in candidates)
+                    {
+                        if (token.IsCancelled) break;
+                        try
+                        {
+                            _shell.Activate(id);
+                            break;
+                        }
+                        catch (Exception ex)
+                        {
+                            warnings.Add("ActivateFailed");
+                            _logger.LogWarning(ex, "workspace activation failed for {Instance}", id);
+                        }
+                    }
+                }
+
+                if (token.IsCancelled)
+                    partial = true;
+                PinUnprocessedViews(document, processed, warnings);
+                return partial;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "workspace restore aborted");
+                warnings.Add("RestoreFailed");
+                PinUnprocessedViews(document, processed, warnings);
+                return true;
+            }
         }
         finally
         {
             _session.EndRestore();
+        }
+    }
+
+    /// <summary>
+    /// 把尚未处理的 visible 视图按“恢复失败”保留并 pin 原始 state：
+    /// 它们没有 live 实例也不在布局里，若不标记就会被保存投影当成用户已关闭而删除。
+    /// </summary>
+    private void PinUnprocessedViews(
+        WorkspaceDocument document, HashSet<string> processed, List<string> warnings)
+    {
+        var skipped = document.Views
+            .Where(v => v.Lifecycle == WorkspaceLifecycle.Visible
+                        && !processed.Contains(v.InstanceId))
+            .ToList();
+        if (skipped.Count == 0) return;
+
+        warnings.Add("ViewRestoreSkipped");
+        foreach (var view in skipped)
+        {
+            _failedViewInstances.Add(view.InstanceId);
+            _pinnedViewStates[view.InstanceId] = view.State.DeepClone();
+            _logger.LogWarning("workspace view restore skipped for {Instance}", view.InstanceId);
         }
     }
 
@@ -822,6 +909,28 @@ public sealed class WorkspaceCoordinator
         {
             warnings.Add("PreferencesApplyFailed");
             _logger.LogWarning(ex, "workspace layout preferences apply failed");
+        }
+    }
+
+    /// <summary>
+    /// 风险确认的壳异常也必须转成结构化结果（确认失败 ≠ 用户取消）。
+    /// 返回 false 时 <paramref name="failure"/> 非 null 表示壳异常。
+    /// </summary>
+    private bool TryConfirmSwitch(
+        string title, string message, IReadOnlyList<string> warnings,
+        out WorkspaceOpenResult? failure)
+    {
+        failure = null;
+        try
+        {
+            return _shell.ConfirmSwitch(title, message);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "workspace switch confirmation failed");
+            failure = new WorkspaceOpenResult(
+                false, WorkspaceLoadError.IoError, $"确认切换失败：{ex.Message}", warnings, null);
+            return false;
         }
     }
 
