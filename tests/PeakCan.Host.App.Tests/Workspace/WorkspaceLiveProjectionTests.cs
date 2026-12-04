@@ -121,4 +121,59 @@ public sealed class WorkspaceLiveProjectionTests
             try { Directory.Delete(dir.FullName, recursive: true); } catch { }
         }
     }
+
+    [Fact]
+    public void Project_Explicit_ResourceId_Missing_From_Original_Falls_Back_To_Path_Derived_Resource()
+    {
+        var dir = Directory.CreateTempSubdirectory();
+        try
+        {
+            var workspacePath = Path.Combine(dir.FullName, "ws.pcworkspace.json");
+            var ascPath = Path.Combine(dir.FullName, "explicit-missing.asc");
+            File.WriteAllText(ascPath, "payload");
+            var unrelatedRaw = new JsonObject
+            {
+                ["id"] = "other", ["kind"] = "dbc", ["path"] = "other.dbc",
+                ["pathKind"] = "relative",
+            };
+            var parsed = new WorkspaceResourceParseResult(
+                [new WorkspaceResourceEntry(
+                    "other", WorkspaceResourceKind.Dbc, "dbc", "other.dbc",
+                    "relative", null, null, [], unrelatedRaw)],
+                [], [], []);
+            var live = new List<WorkspaceLiveSource>
+            {
+                new(WorkspaceSourceDomain.TraceViewer, "traceviewer", "runtime-1", "bundle-1",
+                    "sha256:" + new string('a', 64), 0, "Trace", null, ascPath, "r-missing"),
+            };
+            var allocations = 0;
+
+            var result = WorkspaceLiveProjection.Project(
+                parsed, live, workspacePath,
+                () => "src:00000000-0000-0000-0000-000000000001",
+                () =>
+                {
+                    allocations++;
+                    return "r-derived-1";
+                });
+
+            allocations.Should().Be(1,
+                "显式 id 在原文档中不存在时必须按路径派生正常资源");
+            result.Resources.Should().ContainSingle();
+            var resource = result.Resources[0]!;
+            resource["id"]!.GetValue<string>().Should().Be("r-derived-1");
+            resource["kind"]!.GetValue<string>().Should().Be("asc");
+            resource["path"]!.GetValue<string>().Should().Be("explicit-missing.asc");
+            result.Bindings.Should().ContainSingle();
+            result.Bindings[0]!["resourceId"]!.GetValue<string>()
+                .Should().Be("r-derived-1",
+                    "binding 绝不能保留 resources[] 中不存在的显式 id");
+            result.LiveOverlay.Keys.Should().Contain("resource:r-derived-1")
+                .And.Contain("binding:TraceViewer:src:00000000-0000-0000-0000-000000000001");
+        }
+        finally
+        {
+            try { Directory.Delete(dir.FullName, recursive: true); } catch { }
+        }
+    }
 }

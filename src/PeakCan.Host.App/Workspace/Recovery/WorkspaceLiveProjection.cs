@@ -48,12 +48,15 @@ internal static class WorkspaceLiveProjection
         {
             if (string.IsNullOrWhiteSpace(source.ResourceId)) continue;
             var resourceId = source.ResourceId!;
-            if (!string.IsNullOrWhiteSpace(source.Path))
-                resourceIdByPath[Path.GetFullPath(source.Path!)] = resourceId;
 
             var existing = original.Resources.FirstOrDefault(r =>
                 string.Equals(r.Id, resourceId, StringComparison.Ordinal));
-            if (existing is null) continue; // 防御：无原条目时退回路径派生，绝不凭空造引用
+            if (existing is null) continue; // 防御：无原条目时交给 loop 1b 按路径派生
+
+            // 先登记路径（后续共享同一 id 的源也要映射到该资源），再按 id 去重：
+            // 资源 JSON 每个 id 只写一次，但每个源路径都必须可被 binding 映射命中。
+            if (!string.IsNullOrWhiteSpace(source.Path))
+                resourceIdByPath[Path.GetFullPath(source.Path!)] = resourceId;
             if (!explicitResourceIds.Add(resourceId)) continue;
 
             var resource = existing.ToJson();
@@ -61,12 +64,10 @@ internal static class WorkspaceLiveProjection
             overlay["resource:" + resourceId] = resource.DeepClone();
         }
 
-        // 1b. 其余（raw / 无显式身份的源）按规范化路径去重；已有条目复用 id，
-        // 新路径分配新 id。显式身份源（包括共享同一 bundle 资源的多源）绝不在此
-        // 派生路径资源。
-        foreach (var source in live.Where(s =>
-                     string.IsNullOrWhiteSpace(s.ResourceId)
-                     && !string.IsNullOrWhiteSpace(s.Path)))
+        // 1b. 其余源（raw / 显式 id 在原文档中不存在）按规范化路径去重；已有条目
+        // 复用 id，新路径分配新 id。合法显式 id 的路径已在 1a 登记，这里靠路径表
+        // 跳过；显式 id 无效时才会真正派生路径资源，保证 binding 不悬空。
+        foreach (var source in live.Where(s => !string.IsNullOrWhiteSpace(s.Path)))
         {
             var absolute = Path.GetFullPath(source.Path!);
             if (resourceIdByPath.ContainsKey(absolute)) continue;
@@ -96,13 +97,23 @@ internal static class WorkspaceLiveProjection
             original.Bindings, live, allocateSourceId);
         foreach (var binding in assignment.Bindings)
         {
-            // 显式资源身份优先于 binding 原有的 resourceId 与路径派生结果。
+            // 显式资源身份优先于 binding 原有的 resourceId 与路径派生结果；
+            // 若显式 id 在原文档中不存在（1a 未生成资源），必须回退到 1b 的路径
+            // 资源，绝不能保留一个 resources[] 里没有的 resourceId。
             var source = live.First(s =>
                 assignment.RuntimeSourceIds[binding.Key] == s.RuntimeSourceId);
             var resourceId = binding.ResourceId;
-            if (source.ResourceId is { } explicitId && explicitResourceIds.Contains(explicitId))
+            if (source.ResourceId is { } explicitId)
             {
-                resourceId = explicitId;
+                if (explicitResourceIds.Contains(explicitId))
+                {
+                    resourceId = explicitId;
+                }
+                else if (source.Path is { } explicitPath
+                    && resourceIdByPath.TryGetValue(Path.GetFullPath(explicitPath), out var fallbackId))
+                {
+                    resourceId = fallbackId;
+                }
             }
             else if (resourceId is null && source.Path is { } path
                 && resourceIdByPath.TryGetValue(Path.GetFullPath(path), out var mapped))
