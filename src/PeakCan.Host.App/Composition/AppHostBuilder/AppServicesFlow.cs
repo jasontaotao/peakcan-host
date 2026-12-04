@@ -203,6 +203,25 @@ public partial class AppHostBuilder
         // real DateTime.UtcNow + Timer + Task.Delay. Tests inject a fake.
         services.AddSingleton<IReplayClock, WallClockReplayClock>();
         services.AddSingleton<IReplayService, ReplayService>();
+        // Task 6 (工作区 staged 恢复): 每次 Replay staging 都要一个独立的
+        // IReplayService 实例；复用 live 单例会覆盖正在播放/已加载的状态。
+        services.AddSingleton<Func<IReplayService>>(sp =>
+            () => ActivatorUtilities.CreateInstance<ReplayService>(sp));
+        // Task 6 (工作区恢复宿主): 内容哈希器 + 恢复宿主的生产接线。宿主内部
+        // staging 只写隔离 registry/DBC/Replay 服务，Commit 走零加载 swap。
+        // ReplayViewModel 的 staging 工厂在宿主解析时回设（??= 保留测试预置值）。
+        services.AddSingleton<PeakCan.Host.App.Workspace.Recovery.IWorkspaceContentHasher,
+            PeakCan.Host.App.Workspace.Recovery.Sha256WorkspaceContentHasher>();
+        services.AddSingleton<PeakCan.Host.App.Workspace.Recovery.IWorkspaceRecoveryHost>(sp =>
+        {
+            var replay = sp.GetRequiredService<ReplayViewModel>();
+            replay.StagingServiceFactory ??= sp.GetRequiredService<Func<IReplayService>>();
+            return new PeakCan.Host.App.Workspace.Recovery.WorkspaceRecoveryHost(
+                sp.GetRequiredService<PeakCan.Host.App.Services.Trace.ITraceSessionService>(),
+                replay,
+                sp.GetRequiredService<PeakCan.Host.App.Services.Trace.TraceSessionLibrary>(),
+                sp.GetRequiredService<PeakCan.Host.App.Workspace.Recovery.IWorkspaceContentHasher>());
+        });
         // v1.4.0 MINOR Send DBC: stateless DbcEncodeService singleton
         // shared by DbcSendViewModel.
         services.AddSingleton<DbcEncodeService>();

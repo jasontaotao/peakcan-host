@@ -117,6 +117,16 @@ public partial class DbcService
     /// </summary>
     internal void SetCurrentForTests(DbcDocument doc) => Current = doc;
 
+    /// <summary>Isolated clone for staged loading; shares options/logger only, not Current.</summary>
+    internal DbcService CreateStagingClone() => new(_logger, _options);
+
+    /// <summary>Commit a staged document without loading. Fires DbcLoaded for UI refresh.</summary>
+    internal void AdoptForWorkspace(DbcDocument? document)
+    {
+        Current = document;
+        if (document is not null) DbcLoaded?.Invoke(document);
+    }
+
 
 
     [LoggerMessage(Level = LogLevel.Information, Message = "DBC loaded from {Path} ({Count} messages)")]

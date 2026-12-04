@@ -153,5 +153,38 @@ public sealed class TraceSessionRegistry : ITraceSessionRegistry
         return _sources.TryGetValue(sourceId, out var entry) ? entry.Service : null;
     }
 
+    /// <inheritdoc />
+    public ITraceSessionRegistry CreateStagingRegistry()
+        => new TraceSessionRegistry(_palette, _loggerFactory, _options, _secOcVerdicts);
+
+    /// <inheritdoc />
+    public IReadOnlyList<ITraceViewerService> ReplaceAll(
+        IReadOnlyList<(ITraceViewerService Service, TraceSource Meta)> entries)
+    {
+        ArgumentNullException.ThrowIfNull(entries);
+        var old = _sources.Values.Select(e => e.Service).ToList();
+        _sources.Clear();
+        foreach (var (service, meta) in entries)
+            _sources[meta.SourceId] = new Entry(service, meta);
+        SourcesChanged?.Invoke();
+        return old;
+    }
+
+    /// <inheritdoc />
+    public IReadOnlyList<(ITraceViewerService Service, TraceSource Meta)> DetachAll()
+    {
+        var entries = _sources.Values.Select(e => (e.Service, e.Meta)).ToList();
+        _sources.Clear();
+        return entries;
+    }
+
+    /// <inheritdoc />
+    public void DisposeAllSources()
+    {
+        foreach (var entry in _sources.Values)
+            (entry.Service as IDisposable)?.Dispose();
+        _sources.Clear();
+    }
+
     private readonly record struct Entry(ITraceViewerService Service, TraceSource Meta);
 }

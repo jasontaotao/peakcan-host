@@ -589,6 +589,33 @@ public class AppHostBuilderTests
         host.Services.GetService<ITracePalette>().Should().NotBeNull();
     }
 
+    /// <summary>
+    /// Task 6 (工作区 staged 恢复): 可选 ctor 参数 <c>Func&lt;ITraceSessionRegistry&gt;</c>
+    /// 与 Replay staging 工厂必须由 DI 真正注入。MS DI 对可选参数「解析不了用默认
+    /// null」，漏注册不会报错——staging 会静默退化为 live registry 路径。本测试
+    /// 把该静默退化变成可执行断言。
+    /// </summary>
+    [Fact]
+    public void Build_Registers_Staging_Factories_And_RecoveryHost()
+    {
+        var builder = new AppHostBuilder();
+        using var host = builder.Build();
+
+        var sessionService = host.Services.GetRequiredService<ITraceSessionService>();
+        sessionService.Should().BeOfType<TraceSessionService>();
+        ((TraceSessionService)sessionService).StagingRegistryFactory.Should().NotBeNull(
+            "Func<ITraceSessionRegistry> 必须注入 TraceSessionService 的可选 ctor 参数");
+
+        host.Services.GetRequiredService<Func<ITraceSessionRegistry>>()().Should()
+            .NotBeSameAs(host.Services.GetRequiredService<ITraceSessionRegistry>(),
+                "staging registry 必须是隔离实例");
+
+        host.Services.GetRequiredService<PeakCan.Host.App.Workspace.Recovery.IWorkspaceRecoveryHost>()
+            .Should().NotBeNull();
+        host.Services.GetRequiredService<ReplayViewModel>().StagingServiceFactory.Should().NotBeNull(
+            "Replay staging 工厂必须由 recovery host 装配回 ReplayViewModel");
+    }
+
     [Fact]
     public void Build_Registers_TraceViewerViewModel_As_Transient()
     {

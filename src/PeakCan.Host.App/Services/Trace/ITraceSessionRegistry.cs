@@ -51,4 +51,24 @@ public interface ITraceSessionRegistry
     /// read-only with respect to lifecycle (do not Dispose).
     /// </summary>
     ITraceViewerService? GetService(string sourceId);
+
+    /// <summary>
+    /// Create an isolated registry for staged loading. Never returns the live
+    /// registry; the caller owns disposal of the returned instance's sources.
+    /// </summary>
+    ITraceSessionRegistry CreateStagingRegistry();
+
+    /// <summary>
+    /// Atomically replace the live source set. Returns the old services; the
+    /// caller must dispose them after the swap. Must not perform any
+    /// load/unload.
+    /// </summary>
+    IReadOnlyList<ITraceViewerService> ReplaceAll(
+        IReadOnlyList<(ITraceViewerService Service, TraceSource Meta)> entries);
+
+    /// <summary>Detach all entries without disposing them (staging commit path).</summary>
+    IReadOnlyList<(ITraceViewerService Service, TraceSource Meta)> DetachAll();
+
+    /// <summary>Dispose every source still held by this registry (staging discard path).</summary>
+    void DisposeAllSources();
 }

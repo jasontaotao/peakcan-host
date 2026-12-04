@@ -138,6 +138,15 @@ public class AppLifecycleShutdownTests : IDisposable
         }
         public bool HasContent => _inner.HasContent;
 
+        public IReadOnlyList<TraceSource> Sources => _inner.Sources;
+
+        public Task<TraceSessionStaging> StageSessionAsync(string path, CancellationToken ct = default) =>
+            _inner.StageSessionAsync(path, ct);
+
+        public void CommitStaged(TraceSessionStaging staging) => _inner.CommitStaged(staging);
+
+        public void DiscardStaged(TraceSessionStaging staging) => _inner.DiscardStaged(staging);
+
         public TraceSessionBundleDto BuildSnapshot()
         {
             SnapshotAt = DateTimeOffset.UtcNow;

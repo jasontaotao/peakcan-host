@@ -56,6 +56,26 @@ public interface ITraceSessionService : INotifyPropertyChanged
     /// <summary>True when the registry currently holds at least one source.</summary>
     bool HasContent { get; }
 
+    /// <summary>当前 live registry 的源集合（staging 期间不变）。</summary>
+    IReadOnlyList<TraceSource> Sources { get; }
+
+    /// <summary>
+    /// 把 <paramref name="path"/> 的 bundle 加载到一个隔离的 staging registry /
+    /// DBC 克隆中，并把 bundle 内部 source id 迁移为运行时 id。失败源记入
+    /// <see cref="TraceSessionStaging.MissingPaths"/>，不抛；调用方必须先
+    /// <see cref="CommitStaged"/> 或 <see cref="DiscardStaged"/>。
+    /// </summary>
+    Task<TraceSessionStaging> StageSessionAsync(string path, CancellationToken ct = default);
+
+    /// <summary>
+    /// 零加载提交：把 staging 的源集合整体换入 live registry，并把迁移后的
+    /// 会话状态写入本服务。不得在实现中调用 Load/Unload。
+    /// </summary>
+    void CommitStaged(TraceSessionStaging staging);
+
+    /// <summary>丢弃一次 staging；未提交的隔离源在此释放。</summary>
+    void DiscardStaged(TraceSessionStaging staging);
+
     /// <summary>
     /// Fired (on the caller's SynchronizationContext) after
     /// <see cref="OpenSessionAsync"/> has finished restoring the watch

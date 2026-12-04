@@ -122,6 +122,16 @@ public partial class AppHostBuilder
                 sp.GetRequiredService<ReplayOptions>()));
         services.AddSingleton<PeakCan.Host.App.Services.Trace.ITraceSessionRegistry>(sp =>
             sp.GetRequiredService<PeakCan.Host.App.Services.Trace.TraceSessionRegistry>());
+        // Task 6 (工作区 staged 恢复): 隔离 staging registry 的工厂。每次调用都
+        // 新建独立的 TraceSessionRegistry——staging 期间禁止写入 live registry。
+        // TraceSessionService 的可选 ctor 参数消费它；漏注册时 MS DI 会用默认
+        // null，此时服务回退到 live registry 的 CreateStagingRegistry（仍是隔离
+        // 实例），不会把 staging 写进 live。
+        services.AddSingleton<Func<PeakCan.Host.App.Services.Trace.ITraceSessionRegistry>>(sp =>
+            () => new PeakCan.Host.App.Services.Trace.TraceSessionRegistry(
+                sp.GetRequiredService<PeakCan.Host.App.Services.Trace.ITracePalette>(),
+                sp.GetRequiredService<ILoggerFactory>(),
+                sp.GetRequiredService<ReplayOptions>()));
         // v3.x (会话状态剥离 Task 2): Trace 会话级状态（watch 列表 / 分组 /
         // master / 全局过滤）+ 打开会话的唯一归属。Singleton——AppShellViewModel
         // 与 TraceViewerViewModel（Task 3 透传）共享同一会话状态。VM 的

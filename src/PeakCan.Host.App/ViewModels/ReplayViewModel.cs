@@ -39,7 +39,9 @@ namespace PeakCan.Host.App.ViewModels;
 /// </summary>
 public sealed partial class ReplayViewModel : ObservableObject, IDisposable
 {
-    private readonly IReplayService _service;
+    // Task 6 (工作区 staged 恢复): 可替换——CommitStaged 会把 live 服务换成
+    // staging 服务并重绑事件；Dispose 始终退订当前服务。
+    private IReplayService _service;
     private readonly IFileDialogService _fileDialog;
     // v3.7.0 MINOR Chunk 1 T1: SHA-256 hasher used by BuildSnapshot to
     // stamp the .asc's contentHash into the bundle. Mirrors
@@ -218,18 +220,12 @@ public sealed partial class ReplayViewModel : ObservableObject, IDisposable
         // default keeps unit-test hermeticity — no DI container required.
         _builder = builder ?? new TraceSessionSnapshotBuilder(_hasher);
         _syncContext = SynchronizationContext.Current;
-        _service.FrameEmitted += OnFrameEmitted;
         // v1.4.2 PATCH Item 3: subscribe to PlaybackEnded so sink failures
         // (e.g. ReplaySendException) surface as ErrorMessage in the UI.
-        // Previously no consumer subscribed to this event (Phase 2.5 finding
-        // in the v1.4.2 PATCH spec).
-        _service.PlaybackEnded += OnPlaybackEnded;
-        // v3.9.2 PATCH H1: subscribe to LoopRewound. The v3.9.0 MINOR P1
-        // contract promised "Rewind: loop region X" status feedback but
-        // no UI consumer was ever wired. Now marshal the (Start, End)
-        // tuple to the captured SynchronizationContext and surface via
-        // StatusMessage so the user sees the rewind.
-        _service.LoopRewound += OnLoopRewound;
+        // v3.9.2 PATCH H1: subscribe to LoopRewound so loop-region rewinds
+        // surface via StatusMessage. 三个事件统一由 AttachServiceEvents
+        // 订阅——Task 6 staging swap 用同一个方法保证只订阅一次。
+        AttachServiceEvents(_service);
         // v1.5.0 MINOR Task 5: seed Loop from the service so the CheckBox
         // reflects the current state at startup (and after a future
         // LoadAsync that may reset it).
@@ -246,6 +242,77 @@ public sealed partial class ReplayViewModel : ObservableObject, IDisposable
         // old-VM GC. Lambdas can't be -=ed by reference.
         _recentSessions.PropertyChanged += OnRecentSessionsPropertyChanged;
         RefreshRecentEntries();
+    }
+
+    /// <summary>
+    /// Task 6 (工作区 staged 恢复): 隔离 IReplayService 的工厂。生产 DI 注入
+    /// <c>Func&lt;IReplayService&gt;</c>；未配置时 staging 必须失败——严禁复用
+    /// live 服务加载（会把正在播放/已加载的 live 状态覆盖掉）。
+    /// </summary>
+    internal Func<IReplayService>? StagingServiceFactory { get; set; }
+
+    /// <summary>
+    /// 把 <paramref name="bundlePath"/> 的 bundle 加载进一个全新的
+    /// <see cref="IReplayService"/> 实例；live 服务在 Commit 前不受影响。
+    /// 调用方必须先 <see cref="CommitStaged"/> 或 <see cref="DiscardStaged"/>。
+    /// </summary>
+    internal async Task<ReplayStaging> StageReplayAsync(
+        string bundlePath, CancellationToken ct = default)
+    {
+        var dto = await Task.Run(() => _library.Load(bundlePath), ct).ConfigureAwait(true)
+                  ?? throw new InvalidOperationException($"trace bundle 无法读取：{bundlePath}");
+        // 先校验源再创建服务：空源 bundle 不能留下一个未释放的 live 替身。
+        var source = dto.Sources.Count > 0
+            ? dto.Sources[0]
+            : throw new InvalidOperationException("bundle 没有可恢复的源");
+        var factory = StagingServiceFactory
+                      ?? throw new InvalidOperationException(
+                          "Replay staging factory 未配置；禁止复用 live IReplayService 加载");
+        var service = factory();
+
+        var loadPath = source.Path;
+        if (!string.IsNullOrEmpty(source.Path) && !File.Exists(source.Path)
+            && !string.IsNullOrEmpty(source.ContentHash))
+        {
+            var relocated = await _ascLocator.LocateAsync(source.ContentHash, ct).ConfigureAwait(true);
+            if (!string.IsNullOrEmpty(relocated) && File.Exists(relocated))
+            {
+                LogRelocated(_logger, source.Path, relocated);
+                loadPath = relocated;
+            }
+        }
+        await service.LoadAsync(loadPath, ct).ConfigureAwait(true);
+        return new ReplayStaging(service, dto, loadPath);
+    }
+
+    /// <summary>
+    /// 零加载提交：停掉旧服务、退订旧事件、换入 staging 服务并只订阅一次。
+    /// staging 服务已由 <see cref="StageReplayAsync"/> 加载完成。
+    /// </summary>
+    internal void CommitStaged(ReplayStaging staging)
+    {
+        ArgumentNullException.ThrowIfNull(staging);
+        _service.Stop();
+        DetachServiceEvents(_service);
+        _service = staging.Service;
+        AttachServiceEvents(_service);
+        LoadedFilePath = staging.LoadPath;
+        TotalDuration = _service.TotalDuration;
+        ScrubberMaxValue = TotalDuration;
+        CurrentTimestamp = 0.0;
+        IsLoaded = true;
+        // Loop 是 live 服务上的代理状态；swap 后必须重新按新服务同步并通知绑定。
+        // 用生成属性（MVVMTK0034 禁止直接引用 backing field）；值相同也强制通知。
+        var loop = _service.Loop;
+        if (Loop != loop) Loop = loop;
+        else OnPropertyChanged(nameof(Loop));
+        staging.Committed = true;
+    }
+
+    /// <summary>丢弃一次 Replay staging；未提交的隔离服务在此释放。</summary>
+    internal void DiscardStaged(ReplayStaging staging)
+    {
+        staging?.Dispose();
     }
 
 }
@@ -295,4 +362,31 @@ public sealed record LoopRegionVm(LoopRegionDto Dto)
         : $"[{Dto.Start:F3} – {Dto.End:F3}]";
     // === Flow A members moved to ReplayViewModel.RangeFilter.partial.cs (W16 Task 1) ===
     // === Flow B members moved to ReplayViewModel.PlaybackEvents.partial.cs (W16 Task 2) ===
+}
+
+/// <summary>
+/// 一次 staged Replay 加载。持有尚未接入 live 的 <see cref="IReplayService"/>
+/// 实例、bundle DTO 与实际加载路径；<see cref="Dispose"/> 只在未提交时释放
+/// 服务（提交后服务归 VM 持有）。
+/// </summary>
+public sealed class ReplayStaging : IDisposable
+{
+    internal ReplayStaging(IReplayService service, TraceSessionBundleDto dto, string loadPath)
+    {
+        Service = service;
+        Dto = dto;
+        LoadPath = loadPath;
+    }
+
+    internal IReplayService Service { get; }
+    internal TraceSessionBundleDto Dto { get; }
+    internal string LoadPath { get; }
+    internal List<string> Warnings { get; } = [];
+    internal bool Committed { get; set; }
+
+    public void Dispose()
+    {
+        if (!Committed) (Service as IDisposable)?.Dispose();
+        GC.SuppressFinalize(this);
+    }
 }

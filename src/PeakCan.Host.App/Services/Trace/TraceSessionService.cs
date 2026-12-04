@@ -4,6 +4,7 @@ using System.Security;
 using CommunityToolkit.Mvvm.ComponentModel;
 using Microsoft.Extensions.Logging;
 using PeakCan.Host.App.ViewModels;
+using PeakCan.Host.App.Workspace.Recovery;
 using PeakCan.Host.Core.Replay;
 using PeakCan.Host.Core.Services;
 using ScottPlot;
@@ -59,6 +60,18 @@ public sealed partial class TraceSessionService : ObservableObject, ITraceSessio
     /// <inheritdoc />
     public bool HasContent => _registry.Sources.Count > 0;
 
+    /// <inheritdoc />
+    public IReadOnlyList<TraceSource> Sources => _registry.Sources;
+
+    /// <summary>
+    /// Task 6 (工作区 staged 恢复): 隔离 staging registry 的工厂。null 时回退
+    /// 到 live registry 的 <see cref="ITraceSessionRegistry.CreateStagingRegistry"/>。
+    /// </summary>
+    internal Func<ITraceSessionRegistry>? StagingRegistryFactory { get; set; }
+
+    /// <summary>故障注入点：swap 完成后、会话状态提交前触发（测试专用）。</summary>
+    internal Action? AfterCommitSourcesForTest { get; set; }
+
     public TraceSessionService(
         ITraceSessionRegistry registry,
         TraceSessionLibrary library,
@@ -66,7 +79,8 @@ public sealed partial class TraceSessionService : ObservableObject, ITraceSessio
         IAscLocator locator,
         IAscContentHasher hasher,
         TraceSessionSnapshotBuilder builder,
-        ILogger<TraceSessionService> logger)
+        ILogger<TraceSessionService> logger,
+        Func<ITraceSessionRegistry>? stagingRegistryFactory = null)
     {
         _registry = registry ?? throw new ArgumentNullException(nameof(registry));
         _library = library ?? throw new ArgumentNullException(nameof(library));
@@ -75,6 +89,7 @@ public sealed partial class TraceSessionService : ObservableObject, ITraceSessio
         _hasher = hasher ?? throw new ArgumentNullException(nameof(hasher));
         _builder = builder ?? throw new ArgumentNullException(nameof(builder));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        StagingRegistryFactory = stagingRegistryFactory;
     }
 
     /// <inheritdoc />
@@ -270,6 +285,143 @@ public sealed partial class TraceSessionService : ObservableObject, ITraceSessio
         return missing;
     }
 
+    /// <inheritdoc />
+    public async Task<TraceSessionStaging> StageSessionAsync(
+        string path, CancellationToken ct = default)
+    {
+        var dto = await Task.Run(() => _library.Load(path), ct).ConfigureAwait(true);
+        if (dto is null)
+            throw new InvalidOperationException($"trace bundle 无法读取：{path}");
+
+        // staging 必须写进隔离 registry；回退到 live 会污染当前会话。
+        var stagingRegistry = StagingRegistryFactory?.Invoke()
+                              ?? _registry.CreateStagingRegistry();
+        if (stagingRegistry is null)
+            throw new InvalidOperationException(
+                "staging registry factory 未配置；禁止把 staging 写进 live registry");
+
+        var staging = new TraceSessionStaging
+        {
+            Registry = stagingRegistry,
+            Dbc = _dbcService.CreateStagingClone(),
+            GlobalCanIdFilter = dto.GlobalCanIdFilter ?? "",
+        };
+
+        try
+        {
+            foreach (var bs in dto.Sources)
+            {
+                ct.ThrowIfCancellationRequested();
+                var loadPath = bs.Path;
+                if (!string.IsNullOrEmpty(bs.Path) && !File.Exists(bs.Path)
+                    && !string.IsNullOrEmpty(bs.ContentHash))
+                {
+                    var relocated = await _locator.LocateAsync(bs.ContentHash, ct).ConfigureAwait(true);
+                    if (!string.IsNullOrEmpty(relocated) && File.Exists(relocated))
+                    {
+                        LogRelocated(_logger, bs.Path, relocated);
+                        loadPath = relocated;
+                    }
+                }
+
+                try
+                {
+                    var loaded = await stagingRegistry.LoadAsync(loadPath, ct).ConfigureAwait(true);
+                    loaded.CanIdFilter = bs.CanIdFilter;
+                    if (!string.IsNullOrEmpty(bs.DisplayName)
+                        && bs.DisplayName != Path.GetFileNameWithoutExtension(bs.Path))
+                        loaded.DisplayName = bs.DisplayName;
+                    // ARGB 全 0 = 未采集颜色 → 保留 staging registry 的 palette 色。
+                    if (!(bs.ColorA == 0 && bs.ColorR == 0 && bs.ColorG == 0 && bs.ColorB == 0))
+                        loaded.Color = new Color(bs.ColorR, bs.ColorG, bs.ColorB, bs.ColorA);
+                    staging.BundleToRuntimeSourceIds[bs.SourceId] = loaded.SourceId;
+                }
+                catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException
+                    or ReplayException)
+                {
+                    staging.MissingPaths.Add(bs.Path);
+                    staging.Warnings.Add($"BundleSourceMissing:{bs.Path}");
+                    LogSourceMissing(_logger, bs.Path, ex);
+                }
+            }
+
+            // DBC 路径尽力恢复——缺失不阻断 staging（用户可手动重新加载）。
+            if (!string.IsNullOrEmpty(dto.DbcPath) && File.Exists(dto.DbcPath))
+            {
+                try { await staging.Dbc.LoadAsync(dto.DbcPath, ct).ConfigureAwait(true); }
+                catch (Exception ex)
+                {
+                    staging.Warnings.Add($"BundleDbcLoadFailed:{dto.DbcPath}");
+                    LogBundleDbcLoadFailedInline(_logger, dto.DbcPath, ex);
+                }
+            }
+
+            var migrated = TraceBundleReferenceMigration.Migrate(
+                dto, staging.BundleToRuntimeSourceIds);
+            staging.Warnings.AddRange(migrated.Warnings);
+
+            foreach (var w in migrated.WatchedSignals)
+            {
+                var row = new WatchedSignalRow(
+                    w.CanIdHex, w.MessageName, w.SignalName, w.Unit, w.SourceId)
+                { Alias = w.Alias };
+                staging.WatchedSignals.Add(row);
+            }
+            foreach (var g in migrated.Groups)
+                staging.SignalGroups.Add(new WatchedSignalGroup(g.Id, g.Name, g.Notes, g.SignalKeys));
+            if (dto.XcpWatch is not null)
+            {
+                foreach (var w in dto.XcpWatch)
+                    staging.XcpWatch.Add(new XcpWatchRow(w.Name, w.Category));
+            }
+
+            staging.MigratedMasterSourceId = migrated.MasterSourceId;
+            return staging;
+        }
+        catch
+        {
+            staging.Dispose();
+            throw;
+        }
+    }
+
+    /// <inheritdoc />
+    public void CommitStaged(TraceSessionStaging staging)
+    {
+        ArgumentNullException.ThrowIfNull(staging);
+        if (staging.Committed)
+            throw new InvalidOperationException("staging 已提交；禁止重复提交");
+
+        // 纯集合 swap：DetachAll 只移除引用，ReplaceAll 只替换引用——零 load/unload。
+        var entries = staging.Registry.DetachAll();
+        staging.MarkDetached();
+        IReadOnlyList<ITraceViewerService> old = Array.Empty<ITraceViewerService>();
+        try
+        {
+            old = _registry.ReplaceAll(entries);
+            _dbcService.AdoptForWorkspace(staging.Dbc.Current);
+            AfterCommitSourcesForTest?.Invoke();   // 故障注入点：swap 后、状态提交前
+
+            MasterSourceId = staging.MigratedMasterSourceId;
+            GlobalCanIdFilter = staging.GlobalCanIdFilter;
+            WatchedSignals.Clear();
+            foreach (var row in staging.WatchedSignals) WatchedSignals.Add(row);
+            SignalGroups.Clear();
+            foreach (var group in staging.SignalGroups) SignalGroups.Add(group);
+            XcpWatchedObjects.Clear();
+            foreach (var row in staging.XcpWatch) XcpWatchedObjects.Add(row);
+            staging.MarkCommitted();
+            SessionRestored?.Invoke();
+        }
+        finally
+        {
+            foreach (var service in old) (service as IDisposable)?.Dispose();
+        }
+    }
+
+    /// <inheritdoc />
+    public void DiscardStaged(TraceSessionStaging staging) => staging?.Dispose();
+
     [LoggerMessage(Level = LogLevel.Warning, Message = "BuildSnapshot: hashing failed for {Path}; bundle saved without contentHash")]
     private static partial void LogHashFailed(ILogger logger, Exception ex, string path);
 
@@ -281,4 +433,33 @@ public sealed partial class TraceSessionService : ObservableObject, ITraceSessio
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Bundle DBC load failed for {Path}")]
     private static partial void LogBundleDbcLoadFailedInline(ILogger logger, string path, Exception ex);
+}
+
+/// <summary>
+/// 一次 staged Trace 会话。持有独立 registry/DBC 与迁移后的会话集合；
+/// Commit 前不得触碰 live 会话。Dispose 只释放尚未 detach 的源。
+/// </summary>
+public sealed class TraceSessionStaging : IDisposable
+{
+    internal ITraceSessionRegistry Registry { get; init; } = null!;
+    internal DbcService Dbc { get; init; } = null!;
+    internal List<string> MissingPaths { get; } = [];
+    internal List<string> Warnings { get; } = [];
+    internal Dictionary<string, string> BundleToRuntimeSourceIds { get; } = new(StringComparer.Ordinal);
+    internal string? MigratedMasterSourceId { get; set; }
+    internal List<WatchedSignalRow> WatchedSignals { get; init; } = [];
+    internal List<WatchedSignalGroup> SignalGroups { get; init; } = [];
+    internal List<XcpWatchRow> XcpWatch { get; init; } = [];
+    internal string GlobalCanIdFilter { get; init; } = "";
+    internal bool Committed { get; private set; }
+    internal bool Detached { get; private set; }
+
+    internal void MarkCommitted() => Committed = true;
+    internal void MarkDetached() => Detached = true;
+
+    public void Dispose()
+    {
+        if (!Committed && !Detached) Registry.DisposeAllSources();
+        GC.SuppressFinalize(this);
+    }
 }

@@ -135,6 +135,28 @@ public sealed partial class ReplayViewModel
     }
 
     /// <summary>
+    /// Task 6 (工作区 staged 恢复): 单一订阅点。构造与 CommitStaged 都调用它，
+    /// 保证 swap 后三个事件恰好各订阅一次。
+    /// </summary>
+    private void AttachServiceEvents(IReplayService service)
+    {
+        service.FrameEmitted += OnFrameEmitted;
+        service.PlaybackEnded += OnPlaybackEnded;
+        service.LoopRewound += OnLoopRewound;
+    }
+
+    /// <summary>
+    /// Task 6: 单一退订点。Dispose 与 CommitStaged 都调用它；Dispose 退订的是
+    /// 当时的 <c>_service</c>（swap 后即新服务），不会漏掉已订阅的实例。
+    /// </summary>
+    private void DetachServiceEvents(IReplayService service)
+    {
+        service.FrameEmitted -= OnFrameEmitted;
+        service.PlaybackEnded -= OnPlaybackEnded;
+        service.LoopRewound -= OnLoopRewound;
+    }
+
+    /// <summary>
     /// Unsubscribe from <see cref="IReplayService.FrameEmitted"/> and
     /// stop playback. Safe to call multiple times - the service is
     /// thread-safe and <see cref="ReplayService.Stop"/> is idempotent.
@@ -154,9 +176,7 @@ public sealed partial class ReplayViewModel
     /// </summary>
     public void Dispose()
     {
-        _service.LoopRewound -= OnLoopRewound;
-        _service.FrameEmitted -= OnFrameEmitted;
-        _service.PlaybackEnded -= OnPlaybackEnded;
+        DetachServiceEvents(_service);
         // v3.14.0 MINOR A3: cancel the RecentSessionsService.PropertyChanged
         // subscription. Matches the += in the ctor (promoted from lambda).
         _recentSessions.PropertyChanged -= OnRecentSessionsPropertyChanged;

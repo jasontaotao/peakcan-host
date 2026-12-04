@@ -734,5 +734,41 @@ public sealed class TraceSessionServiceTests : IDisposable
 
         public ITraceViewerService? GetService(string sourceId) =>
             _services.TryGetValue(sourceId, out var svc) ? svc : null;
+
+        // Task 6: staging API. 新实例而不是自身——staging 必须写进隔离 registry。
+        public ITraceSessionRegistry CreateStagingRegistry() => new SimulatedRegistry(_serviceFactory);
+
+        public IReadOnlyList<ITraceViewerService> ReplaceAll(
+            IReadOnlyList<(ITraceViewerService Service, TraceSource Meta)> entries)
+        {
+            var old = _services.Values.ToList();
+            _sources.Clear();
+            _services.Clear();
+            foreach (var (service, meta) in entries)
+            {
+                _sources.Add(meta);
+                _services[meta.SourceId] = service;
+            }
+            SourcesChanged?.Invoke();
+            return old;
+        }
+
+        public IReadOnlyList<(ITraceViewerService Service, TraceSource Meta)> DetachAll()
+        {
+            var entries = _sources
+                .Select(s => (_services[s.SourceId], s))
+                .ToList();
+            _sources.Clear();
+            _services.Clear();
+            return entries;
+        }
+
+        public void DisposeAllSources()
+        {
+            foreach (var service in _services.Values)
+                (service as IDisposable)?.Dispose();
+            _sources.Clear();
+            _services.Clear();
+        }
     }
 }
