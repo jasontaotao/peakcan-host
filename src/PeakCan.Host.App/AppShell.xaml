@@ -87,7 +87,7 @@
             </MenuItem>
             <!-- 9a 工作区菜单：新建/打开/保存/另存 + MRU + 布局重置。
                  明确不绑 KeyBinding：Ctrl+N/S/Shift+S 仍归脚本与会话语义。 -->
-            <MenuItem Header="工作区(_W)">
+            <MenuItem Header="工作区(_K)">
                 <MenuItem Header="新建工作区(_N)" Command="{Binding NewWorkspaceCommand}" />
                 <MenuItem Header="打开工作区(_O)..." Command="{Binding OpenWorkspaceCommand}" />
                 <MenuItem Header="保存工作区(_S)" Command="{Binding SaveWorkspaceCommand}" />
