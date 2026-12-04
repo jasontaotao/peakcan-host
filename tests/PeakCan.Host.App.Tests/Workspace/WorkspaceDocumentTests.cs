@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using FluentAssertions;
+using PeakCan.Host.App.Workspace.Docking;
 using PeakCan.Host.App.Workspace.Layout;
 using PeakCan.Host.App.Workspace.Registry;
 using Xunit;
@@ -311,5 +312,55 @@ public sealed class WorkspaceDocumentTests
 
         WorkspaceDocumentValidator.Validate(json, null, registry).Error
             .Should().Be(WorkspaceLoadError.Corrupt);
+    }
+
+    /// <summary>
+    /// 与 <c>WorkspaceDocumentMergerTests</c> 同名转发：spec §8.1 指定按
+    /// <c>WorkspaceDocumentTests</c> 类过滤时必须仍有该用例可跑（不能是 0 测试）。
+    /// 场景与合并器测试一致：结构编辑的容器节点未知字段允许丢弃，但必须 warning。
+    /// </summary>
+    [Fact]
+    public void Edited_Dock_Node_Drops_Unknown_Fields_With_Warning()
+    {
+        var baseDoc = WorkspaceDocumentValidator.Validate("""
+        {
+          "format":"peakcan-workspace","schemaVersion":1,"name":"n",
+          "views":[
+            {"type":"trace","instance":"trace","lifecycle":"visible","state":{}},
+            {"type":"dbc","instance":"dbc","lifecycle":"visible","state":{}}
+          ],
+          "dockTree":{
+            "root":{"kind":"split","orientation":"Horizontal","ratio":0.6,
+              "first":{"kind":"leaf","viewInstanceId":"trace"},
+              "second":{"kind":"leaf","viewInstanceId":"dbc"},
+              "futureSplit":"keep"},
+            "activeViewInstanceId":"trace",
+            "floatingWindows":[]
+          },
+          "layoutPreferences":{"compactTables":false},
+          "resources":[],
+          "sessionBindings":[],
+          "sharedEvidence":null,
+          "timeCursor":null,
+          "linkGroups":[],
+          "followOptions":{}
+        }
+        """, null).Document!;
+        var liveRoot = DockNodeJson.Parse(JsonNode.Parse("""
+        {"kind":"split","orientation":"Vertical","ratio":0.5,
+         "first":{"kind":"leaf","viewInstanceId":"dbc"},
+         "second":{"kind":"leaf","viewInstanceId":"trace"}}
+        """)!.AsObject());
+        var warnings = new List<string>();
+
+        var merged = WorkspaceDocumentMerger.Merge(
+            baseDoc,
+            new WorkspaceDockTree(DockNodeJson.Write(liveRoot), null, [], null),
+            baseDoc.Views, baseDoc.LayoutPreferences, warnings);
+
+        var written = WorkspaceDocumentJson.Write(merged);
+        written["dockTree"]!["root"]!["futureSplit"].Should().BeNull(
+            "结构编辑允许丢弃被编辑容器节点的未知字段");
+        warnings.Should().Contain("UnknownDockFieldsDropped");
     }
 }
