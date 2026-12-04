@@ -57,6 +57,9 @@ public partial class AppShell
     /// <summary>测试接缝：替换生产三向关闭提示（禁止 offscreen 用例弹真实对话框）。</summary>
     internal IWorkspaceClosePrompt? WorkspaceClosePromptForTest { get; set; }
 
+    /// <summary>测试接缝：替换生产旧布局导入询问（禁止启动用例弹真实对话框）。</summary>
+    internal IWorkspaceImportPrompt? WorkspaceImportPromptForTest { get; set; }
+
     private WorkspaceImportService? _workspaceImport;
     private WorkspaceShellAdapter? _workspaceAdapter;
     private readonly WorkspaceSession _workspaceSession = new();
@@ -100,7 +103,7 @@ public partial class AppShell
         runtime.Store.Registry = _viewRegistry; // 生产校验单实例 instance == type
         _workspaceImport = new WorkspaceImportService(
             runtime.Paths, new WorkspaceFileStore(), runtime.Store,
-            new WpfWorkspaceImportPrompt(this),
+            WorkspaceImportPromptForTest ?? new WpfWorkspaceImportPrompt(this),
             BuildLegacyImportContext,
             NullLogger<WorkspaceImportService>.Instance);
 

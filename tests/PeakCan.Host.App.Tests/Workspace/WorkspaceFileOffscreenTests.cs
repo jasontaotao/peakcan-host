@@ -140,13 +140,22 @@ public sealed class WorkspaceFileOffscreenTests
     /// <summary>显示壳但不打扰桌面；浮动窗创建时设为不抢焦点。</summary>
     internal static void ShowShellForTest(AppShell shell)
     {
-        // 安全网：带工作区运行时的测试壳绝不允许落到真实 WpfWorkspaceClosePrompt
-        //（那会在用户桌面上弹出「保存 / 放弃 / 取消」）。需要三向选择的用例必须
-        // 显式注入 scripted prompt，不能依赖真实 MessageBox。
-        if (shell.WorkspaceRuntime is not null && shell.WorkspaceClosePromptForTest is null)
+        // 安全网：带工作区运行时的测试壳绝不允许落到真实 WpfWorkspaceClosePrompt /
+        // WpfWorkspaceImportPrompt（那会在用户桌面上弹「保存 / 放弃 / 取消」或导入询问）。
+        // 需要三向选择/导入询问的用例必须显式注入 scripted prompt。
+        if (shell.WorkspaceRuntime is not null)
         {
-            throw new InvalidOperationException(
-                "workspace test shell must install a scripted close prompt before Show");
+            if (shell.WorkspaceClosePromptForTest is null)
+            {
+                throw new InvalidOperationException(
+                    "workspace test shell must install a scripted close prompt before Show");
+            }
+
+            if (shell.WorkspaceImportPromptForTest is null)
+            {
+                throw new InvalidOperationException(
+                    "workspace test shell must install a scripted import prompt before Show");
+            }
         }
 
         shell.ShowActivated = false;
@@ -208,9 +217,11 @@ public sealed class WorkspaceFileOffscreenTests
                 coordinatorLogger ?? NullLogger<WorkspaceCoordinator>.Instance),
             WorkspaceStartupPath = startupPath,
             Prompt = prompt,
-            // 默认绝不弹真实三向对话框：任何遗漏注入的 Close() 都按 Discard 走。
+            // 默认绝不弹真实三向/导入对话框：任何遗漏注入的 Close()/启动导入都按非交互走。
             WorkspaceClosePromptForTest =
                 new ScriptedClosePrompt(WorkspaceCloseChoice.Discard),
+            WorkspaceImportPromptForTest =
+                new ScriptedImportPrompt(WorkspaceImportPromptChoice.Skip),
         };
     }
 
@@ -890,6 +901,33 @@ public sealed class WorkspaceFileOffscreenTests
         });
     }
 
+    // ---------- 10b. App.OnExit：host Dispose 失败也必须触发 Exit ----------
+
+    [Fact]
+    public void App_OnExit_DisposeFailure_Still_Raises_Exit()
+    {
+        RunStaWithRealApp(app =>
+        {
+            var exited = false;
+            app.Exit += (_, _) => exited = true;
+
+            var services = new ServiceCollection().BuildServiceProvider();
+            var host = Substitute.For<IHost>();
+            host.Services.Returns(services);
+            host.StopAsync(Arg.Any<CancellationToken>()).Returns(Task.CompletedTask);
+            host.When(h => h.Dispose()).Do(_ =>
+                throw new InvalidOperationException("dispose boom"));
+
+            app.SetHostForTest(host);
+            app.InvokeOnExitForTest(
+                (ExitEventArgs)RuntimeHelpers.GetUninitializedObject(typeof(ExitEventArgs)));
+            PumpUntil(app.ShutdownCompletionForTest!);
+
+            exited.Should().BeTrue(
+                "host Dispose 抛异常时 WPF Exit 事件仍必须触发，否则应用可能停在半退出状态");
+        });
+    }
+
     // ---------- 11. 非 Idle 的 OnClosing 在提示前被拒 ----------
 
     [Fact]
@@ -1002,11 +1040,51 @@ public sealed class WorkspaceFileOffscreenTests
         });
     }
 
+    // ---------- 15. 旧布局导入询问必须走 scripted 注入、最多一次 ----------
+
+    [Fact]
+    public void WorkspaceStartup_LegacyImportPrompt_Is_Scripted_And_Called_At_Most_Once()
+    {
+        RunSta(() =>
+        {
+            var shell = NewShell(out var paths);
+            Directory.CreateDirectory(Path.GetDirectoryName(paths.LegacyLayout)!);
+            // 合法 JSON、版本不匹配：导入器以结构化错误进入 Retry/Skip 询问分支。
+            File.WriteAllText(paths.LegacyLayout, "{}");
+            File.WriteAllText(paths.LegacyWindowState, "{}");
+            var importPrompt = new ScriptedImportPrompt(WorkspaceImportPromptChoice.Skip);
+            shell.WorkspaceImportPromptForTest = importPrompt;
+
+            ShowShellForTest(shell);
+
+            importPrompt.Calls.Should().Be(1,
+                "每次启动最多询问一次；测试必须走 scripted prompt，绝不能弹真实 MessageBox");
+            shell.IsVisible.Should().BeTrue();
+            shell.WorkspaceCoordinator!.Session.CurrentPath.Should().BeNull(
+                "Skip 后保持未命名空工作区");
+
+            CloseShellForTest(shell);
+        });
+    }
+
     // ---------- test doubles ----------
 
     private sealed class ScriptedClosePrompt(WorkspaceCloseChoice choice) : IWorkspaceClosePrompt
     {
         public WorkspaceCloseChoice Ask(string title, string message, Window? owner) => choice;
+    }
+
+    /// <summary>非交互旧布局导入询问；记录调用次数，用于证明每次启动最多询问一次。</summary>
+    private sealed class ScriptedImportPrompt(WorkspaceImportPromptChoice choice)
+        : IWorkspaceImportPrompt
+    {
+        public int Calls { get; private set; }
+
+        public WorkspaceImportPromptChoice Ask(string title, string message, Window? owner)
+        {
+            Calls++;
+            return choice;
+        }
     }
 
     private sealed class RecordingLogger<T> : ILogger<T>

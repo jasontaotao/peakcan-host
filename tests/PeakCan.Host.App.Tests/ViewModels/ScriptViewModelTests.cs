@@ -109,6 +109,29 @@ public sealed class ScriptViewModelTests : IDisposable
     }
 
     [Fact]
+    public async Task WaitForStopAsync_Is_Immediate_When_Idle()
+    {
+        await _viewModel.WaitForStopAsync(CancellationToken.None);
+
+        Assert.False(_viewModel.IsRunning);
+        Assert.False(_viewModel.IsEngineRunning);
+    }
+
+    [Fact]
+    public async Task WaitForStopAsync_Returns_After_InFlight_Run_Completes()
+    {
+        _viewModel.ScriptText = "var x = 1;";
+        var runTask = _viewModel.RunCommand.ExecuteAsync(null);
+
+        await _viewModel.WaitForStopAsync(CancellationToken.None);
+
+        Assert.False(_viewModel.IsEngineRunning,
+            "返回时引擎任务必须已经结束");
+        await runTask;
+        Assert.False(_viewModel.IsRunning);
+    }
+
+    [Fact]
     public void Dispose_DoesNotThrow()
     {
         // Act & Assert

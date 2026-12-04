@@ -95,6 +95,27 @@ public sealed class WorkspaceDirtyExitTests
         fixture.Session.IsDirty.Should().BeTrue("保存成功后只能清到 captureRevision 为止");
     }
 
+    /// <summary>
+    /// 视图 codec 的状态捕获也属于真实编辑来源：Capture 期间推进代数后，保存
+    /// 只能清到捕获前的代数，工作区必须保持 dirty（revision guard）。
+    /// 9a 没有生产 codec，用测试 codec 证明协调器契约；不得因此新增生产事件。
+    /// </summary>
+    [Fact]
+    public void Codec_State_Change_During_Capture_Keeps_Dirty_After_Save()
+    {
+        var fixture = TestWorkspaceCoordinatorFixture.WithCodecThatMarksDirty();
+        fixture.Session.MarkDirty();
+        var beforeSave = fixture.Session.Revision;
+
+        var saved = fixture.Coordinator.SaveCore();
+
+        saved.Ok.Should().BeTrue();
+        fixture.Session.Revision.Should().BeGreaterThan(
+            beforeSave, "codec Capture 的状态变化必须推进会话代数");
+        fixture.Session.IsDirty.Should().BeTrue(
+            "captureRevision 之后的变化不能被保存清掉");
+    }
+
     // ---------- Task 11: 三向提示包装（Save / Discard / Cancel） ----------
 
     [Fact]

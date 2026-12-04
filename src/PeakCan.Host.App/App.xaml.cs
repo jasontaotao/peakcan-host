@@ -206,48 +206,65 @@ public partial class App : Application
         // is extracted into <see cref="RunShutdownAsync"/> for unit
         // testability. The dispose in the finally remains here so the
         // caller still owns host lifetime.
-        if (_host is not null)
+        try
         {
-            try
+            if (_host is not null)
             {
-                await RunShutdownAsync(
-                    _host,
-                    sp => sp.GetService<TraceSessionAutoSaver>(),
-                    sp => sp.GetService<ReplaySessionAutoSaver>(),
-                    TimeSpan.FromSeconds(5),
-                    TimeSpan.FromSeconds(5),
-                    TimeSpan.FromSeconds(10),
-                    Log.Logger).ConfigureAwait(false);
-
-                // MEDIUM-1 (native-handle governance): RunShutdownAsync has now triggered
-                // IHost.StopAsync → IHostApplicationLifetime.ApplicationStopping. If a flash
-                // run is in flight, its linked token cancels it and the run's finally tears
-                // the secondary stack down in the strict Detach→Client→IsoTp→DllKey order
-                // (DllKey.Dispose frees the native OEM-DLL handle). AWAIT that teardown BEFORE
-                // disposing the host — otherwise _host.Dispose() can race the finally and the
-                // OS reclaims the handle ungracefully. null-safe: a no-flash shutdown skips.
-                // Cap at 5s so a genuinely hung UDS call (ECU not responding) can't freeze exit.
-                var flash = _host.Services.GetService<FlashPanelViewModel>();
-                if (flash?.CurrentRunTask is { } flashTask)
+                try
                 {
-                    await Task.WhenAny(flashTask, Task.Delay(TimeSpan.FromSeconds(5)))
-                        .ConfigureAwait(false);
+                    await RunShutdownAsync(
+                        _host,
+                        sp => sp.GetService<TraceSessionAutoSaver>(),
+                        sp => sp.GetService<ReplaySessionAutoSaver>(),
+                        TimeSpan.FromSeconds(5),
+                        TimeSpan.FromSeconds(5),
+                        TimeSpan.FromSeconds(10),
+                        Log.Logger).ConfigureAwait(false);
+
+                    // MEDIUM-1 (native-handle governance): RunShutdownAsync has now triggered
+                    // IHost.StopAsync → IHostApplicationLifetime.ApplicationStopping. If a flash
+                    // run is in flight, its linked token cancels it and the run's finally tears
+                    // the secondary stack down in the strict Detach→Client→IsoTp→DllKey order
+                    // (DllKey.Dispose frees the native OEM-DLL handle). AWAIT that teardown BEFORE
+                    // disposing the host — otherwise _host.Dispose() can race the finally and the
+                    // OS reclaims the handle ungracefully. null-safe: a no-flash shutdown skips.
+                    // Cap at 5s so a genuinely hung UDS call (ECU not responding) can't freeze exit.
+                    var flash = _host.Services.GetService<FlashPanelViewModel>();
+                    if (flash?.CurrentRunTask is { } flashTask)
+                    {
+                        await Task.WhenAny(flashTask, Task.Delay(TimeSpan.FromSeconds(5)))
+                            .ConfigureAwait(false);
+                    }
+                }
+                finally
+                {
+                    // Dispose 失败不能阻止 base.OnExit：WPF 的 Exit 事件必须照常触发，
+                    // 否则应用可能停在半退出状态。失败只记录，不重抛。
+                    var host = _host;
+                    _host = null;
+                    Services = null!;
+                    try
+                    {
+                        host.Dispose();
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Logger.Error(ex, "IHost.Dispose threw during OnExit");
+                    }
                 }
             }
-            finally
-            {
-                _host.Dispose();
-                _host = null;
-                Services = null!;
-            }
         }
-        // base.OnExit raises the Exit event and asserts dispatcher affinity. The
-        // shutdown awaits above use ConfigureAwait(false), so the continuation can
-        // be on the threadpool — marshal the base call back to the UI dispatcher.
-        if (Dispatcher.CheckAccess())
-            InvokeBaseOnExit(e);
-        else
-            await Dispatcher.InvokeAsync(() => InvokeBaseOnExit(e));
+        finally
+        {
+            // base.OnExit raises the Exit event and asserts dispatcher affinity. The
+            // shutdown awaits above use ConfigureAwait(false), so the continuation can
+            // be on the threadpool — marshal the base call back to the UI dispatcher.
+            // 放在 finally：无论停 host / dispose 是否失败，Exit 事件都必须触发。
+            if (Dispatcher.CheckAccess())
+                InvokeBaseOnExit(e);
+            else
+                await Dispatcher.InvokeAsync(() => InvokeBaseOnExit(e));
+        }
     }
 
     private void InvokeBaseOnExit(ExitEventArgs e) => base.OnExit(e);

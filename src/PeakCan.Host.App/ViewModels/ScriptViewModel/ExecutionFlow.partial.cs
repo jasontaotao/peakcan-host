@@ -80,6 +80,27 @@ public sealed partial class ScriptViewModel
         StatusText = "正在停止...";
     }
 
+    /// <summary>
+    /// 等待停止请求后的真实收尾：引擎任务结束且 VM 的运行标记复位。
+    /// <para>
+    /// 供工作区切换/退出等需要“停止后不再有在途脚本”的编排调用。方法本身只
+    /// await，不阻塞 UI 线程；没有运行中的脚本时立即完成。超时/取消由
+    /// <paramref name="ct"/> 控制并向上抛 <see cref="OperationCanceledException"/>。
+    /// </para>
+    /// </summary>
+    public async Task WaitForStopAsync(CancellationToken ct)
+    {
+        await _engine.WaitForCompletionAsync(ct).ConfigureAwait(true);
+
+        // 引擎任务结束后，RunAsync 的 finally 还要在 UI 上下文把 IsRunning 复位；
+        // 逐个消息泵等待，保证返回时两个真值都已是 false。
+        while (IsRunning || _engine.IsRunning)
+        {
+            ct.ThrowIfCancellationRequested();
+            await Task.Delay(10, ct).ConfigureAwait(true);
+        }
+    }
+
     /// <summary>Stop the running script.</summary>
     [RelayCommand(CanExecute = nameof(CanStop))]
     private void Stop() => RequestStop();

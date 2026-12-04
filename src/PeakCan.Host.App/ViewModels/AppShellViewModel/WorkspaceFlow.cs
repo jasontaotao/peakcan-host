@@ -42,8 +42,10 @@ public sealed partial class AppShellViewModel
     {
         ct.ThrowIfCancellationRequested();
 
-        // 脚本只发停止请求（不阻塞 UI）；引擎的 finally 负责收尾。
+        // 脚本：先发停止请求，再等待引擎任务与 VM 运行标记真正收尾；切换工作区
+        // 随即会拆除脚本视图，不等收尾等于把仍在运行的引擎丢在后台。
         ScriptViewModel.RequestStop();
+        await ScriptViewModel.WaitForStopAsync(ct).ConfigureAwait(true);
 
         if (HilPanel.IsRunning && HilPanel.StopCommand.CanExecute(null))
             HilPanel.StopCommand.Execute(null);
