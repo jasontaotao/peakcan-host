@@ -161,9 +161,21 @@ public sealed record WorkspaceResetResult(
     bool Ok, string? Message, IReadOnlyList<string> Warnings);
 
 /// <summary>
+/// 关闭流程的既有确认与收尾钩子：退出风险确认、脚本草稿刷写、不可取消的
+/// best-effort 最终写入（HIL 状态/窗口几何等由组合根注入）。
+/// </summary>
+public sealed record WorkspaceClosingHooks(
+    Func<bool> ConfirmExitRisks,
+    Func<bool> FlushScriptDraft,
+    Action RunFinalWrites);
+
+/// <summary>关闭决策：<see cref="Exit"/> 允许窗口关闭；<see cref="Stay"/> 取消本次关闭。</summary>
+public enum WorkspaceClosingDecision { Exit, Stay }
+
+/// <summary>
 /// 工作区协调器（spec §4.2/§6.3）：保存管线（捕获 live 布局与视图状态 → codec →
-/// 合并底座 → 写盘）、打开/新建事务（确认 → 停止 → 拆除 → 恢复 → 提交身份）
-/// 与部分恢复的保存投影。关闭/退出流程由 Task 11 在同一类上扩展。
+/// 合并底座 → 写盘）、打开/新建事务（确认 → 停止 → 拆除 → 恢复 → 提交身份）、
+/// 部分恢复的保存投影与恰好一次的关闭管道（三向提示 + 收尾写入）。
 /// </summary>
 public sealed class WorkspaceCoordinator
 {
@@ -180,10 +192,22 @@ public sealed class WorkspaceCoordinator
     private int _generation;
     private bool _partialRestore;
 
-    // Task 11 的关闭流程才读取 closePrompt；本任务仍无读取方，局部抑制未使用告警。
-#pragma warning disable CS0169, CS0414
     private readonly IWorkspaceClosePrompt _closePrompt;
-#pragma warning restore CS0169, CS0414
+
+    /// <summary>
+    /// 本次关闭的显式 attempt；用它而不是 State 判断重入，因为
+    /// Closing 内保存时 State 会暂时变成 Saving。提交后保留 Committed=true。
+    /// </summary>
+    private ClosingAttempt? _closingAttempt;
+
+    /// <summary>收尾写入已完成、退出已提交；后续关闭重入直接放行且不重跑任何确认。</summary>
+    private bool _exitCommitted;
+
+    private sealed class ClosingAttempt
+    {
+        public required WorkspaceOperationToken Token { get; init; }
+        public bool Committed { get; set; }
+    }
 
     private readonly Dictionary<string, JsonNode> _pinnedViewStates = new(StringComparer.Ordinal);
     private readonly HashSet<string> _failedViewInstances = new(StringComparer.Ordinal);
@@ -357,6 +381,90 @@ public sealed class WorkspaceCoordinator
         return asResult.Ok
             ? new WorkspaceSaveResult(true, null, null, asResult.Warnings)
             : new WorkspaceSaveResult(false, asResult.Error, asResult.Message, asResult.Warnings);
+    }
+
+    /// <summary>
+    /// 恰好一次的关闭管道（spec §4.3）：入口按“已提交 → 进行中 → 非 Idle”顺序分流。
+    /// 取消/失败一律经 <see cref="EndClosingAttempt"/> 释放 attempt 回 Idle；
+    /// 提交后保持 Closing，窗口才能关闭。收尾写入是不可取消的 best-effort 阶段。
+    /// </summary>
+    public WorkspaceClosingDecision HandleClosing(Window? owner, WorkspaceClosingHooks hooks)
+    {
+        ArgumentNullException.ThrowIfNull(hooks);
+
+        // 提交后的继续关闭：不重跑任何确认/保存/收尾写入。
+        if (_exitCommitted) return WorkspaceClosingDecision.Exit;
+        // 嵌套 Close 在提交前到达（覆盖 Closing 与 Closing -> Saving 子阶段）：零提示静默拒绝。
+        if (_closingAttempt is { Committed: false }) return WorkspaceClosingDecision.Stay;
+        if (State != WorkspaceOperation.Idle) return WorkspaceClosingDecision.Stay;
+
+        var attempt = new ClosingAttempt
+        {
+            Token = new WorkspaceOperationToken(++_generation, CancellationToken.None),
+        };
+        _closingAttempt = attempt;
+        State = WorkspaceOperation.Closing;
+
+        if (!hooks.ConfirmExitRisks())
+        {
+            EndClosingAttempt(attempt);
+            return WorkspaceClosingDecision.Stay;
+        }
+
+        if (!hooks.FlushScriptDraft())
+        {
+            EndClosingAttempt(attempt);
+            return WorkspaceClosingDecision.Stay;
+        }
+
+        if (_session.IsDirty)
+        {
+            var choice = _closePrompt.Ask(
+                "保存工作区", "工作区有未保存的布局修改。\n\n保存 / 放弃 / 取消？", owner);
+            if (choice == WorkspaceCloseChoice.Cancel)
+            {
+                EndClosingAttempt(attempt);
+                return WorkspaceClosingDecision.Stay;
+            }
+
+            if (choice == WorkspaceCloseChoice.Save)
+            {
+                var saved = SaveCore(attempt.Token);
+                if (!saved.Ok)
+                {
+                    EndClosingAttempt(attempt);
+                    return WorkspaceClosingDecision.Stay;
+                }
+            }
+
+            // Discard：不写 workspace，也不执行旧 SaveLayout。
+        }
+
+        // 收尾写入 best-effort：异常只记录，不取消退出、不重复执行。
+        try
+        {
+            hooks.RunFinalWrites();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "workspace final writes failed; continuing exit");
+        }
+
+        attempt.Committed = true;
+        _exitCommitted = true;
+        State = WorkspaceOperation.Closing;
+        return WorkspaceClosingDecision.Exit;
+    }
+
+    /// <summary>
+    /// 关闭 attempt 的统一终态：取消 token、清空当前 attempt、回到 Idle。
+    /// 所有可取消失败分支只能经此释放，不得各自改 State。
+    /// </summary>
+    private void EndClosingAttempt(ClosingAttempt attempt)
+    {
+        attempt.Token.Cancel();
+        if (ReferenceEquals(_closingAttempt, attempt)) _closingAttempt = null;
+        State = WorkspaceOperation.Idle;
     }
 
     /// <summary>

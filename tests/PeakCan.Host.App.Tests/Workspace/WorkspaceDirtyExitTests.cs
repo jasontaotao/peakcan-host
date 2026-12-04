@@ -94,4 +94,54 @@ public sealed class WorkspaceDirtyExitTests
 
         fixture.Session.IsDirty.Should().BeTrue("保存成功后只能清到 captureRevision 为止");
     }
+
+    // ---------- Task 11: 三向提示包装（Save / Discard / Cancel） ----------
+
+    [Fact]
+    public void Save_Choice_Writes_Workspace()
+    {
+        var fixture = TestWorkspaceCoordinatorFixture.WithWritableTarget();
+        fixture.Session.MarkDirty();
+        var coordinator = fixture.Coordinator.WithClosePrompt(
+            new ScriptedClosePrompt(WorkspaceCloseChoice.Save));
+
+        var decision = coordinator.HandleClosing(null, new WorkspaceClosingHooks(
+            () => true, () => true, () => { }));
+
+        decision.Should().Be(WorkspaceClosingDecision.Exit);
+        File.Exists(fixture.Path).Should().BeTrue();
+        fixture.Session.IsDirty.Should().BeFalse();
+    }
+
+    [Fact]
+    public void Discard_Does_Not_Write_Workspace()
+    {
+        var fixture = TestWorkspaceCoordinatorFixture.WithWritableTarget();
+        fixture.Session.MarkDirty();
+        var coordinator = fixture.Coordinator.WithClosePrompt(
+            new ScriptedClosePrompt(WorkspaceCloseChoice.Discard));
+
+        coordinator.HandleClosing(null, new WorkspaceClosingHooks(
+            () => true, () => true, () => { }))
+            .Should().Be(WorkspaceClosingDecision.Exit);
+
+        File.Exists(fixture.Path).Should().BeFalse("Discard 不写 workspace");
+        fixture.Session.IsDirty.Should().BeTrue("放弃不等于保存成功");
+    }
+
+    [Fact]
+    public void Cancel_Does_Not_Exit()
+    {
+        var fixture = TestWorkspaceCoordinatorFixture.WithWritableTarget();
+        fixture.Session.MarkDirty();
+        var coordinator = fixture.Coordinator.WithClosePrompt(
+            new ScriptedClosePrompt(WorkspaceCloseChoice.Cancel));
+
+        coordinator.HandleClosing(null, new WorkspaceClosingHooks(
+            () => true, () => true, () => { }))
+            .Should().Be(WorkspaceClosingDecision.Stay);
+
+        File.Exists(fixture.Path).Should().BeFalse();
+        coordinator.State.Should().Be(WorkspaceOperation.Idle);
+    }
 }

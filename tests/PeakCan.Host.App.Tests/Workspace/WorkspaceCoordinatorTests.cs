@@ -1,5 +1,6 @@
 using System.IO;
 using System.Text.Json.Nodes;
+using System.Windows;
 using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
@@ -890,5 +891,285 @@ public sealed class WorkspaceCoordinatorTests
         session.CurrentPath.Should().BeNull();
         session.IsDirty.Should().BeTrue();
         coordinator.State.Should().Be(WorkspaceOperation.Idle);
+    }
+
+    // ---------- Task 11: Closing 管道（恰好一次、三向提示、收尾写入） ----------
+
+    [Fact]
+    public void Clean_Exit_Still_Runs_Final_Writes()
+    {
+        var (coordinator, shell, _, _) = NewCoordinator();
+        var log = new List<string>();
+        var hooks = new WorkspaceClosingHooks(
+            () => { log.Add("risks"); return true; },
+            () => { log.Add("draft"); return true; },
+            () => { log.Add("final"); });
+
+        var decision = coordinator.HandleClosing(null, hooks);
+
+        decision.Should().Be(WorkspaceClosingDecision.Exit);
+        log.Should().Equal("risks", "draft", "final");
+        coordinator.State.Should().Be(WorkspaceOperation.Closing,
+            "提交后保持 Closing，WPF 才能真正关闭窗口");
+    }
+
+    [Fact]
+    public void Exit_After_Workspace_Save_Has_No_Cancel_Branch()
+    {
+        var (coordinator, shell, session, path) = NewCoordinator();
+        session.SetWorkspace(path);
+        session.MarkDirty();
+        var log = new List<string>();
+        var prompt = new ScriptedClosePrompt(WorkspaceCloseChoice.Save, () => log.Add("workspace-prompt"));
+        coordinator = coordinator.WithClosePrompt(prompt);
+        shell.Capture = () =>
+        {
+            log.Add("capture");
+            return new WorkspaceDockTree(null, null, [], null);
+        };
+
+        var decision = coordinator.HandleClosing(null, new WorkspaceClosingHooks(
+            () => { log.Add("risks"); return true; },
+            () => { log.Add("draft"); return true; },
+            () => log.Add("final")));
+
+        decision.Should().Be(WorkspaceClosingDecision.Exit);
+        log.Should().Equal("risks", "draft", "workspace-prompt", "capture", "final");
+    }
+
+    [Fact]
+    public void Closing_Acquired_Before_Prompts_And_Released_On_Cancel()
+    {
+        var (coordinator, _, _, _) = NewCoordinator();
+        var stateAtPrompt = WorkspaceOperation.Idle;
+
+        var decision = coordinator.HandleClosing(null, new WorkspaceClosingHooks(
+            () => { stateAtPrompt = coordinator.State; return false; },
+            () => true, () => { }));
+
+        decision.Should().Be(WorkspaceClosingDecision.Stay);
+        stateAtPrompt.Should().Be(WorkspaceOperation.Closing);
+        coordinator.State.Should().Be(WorkspaceOperation.Idle, "取消必须释放 attempt");
+    }
+
+    [Fact]
+    public void Nested_Close_Before_Commit_Is_Rejected_Without_Prompts()
+    {
+        var (coordinator, _, _, _) = NewCoordinator();
+        var prompts = 0;
+        var nestedDecision = WorkspaceClosingDecision.Exit;
+
+        var outer = coordinator.HandleClosing(null, new WorkspaceClosingHooks(
+            () =>
+            {
+                prompts++;
+                nestedDecision = coordinator.HandleClosing(null, new WorkspaceClosingHooks(
+                    () => { prompts++; return true; },
+                    () => { prompts++; return true; },
+                    () => prompts++));
+                return true;
+            },
+            () => true, () => { }));
+
+        outer.Should().Be(WorkspaceClosingDecision.Exit);
+        nestedDecision.Should().Be(WorkspaceClosingDecision.Stay);
+        prompts.Should().Be(1, "嵌套 Close 在提交前必须零提示直接拒绝");
+    }
+
+    [Fact]
+    public void Nested_Close_During_ClosingSave_Is_Rejected_Without_Prompts()
+    {
+        var (coordinator, shell, session, path) = NewCoordinator();
+        session.SetWorkspace(path);
+        session.MarkDirty();
+        coordinator = coordinator.WithClosePrompt(new ScriptedClosePrompt(WorkspaceCloseChoice.Save));
+        shell.Capture = () =>
+        {
+            var nested = coordinator.HandleClosing(null, new WorkspaceClosingHooks(
+                () => throw new InvalidOperationException("nested must not prompt"),
+                () => throw new InvalidOperationException("nested must not prompt"),
+                () => throw new InvalidOperationException("nested must not prompt")));
+            nested.Should().Be(WorkspaceClosingDecision.Stay);
+            return new WorkspaceDockTree(null, null, [], null);
+        };
+
+        var decision = coordinator.HandleClosing(null, new WorkspaceClosingHooks(
+            () => true, () => true, () => { }));
+
+        decision.Should().Be(WorkspaceClosingDecision.Exit,
+            "Saving 子阶段结束后仍能正常退出");
+    }
+
+    [Fact]
+    public void Nested_Dispatcher_Close_After_Save_Still_Exits()
+    {
+        var (coordinator, _, _, _) = NewCoordinator();
+        var prompts = 0;
+        coordinator.HandleClosing(null, new WorkspaceClosingHooks(
+            () => { prompts++; return true; }, () => true, () => { })).Should()
+            .Be(WorkspaceClosingDecision.Exit);
+
+        var second = coordinator.HandleClosing(null, new WorkspaceClosingHooks(
+            () => { prompts++; return true; }, () => { prompts++; return true; }, () => prompts++));
+
+        second.Should().Be(WorkspaceClosingDecision.Exit);
+        prompts.Should().Be(1, "提交后的继续关闭不得重跑确认/收尾");
+    }
+
+    [Fact]
+    public void Cancel_After_Nested_Close_Leaves_No_Dangling_Attempt()
+    {
+        var (coordinator, _, session, path) = NewCoordinator();
+        session.SetWorkspace(path);
+        session.MarkDirty();
+        coordinator = coordinator.WithClosePrompt(new ScriptedClosePrompt(WorkspaceCloseChoice.Cancel));
+
+        var nested = WorkspaceClosingDecision.Exit;
+        var cancelled = coordinator.HandleClosing(null, new WorkspaceClosingHooks(
+            () =>
+            {
+                nested = coordinator.HandleClosing(null, new WorkspaceClosingHooks(
+                    () => throw new InvalidOperationException("nested must not prompt"),
+                    () => throw new InvalidOperationException("nested must not prompt"),
+                    () => throw new InvalidOperationException("nested must not prompt")));
+                return false; // 外层风险确认取消
+            },
+            () => true, () => { }));
+
+        nested.Should().Be(WorkspaceClosingDecision.Stay, "嵌套 Close 在提交前必须被静默拒绝");
+        cancelled.Should().Be(WorkspaceClosingDecision.Stay);
+        coordinator.State.Should().Be(WorkspaceOperation.Idle);
+
+        coordinator = coordinator.WithClosePrompt(new ScriptedClosePrompt(WorkspaceCloseChoice.Discard));
+        var retried = coordinator.HandleClosing(null, new WorkspaceClosingHooks(
+            () => true, () => true, () => { }));
+
+        retried.Should().Be(WorkspaceClosingDecision.Exit, "取消后再次关闭能重新走确认，不被旧 attempt 卡住");
+    }
+
+    [Fact]
+    public void FinalWrite_Failure_Still_Exits_Without_Repeating_FinalWrites()
+    {
+        var (coordinator, _, _, _) = NewCoordinator();
+        var finalWrites = 0;
+
+        var first = coordinator.HandleClosing(null, new WorkspaceClosingHooks(
+            () => true, () => true,
+            () => { finalWrites++; throw new InvalidOperationException("hil write boom"); }));
+        var second = coordinator.HandleClosing(null, new WorkspaceClosingHooks(
+            () => throw new InvalidOperationException("must not rerun"),
+            () => throw new InvalidOperationException("must not rerun"),
+            () => finalWrites++));
+
+        first.Should().Be(WorkspaceClosingDecision.Exit);
+        second.Should().Be(WorkspaceClosingDecision.Exit);
+        finalWrites.Should().Be(1, "收尾异常被捕获记录后继续退出，且不得重跑收尾");
+    }
+
+    [Fact]
+    public void Prompts_Order_Is_ExitRisks_Then_ScriptDraft_Then_WorkspaceSave()
+    {
+        var (coordinator, _, session, path) = NewCoordinator();
+        session.SetWorkspace(path);
+        session.MarkDirty();
+        var log = new List<string>();
+        coordinator = coordinator.WithClosePrompt(
+            new ScriptedClosePrompt(WorkspaceCloseChoice.Discard, () => log.Add("workspace")));
+
+        coordinator.HandleClosing(null, new WorkspaceClosingHooks(
+            () => { log.Add("risks"); return true; },
+            () => { log.Add("draft"); return true; },
+            () => log.Add("final")));
+
+        log.Should().Equal("risks", "draft", "workspace", "final");
+    }
+
+    [Fact]
+    public void Closing_NonIdle_Is_Rejected_Before_Other_Prompts()
+    {
+        var (coordinator, _, _, _) = NewCoordinator();
+        coordinator.SetStateForTest(WorkspaceOperation.Preparing);
+        var prompts = 0;
+
+        var decision = coordinator.HandleClosing(null, new WorkspaceClosingHooks(
+            () => { prompts++; return true; }, () => { prompts++; return true; }, () => prompts++));
+
+        decision.Should().Be(WorkspaceClosingDecision.Stay);
+        prompts.Should().Be(0);
+    }
+
+    [Fact]
+    public void Save_Then_Close_Allowed()
+    {
+        var (coordinator, shell, session, path) = NewCoordinator();
+        session.SetWorkspace(path);
+        session.MarkDirty();
+        shell.Capture = () => new WorkspaceDockTree(null, null, [], null);
+
+        coordinator.SaveCore().Ok.Should().BeTrue();
+        coordinator.HandleClosing(null, new WorkspaceClosingHooks(
+            () => true, () => true, () => { }))
+            .Should().Be(WorkspaceClosingDecision.Exit, "Saving 完成后必须回 Idle，关闭才能继续");
+    }
+
+    [Fact]
+    public void Closing_Cancel_Returns_Idle()
+    {
+        var (coordinator, _, session, path) = NewCoordinator();
+        session.SetWorkspace(path);
+        session.MarkDirty();
+        coordinator = coordinator.WithClosePrompt(new ScriptedClosePrompt(WorkspaceCloseChoice.Cancel));
+
+        var decision = coordinator.HandleClosing(null, new WorkspaceClosingHooks(
+            () => true, () => true, () => { }));
+
+        decision.Should().Be(WorkspaceClosingDecision.Stay);
+        coordinator.State.Should().Be(WorkspaceOperation.Idle);
+        File.Exists(path).Should().BeFalse("取消不得写 workspace");
+    }
+
+    [Fact]
+    public void SaveCore_During_Closing_Succeeds_And_Continues_Exit()
+    {
+        var (coordinator, shell, session, path) = NewCoordinator();
+        session.SetWorkspace(path);
+        session.MarkDirty();
+        shell.Capture = () => new WorkspaceDockTree(null, null, [], null);
+        coordinator = coordinator.WithClosePrompt(new ScriptedClosePrompt(WorkspaceCloseChoice.Save));
+
+        var decision = coordinator.HandleClosing(null, new WorkspaceClosingHooks(
+            () => true, () => true, () => { }));
+
+        decision.Should().Be(WorkspaceClosingDecision.Exit);
+        File.Exists(path).Should().BeTrue("Closing 子阶段保存必须真正写盘");
+        session.IsDirty.Should().BeFalse();
+    }
+
+    [Fact]
+    public void SaveCore_During_Closing_Failure_Returns_Idle()
+    {
+        var (coordinator, _, session, path) = NewCoordinator();
+        session.SetWorkspace(path);
+        session.MarkDirty();
+        Directory.CreateDirectory(path);
+        coordinator = coordinator.WithClosePrompt(new ScriptedClosePrompt(WorkspaceCloseChoice.Save));
+
+        var decision = coordinator.HandleClosing(null, new WorkspaceClosingHooks(
+            () => true, () => true, () => { }));
+
+        decision.Should().Be(WorkspaceClosingDecision.Stay);
+        coordinator.State.Should().Be(WorkspaceOperation.Idle);
+        session.IsDirty.Should().BeTrue();
+    }
+}
+
+/// <summary>测试用三向提示：固定返回指定选择，并可记录询问时机。</summary>
+internal sealed class ScriptedClosePrompt(
+    WorkspaceCloseChoice choice, Action? onAsk = null) : IWorkspaceClosePrompt
+{
+    public WorkspaceCloseChoice Ask(string title, string message, Window? owner)
+    {
+        onAsk?.Invoke();
+        return choice;
     }
 }
