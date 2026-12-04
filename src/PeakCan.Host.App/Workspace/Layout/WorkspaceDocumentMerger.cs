@@ -60,6 +60,21 @@ public static class WorkspaceDocumentMerger
         var liveRoot = ParseNodeOrNull(liveLayout.Root);
         var mergedRoot = MergeNode(liveRoot, baseRoot, "$", warnings);
 
+        // views 按 instance 关联：调用方未携带原始条目时，用底座同 instance 的 Raw 回填，
+        // 保证未知字段在任何编辑下都不静默丢失（spec §6.3）。
+        var baseViews = new Dictionary<string, WorkspaceViewEntry>(StringComparer.Ordinal);
+        foreach (var view in baseDocument.Views)
+            baseViews[view.InstanceId] = view;
+
+        var views = new List<WorkspaceViewEntry>(liveViews.Count);
+        foreach (var liveView in liveViews)
+        {
+            views.Add(liveView.Raw is null
+                      && baseViews.TryGetValue(liveView.InstanceId, out var originalView)
+                ? liveView with { Raw = originalView.Raw }
+                : liveView);
+        }
+
         var baseGroups = baseDocument.DockTree.FloatingWindows
             .Select(w => (Window: w, Node: ParseNodeOrNull(w.Layout)))
             .ToList();
@@ -99,7 +114,7 @@ public static class WorkspaceDocumentMerger
 
         return baseDocument with
         {
-            Views = liveViews,
+            Views = views,
             DockTree = tree,
             LayoutPreferences = preferences,
             // 保留区/顶层原文必须深拷贝：合并结果与底座不得共享 JsonNode（父级冲突 + 意外改底座）。
@@ -116,8 +131,9 @@ public static class WorkspaceDocumentMerger
     }
 
     /// <summary>
-    /// 按结构路径合并单个停靠节点：kind 与有序实例 id 完全一致时复用原始未知字段并递归子节点；
-    /// 结构被编辑（或节点被删除）时视为新节点，原节点的未知字段丢弃并写 warning。
+    /// 按结构路径合并单个停靠节点（spec §6.3）：该路径的 kind 与有序后代实例 id 序列均未变时，
+    /// 复用原始未知字段；split 子节点继续按位置递归。节点被编辑时只丢弃被编辑节点自身，
+    /// 未发生结构编辑的后代仍按路径保留。
     /// </summary>
     private static DockNode? MergeNode(DockNode? live, DockNode? original, string path, List<string> warnings)
     {
@@ -127,25 +143,43 @@ public static class WorkspaceDocumentMerger
             return null;
         }
 
-        if (original is null || !SameKindAndIds(live, original))
-        {
-            // live 来自捕获，RawJson 为 null；不递归原节点，避免把已编辑结构的未知字段挂错路径。
-            WarnIfDroppedUnknownFields(original, warnings);
+        if (original is null)
             return live;
+
+        if (SameKindAndOrderedInstanceIds(live, original))
+        {
+            return live switch
+            {
+                DockLeaf leaf => leaf with { RawJson = original.RawJson },
+                DockTabs tabs => tabs with { RawJson = original.RawJson },
+                DockSplit split when original is DockSplit originalSplit => split with
+                {
+                    RawJson = originalSplit.RawJson,
+                    First = MergeNode(split.First, originalSplit.First, path + "/0", warnings)!,
+                    Second = MergeNode(split.Second, originalSplit.Second, path + "/1", warnings)!,
+                },
+                _ => live,
+            };
         }
 
-        return live switch
+        // split 结构被编辑：只丢弃本层 raw；仍按位置递归，未编辑的后代不陪葬。
+        if (live is DockSplit liveSplit && original is DockSplit originalSplitMismatch)
         {
-            DockLeaf leaf => leaf with { RawJson = original.RawJson },
-            DockTabs tabs => tabs with { RawJson = original.RawJson },
-            DockSplit split when original is DockSplit originalSplit => split with
+            if (HasUnknownFields(originalSplitMismatch.RawJson))
+                warnings.Add(UnknownDockFieldsDroppedWarning);
+
+            return liveSplit with
             {
-                RawJson = originalSplit.RawJson,
-                First = MergeNode(split.First, originalSplit.First, path + "/0", warnings)!,
-                Second = MergeNode(split.Second, originalSplit.Second, path + "/1", warnings)!,
-            },
-            _ => live,
-        };
+                RawJson = null,
+                First = MergeNode(liveSplit.First, originalSplitMismatch.First, path + "/0", warnings)!,
+                Second = MergeNode(liveSplit.Second, originalSplitMismatch.Second, path + "/1", warnings)!,
+            };
+        }
+
+        // 非 split 的结构编辑（kind/id 改变、节点移动或增删）：live 视为新节点，
+        // 被丢弃的原始子树只要任一层有未知字段就告警。
+        WarnIfDroppedUnknownFields(original, warnings);
+        return live;
     }
 
     /// <summary>整棵被丢弃的原始子树里只要任一层有未知字段，就必须告警（spec §6.3）。</summary>
@@ -164,21 +198,29 @@ public static class WorkspaceDocumentMerger
     };
 
     /// <summary>
-    /// 结构身份：leaf 比实例 id，tabs 比有序实例 id 序列，split 比方向并递归比较两个子节点。
-    /// 任一层不同都视为结构编辑（未知节点没有可比对的已知身份）。
+    /// 路径身份（spec §6.3）：kind 相同且有序后代实例 id 序列相同即视为未编辑。
+    /// 刻意不比较 orientation/ratio 或逐层结构——这些属于受管字段，写回时以 live 为准；
+    /// 未知节点没有可比对的已知身份，一律不匹配。
     /// </summary>
-    private static bool SameKindAndIds(DockNode live, DockNode original) => (live, original) switch
+    private static bool SameKindAndOrderedInstanceIds(DockNode live, DockNode original) => (live, original) switch
     {
         (DockLeaf liveLeaf, DockLeaf originalLeaf) =>
             string.Equals(liveLeaf.ViewInstanceId, originalLeaf.ViewInstanceId, StringComparison.Ordinal),
         (DockTabs liveTabs, DockTabs originalTabs) =>
             liveTabs.ViewInstanceIds.SequenceEqual(originalTabs.ViewInstanceIds, StringComparer.Ordinal),
         (DockSplit liveSplit, DockSplit originalSplit) =>
-            liveSplit.Orientation == originalSplit.Orientation
-            && SameKindAndIds(liveSplit.First, originalSplit.First)
-            && SameKindAndIds(liveSplit.Second, originalSplit.Second),
+            OrderedInstanceIds(liveSplit).SequenceEqual(
+                OrderedInstanceIds(originalSplit), StringComparer.Ordinal),
         _ => false,
     };
+
+    /// <summary>按 First→Second 顺序展平的后代实例 id 序列。</summary>
+    private static List<string> OrderedInstanceIds(DockNode node)
+    {
+        var ids = new List<string>();
+        CollectIds(node, ids);
+        return ids;
+    }
 
     /// <summary>
     /// 浮动窗口组关联：key = 组内实例 id 排序串；同 key 的组按出现顺序一一配对

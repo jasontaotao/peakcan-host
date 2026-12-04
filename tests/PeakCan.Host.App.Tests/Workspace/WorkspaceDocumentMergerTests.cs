@@ -40,6 +40,31 @@ public sealed class WorkspaceDocumentMergerTests
     }
     """;
 
+    private const string PathBaseJson = """
+    {
+      "format":"peakcan-workspace","schemaVersion":1,"name":"n",
+      "views":[
+        {"type":"trace","instance":"trace","lifecycle":"visible","state":{}},
+        {"type":"dbc","instance":"dbc","lifecycle":"visible","state":{}}
+      ],
+      "dockTree":{
+        "root":{"kind":"split","orientation":"Horizontal","ratio":0.6,
+          "first":{"kind":"leaf","viewInstanceId":"trace","futureLeaf":true},
+          "second":{"kind":"leaf","viewInstanceId":"dbc","futureRight":true},
+          "futureSplit":"keep"},
+        "activeViewInstanceId":"trace",
+        "floatingWindows":[]
+      },
+      "layoutPreferences":{"compactTables":false},
+      "resources":[],
+      "sessionBindings":[],
+      "sharedEvidence":null,
+      "timeCursor":null,
+      "linkGroups":[],
+      "followOptions":{}
+    }
+    """;
+
     private static readonly string[] ExpectedResourcePaths = ["a.dbc", "b.dbc"];
 
     private static WorkspaceDocument Parse(string json)
@@ -123,5 +148,108 @@ public sealed class WorkspaceDocumentMergerTests
 
         baseDoc.Resources[0]!["path"]!.GetValue<string>().Should().Be("a.dbc",
             "合并结果不得与原始文档共享 JsonNode 引用");
+    }
+
+    [Fact]
+    public void Orientation_Only_Change_Keeps_Split_And_Leaf_Unknown_Fields()
+    {
+        var baseDoc = Parse(PathBaseJson);
+        var liveRoot = DockNodeJson.Parse(JsonNode.Parse("""
+        {"kind":"split","orientation":"Vertical","ratio":0.4,
+         "first":{"kind":"leaf","viewInstanceId":"trace"},
+         "second":{"kind":"leaf","viewInstanceId":"dbc"}}
+        """)!.AsObject());
+        var warnings = new List<string>();
+
+        var merged = WorkspaceDocumentMerger.Merge(
+            baseDoc,
+            new WorkspaceDockTree(DockNodeJson.Write(liveRoot), "trace", [], null),
+            baseDoc.Views, baseDoc.LayoutPreferences, warnings);
+
+        var written = WorkspaceDocumentJson.Write(merged);
+        written["dockTree"]!["root"]!["orientation"]!.GetValue<string>().Should().Be("Vertical");
+        written["dockTree"]!["root"]!["ratio"]!.GetValue<double>().Should().Be(0.4);
+        written["dockTree"]!["root"]!["futureSplit"]!.GetValue<string>().Should().Be("keep",
+            "只改方向不属于路径结构编辑，split 未知字段必须保留");
+        written["dockTree"]!["root"]!["first"]!["futureLeaf"]!.GetValue<bool>().Should().BeTrue();
+        written["dockTree"]!["root"]!["second"]!["futureRight"]!.GetValue<bool>().Should().BeTrue();
+        warnings.Should().BeEmpty("未发生结构编辑的节点不得产生丢弃告警");
+    }
+
+    [Fact]
+    public void Replaced_Child_Drops_Parent_And_Removed_Leaf_But_Keeps_Unchanged_Leaf()
+    {
+        var baseDoc = Parse(PathBaseJson);
+        var liveRoot = DockNodeJson.Parse(JsonNode.Parse("""
+        {"kind":"split","orientation":"Horizontal","ratio":0.6,
+         "first":{"kind":"leaf","viewInstanceId":"trace"},
+         "second":{"kind":"leaf","viewInstanceId":"uds"}}
+        """)!.AsObject());
+        var liveViews = new[]
+        {
+            new WorkspaceViewEntry("trace", "trace", WorkspaceLifecycle.Visible, new JsonObject(), null),
+            new WorkspaceViewEntry("uds", "uds", WorkspaceLifecycle.Visible, new JsonObject(), null),
+        };
+        var warnings = new List<string>();
+
+        var merged = WorkspaceDocumentMerger.Merge(
+            baseDoc,
+            new WorkspaceDockTree(DockNodeJson.Write(liveRoot), null, [], null),
+            liveViews, baseDoc.LayoutPreferences, warnings);
+
+        var written = WorkspaceDocumentJson.Write(merged);
+        written["dockTree"]!["root"]!["futureSplit"].Should().BeNull(
+            "被编辑容器节点自身的未知字段允许丢弃");
+        written["dockTree"]!["root"]!["first"]!["futureLeaf"]!.GetValue<bool>().Should().BeTrue(
+            "未发生结构编辑的后代节点必须保留未知字段");
+        written["dockTree"]!["root"]!["second"]!["futureRight"].Should().BeNull(
+            "被替换的原始叶子属于被删除节点，未知字段可丢弃");
+        warnings.Should().Contain("UnknownDockFieldsDropped");
+    }
+
+    [Fact]
+    public void Moved_Leaf_Is_Treated_As_New_Node_And_Drops_Unknown_Fields()
+    {
+        var baseDoc = Parse(PathBaseJson);
+        var liveRoot = DockNodeJson.Parse(JsonNode.Parse("""
+        {"kind":"split","orientation":"Horizontal","ratio":0.6,
+         "first":{"kind":"leaf","viewInstanceId":"dbc"},
+         "second":{"kind":"leaf","viewInstanceId":"trace"}}
+        """)!.AsObject());
+        var warnings = new List<string>();
+
+        var merged = WorkspaceDocumentMerger.Merge(
+            baseDoc,
+            new WorkspaceDockTree(DockNodeJson.Write(liveRoot), null, [], null),
+            baseDoc.Views, baseDoc.LayoutPreferences, warnings);
+
+        var written = WorkspaceDocumentJson.Write(merged);
+        written["dockTree"]!["root"]!["futureSplit"].Should().BeNull();
+        written["dockTree"]!["root"]!["first"]!["futureRight"].Should().BeNull(
+            "移动后的叶子路径已改变，原节点未知字段丢弃");
+        written["dockTree"]!["root"]!["second"]!["futureLeaf"].Should().BeNull();
+        warnings.Should().Contain("UnknownDockFieldsDropped");
+    }
+
+    [Fact]
+    public void Merge_Backfills_View_Raw_By_Instance_When_Live_Entry_Has_None()
+    {
+        var baseDoc = Parse(BaseJson);
+        var liveViews = baseDoc.Views
+            .Select(v => v with { Raw = null })
+            .Append(new WorkspaceViewEntry(
+                "newview", "newview", WorkspaceLifecycle.Hidden, new JsonObject(), null))
+            .ToArray();
+        var warnings = new List<string>();
+
+        var merged = WorkspaceDocumentMerger.Merge(
+            baseDoc, baseDoc.DockTree, liveViews, baseDoc.LayoutPreferences, warnings);
+
+        var written = WorkspaceDocumentJson.Write(merged);
+        written["views"]![0]!["futureView"]!.GetValue<int>().Should().Be(1,
+            "views 必须按 instance 关联并保留原始条目未知字段");
+        written["views"]![2]!["futureViewer"]!.GetValue<int>().Should().Be(1);
+        merged.Views[3].Raw.Should().BeNull("新实例没有原始条目可回填");
+        warnings.Should().BeEmpty();
     }
 }
