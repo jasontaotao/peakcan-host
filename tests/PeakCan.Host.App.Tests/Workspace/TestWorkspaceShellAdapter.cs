@@ -29,7 +29,9 @@ internal sealed class TestWorkspaceShellAdapter : IWorkspaceShellAdapter
     public Action<bool>? BulkTeardownHandler { get; set; }
     public Func<WorkspaceLayoutPreferences?> Preferences { get; set; } = () => null;
     public Action<WorkspaceLayoutPreferences?> ApplyPreferencesHandler { get; set; } = _ => { };
+    public Action? ApplyDefaultHandler { get; set; }
     public Func<WorkspaceDockTree, WorkspaceLayoutApplyResult> RebuildHandler { get; set; } = _ => new([]);
+    public List<string> RebuildWarnings { get; } = [];
     public List<string> Materialized { get; } = [];
     public List<string> Activated { get; } = [];
     public List<string> RegisteredUnknown { get; } = [];
@@ -55,7 +57,11 @@ internal sealed class TestWorkspaceShellAdapter : IWorkspaceShellAdapter
         return Apply(layout);
     }
 
-    public void ApplyDefaultLayout() => Events.Add("apply-default");
+    public void ApplyDefaultLayout()
+    {
+        Events.Add("apply-default");
+        ApplyDefaultHandler?.Invoke();
+    }
 
     public bool IsViewPlaced(string id)
     {
@@ -131,10 +137,11 @@ internal sealed class TestWorkspaceShellAdapter : IWorkspaceShellAdapter
 
     public bool IsRemoved(string instanceId) => Removed.Contains(instanceId);
 
-    public void RebuildLayoutPreservingAttachments(WorkspaceDockTree layout)
+    public IReadOnlyList<string> RebuildLayoutPreservingAttachments(WorkspaceDockTree layout)
     {
         Rebuilt.Add(layout);
         RebuildHandler(layout);
+        return RebuildWarnings;
     }
 
     public static WorkspaceDockTree EmptyLayout => new(null, null, [], null);

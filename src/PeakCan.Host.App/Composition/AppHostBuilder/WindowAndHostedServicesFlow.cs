@@ -70,6 +70,9 @@ public partial class AppHostBuilder
                     workspaceRecent,
                     sp.GetRequiredService<WorkspaceViewStateCodecRegistry>(),
                     sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<WorkspaceCoordinator>>()),
+                // 9a §5.3：浮动窗恢复按各显示器 WorkArea 夹取。漏注入没有编译错，
+                // 显示器断开后恢复的窗口会停在屏幕外——组合根显式注入并配接线断言。
+                WorkspaceScreenGeometry = new PeakCan.Host.App.Workspace.Wpf.WpfWorkspaceScreenGeometry(),
                 // P1 防事故：退出时若正在刷写要弹确认。注入 DI 单例，
                 // 与 AppShellViewModel（断开确认）和 UDS 视图（关窗确认）用同一条通道。
                 Prompt = sp.GetRequiredService<

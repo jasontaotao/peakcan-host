@@ -1065,7 +1065,7 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
         _viewRegistry = TestViewRegistry ?? WorkspaceViewCatalog.Build(
             shell, TraceInstanceFactory, AiConversationViewModel);
 
-        var host = new AvalonDockWorkspaceHost(MainDock);
+        var host = new AvalonDockWorkspaceHost(MainDock, WorkspaceScreenGeometry);
         DockHost = host;
         _viewController = new WorkspaceViewController(
             _viewRegistry, host, ResolveClosePolicy, DomainStopForClose);

@@ -4,7 +4,7 @@ namespace PeakCan.Host.App.ViewModels;
 
 /// <summary>
 /// 未知视图占位的 ViewModel：只向用户说明「这个视图来自更新版本或未知插件，
-/// 布局已保留」，不提供任何数据或操作入口。
+/// 保存时条目会原样保留」，不提供任何数据或操作入口。
 /// </summary>
 public sealed partial class WorkspaceUnknownViewModel : ObservableObject
 {
@@ -20,6 +20,7 @@ public sealed partial class WorkspaceUnknownViewModel : ObservableObject
     /// <summary>工作区文件里的视图类型 ID；本构建没有对应实现。</summary>
     public string TypeId { get; }
 
-    /// <summary>占位说明。关闭后布局由工作区文件保留，可再次恢复。</summary>
-    public string Message => "该工作区由更新版本或未知插件创建；布局已保留，关闭后可从文件恢复。";
+    /// <summary>占位说明。关闭后再保存会从工作区移除该条目；不关闭才会随工作区保留。</summary>
+    public string Message =>
+        "该工作区由更新版本或未知插件创建；本版本无法显示其内容，但保存工作区时会原样保留该视图条目。";
 }

@@ -86,7 +86,19 @@ public sealed class GlobalMeasurementCoordinator
     ///   <item>汇总：三态聚合。</item>
     /// </list>
     /// </summary>
-    public async Task<StopReport> StopAsync(Window? owner, CancellationToken ct)
+    public Task<StopReport> StopAsync(Window? owner, CancellationToken ct)
+        => StopCoreAsync(owner, confirm: true, ct);
+
+    /// <summary>
+    /// 工作区切换用的停止：复用与 <see cref="StopAsync"/> 完全相同的执行/汇总管线，
+    /// 但不再弹第二次确认——切换风险已在阶段 2 一次性确认，这里只执行。
+    /// 协调器本身不知道切换语义，调用方负责把非 Stopped 结果转成中止切换。
+    /// </summary>
+    internal Task<StopReport> StopForWorkspaceSwitchAsync(CancellationToken ct)
+        => StopCoreAsync(owner: null, confirm: false, ct);
+
+    private async Task<StopReport> StopCoreAsync(
+        Window? owner, bool confirm, CancellationToken ct)
     {
         // 互斥：Start 正在跑时不得 Stop（见 StartAsync 的说明）。
         if (!TryEnterBusy()) return StopReport.Empty;
@@ -103,7 +115,7 @@ public sealed class GlobalMeasurementCoordinator
         }
 
         // 确认：取消即零副作用。
-        if (Prompt is { } prompt)
+        if (confirm && Prompt is { } prompt)
         {
             var lines = plan.Select(p =>
                 p.StopConfirmation is { Length: > 0 } warning

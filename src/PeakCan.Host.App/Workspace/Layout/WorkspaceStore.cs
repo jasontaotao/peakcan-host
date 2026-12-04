@@ -154,6 +154,9 @@ public sealed class WorkspaceStore
     {
         WorkspaceFileError.Permission => WorkspaceSaveError.Permission,
         WorkspaceFileError.InvalidPath => WorkspaceSaveError.InvalidPath,
+        // 保存侧上限与加载上限相同：报 TooLarge 而不是普通 IO 失败，
+        // 调用方/用户才能知道“文件太大，写下去也打不开”。
+        WorkspaceFileError.TooLarge => WorkspaceSaveError.TooLarge,
         _ => WorkspaceSaveError.IoError,
     };
 }

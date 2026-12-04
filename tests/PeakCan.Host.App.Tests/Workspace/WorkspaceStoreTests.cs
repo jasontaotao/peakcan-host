@@ -273,6 +273,73 @@ public sealed class WorkspaceStoreTests
             "9a 不重写保留区路径");
     }
 
+    [Fact]
+    public void Load_Invalid_Utf8_Inside_String_Is_Corrupt_Not_Replaced()
+    {
+        // 合法 JSON 字符串值内嵌非法 UTF-8：replacement fallback 会静默变成 U+FFFD
+        // 并成功解析，导致同版本“无损”失真。必须归类 Corrupt。
+        var json = """
+        {"format":"peakcan-workspace","schemaVersion":1,"name":"ab&eacute;",
+         "views":[],"dockTree":{"root":null,"floatingWindows":[]}}
+        """.Replace("&eacute;", "é", StringComparison.Ordinal);
+        var bytes = Encoding.UTF8.GetBytes(json);
+        var index = Array.IndexOf(bytes, (byte)0xA9); // é 的第二个字节 (0xC3 0xA9)
+        index.Should().BeGreaterThanOrEqualTo(0);
+        bytes[index] = 0xFF;
+        var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".pcworkspace.json");
+        File.WriteAllBytes(path, bytes);
+
+        var result = new WorkspaceStore(new WorkspaceFileStore()).Load(path);
+
+        result.Document.Should().BeNull();
+        result.Error.Should().Be(WorkspaceLoadError.Corrupt);
+        result.Message.Should().Contain("UTF-8");
+        File.ReadAllBytes(path).Should().Equal(bytes, "加载失败不得改写原文件");
+    }
+
+    [Fact]
+    public void Save_TooLarge_Is_Structured_And_Keeps_Original_File()
+    {
+        var dir = Directory.CreateTempSubdirectory();
+        var path = Path.Combine(dir.FullName, "ws.pcworkspace.json");
+        var original = new byte[] { 0x7B, 0x7D };
+        File.WriteAllBytes(path, original);
+        var huge = MinimalDocument() with
+        {
+            Views =
+            [
+                new WorkspaceViewEntry(
+                    "trace", "trace", WorkspaceLifecycle.Visible,
+                    new JsonObject
+                    {
+                        ["blob"] = new string('x', (int)WorkspaceFileStore.MaxLoadFileBytes + 1024),
+                    },
+                    null),
+            ],
+        };
+
+        var result = new WorkspaceStore(new WorkspaceFileStore()).Save(huge, path);
+
+        result.Ok.Should().BeFalse();
+        result.Error.Should().Be(WorkspaceSaveError.TooLarge);
+        File.ReadAllBytes(path).Should().Equal(original);
+        Directory.GetFiles(dir.FullName, "*.tmp").Should().BeEmpty();
+    }
+
+    [Fact]
+    public void Save_Size_Limit_Uses_Utf8_Bytes_Not_Char_Count()
+    {
+        // 中文字符每字符 3 字节：字符数低于上限、UTF-8 字节数超限，必须拒绝。
+        var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".json");
+        var json = new string('中', (int)(WorkspaceFileStore.MaxLoadFileBytes / 3) + 1);
+
+        var result = new WorkspaceFileStore().Save(path, json);
+
+        result.Ok.Should().BeFalse();
+        result.Kind.Should().Be(WorkspaceFileError.TooLarge);
+        File.Exists(path).Should().BeFalse();
+    }
+
     private static WorkspaceDocument MinimalDocument() => new(
         1, "test", null,
         [new WorkspaceViewEntry("trace", "trace", WorkspaceLifecycle.Visible, new JsonObject(), null)],

@@ -101,9 +101,9 @@ public interface IWorkspaceShellAdapter
     /// <summary>
     /// 保留现有附件的布局重建：只重排停靠/浮动骨架，不关闭视图、不重建
     /// View / ViewModel 实例。任何一步失败必须抛出，由协调器用操作前捕获的
-    /// 布局再次调用本方法回滚。
+    /// 布局再次调用本方法回滚。返回值是不阻断成功降级 warning（如浮动窗回退主屏）。
     /// </summary>
-    void RebuildLayoutPreservingAttachments(WorkspaceDockTree layout);
+    IReadOnlyList<string> RebuildLayoutPreservingAttachments(WorkspaceDockTree layout);
 
     /// <summary>应用默认布局（新建无标题工作区时）。</summary>
     void ApplyDefaultLayout();
@@ -193,6 +193,12 @@ public sealed class WorkspaceCoordinator
     private WorkspaceOperationToken? _activeToken;
     private int _generation;
     private bool _partialRestore;
+
+    /// <summary>
+    /// 骨架（文档布局、默认布局、空骨架）全部构建失败：当前停靠树不完整，
+    /// 不得再作为保存投影。保存必须返回 CaptureFailed，直到下一次骨架成功建立。
+    /// </summary>
+    private bool _skeletonUnavailable;
 
     private IWorkspaceClosePrompt _closePrompt;
 
@@ -712,11 +718,14 @@ public sealed class WorkspaceCoordinator
                 return teardownResult!;
 
             State = WorkspaceOperation.Restoring;
-            var defaultDocument = BuildDefaultDocument();
+            // 默认文档构建也可能因目录/模型异常抛错；它发生在拆除之后，
+            // 必须与恢复本身共用一个结构化 catch，不能让裸异常越过失败记账。
+            WorkspaceDocument? defaultDocument = null;
             var partial = true;
             List<string> warnings = [];
             try
             {
+                defaultDocument = BuildDefaultDocument();
                 partial = RestoreDocument(defaultDocument, token, out warnings);
             }
             catch (Exception ex)
@@ -733,6 +742,7 @@ public sealed class WorkspaceCoordinator
             {
                 _partialRestore = true;
                 // 部分恢复仍以构造出的默认文档为底座，否则未物化的默认视图会在下次保存时消失。
+                // 默认文档本身构建失败时为 null：没有可信底座，保存按 live 投影处理。
                 _currentDocument = defaultDocument;
                 return new WorkspaceOpenResult(false, null,
                     "新建工作区仅部分恢复；已进入未命名脏状态，保存将以当前 live 布局为准",
@@ -913,9 +923,10 @@ public sealed class WorkspaceCoordinator
     private WorkspaceResetResult ResetLayout(WorkspaceDockTree target, WorkspaceDockTree before)
     {
         State = WorkspaceOperation.Restoring;
+        IReadOnlyList<string> resetWarnings;
         try
         {
-            _shell.RebuildLayoutPreservingAttachments(target);
+            resetWarnings = _shell.RebuildLayoutPreservingAttachments(target);
         }
         catch (Exception ex)
         {
@@ -923,7 +934,7 @@ public sealed class WorkspaceCoordinator
             var warnings = new List<string> { "LayoutResetFailed" };
             try
             {
-                _shell.RebuildLayoutPreservingAttachments(before);
+                _ = _shell.RebuildLayoutPreservingAttachments(before);
             }
             catch (Exception rollback)
             {
@@ -940,7 +951,7 @@ public sealed class WorkspaceCoordinator
 
         // 只改布局：身份/路径不变，但当前布局已偏离最后一次保存。
         _session.MarkDirty();
-        return new WorkspaceResetResult(true, null, []);
+        return new WorkspaceResetResult(true, null, resetWarnings);
     }
 
     /// <summary>
@@ -1101,6 +1112,7 @@ public sealed class WorkspaceCoordinator
                 try
                 {
                     applied = _shell.ApplyLayout(document.DockTree);
+                    _skeletonUnavailable = false;
                 }
                 catch (Exception ex)
                 {
@@ -1110,19 +1122,43 @@ public sealed class WorkspaceCoordinator
                     try
                     {
                         _shell.ApplyDefaultLayout();
+                        _skeletonUnavailable = false;
                     }
                     catch (Exception fallback)
                     {
                         _logger.LogError(fallback, "default layout fallback failed");
                         warnings.Add("SkeletonFallbackFailed");
-                    }
 
-                    ApplyPreferencesSafely(document, warnings);
+                        // 骨架不变量（spec §5.2）：要么完整恢复，要么原子替换为明确的
+                        // 空/默认骨架；禁止留下不可保存的半棵树。默认骨架也失败时，
+                        // 再尝试一次显式空骨架；它仍失败则中止恢复，并禁止把当前
+                        // 半棵树当保存投影（BuildDocument 返回 CaptureFailed）。
+                        try
+                        {
+                            applied = _shell.ApplyLayout(EmptyDockTree());
+                            _skeletonUnavailable = false;
+                            warnings.Add("SkeletonEmptyFallback");
+                        }
+                        catch (Exception emptyFallback)
+                        {
+                            _logger.LogError(
+                                emptyFallback, "empty skeleton fallback failed; aborting restore");
+                            warnings.Add("SkeletonUnavailable");
+                            _skeletonUnavailable = true;
+                            PinUnprocessedViews(document, processed, warnings);
+                            ApplyPreferencesSafely(document, warnings);
+                            return true;
+                        }
+                    }
                 }
+
+                // 偏好应用与骨架来源无关：文档骨架、默认骨架、空骨架成功后各一次。
+                ApplyPreferencesSafely(document, warnings);
 
                 if (applied is not null)
                 {
-                    ApplyPreferencesSafely(document, warnings);
+                    // 夹取回主屏等降级不阻断恢复，但必须进入可见 warning。
+                    warnings.AddRange(applied.Warnings);
                     foreach (var failedWindow in applied.FailedWindows)
                     {
                         partial = true;
@@ -1136,8 +1172,8 @@ public sealed class WorkspaceCoordinator
                              .Where(v => v.Lifecycle == WorkspaceLifecycle.Visible))
                 {
                     if (token.IsCancelled) break;
-                    processed.Add(view.InstanceId);
-                    MaterializeOne(view, token, warnings, ref partial);
+                    if (MaterializeOne(view, token, warnings, ref partial))
+                        processed.Add(view.InstanceId);
                 }
 
                 if (applied is not null)
@@ -1200,12 +1236,16 @@ public sealed class WorkspaceCoordinator
         }
     }
 
-    /// <summary>物化单个视图并应用其状态；失败一律转为 partial + pinned 原始 state。</summary>
-    private void MaterializeOne(
+    /// <summary>
+    /// 物化单个视图并应用其状态；失败一律转为 partial + pinned 原始 state。
+    /// 返回 false 表示 token 已取消、本次没有尝试物化——调用方不得把它记为已处理，
+    /// 否则 <see cref="PinUnprocessedViews"/> 不会接管，保存时会被当成用户关闭而删除。
+    /// </summary>
+    private bool MaterializeOne(
         WorkspaceViewEntry view, WorkspaceOperationToken token,
         List<string> warnings, ref bool partial)
     {
-        if (token.IsCancelled) return;
+        if (token.IsCancelled) return false;
         try
         {
             _shell.Materialize(view.InstanceId);
@@ -1220,11 +1260,14 @@ public sealed class WorkspaceCoordinator
             _pinnedViewStates[view.InstanceId] = view.State.DeepClone();
             _logger.LogWarning(ex, "workspace view restore failed for {Instance}", view.InstanceId);
         }
+
+        return true;
     }
 
     /// <summary>
     /// 激活候选顺序：文档活动页（visible）→ 壳当前活动页 → 第一个 visible 条目 → 其余
-    /// visible 条目。去重且保持顺序。
+    /// visible 条目。去重且保持顺序；恢复失败的实例必须跳过——否则激活会立刻再次
+    /// 调用工厂（Failed → 重试），在恢复阶段造成一次无意义的立即重试。
     /// </summary>
     private IReadOnlyList<string> BuildActivationCandidates(WorkspaceDocument document)
     {
@@ -1233,6 +1276,7 @@ public sealed class WorkspaceCoordinator
         void Add(string? id)
         {
             if (id is null || candidates.Contains(id)) return;
+            if (_failedViewInstances.Contains(id)) return;
             candidates.Add(id);
         }
 
@@ -1400,6 +1444,16 @@ public sealed class WorkspaceCoordinator
         out WorkspaceSaveError? error,
         out string? message)
     {
+        // 骨架全部回退失败后，当前树是半成品：捕获它会写出不可恢复的布局。
+        // 保存必须结构化失败，直到下一次骨架成功建立（打开/新建/重置）。
+        if (_skeletonUnavailable)
+        {
+            liveViews = [];
+            error = WorkspaceSaveError.CaptureFailed;
+            message = "布局骨架不可用，无法保存当前工作区";
+            return null;
+        }
+
         WorkspaceDockTree live;
         try
         {
@@ -1527,6 +1581,9 @@ public sealed class WorkspaceCoordinator
     private static WorkspaceDocument NewEmptyDocument() => new(
         1, "", null, [], new WorkspaceDockTree(null, null, [], null), null,
         new JsonArray(), new JsonArray(), null, null, new JsonArray(), new JsonObject(), null, null);
+
+    /// <summary>显式空骨架：默认骨架也构建失败时的最后可用终态（无 root/浮动窗口）。</summary>
+    private static WorkspaceDockTree EmptyDockTree() => new(null, null, [], null);
 
     private static IReadOnlyList<string> FlattenIds(JsonObject? node)
     {

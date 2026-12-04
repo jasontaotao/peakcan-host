@@ -112,6 +112,33 @@ public sealed class WorkspaceFileStoreTests
         Directory.GetFiles(dir.FullName, "*.tmp").Should().BeEmpty();
     }
 
+    [Fact]
+    public void Save_Payload_At_Load_Limit_Is_Accepted()
+    {
+        var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".json");
+        var json = new string('a', (int)WorkspaceFileStore.MaxLoadFileBytes);
+
+        var result = new WorkspaceFileStore().Save(path, json);
+
+        result.Ok.Should().BeTrue("上限本身必须可保存（加载检查是 >，不是 >=）");
+        new FileInfo(path).Length.Should().Be(WorkspaceFileStore.MaxLoadFileBytes);
+    }
+
+    [Fact]
+    public void Save_Payload_Above_Load_Limit_Returns_TooLarge_Without_Writing()
+    {
+        var dir = Directory.CreateTempSubdirectory();
+        var path = Path.Combine(dir.FullName, "ws.json");
+
+        var result = new WorkspaceFileStore().Save(
+            path, new string('a', (int)WorkspaceFileStore.MaxLoadFileBytes + 1));
+
+        result.Ok.Should().BeFalse();
+        result.Kind.Should().Be(WorkspaceFileError.TooLarge);
+        File.Exists(path).Should().BeFalse("超限拒绝必须零写盘");
+        Directory.GetFiles(dir.FullName).Should().BeEmpty("不得留下 tmp");
+    }
+
     private static string TempFile()
     {
         var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".json");

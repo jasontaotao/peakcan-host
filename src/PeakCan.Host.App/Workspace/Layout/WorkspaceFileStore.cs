@@ -128,6 +128,16 @@ public sealed class WorkspaceFileStore
         if (!TryGetFullPath(path, out var fullPath))
             return new SaveResult(false, "path is not a valid file path", WorkspaceFileError.InvalidPath);
 
+        // 保存与加载共用同一上限：先编码为 UTF-8 再按“字节数”判断（不是字符数）。
+        // 超过上限的文档可以写盘却永远无法重新加载，必须在创建 tmp 前结构化拒绝，
+        // 原文件与调用方 dirty/身份均保持原样。
+        var payload = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(json);
+        if (payload.LongLength > MaxLoadFileBytes)
+        {
+            return new SaveResult(
+                false, $"document exceeds {MaxLoadFileBytes} bytes", WorkspaceFileError.TooLarge);
+        }
+
         var gate = SaveGates.GetOrAdd(fullPath, _ => new SemaphoreSlim(1, 1));
         gate.Wait();
         try
@@ -165,10 +175,8 @@ public sealed class WorkspaceFileStore
 
             try
             {
-                // 无 BOM UTF-8：GetBytes 本身不写 preamble，显式编码器把意图固化。
-                _fileSystem.WriteAllBytes(
-                    activeTmp,
-                    new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(json));
+                // 无 BOM UTF-8：payload 已在入口按同一编码生成，避免写盘与限长口径漂移。
+                _fileSystem.WriteAllBytes(activeTmp, payload);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SecurityException)
             {
@@ -254,6 +262,13 @@ public sealed class WorkspaceFileStore
 
             return new LoadResult(json, null);
         }
+        catch (DecoderFallbackException ex)
+        {
+            // 非法 UTF-8 不得用 U+FFFD 替换后当成合法文档（那会在下次保存时
+            // 把坏字节写成替换字符，破坏同版本无损保证）。明确归 Corrupt。
+            return LoadFail($"corrupt workspace json: invalid UTF-8 ({ex.Message})",
+                WorkspaceFileError.Corrupt);
+        }
         catch (UnauthorizedAccessException ex)
         {
             return LoadFail($"access denied: {ex.Message}", WorkspaceFileError.Permission);
@@ -331,8 +346,10 @@ public sealed class WorkspaceFileStore
         if (span.Length >= 3 && span[0] == 0xEF && span[1] == 0xBB && span[2] == 0xBF)
             span = span[3..];
 
-        // replacement fallback：非法 UTF-8 交给 JSON 解析归类为 Corrupt，而不是抛解码异常。
-        return new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetString(span);
+        // 严格 UTF-8：字符串字面量内的非法字节必须让加载返回 Corrupt，
+        // 不能静默替换成 U+FFFD（见 Load 的 DecoderFallbackException 映射）。
+        return new UTF8Encoding(
+            encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true).GetString(span);
     }
 
     private static bool IsInvalidPath(string? path)

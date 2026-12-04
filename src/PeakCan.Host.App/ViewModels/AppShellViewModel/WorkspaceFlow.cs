@@ -1,6 +1,8 @@
 using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using Microsoft.Extensions.Logging;
+using PeakCan.Host.App.Services.Measurement;
 
 namespace PeakCan.Host.App.ViewModels;
 
@@ -112,32 +114,54 @@ public sealed partial class AppShellViewModel
         => WorkspaceCommandRequested?.Invoke(request);
 
     /// <summary>
-    /// 停止所有会随工作区切换而中断的运行时活动：脚本、HIL、批量发送、台架周期发送、
-    /// UDS 刷写。停止失败向上抛，让协调器保持当前工作区不拆。
+    /// 停止所有会随工作区切换而中断的运行时活动。
+    /// <para>
+    /// 唯一实现是全局测量协调器：参与者清单（<c>MeasurementParticipantFactory</c>）已覆盖
+    /// DBC/J1939 周期发送、HIL 运行与试运行（等待 ExecutionTask）、TesterPresent、回放、
+    /// 脚本、台架、多帧、刷写等全部领域，并做停止后的活动真值复核。这里不得再写一套
+    /// 不完整的停止流程——漏一个领域不会有任何异常，只会在切换后留下后台任务。
+    /// </para>
+    /// <para>
+    /// 契约：取消、用户取消、<c>Failed</c> 与 <c>PartiallyStopped</c> 一律向上抛，
+    /// 由协调器中止切换并保留旧工作区；只有全部 Stopped 才允许继续拆除。
+    /// </para>
     /// </summary>
     public async Task StopAllForWorkspaceSwitchAsync(CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
 
-        // 脚本：先发停止请求，再等待引擎任务与 VM 运行标记真正收尾；切换工作区
-        // 随即会拆除脚本视图，不等收尾等于把仍在运行的引擎丢在后台。
-        ScriptViewModel.RequestStop();
-        await ScriptViewModel.WaitForStopAsync(ct).ConfigureAwait(true);
-
-        if (HilPanel.IsRunning && HilPanel.StopCommand.CanExecute(null))
-            HilPanel.StopCommand.Execute(null);
-
-        // 批量发送：取消并等待在途序列收尾，保证切换开始时不再发新帧。
-        await MultiFrameSend.StopAndWaitAsync().ConfigureAwait(true);
-
-        if (BenchPanel is { IsRunning: true } bench && bench.StopCommand.CanExecute(null))
-            bench.StopCommand.Execute(null);
-
-        if (Uds.Flash.IsFlashing && Uds.Flash.StopCommand.CanExecute(null))
+        if (_measurement is null)
         {
-            await Uds.Flash.StopCommand.ExecuteAsync(null).ConfigureAwait(true);
+            // 生产组合根必定注入协调器；测试/设计器 VM 没有可停止的领域。
+            // 显式记录而不是伪造一套“已停止”的结论。
+            _logger.LogWarning(
+                "workspace switch stop skipped: no measurement coordinator is attached");
+            return;
         }
 
+        if (_measurement.IsBusy)
+        {
+            throw new InvalidOperationException(
+                "全局测量操作正在进行，暂不能切换工作区（请等待开始/停止完成）");
+        }
+
+        // 切换确认已在阶段 2 一次性完成，这里复用同一停止管线但不再弹第二个确认框。
+        var report = await _measurement.StopForWorkspaceSwitchAsync(ct).ConfigureAwait(true);
+        RefreshMeasurementCommandState();
+
         ct.ThrowIfCancellationRequested();
+        if (report.WasCancelled)
+            throw new OperationCanceledException("停止任务被取消");
+
+        // Failed = 停止失败；PartiallyStopped = 超时/任务仍在收尾（含 acquisition.can
+        // 的“硬件仍连接”残余）。两者都不能证明切换安全，必须中止。
+        var blocking = report.Outcomes
+            .Where(o => o.Status is StopStatus.Failed or StopStatus.PartiallyStopped)
+            .ToList();
+        if (blocking.Count == 0) return;
+
+        var details = string.Join(
+            "；", blocking.Select(o => $"{o.DisplayName}：{o.Detail ?? o.Status.ToString()}"));
+        throw new InvalidOperationException($"停止当前任务未完成：{details}");
     }
 }

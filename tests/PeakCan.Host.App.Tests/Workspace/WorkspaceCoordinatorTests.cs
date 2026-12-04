@@ -340,6 +340,116 @@ public sealed class WorkspaceCoordinatorTests
         session.CurrentPath.Should().BeNull();
         session.IsDirty.Should().BeTrue();
         coordinator.State.Should().Be(WorkspaceOperation.Idle);
+        shell.Materialized.Should().ContainSingle().Which.Should().Be("trace");
+        shell.Activated.Should().NotContain("trace",
+            "失败实例必须从激活候选中剔除，否则恢复期间会立刻重试一次工厂");
+    }
+
+    [Fact]
+    public void Save_TooLarge_Returns_Structured_Error_And_Keeps_Dirty_Identity_Original()
+    {
+        var (coordinator, shell, session, path) = NewCoordinator();
+        session.SetWorkspace(path);
+        var first = coordinator.SaveCore();
+        first.Ok.Should().BeTrue(first.Message);
+        var original = File.ReadAllBytes(path);
+        session.MarkDirty();
+        var revision = session.Revision;
+
+        var codecs = new WorkspaceViewStateCodecRegistry();
+        codecs.Register("trace", new HugeStateCodec());
+        var hugeCoordinator = coordinator.WithCodecs(codecs);
+        shell.Views.Add(new WorkspaceLiveView("trace", "trace", ViewInstanceState.Visible));
+        shell.Capture = () => new WorkspaceDockTree(
+            DockNodeJson.Write(new DockLeaf("trace")), "trace", [], null);
+
+        var result = hugeCoordinator.SaveCore();
+
+        result.Ok.Should().BeFalse();
+        result.Error.Should().Be(WorkspaceSaveError.TooLarge,
+            "超过加载上限的文档不得“保存成功、下次启动打不开”");
+        File.ReadAllBytes(path).Should().Equal(original, "失败保存不得改写原文件");
+        session.IsDirty.Should().BeTrue();
+        session.Revision.Should().Be(revision);
+        session.CurrentPath.Should().Be(path, "失败不得改变工作区身份");
+    }
+
+    [Fact]
+    public async Task Skeleton_Default_Fallback_Failure_Uses_Explicit_Empty_Skeleton()
+    {
+        var (coordinator, shell, session, _) = NewCoordinator();
+        shell.Views.Add(new WorkspaceLiveView("trace", "trace", ViewInstanceState.Visible));
+        var applyCalls = 0;
+        shell.Apply = _ =>
+        {
+            applyCalls++;
+            if (applyCalls == 1)
+                throw new InvalidOperationException("document skeleton boom");
+            return new WorkspaceLayoutApplyResult([]);
+        };
+        shell.ApplyDefaultHandler = () => throw new InvalidOperationException("default skeleton boom");
+
+        var result = await coordinator.OpenAsync(WriteValidWorkspaceFile(), null);
+
+        result.Ok.Should().BeFalse();
+        result.Warnings.Should().Contain("SkeletonEmptyFallback",
+            "默认骨架失败后必须原子替换为显式空骨架，而不是留下半棵树");
+        applyCalls.Should().Be(2, "文档骨架 → 默认骨架 → 显式空骨架，共三次尝试中的后两次 Apply");
+        shell.Materialized.Should().Contain("trace", "空骨架仍必须可继续物化可见视图");
+        session.CurrentPath.Should().BeNull();
+        session.IsDirty.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task Skeleton_All_Fallbacks_Fail_Aborts_Restore_And_Blocks_Capture()
+    {
+        var (coordinator, shell, session, path) = NewCoordinator(initial: ValidDocument());
+        shell.Views.Add(new WorkspaceLiveView("trace", "trace", ViewInstanceState.Visible));
+        shell.Apply = _ => throw new InvalidOperationException("skeleton boom");
+        shell.ApplyDefaultHandler = () => throw new InvalidOperationException("default skeleton boom");
+        var original = File.ReadAllBytes(path);
+
+        var result = await coordinator.OpenAsync(WriteValidWorkspaceFile(), null);
+
+        result.Ok.Should().BeFalse();
+        result.Warnings.Should().Contain("SkeletonUnavailable");
+        shell.Materialized.Should().BeEmpty("骨架不可用时不得继续把视图挂进半棵树");
+        session.CurrentPath.Should().BeNull();
+        session.IsDirty.Should().BeTrue();
+
+        var saved = coordinator.SaveCore();
+        saved.Ok.Should().BeFalse();
+        saved.Error.Should().Be(WorkspaceSaveError.CaptureFailed,
+            "当前树不是可信保存投影，捕获必须结构化拒绝");
+        saved.Message.Should().Contain("布局骨架不可用");
+        File.ReadAllBytes(path).Should().Equal(original);
+    }
+
+    [Fact]
+    public void ResetCurrentLayout_Propagates_Rebuild_Warnings()
+    {
+        var (coordinator, shell, _, path) = NewCoordinator();
+        coordinator.SetCurrentDocumentForTest(ValidDocument(), path);
+        shell.RebuildWarnings.Add("FloatingWindowRestoredToPrimary:traceviewer");
+
+        var result = coordinator.ResetCurrentLayout(null);
+
+        result.Ok.Should().BeTrue(result.Message);
+        result.Warnings.Should().Contain("FloatingWindowRestoredToPrimary:traceviewer",
+            "重建期间的主屏回退 warning 必须进入重置结果，不得静默");
+    }
+
+    private sealed class HugeStateCodec : IWorkspaceViewStateCodec
+    {
+        public JsonNode Capture(string instanceId)
+            => new JsonObject
+            {
+                ["blob"] = new string('x', (int)WorkspaceFileStore.MaxLoadFileBytes + 1024),
+            };
+
+        public void Apply(string instanceId, JsonNode state)
+        {
+        }
     }
 
     [Fact]

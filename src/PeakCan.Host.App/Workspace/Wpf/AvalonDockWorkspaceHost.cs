@@ -40,6 +40,7 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
     public const string ViewFailurePlaceholderTag = "view-failure-placeholder";
 
     private readonly DockingManager _manager;
+    private readonly IWorkspaceScreenGeometry? _screenGeometry;
     private readonly Dictionary<string, Attachment> _attachments = new(StringComparer.Ordinal);
     private readonly HashSet<string> _detached = new(StringComparer.Ordinal);
     private bool _suppressFloatingClose;
@@ -81,9 +82,15 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
     /// <summary>测试探针：当前仍登记的内容附件 id（teardown 诊断）。</summary>
     internal IReadOnlyList<string> AttachmentIdsForTest => _attachments.Keys.ToList();
 
-    public AvalonDockWorkspaceHost(DockingManager manager)
+    /// <param name="screenGeometry">
+    /// 显示器 WorkArea 来源。生产组合根注入 <see cref="WpfWorkspaceScreenGeometry"/>；
+    /// null = 不夹取（仅既有测试/设计器构造路径，生产组合根必须注入）。
+    /// </param>
+    public AvalonDockWorkspaceHost(
+        DockingManager manager, IWorkspaceScreenGeometry? screenGeometry = null)
     {
         _manager = manager ?? throw new ArgumentNullException(nameof(manager));
+        _screenGeometry = screenGeometry;
         _manager.AllowFloatingWindows = true;
 
         // 用户点标签时底层库直接改 ActiveContent，不经过控制器 Activate；
@@ -168,6 +175,7 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
 
         var pending = new List<PendingFloatingWindow>();
         var failed = new List<WorkspaceFloatingWindow>();
+        var warnings = new List<string>();
 
         foreach (var window in layout.FloatingWindows)
         {
@@ -207,7 +215,7 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
         {
             try
             {
-                FloatGroup(item);
+                FloatGroup(item, warnings);
             }
             catch (Exception)
             {
@@ -220,7 +228,7 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
             }
         }
 
-        return new WorkspaceLayoutApplyResult(failed);
+        return new WorkspaceLayoutApplyResult(failed) { Warnings = warnings };
     }
 
     /// <summary>
@@ -236,8 +244,16 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
     /// </para>
     /// </summary>
     public void RebuildLayout(WorkspaceDockTree layout)
+        => _ = RebuildLayoutWithWarnings(layout);
+
+    /// <summary>
+    /// <see cref="RebuildLayout"/> 的可诊断版本：返回夹取/回退产生的 warning，
+    /// 供重置命令把“浮动窗回退主屏”等降级如实展示给用户。
+    /// </summary>
+    public IReadOnlyList<string> RebuildLayoutWithWarnings(WorkspaceDockTree layout)
     {
         ArgumentNullException.ThrowIfNull(layout);
+        var warnings = new List<string>();
 
         var snapshot = _attachments
             .OrderBy(pair => pair.Key, StringComparer.Ordinal)
@@ -273,7 +289,7 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
 
         try
         {
-            RebuildCore(layout, snapshot);
+            RebuildCore(layout, snapshot, warnings);
         }
         catch
         {
@@ -283,14 +299,18 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
                 _attachments.TryAdd(id, attachment);
             throw;
         }
+
+        return warnings;
     }
 
     /// <summary>
     /// 重建骨架并把快照里的视图挂回；内容挂回后才创建浮动窗口控件。
-    /// 只在 <see cref="RebuildLayout"/> 内调用，异常一律上抛。
+    /// 只在 <see cref="RebuildLayoutWithWarnings"/> 内调用，异常一律上抛。
     /// </summary>
     private void RebuildCore(
-        WorkspaceDockTree layout, IReadOnlyList<(string Id, Attachment Attachment)> snapshot)
+        WorkspaceDockTree layout,
+        IReadOnlyList<(string Id, Attachment Attachment)> snapshot,
+        List<string> warnings)
     {
         var rootPanel = new LayoutPanel { Orientation = Orientation.Horizontal };
         if (layout.Root is not null)
@@ -336,9 +356,9 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
             }
         }
 
-        // 4. 内容挂回后才创建浮动窗口控件，并写入保存的 DIP 几何。
+        // 4. 内容挂回后才创建浮动窗口控件，并写入保存的 DIP 几何（先按 WorkArea 夹取）。
         foreach (var item in pending)
-            FloatGroup(item);
+            FloatGroup(item, warnings);
 
         // 5. 浮动后锚点所在窗格已变化，刷新附件里的 Pane 引用供后续 Close/Reattach 使用。
         RefreshAttachmentPanes();
@@ -395,8 +415,12 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
         }
     }
 
-    /// <summary>把一个已加入根面板的浮动窗口组移入真实浮动窗并写几何。</summary>
-    private void FloatGroup(PendingFloatingWindow item)
+    /// <summary>
+    /// 把一个已加入根面板的浮动窗口组移入真实浮动窗并写几何。
+    /// 写控件几何前必须按当前显示器 WorkArea 夹取：显示器断开/DPI 变化后
+    /// 保存的坐标可能完全在屏幕外；完全不可见时回退主屏并记录用户可见 warning。
+    /// </summary>
+    private void FloatGroup(PendingFloatingWindow item, List<string> warnings)
     {
         if (item.Anchorables.Count == 0)
             throw new InvalidOperationException(
@@ -421,15 +445,43 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
         }
 
         pane.SelectedContentIndex = Math.Clamp(item.ActiveIndex, 0, pane.ChildrenCount - 1);
-        control.Left = item.Window.Left;
-        control.Top = item.Window.Top;
-        control.Width = item.Window.Width;
-        control.Height = item.Window.Height;
+
+        var geometry = ClampToScreen(item.Window, warnings);
+        control.Left = geometry.Left;
+        control.Top = geometry.Top;
+        control.Width = geometry.Width;
+        control.Height = geometry.Height;
         ShowWhenHostWindowIsLoaded(control);
 
         // 组内锚点全部移走后，临时停在根面板里的源窗格/面板不再承载内容；
         // 移除它，避免主区域留下空窗格。
         RemoveIfEmpty(item.Element);
+    }
+
+    /// <summary>
+    /// 按注入的显示器 WorkArea 夹取浮动窗口 DIP 几何。没有几何来源（测试/设计器）
+    /// 或窗口已完全可见时原样返回；主屏回退必须写入 warning，不能静默丢位置。
+    /// </summary>
+    private WorkspaceFloatingWindow ClampToScreen(
+        WorkspaceFloatingWindow window, List<string> warnings)
+    {
+        if (_screenGeometry is not { } screens) return window;
+
+        var clamped = WorkspaceFloatingGeometry.Clamp(
+            window.Left, window.Top, window.Width, window.Height, screens, out var fellBack);
+        if (fellBack)
+        {
+            var (ids, _) = FlattenFloatingLayout(DockNodeJson.Parse(window.Layout));
+            warnings.Add($"FloatingWindowRestoredToPrimary:{string.Join(',', ids)}");
+        }
+
+        return window with
+        {
+            Left = clamped.Left,
+            Top = clamped.Top,
+            Width = clamped.Width,
+            Height = clamped.Height,
+        };
     }
 
     /// <summary>从新建的浮动窗控件里取承载组内锚点的窗格。</summary>

@@ -197,6 +197,10 @@ public class AppHostBuilderTests
         // 全局开始/停止按钮永远置灰。2c 的 TraceInstanceFactory 就是这样漏过一轮的。
         appShell.MeasurementCoordinator.Should().NotBeNull(
             "AppShell must receive GlobalMeasurementCoordinator from the DI factory (3b)");
+        // §5.3：浮动窗恢复必须按显示器 WorkArea 夹取。漏注入没有编译错，
+        // 显示器断开后恢复的窗口会停在屏幕外；只有组合根断言盯得住。
+        appShell.WorkspaceScreenGeometry.Should().NotBeNull(
+            "AppShell must receive IWorkspaceScreenGeometry from the DI factory (9a §5.3)");
         // 3b：真正消费协调器的是 DataContext 上的 VM，不是窗口属性本身。
         // 只断言窗口属性非空，将来 VM 工厂漏转发时这里仍全绿而生产按钮置灰。
         shellVm.Should().NotBeNull(

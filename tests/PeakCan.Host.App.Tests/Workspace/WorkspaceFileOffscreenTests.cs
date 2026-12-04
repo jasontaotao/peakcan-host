@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Runtime.CompilerServices;
@@ -8,6 +9,7 @@ using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Threading;
 using AvalonDock;
 using AvalonDock.Controls;
@@ -18,6 +20,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
+using PeakCan.Host.App.Services.Measurement;
 using PeakCan.Host.App.Services.Trace;
 using PeakCan.Host.App.Services.Ui;
 using PeakCan.Host.App.Tests.Collections;
@@ -71,9 +74,21 @@ public sealed class WorkspaceFileOffscreenTests
     }
 
     /// <summary>
+    /// 当前 STA 线程创建的测试壳。测试体无论断言失败还是异常退出，都必须由
+    /// <see cref="RunWithDispatcherContext"/> 的 finally 关闭；把已显示的 STA 窗口
+    /// 留在 dispatcher 上会让 testhost 以 CLR 线程状态断言崩溃，掩盖真正的失败。
+    /// </summary>
+    [ThreadStatic]
+    private static List<AppShell>? _shellsForCleanup;
+
+    /// <summary>
     /// 安装 DispatcherSynchronizationContext 再跑测试体：协调器的
     /// <c>ConfigureAwait(true)</c> 必须回到 STA 线程，否则续体会在线程池上
     /// 触碰 WPF 对象（跨线程访问异常）。
+    /// <para>
+    /// 测试体结束后统一关闭本线程创建且仍可见的测试壳（Discard，绝不弹真实对话框），
+    /// 清理异常在测试体成功时上抛、在测试体已失败时只记诊断，避免掩盖原始断言。
+    /// </para>
     /// </summary>
     private static void RunWithDispatcherContext(Action body)
     {
@@ -82,9 +97,70 @@ public sealed class WorkspaceFileOffscreenTests
             var previous = SynchronizationContext.Current;
             SynchronizationContext.SetSynchronizationContext(
                 new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
-            try { body(); }
-            finally { SynchronizationContext.SetSynchronizationContext(previous); }
+            var shells = new List<AppShell>();
+            _shellsForCleanup = shells;
+            Exception? bodyFailure = null;
+            try
+            {
+                body();
+            }
+            catch (Exception ex)
+            {
+                bodyFailure = ex;
+                throw;
+            }
+            finally
+            {
+                _shellsForCleanup = null;
+                var cleanupFailure = CloseCleanupShells(shells);
+                try
+                {
+                    if (bodyFailure is null && cleanupFailure is not null)
+                        ExceptionDispatchInfo.Capture(cleanupFailure).Throw();
+                }
+                finally
+                {
+                    SynchronizationContext.SetSynchronizationContext(previous);
+                }
+            }
         });
+    }
+
+    /// <summary>
+    /// 关闭清理列表里仍可见的壳。单个壳关闭失败不阻断其它壳的清理；返回第一个
+    /// 清理异常供测试体成功时上抛（测试体已失败时由调用方只记诊断）。
+    /// </summary>
+    private static Exception? CloseCleanupShells(List<AppShell> shells)
+    {
+        Exception? cleanupFailure = null;
+        foreach (var shell in shells)
+        {
+            try
+            {
+                // 失败用例可能把协调器留在非 Idle（例如“非 Idle 拒绝关闭”），
+                // 正常关闭会被拒绝；清理路径先把测试状态复位再走 scripted Discard。
+                shell.WorkspaceCoordinator?.SetStateForTest(WorkspaceOperation.Idle);
+                if (shell.IsVisible)
+                    CloseWithPromptForTest(shell, WorkspaceCloseChoice.Discard);
+            }
+            catch (Exception ex)
+            {
+                Trace.TraceError($"offscreen test shell cleanup failed: {ex}");
+                cleanupFailure ??= ex;
+                try
+                {
+                    // 最后手段：至少把窗口从 dispatcher 可见集合里移除，
+                    // 避免清理失败再次触发 testhost 的线程状态断言。
+                    shell.Hide();
+                }
+                catch (Exception hideEx)
+                {
+                    Trace.TraceError($"offscreen test shell hide fallback failed: {hideEx}");
+                }
+            }
+        }
+
+        return cleanupFailure;
     }
 
     /// <summary>真实 <see cref="App"/> 实例的 STA 宿主（用例 10 走真实 OnExit）。</summary>
@@ -95,6 +171,8 @@ public sealed class WorkspaceFileOffscreenTests
         {
             LeakedApplicationReset.CleanupLeakedApplication();
             var app = new App();
+            var shells = new List<AppShell>();
+            _shellsForCleanup = shells;
             try
             {
                 // 加载生产 App.xaml 资源（令牌字典/转换器），与真实启动一致。
@@ -104,7 +182,13 @@ public sealed class WorkspaceFileOffscreenTests
                 body(app);
             }
             catch (Exception ex) { caught = ex; }
-            finally { LeakedApplicationReset.CleanupLeakedApplication(); }
+            finally
+            {
+                _shellsForCleanup = null;
+                var cleanupFailure = CloseCleanupShells(shells);
+                if (caught is null && cleanupFailure is not null) caught = cleanupFailure;
+                LeakedApplicationReset.CleanupLeakedApplication();
+            }
         });
         thread.SetApartmentState(ApartmentState.STA);
         LeakedApplicationReset.CleanupLeakedApplication();
@@ -138,7 +222,12 @@ public sealed class WorkspaceFileOffscreenTests
     }
 
     /// <summary>显示壳但不打扰桌面；浮动窗创建时设为不抢焦点。</summary>
-    internal static void ShowShellForTest(AppShell shell)
+    /// <param name="shell">测试壳。</param>
+    /// <param name="pump">
+    /// true = 处理一轮 dispatcher 消息（触发 host Loaded 与浮动窗显示）。
+    /// false = 保留 SourceInitialized 之后的同步状态，供断言“显示前写入的几何”。
+    /// </param>
+    internal static void ShowShellForTest(AppShell shell, bool pump = true)
     {
         // 安全网：带工作区运行时的测试壳绝不允许落到真实 WpfWorkspaceClosePrompt /
         // WpfWorkspaceImportPrompt（那会在用户桌面上弹「保存 / 放弃 / 取消」或导入询问）。
@@ -167,7 +256,8 @@ public sealed class WorkspaceFileOffscreenTests
         shell.MainDock.LayoutFloatingWindowControlCreated += HideTestFloatingWindow;
         Application.Current!.MainWindow = shell;
         shell.Show();
-        PumpForTest();
+        if (pump)
+            PumpForTest();
     }
 
     private static void HideTestFloatingWindow(
@@ -206,7 +296,7 @@ public sealed class WorkspaceFileOffscreenTests
         var recent = new WorkspaceRecentStore(paths.Recent);
         var prompt = Substitute.For<IMessageBoxPrompt>();
         prompt.Confirm(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<Window?>()).Returns(true);
-        return new AppShell
+        var shell = new AppShell
         {
             DataContext = vm ?? AppShellViewModelTests.NewVm(
                 // 生产目录只有注入 LogAnalysis 才能构造 uds.logAnalysis 视图；
@@ -223,6 +313,9 @@ public sealed class WorkspaceFileOffscreenTests
             WorkspaceImportPromptForTest =
                 new ScriptedImportPrompt(WorkspaceImportPromptChoice.Skip),
         };
+        // 测试夹具统一兜底关闭：断言失败时也不把已显示的 STA 壳泄漏给 testhost。
+        _shellsForCleanup?.Add(shell);
+        return shell;
     }
 
     /// <summary>用指定三向选择关闭测试壳（绝不使用真实 WPF MessageBox）。</summary>
@@ -241,6 +334,17 @@ public sealed class WorkspaceFileOffscreenTests
     /// <summary>关闭测试壳：未保存的布局选择 Discard，绝不弹出真实三向对话框。</summary>
     internal static void CloseShellForTest(AppShell shell)
         => CloseWithPromptForTest(shell, WorkspaceCloseChoice.Discard);
+
+    /// <summary>
+    /// 在 <c>finally</c> 中兜底关闭测试壳。断言失败时若把已显示的 STA 窗口留在
+    /// dispatcher 上，testhost 会在运行结束时以 CLR 线程状态断言崩溃，吞掉真正的
+    /// 失败信息；已关闭（不可见）的壳直接跳过，避免重复关闭。
+    /// </summary>
+    internal static void EnsureShellClosedForTest(AppShell shell)
+    {
+        if (shell.IsVisible)
+            CloseShellForTest(shell);
+    }
 
     private static WorkspaceDocument Doc(
         string name, WorkspaceDockTree tree, params WorkspaceViewEntry[] views)
@@ -276,7 +380,8 @@ public sealed class WorkspaceFileOffscreenTests
     /// 直接 new DockingManager() 会让宿主立即 Show 浮动窗，高 DPI 下 137.5 会被
     /// 量化成 137.333，无法做精确几何断言。
     /// </summary>
-    private static (Window HostWindow, AvalonDockWorkspaceHost Host) NewUnshownDockHost()
+    private static (Window HostWindow, AvalonDockWorkspaceHost Host) NewUnshownDockHost(
+        IWorkspaceScreenGeometry? screenGeometry = null)
     {
         var manager = new DockingManager();
         var window = new Window
@@ -288,7 +393,7 @@ public sealed class WorkspaceFileOffscreenTests
             Left = -32000,
             Top = -32000,
         };
-        return (window, new AvalonDockWorkspaceHost(manager));
+        return (window, new AvalonDockWorkspaceHost(manager, screenGeometry));
     }
 
     private static LayoutFloatingWindowControl FloatingControlContaining(
@@ -1065,6 +1170,381 @@ public sealed class WorkspaceFileOffscreenTests
 
             CloseShellForTest(shell);
         });
+    }
+
+    // ---------- 16. 浮动几何按 WorkArea 夹取（真实宿主接线） ----------
+
+    private static AvalonDockWorkspaceHost HostWithScreens(
+        out Window hostWindow, params WorkspaceScreenRect[] areas)
+    {
+        var (window, host) = NewUnshownDockHost(new FixedScreens(areas));
+        hostWindow = window;
+        return host;
+    }
+
+    [Fact]
+    public void ApplyLayout_Clamps_Partially_Visible_Floating_Window_Into_WorkArea()
+    {
+        RunSta(() =>
+        {
+            var host = HostWithScreens(out var hostWindow,
+                new WorkspaceScreenRect(0, 0, 1000, 700));
+            try
+            {
+                var layout = new WorkspaceDockTree(
+                    DockNodeJson.Write(new DockLeaf("trace")),
+                    "trace",
+                    [
+                        new WorkspaceFloatingWindow(900, 600, 400, 300,
+                            DockNodeJson.Write(new DockLeaf("traceviewer")), null),
+                    ],
+                    null);
+
+                var result = host.ApplyLayout(layout);
+
+                var control = host.Manager.FloatingWindows.Single();
+                control.Left.Should().Be(600, "窗口必须被夹到 WorkArea 右边界内");
+                control.Top.Should().Be(400, "窗口必须被夹到 WorkArea 下边界内");
+                control.Width.Should().Be(400);
+                control.Height.Should().Be(300);
+                result.Warnings.Should().BeEmpty("部分可见被夹回不需要 warning");
+            }
+            finally
+            {
+                hostWindow.Close();
+            }
+        });
+    }
+
+    [Fact]
+    public void ApplyLayout_Fully_Offscreen_Floating_Window_Falls_Back_To_Primary_And_Warns()
+    {
+        RunSta(() =>
+        {
+            var host = HostWithScreens(out var hostWindow,
+                new WorkspaceScreenRect(0, 0, 1000, 700));
+            try
+            {
+                var layout = new WorkspaceDockTree(
+                    DockNodeJson.Write(new DockLeaf("trace")),
+                    "trace",
+                    [
+                        new WorkspaceFloatingWindow(5000, 5000, 400, 300,
+                            DockNodeJson.Write(new DockLeaf("traceviewer")), null),
+                    ],
+                    null);
+
+                var result = host.ApplyLayout(layout);
+
+                var control = host.Manager.FloatingWindows.Single();
+                control.Left.Should().Be(0);
+                control.Top.Should().Be(0);
+                control.Width.Should().Be(400);
+                control.Height.Should().Be(300);
+                result.Warnings.Should().Contain(
+                    w => w.StartsWith("FloatingWindowRestoredToPrimary", StringComparison.Ordinal),
+                    "完全不可见回退主屏必须是可诊断 warning，不能静默");
+            }
+            finally
+            {
+                hostWindow.Close();
+            }
+        });
+    }
+
+    [Fact]
+    public void RebuildLayout_Clamps_Floating_Window_And_Returns_Warnings()
+    {
+        RunSta(() =>
+        {
+            var host = HostWithScreens(out var hostWindow,
+                new WorkspaceScreenRect(0, 0, 1000, 700));
+            try
+            {
+                host.ApplyLayout(new WorkspaceDockTree(
+                    DockNodeJson.Write(new DockLeaf("trace")), "trace", [], null));
+                var registry = MiniRegistry("trace", "traceviewer");
+                var controller = new WorkspaceViewController(
+                    registry, host, _ => ViewClosePolicy.Remove(), _ => { });
+                controller.Materialize("trace");
+
+                var target = new WorkspaceDockTree(
+                    DockNodeJson.Write(new DockLeaf("trace")),
+                    "trace",
+                    [
+                        new WorkspaceFloatingWindow(5000, 5000, 400, 300,
+                            DockNodeJson.Write(new DockLeaf("traceviewer")), null),
+                    ],
+                    null);
+
+                var warnings = host.RebuildLayoutWithWarnings(target);
+
+                warnings.Should().Contain(
+                    w => w.StartsWith("FloatingWindowRestoredToPrimary", StringComparison.Ordinal));
+                var control = FloatingControlContaining(host.Manager, "traceviewer");
+                control.Left.Should().Be(0);
+                control.Top.Should().Be(0);
+                control.Width.Should().Be(400);
+                control.Height.Should().Be(300);
+            }
+            finally
+            {
+                hostWindow.Close();
+            }
+        });
+    }
+
+    [Fact]
+    public void Startup_Restores_Offscreen_Floating_Window_To_Primary_And_Logs_Warning()
+    {
+        RunSta(() =>
+        {
+            var dir = Directory.CreateTempSubdirectory().FullName;
+            var docPath = Path.Combine(dir, "offscreen-floating.pcworkspace.json");
+            var layout = new WorkspaceDockTree(
+                DockNodeJson.Write(new DockLeaf("trace")),
+                "trace",
+                [
+                    new WorkspaceFloatingWindow(5000, 5000, 320, 200,
+                        DockNodeJson.Write(new DockLeaf("multiframe")), null),
+                ],
+                null);
+            SaveDocument(docPath, Doc("offscreen-floating", layout,
+                Visible("trace"), Visible("multiframe")));
+
+            var logger = new RecordingLogger<WorkspaceCoordinator>();
+            var shell = NewShell(out _, startupPath: docPath, coordinatorLogger: logger);
+            // 主屏放在桌面外，测试既验证真实 AppShell 接线，也不把浮动窗弹到用户桌面。
+            shell.WorkspaceScreenGeometry = new FixedScreens(
+                new WorkspaceScreenRect(-32000, -32000, 1000, 700));
+            try
+            {
+                // 不泵消息：浮动窗显示会把 DIP 坐标按显示器 DPI 换算，断言应针对
+                // “恢复时写入控件的几何”；显示行为另由宿主级测试覆盖。
+                ShowShellForTest(shell, pump: false);
+
+                var control = FloatingControlContaining(
+                    ((AvalonDockWorkspaceHost)shell.DockHost!).Manager, "multiframe");
+                // 浮动窗显示后 WPF 会按显示器 DPI 重新表达 Left/Top（本机实测
+                // 140% 缩放），所以这里断言“已不再是保存的 5000,5000 且远在桌面外”；
+                // 精确的 WorkArea 夹取数值由宿主级测试（未显示窗口）逐项断言。
+                control.Left.Should().BeLessThan(-1000,
+                    "恢复坐标必须已被夹回桌面外的主屏工作区，而不是保留 5000");
+                control.Left.Should().NotBe(5000);
+                control.Top.Should().BeLessThan(-1000);
+                logger.Entries.Should().Contain(
+                    e => e.Message.Contains(
+                        "FloatingWindowRestoredToPrimary", StringComparison.Ordinal),
+                    "主屏回退必须进入协调器可见 warning");
+                shell.WorkspaceCoordinator!.Session.CurrentPath.Should().Be(docPath,
+                    "夹取回主屏是成功恢复，不得误判成部分恢复");
+            }
+            finally
+            {
+                EnsureShellClosedForTest(shell);
+            }
+        });
+    }
+
+    // ---------- 17. 恢复失败视图：真实壳占位且不被立即重试 ----------
+
+    [Fact]
+    public void Restore_Failed_View_Shows_Placeholder_And_Is_Not_Retried_By_Activation()
+    {
+        RunSta(() =>
+        {
+            var dir = Directory.CreateTempSubdirectory().FullName;
+            var docPath = Path.Combine(dir, "failed-view.pcworkspace.json");
+            var layout = new WorkspaceDockTree(
+                DockNodeJson.Write(new DockTabs(["trace", "dbc"], 0)),
+                "trace", [], null);
+            SaveDocument(docPath, Doc("failed-view", layout,
+                Visible("trace"), Visible("dbc")));
+
+            var factoryCalls = 0;
+            var registry = new WorkspaceViewRegistry();
+            registry.Register(new ViewDescriptor(
+                "trace", "追踪", WorkspaceDockLayoutBuilder.MainCategory,
+                ViewCapability.Online | ViewCapability.ReadOnly,
+                ViewInstancePolicy.Single, DefaultPlacement.Docked,
+                _ => new ViewInstance(new Border(), new object()), MenuOrder: 10));
+            registry.Register(new ViewDescriptor(
+                "dbc", "DBC", WorkspaceDockLayoutBuilder.MainCategory,
+                ViewCapability.Offline | ViewCapability.ReadOnly,
+                ViewInstancePolicy.Single, DefaultPlacement.Docked,
+                _ =>
+                {
+                    factoryCalls++;
+                    throw new InvalidOperationException("dbc 工厂失败");
+                },
+                MenuOrder: 20));
+
+            var shell = NewShell(out _, startupPath: docPath);
+            shell.TestViewRegistry = registry;
+            try
+            {
+                ShowShellForTest(shell);
+
+                shell.WorkspaceCoordinator!.Session.CurrentPath.Should().BeNull(
+                    "视图物化失败必须进入部分恢复");
+                shell.WorkspaceCoordinator.Session.IsDirty.Should().BeTrue();
+
+                var anchorable = shell.MainDock.Layout!.Descendents()
+                    .OfType<LayoutAnchorable>()
+                    .Single(a => a.ContentId == "dbc");
+                var placeholder = anchorable.Content.Should().BeOfType<TextBlock>().Subject;
+                placeholder.Tag.Should().Be(AvalonDockWorkspaceHost.ViewFailurePlaceholderTag);
+                placeholder.Text.Should().Contain("dbc 工厂失败",
+                    "占位必须显示控制器记录的真实原因");
+
+                factoryCalls.Should().Be(1,
+                    "恢复失败后激活候选必须跳过该实例，不得立即重试工厂");
+            }
+            finally
+            {
+                EnsureShellClosedForTest(shell);
+            }
+        });
+    }
+
+    // ---------- 18. 工作区切换先停任务再拆除（真实壳） ----------
+
+    [Fact]
+    public void WorkspaceSwitch_Stops_MeasurementParticipants_Before_Teardown()
+    {
+        RunSta(() =>
+        {
+            var targetPath = Path.Combine(
+                Directory.CreateTempSubdirectory().FullName, "stop-target.pcworkspace.json");
+            SaveDocument(targetPath, Doc("stop-target", LeafTree("trace"), Visible("trace")));
+
+            AppShell? shellRef = null;
+            ViewInstanceState stateAtStop = ViewInstanceState.NotCreated;
+            var participant = new FakeStopParticipant("send.cyclic", "裸帧周期发送")
+            {
+                OnStop = () => stateAtStop = shellRef!.ViewController!.StateOf("dbc"),
+            };
+            var measurement = new GlobalMeasurementCoordinator([participant], null, null);
+            var vm = AppShellViewModelTests.NewVm(measurementCoordinator: measurement);
+            var shell = NewShell(out _, vm: vm);
+            shellRef = shell;
+            try
+            {
+                ShowShellForTest(shell);
+                shell.ViewController!.Activate("dbc");
+                PumpForTest();
+
+                var result = shell.WorkspaceCoordinator!.OpenAsync(targetPath, shell);
+                PumpUntil(result);
+
+                result.Result.Ok.Should().BeTrue(result.Result.Message);
+                participant.StopCalls.Should().Be(1,
+                    "切换必须走全局参与者清单，而不是旧的局部停止序列");
+                stateAtStop.Should().Be(ViewInstanceState.Visible,
+                    "停止必须先于任何破坏性拆除（拆除时 dbc 仍可见）");
+                shell.ViewController.StateOf("dbc").Should().NotBe(ViewInstanceState.Visible);
+            }
+            finally
+            {
+                EnsureShellClosedForTest(shell);
+            }
+        });
+    }
+
+    [Fact]
+    public void WorkspaceSwitch_PartiallyStopped_Aborts_Before_Teardown()
+    {
+        RunSta(() =>
+        {
+            var targetPath = Path.Combine(
+                Directory.CreateTempSubdirectory().FullName, "stop-abort-target.pcworkspace.json");
+            SaveDocument(targetPath, Doc("stop-abort-target", LeafTree("trace"), Visible("trace")));
+
+            var participant = new FakeStopParticipant("hil.run", "HIL 运行")
+            {
+                Status = StopStatus.PartiallyStopped,
+            };
+            var measurement = new GlobalMeasurementCoordinator([participant], null, null);
+            var vm = AppShellViewModelTests.NewVm(measurementCoordinator: measurement);
+            var shell = NewShell(out _, vm: vm);
+            try
+            {
+                ShowShellForTest(shell);
+                shell.ViewController!.Activate("dbc");
+                PumpForTest();
+
+                var result = shell.WorkspaceCoordinator!.OpenAsync(targetPath, shell);
+                PumpUntil(result);
+
+                result.Result.Ok.Should().BeFalse("部分停止不得被当成可安全切换");
+                result.Result.Message.Should().Contain("停止当前任务失败");
+                participant.StopCalls.Should().Be(1);
+                shell.ViewController.StateOf("dbc").Should().Be(
+                    ViewInstanceState.Visible, "停止失败时不得进入拆除");
+            }
+            finally
+            {
+                EnsureShellClosedForTest(shell);
+            }
+        });
+    }
+
+    private static WorkspaceViewRegistry MiniRegistry(params string[] ids)
+    {
+        var registry = new WorkspaceViewRegistry();
+        foreach (var id in ids)
+        {
+            registry.Register(new ViewDescriptor(
+                id, id, WorkspaceDockLayoutBuilder.MainCategory,
+                ViewCapability.ReadOnly, ViewInstancePolicy.Single,
+                DefaultPlacement.Docked,
+                _ => new ViewInstance(new Border(), new object())));
+        }
+
+        return registry;
+    }
+
+    private sealed class FixedScreens(params WorkspaceScreenRect[] areas) : IWorkspaceScreenGeometry
+    {
+        public IReadOnlyList<WorkspaceScreenRect> WorkAreasDip { get; } = areas;
+
+        public WorkspaceScreenRect PrimaryWorkAreaDip { get; } = areas[0];
+    }
+
+    private sealed class FakeStopParticipant(string id, string name) : IMeasurementParticipant
+    {
+        public string ParticipantId { get; } = id;
+
+        public string DisplayName { get; } = name;
+
+        public int StopOrder => 1;
+
+        public bool IsActive { get; private set; } = true;
+
+        public bool HasResidualAfterStop => false;
+
+        public string? StopConfirmation => null;
+
+        public StopStatus Status { get; init; } = StopStatus.Stopped;
+
+        public int StopCalls { get; private set; }
+
+        public Action? OnStop { get; init; }
+
+        public event EventHandler? ActiveChanged;
+
+        public Task<StopOutcome> StopAsync(CancellationToken ct)
+        {
+            StopCalls++;
+            OnStop?.Invoke();
+            IsActive = false;
+            ActiveChanged?.Invoke(this, EventArgs.Empty);
+            return Task.FromResult(new StopOutcome(
+                ParticipantId, DisplayName, Status, Status == StopStatus.Stopped ? null : "测试残余"));
+        }
+
+        public Task<StartOutcome?> StartAsync(CancellationToken ct)
+            => Task.FromResult<StartOutcome?>(null);
     }
 
     // ---------- test doubles ----------

@@ -11,6 +11,10 @@ namespace PeakCan.Host.App.Workspace.Wpf;
 /// 换算成 DIP（9a 允许该 P/Invoke；<c>VisualTreeHelper.GetDpi</c> 只适用于
 /// 已有视觉树的元素，不能查询任意显示器）。
 /// <para>
+/// 每次读取都重新枚举，不缓存构造时快照：应用运行期间断开/新增显示器后，
+/// 下一次恢复必须按当前 WorkArea 夹取，而不是用旧坐标把窗口放到不存在的屏幕。
+/// </para>
+/// <para>
 /// P/Invoke 不可用（非 Windows / 缺少 Shcore.dll 等）时回退
 /// <see cref="SystemParameters.WorkArea"/>（单屏、scale 1.0）并写 Trace warning；
 /// 不做空 catch。真实多显示器 / DPI 变化只作为人工验收，不作自动测试通过依据。
@@ -21,13 +25,16 @@ public sealed class WpfWorkspaceScreenGeometry : IWorkspaceScreenGeometry
     private const uint MonitorInfoPrimary = 0x00000001;
     private const int EffectiveDpi = 0; // MDT_EFFECTIVE_DPI
 
-    public WpfWorkspaceScreenGeometry()
+    public IReadOnlyList<WorkspaceScreenRect> WorkAreasDip => LoadOrFallback().Areas;
+
+    public WorkspaceScreenRect PrimaryWorkAreaDip => LoadOrFallback().Primary;
+
+    private static (IReadOnlyList<WorkspaceScreenRect> Areas, WorkspaceScreenRect Primary)
+        LoadOrFallback()
     {
         try
         {
-            (var areas, var primary) = LoadMonitors();
-            WorkAreasDip = areas;
-            PrimaryWorkAreaDip = primary;
+            return LoadMonitors();
         }
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException
                                        or MarshalDirectiveException or PlatformNotSupportedException
@@ -41,14 +48,9 @@ public sealed class WpfWorkspaceScreenGeometry : IWorkspaceScreenGeometry
             var fallback = SystemParameters.WorkArea;
             var rect = new WorkspaceScreenRect(
                 fallback.Left, fallback.Top, fallback.Width, fallback.Height);
-            WorkAreasDip = [rect];
-            PrimaryWorkAreaDip = rect;
+            return ([rect], rect);
         }
     }
-
-    public IReadOnlyList<WorkspaceScreenRect> WorkAreasDip { get; }
-
-    public WorkspaceScreenRect PrimaryWorkAreaDip { get; }
 
     private static (IReadOnlyList<WorkspaceScreenRect> Areas, WorkspaceScreenRect Primary) LoadMonitors()
     {

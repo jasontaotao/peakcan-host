@@ -54,9 +54,9 @@ public sealed record WorkspaceLayoutPreferences(bool? CompactTables, JsonNode? R
 public enum WorkspaceLoadError
 { Missing, Corrupt, TooLarge, NewerVersion, UnsupportedNode, InvalidPath, IoError, Permission }
 
-/// <summary>保存失败的分类。</summary>
+/// <summary>保存失败的分类。TooLarge 与加载上限同口径，避免“能保存、永远打不开”。</summary>
 public enum WorkspaceSaveError
-{ IoError, Permission, InvalidPath, Serialization, CaptureFailed }
+{ IoError, Permission, InvalidPath, Serialization, CaptureFailed, TooLarge }
 
 /// <summary>加载结果：失败时 Document 为 null；Warnings 不阻断成功。</summary>
 public sealed record WorkspaceLoadResult(

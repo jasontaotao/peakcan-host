@@ -5,8 +5,13 @@ namespace PeakCan.Host.App.Workspace.Wpf;
 /// <summary>
 /// <see cref="IWorkspaceDockHost.ApplyLayout"/> 的结果。失败的浮动窗口由协调器
 /// 按目录默认 placement 回退，并进入“部分恢复”路径（设计 §5.3）。
+/// <para>Warnings 是不阻断恢复的降级（例如浮动窗完全不可见时夹取回主屏），
+/// 协调器必须把它们并入打开/启动结果的可见 warning，不得静默吞掉。</para>
 /// </summary>
-public sealed record WorkspaceLayoutApplyResult(IReadOnlyList<WorkspaceFloatingWindow> FailedWindows);
+public sealed record WorkspaceLayoutApplyResult(IReadOnlyList<WorkspaceFloatingWindow> FailedWindows)
+{
+    public IReadOnlyList<string> Warnings { get; init; } = Array.Empty<string>();
+}
 
 /// <summary>
 /// 停靠壳的可替换接口。第三方停靠库只能实现它，不得渗进 ViewModel 层。

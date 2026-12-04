@@ -50,6 +50,13 @@ public partial class AppShell
     /// <summary>生产组合根注入；null = legacy 回退路径（仅测试/设计器）。</summary>
     public WorkspaceRuntimeServices? WorkspaceRuntime { get; set; }
 
+    /// <summary>
+    /// 浮动窗口恢复用的显示器 WorkArea 来源。生产组合根注入
+    /// <see cref="WpfWorkspaceScreenGeometry"/>；null = 测试/设计器路径不夹取。
+    /// 漏注入不会编译错，但显示器断开后恢复的浮动窗可能落在屏幕外。
+    /// </summary>
+    public IWorkspaceScreenGeometry? WorkspaceScreenGeometry { get; set; }
+
     /// <summary>测试接缝：启动时显式打开的工作区文件（null = 默认工作区/旧布局导入仲裁）。</summary>
     internal string? WorkspaceStartupPath { get; set; }
 
@@ -399,8 +406,19 @@ public partial class AppShell
 
         public void Materialize(string id)
         {
-            _shell._viewController!.Materialize(id);
-            _shell.EnsureInstanceWiring(id);
+            try
+            {
+                _shell._viewController!.Materialize(id);
+                _shell.EnsureInstanceWiring(id);
+            }
+            catch (Exception ex)
+            {
+                // 协调器会把异常转成 partial/pin 并继续恢复；但失败必须在原锚点留下
+                // §5.2 占位，否则用户只会看到空标签。这里复用既有上报实现（含状态栏、
+                // 日志与“内容仍保留时不得覆盖”的保护），再把异常原样交给协调器。
+                _shell.ReportActivationFailure(id, ex);
+                throw;
+            }
         }
 
         public void Activate(string id)
@@ -468,13 +486,15 @@ public partial class AppShell
         public bool IsRemoved(string instanceId)
             => _shell._viewController!.StateOf(instanceId) == ViewInstanceState.Removed;
 
-        public void RebuildLayoutPreservingAttachments(WorkspaceDockTree layout)
+        public IReadOnlyList<string> RebuildLayoutPreservingAttachments(WorkspaceDockTree layout)
         {
             // Task 10 裁定：必须调具体宿主实现，不能落到接口默认实现（那会走 ApplyLayout
             // 并拒绝已有附件）。重建结果必须对真实停靠树可观察。
-            ((AvalonDockWorkspaceHost)_shell.DockHost!).RebuildLayout(layout);
+            var warnings = ((AvalonDockWorkspaceHost)_shell.DockHost!)
+                .RebuildLayoutWithWarnings(layout);
             _shell._dockModel = WorkspaceDockTreeFactory.ToDockModel(layout);
             _shell.RewireDockSkeleton();
+            return warnings;
         }
     }
 }
