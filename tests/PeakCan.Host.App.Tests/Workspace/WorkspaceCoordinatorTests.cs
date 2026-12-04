@@ -1703,9 +1703,47 @@ public sealed class WorkspaceCoordinatorTests
             .Should().Be("keep-me", "迁移必须保留未知字段");
     }
 
+    [Fact]
+    public async Task Open_With_Healthy_Resource_Skips_Choices_And_Commits()
+    {
+        var dir = Directory.CreateTempSubdirectory();
+        var path = Path.Combine(dir.FullName, "ws.pcworkspace.json");
+        var resourcePath = Path.Combine(dir.FullName, "a.dbc");
+        File.WriteAllText(resourcePath, "payload");
+        var fingerprint = await new Sha256WorkspaceContentHasher().ComputeAsync(resourcePath);
+        var store = new WorkspaceStore(new WorkspaceFileStore());
+        var document = ValidDocument() with
+        {
+            Resources = new JsonArray(new JsonObject
+            {
+                ["id"] = "r1", ["kind"] = "dbc", ["path"] = "a.dbc",
+                ["pathKind"] = "relative", ["fingerprint"] = fingerprint,
+            }),
+        };
+        store.Save(document, path);
+
+        var shell = new TestWorkspaceShellAdapter();
+        shell.Views.Add(new WorkspaceLiveView("trace", "trace", ViewInstanceState.Visible));
+        var host = new FailingHost();
+        var coordinator = new WorkspaceCoordinator(
+            store, new ImmediateLoader(store), new WorkspaceViewRegistry(),
+            new WorkspaceViewStateCodecRegistry(), new WorkspaceSession(), shell,
+            new AlwaysSavePrompt(), new RecordingRecent(),
+            NullLogger<WorkspaceCoordinator>.Instance,
+            host, new ThrowIfAskedChoicePrompt(), new Sha256WorkspaceContentHasher());
+
+        var result = await coordinator.OpenAsync(path, null);
+
+        result.Ok.Should().BeTrue(result.Message);
+        host.CommitCalls.Should().Be(1, "无需决策时必须在 teardown 后提交 staging");
+        coordinator.State.Should().Be(WorkspaceOperation.Idle);
+    }
+
     private sealed class FailingHost : IWorkspaceRecoveryHost
     {
         public bool FailOnCommit { get; set; }
+
+        public int CommitCalls { get; private set; }
 
         public Task<WorkspaceRecoveryInspection> InspectAsync(
             WorkspaceResourceParseResult parsed, string workspacePath, CancellationToken ct)
@@ -1721,6 +1759,7 @@ public sealed class WorkspaceCoordinatorTests
 
         public void Commit(WorkspaceStagedSession staged)
         {
+            CommitCalls++;
             if (FailOnCommit) throw new InvalidOperationException("post-swap boom");
         }
 
@@ -1728,6 +1767,12 @@ public sealed class WorkspaceCoordinatorTests
 
         public Task<IReadOnlyList<WorkspaceLiveSource>> CaptureLiveSourcesAsync(CancellationToken ct)
             => Task.FromResult<IReadOnlyList<WorkspaceLiveSource>>([]);
+    }
+
+    private sealed class ThrowIfAskedChoicePrompt : IWorkspaceResourceChoicePrompt
+    {
+        public WorkspaceResourceChoiceResult Ask(WorkspaceRestorePlan plan, Window? owner)
+            => throw new InvalidOperationException("choice prompt must not be asked");
     }
 
     private sealed class SkipAllChoicePrompt : IWorkspaceResourceChoicePrompt
