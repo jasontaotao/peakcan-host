@@ -34,6 +34,19 @@ public sealed class WorkspaceViewController
     private sealed record FailedClosure(
         object? ViewModel, WorkspaceDockCloseResult Result, string Reason);
 
+    /// <summary>
+    /// 工作区专属实例：由工作区文件恢复、但当前构建的视图目录里没有的类型。
+    /// <para>
+    /// 目录（registry）仍是唯一入口来源，这类实例不能进目录——它们只是文件里的历史身份，
+    /// 不是本构建支持的视图类型。控制器单独登记身份与工厂，物化时用合成的 descriptor。
+    /// </para>
+    /// </summary>
+    private sealed record WorkspaceOnlyInstance(
+        string TypeId, DefaultPlacement Placement, Func<ViewInstance> Factory, ViewDescriptor Descriptor);
+
+    /// <summary>按实例 ID 登记的 workspace-only 实例（未知视图占位的唯一真值）。</summary>
+    private readonly Dictionary<string, WorkspaceOnlyInstance> _workspaceOnly = new(StringComparer.Ordinal);
+
     public WorkspaceViewController(
         WorkspaceViewRegistry registry,
         IWorkspaceDockHost host,
@@ -124,6 +137,11 @@ public sealed class WorkspaceViewController
     /// </summary>
     public string? ResolveTypeId(string instanceId)
     {
+        // workspace-only 的类型不在目录里，分配器映射也可能指向一个目录查不到的类型；
+        // 这是唯一能回答它身份的来源，必须先于 allocator 查询。
+        if (_workspaceOnly.TryGetValue(instanceId, out var workspaceOnly))
+            return workspaceOnly.TypeId;
+
         // 映射里的类型必须**回查目录**再返回。layout.json 可能由装有更多视图类型的旧构建写出；
         // 只信映射会让 prune 认为那个类型合法，留下一块无法关闭、无法激活的空白锚点
         // （旧代码按原始 ID 查目录，打不中这个洞）。解析不出来就当未知，交给 prune 剪掉。
@@ -171,6 +189,9 @@ public sealed class WorkspaceViewController
     /// </summary>
     public ViewDataSource? ResolveDataSource(string instanceId)
     {
+        // 未知视图占位没有数据来源：顶部必须显示「—」，不得当成实时。
+        if (_workspaceOnly.ContainsKey(instanceId)) return ViewDataSource.Unknown;
+
         var typeId = ResolveTypeId(instanceId);
         if (typeId is null) return null;
 
@@ -198,6 +219,9 @@ public sealed class WorkspaceViewController
     /// </summary>
     public bool IsRightPanelView(string instanceId)
     {
+        // 占位一律按主区域处理：未知视图不参与右栏判定。
+        if (_workspaceOnly.ContainsKey(instanceId)) return false;
+
         var typeId = ResolveTypeId(instanceId);
         if (typeId is null) return false;
 
@@ -231,6 +255,52 @@ public sealed class WorkspaceViewController
     /// 快照整棵树替换后那些登记就失效了；留着会让保存写回幽灵实例。
     /// </summary>
     public void ResetInstances() => _allocator.Reset();
+
+    /// <summary>
+    /// 登记一个工作区专属实例（工作区文件里的未知视图类型）。
+    /// <para>
+    /// 只登记身份与工厂，不动物理目录——目录仍保持本构建支持的视图数量。
+    /// 物化时 <see cref="ResolveDescriptor"/> 返回合成的只读 descriptor；
+    /// 关闭走 workspace-only 分支，跳过确认与领域停止。
+    /// </para>
+    /// </summary>
+    public void RegisterWorkspaceOnlyInstance(
+        string viewInstanceId, string viewTypeId, DefaultPlacement placement, Func<ViewInstance> factory)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(viewInstanceId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(viewTypeId);
+        ArgumentNullException.ThrowIfNull(factory);
+
+        var descriptor = new ViewDescriptor(
+            viewTypeId, viewTypeId, WorkspaceDockLayoutBuilder.MainCategory,
+            ViewCapability.ReadOnly, ViewInstancePolicy.Single, placement,
+            _ => factory(), // ViewDescriptor.Factory 是 Func<string, ViewInstance>；workspace-only 忽略实例参数
+            MenuOrder: int.MaxValue);
+        _workspaceOnly[viewInstanceId] =
+            new WorkspaceOnlyInstance(viewTypeId, placement, factory, descriptor);
+    }
+
+    /// <summary>该实例是否来自工作区文件、而当前构建的目录里没有对应类型。</summary>
+    public bool IsWorkspaceOnly(string viewInstanceId)
+        => _workspaceOnly.ContainsKey(viewInstanceId);
+
+    /// <summary>
+    /// 切换/打开工作区时重置全部文档派生状态：实例登记、状态机、失败缓存与
+    /// workspace-only 注册。
+    /// <para>
+    /// 只清分配器不够：同一实例 ID 在新文档里可能仍是 <see cref="ViewInstanceState.Visible"/>，
+    /// <see cref="Materialize"/> 会直接 return，新布局里的占位不会重建；
+    /// 旧文档的占位 descriptor 也会串到新文档。
+    /// </para>
+    /// </summary>
+    public void ResetForWorkspaceSwitch()
+    {
+        _allocator.Reset();
+        _states.Clear();
+        _failures.Clear();
+        _failedClosures.Clear();
+        _workspaceOnly.Clear();
+    }
 
     /// <summary>
     /// 确保实例已挂载。NotCreated/Removed → 创建并 Attach；Hidden → 显示；
@@ -397,6 +467,32 @@ public sealed class WorkspaceViewController
             return true;
         }
 
+        // 未知视图占位没有领域语义：不解析关闭策略、不弹确认、不执行 DomainStop。
+        // 它的「关闭」只是把宿主里的占位摘掉并删掉登记，下次打开会建新的占位。
+        if (_workspaceOnly.TryGetValue(viewInstanceId, out _))
+        {
+            WorkspaceDockCloseResult closeResult;
+            try
+            {
+                closeResult = _host.Close(viewInstanceId);
+            }
+            catch (Exception ex)
+            {
+                RecordCloseFailure(viewInstanceId, ex.Message);
+                throw;
+            }
+
+            if (closeResult == WorkspaceDockCloseResult.ContentRetained)
+            {
+                RecordCloseFailure(viewInstanceId, "宿主未能完全关闭未知视图占位");
+                return false;
+            }
+
+            _workspaceOnly.Remove(viewInstanceId);
+            CompleteRemoval(viewInstanceId);
+            return true;
+        }
+
         var policy = policyOverride ?? _closePolicyResolver(viewInstanceId);
 
         // §5.4：Confirm 是前置修饰。取消 → 什么都没发生。
@@ -503,6 +599,11 @@ public sealed class WorkspaceViewController
 
     private ViewDescriptor ResolveDescriptor(string viewInstanceId)
     {
+        // workspace-only 的合成 descriptor 先于一切目录/分配器查询：
+        // 未知类型的实例 ID 在目录里永远查不到。
+        if (_workspaceOnly.TryGetValue(viewInstanceId, out var workspaceOnly))
+            return workspaceOnly.Descriptor;
+
         // 2c：先查实例→类型映射；查不到再看「实例 ID 就是类型 ID」的单实例约定。
         if (_allocator.TryResolve(viewInstanceId, out var alloc)
             && _registry.TryGet(alloc.ViewTypeId, out var mapped) && mapped is not null)

@@ -1,4 +1,5 @@
 using FluentAssertions;
+using PeakCan.Host.App.Workspace.Context;
 using PeakCan.Host.App.Workspace.Docking;
 using PeakCan.Host.App.Workspace.Layout;
 using PeakCan.Host.App.Workspace.Registry;
@@ -782,5 +783,126 @@ public sealed class WorkspaceViewControllerTests
         controller.TryClose("uds.session", (_, _) => true);
 
         stopped.Should().Be(1, "关一个已经关掉的视图不得重复领域停止（幂等）");
+    }
+
+    // ---------- Task 6：未知视图占位与 workspace-only 控制器路径 ----------
+
+    private static WorkspaceViewController WorkspaceOnlyController(
+        InMemoryWorkspaceDockHost host, DefaultPlacement placement,
+        Func<ViewInstance> factory, out Func<int> factoryCalls)
+    {
+        var calls = 0;
+        var registry = new WorkspaceViewRegistry();
+        var controller = new WorkspaceViewController(
+            registry, host, _ => ViewClosePolicy.Remove(), _ => { });
+        controller.RegisterWorkspaceOnlyInstance(
+            "vendor.future", "vendor.future", placement,
+            () => { calls++; return factory(); });
+        factoryCalls = () => calls;
+        return controller;
+    }
+
+    [Fact]
+    public void PersistedHidden_Recall_WithoutDuplicateAnchor()
+    {
+        var host = new InMemoryWorkspaceDockHost();
+        var registry = new WorkspaceViewRegistry();
+        registry.Register(new ViewDescriptor(
+            "dbc", "DBC", WorkspaceDockLayoutBuilder.MainCategory,
+            ViewCapability.ReadOnly, ViewInstancePolicy.Single, DefaultPlacement.Docked,
+            _ => new ViewInstance(new object(), new object())));
+        var controller = new WorkspaceViewController(
+            registry, host, _ => ViewClosePolicy.Remove(), _ => { });
+
+        // 冷恢复 hidden：只登记，不物化。
+        controller.StateOf("dbc").Should().Be(ViewInstanceState.NotCreated);
+
+        controller.SetVisible("dbc", visible: true);
+
+        controller.StateOf("dbc").Should().Be(ViewInstanceState.Visible);
+        host.IsAttached("dbc").Should().BeTrue();
+        // 再次激活不得重复 Attach（InMemory 宿主对重复 id 会抛）。
+        controller.Activate("dbc");
+        host.IsAttached("dbc").Should().BeTrue();
+    }
+
+    [Fact]
+    public void WorkspaceOnly_Visible_Placeholder_Materializes()
+    {
+        var host = new InMemoryWorkspaceDockHost();
+        var controller = WorkspaceOnlyController(
+            host, DefaultPlacement.Docked,
+            () => new ViewInstance(new object(), new object()), out _);
+
+        controller.StateOf("vendor.future").Should().Be(ViewInstanceState.NotCreated);
+        controller.Materialize("vendor.future");
+
+        controller.StateOf("vendor.future").Should().Be(ViewInstanceState.Visible);
+        host.IsAttached("vendor.future").Should().BeTrue();
+        controller.ResolveTypeId("vendor.future").Should().Be("vendor.future");
+        controller.ResolveDataSource("vendor.future").Should().Be(ViewDataSource.Unknown);
+        controller.IsRightPanelView("vendor.future").Should().BeFalse();
+    }
+
+    [Fact]
+    public void WorkspaceOnly_Hidden_First_Recall_Creates_Placeholder()
+    {
+        var host = new InMemoryWorkspaceDockHost();
+        var controller = WorkspaceOnlyController(
+            host, DefaultPlacement.Hidden,
+            () => new ViewInstance(new object(), new object()), out var calls);
+
+        controller.StateOf("vendor.future").Should().Be(ViewInstanceState.NotCreated);
+        calls().Should().Be(0, "hidden 冷恢复只登记，不得提前物化");
+
+        controller.SetVisible("vendor.future", visible: true);
+
+        calls().Should().Be(1);
+        host.IsAttached("vendor.future").Should().BeTrue();
+    }
+
+    [Fact]
+    public void WorkspaceOnly_Close_Skips_DomainPolicy_And_Removes_Entry()
+    {
+        var host = new InMemoryWorkspaceDockHost();
+        var controller = WorkspaceOnlyController(
+            host, DefaultPlacement.Docked,
+            () => new ViewInstance(new object(), new object()), out _);
+        controller.Materialize("vendor.future");
+        var domainStops = 0;
+        var controllerWithStop = new WorkspaceViewController(
+            new WorkspaceViewRegistry(), host, _ => ViewClosePolicy.Remove(), _ => domainStops++)
+            .Also(c => c.RegisterWorkspaceOnlyInstance(
+                "vendor.future", "vendor.future", DefaultPlacement.Docked,
+                () => new ViewInstance(new object(), new object())));
+
+        var closed = controllerWithStop.TryClose(
+            "vendor.future",
+            _ => throw new InvalidOperationException("未知视图不得弹确认"),
+            ViewClosePolicy.Remove());
+
+        closed.Should().BeTrue();
+        domainStops.Should().Be(0, "未知视图关闭不得执行 DomainStop");
+        host.IsAttached("vendor.future").Should().BeFalse();
+        controllerWithStop.IsWorkspaceOnly("vendor.future").Should().BeFalse(
+            "关闭后注册项必须移除，再次打开才走新占位");
+    }
+
+    [Fact]
+    public void WorkspaceUnknownViewModel_Exposes_TypeId()
+    {
+        var vm = new PeakCan.Host.App.ViewModels.WorkspaceUnknownViewModel("vendor.future#2", "vendor.future");
+        vm.TypeId.Should().Be("vendor.future");
+        vm.InstanceId.Should().Be("vendor.future#2");
+    }
+}
+
+/// <summary>测试内链式辅助：执行副作用并返回原对象（扩展方法必须在顶层静态类）。</summary>
+internal static class TestObjectExtensions
+{
+    public static T Also<T>(this T value, Action<T> action)
+    {
+        action(value);
+        return value;
     }
 }
