@@ -15,7 +15,7 @@ namespace PeakCan.Host.App.Tests.Services.Ui;
 /// <item>corrupt JSON is treated as empty (never throws);</item>
 /// <item>oversized file is rejected (mirror RecentSessionsService 1 MB cap);</item>
 /// <item>Set overwrites in place;</item>
-/// <item>已迁入工作区的 MultiFrame/BenchPanel 旧键不再写回文件，AppShell 继续持久化。</item>
+/// <item>9a 之后落盘只写 AppShell；MultiFrame/BenchPanel 与其它旧键不得写回。</item>
 /// </list>
 /// Each test uses a per-test temp directory so parallel xunit execution is
 /// safe and no fixture leaks into a sibling test.
@@ -120,6 +120,35 @@ public sealed class WindowStateStoreTests : IDisposable
 
         // Assert
         store.Get(WindowKey.AppShell).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Load_Then_Set_Rewrites_File_With_AppShell_Only()
+    {
+        // 旧文件可能同时含 AppShell、已迁移键和更早的退役键；任何一次落盘后
+        // window-state.json 必须只剩 AppShell。
+        var path = NewPath();
+        File.WriteAllText(path, """
+        {
+          "version":"window-state/v1",
+          "windows":{
+            "AppShell":{"left":0,"top":0,"width":1280,"height":720,"state":"Normal"},
+            "MultiFrame":{"left":1,"top":2,"width":800,"height":600,"state":"Normal"},
+            "BenchPanel":{"left":3,"top":4,"width":900,"height":700,"state":"Normal"},
+            "LegacyPopup":{"left":5,"top":6,"width":300,"height":200,"state":"Normal"}
+          }
+        }
+        """);
+        var store = NewStore(path);
+        await store.LoadAsync(CancellationToken.None);
+
+        store.Set(WindowKey.AppShell, new WindowStateDto(10, 20, 1000, 800, "Normal"));
+
+        var json = File.ReadAllText(path);
+        json.Should().Contain("AppShell");
+        json.Should().NotContain("MultiFrame");
+        json.Should().NotContain("BenchPanel");
+        json.Should().NotContain("LegacyPopup", "9a 之后只有 AppShell 归 WindowStateStore 持久化");
     }
 
     [Fact]

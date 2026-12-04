@@ -66,6 +66,12 @@ public sealed class WorkspaceImportService
     private readonly Func<LegacyImportContext> _importContext;
     private readonly ILogger _logger;
 
+    // 每次服务实例（= 每次启动）最多提示一次：marker 写失败会丢掉“已跳过”的
+    // 持久化状态，下一次 Resolve 可能再次走到导入分支；这里用内存哨兵兜底，
+    // 并复用首次提示的结果，避免重复弹窗。
+    private bool _promptIssued;
+    private WorkspaceStartupResolution? _promptOutcome;
+
     public WorkspaceImportService(
         WorkspacePaths paths,
         WorkspaceFileStore files,
@@ -144,6 +150,11 @@ public sealed class WorkspaceImportService
 
     private WorkspaceStartupResolution TryImport(Window? owner)
     {
+        // 本实例已提示过：直接复用首次结果。即使 skipped marker 没写成功，
+        // 重复 Resolve 也不会再次弹窗（每次启动最多一次）。
+        if (_promptIssued)
+            return _promptOutcome ?? Untitled();
+
         var layout = _files.Load(_paths.LegacyLayout);
         var windowState = _files.Load(_paths.LegacyWindowState);
 
@@ -190,7 +201,9 @@ public sealed class WorkspaceImportService
         var reread = _store.Load(_paths.DefaultWorkspace);
         if (reread.Document is null)
         {
-            DeleteNewTarget();
+            // 只删除“本次写入且此后未被改动”的目标：若重读失败期间目标已被
+            // 另一个进程替换/改写，删除会破坏不属于本次导入的数据。
+            DeleteTargetIfStillOwned(saved.Json);
             return new WorkspaceStartupResolution(
                 null, null, false, reread.Error ?? WorkspaceLoadError.Corrupt,
                 reread.Message, reread.Warnings);
@@ -218,6 +231,9 @@ public sealed class WorkspaceImportService
     private WorkspaceStartupResolution PromptRetryOrSkip(
         Window? owner, WorkspaceLoadError error, string? message)
     {
+        // 先置哨兵再询问：即使 Ask 抛异常，本实例也不会再次弹出第二个对话框。
+        _promptIssued = true;
+
         var reason = message ?? "旧布局无法导入";
         var choice = _prompt.Ask(
             "导入旧布局",
@@ -225,34 +241,62 @@ public sealed class WorkspaceImportService
             "选择“重试”将在下次启动时再次尝试；选择“跳过”将不再提示。",
             owner);
 
+        WorkspaceStartupResolution outcome;
         if (choice == WorkspaceImportPromptChoice.Skip)
         {
             var warnings = new List<string> { ImportSkippedWarning };
             if (!WriteMarker(skipped: true, workspacePath: null))
                 warnings.Add(ImportMarkerWriteFailedWarning);
 
-            return new WorkspaceStartupResolution(null, null, false, error, message, warnings);
+            outcome = new WorkspaceStartupResolution(
+                null, null, false, error, message, warnings);
+        }
+        else
+        {
+            // Retry：本次启动保持未命名空工作区，不写 skipped 标记，下次启动再试；
+            // 每次 Resolve 最多提示一次，绝不循环提问。
+            outcome = new WorkspaceStartupResolution(
+                null, null, false, error, message, Array.Empty<string>());
         }
 
-        // Retry：本次启动保持未命名空工作区，不写 skipped 标记，下次启动再试；
-        // 每次 Resolve 最多提示一次，绝不循环提问。
-        return new WorkspaceStartupResolution(
-            null, null, false, error, message, Array.Empty<string>());
+        _promptOutcome = outcome;
+        return outcome;
     }
 
-    /// <summary>删除本次导入新建的默认工作区（仅在写后重读失败时调用）。</summary>
-    private void DeleteNewTarget()
+    /// <summary>
+    /// 写后重读失败时清理目标。只有目标当前字节与本次写入的字节完全一致
+    /// （即仍归本次导入所有）才删除；被其它进程替换/改写的文件保持原样并记日志。
+    /// </summary>
+    private void DeleteTargetIfStillOwned(string? writtenJson)
     {
+        if (writtenJson is null) return;
+
+        var writtenBytes = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false)
+            .GetBytes(writtenJson);
+
         try
         {
-            if (_files.FileSystem.FileExists(_paths.DefaultWorkspace))
-                _files.FileSystem.Delete(_paths.DefaultWorkspace);
+            if (!_files.FileSystem.FileExists(_paths.DefaultWorkspace))
+                return; // 已被其它进程删除：没有可清理的东西
+
+            // 多读 1 字节探测“检查后增长”；任何长度/内容差异都视为已不归本次所有。
+            var currentBytes = _files.FileSystem.ReadAllBytes(
+                _paths.DefaultWorkspace, writtenBytes.Length + 1);
+            if (!writtenBytes.AsSpan().SequenceEqual(currentBytes))
+            {
+                _logger.LogWarning(
+                    "imported workspace changed before re-read; leaving it in place: {Path}",
+                    _paths.DefaultWorkspace);
+                return;
+            }
+
+            _files.FileSystem.Delete(_paths.DefaultWorkspace);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SecurityException)
         {
-            // 删除失败不改变“本次导入失败”的结论，但必须留下可诊断日志。
+            // 清理失败不改变“本次导入失败”的结论，但必须留下可诊断日志。
             _logger.LogWarning(
-                ex, "failed to delete imported workspace after re-read failure: {Path}",
+                ex, "failed to verify/delete imported workspace after re-read failure: {Path}",
                 _paths.DefaultWorkspace);
         }
     }

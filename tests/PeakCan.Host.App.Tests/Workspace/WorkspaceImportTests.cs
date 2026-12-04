@@ -397,6 +397,30 @@ public sealed class WorkspaceImportTests
         File.ReadAllText(paths.ImportMarker).Should().Contain("\"skipped\":true");
     }
 
+    /// <summary>
+    /// marker 写失败时“已跳过”状态没有落盘；同一服务实例再次 Resolve 会重新走到
+    /// 导入分支。内存哨兵必须保证仍然最多提示一次（不能用 marker 作为唯一防线）。
+    /// </summary>
+    [Fact]
+    public void Prompt_Once_Survives_Marker_Write_Failure()
+    {
+        var prompt = new FixedPrompt(WorkspaceImportPromptChoice.Skip);
+        var (service, paths, _) = NewImportService(
+            fileSystem: new WriteFailingFileSystem(fileNamePrefix: "workspace-import.json"),
+            prompt: prompt);
+        File.WriteAllText(paths.LegacyLayout, "{ corrupt");
+        File.WriteAllText(paths.LegacyWindowState, """{"version":"window-state/v1","windows":{}}""");
+
+        var first = service.Resolve(null, null);
+        var second = service.Resolve(null, null);
+
+        prompt.Calls.Should().Be(1, "marker 写失败也不能让同一启动再次弹窗");
+        first.Document.Should().BeNull();
+        second.Document.Should().BeNull();
+        first.Warnings.Should().Contain("ImportMarkerWriteFailed");
+        File.Exists(paths.ImportMarker).Should().BeFalse();
+    }
+
     [Fact]
     public void Import_Write_Failure_Removes_New_Target_And_No_Marker()
     {
@@ -443,6 +467,28 @@ public sealed class WorkspaceImportTests
         result.Document.Should().BeNull();
         File.Exists(paths.ImportMarker).Should().BeFalse("步骤 4 失败不得写 marker");
         File.Exists(paths.DefaultWorkspace).Should().BeFalse("本次新建的目标必须删除");
+    }
+
+    /// <summary>
+    /// 重读失败时目标可能已被另一个进程替换。只有当前字节与本次写入完全一致
+    /// （仍归本次导入所有）才允许删除；否则必须保留他人文件。
+    /// </summary>
+    [Fact]
+    public void Import_Reread_Target_Modified_By_Another_Process_Is_Not_Deleted()
+    {
+        var (service, paths, _) = NewImportService(fileSystem: new SwapAfterMoveFileSystem());
+        File.WriteAllText(paths.LegacyLayout, Layout(
+            DockJson("""{"kind":"leaf","viewInstanceId":"trace"}""")));
+        File.WriteAllText(paths.LegacyWindowState, """{"version":"window-state/v1","windows":{}}""");
+
+        var result = service.Resolve(null, null);
+
+        result.Document.Should().BeNull();
+        result.Error.Should().NotBeNull();
+        File.Exists(paths.DefaultWorkspace).Should().BeTrue(
+            "重读失败时目标字节已不属于本次导入，绝不能删除他人的文件");
+        File.ReadAllText(paths.DefaultWorkspace).Should().Be("{swapped");
+        File.Exists(paths.ImportMarker).Should().BeFalse();
     }
 
     /// <summary>
@@ -573,12 +619,14 @@ public sealed class WorkspaceImportTests
     }
 
     /// <summary>
-    /// 写入正常，但重新读取默认工作区时返回损坏 JSON，用于模拟导入步骤 4
-    /// （写后重读校验）失败；其它路径全部委托真实文件系统。
+    /// 写入正常，但第一次重新读取默认工作区时返回损坏 JSON，用于模拟导入步骤 4
+    /// （写后重读校验）失败。后续读取返回真实字节，让服务能完成“目标是否仍归
+    /// 本次写入所有”的字节核对；其它路径全部委托真实文件系统。
     /// </summary>
     private sealed class CorruptAfterWriteFileSystem : IWorkspaceFileSystem
     {
         private readonly PhysicalWorkspaceFileSystem _inner = new();
+        private int _defaultReads;
 
         private static bool IsDefaultWorkspace(string path) =>
             Path.GetFileName(path).StartsWith("default.pcworkspace.json", StringComparison.OrdinalIgnoreCase);
@@ -590,7 +638,7 @@ public sealed class WorkspaceImportTests
         public long GetLength(string path) => _inner.GetLength(path);
 
         public byte[] ReadAllBytes(string path, int maxBytes) =>
-            IsDefaultWorkspace(path)
+            IsDefaultWorkspace(path) && Interlocked.Increment(ref _defaultReads) == 1
                 ? Encoding.UTF8.GetBytes("{broken")
                 : _inner.ReadAllBytes(path, maxBytes);
 
@@ -598,6 +646,44 @@ public sealed class WorkspaceImportTests
 
         public void Move(string sourcePath, string destinationPath, bool overwrite)
             => _inner.Move(sourcePath, destinationPath, overwrite);
+
+        public void Delete(string path) => _inner.Delete(path);
+
+        public IEnumerable<string> EnumerateFiles(string directory, string searchPattern)
+            => _inner.EnumerateFiles(directory, searchPattern);
+
+        public void CreateDirectory(string directory) => _inner.CreateDirectory(directory);
+    }
+
+    /// <summary>
+    /// 保存成功后立刻把默认工作区替换成另一份内容，模拟“写盘后、重读前被别的进程
+    /// 改写”的竞态；用于验证导入服务不会删除已不归本次导入所有的目标文件。
+    /// </summary>
+    private sealed class SwapAfterMoveFileSystem : IWorkspaceFileSystem
+    {
+        private static readonly byte[] SwappedBytes = Encoding.UTF8.GetBytes("{swapped");
+
+        private readonly PhysicalWorkspaceFileSystem _inner = new();
+
+        private static bool IsDefaultWorkspace(string path) =>
+            Path.GetFileName(path).StartsWith("default.pcworkspace.json", StringComparison.OrdinalIgnoreCase);
+
+        public bool FileExists(string path) => _inner.FileExists(path);
+
+        public bool DirectoryExists(string path) => _inner.DirectoryExists(path);
+
+        public long GetLength(string path) => _inner.GetLength(path);
+
+        public byte[] ReadAllBytes(string path, int maxBytes) => _inner.ReadAllBytes(path, maxBytes);
+
+        public void WriteAllBytes(string path, byte[] bytes) => _inner.WriteAllBytes(path, bytes);
+
+        public void Move(string sourcePath, string destinationPath, bool overwrite)
+        {
+            _inner.Move(sourcePath, destinationPath, overwrite);
+            if (IsDefaultWorkspace(destinationPath))
+                _inner.WriteAllBytes(destinationPath, SwappedBytes);
+        }
 
         public void Delete(string path) => _inner.Delete(path);
 

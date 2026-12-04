@@ -19,7 +19,8 @@ public sealed class WorkspaceCoordinatorTests
         WorkspaceSession Session, string Path) NewCoordinator(
         WorkspaceDocument? initial = null,
         WorkspaceViewStateCodecRegistry? codecs = null,
-        WorkspaceViewRegistry? registry = null)
+        WorkspaceViewRegistry? registry = null,
+        IWorkspaceRecentSink? recent = null)
     {
         var dir = Directory.CreateTempSubdirectory();
         var path = Path.Combine(dir.FullName, "ws.pcworkspace.json");
@@ -35,8 +36,15 @@ public sealed class WorkspaceCoordinatorTests
         var coordinator = new WorkspaceCoordinator(
             store, new ImmediateLoader(store), registry ?? new WorkspaceViewRegistry(),
             codecs ?? new WorkspaceViewStateCodecRegistry(), session, shell,
-            new AlwaysSavePrompt(), new RecordingRecent(), NullLogger<WorkspaceCoordinator>.Instance);
+            new AlwaysSavePrompt(), recent ?? new RecordingRecent(),
+            NullLogger<WorkspaceCoordinator>.Instance);
         return (coordinator, shell, session, path);
+    }
+
+    /// <summary>MRU 写失败的替身：SaveAs/Open 已成功，索引更新失败只能降级为日志。</summary>
+    private sealed class ThrowingRecent : IWorkspaceRecentSink
+    {
+        public void Add(string path) => throw new IOException("mru write failed");
     }
 
     /// <summary>同 <see cref="DocumentWithState"/>，但给 traceviewer 一个可辨识的原始 state。</summary>
@@ -164,6 +172,19 @@ public sealed class WorkspaceCoordinatorTests
         result.Ok.Should().BeTrue(result.Message);
         session.CurrentPath.Should().Be(newPath);
         ((RecordingRecent)coordinator.Recent).Paths.Should().ContainSingle().Which.Should().Be(newPath);
+    }
+
+    [Fact]
+    public void SaveAs_MruFailure_Does_Not_Fail_Completed_Operation()
+    {
+        var (coordinator, _, session, path) = NewCoordinator(recent: new ThrowingRecent());
+        session.SetWorkspace(path);
+        var newPath = path + ".new";
+
+        var result = coordinator.SaveAsCore(newPath);
+
+        result.Ok.Should().BeTrue("MRU 只是辅助索引，写失败不得把已成功的另存为回报为失败");
+        session.CurrentPath.Should().Be(newPath, "工作区身份已提交，不因 MRU 失败回滚");
     }
 
     [Fact]
@@ -349,6 +370,19 @@ public sealed class WorkspaceCoordinatorTests
         coordinator.IsPartialRestore.Should().BeFalse();
         saved.Ok.Should().BeTrue();
         coordinator.State.Should().Be(WorkspaceOperation.Idle);
+    }
+
+    [Fact]
+    public async Task Open_MruFailure_Does_Not_Fail_Completed_Operation()
+    {
+        var (coordinator, _, session, _) = NewCoordinator(recent: new ThrowingRecent());
+        var docPath = WriteValidWorkspaceFile();
+
+        var result = await coordinator.OpenAsync(docPath, null);
+
+        result.Ok.Should().BeTrue("MRU 只是辅助索引，写失败不得把已成功打开的工作区回报为失败");
+        result.Path.Should().Be(docPath);
+        session.CurrentPath.Should().Be(docPath, "工作区身份已提交，不因 MRU 失败回滚");
     }
 
     [Fact]

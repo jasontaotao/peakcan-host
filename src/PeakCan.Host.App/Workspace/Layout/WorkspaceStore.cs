@@ -18,14 +18,16 @@ public sealed record WorkspaceSaveAsResult(
 /// <summary>
 /// 新建保存结果。<see cref="AlreadyExists"/> 单列而不是塞进
 /// <see cref="WorkspaceSaveError"/>：导入服务据此改走“已有工作区”加载分支，
-/// 绝不覆盖或删除并发创建的文件。
+/// 绝不覆盖或删除并发创建的文件。<see cref="Json"/> 是成功写盘的序列化文本，
+/// 供导入服务在重读失败时核对目标是否仍属于本次写入（字节级所有权检查）。
 /// </summary>
 public sealed record WorkspaceSaveNewResult(
     bool Ok,
     bool AlreadyExists,
     WorkspaceSaveError? Error,
     string? Message,
-    IReadOnlyList<string> Warnings);
+    IReadOnlyList<string> Warnings,
+    string? Json = null);
 
 /// <summary>
 /// 文档级工作区读写：在 <see cref="WorkspaceFileStore"/> 之上做 JSON 序列化与 schema 校验，
@@ -109,7 +111,7 @@ public sealed class WorkspaceStore
 
         var file = _files.SaveNew(path, json);
         if (file.Ok)
-            return new WorkspaceSaveNewResult(true, false, null, null, file.Warnings);
+            return new WorkspaceSaveNewResult(true, false, null, null, file.Warnings, json);
 
         return new WorkspaceSaveNewResult(
             false,

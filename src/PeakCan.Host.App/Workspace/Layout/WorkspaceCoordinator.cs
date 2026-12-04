@@ -1,3 +1,5 @@
+using System.IO;
+using System.Security;
 using System.Text.Json.Nodes;
 using System.Windows;
 using Microsoft.Extensions.Logging;
@@ -246,6 +248,23 @@ public sealed class WorkspaceCoordinator
     internal IWorkspaceRecentSink Recent => _recent;
 
     /// <summary>
+    /// 更新最近工作区列表。MRU 只是辅助索引：保存/打开已经成功后，
+    /// 它的 IO 失败只能降级为日志，绝不能把完成的操作回报为失败。
+    /// </summary>
+    private void RecordRecent(string path)
+    {
+        try
+        {
+            _recent.Add(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
+            or SecurityException or ArgumentException or NotSupportedException)
+        {
+            _logger.LogWarning(ex, "failed to update recent workspace list: {Path}", path);
+        }
+    }
+
+    /// <summary>
     /// 保存到当前路径。失败一律返回结构化结果并保持 dirty/身份不变；
     /// 只有写盘与内存底座重建都成功后才按捕获代数清脏。
     /// </summary>
@@ -351,7 +370,7 @@ public sealed class WorkspaceCoordinator
             }
 
             _session.SetWorkspace(newPath);
-            _recent.Add(newPath);
+            RecordRecent(newPath);
             _currentDocument = parsed;
             _partialRestore = false;
             _failedViewInstances.RemoveWhere(id =>
@@ -610,7 +629,7 @@ public sealed class WorkspaceCoordinator
             _currentDocument = load.Document;
             _partialRestore = false;
             _session.SetWorkspace(path);
-            _recent.Add(path);
+            RecordRecent(path);
             return new WorkspaceOpenResult(true, null, null, warnings, path);
         }
         finally

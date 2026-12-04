@@ -43,6 +43,11 @@ public sealed record WindowStateDto(
 /// envelope, atomic tmp+rename save, corrupt/oversized loads treated as
 /// empty (never throw), best-effort directory creation.
 /// <para>
+/// 9a: 工作区特性启用后只有 <see cref="WindowKey.AppShell"/> 仍归本存储持久化；
+/// MultiFrame/BenchPanel 及更早退役的键只作为旧文件里的惰性内存数据，
+/// 落盘时一律不写回。
+/// </para>
+/// <para>
 /// Bounds clamping is intentionally NOT here — it needs WPF
 /// <c>SystemParameters</c> (virtual screen), which is the window layer's
 /// job at restore time. The store is pure persistence, testable without
@@ -71,14 +76,11 @@ public sealed partial class WindowStateStore
     private readonly Dictionary<string, WindowStateDto> _windows = new();
 
     /// <summary>
-    /// 已迁入工作区的旧窗口键（9a）。读入旧文件时仍作为惰性数据留在内存
-    /// （Get/Remove 可用），但持久化时一律过滤，避免把旧键重新写回文件。
+    /// 9a 之后唯一仍由本存储负责的窗口键。MultiFrame/BenchPanel 已迁入工作区，
+    /// 其它历史键（TraceViewer 等）也都退役；读入旧文件时它们仍作为惰性数据
+    /// 留在内存（Get/Remove 可用），但落盘只写 AppShell。
     /// </summary>
-    private static readonly HashSet<string> RetiredKeys = new(StringComparer.Ordinal)
-    {
-        nameof(WindowKey.MultiFrame),
-        nameof(WindowKey.BenchPanel),
-    };
+    private const string PersistedKey = nameof(WindowKey.AppShell);
 
     /// <summary>Production ctor: defaults to
     /// <c>%APPDATA%/PeakCan.Host/window-state.json</c>.</summary>
@@ -157,10 +159,11 @@ public sealed partial class WindowStateStore
 
     private void Persist()
     {
-        // 旧键只保留在内存（惰性数据），落盘时过滤：工作区特性启用后
-        // MultiFrame/BenchPanel 不得再写回 window-state.json。
+        // 白名单落盘：工作区特性启用后只有 AppShell 仍归本存储负责。
+        // 旧键（MultiFrame/BenchPanel/TraceViewer 等）只保留在内存（惰性数据），
+        // 一律不得写回 window-state.json。
         var windows = _windows
-            .Where(pair => !RetiredKeys.Contains(pair.Key))
+            .Where(pair => string.Equals(pair.Key, PersistedKey, StringComparison.Ordinal))
             .ToDictionary(pair => pair.Key, pair => pair.Value);
         var dto = new Envelope { Windows = windows };
         var json = JsonSerializer.Serialize(dto, JsonOpts);
