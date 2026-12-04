@@ -1,3 +1,4 @@
+using System.IO;
 using System.Text.Json.Nodes;
 using FluentAssertions;
 using NSubstitute;
@@ -69,5 +70,28 @@ public sealed class WorkspaceDirtyExitTests
         registry.TryGet("trace", out var resolved).Should().BeTrue();
         resolved!.Capture("trace")["zoom"]!.GetValue<int>().Should().Be(2);
         registry.TryGet("unknown", out _).Should().BeFalse();
+    }
+
+    [Fact]
+    public void Save_Failure_Keeps_Dirty()
+    {
+        var fixture = TestWorkspaceCoordinatorFixture.WithWritableTarget();
+        fixture.Session.MarkDirty();
+        Directory.CreateDirectory(fixture.Path); // 目标被目录占用
+
+        fixture.Coordinator.SaveCore();
+
+        fixture.Session.IsDirty.Should().BeTrue();
+    }
+
+    [Fact]
+    public void SaveDuringEdit_KeepsDirty()
+    {
+        var fixture = TestWorkspaceCoordinatorFixture.WithCodecThatMarksDirty();
+        fixture.Session.MarkDirty();
+
+        fixture.Coordinator.SaveCore().Ok.Should().BeTrue();
+
+        fixture.Session.IsDirty.Should().BeTrue("保存成功后只能清到 captureRevision 为止");
     }
 }

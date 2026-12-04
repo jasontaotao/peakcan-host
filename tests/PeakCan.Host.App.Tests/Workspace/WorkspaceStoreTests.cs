@@ -144,6 +144,27 @@ public sealed class WorkspaceStoreTests
     }
 
     [Fact]
+    public void First_Save_To_New_Path_Round_Trips()
+    {
+        // 协调器首次保存（_currentDocument 为空）必须先落一个能被校验器接受的文件。
+        var dir = Directory.CreateTempSubdirectory();
+        var path = Path.Combine(dir.FullName, "first.pcworkspace.json");
+        var store = new WorkspaceStore(new WorkspaceFileStore());
+        var empty = new WorkspaceDocument(
+            1, "", null, [], new WorkspaceDockTree(null, null, [], null), null,
+            new JsonArray(), new JsonArray(), null, null, new JsonArray(), new JsonObject(), null, null);
+
+        var saved = store.Save(empty, path);
+
+        saved.Ok.Should().BeTrue(saved.Message);
+        var loaded = store.Load(path);
+        loaded.Error.Should().BeNull(loaded.Message);
+        loaded.Document!.Name.Should().Be("");
+        loaded.Document.Views.Should().BeEmpty();
+        loaded.Document.DockTree.Root.Should().BeNull();
+    }
+
+    [Fact]
     public void Load_Unknown_Dock_Node_Is_Unsupported()
     {
         var path = WriteTemp("""

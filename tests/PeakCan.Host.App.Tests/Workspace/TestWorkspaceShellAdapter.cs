@@ -1,0 +1,287 @@
+using System.IO;
+using System.Text.Json.Nodes;
+using System.Windows;
+using FluentAssertions;
+using Microsoft.Extensions.Logging.Abstractions;
+using PeakCan.Host.App.Workspace.Docking;
+using PeakCan.Host.App.Workspace.Layout;
+using PeakCan.Host.App.Workspace.Registry;
+using PeakCan.Host.App.Workspace.Wpf;
+
+namespace PeakCan.Host.App.Tests.Workspace;
+
+/// <summary>
+/// 工作区壳测试替身：记录所有调用，具体行为委托给可替换的委托，
+/// 供协调器测试按场景注入捕获/应用/关闭结果。
+/// </summary>
+internal sealed class TestWorkspaceShellAdapter : IWorkspaceShellAdapter
+{
+    public List<WorkspaceLiveView> Views { get; } = [];
+    public Func<WorkspaceDockTree> Capture { get; set; } = () => EmptyLayout;
+    public Func<WorkspaceDockTree, WorkspaceLayoutApplyResult> Apply { get; set; } = _ => new([]);
+    public Func<string, bool> Close { get; set; } = _ => true;
+    public Func<string, string, bool> Confirm { get; set; } = (_, _) => true;
+    public Func<CancellationToken, Task> StopAll { get; set; } = _ => Task.CompletedTask;
+    public Action FinalWrites { get; set; } = () => { };
+    public Action<string> MaterializeHandler { get; set; } = _ => { };
+    public Action<string> ActivateHandler { get; set; } = _ => { };
+    public Func<WorkspaceLayoutPreferences?> Preferences { get; set; } = () => null;
+    public Action<WorkspaceLayoutPreferences?> ApplyPreferencesHandler { get; set; } = _ => { };
+    public Func<WorkspaceDockTree, WorkspaceLayoutApplyResult> RebuildHandler { get; set; } = _ => new([]);
+    public List<string> Materialized { get; } = [];
+    public List<string> Activated { get; } = [];
+    public List<string> RegisteredUnknown { get; } = [];
+    public List<string> Events { get; } = [];
+    public List<WorkspaceDockTree> Rebuilt { get; } = [];
+    public WorkspaceDockTree? Applied { get; set; }
+    public bool BulkTeardown { get; private set; }
+    public string? ActiveViewInstanceId { get; set; }
+
+    public IReadOnlyList<WorkspaceLiveView> LiveViews => Views;
+
+    public WorkspaceDockTree CaptureLayout()
+    {
+        Events.Add("capture");
+        return Capture();
+    }
+
+    public WorkspaceLayoutApplyResult ApplyLayout(WorkspaceDockTree layout)
+    {
+        Events.Add("apply");
+        return Apply(layout);
+    }
+
+    public void ApplyDefaultLayout() => Events.Add("apply-default");
+
+    public bool IsViewPlaced(string id) => false;
+
+    public void ResetInstances() => Events.Add("reset-instances");
+
+    public void AdoptInstance(string id, string typeId, int ordinal)
+    {
+    }
+
+    public void Materialize(string id)
+    {
+        Materialized.Add(id);
+        Events.Add("materialize:" + id);
+        MaterializeHandler(id);
+    }
+
+    public void Activate(string id)
+    {
+        Activated.Add(id);
+        Events.Add("activate:" + id);
+        ActivateHandler(id);
+    }
+
+    public bool CloseView(string id)
+    {
+        Events.Add("close:" + id);
+        return Close(id);
+    }
+
+    public void RegisterUnknownView(string id, string typeId) => RegisteredUnknown.Add(id);
+
+    public bool ConfirmSwitch(string title, string message)
+    {
+        Events.Add("confirm-switch");
+        return Confirm(title, message);
+    }
+
+    public Task StopAllForSwitchAsync(CancellationToken ct)
+    {
+        Events.Add("stop-all");
+        return StopAll(ct);
+    }
+
+    public void RunFinalWrites()
+    {
+        Events.Add("final-writes");
+        FinalWrites();
+    }
+
+    public void SetBulkTeardown(bool active)
+    {
+        BulkTeardown = active;
+        Events.Add("bulk:" + active);
+    }
+
+    public WorkspaceLayoutPreferences? CapturePreferences() => Preferences();
+
+    public void ApplyPreferences(WorkspaceLayoutPreferences? preferences) => ApplyPreferencesHandler(preferences);
+
+    public HashSet<string> Removed { get; } = new(StringComparer.Ordinal);
+
+    public bool IsRemoved(string instanceId) => Removed.Contains(instanceId);
+
+    public void RebuildLayoutPreservingAttachments(WorkspaceDockTree layout)
+    {
+        Rebuilt.Add(layout);
+        RebuildHandler(layout);
+    }
+
+    public static WorkspaceDockTree EmptyLayout => new(null, null, [], null);
+}
+
+/// <summary>
+/// 协调器测试夹具：临时目标路径 + 会话 + 壳。供 Task 8/9 共用，
+/// 避免各测试文件重复拼装九参构造。
+/// </summary>
+internal sealed class TestWorkspaceCoordinatorFixture
+{
+    private TestWorkspaceCoordinatorFixture(
+        WorkspaceCoordinator coordinator,
+        WorkspaceSession session,
+        TestWorkspaceShellAdapter shell,
+        string path,
+        WorkspaceViewStateCodecRegistry codecs)
+    {
+        Coordinator = coordinator;
+        Session = session;
+        Shell = shell;
+        Path = path;
+        Codecs = codecs;
+    }
+
+    public WorkspaceCoordinator Coordinator { get; }
+    public WorkspaceSession Session { get; }
+    public TestWorkspaceShellAdapter Shell { get; }
+    public string Path { get; }
+    public WorkspaceViewStateCodecRegistry Codecs { get; }
+
+    /// <summary>
+    /// 建临时目录并把会话绑定到其下的目标文件；不创建文件本身，
+    /// 以便“目标被目录占用”等失败场景可以直接建同名目录。
+    /// </summary>
+    public static TestWorkspaceCoordinatorFixture WithWritableTarget()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        var path = System.IO.Path.Combine(directory.FullName, "ws.pcworkspace.json");
+        var session = new WorkspaceSession();
+        session.SetWorkspace(path);
+        var shell = new TestWorkspaceShellAdapter();
+        var codecs = new WorkspaceViewStateCodecRegistry();
+        var store = new WorkspaceStore(new WorkspaceFileStore());
+        var coordinator = new WorkspaceCoordinator(
+            store,
+            new ImmediateLoader(store),
+            new WorkspaceViewRegistry(),
+            codecs,
+            session,
+            shell,
+            new AlwaysSavePrompt(),
+            new RecordingRecent(),
+            NullLogger<WorkspaceCoordinator>.Instance);
+        return new TestWorkspaceCoordinatorFixture(coordinator, session, shell, path, codecs);
+    }
+
+    /// <summary>trace 视图配一个 Capture 时推进会话代数的 codec：模拟保存期间用户继续编辑。</summary>
+    public static TestWorkspaceCoordinatorFixture WithCodecThatMarksDirty()
+    {
+        var fixture = WithWritableTarget();
+        fixture.Codecs.Register("trace", new MarkDirtyOnCaptureCodec(fixture.Session));
+        fixture.Shell.Views.Add(new WorkspaceLiveView("trace", "trace", ViewInstanceState.Visible));
+        fixture.Shell.Capture = () => new WorkspaceDockTree(
+            DockNodeJson.Write(new DockLeaf("trace")), "trace", [], null);
+        return fixture;
+    }
+
+    private sealed class MarkDirtyOnCaptureCodec(WorkspaceSession session) : IWorkspaceViewStateCodec
+    {
+        public JsonNode Capture(string instanceId)
+        {
+            session.MarkDirty();
+            return new JsonObject();
+        }
+
+        public void Apply(string instanceId, JsonNode state)
+        {
+        }
+    }
+}
+
+/// <summary>立即在调用线程完成加载的 loader（同步 store.Load 的适配）。</summary>
+internal sealed class ImmediateLoader(WorkspaceStore store) : IWorkspaceDocumentLoader
+{
+    public Task<WorkspaceLoadResult> LoadAsync(string path, CancellationToken ct)
+        => Task.FromResult(store.Load(path));
+}
+
+/// <summary>由测试控制完成时机的 loader，用于覆盖迟到结果/取消场景。</summary>
+internal sealed class GatedLoader(TaskCompletionSource<WorkspaceLoadResult> gate) : IWorkspaceDocumentLoader
+{
+    public Task<WorkspaceLoadResult> LoadAsync(string path, CancellationToken ct) => gate.Task;
+}
+
+/// <summary>关闭询问永远选择保存。</summary>
+internal sealed class AlwaysSavePrompt : IWorkspaceClosePrompt
+{
+    public WorkspaceCloseChoice Ask(string title, string message, Window? owner)
+        => WorkspaceCloseChoice.Save;
+}
+
+/// <summary>记录 MRU 写入顺序。</summary>
+internal sealed class RecordingRecent : IWorkspaceRecentSink
+{
+    public List<string> Paths { get; } = [];
+
+    public void Add(string path) => Paths.Add(path);
+}
+
+/// <summary>Task 8/9 共用的工作区文档夹具。</summary>
+internal static class WorkspaceTestData
+{
+    /// <summary>单视图 trace、根叶子、state {"zoom":7}、空保留区。</summary>
+    public static WorkspaceDocument ValidDocument()
+    {
+        var state = JsonNode.Parse("""{"zoom":7}""")!;
+        return new WorkspaceDocument(
+            1, "valid", null,
+            [new WorkspaceViewEntry("trace", "trace", WorkspaceLifecycle.Visible, state, null)],
+            new WorkspaceDockTree(DockNodeJson.Write(new DockLeaf("trace")), "trace", [], null),
+            null,
+            new JsonArray(), new JsonArray(), null, null, new JsonArray(), new JsonObject(), null, null);
+    }
+
+    /// <summary>把 <see cref="ValidDocument"/> 写到临时目录并返回路径。</summary>
+    public static string WriteValidWorkspaceFile() => WriteDocument(ValidDocument());
+
+    /// <summary>同 ValidDocument，但 trace 的 state 用传入 JSON；另含 traceviewer 与单视图浮动组。</summary>
+    public static WorkspaceDocument DocumentWithState(string stateJson)
+    {
+        var state = JsonNode.Parse(stateJson)!;
+        return new WorkspaceDocument(
+            1, "state", null,
+            [
+                new WorkspaceViewEntry("trace", "trace", WorkspaceLifecycle.Visible, state, null),
+                new WorkspaceViewEntry("traceviewer", "traceviewer", WorkspaceLifecycle.Visible, new JsonObject(), null),
+            ],
+            new WorkspaceDockTree(
+                DockNodeJson.Write(new DockLeaf("trace")),
+                "trace",
+                [
+                    new WorkspaceFloatingWindow(
+                        100, 100, 320, 200,
+                        DockNodeJson.Write(new DockLeaf("traceviewer")), null),
+                ],
+                null),
+            null,
+            new JsonArray(), new JsonArray(), null, null, new JsonArray(), new JsonObject(), null, null);
+    }
+
+    /// <summary>用 WorkspaceStore 写临时文件并断言成功，返回路径。</summary>
+    public static string WriteDocument(WorkspaceDocument document)
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        var path = System.IO.Path.Combine(directory.FullName, "ws.pcworkspace.json");
+        var result = new WorkspaceStore(new WorkspaceFileStore()).Save(document, path);
+        result.Ok.Should().BeTrue(result.Message);
+        return path;
+    }
+
+    /// <summary>协调器首次保存时的空文档（空 views/dockTree/保留区）。</summary>
+    public static WorkspaceDocument NewEmptyDocument() => new(
+        1, "", null, [], new WorkspaceDockTree(null, null, [], null), null,
+        new JsonArray(), new JsonArray(), null, null, new JsonArray(), new JsonObject(), null, null);
+}
