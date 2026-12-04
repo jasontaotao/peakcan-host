@@ -289,7 +289,10 @@ public sealed class WorkspaceFileOffscreenTests
         out WorkspacePaths paths,
         string? startupPath = null,
         AppShellViewModel? vm = null,
-        ILogger<WorkspaceCoordinator>? coordinatorLogger = null)
+        ILogger<WorkspaceCoordinator>? coordinatorLogger = null,
+        PeakCan.Host.App.Workspace.Recovery.IWorkspaceRecoveryHost? recoveryHost = null,
+        PeakCan.Host.App.Workspace.Layout.IWorkspaceResourceChoicePrompt? choicePrompt = null,
+        PeakCan.Host.App.Workspace.Recovery.IWorkspaceContentHasher? contentHasher = null)
     {
         paths = NewPaths();
         var store = new WorkspaceStore(new WorkspaceFileStore());
@@ -304,7 +307,8 @@ public sealed class WorkspaceFileOffscreenTests
                 udsVm: AppShellViewModelTests.NewUdsVmWithLogAnalysisForTests()),
             WorkspaceRuntime = new WorkspaceRuntimeServices(
                 store, paths, recent, new WorkspaceViewStateCodecRegistry(),
-                coordinatorLogger ?? NullLogger<WorkspaceCoordinator>.Instance),
+                coordinatorLogger ?? NullLogger<WorkspaceCoordinator>.Instance,
+                recoveryHost, choicePrompt, contentHasher),
             WorkspaceStartupPath = startupPath,
             Prompt = prompt,
             // 默认绝不弹真实三向/导入对话框：任何遗漏注入的 Close()/启动导入都按非交互走。

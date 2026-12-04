@@ -16,6 +16,7 @@ public partial class WorkspaceResourceChoiceDialog : Window
     public const string SkipOption = "跳过";
     public const string UseAsNewOption = "作为新源";
     public const string RelocateOption = "重新定位…";
+    public const string NoSelectionOption = "请选择…";
 
     public WorkspaceResourceChoiceDialog(WorkspaceRestorePlan plan)
     {
@@ -32,6 +33,7 @@ public partial class WorkspaceResourceChoiceDialog : Window
                 status, bindingResourceIds.Contains(status.ResourceId)))
             .ToList();
         BindingRows = plan.Bindings.Select(status => new BindingChoiceRow(status)).ToList();
+        AffectedViewRows = plan.AffectedViews.Select(view => new AffectedViewRow(view)).ToList();
 
         InitializeComponent();
         DataContext = this;
@@ -41,9 +43,31 @@ public partial class WorkspaceResourceChoiceDialog : Window
 
     public IReadOnlyList<BindingChoiceRow> BindingRows { get; }
 
+    public IReadOnlyList<AffectedViewRow> AffectedViewRows { get; }
+
     public IReadOnlyList<WorkspaceResourceDecision> ResourceDecisions { get; private set; } = [];
 
     public IReadOnlyList<WorkspaceBindingDecision> BindingDecisions { get; private set; } = [];
+
+    /// <summary>测试探针：对话框底部状态行（取决于 x:Name 生成字段）。</summary>
+    internal string StatusMessage => StatusText.Text;
+
+    /// <summary>
+    /// 校验所有 Choice 绑定都有显式选择。未选择时拒绝“打开”，绝不自动绑定
+    /// 任意候选源（spec §5.2：不得静默自动选择）。
+    /// </summary>
+    internal bool ValidateBindingChoices(out string? message)
+    {
+        var missing = BindingRows.FirstOrDefault(row => row.HasChoice && !row.HasSelection);
+        if (missing is null)
+        {
+            message = null;
+            return true;
+        }
+
+        message = $"请为绑定“{missing.Title}”选择运行时源。";
+        return false;
+    }
 
     /// <summary>
     /// 应用资源行的选择。Relocate 通过 <paramref name="pickPath"/> 选文件；
@@ -61,22 +85,29 @@ public partial class WorkspaceResourceChoiceDialog : Window
             return;
 
         string? path;
+        var pickerFailed = false;
         try
         {
             path = pickPath();
         }
-        catch (Exception)
+        catch (Exception ex)
         {
             // UI 回调不得把系统文件对话框异常漏给调度器；取消语义即“未选择”。
+            // 但异常必须让用户可见，不能静默当成普通取消。
+            pickerFailed = true;
             path = null;
+            StatusText.Text = $"文件选择失败：{ex.Message}；已保留“跳过”。";
         }
 
         if (string.IsNullOrWhiteSpace(path))
         {
             row.SelectedOption = SkipOption;
+            if (!pickerFailed)
+                StatusText.Text = "已取消重新定位，资源保持“跳过”。";
             return;
         }
 
+        StatusText.Text = string.Empty;
         row.NewPath = path;
     }
 
@@ -100,7 +131,7 @@ public partial class WorkspaceResourceChoiceDialog : Window
 
     internal IReadOnlyList<WorkspaceBindingDecision> CollectBindingDecisions()
         => BindingRows
-            .Where(row => row.HasChoice && !string.IsNullOrWhiteSpace(row.SelectedCandidate))
+            .Where(row => row.HasChoice && row.SelectedCandidate is not null)
             .Select(row => new WorkspaceBindingDecision(
                 row.Status.Binding.Key, WorkspaceDecisionKind.UseNew, row.SelectedCandidate))
             .ToList();
@@ -127,6 +158,14 @@ public partial class WorkspaceResourceChoiceDialog : Window
 
     private void OnOkClick(object sender, RoutedEventArgs e)
     {
+        if (!ValidateBindingChoices(out var validationMessage))
+        {
+            ValidationText.Text = validationMessage;
+            ValidationText.Visibility = Visibility.Visible;
+            return;
+        }
+
+        ValidationText.Visibility = Visibility.Collapsed;
         ResourceDecisions = CollectResourceDecisions();
         BindingDecisions = CollectBindingDecisions();
         DialogResult = true;
@@ -210,35 +249,70 @@ public partial class WorkspaceResourceChoiceDialog : Window
         }
     }
 
-    /// <summary>单个绑定的展示；仅 Choice 且候选非空时允许选择运行时源。</summary>
+    /// <summary>
+    /// 单个绑定的展示；仅 Choice 且候选非空时允许选择运行时源。
+    /// 默认停在“请选择…”，绝不自动绑定第一个候选源。
+    /// </summary>
     public sealed class BindingChoiceRow : ObservableRow
     {
-        private string? _selectedCandidate;
+        private string _selectedOption = NoSelectionOption;
 
         internal BindingChoiceRow(WorkspaceBindingStatus status)
         {
             Status = status;
-            _selectedCandidate = status.CandidateIds.Count > 0
-                ? status.CandidateIds[0]
-                : null;
+            var options = new List<string> { NoSelectionOption };
+            options.AddRange(status.CandidateIds);
+            Options = options;
         }
 
         public WorkspaceBindingStatus Status { get; }
 
         public IReadOnlyList<string> CandidateIds => Status.CandidateIds;
 
-        public string? SelectedCandidate
+        public IReadOnlyList<string> Options { get; }
+
+        public string SelectedOption
         {
-            get => _selectedCandidate;
-            set => SetField(ref _selectedCandidate, value);
+            get => _selectedOption;
+            set => SetField(ref _selectedOption, value);
         }
+
+        public string? SelectedCandidate => HasSelection ? SelectedOption : null;
 
         public bool HasChoice => Status.Outcome == WorkspaceLocatorOutcome.Choice
             && CandidateIds.Count > 0;
+
+        public bool HasSelection => HasChoice
+            && !string.Equals(SelectedOption, NoSelectionOption, StringComparison.Ordinal)
+            && CandidateIds.Contains(SelectedOption, StringComparer.Ordinal);
 
         public string Title =>
             $"{Status.Binding.RawDomain} · {Status.Binding.PersistedSourceId}";
 
         public string DetailText => $"定位结果：{DescribeOutcome(Status.Outcome)}";
+    }
+
+    /// <summary>只读展示恢复计划的影响面：视图实例 ← 资源/绑定。</summary>
+    public sealed class AffectedViewRow
+    {
+        internal AffectedViewRow(WorkspaceAffectedView affected) => Affected = affected;
+
+        public WorkspaceAffectedView Affected { get; }
+
+        public string Title => Affected.ViewInstance;
+
+        public string DetailText
+        {
+            get
+            {
+                var resources = Affected.ResourceIds.Count == 0
+                    ? "无资源"
+                    : "资源：" + string.Join(", ", Affected.ResourceIds);
+                var bindings = Affected.BindingKeys.Count == 0
+                    ? "无绑定"
+                    : $"绑定 {Affected.BindingKeys.Count} 个";
+                return $"{resources} · {bindings}";
+            }
+        }
     }
 }

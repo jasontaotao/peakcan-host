@@ -72,6 +72,12 @@ public sealed partial class TraceSessionService : ObservableObject, ITraceSessio
     /// <summary>故障注入点：swap 完成后、会话状态提交前触发（测试专用）。</summary>
     internal Action? AfterCommitSourcesForTest { get; set; }
 
+    /// <summary>测试探针：最近一次 commit 是否走了成功回滚分支。</summary>
+    internal bool LastCommitRolledBackForTest { get; private set; }
+
+    /// <summary>测试探针：最近一次回滚释放的 new-entry 服务数量（防泄漏/双释放）。</summary>
+    internal int LastCommitRollbackDisposedForTest { get; private set; }
+
     public TraceSessionService(
         ITraceSessionRegistry registry,
         TraceSessionLibrary library,
@@ -392,10 +398,27 @@ public sealed partial class TraceSessionService : ObservableObject, ITraceSessio
         if (staging.Committed)
             throw new InvalidOperationException("staging 已提交；禁止重复提交");
 
+        // 先保存旧条目与旧会话状态：swap 后任一状态赋值失败都必须能原样回滚。
+        // 旧条目用 GetService 取回实例，回滚时连同 metadata 一起换回 live registry。
+        var oldEntries = _registry.Sources
+            .Select(meta => (Service: _registry.GetService(meta.SourceId), Meta: meta))
+            .Where(e => e.Service is not null)
+            .Select(e => (e.Service!, e.Meta))
+            .ToList();
+        var oldMaster = MasterSourceId;
+        var oldFilter = GlobalCanIdFilter;
+        var oldWatched = WatchedSignals.ToList();
+        var oldGroups = SignalGroups.ToList();
+        var oldXcp = XcpWatchedObjects.ToList();
+        var oldDbc = _dbcService.Current;
+
         // 纯集合 swap：DetachAll 只移除引用，ReplaceAll 只替换引用——零 load/unload。
         var entries = staging.Registry.DetachAll();
         staging.MarkDetached();
         IReadOnlyList<ITraceViewerService> old = Array.Empty<ITraceViewerService>();
+        var committed = false;
+        LastCommitRolledBackForTest = false;
+        LastCommitRollbackDisposedForTest = 0;
         try
         {
             old = _registry.ReplaceAll(entries);
@@ -404,19 +427,67 @@ public sealed partial class TraceSessionService : ObservableObject, ITraceSessio
 
             MasterSourceId = staging.MigratedMasterSourceId;
             GlobalCanIdFilter = staging.GlobalCanIdFilter;
-            WatchedSignals.Clear();
-            foreach (var row in staging.WatchedSignals) WatchedSignals.Add(row);
-            SignalGroups.Clear();
-            foreach (var group in staging.SignalGroups) SignalGroups.Add(group);
-            XcpWatchedObjects.Clear();
-            foreach (var row in staging.XcpWatch) XcpWatchedObjects.Add(row);
+            ResetCollection(WatchedSignals, staging.WatchedSignals);
+            ResetCollection(SignalGroups, staging.SignalGroups);
+            ResetCollection(XcpWatchedObjects, staging.XcpWatch);
             staging.MarkCommitted();
             SessionRestored?.Invoke();
+            committed = true;
+        }
+        catch (Exception commitError)
+        {
+            try
+            {
+                // 回滚：把 live registry 换回旧条目并恢复旧会话状态；本次换入的
+                // 新条目从 live 摘除后立即释放，绝不与旧集合混用。
+                var newEntries = _registry.ReplaceAll(oldEntries);
+                _dbcService.AdoptForWorkspace(oldDbc);
+                MasterSourceId = oldMaster;
+                GlobalCanIdFilter = oldFilter;
+                ResetCollection(WatchedSignals, oldWatched);
+                ResetCollection(SignalGroups, oldGroups);
+                ResetCollection(XcpWatchedObjects, oldXcp);
+                var disposed = 0;
+                foreach (var service in newEntries)
+                {
+                    if (service is IDisposable disposable)
+                    {
+                        disposable.Dispose();
+                        disposed++;
+                    }
+                }
+
+                LastCommitRollbackDisposedForTest = disposed;
+                LastCommitRolledBackForTest = true;
+                _logger.LogWarning(
+                    commitError, "trace session commit failed; rolled back to previous session");
+            }
+            catch (Exception rollbackError)
+            {
+                // 回滚失败：保持部分恢复状态并同时上报两个异常；不得吞掉原 commit 异常。
+                _logger.LogError(
+                    rollbackError,
+                    "trace session commit rollback failed; partial state remains");
+            }
+
+            throw;
         }
         finally
         {
-            foreach (var service in old) (service as IDisposable)?.Dispose();
+            // 旧服务只能在成功提交或成功回滚之后释放；失败回滚时保持原样。
+            if (committed)
+            {
+                foreach (var service in old) (service as IDisposable)?.Dispose();
+            }
         }
+    }
+
+    /// <summary>原地替换集合内容（staging 状态提交/回滚共用）。</summary>
+    private static void ResetCollection<T>(
+        ObservableCollection<T> target, IReadOnlyList<T> items)
+    {
+        target.Clear();
+        foreach (var item in items) target.Add(item);
     }
 
     /// <inheritdoc />

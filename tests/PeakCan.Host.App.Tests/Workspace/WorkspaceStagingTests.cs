@@ -1,11 +1,15 @@
 using System.IO;
+using System.Text.Json.Nodes;
 using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 using PeakCan.Host.App.Services;
 using PeakCan.Host.App.Services.Trace;
 using PeakCan.Host.App.ViewModels;
+using PeakCan.Host.App.Workspace.Docking;
+using PeakCan.Host.App.Workspace.Layout;
 using PeakCan.Host.App.Workspace.Recovery;
+using PeakCan.Host.App.Workspace.Registry;
 using PeakCan.HIL.Core;
 using PeakCan.Host.Core.Replay;
 using PeakCan.Host.Core.Services;
@@ -426,6 +430,116 @@ public sealed class WorkspaceStagingTests : IDisposable
         newService.Received().EndTimestamp = null;
         newService.Received().CanIdFilter = null;
         staging.Dispose();
+    }
+
+    [Fact]
+    public async Task Commit_Swap_Failure_Leaves_No_Half_State()
+    {
+        var oldAsc = Asc("old.asc");
+        var newAsc = Asc("new.asc");
+        var liveRegistry = new TraceSessionRegistry(
+            Substitute.For<ITracePalette>(), NullLoggerFactory.Instance);
+        var (service, library, _) = MakeService(liveRegistry);
+
+        // 预置一个真实旧会话：旧源 + master/watch/group/filter 全非空。
+        var oldBundle = Path.Combine(_dir, "old.tmtrace");
+        library.Save(Bundle(oldAsc, "bundle-old"), oldBundle);
+        var oldStaging = await service.StageSessionAsync(oldBundle);
+        service.CommitStaged(oldStaging);
+
+        var oldSourceIds = service.Sources.Select(s => s.SourceId).ToList();
+        oldSourceIds.Should().ContainSingle("fixture 必须真的建立旧会话");
+        var oldMaster = service.MasterSourceId;
+        oldMaster.Should().NotBeNull();
+        var oldWatched = service.WatchedSignals.Select(w => w.SignalKey).ToList();
+        var oldGroups = service.SignalGroups.Select(g => g.Id).ToList();
+        var oldFilter = service.GlobalCanIdFilter;
+        oldWatched.Should().NotBeEmpty();
+        oldGroups.Should().NotBeEmpty();
+
+        // 新 bundle + 工作区文档（资源指纹合法 → 计划无需决策，直接 staging）。
+        var newBundle = Path.Combine(_dir, "new.tmtrace");
+        library.Save(Bundle(newAsc, "bundle-new"), newBundle);
+        var hasher = new Sha256WorkspaceContentHasher();
+        var fingerprint = await hasher.ComputeAsync(newBundle);
+        var workspacePath = Path.Combine(_dir, "half-state.pcworkspace.json");
+        var document = new WorkspaceDocument(
+            1, "half-state", null,
+            [
+                new WorkspaceViewEntry(
+                    "trace", "trace", WorkspaceLifecycle.Visible, new JsonObject(), null),
+                new WorkspaceViewEntry(
+                    "traceviewer", "traceviewer", WorkspaceLifecycle.Visible,
+                    new JsonObject(), null),
+            ],
+            new WorkspaceDockTree(
+                DockNodeJson.Write(new DockTabs(["trace", "traceviewer"], 0)),
+                "trace", [], null),
+            null,
+            new JsonArray(new JsonObject
+            {
+                ["id"] = "r1", ["kind"] = "tmtrace", ["path"] = newBundle,
+                ["pathKind"] = "absolute", ["fingerprint"] = fingerprint,
+            }),
+            new JsonArray(new JsonObject
+            {
+                ["resourceId"] = "r1", ["viewInstance"] = "traceviewer",
+                ["sourceDomain"] = "TraceViewer",
+                ["persistedSourceId"] = "src:11111111-1111-1111-1111-111111111111",
+                ["bundleSourceId"] = "bundle-new",
+            }),
+            null, null, new JsonArray(), new JsonObject(), null, null);
+        var store = new WorkspaceStore(new WorkspaceFileStore());
+        store.Save(document, workspacePath).Ok.Should().BeTrue();
+        var before = File.ReadAllBytes(workspacePath);
+
+        var shell = new TestWorkspaceShellAdapter();
+        shell.Views.AddRange([
+            new WorkspaceLiveView("trace", "trace", ViewInstanceState.Visible),
+            new WorkspaceLiveView("traceviewer", "traceviewer", ViewInstanceState.Visible),
+        ]);
+        var coordinator = new WorkspaceCoordinator(
+            store, new ImmediateLoader(store), new WorkspaceViewRegistry(),
+            new WorkspaceViewStateCodecRegistry(), new WorkspaceSession(), shell,
+            new AlwaysSavePrompt(), new RecordingRecent(),
+            NullLogger<WorkspaceCoordinator>.Instance,
+            new WorkspaceRecoveryHost(service, MakeReplay(), library, hasher),
+            new NeverAskedChoicePrompt(), hasher);
+
+        // swap 后、状态提交前抛异常：必须回滚而不是留下“新源 + 旧 master/watch”。
+        service.AfterCommitSourcesForTest =
+            () => throw new InvalidOperationException("post-swap state boom");
+
+        var result = await coordinator.OpenAsync(workspacePath, null);
+
+        result.Ok.Should().BeFalse();
+        result.Message.Should().Contain("部分恢复");
+        result.Warnings.Should().Contain("CommitFailed");
+        coordinator.Session.CurrentPath.Should().BeNull();
+        coordinator.Session.IsDirty.Should().BeTrue();
+        coordinator.IsPartialRestore.Should().BeTrue();
+        File.ReadAllBytes(workspacePath).Should().Equal(before,
+            "提交失败不得改写原工作区文件");
+
+        // 回滚后 live 会话逐项等于操作前快照，且旧服务未提前释放。
+        service.LastCommitRolledBackForTest.Should().BeTrue(
+            "post-swap 失败必须走成功回滚分支");
+        service.LastCommitRollbackDisposedForTest.Should().Be(1,
+            "回滚必须释放本次换入的 staging 新源且只释放一次");
+        service.Sources.Select(s => s.SourceId).Should().Equal(oldSourceIds,
+            "不得残留新源");
+        service.MasterSourceId.Should().Be(oldMaster);
+        service.GlobalCanIdFilter.Should().Be(oldFilter);
+        service.WatchedSignals.Select(w => w.SignalKey).Should().Equal(oldWatched);
+        service.SignalGroups.Select(g => g.Id).Should().Equal(oldGroups);
+        liveRegistry.GetFrames(oldSourceIds[0]).Should().NotBeEmpty(
+            "旧源必须仍在 live registry 中可用，不能被回滚提前释放");
+    }
+
+    private sealed class NeverAskedChoicePrompt : IWorkspaceResourceChoicePrompt
+    {
+        public WorkspaceResourceChoiceResult Ask(WorkspaceRestorePlan plan, System.Windows.Window? owner)
+            => throw new InvalidOperationException("plan must not require decisions");
     }
 
     private sealed class SpyRegistry(ITraceSessionRegistry inner) : ITraceSessionRegistry

@@ -20,8 +20,24 @@ namespace PeakCan.Host.App.Tests.Workspace;
 /// 构造验证，绝不显示真实窗口或系统文件对话框。
 /// </summary>
 [Collection(WpfAppTestCollection.Name)]
-public sealed class WorkspaceResourceChoiceTests
+public sealed class WorkspaceResourceChoiceTests : IDisposable
 {
+    private readonly List<string> _tempDirs = [];
+
+    public void Dispose()
+    {
+        foreach (var dir in _tempDirs)
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    private string TempDir()
+    {
+        var dir = Directory.CreateTempSubdirectory().FullName;
+        _tempDirs.Add(dir);
+        return dir;
+    }
     [Fact]
     public void FakePrompt_Returns_Decisions_And_Cancel_Is_Structured()
     {
@@ -60,7 +76,9 @@ public sealed class WorkspaceResourceChoiceTests
                     new WorkspaceBindingStatus(
                         Binding("Replay", "src:22222222-2222-2222-2222-222222222222"),
                         WorkspaceLocatorOutcome.Matched, "run-a", []),
-                ]);
+                ],
+                [new WorkspaceAffectedView(
+                    "traceviewer", ["healthy"], ["binding:TraceViewer:src:11111111-1111-1111-1111-111111111111"])]);
 
             var dialog = new WorkspaceResourceChoiceDialog(plan);
 
@@ -79,21 +97,35 @@ public sealed class WorkspaceResourceChoiceTests
 
             dialog.BindingRows.Should().HaveCount(2);
             dialog.BindingRows[0].HasChoice.Should().BeTrue();
-            dialog.BindingRows[0].SelectedCandidate.Should().Be("run-a");
+            dialog.BindingRows[0].SelectedOption.Should().Be(
+                WorkspaceResourceChoiceDialog.NoSelectionOption,
+                "Choice 绑定不得自动选中第一个候选源");
+            dialog.BindingRows[0].SelectedCandidate.Should().BeNull();
+            dialog.ValidateBindingChoices(out var validationMessage).Should().BeFalse(
+                "未选择的 Choice 绑定必须阻止“打开”");
+            validationMessage.Should().Contain(dialog.BindingRows[0].Title);
+            dialog.CollectBindingDecisions().Should().BeEmpty(
+                "未显式选择时不得产生任意绑定决策");
             dialog.BindingRows[1].HasChoice.Should().BeFalse(
                 "只有 Choice 且有候选的 binding 才让用户选择运行时源");
+
+            dialog.AffectedViewRows.Should().ContainSingle()
+                .Which.Title.Should().Be("traceviewer");
+            dialog.AffectedViewRows[0].DetailText.Should().Contain("healthy");
 
             dialog.SelectResourceOption(
                 dialog.ResourceRows[0], WorkspaceResourceChoiceDialog.RelocateOption,
                 () => "new.asc");
+            dialog.BindingRows[0].SelectedOption = "run-b";
 
+            dialog.ValidateBindingChoices(out _).Should().BeTrue();
             dialog.CollectResourceDecisions().Should().ContainSingle().Which.Should().Be(
                 new WorkspaceResourceDecision(
                     "missing", WorkspaceDecisionKind.Relocate, "new.asc"));
             dialog.CollectBindingDecisions().Should().ContainSingle().Which.Should().Be(
                 new WorkspaceBindingDecision(
                     "binding:TraceViewer:src:11111111-1111-1111-1111-111111111111",
-                    WorkspaceDecisionKind.UseNew, "run-a"));
+                    WorkspaceDecisionKind.UseNew, "run-b"));
         });
     }
 
@@ -116,6 +148,8 @@ public sealed class WorkspaceResourceChoiceTests
             row.SelectedOption.Should().Be(WorkspaceResourceChoiceDialog.SkipOption,
                 "取消文件对话框必须退回跳过");
             row.NewPath.Should().BeNull();
+            dialog.StatusMessage.Should().Contain("已取消",
+                "取消必须在对话框状态行可见，不能静默");
             dialog.CollectResourceDecisions().Should().ContainSingle()
                 .Which.Kind.Should().Be(WorkspaceDecisionKind.Skip);
 
@@ -126,6 +160,8 @@ public sealed class WorkspaceResourceChoiceTests
             row.SelectedOption.Should().Be(WorkspaceResourceChoiceDialog.SkipOption,
                 "文件选择器异常不得冒泡，Relocate 不得停留在无路径状态");
             row.NewPath.Should().BeNull();
+            dialog.StatusMessage.Should().Contain("文件选择失败")
+                .And.Contain("picker boom", "异常原因必须在状态行可见");
         });
     }
 
@@ -134,27 +170,54 @@ public sealed class WorkspaceResourceChoiceTests
     {
         WorkspaceFileOffscreenTests.RunSta(() =>
         {
-            var target = Path.Combine(
-                Directory.CreateTempSubdirectory().FullName, "new.pcworkspace.json");
+            var dir = TempDir();
+            var target = Path.Combine(dir, "new.pcworkspace.json");
+            var ascPath = Path.Combine(dir, "trace.asc");
+            File.WriteAllText(ascPath, "payload");
+            var host = new RecordingRecoveryHost(ascPath);
             var dialogs = Substitute.For<IFileDialogService>();
             dialogs.ShowSaveDialog(
                     Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<string?>())
                 .Returns(target);
             var vm = AppShellViewModelTests.NewVm(shellDialogs: dialogs);
-            var shell = WorkspaceFileOffscreenTests.NewShell(out _, vm: vm);
+            var shell = WorkspaceFileOffscreenTests.NewShell(
+                out _, vm: vm, recoveryHost: host,
+                contentHasher: new Sha256WorkspaceContentHasher());
             try
             {
                 WorkspaceFileOffscreenTests.ShowShellForTest(shell);
+                // 用最小底座保留视图条目（binding 的 viewInstance 必须存在于
+                // document.views，否则保存会按“已关闭视图”修剪掉 binding）。
+                shell.WorkspaceCoordinator!.SetCurrentDocumentForTest(
+                    DocumentWithState("""{"zoom":1}"""),
+                    Path.Combine(dir, "base.pcworkspace.json"));
 
                 vm.SaveWorkspaceAsCommand.Execute(null);
                 PumpUntil(() => string.Equals(
-                    vm.WorkspacePath, target, StringComparison.Ordinal));
+                    vm.WorkspacePath, target, StringComparison.Ordinal)
+                    && host.CaptureCalls > 0);
 
                 vm.WorkspacePath.Should().Be(target);
                 shell.WorkspaceCoordinator!.Session.CurrentPath.Should().Be(target);
                 File.Exists(target).Should().BeTrue(
                     "SaveAs 命令必须真正走异步保存管线写盘");
                 vm.StatusMessage.Should().Contain("另存为");
+
+                // 回归保护：同步 Save/SaveAs 不会捕获 live 投影；这里必须出现
+                // 由 fake recovery host 提供的资源与绑定条目。
+                host.CaptureCalls.Should().BeGreaterThan(0,
+                    "SaveAs 必须调用异步捕获入口");
+                var reloaded = new WorkspaceStore(new WorkspaceFileStore())
+                    .Load(target).Document!;
+                var resource = reloaded.Resources.Should().ContainSingle().Subject;
+                var storedPath = resource["path"]!.GetValue<string>();
+                Path.GetFullPath(Path.Combine(dir, storedPath)).Should()
+                    .Be(Path.GetFullPath(ascPath), "资源必须指向 live 源");
+                var binding = reloaded.SessionBindings.Should().ContainSingle().Subject;
+                binding["sourceDomain"]!.GetValue<string>().Should().Be("TraceViewer");
+                binding["resourceId"]!.GetValue<string>().Should()
+                    .Be(resource["id"]!.GetValue<string>());
+                binding["persistedSourceId"]!.GetValue<string>().Should().StartWith("src:");
             }
             finally
             {
@@ -168,10 +231,15 @@ public sealed class WorkspaceResourceChoiceTests
     {
         WorkspaceFileOffscreenTests.RunSta(() =>
         {
-            var path = Path.Combine(
-                Directory.CreateTempSubdirectory().FullName, "named.pcworkspace.json");
+            var dir = TempDir();
+            var path = Path.Combine(dir, "named.pcworkspace.json");
+            var ascPath = Path.Combine(dir, "trace.asc");
+            File.WriteAllText(ascPath, "payload");
+            var host = new RecordingRecoveryHost(ascPath);
             var vm = AppShellViewModelTests.NewVm();
-            var shell = WorkspaceFileOffscreenTests.NewShell(out _, vm: vm);
+            var shell = WorkspaceFileOffscreenTests.NewShell(
+                out _, vm: vm, recoveryHost: host,
+                contentHasher: new Sha256WorkspaceContentHasher());
             try
             {
                 WorkspaceFileOffscreenTests.ShowShellForTest(shell);
@@ -180,11 +248,24 @@ public sealed class WorkspaceResourceChoiceTests
                 vm.SetWorkspacePath(path);
 
                 vm.SaveWorkspaceCommand.Execute(null);
-                PumpUntil(() => File.Exists(path));
+                PumpUntil(() => File.Exists(path) && host.CaptureCalls > 0);
 
                 File.Exists(path).Should().BeTrue(
                     "已命名工作区的 Save 命令必须走异步保存管线");
                 vm.StatusMessage.Should().Contain("工作区已保存");
+                host.CaptureCalls.Should().BeGreaterThan(0,
+                    "Save 必须调用异步捕获入口");
+
+                var reloaded = new WorkspaceStore(new WorkspaceFileStore())
+                    .Load(path).Document!;
+                var resource = reloaded.Resources.Should().ContainSingle().Subject;
+                Path.GetFullPath(Path.Combine(
+                        dir, resource["path"]!.GetValue<string>())).Should()
+                    .Be(Path.GetFullPath(ascPath));
+                var binding = reloaded.SessionBindings.Should().ContainSingle().Subject;
+                binding["resourceId"]!.GetValue<string>().Should()
+                    .Be(resource["id"]!.GetValue<string>());
+                binding["persistedSourceId"]!.GetValue<string>().Should().StartWith("src:");
             }
             finally
             {
@@ -195,8 +276,9 @@ public sealed class WorkspaceResourceChoiceTests
 
     private static WorkspaceRestorePlan Plan(
         IReadOnlyList<WorkspaceResourceStatus> resources,
-        IReadOnlyList<WorkspaceBindingStatus> bindings)
-        => new(resources, bindings, [], []);
+        IReadOnlyList<WorkspaceBindingStatus> bindings,
+        IReadOnlyList<WorkspaceAffectedView>? affected = null)
+        => new(resources, bindings, affected ?? [], []);
 
     private static WorkspaceSessionBinding Binding(string domain, string persistedId)
         => new(
@@ -219,5 +301,39 @@ public sealed class WorkspaceResourceChoiceTests
     {
         public WorkspaceResourceChoiceResult Ask(WorkspaceRestorePlan plan, Window? owner)
             => result;
+    }
+
+    /// <summary>
+    /// 保存投影用替身：只实现 <see cref="IWorkspaceRecoveryHost.CaptureLiveSourcesAsync"/>。
+    /// 打开/staging 不属于本测试范围，调用即失败。ViewInstance 用默认壳里真实存在的
+    /// “trace”，避免保存时绑定因引用不存在的视图被修剪。
+    /// </summary>
+    private sealed class RecordingRecoveryHost(string livePath) : IWorkspaceRecoveryHost
+    {
+        public int CaptureCalls { get; private set; }
+
+        public Task<WorkspaceRecoveryInspection> InspectAsync(
+            WorkspaceResourceParseResult parsed, string workspacePath, CancellationToken ct)
+            => throw new NotSupportedException("open is not used by save wiring tests");
+
+        public Task<WorkspaceStagedSession> StageAsync(
+            WorkspaceRecoveryInspection inspection, WorkspaceRestorePlan plan,
+            WorkspaceDecisionSet decisions, CancellationToken ct)
+            => throw new NotSupportedException("open is not used by save wiring tests");
+
+        public void Commit(WorkspaceStagedSession staged)
+            => throw new NotSupportedException("open is not used by save wiring tests");
+
+        public void Discard(WorkspaceStagedSession staged) { }
+
+        public Task<IReadOnlyList<WorkspaceLiveSource>> CaptureLiveSourcesAsync(
+            CancellationToken ct)
+        {
+            CaptureCalls++;
+            return Task.FromResult<IReadOnlyList<WorkspaceLiveSource>>([
+                new(WorkspaceSourceDomain.TraceViewer, "trace", "runtime-1", null,
+                    "sha256:" + new string('a', 64), 0, "Trace", null, livePath),
+            ]);
+        }
     }
 }
