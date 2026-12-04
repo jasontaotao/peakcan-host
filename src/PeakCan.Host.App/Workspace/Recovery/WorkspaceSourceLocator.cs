@@ -1,15 +1,22 @@
 namespace PeakCan.Host.App.Workspace.Recovery;
 
+/// <summary>恢复时可参与匹配的一个运行时源；<see cref="Index"/> 仅作提示，不能单独决定匹配。</summary>
 public sealed record WorkspaceLocatorCandidate(
     string RuntimeSourceId, string? BundleSourceId, string? Fingerprint, int Index);
 
+/// <summary>定位结果：唯一命中、需要用户选择、或无法解析。</summary>
 public enum WorkspaceLocatorOutcome { Matched, Choice, Unresolved }
 
+/// <summary>定位结果。<see cref="CandidateIds"/> 在 <see cref="WorkspaceLocatorOutcome.Choice"/> 时非空。</summary>
 public sealed record WorkspaceLocatorResult(
     WorkspaceLocatorOutcome Outcome, string? RuntimeSourceId, IReadOnlyList<string> CandidateIds);
 
 public static class WorkspaceSourceLocator
 {
+    /// <summary>
+    /// 按 bundleSourceId → sourceFingerprint → sourceIndexHint 的顺序定位运行时源。
+    /// index 仅是提示，不能单独决定匹配；bundleSourceId 命中但指纹冲突时不回退到其它源。
+    /// </summary>
     public static WorkspaceLocatorResult Locate(
         WorkspaceSessionBinding binding, IReadOnlyList<WorkspaceLocatorCandidate> candidates)
     {
@@ -43,6 +50,9 @@ public static class WorkspaceSourceLocator
             if (byFp.Count > 1) return Choice(byFp.Select(c => c.RuntimeSourceId).ToList());
         }
 
+        // 对应 spec §4.2 step 3。该分支在结构上不可达：绑定指纹非空时，
+        // step 2 已穷尽所有同指纹候选并在命中/歧义处返回；绑定指纹为空时，
+        // index 单独不足以确认匹配。保留此分支以维持 spec 的可追溯性。
         if (binding.SourceIndexHint is { } hint && !string.IsNullOrEmpty(binding.SourceFingerprint))
         {
             var atIndex = candidates.FirstOrDefault(c => c.Index == hint

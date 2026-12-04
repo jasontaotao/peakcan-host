@@ -24,6 +24,7 @@ public sealed class WorkspaceSourceLocatorTests
     {
         { "id-unique", Binding("A", null), [Candidate("rA", "A", null)], WorkspaceLocatorOutcome.Matched, "rA" },
         { "id-then-fp", Binding("X", Fp1), [Candidate("rA", "A", Fp1), Candidate("rB", "X", Fp1)], WorkspaceLocatorOutcome.Matched, "rB" },
+        { "id-miss-fp-fallback", Binding("Y", Fp1), [Candidate("rA", "A", Fp1), Candidate("rB", "B", Fp2)], WorkspaceLocatorOutcome.Matched, "rA" },
         { "id-conflict-no-fallback", Binding("X", Fp1), [Candidate("rP", "X", Fp2), Candidate("rB", "B", Fp1)], WorkspaceLocatorOutcome.Choice, null },
         { "id-ambiguous-both-fp", Binding("A", Fp1), [Candidate("rA", "A", Fp1), Candidate("rC", "A", Fp1)], WorkspaceLocatorOutcome.Choice, null },
         { "fp-only-unique", Binding(null, Fp1), [Candidate("rA", "A", Fp1), Candidate("rB", "B", Fp2)], WorkspaceLocatorOutcome.Matched, "rA" },
@@ -45,5 +46,13 @@ public sealed class WorkspaceSourceLocatorTests
         result.RuntimeSourceId.Should().Be(expectedId, because);
         if (expected == WorkspaceLocatorOutcome.Choice)
             result.CandidateIds.Should().NotBeEmpty(because);
+
+        // 无回退不变量：bundleSourceId 命中但指纹冲突时，候选列表必须只含
+        // ID 命中的 rP，绝不能混入指纹匹配的 rB。
+        if (because == "id-conflict-no-fallback")
+        {
+            result.CandidateIds.Should().Contain("rP", because);
+            result.CandidateIds.Should().NotContain("rB", because);
+        }
     }
 }
