@@ -1161,6 +1161,110 @@ public sealed class WorkspaceCoordinatorTests
         coordinator.State.Should().Be(WorkspaceOperation.Idle);
         session.IsDirty.Should().BeTrue();
     }
+
+    // ---------- Task 11 review round 1: 钩子异常不得悬挂 attempt ----------
+
+    [Fact]
+    public void Throwing_ExitRisk_Hook_Cancels_Close_And_Can_Retry()
+    {
+        var (coordinator, _, session, path) = NewCoordinator();
+        session.SetWorkspace(path);
+        session.MarkDirty();
+
+        var first = coordinator.HandleClosing(null, new WorkspaceClosingHooks(
+            () => throw new InvalidOperationException("risk boom"),
+            () => true, () => { }));
+
+        first.Should().Be(WorkspaceClosingDecision.Stay);
+        coordinator.State.Should().Be(WorkspaceOperation.Idle, "异常也必须释放 attempt");
+        session.IsDirty.Should().BeTrue();
+        File.Exists(path).Should().BeFalse("取消不得写 workspace");
+
+        var retried = coordinator.HandleClosing(null, new WorkspaceClosingHooks(
+            () => true, () => true, () => { }));
+
+        retried.Should().Be(WorkspaceClosingDecision.Exit, "异常取消后不得留下悬挂 attempt");
+    }
+
+    [Fact]
+    public void Throwing_ScriptDraft_Hook_Cancels_Close_And_Can_Retry()
+    {
+        var (coordinator, _, session, path) = NewCoordinator();
+        session.SetWorkspace(path);
+        session.MarkDirty();
+
+        var first = coordinator.HandleClosing(null, new WorkspaceClosingHooks(
+            () => true,
+            () => throw new InvalidOperationException("draft boom"),
+            () => { }));
+
+        first.Should().Be(WorkspaceClosingDecision.Stay);
+        coordinator.State.Should().Be(WorkspaceOperation.Idle, "异常也必须释放 attempt");
+        session.IsDirty.Should().BeTrue();
+        File.Exists(path).Should().BeFalse("取消不得写 workspace");
+
+        var retried = coordinator.HandleClosing(null, new WorkspaceClosingHooks(
+            () => true, () => true, () => { }));
+
+        retried.Should().Be(WorkspaceClosingDecision.Exit, "异常取消后不得留下悬挂 attempt");
+    }
+
+    [Fact]
+    public void Throwing_ClosePrompt_Cancels_Close_And_Can_Retry()
+    {
+        var (coordinator, _, session, path) = NewCoordinator();
+        session.SetWorkspace(path);
+        session.MarkDirty();
+        coordinator = coordinator.WithClosePrompt(new ThrowOnceClosePrompt(WorkspaceCloseChoice.Discard));
+
+        var first = coordinator.HandleClosing(null, new WorkspaceClosingHooks(
+            () => true, () => true, () => { }));
+
+        first.Should().Be(WorkspaceClosingDecision.Stay);
+        coordinator.State.Should().Be(WorkspaceOperation.Idle, "prompt 异常按取消处理并释放 attempt");
+        session.IsDirty.Should().BeTrue();
+        File.Exists(path).Should().BeFalse("取消不得写 workspace");
+
+        var retried = coordinator.HandleClosing(null, new WorkspaceClosingHooks(
+            () => true, () => true, () => { }));
+
+        retried.Should().Be(WorkspaceClosingDecision.Exit, "prompt 异常后不得留下悬挂 attempt");
+        File.Exists(path).Should().BeFalse("重试选择 Discard，仍不得写 workspace");
+    }
+
+    // ---------- Task 11 review round 1: Closing 保存子阶段的取消窗口 ----------
+
+    [Fact]
+    public void Cancelled_Closing_Save_Leaves_CurrentDocument_And_Session_Untouched()
+    {
+        var (coordinator, shell, session, path) = NewCoordinator();
+        coordinator = coordinator.WithClosePrompt(new ScriptedClosePrompt(WorkspaceCloseChoice.Save));
+        var document = DocumentWithState("""{"zoom":7}""");
+        coordinator.SetCurrentDocumentForTest(document, path);
+        session.MarkDirty();
+        var revision = session.Revision;
+        var before = coordinator.CurrentDocument;
+
+        // Capture 在 BuildDocument 内、_store.Save 之前执行；此时取消 attempt token，
+        // 只有 SaveCore 的写盘前 token 检查能阻止文件写入与身份清脏。
+        shell.Capture = () =>
+        {
+            coordinator.CancelClosingForTest();
+            return new WorkspaceDockTree(null, null, [], null);
+        };
+
+        var decision = coordinator.HandleClosing(null, new WorkspaceClosingHooks(
+            () => true, () => true, () => { }));
+
+        decision.Should().Be(WorkspaceClosingDecision.Stay, "Closing 保存子阶段取消必须取消关闭");
+        coordinator.State.Should().Be(WorkspaceOperation.Idle);
+        coordinator.ClosingTokenForTest.Should().BeNull("取消后不得留下悬挂 attempt");
+        session.IsDirty.Should().BeTrue("取消的保存不得清脏");
+        session.Revision.Should().Be(revision, "取消的保存不得推进会话代数");
+        session.CurrentPath.Should().Be(path, "取消的保存不得改变身份");
+        coordinator.CurrentDocument.Should().BeSameAs(before, "取消的保存不得替换内存底座");
+        File.Exists(path).Should().BeFalse("取消的保存不得写盘");
+    }
 }
 
 /// <summary>测试用三向提示：固定返回指定选择，并可记录询问时机。</summary>
@@ -1172,4 +1276,15 @@ internal sealed class ScriptedClosePrompt(
         onAsk?.Invoke();
         return choice;
     }
+}
+
+/// <summary>首次询问抛异常、之后固定返回选择；用于验证提示异常后仍能重新关闭。</summary>
+internal sealed class ThrowOnceClosePrompt(WorkspaceCloseChoice then) : IWorkspaceClosePrompt
+{
+    private int _calls;
+
+    public WorkspaceCloseChoice Ask(string title, string message, Window? owner)
+        => ++_calls == 1
+            ? throw new InvalidOperationException("prompt boom")
+            : then;
 }

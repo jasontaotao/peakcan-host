@@ -405,13 +405,38 @@ public sealed class WorkspaceCoordinator
         _closingAttempt = attempt;
         State = WorkspaceOperation.Closing;
 
-        if (!hooks.ConfirmExitRisks())
+        bool risksConfirmed;
+        try
+        {
+            risksConfirmed = hooks.ConfirmExitRisks();
+        }
+        catch (Exception ex)
+        {
+            // 现有退出风险钩子异常按“取消关闭”处理，不能让异常把 attempt 悬挂在 Closing。
+            _logger.LogWarning(ex, "exit risk confirmation failed; cancelling close");
+            EndClosingAttempt(attempt);
+            return WorkspaceClosingDecision.Stay;
+        }
+
+        if (!risksConfirmed)
         {
             EndClosingAttempt(attempt);
             return WorkspaceClosingDecision.Stay;
         }
 
-        if (!hooks.FlushScriptDraft())
+        bool draftFlushed;
+        try
+        {
+            draftFlushed = hooks.FlushScriptDraft();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "script draft flush failed; cancelling close");
+            EndClosingAttempt(attempt);
+            return WorkspaceClosingDecision.Stay;
+        }
+
+        if (!draftFlushed)
         {
             EndClosingAttempt(attempt);
             return WorkspaceClosingDecision.Stay;
@@ -419,8 +444,20 @@ public sealed class WorkspaceCoordinator
 
         if (_session.IsDirty)
         {
-            var choice = _closePrompt.Ask(
-                "保存工作区", "工作区有未保存的布局修改。\n\n保存 / 放弃 / 取消？", owner);
+            WorkspaceCloseChoice choice;
+            try
+            {
+                choice = _closePrompt.Ask(
+                    "保存工作区", "工作区有未保存的布局修改。\n\n保存 / 放弃 / 取消？", owner);
+            }
+            catch (Exception ex)
+            {
+                // 三向提示本身异常拿不到用户选择，按 Cancel 处理并释放 attempt。
+                _logger.LogWarning(ex, "workspace close prompt failed; treating as cancel");
+                EndClosingAttempt(attempt);
+                return WorkspaceClosingDecision.Stay;
+            }
+
             if (choice == WorkspaceCloseChoice.Cancel)
             {
                 EndClosingAttempt(attempt);
@@ -1280,6 +1317,12 @@ public sealed class WorkspaceCoordinator
             prompt, _recent, _logger);
 
     internal void CancelActiveOperationForTest() => _activeToken?.Cancel();
+
+    /// <summary>当前关闭 attempt 的 token；无进行中的关闭时为 null。</summary>
+    internal WorkspaceOperationToken? ClosingTokenForTest => _closingAttempt?.Token;
+
+    /// <summary>模拟关闭 attempt 在保存子阶段被取消（覆盖 Closing 内的取消窗口）。</summary>
+    internal void CancelClosingForTest() => _closingAttempt?.Token.Cancel();
 
     internal void SetCurrentDocumentForTest(WorkspaceDocument document, string path)
     {
