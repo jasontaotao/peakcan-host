@@ -1,10 +1,15 @@
 namespace PeakCan.Host.App.Workspace.Recovery;
 
 /// <summary>恢复/绑定过程中由视图上报的一个运行时源；稳定身份匹配只使用 Domain、BundleSourceId 与 Fingerprint。</summary>
+/// <param name="ResourceId">
+/// bundle 加载源所属的工作区资源 id（如恢复成功的 <c>.tmtrace</c> 资源）。
+/// raw ASC/BLF 为 null：它们照旧按路径派生资源。保存投影只在该 id 于原始
+/// 文档中存在时才复用原资源条目，绝不凭空创造悬空引用。
+/// </param>
 public sealed record WorkspaceLiveSource(
     WorkspaceSourceDomain Domain, string ViewInstance, string RuntimeSourceId,
     string? BundleSourceId, string? Fingerprint, int Index, string? DisplayName,
-    string? SignalKey, string? Path);
+    string? SignalKey, string? Path, string? ResourceId = null);
 
 /// <summary>
 /// 分配结果。<see cref="RuntimeSourceIds"/> 的键是

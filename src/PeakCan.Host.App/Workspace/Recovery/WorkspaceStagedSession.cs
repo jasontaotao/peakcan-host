@@ -38,6 +38,17 @@ public sealed class WorkspaceStagedSession : IDisposable
     /// <summary>本次 staging 真正恢复成功的 binding key（同 Key 口径）。</summary>
     public IReadOnlyList<string> RestoredBindingKeys { get; }
 
+    /// <summary>
+    /// 本次 Trace staging 来自 bundle 时，bundle 对应的资源 id；raw 源或未
+    /// stage Trace 时为 null。Commit 成功后宿主据此给 live 源打资源身份。
+    /// </summary>
+    internal string? TraceBundleResourceId { get; init; }
+
+    /// <summary>
+    /// 本次 Replay staging 来自 bundle 时的资源 id；raw 文件为 null。
+    /// </summary>
+    internal string? ReplayBundleResourceId { get; init; }
+
     public void Dispose()
     {
         Trace?.Dispose();

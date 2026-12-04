@@ -658,9 +658,12 @@ public sealed class WorkspaceCoordinator
 
     /// <summary>
     /// 把 live 运行时源投影成 resources[]/sessionBindings[] 并写入 overlay。
-    /// 只在异步保存路径调用；同步保存（9a/退出收尾）保持原有底座。
+    /// 异步保存（SaveCoreAsync/SaveAsCoreAsync）与同步关闭保存（SaveCore，
+    /// 有 recovery host 时）共用；无恢复宿主的 9a 文档不走投影。
     /// <paramref name="workspacePath"/> 是相对路径基准（即文档当前/旧位置）；SaveAs 时
     /// 由 <see cref="WorkspaceStore.SaveAs"/> 统一重写到目标目录，这里不得提前按目标投影。
+    /// 方法只做纯内存投影，内部 await 使用 ConfigureAwait(false)，因此同步保存可在
+    /// UI 线程上安全阻塞等待。
     /// </summary>
     private async Task CaptureLiveProjectionAsync(string? workspacePath, CancellationToken ct)
     {
@@ -922,6 +925,9 @@ public sealed class WorkspaceCoordinator
             var migrationApplied = false;
             var locatorApplied = false;
             var bindingChoiceApplied = false;
+            // UseAsNew 迁移后的 binding key 映射（OldKey → 新 Key）。staging 的
+            // restored 记账使用迁移前的 key，写入协调器状态前必须重映射。
+            Dictionary<string, string>? bindingKeyRemap = null;
 
             if (load.Document.Resources.Count > 0 || load.Document.SessionBindings.Count > 0)
             {
@@ -1054,6 +1060,8 @@ public sealed class WorkspaceCoordinator
                     // commit 之后：teardown 失败不得改动旧会话的 dirty/Revision。
                     if (migration is { Bindings.Count: > 0 })
                     {
+                        bindingKeyRemap = migration.Bindings.ToDictionary(
+                            m => m.OldKey, m => m.Updated.Key, StringComparer.Ordinal);
                         var updates = migration.Bindings.ToDictionary(
                             m => m.OldKey, m => m.Updated, StringComparer.Ordinal);
                         var migrated = new JsonArray();
@@ -1165,12 +1173,10 @@ public sealed class WorkspaceCoordinator
             _session.BeginPartialSwitch();
             _currentDocument = null; // 旧文档底座不得在拆除失败后复活已移除视图
             _partialRestore = true;
-            // I3：本次 open 真正恢复成功的项不再进入 overlay Original。staged 为 null
-            // （文档无资源）时清空，旧工作区的恢复记账绝不跨身份泄漏。
-            _restoredResourceIds = staged?.RestoredResourceIds
-                .ToHashSet(StringComparer.Ordinal) ?? new HashSet<string>(StringComparer.Ordinal);
-            _restoredBindingKeys = staged?.RestoredBindingKeys
-                .ToHashSet(StringComparer.Ordinal) ?? new HashSet<string>(StringComparer.Ordinal);
+            // 恢复记账暂时只保存在局部：只有 Commit 成功后才写入协调器状态
+            // （swap 失败/回滚不得把回滚掉的项当成 live 而导致保存丢失）。
+            var stagedRestoredResourceIds = staged?.RestoredResourceIds ?? [];
+            var stagedRestoredBindingKeys = staged?.RestoredBindingKeys ?? [];
             IReadOnlyList<string> stagedWarnings = staged?.Warnings ?? [];
             if (!TeardownLiveViews(load.Warnings, out var teardownResult))
             {
@@ -1182,11 +1188,13 @@ public sealed class WorkspaceCoordinator
             // commit 的 warning 必须与 RestoreDocument 的输出合并：后者会替换 out 列表。
             var commitWarnings = new List<string>();
             var commitFailed = false;
+            var restoredCommitted = false;
             if (staged is not null)
             {
                 try
                 {
                     _recoveryHost!.Commit(staged);
+                    restoredCommitted = true;
                 }
                 catch (Exception ex)
                 {
@@ -1198,6 +1206,27 @@ public sealed class WorkspaceCoordinator
                 }
 
                 staged = null;
+            }
+
+            // I3 + review fix：只有 commit 成功才信任 staging 的恢复记账。失败/回滚
+            // 后清空，让 CaptureOverlayOriginal 保留全部 Original，避免把回滚掉的项
+            // 误当成 live 而在下次保存时丢失。
+            if (restoredCommitted)
+            {
+                _restoredResourceIds = stagedRestoredResourceIds
+                    .ToHashSet(StringComparer.Ordinal);
+                _restoredBindingKeys = stagedRestoredBindingKeys
+                    .Select(key => bindingKeyRemap?.GetValueOrDefault(key) ?? key)
+                    .ToHashSet(StringComparer.Ordinal);
+                // UseAsNew 改变 binding 身份后，overlay 里若有旧 key 条目必须跟随；
+                // 正常情况下 overlay 已在 teardown 点清空，这里是防御性重映射。
+                if (bindingKeyRemap is not null && _overlay.HasEntries)
+                    _overlay.RemapBindingKeys(bindingKeyRemap);
+            }
+            else
+            {
+                _restoredResourceIds.Clear();
+                _restoredBindingKeys.Clear();
             }
 
             var partial = true;

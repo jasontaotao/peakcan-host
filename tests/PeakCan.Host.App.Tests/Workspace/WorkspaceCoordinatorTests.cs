@@ -2514,6 +2514,146 @@ public sealed class WorkspaceCoordinatorTests
             .Which["persistedSourceId"]!.GetValue<string>().Should().Be(persistedFailed);
     }
 
+    [Fact]
+    public async Task UseAsNew_Removed_Restored_Source_Does_Not_Leave_Dangling_Binding()
+    {
+        // Important 2：迁移改变 binding key 后，staging 的 restored 记账必须跟随
+        // 新 key；否则 overlay 会补回一条指向已跳过资源的悬空 binding。
+        const string persisted = "src:11111111-1111-1111-1111-111111111111";
+        const string staleFp = "sha256:" + "4444444444444444444444444444444444444444444444444444444444444444";
+        var dir = Directory.CreateTempSubdirectory();
+        var path = Path.Combine(dir.FullName, "ws.pcworkspace.json");
+        var asc = Path.Combine(dir.FullName, "trace.asc");
+        File.WriteAllText(asc, "payload");
+        var store = new WorkspaceStore(new WorkspaceFileStore());
+        var document = DocumentWithState("""{"zoom":1}""") with
+        {
+            Resources = new JsonArray(new JsonObject
+            {
+                ["id"] = "r1", ["kind"] = "asc", ["path"] = "trace.asc",
+                ["pathKind"] = "relative", ["fingerprint"] = staleFp,
+            }),
+            SessionBindings = new JsonArray(new JsonObject
+            {
+                ["resourceId"] = "r1", ["viewInstance"] = "traceviewer",
+                ["sourceDomain"] = "TraceViewer",
+                ["persistedSourceId"] = persisted,
+                ["sourceFingerprint"] = staleFp,
+            }),
+        };
+        store.Save(document, path).Ok.Should().BeTrue();
+
+        var shell = new TestWorkspaceShellAdapter();
+        shell.Views.AddRange([
+            new WorkspaceLiveView("trace", "trace", ViewInstanceState.Visible),
+            new WorkspaceLiveView("traceviewer", "traceviewer", ViewInstanceState.Visible),
+        ]);
+        var host = new FailingHost
+        {
+            LiveSources = [],
+            RestoredResourceIds = ["r1"],
+            RestoredBindingKeys = [$"binding:TraceViewer:{persisted}"],
+        };
+        var coordinator = new WorkspaceCoordinator(
+            store, new ImmediateLoader(store), new WorkspaceViewRegistry(),
+            new WorkspaceViewStateCodecRegistry(), new WorkspaceSession(), shell,
+            new AlwaysSavePrompt(), new RecordingRecent(),
+            NullLogger<WorkspaceCoordinator>.Instance, host,
+            new UseAsNewChoicePrompt("r1"), new Sha256WorkspaceContentHasher());
+
+        var opened = await coordinator.OpenAsync(path, null);
+        opened.Ok.Should().BeTrue(opened.Message);
+        var migratedId = coordinator.CurrentDocument!.SessionBindings.Single()!
+            ["persistedSourceId"]!.GetValue<string>();
+        migratedId.Should().NotBe(persisted, "UseAsNew 必须迁移 binding 身份");
+
+        var saved = await coordinator.SaveCoreAsync();
+        saved.Ok.Should().BeTrue(saved.Message);
+
+        var reloaded = store.Load(path);
+        reloaded.Error.Should().BeNull("保存结果不得含指向不存在资源的 binding");
+        reloaded.Document!.Resources.Should().BeEmpty(
+            "已恢复资源被移除后不得被 overlay 复活");
+        reloaded.Document.SessionBindings.Should().BeEmpty(
+            "迁移后的 binding 必须随已移除资源一起消失，不能留下悬空引用");
+    }
+
+    [Fact]
+    public async Task Commit_Failure_Clears_Restored_Bookkeeping_And_Preserves_Originals()
+    {
+        // Important 3：Commit 抛错时 staging 的 restored 记账必须作废；否则部分恢复
+        // 的 overlay 会跳过这些项，下次保存把它们丢掉。
+        const string persisted = "src:11111111-1111-1111-1111-111111111111";
+        var dir = Directory.CreateTempSubdirectory();
+        var path = Path.Combine(dir.FullName, "ws.pcworkspace.json");
+        var asc = Path.Combine(dir.FullName, "trace.asc");
+        File.WriteAllText(asc, "payload");
+        var hasher = new Sha256WorkspaceContentHasher();
+        var fingerprint = await hasher.ComputeAsync(asc);
+        var store = new WorkspaceStore(new WorkspaceFileStore());
+        var document = DocumentWithState("""{"zoom":1}""") with
+        {
+            Resources = new JsonArray(new JsonObject
+            {
+                ["id"] = "r1", ["kind"] = "asc", ["path"] = "trace.asc",
+                ["pathKind"] = "relative", ["fingerprint"] = fingerprint,
+            }),
+            SessionBindings = new JsonArray(new JsonObject
+            {
+                ["resourceId"] = "r1", ["viewInstance"] = "traceviewer",
+                ["sourceDomain"] = "TraceViewer",
+                ["persistedSourceId"] = persisted,
+                ["sourceFingerprint"] = fingerprint,
+            }),
+        };
+        store.Save(document, path).Ok.Should().BeTrue();
+
+        var shell = new TestWorkspaceShellAdapter();
+        shell.Views.AddRange([
+            new WorkspaceLiveView("trace", "trace", ViewInstanceState.Visible),
+            new WorkspaceLiveView("traceviewer", "traceviewer", ViewInstanceState.Visible),
+        ]);
+        var host = new FailingHost
+        {
+            FailOnCommit = true,
+            InspectionFactory = _ => new WorkspaceRecoveryInspection(
+                new Dictionary<string, IReadOnlyList<WorkspaceLocatorCandidate>>
+                {
+                    [$"binding:TraceViewer:{persisted}"] =
+                        [new WorkspaceLocatorCandidate("runtime-1", null, fingerprint, 0)],
+                },
+                new Dictionary<string, TraceSessionBundleDto>(),
+                new Dictionary<string, string>()),
+            LiveSources = [],
+            RestoredResourceIds = ["r1"],
+            RestoredBindingKeys = [$"binding:TraceViewer:{persisted}"],
+        };
+        var coordinator = new WorkspaceCoordinator(
+            store, new ImmediateLoader(store), new WorkspaceViewRegistry(),
+            new WorkspaceViewStateCodecRegistry(), new WorkspaceSession(), shell,
+            new AlwaysSavePrompt(), new RecordingRecent(),
+            NullLogger<WorkspaceCoordinator>.Instance, host,
+            new ThrowIfAskedChoicePrompt(), hasher);
+
+        var opened = await coordinator.OpenAsync(path, null);
+
+        opened.Ok.Should().BeFalse();
+        opened.Warnings.Should().Contain("CommitFailed");
+        coordinator.IsPartialRestore.Should().BeTrue();
+
+        var target = Path.Combine(dir.FullName, "partial-saved.pcworkspace.json");
+        var saved = await coordinator.SaveAsAsync(target);
+        saved.Ok.Should().BeTrue(saved.Message);
+
+        var reloaded = store.Load(target);
+        reloaded.Error.Should().BeNull("部分恢复保存必须仍是合法文档");
+        reloaded.Document!.Resources.Should().ContainSingle()
+            .Which["id"]!.GetValue<string>().Should().Be(
+                "r1", "Commit 回滚后资源必须保留 Original");
+        reloaded.Document.SessionBindings.Should().ContainSingle()
+            .Which["persistedSourceId"]!.GetValue<string>().Should().Be(persisted);
+    }
+
     private sealed class ScriptedBindingChoicePrompt(string runtimeSourceId)
         : IWorkspaceResourceChoicePrompt
     {

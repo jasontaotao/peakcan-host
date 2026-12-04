@@ -45,6 +45,16 @@ public sealed class WorkspaceRecoveryHost : IWorkspaceRecoveryHost
     private readonly TraceSessionLibrary _library;
     private readonly IWorkspaceContentHasher _hasher;
 
+    /// <summary>
+    /// Commit 成功后 bundle 加载源的运行时 id → 工作区资源 id。raw 源不在其中；
+    /// 保存投影用它在原资源存在时复用原条目，避免为同一 bundle 再派生新资源。
+    /// </summary>
+    private readonly Dictionary<string, string> _traceResourceIdByRuntimeSource =
+        new(StringComparer.Ordinal);
+
+    /// <summary>Commit 成功的 Replay bundle 对应资源 id；raw Replay 为 null。</summary>
+    private string? _replayBundleResourceId;
+
     public WorkspaceRecoveryHost(
         ITraceSessionService trace, ReplayViewModel replay,
         TraceSessionLibrary library, IWorkspaceContentHasher hasher)
@@ -173,6 +183,8 @@ public sealed class WorkspaceRecoveryHost : IWorkspaceRecoveryHost
             // 中移除，用户之后卸载源才不会在下次保存时“复活”。
             var restoredResourceIds = new List<string>();
             var restoredBindingKeys = new List<string>();
+            string? stagedTraceBundleResourceId = null;
+            string? stagedReplayBundleResourceId = null;
 
             // TraceViewer：Tmtrace 走 bundle staging；ASC/BLF 收集所有已决策路径后
             // 一次性 StageSourcesAsync。多个 raw 源合法；MultipleTraceViewerBundles
@@ -220,6 +232,7 @@ public sealed class WorkspaceRecoveryHost : IWorkspaceRecoveryHost
                 {
                     var bundleGroup = traceGroups.First(g => g.Key == bundleResourceId);
                     traceStaging = await _trace.StageSessionAsync(bundlePath, ct).ConfigureAwait(true);
+                    stagedTraceBundleResourceId = bundleResourceId;
                     // 源缺失由 staging 自己产出唯一的 BundleSourceMissing:<path> 告警。
                     warnings.AddRange(traceStaging.Warnings);
                     if (traceStaging.Registry.Sources.Count > 0)
@@ -274,9 +287,11 @@ public sealed class WorkspaceRecoveryHost : IWorkspaceRecoveryHost
                 if (effectivePaths.TryGetValue(supported.Key, out var replayPath))
                 {
                     var kind = inspection.KindOf(supported.Key);
-                    replayStaging = kind is WorkspaceResourceKind.Asc or WorkspaceResourceKind.Blf
+                    var isRawFile = kind is WorkspaceResourceKind.Asc or WorkspaceResourceKind.Blf;
+                    replayStaging = isRawFile
                         ? await _replay.StageFileAsync(replayPath, ct).ConfigureAwait(true)
                         : await _replay.StageReplayAsync(replayPath, ct).ConfigureAwait(true);
+                    if (!isRawFile) stagedReplayBundleResourceId = supported.Key;
                     warnings.AddRange(replayStaging.Warnings);
                     restoredResourceIds.Add(supported.Key);
                     foreach (var status in supported)
@@ -315,7 +330,11 @@ public sealed class WorkspaceRecoveryHost : IWorkspaceRecoveryHost
                 .ToList();
             return new WorkspaceStagedSession(
                 traceStaging, replayStaging, warnings, bindings,
-                fullyRestoredResourceIds.ToList(), restoredBindingKeys);
+                fullyRestoredResourceIds.ToList(), restoredBindingKeys)
+            {
+                TraceBundleResourceId = stagedTraceBundleResourceId,
+                ReplayBundleResourceId = stagedReplayBundleResourceId,
+            };
         }
         catch
         {
@@ -345,8 +364,23 @@ public sealed class WorkspaceRecoveryHost : IWorkspaceRecoveryHost
     public void Commit(WorkspaceStagedSession staged)
     {
         ArgumentNullException.ThrowIfNull(staged);
-        if (staged.Trace is not null) _trace.CommitStaged(staged.Trace);
-        if (staged.Replay is not null) _replay.CommitStaged(staged.Replay);
+        if (staged.Trace is not null)
+        {
+            _trace.CommitStaged(staged.Trace);
+            // 成功 swap 后才更新资源身份：raw staging（id 为 null）会清空旧 bundle 映射。
+            _traceResourceIdByRuntimeSource.Clear();
+            if (staged.TraceBundleResourceId is { } traceResourceId)
+            {
+                foreach (var runtimeSourceId in staged.Trace.BundleToRuntimeSourceIds.Values)
+                    _traceResourceIdByRuntimeSource[runtimeSourceId] = traceResourceId;
+            }
+        }
+
+        if (staged.Replay is not null)
+        {
+            _replay.CommitStaged(staged.Replay);
+            _replayBundleResourceId = staged.ReplayBundleResourceId;
+        }
     }
 
     public void Discard(WorkspaceStagedSession staged)
@@ -369,7 +403,8 @@ public sealed class WorkspaceRecoveryHost : IWorkspaceRecoveryHost
             result.Add(new WorkspaceLiveSource(
                 WorkspaceSourceDomain.TraceViewer, "traceviewer",
                 source.SourceId, _trace.GetBundleSourceId(source.SourceId), fingerprint,
-                index++, source.DisplayName, null, source.Path));
+                index++, source.DisplayName, null, source.Path,
+                _traceResourceIdByRuntimeSource.GetValueOrDefault(source.SourceId)));
         }
         if (_replay.LoadedFilePath is { } replayPath)
         {
@@ -379,7 +414,8 @@ public sealed class WorkspaceRecoveryHost : IWorkspaceRecoveryHost
                 : null;
             result.Add(new WorkspaceLiveSource(
                 WorkspaceSourceDomain.Replay, "replay", "replay",
-                null, fingerprint, index, Path.GetFileNameWithoutExtension(replayPath), null, replayPath));
+                null, fingerprint, index, Path.GetFileNameWithoutExtension(replayPath), null,
+                replayPath, _replayBundleResourceId));
         }
         return result;
     }

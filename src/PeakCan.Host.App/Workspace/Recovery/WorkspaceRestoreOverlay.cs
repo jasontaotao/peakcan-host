@@ -45,6 +45,22 @@ internal sealed class WorkspaceRestoreOverlay
         _live[key] = node.DeepClone();
     }
 
+    /// <summary>
+    /// 迁移改变 binding 稳定 id 后重映射 overlay 键（Original 与 Live 都是）。
+    /// UseAsNew 之后旧 key 的 Original 必须跟随新身份，否则保存会补回一个
+    /// 指向已跳过资源的悬空 binding。
+    /// </summary>
+    public void RemapBindingKeys(IReadOnlyDictionary<string, string> oldToNew)
+    {
+        ArgumentNullException.ThrowIfNull(oldToNew);
+        foreach (var (oldKey, newKey) in oldToNew)
+        {
+            if (string.Equals(oldKey, newKey, StringComparison.Ordinal)) continue;
+            if (_original.Remove(oldKey, out var original)) _original[newKey] = original;
+            if (_live.Remove(oldKey, out var live)) _live[newKey] = live;
+        }
+    }
+
     public JsonArray ApplyBindingsCore(JsonArray original)
     {
         var result = new JsonArray();

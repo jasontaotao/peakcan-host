@@ -37,8 +37,29 @@ internal static class WorkspaceLiveProjection
         var bindings = new JsonArray();
         var overlay = new Dictionary<string, JsonNode>(StringComparer.Ordinal);
         var resourceIdByPath = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var explicitResourceIds = new HashSet<string>(StringComparer.Ordinal);
 
-        // 1. 资源按规范化路径去重；已有条目复用 id，新路径分配新 id。
+        // 1a. bundle 加载源携带显式工作区资源 id（如恢复成功的 .tmtrace 资源）。
+        // 原文档存在该资源时必须复用原条目（id/kind/path/fingerprint/未知字段），
+        // 不得为同一 bundle 再派生一个以 .asc 路径为基准的新资源。
+        foreach (var source in live)
+        {
+            if (string.IsNullOrWhiteSpace(source.ResourceId)) continue;
+            var resourceId = source.ResourceId!;
+            var existing = original.Resources.FirstOrDefault(r =>
+                string.Equals(r.Id, resourceId, StringComparison.Ordinal));
+            if (existing is null) continue; // 防御：无原条目时退回路径派生，绝不凭空造引用
+            if (!explicitResourceIds.Add(resourceId)) continue;
+
+            var resource = existing.ToJson();
+            resources.Add(resource);
+            overlay["resource:" + resourceId] = resource.DeepClone();
+            if (!string.IsNullOrWhiteSpace(source.Path))
+                resourceIdByPath[Path.GetFullPath(source.Path!)] = resourceId;
+        }
+
+        // 1b. 其余（raw / 无显式身份的源）按规范化路径去重；已有条目复用 id，
+        // 新路径分配新 id。
         foreach (var source in live.Where(s => !string.IsNullOrWhiteSpace(s.Path)))
         {
             var absolute = Path.GetFullPath(source.Path!);
@@ -69,16 +90,18 @@ internal static class WorkspaceLiveProjection
             original.Bindings, live, allocateSourceId);
         foreach (var binding in assignment.Bindings)
         {
+            // 显式资源身份优先于 binding 原有的 resourceId 与路径派生结果。
+            var source = live.First(s =>
+                assignment.RuntimeSourceIds[binding.Key] == s.RuntimeSourceId);
             var resourceId = binding.ResourceId;
-            if (binding.ResourceId is null)
+            if (source.ResourceId is { } explicitId && explicitResourceIds.Contains(explicitId))
             {
-                var source = live.First(s =>
-                    assignment.RuntimeSourceIds[binding.Key] == s.RuntimeSourceId);
-                if (source.Path is { } path
-                    && resourceIdByPath.TryGetValue(Path.GetFullPath(path), out var mapped))
-                {
-                    resourceId = mapped;
-                }
+                resourceId = explicitId;
+            }
+            else if (resourceId is null && source.Path is { } path
+                && resourceIdByPath.TryGetValue(Path.GetFullPath(path), out var mapped))
+            {
+                resourceId = mapped;
             }
 
             // Key 只由 domain + persisted id 组成，with 后不变，overlay 键与原始条目对齐。

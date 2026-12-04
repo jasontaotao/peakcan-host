@@ -692,6 +692,124 @@ public sealed class WorkspaceStagingTests : IDisposable
     }
 
     [Fact]
+    public async Task Restored_Tmtrace_Workspace_Saves_Without_Corrupt_Resource_Reference()
+    {
+        // Critical 1：bundle 恢复后 live 源是 .asc，但工作区资源是 .tmtrace。
+        // 保存投影必须复用原 tmtrace 资源，不得派生路径资源而让 binding 悬空。
+        const string persisted = "src:11111111-1111-1111-1111-111111111111";
+        var asc = Asc("tmtrace-save.asc");
+        var (service, library, bundlePath) = MakeService();
+        library.Save(Bundle(asc, "bundle-A"), bundlePath);
+        var hasher = new Sha256WorkspaceContentHasher();
+        var bundleFingerprint = await hasher.ComputeAsync(bundlePath);
+        var storedBundlePath = Path.GetFileName(bundlePath);
+
+        var store = new WorkspaceStore(new WorkspaceFileStore());
+        var workspacePath = Path.Combine(_dir, "tmtrace-ws.pcworkspace.json");
+        var document = DocumentWithState("""{"zoom":1}""") with
+        {
+            Resources = new JsonArray(new JsonObject
+            {
+                ["id"] = "r1", ["kind"] = "tmtrace", ["path"] = storedBundlePath,
+                ["pathKind"] = "relative", ["fingerprint"] = bundleFingerprint,
+            }),
+            SessionBindings = new JsonArray(new JsonObject
+            {
+                ["resourceId"] = "r1", ["viewInstance"] = "traceviewer",
+                ["sourceDomain"] = "TraceViewer",
+                ["persistedSourceId"] = persisted,
+                ["bundleSourceId"] = "bundle-A",
+            }),
+        };
+        store.Save(document, workspacePath).Ok.Should().BeTrue();
+
+        var shell = new TestWorkspaceShellAdapter();
+        shell.Views.AddRange([
+            new WorkspaceLiveView("trace", "trace", ViewInstanceState.Visible),
+            new WorkspaceLiveView("traceviewer", "traceviewer", ViewInstanceState.Visible),
+        ]);
+        var host = new WorkspaceRecoveryHost(service, MakeReplay(), library, hasher);
+        var coordinator = new WorkspaceCoordinator(
+            store, new ImmediateLoader(store), new WorkspaceViewRegistry(),
+            new WorkspaceViewStateCodecRegistry(), new WorkspaceSession(), shell,
+            new AlwaysSavePrompt(), new RecordingRecent(),
+            NullLogger<WorkspaceCoordinator>.Instance, host,
+            new NeverAskedChoicePrompt(), hasher);
+
+        var opened = await coordinator.OpenAsync(workspacePath, null);
+        opened.Ok.Should().BeTrue(opened.Message);
+        var saved = await coordinator.SaveCoreAsync();
+        saved.Ok.Should().BeTrue(saved.Message);
+
+        var reloaded = store.Load(workspacePath);
+        reloaded.Error.Should().BeNull(
+            "保存结果必须能被生产 Loader 接受，不得出现悬空 resourceId");
+        var loaded = reloaded.Document!;
+        loaded.Resources.Should().ContainSingle()
+            .Which["id"]!.GetValue<string>().Should().Be("r1");
+        loaded.Resources[0]!["kind"]!.GetValue<string>().Should().Be("tmtrace");
+        loaded.Resources[0]!["path"]!.GetValue<string>().Should().Be(storedBundlePath);
+        loaded.SessionBindings.Should().ContainSingle()
+            .Which["resourceId"]!.GetValue<string>().Should().Be("r1");
+        loaded.SessionBindings[0]!["persistedSourceId"]!.GetValue<string>()
+            .Should().Be(persisted);
+    }
+
+    [Fact]
+    public async Task Replay_StageFileAsync_Loads_Fresh_Service_And_Commits()
+    {
+        var library = new TraceSessionLibrary(
+            Path.Combine(_dir, $"replay-lib-{Guid.NewGuid():N}.tmtrace"),
+            NullLogger<TraceSessionLibrary>.Instance);
+        var recent = new RecentSessionsService(
+            NullLogger<RecentSessionsService>.Instance,
+            Path.Combine(_dir, $"recent-{Guid.NewGuid():N}.json"));
+        var liveService = Substitute.For<IReplayService>();
+        liveService.Loop.Returns(false);
+        liveService.Speed.Returns(1.0);
+        var replay = new ReplayViewModel(
+            liveService,
+            Substitute.For<IFileDialogService>(),
+            Substitute.For<IAscContentHasher>(),
+            Substitute.For<IAscLocator>(),
+            library,
+            recent,
+            NullLogger<ReplayViewModel>.Instance);
+        var freshService = Substitute.For<IReplayService>();
+        freshService.Loop.Returns(false);
+        freshService.Speed.Returns(1.0);
+        freshService.TotalDuration.Returns(42.0);
+        var created = 0;
+        replay.StagingServiceFactory = () =>
+        {
+            created++;
+            return freshService;
+        };
+        var rawPath = Path.Combine(_dir, "replay-raw.asc");
+        File.WriteAllText(rawPath, "payload");
+
+        var staging = await replay.StageFileAsync(rawPath);
+
+        created.Should().Be(1, "raw 文件恢复必须使用隔离服务工厂");
+        await freshService.Received(1).LoadAsync(
+            rawPath, Arg.Any<CancellationToken>());
+        await liveService.DidNotReceive().LoadAsync(
+            Arg.Any<string>(), Arg.Any<CancellationToken>());
+        replay.LoadedFilePath.Should().BeNull("commit 前 live 会话不得变化");
+        replay.IsLoaded.Should().BeFalse();
+        staging.Dto.Sources.Should().ContainSingle()
+            .Which.Path.Should().Be(rawPath);
+
+        replay.CommitStaged(staging);
+
+        // 换入 staging 服务前必须停掉旧服务（CommitStaged 的既有契约）。
+        liveService.Received(1).Stop();
+        replay.LoadedFilePath.Should().Be(rawPath);
+        replay.IsLoaded.Should().BeTrue();
+        replay.TotalDuration.Should().Be(42.0);
+    }
+
+    [Fact]
     public async Task Raw_Asc_Workspace_Roundtrips_Through_Real_Trace_Session()
     {
         // C1 端到端：生产捕获记录 raw .asc（不是 .tmtrace）。保存 → 清空 live
