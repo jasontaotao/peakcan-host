@@ -16,6 +16,18 @@ public sealed record WorkspaceSaveAsResult(
     WorkspaceDocument? Document);
 
 /// <summary>
+/// 新建保存结果。<see cref="AlreadyExists"/> 单列而不是塞进
+/// <see cref="WorkspaceSaveError"/>：导入服务据此改走“已有工作区”加载分支，
+/// 绝不覆盖或删除并发创建的文件。
+/// </summary>
+public sealed record WorkspaceSaveNewResult(
+    bool Ok,
+    bool AlreadyExists,
+    WorkspaceSaveError? Error,
+    string? Message,
+    IReadOnlyList<string> Warnings);
+
+/// <summary>
 /// 文档级工作区读写：在 <see cref="WorkspaceFileStore"/> 之上做 JSON 序列化与 schema 校验，
 /// 并把文件级错误映射为文档级错误分类。任何失败都返回结构化结果，不向调用方裸抛。
 /// </summary>
@@ -73,6 +85,40 @@ public sealed class WorkspaceStore
             : new WorkspaceSaveResult(false, MapSave(file.Kind), file.Error, file.Warnings);
     }
 
+    /// <summary>
+    /// 序列化后原子创建新文件（目标必须不存在）。用于旧布局导入首次写默认工作区：
+    /// <see cref="WorkspaceSaveNewResult.AlreadyExists"/> 是结构化分支，调用方必须
+    /// 改用 <see cref="Load"/> 读已有工作区，不得覆盖。
+    /// </summary>
+    public WorkspaceSaveNewResult SaveNew(WorkspaceDocument document, string path)
+    {
+        string json;
+        try
+        {
+            if (document.Name is null)
+                throw new WorkspaceDocumentException(WorkspaceLoadError.Corrupt, "name 不能为 null");
+
+            json = WorkspaceDocumentJson.Write(document).ToJsonString();
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException
+            or WorkspaceDocumentException or InvalidDataException)
+        {
+            return new WorkspaceSaveNewResult(
+                false, false, WorkspaceSaveError.Serialization, ex.Message, []);
+        }
+
+        var file = _files.SaveNew(path, json);
+        if (file.Ok)
+            return new WorkspaceSaveNewResult(true, false, null, null, file.Warnings);
+
+        return new WorkspaceSaveNewResult(
+            false,
+            file.Kind == WorkspaceFileError.AlreadyExists,
+            MapSave(file.Kind),
+            file.Error,
+            file.Warnings);
+    }
+
     public WorkspaceSaveAsResult SaveAs(WorkspaceDocument document, string oldPath, string newPath)
     {
         var copy = document with { OriginPath = newPath };
@@ -88,20 +134,19 @@ public sealed class WorkspaceStore
         return new WorkspaceSaveAsResult(true, null, null, warnings, copy);
     }
 
-    private static WorkspaceLoadResult MapLoad(LoadResult file, WorkspaceFileError kind)
+    /// <summary>文件级加载错误 → 文档级错误分类；导入服务复用同一映射，避免两套口径。</summary>
+    public static WorkspaceLoadError MapLoadError(WorkspaceFileError kind) => kind switch
     {
-        var error = kind switch
-        {
-            WorkspaceFileError.Missing => WorkspaceLoadError.Missing,
-            WorkspaceFileError.InvalidPath => WorkspaceLoadError.InvalidPath,
-            WorkspaceFileError.TooLarge => WorkspaceLoadError.TooLarge,
-            WorkspaceFileError.Corrupt => WorkspaceLoadError.Corrupt,
-            WorkspaceFileError.Permission => WorkspaceLoadError.Permission,
-            _ => WorkspaceLoadError.IoError,
-        };
+        WorkspaceFileError.Missing => WorkspaceLoadError.Missing,
+        WorkspaceFileError.InvalidPath => WorkspaceLoadError.InvalidPath,
+        WorkspaceFileError.TooLarge => WorkspaceLoadError.TooLarge,
+        WorkspaceFileError.Corrupt => WorkspaceLoadError.Corrupt,
+        WorkspaceFileError.Permission => WorkspaceLoadError.Permission,
+        _ => WorkspaceLoadError.IoError,
+    };
 
-        return new WorkspaceLoadResult(null, error, file.Error, []);
-    }
+    private static WorkspaceLoadResult MapLoad(LoadResult file, WorkspaceFileError kind)
+        => new(null, MapLoadError(kind), file.Error, []);
 
     private static WorkspaceSaveError MapSave(WorkspaceFileError? kind) => kind switch
     {

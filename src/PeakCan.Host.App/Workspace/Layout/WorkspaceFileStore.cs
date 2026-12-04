@@ -103,7 +103,23 @@ public sealed class WorkspaceFileStore
     public WorkspaceFileStore(IWorkspaceFileSystem? fileSystem = null)
         => _fileSystem = fileSystem ?? new PhysicalWorkspaceFileSystem();
 
-    public SaveResult Save(string path, string json)
+    /// <summary>
+    /// 注入的文件系统接缝。导入服务用它做旧文件/目标/marker 的存在性检查、
+    /// marker 直写与失败清理；调用方不得绕过它直接使用 <see cref="File"/>。
+    /// </summary>
+    public IWorkspaceFileSystem FileSystem => _fileSystem;
+
+    /// <summary>原子替换保存：目标可存在。</summary>
+    public SaveResult Save(string path, string json) => SaveCore(path, json, overwrite: true);
+
+    /// <summary>
+    /// 原子创建保存：目标必须不存在，绝不覆盖。用于旧布局导入首次写默认工作区；
+    /// 检查后被其它进程抢先创建时返回 <see cref="WorkspaceFileError.AlreadyExists"/>，
+    /// 调用方据此改走“已有工作区”分支。
+    /// </summary>
+    public SaveResult SaveNew(string path, string json) => SaveCore(path, json, overwrite: false);
+
+    private SaveResult SaveCore(string path, string json, bool overwrite)
     {
         if (IsInvalidPath(path))
             return new SaveResult(false, "path is null, empty or contains invalid characters",
@@ -123,6 +139,11 @@ public sealed class WorkspaceFileStore
                 if (_fileSystem.DirectoryExists(fullPath))
                     return new SaveResult(false, "path is a directory, not a file",
                         WorkspaceFileError.InvalidPath);
+
+                // SaveNew 的“目标必须不存在”语义：写盘前先查一次（覆盖测试可注入的
+                // 竞态）；真正的并发保护仍由下面的 Move(overwrite:false) 兜底。
+                if (!overwrite && _fileSystem.FileExists(fullPath))
+                    return new SaveResult(false, "target exists", WorkspaceFileError.AlreadyExists);
 
                 directory = Path.GetDirectoryName(fullPath);
                 if (!string.IsNullOrEmpty(directory))
@@ -161,7 +182,7 @@ public sealed class WorkspaceFileStore
 
             try
             {
-                _fileSystem.Move(activeTmp, fullPath, overwrite: true);
+                _fileSystem.Move(activeTmp, fullPath, overwrite);
                 return new SaveResult(true, null) { Warnings = warnings };
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SecurityException)
@@ -171,6 +192,16 @@ public sealed class WorkspaceFileStore
                 //（Access denied），语义是 IO/占用而非权限不足，替换阶段统一归 IoError；
                 // 只有 SecurityException 仍按权限拒绝处理。
                 TryDelete(activeTmp, warnings);
+
+                // SaveNew 的并发兜底：Move(overwrite:false) 在目标已存在时报
+                // “文件已存在”类 IOException，必须归 AlreadyExists 而不是普通 IO 失败，
+                // 否则调用方可能误删并发创建的文件。
+                if (!overwrite && IsDestinationExists(ex))
+                    return new SaveResult(false, "target exists", WorkspaceFileError.AlreadyExists)
+                    {
+                        Warnings = warnings,
+                    };
+
                 var moveKind = ex is SecurityException
                     ? WorkspaceFileError.Permission
                     : WorkspaceFileError.IoError;
@@ -270,6 +301,15 @@ public sealed class WorkspaceFileStore
             warnings.Add($"stale tmp cleanup enumeration failed: {directory}: {ex.Message}");
         }
     }
+
+    /// <summary>
+    /// Win32 <c>ERROR_FILE_EXISTS</c> (80) / <c>ERROR_ALREADY_EXISTS</c> (183) 的错误码。
+    /// 只有这两类明确错误才把 Move(overwrite:false) 失败归为 AlreadyExists；
+    /// 目标被占用、路径失效等仍按普通 IO 失败处理。
+    /// </summary>
+    private static bool IsDestinationExists(Exception exception)
+        => exception.HResult == unchecked((int)0x80070050)
+           || exception.HResult == unchecked((int)0x800700B7);
 
     private void TryDelete(string path, List<string> warnings)
     {

@@ -70,6 +70,16 @@ public sealed partial class WindowStateStore
     private readonly ILogger<WindowStateStore> _logger;
     private readonly Dictionary<string, WindowStateDto> _windows = new();
 
+    /// <summary>
+    /// 已迁入工作区的旧窗口键（9a）。读入旧文件时仍作为惰性数据留在内存
+    /// （Get/Remove 可用），但持久化时一律过滤，避免把旧键重新写回文件。
+    /// </summary>
+    private static readonly HashSet<string> RetiredKeys = new(StringComparer.Ordinal)
+    {
+        nameof(WindowKey.MultiFrame),
+        nameof(WindowKey.BenchPanel),
+    };
+
     /// <summary>Production ctor: defaults to
     /// <c>%APPDATA%/PeakCan.Host/window-state.json</c>.</summary>
     public WindowStateStore(ILogger<WindowStateStore> logger)
@@ -98,6 +108,15 @@ public sealed partial class WindowStateStore
     {
         _windows[key.ToString()] = state;
         Persist();
+    }
+
+    /// <summary>
+    /// Remove <paramref name="key"/> and persist immediately when it existed.
+    /// Used at startup to drop keys migrated into the workspace feature.
+    /// </summary>
+    public void Remove(WindowKey key)
+    {
+        if (_windows.Remove(key.ToString())) Persist();
     }
 
     /// <summary>Read the persisted file into memory. Missing / corrupt /
@@ -138,7 +157,12 @@ public sealed partial class WindowStateStore
 
     private void Persist()
     {
-        var dto = new Envelope { Windows = new Dictionary<string, WindowStateDto>(_windows) };
+        // 旧键只保留在内存（惰性数据），落盘时过滤：工作区特性启用后
+        // MultiFrame/BenchPanel 不得再写回 window-state.json。
+        var windows = _windows
+            .Where(pair => !RetiredKeys.Contains(pair.Key))
+            .ToDictionary(pair => pair.Key, pair => pair.Value);
+        var dto = new Envelope { Windows = windows };
         var json = JsonSerializer.Serialize(dto, JsonOpts);
         var tmp = _path + ".tmp";
         try

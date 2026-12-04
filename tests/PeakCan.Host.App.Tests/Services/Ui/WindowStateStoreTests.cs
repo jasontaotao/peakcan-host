@@ -7,14 +7,15 @@ using Xunit;
 namespace PeakCan.Host.App.Tests.Services.Ui;
 
 /// <summary>
-/// P0-1: pins the six core behaviors of <see cref="WindowStateStore"/>:
+/// P0-1: pins the core behaviors of <see cref="WindowStateStore"/>:
 /// <list type="number">
 /// <item>Set + LoadAsync across instances round-trips each window's state;</item>
 /// <item>Get with no persisted entry returns null;</item>
 /// <item>LoadAsync with a missing file leaves the store empty;</item>
 /// <item>corrupt JSON is treated as empty (never throws);</item>
 /// <item>oversized file is rejected (mirror RecentSessionsService 1 MB cap);</item>
-/// <item>multiple keys persist independently and Set overwrites in place.</item>
+/// <item>Set overwrites in place;</item>
+/// <item>已迁入工作区的 MultiFrame/BenchPanel 旧键不再写回文件，AppShell 继续持久化。</item>
 /// </list>
 /// Each test uses a per-test temp directory so parallel xunit execution is
 /// safe and no fixture leaks into a sibling test.
@@ -54,14 +55,14 @@ public sealed class WindowStateStoreTests : IDisposable
         // Arrange
         var path = NewPath();
         var first = NewStore(path);
-        first.Set(WindowKey.MultiFrame, new WindowStateDto(10, 20, 1200, 800, "Maximized"));
+        first.Set(WindowKey.AppShell, new WindowStateDto(10, 20, 1200, 800, "Maximized"));
 
         // Act — fresh instance, LoadAsync, observe the same state.
         var second = NewStore(path);
         await second.LoadAsync(CancellationToken.None);
 
         // Assert
-        var state = second.Get(WindowKey.MultiFrame);
+        var state = second.Get(WindowKey.AppShell);
         state.Should().NotBeNull();
         state!.Left.Should().Be(10);
         state.Top.Should().Be(20);
@@ -77,7 +78,7 @@ public sealed class WindowStateStoreTests : IDisposable
         var store = NewStore(NewPath());
 
         // Assert
-        store.Get(WindowKey.MultiFrame).Should().BeNull();
+        store.Get(WindowKey.AppShell).Should().BeNull();
     }
 
     [Fact]
@@ -122,21 +123,63 @@ public sealed class WindowStateStoreTests : IDisposable
     }
 
     [Fact]
-    public void Set_MultipleKeysPersistIndependently_AndSetOverwritesInPlace()
+    public async Task Set_Persists_AppShell_And_Filters_Retired_Keys()
     {
-        // Arrange
-        var store = NewStore(NewPath());
+        // 工作区特性启用后 MultiFrame/BenchPanel 已迁入工作区：内存里仍可读（惰性数据），
+        // 但保存时必须过滤，避免把旧键重新写回文件。
+        var path = NewPath();
+        var store = NewStore(path);
         store.Set(WindowKey.MultiFrame, new WindowStateDto(1, 2, 1100, 700, "Normal"));
         store.Set(WindowKey.BenchPanel, new WindowStateDto(3, 4, 900, 600, "Normal"));
 
-        // Act — overwrite MultiFrame, leave BenchPanel untouched.
-        store.Set(WindowKey.MultiFrame, new WindowStateDto(5, 6, 1150, 720, "Maximized"));
+        // Act — 同一键覆盖写，另一个旧键保持原值（只在内存中）。
+        store.Set(WindowKey.AppShell, new WindowStateDto(5, 6, 1150, 720, "Maximized"));
+        store.Set(WindowKey.AppShell, new WindowStateDto(7, 8, 1280, 800, "Normal"));
 
         // Assert
+        store.Get(WindowKey.AppShell).Should().BeEquivalentTo(
+            new WindowStateDto(7, 8, 1280, 800, "Normal"));
         store.Get(WindowKey.MultiFrame).Should().BeEquivalentTo(
-            new WindowStateDto(5, 6, 1150, 720, "Maximized"));
-        store.Get(WindowKey.BenchPanel).Should().BeEquivalentTo(
-            new WindowStateDto(3, 4, 900, 600, "Normal"));
+            new WindowStateDto(1, 2, 1100, 700, "Normal"),
+            "过滤只作用于落盘；读入的旧键仍是惰性内存数据");
+
+        var json = File.ReadAllText(path);
+        json.Should().Contain("AppShell");
+        json.Should().NotContain("MultiFrame", "已迁入工作区的旧键不得再写回");
+        json.Should().NotContain("BenchPanel");
+
+        var reloaded = NewStore(path);
+        await reloaded.LoadAsync(CancellationToken.None);
+        reloaded.Get(WindowKey.AppShell).Should().BeEquivalentTo(
+            new WindowStateDto(7, 8, 1280, 800, "Normal"));
+        reloaded.Get(WindowKey.MultiFrame).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Remove_Drops_Migrated_Keys_And_Persists_AppShell_Only()
+    {
+        var path = NewPath();
+        File.WriteAllText(path, """
+        {
+          "version":"window-state/v1",
+          "windows":{
+            "AppShell":{"left":0,"top":0,"width":1280,"height":720,"state":"Normal"},
+            "MultiFrame":{"left":1,"top":2,"width":800,"height":600,"state":"Normal"},
+            "BenchPanel":{"left":3,"top":4,"width":900,"height":700,"state":"Normal"}
+          }
+        }
+        """);
+        var store = NewStore(path);
+        await store.LoadAsync(CancellationToken.None);
+
+        store.Remove(WindowKey.MultiFrame);
+        store.Remove(WindowKey.BenchPanel);
+        store.Set(WindowKey.AppShell, new WindowStateDto(10, 20, 1000, 800, "Normal"));
+
+        var json = File.ReadAllText(path);
+        json.Should().Contain("AppShell");
+        json.Should().NotContain("MultiFrame");
+        json.Should().NotContain("BenchPanel");
     }
 
     [Fact]
