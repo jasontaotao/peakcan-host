@@ -38,15 +38,56 @@ public static class WorkspaceBindingAssigner
         var assignedKeys = new HashSet<string>(StringComparer.Ordinal);
         var result = new List<WorkspaceSessionBinding>(live.Count);
 
-        foreach (var source in live)
+        // 第一遍只做 locator 匹配（bundleSourceId / 指纹）。必须先穷尽 locator，
+        // 否则 locator-less fallback 会抢走后续源本可命中的稳定身份。
+        var locatorMatches = new WorkspaceSessionBinding?[live.Count];
+        if (preferExisting)
         {
-            WorkspaceSessionBinding? match = null;
-            if (preferExisting)
+            var locatorClaimed = new HashSet<string>(StringComparer.Ordinal);
+            for (var i = 0; i < live.Count; i++)
             {
-                match = existing.FirstOrDefault(b =>
+                var source = live[i];
+                var match = existing.FirstOrDefault(b =>
                     b.Domain == source.Domain
-                    && !claimed.Contains(b.Key)
+                    && !locatorClaimed.Contains(b.Key)
                     && Matches(b, source));
+                if (match is null) continue;
+                locatorMatches[i] = match;
+                locatorClaimed.Add(match.Key);
+            }
+        }
+
+        for (var i = 0; i < live.Count; i++)
+        {
+            var source = live[i];
+            var match = locatorMatches[i];
+            if (match is null && preferExisting)
+            {
+                // locator-less 复用：既有绑定没有任何同域/视图的候选身份可用
+                // （如 UseAsNew 迁移后、保存投影刷新 locator 之前）。只有在
+                // “同域 + 同视图且未被 locator 认领的 live 源恰好一个”时才复用，
+                // 多候选一律不猜，交给分配新 id。
+                var fallback = existing.FirstOrDefault(b =>
+                    !claimed.Contains(b.Key)
+                    && b.Domain == source.Domain
+                    && string.Equals(b.ViewInstance, source.ViewInstance, StringComparison.Ordinal)
+                    && string.IsNullOrEmpty(b.BundleSourceId)
+                    && string.IsNullOrEmpty(b.SourceFingerprint));
+                if (fallback is not null)
+                {
+                    var eligibleSources = 0;
+                    for (var j = 0; j < live.Count; j++)
+                    {
+                        if (live[j].Domain == source.Domain
+                            && string.Equals(live[j].ViewInstance, source.ViewInstance, StringComparison.Ordinal)
+                            && locatorMatches[j] is null)
+                        {
+                            eligibleSources++;
+                        }
+                    }
+
+                    if (eligibleSources == 1) match = fallback;
+                }
             }
 
             var domainName = DomainName(source.Domain);

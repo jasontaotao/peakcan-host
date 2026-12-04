@@ -1,4 +1,3 @@
-using System.IO;
 using System.Text.Json.Nodes;
 using FluentAssertions;
 using PeakCan.Host.App.Workspace.Layout;
@@ -54,5 +53,34 @@ public sealed class WorkspaceResourceOverlayTests
         var resources = overlay.ApplyResourcesCore(new JsonArray((JsonObject)original.DeepClone()));
 
         JsonNode.DeepEquals(resources.Single(), original).Should().BeTrue();
+    }
+
+    [Fact]
+    public void Overlay_Backfills_Original_Items_Missing_From_Projection()
+    {
+        var resource = new JsonObject { ["id"] = "r1", ["kind"] = "asc", ["path"] = "old.asc" };
+        var binding = new JsonObject
+        {
+            ["resourceId"] = "r1", ["viewInstance"] = "traceviewer",
+            ["sourceDomain"] = "TraceViewer",
+            ["persistedSourceId"] = "src:11111111-1111-1111-1111-111111111111",
+        };
+        var overlay = new WorkspaceRestoreOverlay();
+        overlay.CaptureOriginal(new WorkspaceResourceParseResult(
+            [new WorkspaceResourceEntry("r1", WorkspaceResourceKind.Asc, "asc", "old.asc",
+                "relative", null, null, [], (JsonObject)resource.DeepClone())],
+            [new WorkspaceSessionBinding("r1", "traceviewer", WorkspaceSourceDomain.TraceViewer,
+                "TraceViewer", "src:11111111-1111-1111-1111-111111111111",
+                null, null, null, null, null, null, (JsonObject)binding.DeepClone())],
+            [], []));
+
+        // projection 只包含 live 项；未恢复项必须由原始底座补回。
+        var resources = overlay.ApplyResourcesCore(new JsonArray());
+        var bindings = overlay.ApplyBindingsCore(new JsonArray());
+
+        JsonNode.DeepEquals(resources.Single(), resource).Should().BeTrue(
+            "未恢复资源不得因 projection 为空而静默丢失");
+        JsonNode.DeepEquals(bindings.Single(), binding).Should().BeTrue(
+            "未恢复绑定不得因 projection 为空而静默丢失");
     }
 }

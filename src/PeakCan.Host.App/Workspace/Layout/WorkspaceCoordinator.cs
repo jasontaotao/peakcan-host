@@ -249,6 +249,7 @@ public sealed class WorkspaceCoordinator
     /// <summary>SaveCoreAsync 捕获的 live 投影；只在保存事务内有效。</summary>
     private JsonArray? _capturedResources;
     private JsonArray? _capturedBindings;
+    private IReadOnlyList<string> _capturedProjectionWarnings = [];
     private bool _hasCapturedProjection;
 
     public WorkspaceCoordinator(
@@ -343,6 +344,7 @@ public sealed class WorkspaceCoordinator
         var warnings = new List<string>();
         var document = BuildDocument(
             warnings, out var liveViews, out var captureError, out var captureMessage);
+        warnings.AddRange(_capturedProjectionWarnings);
         if (document is null)
             return new WorkspaceSaveResult(false, captureError, captureMessage, warnings);
 
@@ -416,13 +418,17 @@ public sealed class WorkspaceCoordinator
         var warnings = new List<string>();
         var document = BuildDocument(
             warnings, out var liveViews, out var captureError, out var captureMessage);
+        warnings.AddRange(_capturedProjectionWarnings);
         if (document is null)
             return new WorkspaceSaveAsResult(false, captureError, captureMessage, warnings, null);
 
         if (closingToken?.IsCancelled == true)
             return new WorkspaceSaveAsResult(false, null, "cancelled", warnings, null);
 
-        var saved = _store.SaveAs(document, _session.CurrentPath ?? newPath, newPath);
+        // 部分恢复/未命名工作区没有当前路径，但仍需用原始文档的 OriginPath 重定位
+        // resources[].path（Task 8）；两者都缺失时以目标路径自身为旧路径。
+        var oldPath = _currentDocument?.OriginPath ?? _session.CurrentPath ?? newPath;
+        var saved = _store.SaveAs(document, oldPath, newPath);
         warnings.AddRange(saved.Warnings);
         if (!saved.Ok)
             return new WorkspaceSaveAsResult(false, saved.Error, saved.Message, warnings, null);
@@ -466,7 +472,23 @@ public sealed class WorkspaceCoordinator
         State = WorkspaceOperation.Saving;
         try
         {
-            await CaptureLiveProjectionAsync(ct).ConfigureAwait(true);
+            try
+            {
+                await CaptureLiveProjectionAsync(_session.CurrentPath, ct).ConfigureAwait(true);
+            }
+            catch (OperationCanceledException)
+            {
+                return new WorkspaceSaveResult(false, null, "cancelled", []);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
+                or InvalidOperationException)
+            {
+                // 捕获/投影失败必须零写盘并保持 dirty/身份不变，不能裸抛。
+                _logger.LogWarning(ex, "workspace live projection capture failed");
+                return new WorkspaceSaveResult(
+                    false, WorkspaceSaveError.CaptureFailed, ex.Message, []);
+            }
+
             return SaveCoreCore(closingToken);
         }
         finally
@@ -486,7 +508,23 @@ public sealed class WorkspaceCoordinator
         State = WorkspaceOperation.Saving;
         try
         {
-            await CaptureLiveProjectionAsync(ct).ConfigureAwait(true);
+            try
+            {
+                // 未命名/部分恢复也必须按目标路径所在目录投影相对路径（不能依赖 CurrentPath）。
+                await CaptureLiveProjectionAsync(newPath, ct).ConfigureAwait(true);
+            }
+            catch (OperationCanceledException)
+            {
+                return new WorkspaceSaveAsResult(false, null, "cancelled", [], null);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
+                or InvalidOperationException)
+            {
+                _logger.LogWarning(ex, "workspace live projection capture failed");
+                return new WorkspaceSaveAsResult(
+                    false, WorkspaceSaveError.CaptureFailed, ex.Message, [], null);
+            }
+
             return SaveAsCoreCore(newPath);
         }
         finally
@@ -500,6 +538,10 @@ public sealed class WorkspaceCoordinator
         Func<string?> choosePath, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(choosePath);
+        // busy 优先：非 Idle 时不得先弹保存对话框再把保存拒绝掉。
+        if (State != WorkspaceOperation.Idle)
+            return BusySave();
+
         var path = _session.CurrentPath ?? choosePath();
         if (string.IsNullOrWhiteSpace(path))
             return new WorkspaceSaveResult(false, null, "cancelled", []);
@@ -520,10 +562,11 @@ public sealed class WorkspaceCoordinator
     /// <summary>
     /// 把 live 运行时源投影成 resources[]/sessionBindings[] 并写入 overlay。
     /// 只在异步保存路径调用；同步保存（9a/退出收尾）保持原有底座。
+    /// <paramref name="workspacePath"/> 是写盘目标：SaveAs 必须按目标目录投影。
     /// </summary>
-    private async Task CaptureLiveProjectionAsync(CancellationToken ct)
+    private async Task CaptureLiveProjectionAsync(string? workspacePath, CancellationToken ct)
     {
-        if (_recoveryHost is null || _session.CurrentPath is not { } workspacePath) return;
+        if (_recoveryHost is null || string.IsNullOrWhiteSpace(workspacePath)) return;
 
         var liveSources = await _recoveryHost.CaptureLiveSourcesAsync(ct).ConfigureAwait(true);
         // 解析当前底座；底座的错误在打开阶段已处理，这里按空底座降级并记录，
@@ -554,6 +597,7 @@ public sealed class WorkspaceCoordinator
             _overlay.MarkLive(key, node);
         _capturedResources = projection.Resources;
         _capturedBindings = projection.Bindings;
+        _capturedProjectionWarnings = projection.Warnings;
         _hasCapturedProjection = true;
     }
 
@@ -562,6 +606,7 @@ public sealed class WorkspaceCoordinator
     {
         _capturedResources = null;
         _capturedBindings = null;
+        _capturedProjectionWarnings = [];
         _hasCapturedProjection = false;
         _overlay.Clear();
     }
@@ -767,6 +812,7 @@ public sealed class WorkspaceCoordinator
             var decisions = WorkspaceDecisionSet.Empty;
             var workingDocument = load.Document;
             var decisionWarnings = new List<string>();
+            var migrationApplied = false;
 
             if (load.Document.Resources.Count > 0 || load.Document.SessionBindings.Count > 0)
             {
@@ -848,72 +894,89 @@ public sealed class WorkspaceCoordinator
             if (restorePlan is { NeedsDecisions: true })
             {
                 State = WorkspaceOperation.AwaitingResourceChoices;
-                var choice = AskResourceChoices(restorePlan, owner);
-                if (choice.Cancelled)
+                try
                 {
-                    staged?.Dispose();
-                    return CancelledOpen(load.Warnings);
-                }
-
-                decisions = new WorkspaceDecisionSet(choice.Resources, choice.Bindings);
-                var (migration, errors) = WorkspaceDecisionPlanner.Validate(
-                    restorePlan, decisions, resourceParse!.Bindings, _session.NewPersistedSourceId);
-                if (errors.Count > 0)
-                {
-                    staged?.Dispose();
-                    return FailedOpen(WorkspaceLoadError.Corrupt, errors[0], load.Warnings);
-                }
-
-                if (migration is not null
-                    || decisions.Resources.Count > 0
-                    || decisions.Bindings.Count > 0)
-                {
-                    // Relocate/UseNew/Skip 与 UseAsNew 都会改变 staging 结果；
-                    // 重新 staging 必须仍在 teardown 之前完成（spec §5.4）。
-                    staged?.Dispose();
-                    staged = null;
-                    try
-                    {
-                        staged = await _recoveryHost!.StageAsync(
-                            inspection!, restorePlan, decisions, token.LinkedToken)
-                            .ConfigureAwait(true);
-                    }
-                    catch (OperationCanceledException)
+                    var choice = AskResourceChoices(restorePlan, owner);
+                    if (choice.Cancelled)
                     {
                         staged?.Dispose();
                         return CancelledOpen(load.Warnings);
                     }
-                    catch (Exception ex)
+
+                    decisions = new WorkspaceDecisionSet(choice.Resources, choice.Bindings);
+                    var (migration, errors) = WorkspaceDecisionPlanner.Validate(
+                        restorePlan, decisions, resourceParse!.Bindings, _session.NewPersistedSourceId);
+                    if (errors.Count > 0)
                     {
                         staged?.Dispose();
-                        _logger.LogWarning(ex, "workspace re-staging failed");
-                        return FailedOpen(WorkspaceLoadError.IoError,
-                            $"应用资源决策失败：{ex.Message}", load.Warnings);
+                        return FailedOpen(WorkspaceLoadError.Corrupt, errors[0], load.Warnings);
                     }
-                }
 
-                // UseAsNew：把迁移应用到工作文档的 sessionBindings（保留未知字段），
-                // 之后恢复与 _currentDocument 都用迁移后的文档。
-                if (migration is { Bindings.Count: > 0 })
-                {
-                    var updates = migration.Bindings.ToDictionary(
-                        m => m.OldKey, m => m.Updated, StringComparer.Ordinal);
-                    var migrated = new JsonArray();
-                    foreach (var node in workingDocument.SessionBindings)
+                    if (migration is not null
+                        || decisions.Resources.Count > 0
+                        || decisions.Bindings.Count > 0)
                     {
-                        var key = BindingKeyOf(node);
-                        migrated.Add(key is not null && updates.TryGetValue(key, out var updated)
-                            ? updated.ToJson()
-                            : node?.DeepClone());
+                        // Relocate/UseNew/Skip 与 UseAsNew 都会改变 staging 结果；
+                        // 重新 staging 必须仍在 teardown 之前完成（spec §5.4）。
+                        staged?.Dispose();
+                        staged = null;
+                        try
+                        {
+                            staged = await _recoveryHost!.StageAsync(
+                                inspection!, restorePlan, decisions, token.LinkedToken)
+                                .ConfigureAwait(true);
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            staged?.Dispose();
+                            return CancelledOpen(load.Warnings);
+                        }
+                        catch (Exception ex)
+                        {
+                            staged?.Dispose();
+                            _logger.LogWarning(ex, "workspace re-staging failed");
+                            return FailedOpen(WorkspaceLoadError.IoError,
+                                $"应用资源决策失败：{ex.Message}", load.Warnings);
+                        }
                     }
 
-                    workingDocument = workingDocument with { SessionBindings = migrated };
-                    _session.MarkDirty();
-                    if (workingDocument.SharedEvidence is not null)
-                        decisionWarnings.Add("SharedEvidenceNotMigrated");
-                }
+                    // UseAsNew：把迁移应用到工作文档的 sessionBindings（保留未知字段），
+                    // 之后恢复与 _currentDocument 都用迁移后的文档。脏标记留到身份
+                    // commit 之后：teardown 失败不得改动旧会话的 dirty/Revision。
+                    if (migration is { Bindings.Count: > 0 })
+                    {
+                        var updates = migration.Bindings.ToDictionary(
+                            m => m.OldKey, m => m.Updated, StringComparer.Ordinal);
+                        var migrated = new JsonArray();
+                        foreach (var node in workingDocument.SessionBindings)
+                        {
+                            var key = BindingKeyOf(node);
+                            migrated.Add(key is not null && updates.TryGetValue(key, out var updated)
+                                ? updated.ToJson()
+                                : node?.DeepClone());
+                        }
 
-                State = WorkspaceOperation.Preparing;
+                        workingDocument = workingDocument with { SessionBindings = migrated };
+                        migrationApplied = true;
+                        if (workingDocument.SharedEvidence is not null)
+                            decisionWarnings.Add("SharedEvidenceNotMigrated");
+                    }
+
+                    State = WorkspaceOperation.Preparing;
+                }
+                catch (OperationCanceledException)
+                {
+                    staged?.Dispose();
+                    return CancelledOpen(load.Warnings);
+                }
+                catch (Exception ex)
+                {
+                    // 决策校验/迁移应用异常同样不得裸抛或泄漏 staging。
+                    staged?.Dispose();
+                    _logger.LogWarning(ex, "workspace resource decisions failed");
+                    return FailedOpen(WorkspaceLoadError.Corrupt,
+                        $"资源决策应用失败：{ex.Message}", load.Warnings);
+                }
             }
 
             State = WorkspaceOperation.TearingDown;
@@ -1014,6 +1077,9 @@ public sealed class WorkspaceCoordinator
             _currentDocument = workingDocument;
             _partialRestore = false;
             _session.SetWorkspace(path);
+            // UseAsNew 迁移改变了文件身份，成功打开后必须保持脏：下一次保存才落盘。
+            // 放在身份 commit 之后、且只在确有迁移时调用一次（teardown 失败不置脏）。
+            if (migrationApplied) _session.MarkDirty();
             RecordRecent(path);
             CaptureOverlayOriginal(workingDocument);
             return new WorkspaceOpenResult(true, null, null, warnings, path);
@@ -1869,7 +1935,70 @@ public sealed class WorkspaceCoordinator
 
         error = null;
         message = null;
-        return ApplyOverlay(document);
+        document = ApplyOverlay(document);
+        if (document.Resources.Count > 0 || document.SessionBindings.Count > 0)
+        {
+            var viewIds = document.Views
+                .Select(v => v.InstanceId)
+                .ToHashSet(StringComparer.Ordinal);
+            document = PruneReservedReferences(document, viewIds);
+        }
+
+        return document;
+    }
+
+    /// <summary>
+    /// 修剪保留区对已不存在视图的引用：binding 指向的 viewInstance 或 resource 的
+    /// ownerViews 若已被用户关闭/删除，写盘后加载器会判 Corrupt。binding 整体删除；
+    /// resource 只移除失效的 ownerView（资源本身仍保留，满足“不删资源文件/条目”）。
+    /// </summary>
+    private static WorkspaceDocument PruneReservedReferences(
+        WorkspaceDocument document, IReadOnlyCollection<string> viewIds)
+    {
+        var bindings = new JsonArray();
+        foreach (var node in document.SessionBindings)
+        {
+            if (node is JsonObject obj
+                && obj["viewInstance"] is JsonValue view
+                && view.TryGetValue<string>(out var instanceId)
+                && !viewIds.Contains(instanceId))
+            {
+                continue;
+            }
+
+            bindings.Add(node?.DeepClone());
+        }
+
+        var resources = new JsonArray();
+        foreach (var node in document.Resources)
+        {
+            if (node is not JsonObject obj)
+            {
+                resources.Add(node?.DeepClone());
+                continue;
+            }
+
+            var clone = (JsonObject)obj.DeepClone();
+            if (clone["ownerViews"] is JsonArray owners)
+            {
+                var filtered = new JsonArray();
+                foreach (var owner in owners)
+                {
+                    if (owner is JsonValue value
+                        && value.TryGetValue<string>(out var ownerId)
+                        && viewIds.Contains(ownerId))
+                    {
+                        filtered.Add(ownerId);
+                    }
+                }
+
+                clone["ownerViews"] = filtered;
+            }
+
+            resources.Add(clone);
+        }
+
+        return document with { Resources = resources, SessionBindings = bindings };
     }
 
     /// <summary>

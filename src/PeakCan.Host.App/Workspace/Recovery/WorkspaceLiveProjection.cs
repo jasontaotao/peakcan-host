@@ -8,15 +8,16 @@ namespace PeakCan.Host.App.Workspace.Recovery;
 /// 一次保存的 live 投影：要写盘的 resources[]/sessionBindings[]，以及供 overlay 使用的
 /// 逐项快照。projection 只描述 live 源；未恢复项由 <see cref="WorkspaceRestoreOverlay"/> 补回。
 /// </summary>
-public sealed record WorkspaceLiveProjectionResult(
+internal sealed record WorkspaceLiveProjectionResult(
     JsonArray Resources, JsonArray Bindings,
-    IReadOnlyDictionary<string, JsonNode> LiveOverlay);
+    IReadOnlyDictionary<string, JsonNode> LiveOverlay,
+    IReadOnlyList<string> Warnings);
 
 /// <summary>
 /// 把 live 运行时源投影成 <c>resources[]</c> + <c>sessionBindings[]</c>（spec §3.2/§4.1）。
 /// 已有条目按规范化路径/稳定身份复用 id；新源分配新 id。
 /// </summary>
-public static class WorkspaceLiveProjection
+internal static class WorkspaceLiveProjection
 {
     public static WorkspaceLiveProjectionResult Project(
         WorkspaceResourceParseResult original,
@@ -93,7 +94,8 @@ public static class WorkspaceLiveProjection
             overlay[updated.Key] = json.DeepClone();
         }
 
-        return new WorkspaceLiveProjectionResult(resources, bindings, overlay);
+        return new WorkspaceLiveProjectionResult(
+            resources, bindings, overlay, assignment.Warnings);
     }
 
     private static string Resolve(WorkspaceResourceEntry resource, string dir)

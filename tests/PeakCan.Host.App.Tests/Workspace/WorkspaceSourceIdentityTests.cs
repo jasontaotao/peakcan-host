@@ -155,6 +155,93 @@ public sealed class WorkspaceSourceIdentityTests
     }
 
     [Fact]
+    public void Assign_Reuses_Locatorless_Binding_For_Single_Matching_Source()
+    {
+        var fingerprint = "sha256:" + new string('a', 64);
+        var existing = new[]
+        {
+            new WorkspaceSessionBinding(
+                "r1", "trace.viewer", WorkspaceSourceDomain.TraceViewer, "TraceViewer",
+                "src:11111111-1111-1111-1111-111111111111", null, null, null, null, null, null, new()),
+        };
+        var live = new[]
+        {
+            new WorkspaceLiveSource(WorkspaceSourceDomain.TraceViewer, "trace.viewer",
+                "runtime-1", "bundle-live", fingerprint, 0, "x.asc", null, null),
+        };
+
+        var result = WorkspaceBindingAssigner.Assign(
+            existing, live, () => "src:should-not-be-used");
+
+        result.Bindings.Single().PersistedSourceId.Should().Be(
+            existing[0].PersistedSourceId, "UseAsNew 迁移后的无 locator 绑定必须按唯一候选复用");
+        result.Bindings.Single().BundleSourceId.Should().Be("bundle-live",
+            "复用后 locator 必须被 live 值覆盖");
+        result.Bindings.Single().SourceFingerprint.Should().Be(fingerprint);
+    }
+
+    [Fact]
+    public void Assign_Does_Not_Reuse_Locatorless_Binding_When_Multiple_Sources_Match()
+    {
+        var existing = new[]
+        {
+            new WorkspaceSessionBinding(
+                "r1", "uds.logAnalysis", WorkspaceSourceDomain.UdsOffline, "UdsOffline",
+                "src:11111111-1111-1111-1111-111111111111", null, null, null, null, null, null, new()),
+        };
+        var live = new[]
+        {
+            new WorkspaceLiveSource(WorkspaceSourceDomain.UdsOffline, "uds.logAnalysis",
+                "runtime-a", null, "sha256:" + new string('a', 64), 0, "a.asc", null, null),
+            new WorkspaceLiveSource(WorkspaceSourceDomain.UdsOffline, "uds.logAnalysis",
+                "runtime-b", null, "sha256:" + new string('b', 64), 1, "b.asc", null, null),
+        };
+        var ids = new Queue<string>(
+        [
+            "src:22222222-2222-2222-2222-222222222222",
+            "src:33333333-3333-3333-3333-333333333333",
+        ]);
+
+        var result = WorkspaceBindingAssigner.Assign(existing, live, () => ids.Dequeue());
+
+        result.Bindings.Should().HaveCount(2);
+        result.Bindings.Select(b => b.PersistedSourceId).Should().NotContain(
+            existing[0].PersistedSourceId, "多候选时不得猜测复用");
+        result.Bindings.Select(b => b.PersistedSourceId).Should().OnlyHaveUniqueItems();
+    }
+
+    [Fact]
+    public void Assign_Locator_Match_Wins_Over_Locatorless_Fallback()
+    {
+        var fingerprint = "sha256:" + new string('a', 64);
+        var existing = new[]
+        {
+            new WorkspaceSessionBinding(
+                "r1", "trace.viewer", WorkspaceSourceDomain.TraceViewer, "TraceViewer",
+                "src:11111111-1111-1111-1111-111111111111", null, null, null, null, null, null, new()),
+            new WorkspaceSessionBinding(
+                "r2", "trace.viewer", WorkspaceSourceDomain.TraceViewer, "TraceViewer",
+                "src:44444444-4444-4444-4444-444444444444", "bundle-2", fingerprint,
+                null, null, null, null, new()),
+        };
+        var live = new[]
+        {
+            new WorkspaceLiveSource(WorkspaceSourceDomain.TraceViewer, "trace.viewer",
+                "runtime-1", "bundle-1", "sha256:" + new string('b', 64), 0, "a.asc", null, null),
+            new WorkspaceLiveSource(WorkspaceSourceDomain.TraceViewer, "trace.viewer",
+                "runtime-2", "bundle-2", fingerprint, 1, "b.asc", null, null),
+        };
+
+        var result = WorkspaceBindingAssigner.Assign(
+            existing, live, () => "src:should-not-be-used");
+
+        // locator 匹配必须先于 fallback：bundle-2 的源保留 r2 身份；
+        // 剩余唯一 locator-less 源复用 r1，而不是抢走 r2。
+        result.Bindings[1].PersistedSourceId.Should().Be(existing[1].PersistedSourceId);
+        result.Bindings[0].PersistedSourceId.Should().Be(existing[0].PersistedSourceId);
+    }
+
+    [Fact]
     public void Assign_PreferExisting_False_Allocates_New_Ids()
     {
         var fingerprint = "sha256:" + new string('a', 64);
