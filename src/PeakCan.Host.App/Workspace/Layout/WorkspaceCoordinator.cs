@@ -194,7 +194,7 @@ public sealed class WorkspaceCoordinator
     private int _generation;
     private bool _partialRestore;
 
-    private readonly IWorkspaceClosePrompt _closePrompt;
+    private IWorkspaceClosePrompt _closePrompt;
 
     /// <summary>
     /// 本次关闭的显式 attempt；用它而不是 State 判断重入，因为
@@ -407,7 +407,10 @@ public sealed class WorkspaceCoordinator
     /// 取消/失败一律经 <see cref="EndClosingAttempt"/> 释放 attempt 回 Idle；
     /// 提交后保持 Closing，窗口才能关闭。收尾写入是不可取消的 best-effort 阶段。
     /// </summary>
-    public WorkspaceClosingDecision HandleClosing(Window? owner, WorkspaceClosingHooks hooks)
+    public WorkspaceClosingDecision HandleClosing(
+        Window? owner,
+        WorkspaceClosingHooks hooks,
+        Action<WorkspaceSaveResult>? onSaveFailure = null)
     {
         ArgumentNullException.ThrowIfNull(hooks);
 
@@ -488,6 +491,18 @@ public sealed class WorkspaceCoordinator
                 var saved = SaveCore(attempt.Token);
                 if (!saved.Ok)
                 {
+                    // 保存失败必须让壳拿到结构化结果（状态栏错误码 + store 诊断）；
+                    // 回调本身失败只能记日志，不能改变“取消关闭”的终态。
+                    try
+                    {
+                        onSaveFailure?.Invoke(saved);
+                    }
+                    catch (Exception callbackEx)
+                    {
+                        _logger.LogWarning(
+                            callbackEx, "workspace close save-failure callback failed");
+                    }
+
                     EndClosingAttempt(attempt);
                     return WorkspaceClosingDecision.Stay;
                 }
@@ -1335,6 +1350,10 @@ public sealed class WorkspaceCoordinator
         => new(_store, _loader, _registry, _codecs, _session, _shell,
             prompt, _recent, _logger);
 
+    /// <summary>测试接缝：壳已持有协调器后替换三向关闭提示（不可换协调器实例）。</summary>
+    internal void SetClosePromptForTest(IWorkspaceClosePrompt prompt)
+        => _closePrompt = prompt ?? throw new ArgumentNullException(nameof(prompt));
+
     internal void CancelActiveOperationForTest() => _activeToken?.Cancel();
 
     /// <summary>当前关闭 attempt 的 token；无进行中的关闭时为 null。</summary>
@@ -1428,6 +1447,16 @@ public sealed class WorkspaceCoordinator
             .Distinct(StringComparer.Ordinal)
             .ToList();
 
+        // 捕获的停靠树可能包含“尚未物化”的空骨架锚点（默认目录骨架、恢复后未
+        // 打开过的视图）。它们没有 live 状态，但确实占着可见位置；若不补条目，
+        // 保存出的文档会出现“树里引用、views 里缺失”的悬空引用而无法重载。
+        // 这些条目按 layout 可见、state 取原始/空，type 优先 live/原始/实例 id。
+        foreach (var id in layoutIds)
+        {
+            if (!orderedIds.Contains(id, StringComparer.Ordinal))
+                orderedIds.Add(id);
+        }
+
         var entries = new List<WorkspaceViewEntry>(orderedIds.Count);
         foreach (var id in orderedIds)
         {
@@ -1447,7 +1476,7 @@ public sealed class WorkspaceCoordinator
                 }
             }
 
-            var typeId = liveView?.TypeId ?? original!.TypeId;
+            var typeId = liveView?.TypeId ?? original?.TypeId ?? id;
             var lifecycle = layoutIds.Contains(id)
                 ? WorkspaceLifecycle.Visible
                 : WorkspaceLifecycle.Hidden;

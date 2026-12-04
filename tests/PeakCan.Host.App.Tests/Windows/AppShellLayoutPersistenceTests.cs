@@ -35,6 +35,9 @@ namespace PeakCan.Host.App.Tests.Windows;
 
 /// <summary>
 /// P2-6: AppShell 关闭保存布局、重开恢复（右栏宽 + tab 选中）。
+/// 本类仅覆盖 <c>WorkspaceRuntime == null</c> 的 legacy 回退路径（旧
+/// <c>layout.json</c>）；生产工作区路径见
+/// <c>WorkspaceFileOffscreenTests</c> 的 offscreen 用例。
 /// 用真实 <see cref="AppShellViewModel"/> 走完整 SourceInitialized/Closing
 /// 生命周期 —— <c>RestoreLayout</c>/<c>SaveLayout</c> 只有在
 /// <c>DataContext is AppShellViewModel</c> 时才生效，因此测试必须构造真实 VM

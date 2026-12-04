@@ -65,8 +65,21 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
     /// <summary>测试探针：创建浮动窗口控件的次数（Detach 与 refloat 两条路径）。</summary>
     internal int FloatingWindowCreateCount { get; private set; }
 
+    /// <summary>
+    /// 程序化创建浮动窗后的通知（Detach / 骨架恢复 / refloat）。
+    /// <para>
+    /// 库的 <c>LayoutFloatingWindowControlCreated</c> 在 <c>CreateFloatingWindow</c>
+    /// 程序化路径上不保证触发；壳的“浮动几何变化 → dirty”订阅不能依赖它，
+    /// 否则用户只改浮动窗位置时工作区不会变脏（保存丢失）。
+    /// </para>
+    /// </summary>
+    public event Action<LayoutFloatingWindowControl>? FloatingWindowControlAttached;
+
     /// <summary>测试探针：因单视图关闭而重新浮动的窗口组次数。</summary>
     internal int RefloatCount { get; private set; }
+
+    /// <summary>测试探针：当前仍登记的内容附件 id（teardown 诊断）。</summary>
+    internal IReadOnlyList<string> AttachmentIdsForTest => _attachments.Keys.ToList();
 
     public AvalonDockWorkspaceHost(DockingManager manager)
     {
@@ -394,6 +407,7 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
             ?? throw new InvalidOperationException(
                 "floating window could not be created " +
                 "(AllowFloatingWindows=false or CanFloat=false)");
+        FloatingWindowControlAttached?.Invoke(control);
 
         var pane = FindFloatingPane(control)
             ?? throw new InvalidOperationException(
@@ -600,6 +614,7 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
                 $"view instance '{viewInstanceId}' cannot be floated " +
                 "(AllowFloatingWindows=false 或 CanFloat=false)");
         FloatingWindowCreateCount++;
+        FloatingWindowControlAttached?.Invoke(floating);
         ShowWhenHostWindowIsLoaded(floating);
         _detached.Add(viewInstanceId);
     }
@@ -896,6 +911,7 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
                 "floating window could not be recreated after close " +
                 "(AllowFloatingWindows=false or CanFloat=false)");
         FloatingWindowCreateCount++;
+        FloatingWindowControlAttached?.Invoke(control);
 
         var pane = FindFloatingPane(control)
             ?? throw new InvalidOperationException(

@@ -162,7 +162,34 @@ public partial class App : Application
         });
     }
 
+    /// <summary>
+    /// 真实 <see cref="OnExit"/> 完成信号（测试接缝）。任务在进入 shutdown
+    /// 序列前赋值，测试 await 它后才断言收尾顺序——证明真实 OnExit 被走到，
+    /// 而不是绕过它的替身。
+    /// </summary>
+    internal Task? ShutdownCompletionForTest { get; private set; }
+
+    /// <summary>测试接缝：注入带事件日志的 IHost 替身（不启动真实 10s 超时）。</summary>
+    internal void SetHostForTest(IHost host)
+    {
+        _host = host ?? throw new ArgumentNullException(nameof(host));
+        Services = host.Services;
+    }
+
+    /// <summary>测试接缝：真实调用 <see cref="OnExit"/>（不是替身路径）。</summary>
+    internal void InvokeOnExitForTest(ExitEventArgs e) => OnExit(e);
+
     protected override async void OnExit(ExitEventArgs e)
+    {
+        ShutdownCompletionForTest = RunShutdownCoreAsync(e);
+        await ShutdownCompletionForTest;
+    }
+
+    /// <summary>
+    /// 现有 OnExit 主体的提取：auto-save → flash 等待 → dispose host → base.OnExit。
+    /// 拆成 Task 只是为了让测试能 await 真实完成；生产语义不变。
+    /// </summary>
+    private async Task RunShutdownCoreAsync(ExitEventArgs e)
     {
         // Graceful shutdown: stop the IHost first so hosted services
         // (SinkWiringService, DbcDecodeBackgroundService) dispose
@@ -214,8 +241,16 @@ public partial class App : Application
                 Services = null!;
             }
         }
-        base.OnExit(e);
+        // base.OnExit raises the Exit event and asserts dispatcher affinity. The
+        // shutdown awaits above use ConfigureAwait(false), so the continuation can
+        // be on the threadpool — marshal the base call back to the UI dispatcher.
+        if (Dispatcher.CheckAccess())
+            InvokeBaseOnExit(e);
+        else
+            await Dispatcher.InvokeAsync(() => InvokeBaseOnExit(e));
     }
+
+    private void InvokeBaseOnExit(ExitEventArgs e) => base.OnExit(e);
 
     /// <summary>
     /// v3.6.2 PATCH: extracted shutdown sequence so the auto-save /

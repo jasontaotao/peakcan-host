@@ -11,6 +11,7 @@ using PeakCan.Host.App.ViewModels;
 using PeakCan.Host.App.ViewModels.Uds;
 using PeakCan.Host.App.Workspace.Context;
 using PeakCan.Host.App.Workspace.Docking;
+using PeakCan.Host.App.Workspace.Layout;
 using PeakCan.Host.App.Workspace.Registry;
 using PeakCan.Host.App.Workspace.Wpf;
 
@@ -179,21 +180,56 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
         }
         // Task 8 修复轮（评审 HIGH-2）：先恢复持久化的可见子集，再建停靠骨架——
         // 否则隐藏的主标签会重新出现在停靠树里，RestoreLayout 再改 IsVisible 时骨架已建好。
-        ApplyPersistedVisibility();
-        // Task 8：主区域换停靠壳。必须先于 RestoreLayout——恢复流程要按 id
+        // 9a：工作区路径由文档 dockTree/layoutPreferences 决定，旧 layout.json 只在
+        // legacy 回退（WorkspaceRuntime == null）时读取。
+        if (WorkspaceRuntime is null)
+            ApplyPersistedVisibility();
+        // Task 8：主区域换停靠壳。必须先于布局恢复——恢复流程要按 id
         // 激活停靠树里的视图，控制器与骨架都得先就位。
         InitializeDockShell();
-        // P2-6 review r1: restore the persisted layout AFTER ShowTrace so the
-        // saved main-tab selection wins over the default Trace landing tab.
-        // First run (no saved layout) RestoreLayout no-ops → still lands on
-        // Trace. No-op without a LayoutStateStore or a real AppShellViewModel.
-        RestoreLayout();
-        // 兜底：RestoreLayout 在没有存档、或存档里没有停靠快照时不会点亮任何视图。
-        // 主区域不能以空白启动，至少激活第一个可见视图。
-        EnsureMainViewActivated();
-        // Task 10：右栏也并进了同一棵树。右栏没有“可见子集”概念，但同样不能以空白启动——
-        // 点亮恢复后的右侧选中项，与旧右栏 TabControl 的 SelectedIndex 行为对等。
-        EnsureRightViewActivated();
+        InitializeWorkspace();
+        var workspaceApplied = false;
+        if (WorkspaceRuntime is not null)
+        {
+            var coordinator = WorkspaceCoordinator
+                ?? throw new InvalidOperationException("workspace coordinator was not initialized");
+            var import = _workspaceImport
+                ?? throw new InvalidOperationException("workspace import service was not initialized");
+            var resolution = import.Resolve(WorkspaceStartupPath, this);
+            if (resolution.Document is { } document && resolution.Path is { } path)
+            {
+                coordinator.ApplyStartup(document, path);
+                (DataContext as AppShellViewModel)?.SetWorkspacePath(path);
+                workspaceApplied = true;
+            }
+            else
+            {
+                (DataContext as AppShellViewModel)?.SetWorkspacePath(null);
+                if (resolution.Error is not null)
+                {
+                    (DataContext as AppShellViewModel)?.StatusMessage =
+                        $"工作区加载失败：{resolution.Error} {resolution.Message}";
+                }
+            }
+
+            RefreshRecentWorkspaces();
+        }
+        else
+        {
+            // legacy 回退：仅 WorkspaceRuntime == null 的测试/设计器路径。
+            // P2-6 review r1: restore the persisted layout AFTER ShowTrace so the
+            // saved main-tab selection wins over the default Trace landing tab.
+            RestoreLayout();
+        }
+
+        // 兜底：没有恢复工作区时，主区域不能以空白启动，至少激活第一个可见视图。
+        // 工作区恢复由协调器自行完成激活（文档 activeViewInstanceId 优先）。
+        if (!workspaceApplied)
+        {
+            EnsureMainViewActivated();
+            // Task 10：右栏也并进了同一棵树，右栏同样不能以空白启动。
+            EnsureRightViewActivated();
+        }
         // 上次退出时没保存的脚本内容。放在布局之后：它可能要读原文件重建基线，
         // 不该和窗口几何恢复抢时序。视图此时未加载也无妨——ScriptView.OnLoaded
         // 用 ScriptText 作页面初值，内容不会丢。
@@ -229,18 +265,56 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
 
     private void OnClosing(object? sender, CancelEventArgs e)
     {
+        if (WorkspaceCoordinator is { } coordinator)
+        {
+            var workspaceVm = DataContext as AppShellViewModel;
+            // OnClosing 是最后一次可取消的决策点：风险确认、脚本草稿、三向保存提示
+            // 与不抛异常的收尾写入全部由协调器串行编排（恰好一次）。
+            var decision = coordinator.HandleClosing(this, new WorkspaceClosingHooks(
+                ConfirmExitRisks: () => !ShouldCancelExit(Prompt, BuildExitRisks(), this),
+                FlushScriptDraft: FlushScriptDraftOrConfirm,
+                RunFinalWrites: () => _workspaceAdapter!.RunFinalWrites()),
+                onSaveFailure: failure =>
+                {
+                    if (workspaceVm is not null)
+                    {
+                        workspaceVm.StatusMessage =
+                            $"工作区保存失败：{failure.Error}: {failure.Message}";
+                    }
+                });
+
+            if (decision == WorkspaceClosingDecision.Stay)
+            {
+                e.Cancel = true;
+                return;
+            }
+
+            // 保存成功后到窗口真正关闭之间不存在可取消分支（协调器已提交退出，
+            // 收尾写入 best-effort 完成）。这里只处理退出级联闩锁。
+            IsClosing = true;
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (IsVisible) IsClosing = false;
+            }), System.Windows.Threading.DispatcherPriority.Background);
+            return;
+        }
+
+        // legacy 回退路径（WorkspaceRuntime == null）保持原实现。
+        OnClosingLegacy(sender, e);
+    }
+
+    /// <summary>
+    /// 无工作区运行时的旧关闭路径：风险确认 → 草稿刷写 → HIL 状态 → 级联闩锁 →
+    /// 窗口几何 + 旧 <c>layout.json</c>。工作区路径只从 <see cref="OnClosing"/> 进入，
+    /// 不会调用本方法。
+    /// </summary>
+    private void OnClosingLegacy(object? sender, CancelEventArgs e)
+    {
         // P1 防事故最后一道门：退出应用会走到 App.OnExit，等待 5 s 后 dispose host，
         // 在跑的刷写会被取消、ECU 可能停在编程会话；脚本页里未保存的草稿也会随进程
         // 消失。先问，再置闩锁——用户点「否」时本次关闭被取消、级联不会发生，
         // IsClosing 也就不该点亮。
-        var exitRisks = new ExitRisks(
-            Flashing: IsFlashingNow(),
-            UnsavedScript: HasUnsavedScriptNow(),
-            ScriptRunning: IsScriptRunningNow(),
-            HilRunning: IsHilRunningNow(),
-            HilTrialing: IsHilTrialingNow(),
-            UnsavedEcuEditor: HasUnsavedEcuEditorNow());
-        if (ShouldCancelExit(Prompt, exitRisks, this))
+        if (ShouldCancelExit(Prompt, BuildExitRisks(), this))
         {
             e.Cancel = true;
             return;
@@ -250,13 +324,7 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
         // 下面可能弹模态框，模态框会泵消息，排在 Background 的"复位回调"会提前执行，
         // 在用户还在做决定时就把 IsClosing 清掉——级联关子窗口时那道"假选择"
         // 就又回来了。
-        // 写失败不能假装成功：上面刚承诺过"改动会保留为草稿"。
-        if (DataContext is AppShellViewModel shell && !shell.FlushScriptDraft()
-            && !Prompt.Confirm(
-                "草稿保存失败",
-                // 不写死原因：除了磁盘/权限，脚本超过草稿字数上限也会走到这里。
-                "脚本草稿没能写入磁盘。\n\n现在退出会丢失这些改动。仍要退出吗？",
-                this))
+        if (!FlushScriptDraftOrConfirm())
         {
             e.Cancel = true;
             return;
@@ -287,6 +355,35 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
         }
         // P2-6: persist the current layout before the window closes.
         SaveLayout();
+    }
+
+    /// <summary>退出风险集合（第 7 批把参数从两个扩成显式集合）。</summary>
+    private ExitRisks BuildExitRisks()
+        => new(
+            Flashing: IsFlashingNow(),
+            UnsavedScript: HasUnsavedScriptNow(),
+            ScriptRunning: IsScriptRunningNow(),
+            HilRunning: IsHilRunningNow(),
+            HilTrialing: IsHilTrialingNow(),
+            UnsavedEcuEditor: HasUnsavedEcuEditorNow());
+
+    /// <summary>
+    /// 2 s 防抖窗口的脚本草稿补写；失败时询问是否仍要退出。
+    /// 写失败不能假装成功：调用方刚承诺过"改动会保留为草稿"。
+    /// </summary>
+    private bool FlushScriptDraftOrConfirm()
+    {
+        if (DataContext is AppShellViewModel shell && !shell.FlushScriptDraft()
+            && !Prompt.Confirm(
+                "草稿保存失败",
+                // 不写死原因：除了磁盘/权限，脚本超过草稿字数上限也会走到这里。
+                "脚本草稿没能写入磁盘。\n\n现在退出会丢失这些改动。仍要退出吗？",
+                this))
+        {
+            return false;
+        }
+
+        return true;
     }
 
     /// <summary>
@@ -1050,7 +1147,10 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
         // §5.2：先建骨架，再解析首个视图，Materialize，最后激活。
         _dockModel = WorkspaceDockLayoutBuilder.Build(_viewRegistry);
         // §8.4：旧右栏像素宽度 → 默认骨架的分隔比例（有停靠快照时稍后会被快照替换）。
-        ApplyLegacyRightPanelWidth(_dockModel);
+        // 9a：工作区路径的右栏比例来自文档 dockTree，不得被旧 layout.json 覆盖——只有
+        // legacy 回退（WorkspaceRuntime == null）才应用旧宽度。
+        if (WorkspaceRuntime is null)
+            ApplyLegacyRightPanelWidth(_dockModel);
         host.ApplyModel(_dockModel);
         // 2c：默认骨架里的实例也必须有分配记录，否则第一次「新建追踪」会重复拿到 "trace"。
         RegisterDefaultSkeletonInstances();
@@ -1549,6 +1649,9 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
     /// </summary>
     private void OnAnchorableIsSelectedChanged(object? sender, EventArgs e)
     {
+        // 批量拆除期间禁止“选中标签 → 物化视图”：关闭任何一个视图都会改变
+        // 选中项，若继续物化就会留下刚被拆除的附件，下一次 ApplyLayout 拒绝重建。
+        if (_suppressTeardownActivation) return;
         if (sender is not LayoutAnchorable { IsSelected: true, ContentId: { Length: > 0 } id }) return;
         if (DataContext is not AppShellViewModel shell) return;
         if (_viewController is null || _viewRegistry is null) return;
@@ -1575,6 +1678,8 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
 
     private void OnAnchorableIsActiveChanged(object? sender, EventArgs e)
     {
+        // 与 OnAnchorableIsSelectedChanged 同一原因：teardown 不得再物化视图。
+        if (_suppressTeardownActivation) return;
         // 只认「被激活」的锚点：切换标签时旧标签也会收到 IsActive=false。
         if (sender is not LayoutAnchorable { IsActive: true, ContentId: { Length: > 0 } id }) return;
         if (DataContext is not AppShellViewModel shell) return;

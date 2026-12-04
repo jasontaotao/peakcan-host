@@ -2,6 +2,7 @@ using System.Threading;
 using Microsoft.Extensions.DependencyInjection;
 using PeakCan.Host.App.Services.Ui;
 using PeakCan.Host.App.ViewModels;
+using PeakCan.Host.App.Workspace.Layout;
 
 namespace PeakCan.Host.App.Composition;
 
@@ -17,6 +18,10 @@ public partial class AppHostBuilder
     /// </summary>
     private void RegisterWindowAndHostedServices(IServiceCollection services)
     {
+        // 9a（Task 14）：视图状态 codec 目录。工作区运行时用它捕获/恢复各视图的
+        // 会话状态；9a 没有生产 codec，注册空目录让壳与协调器共用同一实例。
+        services.AddSingleton<WorkspaceViewStateCodecRegistry>();
+
         // Windows: AppShell is a WPF Window whose ctor requires an STA thread
         // (xunit's MTA threadpool cannot instantiate it). Register via a
         // factory that the host resolves on demand; production callers must
@@ -44,13 +49,27 @@ public partial class AppHostBuilder
             // 解析该 VM，ctor 注入会形成构造循环），所以在构造后回设。
             var udsLogAnalysis = sp.GetRequiredService<
                 PeakCan.Host.App.ViewModels.Uds.UdsLogAnalysisViewModel>();
+            // 9a（Task 14）：生产组合根必须注入工作区运行时。漏注入没有编译错，
+            // 只会让壳静默回退旧 layout.json——旧路径不保存资源/视图状态，是数据丢失。
+            var workspaceStore = new WorkspaceStore(new WorkspaceFileStore());
+            var workspacePaths = WorkspacePaths.Default;
+            var workspaceRecent = new WorkspaceRecentStore(workspacePaths.Recent);
+            workspaceRecent.Load();
             var shell = new AppShell
             {
                 DataContext = sp.GetRequiredService<AppShellViewModel>(),
                 // P0-5: window-geometry persistence for the main shell.
                 WindowStateStore = windowStateStore,
-                // P2-6: layout persistence (right-panel width + tab selection).
+                // P2-6: legacy layout persistence. 工作区路径不读取；保留注入只为
+                // legacy 回退路径（测试/设计器）仍能用旧文件。
                 LayoutStateStore = layoutStore,
+                // 9a：工作区运行时（协调器/导入/MRU/浮窗恢复的唯一入口）。
+                WorkspaceRuntime = new WorkspaceRuntimeServices(
+                    workspaceStore,
+                    workspacePaths,
+                    workspaceRecent,
+                    sp.GetRequiredService<WorkspaceViewStateCodecRegistry>(),
+                    sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<WorkspaceCoordinator>>()),
                 // P1 防事故：退出时若正在刷写要弹确认。注入 DI 单例，
                 // 与 AppShellViewModel（断开确认）和 UDS 视图（关窗确认）用同一条通道。
                 Prompt = sp.GetRequiredService<

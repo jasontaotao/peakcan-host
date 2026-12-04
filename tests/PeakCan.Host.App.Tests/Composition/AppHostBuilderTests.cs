@@ -140,6 +140,22 @@ public class AppHostBuilderTests
     }
 
     [Fact]
+    public void Production_AppShell_Has_Workspace_Runtime()
+    {
+        // AppShell 是 WPF Window，必须在 STA 上解析；普通 xUnit 线程会抛 STA 异常。
+        RunSta(() =>
+        {
+            using var host = new AppHostBuilder().Build();
+            var shell = host.Services.GetRequiredService<AppShell>();
+
+            shell.WorkspaceRuntime.Should().NotBeNull(
+                "生产组合根必须注入工作区运行时，否则会静默回退旧 layout.json 路径");
+            shell.WorkspaceRuntime!.Store.Should().NotBeNull();
+            shell.WorkspaceRuntime.Recent.Should().NotBeNull();
+        });
+    }
+
+    [Fact]
     [Trait("category", "ui")]
     public void Build_Registers_AppShell_As_Singleton()
     {
@@ -284,6 +300,13 @@ public class AppHostBuilderTests
         script.HasDraftStore.Should().BeTrue("ScriptDraftStore 必须在 AppHostBuilder 里注册");
         script.HasRecentScriptsStore.Should().BeTrue("RecentScriptsStore 必须在 AppHostBuilder 里注册");
     }
+
+    private static void RunSta(Action body)
+        => RunSta(() =>
+        {
+            body();
+            return true;
+        });
 
     private static T RunSta<T>(Func<T> body)
     {
