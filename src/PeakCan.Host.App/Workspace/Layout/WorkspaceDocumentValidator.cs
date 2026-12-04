@@ -2,6 +2,7 @@ using System.IO;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using PeakCan.Host.App.Workspace.Docking;
+using PeakCan.Host.App.Workspace.Recovery;
 using PeakCan.Host.App.Workspace.Registry;
 
 namespace PeakCan.Host.App.Workspace.Layout;
@@ -9,7 +10,8 @@ namespace PeakCan.Host.App.Workspace.Layout;
 /// <summary>
 /// schema v1 工作区文档的结构与交叉引用校验。加载管线在 <see cref="WorkspaceDocumentJson.Parse"/>
 /// 之后调用：Parse 负责顶层字段与 9b 保留区的形状，本类负责视图唯一性、停靠树引用完整性、
-/// 生命周期出现次数与活动视图有效性，并把全部失败归类为 <see cref="WorkspaceLoadError"/>。
+/// 生命周期出现次数、活动视图有效性，以及 resources[] / sessionBindings[] 的类型化校验，
+/// 并把全部失败归类为 <see cref="WorkspaceLoadError"/>。
 /// <para>
 /// 未知停靠节点归 <see cref="WorkspaceLoadError.UnsupportedNode"/>（拒绝整个工作区，
 /// 不能声称可恢复）；其余结构损坏归 <see cref="WorkspaceLoadError.Corrupt"/>。
@@ -69,6 +71,25 @@ public static class WorkspaceDocumentValidator
                 ? "停靠树包含当前版本不支持的节点类型"
                 : "停靠树结构损坏");
         }
+
+        // 9b：resources[] / sessionBindings[] 的类型化校验。结构错误归 Corrupt；
+        // 未知域等可恢复问题追加到 warnings。
+        WorkspaceResourceParseResult resourceParse;
+        try
+        {
+            resourceParse = WorkspaceResourceDocument.Parse(document);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or FormatException
+            or InvalidDataException or ArgumentException)
+        {
+            // Parse 对“字段存在但类型错误”（如 id 是数字）抛异常；校验器契约要求
+            // 任何输入都返回结构化结果，异常不得逃逸到启动路径，这里统一归 Corrupt。
+            return Error(WorkspaceLoadError.Corrupt, ex.Message);
+        }
+
+        if (resourceParse.Errors.Count > 0)
+            return Error(WorkspaceLoadError.Corrupt, resourceParse.Errors[0]);
+        warnings.AddRange(resourceParse.Warnings);
 
         // 活动视图修正必须写回文档本身：调用方拿到的是新记录，不能只改局部变量。
         return new WorkspaceValidationResult(

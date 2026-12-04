@@ -30,7 +30,7 @@ public sealed class WorkspaceDocumentMergerTests
         "futureTree":1
       },
       "layoutPreferences":{"compactTables":false,"futurePref":1},
-      "resources":[{"path":"a.dbc"},{"path":"b.dbc"}],
+      "resources":[{"id":"r1","kind":"dbc","path":"a.dbc"},{"id":"r2","kind":"dbc","path":"b.dbc"}],
       "sessionBindings":[],
       "sharedEvidence":null,
       "timeCursor":null,

@@ -31,7 +31,7 @@ public sealed class WorkspaceDocumentTests
         "futureTreeField": "keep"
       },
       "layoutPreferences": { "compactTables": true, "futurePref": "keep" },
-      "resources": [{ "path": "a.dbc" }],
+      "resources": [{ "id": "r1", "kind": "dbc", "path": "a.dbc" }],
       "sessionBindings": [],
       "sharedEvidence": null,
       "timeCursor": null,

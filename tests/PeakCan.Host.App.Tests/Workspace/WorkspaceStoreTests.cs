@@ -116,7 +116,7 @@ public sealed class WorkspaceStoreTests
           "dockTree":{"root":{"kind":"leaf","viewInstanceId":"trace","futureNode":1},
             "activeViewInstanceId":"trace","floatingWindows":[],"futureTree":2},
           "layoutPreferences":{"compactTables":false,"futurePref":3},
-          "resources":[{"path":"a.dbc"},{"path":"b.dbc"}],"sessionBindings":[],
+          "resources":[{"id":"r1","kind":"dbc","path":"a.dbc"},{"id":"r2","kind":"dbc","path":"b.dbc"}],"sessionBindings":[],
           "sharedEvidence":null,"timeCursor":null,"linkGroups":[],
           "followOptions":{"futureFollow":4},"futureTop":5
         }
@@ -258,7 +258,7 @@ public sealed class WorkspaceStoreTests
         File.WriteAllText(oldPath, "{}");
         var document = MinimalDocument() with
         {
-            Resources = [JsonNode.Parse("""{"path":"a.dbc"}""")!],
+            Resources = [JsonNode.Parse("""{"id":"r1","kind":"dbc","path":"a.dbc"}""")!],
             OriginPath = oldPath,
         };
 
