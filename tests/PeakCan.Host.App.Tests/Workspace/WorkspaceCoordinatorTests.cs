@@ -2009,6 +2009,128 @@ public sealed class WorkspaceCoordinatorTests
         asked.Should().Be(0, "非 Idle 时不得先弹保存对话框再拒绝保存");
     }
 
+    [Fact]
+    public async Task SaveCoreAsync_Invalid_Live_Source_Path_Maps_To_CaptureFailed()
+    {
+        var (coordinator, _, session, path) = NewCoordinator();
+        session.SetWorkspace(path);
+        session.MarkDirty();
+        var host = new FailingHost
+        {
+            // Path.GetFullPath 对含 NUL 的路径抛 ArgumentException；它和 IOException
+            // 一样属于捕获失败，必须走结构化结果而不是从异步保存裸抛。
+            LiveSources =
+            [
+                new WorkspaceLiveSource(WorkspaceSourceDomain.TraceViewer, "trace",
+                    "runtime-1", null, null, 0, "Trace", null, "bad\0path"),
+            ],
+        };
+        var withDeps = coordinator.WithRecoveryForTest(
+            host, null, new Sha256WorkspaceContentHasher());
+
+        var result = await withDeps.SaveCoreAsync();
+
+        result.Ok.Should().BeFalse();
+        result.Error.Should().Be(WorkspaceSaveError.CaptureFailed);
+        result.Message.Should().Contain("path");
+        withDeps.HasCapturedProjectionForTest.Should().BeFalse(
+            "捕获失败不得留下部分投影");
+        File.Exists(path).Should().BeFalse("捕获失败必须零写盘");
+        session.IsDirty.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task SaveAsAsync_Failed_Write_Clears_Captured_Projection_And_Keeps_Overlay()
+    {
+        var (coordinator, _, session, path) = NewCoordinator();
+        session.SetWorkspace(path);
+        var document = DocumentWithState("""{"zoom":1}""") with
+        {
+            Resources = new JsonArray(new JsonObject
+            {
+                ["id"] = "r1", ["kind"] = "asc", ["path"] = "a.asc",
+                ["pathKind"] = "relative",
+            }),
+        };
+        var source = Path.Combine(Path.GetDirectoryName(path)!, "a.asc");
+        var host = new FailingHost
+        {
+            LiveSources =
+            [
+                new WorkspaceLiveSource(WorkspaceSourceDomain.TraceViewer, "trace",
+                    "runtime-1", "bundle-1", null, 0, "Trace", null, source),
+            ],
+        };
+        var withDeps = coordinator.WithRecoveryForTest(
+            host, null, new Sha256WorkspaceContentHasher());
+        // WithRecoveryForTest 生成新协调器：底座必须设到被测实例上。
+        withDeps.SetCurrentDocumentForTest(document, path);
+        session.MarkDirty();
+        // 目标本身是目录：投影成功、写盘失败，覆盖“捕获后失败”的分支。
+        var target = Directory.CreateTempSubdirectory().FullName;
+
+        var result = await withDeps.SaveAsAsync(target);
+
+        result.Ok.Should().BeFalse();
+        withDeps.HasCapturedProjectionForTest.Should().BeFalse(
+            "失败后不得把本次投影留给后续同步/关闭保存");
+        withDeps.HasOverlayEntriesForTest.Should().BeTrue(
+            "清理投影不得连 overlay 底座一起丢掉");
+        session.CurrentPath.Should().Be(path);
+        session.IsDirty.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task UseAsNew_With_SharedEvidence_Warns_And_Preserves_Raw()
+    {
+        var dir = Directory.CreateTempSubdirectory();
+        var path = Path.Combine(dir.FullName, "ws.pcworkspace.json");
+        var sharedEvidence = JsonNode.Parse("""{"producer":"live","payload":[1,2]}""")!;
+        var document = DocumentWithState("""{"zoom":1}""") with
+        {
+            Resources = new JsonArray(new JsonObject
+            {
+                ["id"] = "r1", ["kind"] = "asc", ["path"] = "a.asc",
+                ["pathKind"] = "relative",
+            }),
+            SessionBindings = new JsonArray(new JsonObject
+            {
+                ["resourceId"] = "r1", ["viewInstance"] = "traceviewer",
+                ["sourceDomain"] = "TraceViewer",
+                ["persistedSourceId"] = "src:11111111-1111-1111-1111-111111111111",
+            }),
+            SharedEvidence = sharedEvidence,
+        };
+        var store = new WorkspaceStore(new WorkspaceFileStore());
+        store.Save(document, path).Ok.Should().BeTrue();
+
+        var shell = new TestWorkspaceShellAdapter();
+        shell.Views.AddRange([
+            new WorkspaceLiveView("trace", "trace", ViewInstanceState.Visible),
+            new WorkspaceLiveView("traceviewer", "traceviewer", ViewInstanceState.Visible),
+        ]);
+        var coordinator = new WorkspaceCoordinator(
+            store, new ImmediateLoader(store), new WorkspaceViewRegistry(),
+            new WorkspaceViewStateCodecRegistry(), new WorkspaceSession(), shell,
+            new AlwaysSavePrompt(), new RecordingRecent(),
+            NullLogger<WorkspaceCoordinator>.Instance,
+            new FailingHost(), new UseAsNewChoicePrompt("r1"),
+            new Sha256WorkspaceContentHasher());
+
+        var opened = await coordinator.OpenAsync(path, null);
+
+        opened.Ok.Should().BeTrue(opened.Message);
+        opened.Warnings.Should().Contain("SharedEvidenceNotMigrated",
+            "UseAsNew 改变了绑定身份，共享证据引用必须显式提示未迁移");
+        JsonNode.DeepEquals(coordinator.CurrentDocument!.SharedEvidence, sharedEvidence)
+            .Should().BeTrue("9b 只透传共享证据，绝不改写原文");
+
+        coordinator.SaveCore().Ok.Should().BeTrue();
+        var reloaded = store.Load(path).Document!;
+        JsonNode.DeepEquals(reloaded.SharedEvidence, sharedEvidence).Should().BeTrue(
+            "保存往返后共享证据必须逐字段保持原值");
+    }
+
     private sealed class FailingHost : IWorkspaceRecoveryHost
     {
         public bool FailOnCommit { get; set; }

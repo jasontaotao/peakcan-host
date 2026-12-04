@@ -72,10 +72,12 @@ public partial class AppHostBuilder
                     sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<WorkspaceCoordinator>>(),
                     // 9b：恢复宿主必须是 DI 单例（AppServicesFlow 已注册）；在这里
                     // new 第二个会让 ReplayViewModel.StagingServiceFactory 未接线。
-                    // 资源选择提示的生产实现由 Task 9/10 接入；未接线时含需决策资源
-                    // 的工作区按取消处理，绝不静默自动选择。
+                    // 资源选择提示是生产 WPF 实现：缺失/变化资源必须由用户显式决策，
+                    // 绝不静默自动选择。测试壳不注入该项时协调器按取消处理。
                     RecoveryHost: sp.GetRequiredService<
                         PeakCan.Host.App.Workspace.Recovery.IWorkspaceRecoveryHost>(),
+                    ChoicePrompt:
+                        new PeakCan.Host.App.Views.Workspace.WpfWorkspaceResourceChoicePrompt(),
                     ContentHasher: sp.GetRequiredService<
                         PeakCan.Host.App.Workspace.Recovery.IWorkspaceContentHasher>()),
                 // 9a §5.3：浮动窗恢复按各显示器 WorkArea 夹取。漏注入没有编译错，

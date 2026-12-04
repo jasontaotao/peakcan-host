@@ -230,10 +230,16 @@ public partial class AppShell
                         "工作区已打开");
                     break;
                 case WorkspaceCommandKind.Save:
-                    ApplySaveResult(coordinator.Save(() => PickWorkspaceSavePath()));
+                    // 保存命令必须走异步管线：先捕获 live 源投影再写盘，
+                    // 否则 resources/sessionBindings 不会随保存更新。
+                    ApplySaveResult(
+                        await coordinator.SaveAsync(() => PickWorkspaceSavePath())
+                            .ConfigureAwait(true));
                     break;
                 case WorkspaceCommandKind.SaveAs:
-                    ApplySaveAsResult(coordinator.SaveAsCore(request.Path!));
+                    ApplySaveAsResult(
+                        await coordinator.SaveAsAsync(request.Path!)
+                            .ConfigureAwait(true));
                     break;
                 case WorkspaceCommandKind.ClearRecent:
                     runtime.Recent.Clear();

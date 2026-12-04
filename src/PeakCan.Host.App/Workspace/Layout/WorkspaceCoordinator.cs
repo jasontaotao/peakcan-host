@@ -289,6 +289,12 @@ public sealed class WorkspaceCoordinator
     /// <summary>当前工作区是否处于“部分恢复 / 拆除后未命名”状态（保存以 live 布局为准）。</summary>
     internal bool IsPartialRestore => _partialRestore;
 
+    /// <summary>测试探针：异步保存是否仍持有上一次捕获的 live 投影。</summary>
+    internal bool HasCapturedProjectionForTest => _hasCapturedProjection;
+
+    /// <summary>测试探针：overlay 是否仍有原始底座/ live 条目。</summary>
+    internal bool HasOverlayEntriesForTest => _overlay.HasEntries;
+
     internal IWorkspaceRecentSink Recent => _recent;
 
     /// <summary>
@@ -478,18 +484,33 @@ public sealed class WorkspaceCoordinator
             }
             catch (OperationCanceledException)
             {
+                ClearCapturedProjection();
                 return new WorkspaceSaveResult(false, null, "cancelled", []);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
-                or InvalidOperationException)
+                or InvalidOperationException or ArgumentException or NotSupportedException)
             {
                 // 捕获/投影失败必须零写盘并保持 dirty/身份不变，不能裸抛。
+                // WorkspaceLiveProjection 会把非法 source path 交给 Path.GetFullPath，
+                // 后者抛 ArgumentException/NotSupportedException；它们同样是捕获失败。
                 _logger.LogWarning(ex, "workspace live projection capture failed");
+                ClearCapturedProjection();
                 return new WorkspaceSaveResult(
                     false, WorkspaceSaveError.CaptureFailed, ex.Message, []);
             }
 
-            return SaveCoreCore(closingToken);
+            try
+            {
+                var result = SaveCoreCore(closingToken);
+                if (!result.Ok) ClearCapturedProjection();
+                return result;
+            }
+            catch
+            {
+                // 任何意外异常都不得把本次捕获留下的投影留给后续同步保存。
+                ClearCapturedProjection();
+                throw;
+            }
         }
         finally
         {
@@ -513,6 +534,12 @@ public sealed class WorkspaceCoordinator
         if (State != WorkspaceOperation.Idle)
             return BusySaveAs();
 
+        // 目标路径先按同步 SaveAs 的同口径校验：非法目标必须是 InvalidPath，
+        // 不能因为先做投影而把分类改写成 CaptureFailed。
+        if (WorkspaceStore.FullPathError(newPath) is { } pathError)
+            return new WorkspaceSaveAsResult(
+                false, WorkspaceSaveError.InvalidPath, pathError, [], null);
+
         var previous = State;
         State = WorkspaceOperation.Saving;
         try
@@ -526,17 +553,30 @@ public sealed class WorkspaceCoordinator
             }
             catch (OperationCanceledException)
             {
+                ClearCapturedProjection();
                 return new WorkspaceSaveAsResult(false, null, "cancelled", [], null);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
-                or InvalidOperationException)
+                or InvalidOperationException or ArgumentException or NotSupportedException)
             {
                 _logger.LogWarning(ex, "workspace live projection capture failed");
+                ClearCapturedProjection();
                 return new WorkspaceSaveAsResult(
                     false, WorkspaceSaveError.CaptureFailed, ex.Message, [], null);
             }
 
-            return SaveAsCoreCore(newPath);
+            try
+            {
+                var result = SaveAsCoreCore(newPath);
+                if (!result.Ok) ClearCapturedProjection();
+                return result;
+            }
+            catch
+            {
+                // 捕获投影可能已按旧基准/目标基准重写；失败后不得留给后续同步保存。
+                ClearCapturedProjection();
+                throw;
+            }
         }
         finally
         {
@@ -613,13 +653,22 @@ public sealed class WorkspaceCoordinator
         _hasCapturedProjection = true;
     }
 
-    /// <summary>丢弃 live 投影与 overlay；切换工作区/成功保存后必须回到原始底座。</summary>
-    private void ResetCapturedProjection()
+    /// <summary>
+    /// 只丢弃本次保存捕获的投影，保留 overlay 底座。异步保存失败后必须调用：
+    /// 否则下一次同步保存/关闭保存会把按目标目录投影出的相对路径写进当前文件。
+    /// </summary>
+    private void ClearCapturedProjection()
     {
         _capturedResources = null;
         _capturedBindings = null;
         _capturedProjectionWarnings = [];
         _hasCapturedProjection = false;
+    }
+
+    /// <summary>丢弃 live 投影与 overlay；切换工作区/成功保存后必须回到原始底座。</summary>
+    private void ResetCapturedProjection()
+    {
+        ClearCapturedProjection();
         _overlay.Clear();
     }
 

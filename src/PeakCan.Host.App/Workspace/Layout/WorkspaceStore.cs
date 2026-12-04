@@ -157,8 +157,9 @@ public sealed class WorkspaceStore
     /// <summary>
     /// 路径可解析返回 null；否则返回错误消息（调用方以结构化结果上报）。
     /// 用于在触碰资源或写盘之前识别非法路径，避免异常越过 SaveAs 的结构化结果契约。
+    /// 协调器的异步保存也复用本方法，保证目标路径分类与同步 SaveAs 同口径。
     /// </summary>
-    private static string? FullPathError(string path)
+    internal static string? FullPathError(string path)
     {
         try
         {

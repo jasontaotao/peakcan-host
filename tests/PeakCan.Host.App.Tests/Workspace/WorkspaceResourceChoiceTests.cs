@@ -1,0 +1,223 @@
+using System.IO;
+using System.Text.Json.Nodes;
+using System.Windows;
+using FluentAssertions;
+using NSubstitute;
+using PeakCan.HIL.Core;
+using PeakCan.Host.App.Tests.Collections;
+using PeakCan.Host.App.Tests.ViewModels;
+using PeakCan.Host.App.ViewModels;
+using PeakCan.Host.App.Views.Workspace;
+using PeakCan.Host.App.Workspace.Layout;
+using PeakCan.Host.App.Workspace.Recovery;
+using Xunit;
+using static PeakCan.Host.App.Tests.Workspace.WorkspaceTestData;
+
+namespace PeakCan.Host.App.Tests.Workspace;
+
+/// <summary>
+/// 9b Task 9：资源恢复 UX。prompt/dialog 的决策收集全部用替身或 offscreen
+/// 构造验证，绝不显示真实窗口或系统文件对话框。
+/// </summary>
+[Collection(WpfAppTestCollection.Name)]
+public sealed class WorkspaceResourceChoiceTests
+{
+    [Fact]
+    public void FakePrompt_Returns_Decisions_And_Cancel_Is_Structured()
+    {
+        var plan = new WorkspaceRestorePlan(
+            [new WorkspaceResourceStatus("r1", WorkspaceResourceState.Missing, null, null, null)],
+            [], [], []);
+        var prompt = new FakeWorkspaceResourceChoicePrompt(
+            new WorkspaceResourceChoiceResult(
+                [new WorkspaceResourceDecision("r1", WorkspaceDecisionKind.Relocate, "x.asc")],
+                [], false));
+
+        var result = prompt.Ask(plan, null);
+
+        result.Cancelled.Should().BeFalse();
+        result.Resources.Single().Kind.Should().Be(WorkspaceDecisionKind.Relocate);
+        WorkspaceResourceChoiceResult.Cancel().Cancelled.Should().BeTrue(
+            "取消必须是结构化结果，不能靠异常/空集合表达");
+    }
+
+    [Fact]
+    public void Dialog_Exposes_Plan_And_Collects_Resource_And_Binding_Decisions()
+    {
+        WorkspaceFileOffscreenTests.RunSta(() =>
+        {
+            var plan = Plan(
+                [
+                    new WorkspaceResourceStatus(
+                        "missing", WorkspaceResourceState.Missing, null, null, "not found"),
+                    new WorkspaceResourceStatus(
+                        "healthy", WorkspaceResourceState.Ok, @"C:\ws\a.dbc", "sha256:x", null),
+                ],
+                [
+                    new WorkspaceBindingStatus(
+                        Binding("TraceViewer", "src:11111111-1111-1111-1111-111111111111"),
+                        WorkspaceLocatorOutcome.Choice, null, ["run-a", "run-b"]),
+                    new WorkspaceBindingStatus(
+                        Binding("Replay", "src:22222222-2222-2222-2222-222222222222"),
+                        WorkspaceLocatorOutcome.Matched, "run-a", []),
+                ]);
+
+            var dialog = new WorkspaceResourceChoiceDialog(plan);
+
+            dialog.ResourceRows.Should().HaveCount(2);
+            dialog.ResourceRows[0].HasDecision.Should().BeTrue();
+            dialog.ResourceRows[0].SelectedOption.Should().Be(WorkspaceResourceChoiceDialog.SkipOption);
+            dialog.ResourceRows[0].Options.Should().Equal(
+                WorkspaceResourceChoiceDialog.SkipOption,
+                WorkspaceResourceChoiceDialog.UseAsNewOption,
+                WorkspaceResourceChoiceDialog.RelocateOption);
+            dialog.ResourceRows[1].HasDecision.Should().BeFalse(
+                "健康资源不得默认进入 Skip 决策");
+            dialog.ResourceRows[1].Options.Should().NotContain(
+                WorkspaceResourceChoiceDialog.UseAsNewOption,
+                "没有 binding 的资源不允许 UseAsNew（校验会整体失败）");
+
+            dialog.BindingRows.Should().HaveCount(2);
+            dialog.BindingRows[0].HasChoice.Should().BeTrue();
+            dialog.BindingRows[0].SelectedCandidate.Should().Be("run-a");
+            dialog.BindingRows[1].HasChoice.Should().BeFalse(
+                "只有 Choice 且有候选的 binding 才让用户选择运行时源");
+
+            dialog.SelectResourceOption(
+                dialog.ResourceRows[0], WorkspaceResourceChoiceDialog.RelocateOption,
+                () => "new.asc");
+
+            dialog.CollectResourceDecisions().Should().ContainSingle().Which.Should().Be(
+                new WorkspaceResourceDecision(
+                    "missing", WorkspaceDecisionKind.Relocate, "new.asc"));
+            dialog.CollectBindingDecisions().Should().ContainSingle().Which.Should().Be(
+                new WorkspaceBindingDecision(
+                    "binding:TraceViewer:src:11111111-1111-1111-1111-111111111111",
+                    WorkspaceDecisionKind.UseNew, "run-a"));
+        });
+    }
+
+    [Fact]
+    public void Dialog_Cancelled_Or_Throwing_Relocate_Pick_Reverts_To_Skip()
+    {
+        WorkspaceFileOffscreenTests.RunSta(() =>
+        {
+            var dialog = new WorkspaceResourceChoiceDialog(Plan(
+                [new WorkspaceResourceStatus(
+                    "missing", WorkspaceResourceState.Missing, null, null, "not found")],
+                [new WorkspaceBindingStatus(
+                    Binding("TraceViewer", "src:11111111-1111-1111-1111-111111111111"),
+                    WorkspaceLocatorOutcome.Matched, "run-a", [])]));
+            var row = dialog.ResourceRows.Single();
+
+            dialog.SelectResourceOption(
+                row, WorkspaceResourceChoiceDialog.RelocateOption, () => null);
+
+            row.SelectedOption.Should().Be(WorkspaceResourceChoiceDialog.SkipOption,
+                "取消文件对话框必须退回跳过");
+            row.NewPath.Should().BeNull();
+            dialog.CollectResourceDecisions().Should().ContainSingle()
+                .Which.Kind.Should().Be(WorkspaceDecisionKind.Skip);
+
+            dialog.SelectResourceOption(
+                row, WorkspaceResourceChoiceDialog.RelocateOption,
+                () => throw new InvalidOperationException("picker boom"));
+
+            row.SelectedOption.Should().Be(WorkspaceResourceChoiceDialog.SkipOption,
+                "文件选择器异常不得冒泡，Relocate 不得停留在无路径状态");
+            row.NewPath.Should().BeNull();
+        });
+    }
+
+    [Fact]
+    public void AppShell_SaveAs_Command_Routes_Through_Async_Save_And_Refreshes_Identity()
+    {
+        WorkspaceFileOffscreenTests.RunSta(() =>
+        {
+            var target = Path.Combine(
+                Directory.CreateTempSubdirectory().FullName, "new.pcworkspace.json");
+            var dialogs = Substitute.For<IFileDialogService>();
+            dialogs.ShowSaveDialog(
+                    Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<string?>())
+                .Returns(target);
+            var vm = AppShellViewModelTests.NewVm(shellDialogs: dialogs);
+            var shell = WorkspaceFileOffscreenTests.NewShell(out _, vm: vm);
+            try
+            {
+                WorkspaceFileOffscreenTests.ShowShellForTest(shell);
+
+                vm.SaveWorkspaceAsCommand.Execute(null);
+                PumpUntil(() => string.Equals(
+                    vm.WorkspacePath, target, StringComparison.Ordinal));
+
+                vm.WorkspacePath.Should().Be(target);
+                shell.WorkspaceCoordinator!.Session.CurrentPath.Should().Be(target);
+                File.Exists(target).Should().BeTrue(
+                    "SaveAs 命令必须真正走异步保存管线写盘");
+                vm.StatusMessage.Should().Contain("另存为");
+            }
+            finally
+            {
+                WorkspaceFileOffscreenTests.EnsureShellClosedForTest(shell);
+            }
+        });
+    }
+
+    [Fact]
+    public void AppShell_Save_Command_Routes_Through_Async_Save_With_Current_Path()
+    {
+        WorkspaceFileOffscreenTests.RunSta(() =>
+        {
+            var path = Path.Combine(
+                Directory.CreateTempSubdirectory().FullName, "named.pcworkspace.json");
+            var vm = AppShellViewModelTests.NewVm();
+            var shell = WorkspaceFileOffscreenTests.NewShell(out _, vm: vm);
+            try
+            {
+                WorkspaceFileOffscreenTests.ShowShellForTest(shell);
+                shell.WorkspaceCoordinator!.SetCurrentDocumentForTest(
+                    DocumentWithState("""{"zoom":1}"""), path);
+                vm.SetWorkspacePath(path);
+
+                vm.SaveWorkspaceCommand.Execute(null);
+                PumpUntil(() => File.Exists(path));
+
+                File.Exists(path).Should().BeTrue(
+                    "已命名工作区的 Save 命令必须走异步保存管线");
+                vm.StatusMessage.Should().Contain("工作区已保存");
+            }
+            finally
+            {
+                WorkspaceFileOffscreenTests.EnsureShellClosedForTest(shell);
+            }
+        });
+    }
+
+    private static WorkspaceRestorePlan Plan(
+        IReadOnlyList<WorkspaceResourceStatus> resources,
+        IReadOnlyList<WorkspaceBindingStatus> bindings)
+        => new(resources, bindings, [], []);
+
+    private static WorkspaceSessionBinding Binding(string domain, string persistedId)
+        => new(
+            "missing", "traceviewer", WorkspaceSourceDomain.TraceViewer, domain,
+            persistedId, null, null, null, null, null, null, new JsonObject());
+
+    /// <summary>在 dispatcher 上泵消息直到条件成立（fire-and-forget 命令分发）。</summary>
+    private static void PumpUntil(Func<bool> condition)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (!condition() && DateTime.UtcNow < deadline)
+        {
+            WorkspaceFileOffscreenTests.PumpForTest();
+            Thread.Sleep(10);
+        }
+    }
+
+    private sealed class FakeWorkspaceResourceChoicePrompt(WorkspaceResourceChoiceResult result)
+        : IWorkspaceResourceChoicePrompt
+    {
+        public WorkspaceResourceChoiceResult Ask(WorkspaceRestorePlan plan, Window? owner)
+            => result;
+    }
+}

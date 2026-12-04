@@ -152,6 +152,10 @@ public class AppHostBuilderTests
                 "生产组合根必须注入工作区运行时，否则会静默回退旧 layout.json 路径");
             shell.WorkspaceRuntime!.Store.Should().NotBeNull();
             shell.WorkspaceRuntime.Recent.Should().NotBeNull();
+            shell.WorkspaceRuntime.ChoicePrompt.Should().NotBeNull(
+                "生产壳必须注入资源恢复提示，否则含缺失资源的工作区会被静默按取消处理");
+            shell.WorkspaceRuntime.RecoveryHost.Should().NotBeNull();
+            shell.WorkspaceRuntime.ContentHasher.Should().NotBeNull();
         });
     }
 
