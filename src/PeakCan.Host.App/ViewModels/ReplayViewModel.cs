@@ -270,19 +270,28 @@ public sealed partial class ReplayViewModel : ObservableObject, IDisposable
                           "Replay staging factory 未配置；禁止复用 live IReplayService 加载");
         var service = factory();
 
-        var loadPath = source.Path;
-        if (!string.IsNullOrEmpty(source.Path) && !File.Exists(source.Path)
-            && !string.IsNullOrEmpty(source.ContentHash))
+        try
         {
-            var relocated = await _ascLocator.LocateAsync(source.ContentHash, ct).ConfigureAwait(true);
-            if (!string.IsNullOrEmpty(relocated) && File.Exists(relocated))
+            var loadPath = source.Path;
+            if (!string.IsNullOrEmpty(source.Path) && !File.Exists(source.Path)
+                && !string.IsNullOrEmpty(source.ContentHash))
             {
-                LogRelocated(_logger, source.Path, relocated);
-                loadPath = relocated;
+                var relocated = await _ascLocator.LocateAsync(source.ContentHash, ct).ConfigureAwait(true);
+                if (!string.IsNullOrEmpty(relocated) && File.Exists(relocated))
+                {
+                    LogRelocated(_logger, source.Path, relocated);
+                    loadPath = relocated;
+                }
             }
+            await service.LoadAsync(loadPath, ct).ConfigureAwait(true);
+            return new ReplayStaging(service, dto, loadPath);
         }
-        await service.LoadAsync(loadPath, ct).ConfigureAwait(true);
-        return new ReplayStaging(service, dto, loadPath);
+        catch
+        {
+            // 失败路径不得把新建的隔离服务留给 GC（它可能持有解析出的帧缓冲）。
+            (service as IDisposable)?.Dispose();
+            throw;
+        }
     }
 
     /// <summary>
@@ -301,6 +310,19 @@ public sealed partial class ReplayViewModel : ObservableObject, IDisposable
         ScrubberMaxValue = TotalDuration;
         CurrentTimestamp = 0.0;
         IsLoaded = true;
+        // 窗口级镜像状态必须按新服务重置，否则旧会话的播放/过滤/错误会挂在
+        // 新服务上：IsPlaying 会让协调器停一个不存在的播放；Speed/范围/过滤会
+        // 在 UI 上显示旧值而新服务毫不知情。
+        IsPlaying = false;
+        IsPaused = false;
+        Speed = _service.Speed;
+        StartTimestamp = null;
+        EndTimestamp = null;
+        // 通过生成属性的现有 setter 清过滤：回调会把 null 推给新服务。
+        CanIdFilterText = "";
+        CanIdFilterError = null;
+        ErrorMessage = null;
+        StatusMessage = "Ready";
         // Loop 是 live 服务上的代理状态；swap 后必须重新按新服务同步并通知绑定。
         // 用生成属性（MVVMTK0034 禁止直接引用 backing field）；值相同也强制通知。
         var loop = _service.Loop;
@@ -308,6 +330,12 @@ public sealed partial class ReplayViewModel : ObservableObject, IDisposable
         else OnPropertyChanged(nameof(Loop));
         staging.Committed = true;
     }
+
+    /// <summary>
+    /// 工作区切换停止入口：协调器的 replay 参与者只拿到 VM，必须经 VM 才能
+    /// 操作当前（可能是 swap 后的新）服务。保留游标，不归零（§6.3）。
+    /// </summary>
+    internal void PauseForWorkspaceStop() => Pause();
 
     /// <summary>丢弃一次 Replay staging；未提交的隔离服务在此释放。</summary>
     internal void DiscardStaged(ReplayStaging staging)

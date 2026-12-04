@@ -97,42 +97,72 @@ public sealed class WorkspaceRecoveryHost : IWorkspaceRecoveryHost
         TraceSessionStaging? traceStaging = null;
         ReplayStaging? replayStaging = null;
 
-        // 约束：一次恢复只有一个 Trace 会话槽（WorkspaceStagedSession.Trace 是单值）。
-        // 同一工作区出现多个 TraceViewer bundle 资源时，后一个 staging 会覆盖前一个；
-        // 这是当前契约的明确边界，Task 7 若需要多 bundle 必须扩展 staging 容器。
-        // TraceViewer 绑定：同一资源的多个 binding 共享一个 bundle staging。
-        foreach (var group in plan.Bindings
-                     .Where(b => b.Binding.Domain == WorkspaceSourceDomain.TraceViewer
-                              && b.Binding.ResourceId is not null)
-                     .GroupBy(b => b.Binding.ResourceId!, StringComparer.Ordinal))
+        try
         {
             ct.ThrowIfCancellationRequested();
-            if (!inspection.BundlePathsByResourceId.TryGetValue(group.Key, out var bundlePath))
+
+            // 约束（9b）：一次恢复只支持一个 TraceViewer bundle 和一个 Replay 源。
+            // 多余资源一律不 stage（不加载、不泄漏），只发结构化 warning 并命名
+            // 被跳过的资源，便于用户/日志定位。
+            var traceGroups = plan.Bindings
+                .Where(b => b.Binding.Domain == WorkspaceSourceDomain.TraceViewer
+                         && b.Binding.ResourceId is not null)
+                .GroupBy(b => b.Binding.ResourceId!, StringComparer.Ordinal)
+                .ToList();
+
+            if (traceGroups.Count > 0)
             {
-                warnings.Add($"BundleMissing:{group.Key}");
-                continue;
+                var supported = traceGroups[0];
+                if (inspection.BundlePathsByResourceId.TryGetValue(supported.Key, out var bundlePath))
+                {
+                    traceStaging = await _trace.StageSessionAsync(bundlePath, ct).ConfigureAwait(true);
+                    // 源缺失由 staging 自己产出唯一的 BundleSourceMissing:<path> 告警。
+                    warnings.AddRange(traceStaging.Warnings);
+                }
+                else
+                {
+                    warnings.Add($"BundleMissing:{supported.Key}");
+                }
+
+                foreach (var skipped in traceGroups.Skip(1))
+                    warnings.Add($"MultipleTraceViewerBundlesUnsupported:{skipped.Key}");
             }
-            traceStaging = await _trace.StageSessionAsync(bundlePath, ct).ConfigureAwait(true);
-            warnings.AddRange(traceStaging.Warnings);
-            if (traceStaging.MissingPaths.Count > 0)
-                warnings.AddRange(traceStaging.MissingPaths.Select(p => $"SourceMissing:{p}"));
-        }
 
-        // Replay 绑定：单源 bundle。
-        var replayBinding = plan.Bindings.FirstOrDefault(
-            b => b.Binding.Domain == WorkspaceSourceDomain.Replay
-                 && b.Binding.ResourceId is not null);
-        if (replayBinding?.Binding.ResourceId is { } replayResourceId
-            && inspection.BundlePathsByResourceId.TryGetValue(replayResourceId, out var replayPath))
+            var replayBindings = plan.Bindings
+                .Where(b => b.Binding.Domain == WorkspaceSourceDomain.Replay
+                         && b.Binding.ResourceId is not null)
+                .ToList();
+            if (replayBindings.Count > 0)
+            {
+                ct.ThrowIfCancellationRequested();
+                var supported = replayBindings[0].Binding.ResourceId!;
+                if (inspection.BundlePathsByResourceId.TryGetValue(supported, out var replayPath))
+                {
+                    replayStaging = await _replay.StageReplayAsync(replayPath, ct).ConfigureAwait(true);
+                    warnings.AddRange(replayStaging.Warnings);
+                }
+                else
+                {
+                    warnings.Add($"ReplayBundleMissing:{supported}");
+                }
+
+                foreach (var skipped in replayBindings.Skip(1))
+                    warnings.Add($"MultipleReplayBundlesUnsupported:{skipped.Binding.ResourceId}");
+            }
+
+            // Bindings 供 Task 7 的保存投影复用；staging 只按计划生效，不做身份迁移
+            // （UseAsNew 的迁移由协调器的 WorkspaceDecisionPlanner 负责）。
+            var bindings = plan.Bindings.Select(b => b.Binding).ToList();
+            return new WorkspaceStagedSession(traceStaging, replayStaging, warnings, bindings);
+        }
+        catch
         {
-            replayStaging = await _replay.StageReplayAsync(replayPath, ct).ConfigureAwait(true);
-            warnings.AddRange(replayStaging.Warnings);
+            // 任一域 staging 失败：已 stage 的另一个域必须当场释放，不能等 GC 或
+            // 交给未返回的 WorkspaceStagedSession。
+            traceStaging?.Dispose();
+            replayStaging?.Dispose();
+            throw;
         }
-
-        // Bindings 供 Task 7 的保存投影复用；staging 只按计划生效，不做身份迁移
-        // （UseAsNew 的迁移由协调器的 WorkspaceDecisionPlanner 负责）。
-        var bindings = plan.Bindings.Select(b => b.Binding).ToList();
-        return new WorkspaceStagedSession(traceStaging, replayStaging, warnings, bindings);
     }
 
     public void Commit(WorkspaceStagedSession staged)

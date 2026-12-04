@@ -151,7 +151,6 @@ public partial class AppHostBuilder
                 sp.GetRequiredService<RecordService>(),
                 sp.GetRequiredService<RecordViewModel>(),
                 sp.GetRequiredService<XcpAcquisitionPanelViewModel>(),
-                sp.GetRequiredService<IReplayService>(),
                 sp.GetRequiredService<ReplayViewModel>(),
                 sp.GetRequiredService<BenchPanelViewModel>(),
                 sp.GetRequiredService<CyclicSendService>(),

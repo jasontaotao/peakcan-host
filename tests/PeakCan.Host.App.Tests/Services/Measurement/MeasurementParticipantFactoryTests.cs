@@ -10,6 +10,7 @@ using PeakCan.Host.App.Services.J1939;
 using PeakCan.Host.App.Services.Measurement;
 using PeakCan.Host.App.Services.MultiFrame;
 using PeakCan.Host.App.Services.Scripting;
+using PeakCan.Host.App.Services.Trace;
 using PeakCan.Host.App.Tests.Collections;
 using PeakCan.Host.App.Tests.Services;
 using PeakCan.Host.App.Tests.Services.Bench;
@@ -365,6 +366,31 @@ public class MeasurementParticipantFactoryTests
             .Should().Be(StopStatus.Stopped);
     }
 
+    [Fact]
+    public async Task Replay_Participant_Routes_Stop_To_Committed_New_Service()
+    {
+        using var host = new AppHostBuilder().Build();
+        var vm = host.Services.GetRequiredService<ReplayViewModel>();
+        var participant = BuildCoordinator(host.Services)
+            .Participants.Single(p => p.ParticipantId == "replay");
+
+        // 模拟工作区恢复：live 服务被 swap 成 staging 服务。
+        var newService = Substitute.For<IReplayService>();
+        var staging = new ReplayStaging(
+            newService, new TraceSessionBundleDto(), "staged.asc");
+        vm.CommitStaged(staging);
+        vm.IsPlaying = true;
+        participant.IsActive.Should().BeTrue();
+
+        var outcome = await participant.StopAsync(CancellationToken.None);
+
+        outcome.Status.Should().Be(StopStatus.Stopped);
+        newService.Received(1).Pause();
+        vm.IsPlaying.Should().BeFalse("参与者必须暂停 swap 后的新服务，而不是旧的 live 单例");
+        vm.IsPaused.Should().BeTrue();
+        participant.IsActive.Should().BeFalse();
+    }
+
     private static async Task WaitUntilAsync(Func<bool> condition, int timeoutMs = 5000)
     {
         var deadline = Environment.TickCount64 + timeoutMs;
@@ -392,7 +418,6 @@ public class MeasurementParticipantFactoryTests
             sp.GetRequiredService<RecordService>(),
             sp.GetRequiredService<RecordViewModel>(),
             sp.GetRequiredService<XcpAcquisitionPanelViewModel>(),
-            sp.GetRequiredService<IReplayService>(),
             sp.GetRequiredService<ReplayViewModel>(),
             bench ?? sp.GetRequiredService<BenchPanelViewModel>(),
             sp.GetRequiredService<CyclicSendService>(),

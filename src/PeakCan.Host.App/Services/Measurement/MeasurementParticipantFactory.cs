@@ -4,7 +4,6 @@ using PeakCan.Host.App.ViewModels.Bench;
 using PeakCan.Host.App.ViewModels.Uds;
 using PeakCan.Host.App.ViewModels.Uds.FlashPipeline;
 using PeakCan.Host.App.ViewModels.Xcp;
-using PeakCan.Host.Core.Replay;
 using PeakCan.Host.Infrastructure.Channel;
 
 namespace PeakCan.Host.App.Services.Measurement;
@@ -15,7 +14,6 @@ internal sealed record MeasurementParticipantDependencies(
     RecordService Record,
     RecordViewModel RecordVm,
     XcpAcquisitionPanelViewModel XcpAcquisition,
-    IReplayService Replay,
     ReplayViewModel ReplayVm,
     BenchPanelViewModel Bench,
     CyclicSendService CyclicSend,
@@ -160,10 +158,12 @@ internal static class MeasurementParticipantFactory
                 stateSource: d.Flash, activePropertyNames: [nameof(FlashPanelViewModel.IsFlashing)]),
 
             // ---- 层 2：回放（也写总线）。用 Pause 保留游标，不归零（§6.3 原文）。----
+            // 必须经 VM 路由：工作区恢复会 CommitStaged 换掉 live IReplayService，
+            // 直接捕获 DI 单例会停止/暂停旧服务，新服务仍在播放。
             new MeasurementParticipant(
                 "replay", "回放", stopOrder: 2,
-                isActive: () => d.Replay.State == ReplayState.Playing,
-                stop: _ => { d.Replay.Pause(); return Task.CompletedTask; },
+                isActive: () => d.ReplayVm.IsPlaying,
+                stop: _ => { d.ReplayVm.PauseForWorkspaceStop(); return Task.CompletedTask; },
                 stateSource: d.ReplayVm, activePropertyNames: [nameof(ReplayViewModel.IsPlaying)]),
 
             // ---- 层 3：XCP 采集。它内部已实现「先停记录再停采集」，协调器不得代劳。----
