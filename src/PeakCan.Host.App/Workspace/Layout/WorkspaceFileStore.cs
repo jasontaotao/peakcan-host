@@ -1,96 +1,333 @@
+using System.Collections.Concurrent;
 using System.IO;
+using System.Security;
 using System.Text;
 using System.Text.Json;
 
 namespace PeakCan.Host.App.Workspace.Layout;
 
-public sealed record SaveResult(bool Ok, string? Error);
+/// <summary>文件级错误分类。保存与加载共用；不得靠解析错误字符串分类。</summary>
+public enum WorkspaceFileError
+{ Missing, AlreadyExists, InvalidPath, TooLarge, Corrupt, IoError, Permission }
 
-public sealed record LoadResult(string? Json, string? Error);
+public sealed record SaveResult(bool Ok, string? Error, WorkspaceFileError? Kind = null)
+{
+    /// <summary>不阻断成功的清理/降级提示（例如陈旧 tmp 清理失败）。</summary>
+    public IReadOnlyList<string> Warnings { get; init; } = Array.Empty<string>();
+}
+
+public sealed record LoadResult(string? Json, string? Error, WorkspaceFileError? Kind = null);
+
+/// <summary>
+/// 文件系统接缝。生产实现为 <see cref="PhysicalWorkspaceFileSystem"/>；
+/// 测试替身可模拟“检查后文件增长”、锁定的 tmp、删除失败等场景。
+/// </summary>
+public interface IWorkspaceFileSystem
+{
+    bool FileExists(string path);
+
+    bool DirectoryExists(string path);
+
+    long GetLength(string path);
+
+    /// <summary>Read at most <paramref name="maxBytes"/> bytes; never return more.</summary>
+    byte[] ReadAllBytes(string path, int maxBytes);
+
+    void WriteAllBytes(string path, byte[] bytes);
+
+    void Move(string sourcePath, string destinationPath, bool overwrite);
+
+    void Delete(string path);
+
+    IEnumerable<string> EnumerateFiles(string directory, string searchPattern);
+
+    void CreateDirectory(string directory);
+}
+
+/// <summary>真实文件系统实现。</summary>
+public sealed class PhysicalWorkspaceFileSystem : IWorkspaceFileSystem
+{
+    public bool FileExists(string path) => File.Exists(path);
+
+    public bool DirectoryExists(string path) => Directory.Exists(path);
+
+    public long GetLength(string path) => new FileInfo(path).Length;
+
+    public byte[] ReadAllBytes(string path, int maxBytes)
+    {
+        // 有界读取：最多返回 maxBytes 字节。调用方传“上限 + 1”来探测检查后的增长，
+        // 返回值长度超过上限即拒绝，不会把部分数据当成合法文档。
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        var buffer = new byte[maxBytes];
+        var total = 0;
+        while (total < buffer.Length)
+        {
+            var read = stream.Read(buffer, total, buffer.Length - total);
+            if (read == 0) break;
+            total += read;
+        }
+
+        if (total == buffer.Length) return buffer;
+
+        Array.Resize(ref buffer, total);
+        return buffer;
+    }
+
+    public void WriteAllBytes(string path, byte[] bytes) => File.WriteAllBytes(path, bytes);
+
+    public void Move(string sourcePath, string destinationPath, bool overwrite)
+        => File.Move(sourcePath, destinationPath, overwrite);
+
+    public void Delete(string path) => File.Delete(path);
+
+    public IEnumerable<string> EnumerateFiles(string directory, string searchPattern)
+        => Directory.EnumerateFiles(directory, searchPattern);
+
+    public void CreateDirectory(string directory) => Directory.CreateDirectory(directory);
+}
 
 /// <summary>
 /// 工作区文件读写。与旧的 LayoutStateStore/WindowStateStore 的关键差别：
-/// 保存失败必须返回错误，不得吞掉；不得删除原文件；临时文件必须清理。
+/// 保存失败必须返回结构化错误，不得吞掉；不得删除原文件；临时文件必须清理。
+/// tmp 与目标同目录（同卷）以保证替换是原子的；同一目标路径的保存串行化。
 /// </summary>
 public sealed class WorkspaceFileStore
 {
     public const long MaxLoadFileBytes = 8 * 1024 * 1024;
 
+    private static readonly ConcurrentDictionary<string, SemaphoreSlim> SaveGates =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    private readonly IWorkspaceFileSystem _fileSystem;
+
+    public WorkspaceFileStore(IWorkspaceFileSystem? fileSystem = null)
+        => _fileSystem = fileSystem ?? new PhysicalWorkspaceFileSystem();
+
     public SaveResult Save(string path, string json)
     {
-        var tmp = path + ".tmp";
+        if (IsInvalidPath(path))
+            return new SaveResult(false, "path is null, empty or contains invalid characters",
+                WorkspaceFileError.InvalidPath);
+
+        if (!TryGetFullPath(path, out var fullPath))
+            return new SaveResult(false, "path is not a valid file path", WorkspaceFileError.InvalidPath);
+
+        var gate = SaveGates.GetOrAdd(fullPath, _ => new SemaphoreSlim(1, 1));
+        gate.Wait();
         try
         {
-            var dir = Path.GetDirectoryName(path);
-            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-            File.WriteAllText(tmp, json, new UTF8Encoding(false));
-            File.Move(tmp, path, overwrite: true);
-            return new SaveResult(true, null);
+            var warnings = new List<string>();
+            string? directory;
+            try
+            {
+                if (_fileSystem.DirectoryExists(fullPath))
+                    return new SaveResult(false, "path is a directory, not a file",
+                        WorkspaceFileError.InvalidPath);
+
+                directory = Path.GetDirectoryName(fullPath);
+                if (!string.IsNullOrEmpty(directory))
+                    _fileSystem.CreateDirectory(directory);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
+                or SecurityException or ArgumentException or NotSupportedException)
+            {
+                // 建目录/路径探测失败也必须结构化返回；此时尚未写盘，原文件不受影响。
+                var prepareKind = ex is UnauthorizedAccessException or SecurityException
+                    ? WorkspaceFileError.Permission
+                    : WorkspaceFileError.IoError;
+                return FailSave(ex, prepareKind, warnings);
+            }
+
+            // 活动 tmp 与目标同目录、名字唯一；清理陈旧 tmp 时跳过它，避免自删。
+            var activeTmp = fullPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            CleanupStaleTmp(directory, Path.GetFileName(fullPath), activeTmp, warnings);
+
+            try
+            {
+                // 无 BOM UTF-8：GetBytes 本身不写 preamble，显式编码器把意图固化。
+                _fileSystem.WriteAllBytes(
+                    activeTmp,
+                    new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(json));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SecurityException)
+            {
+                // 写临时文件阶段失败：权限问题才是 Permission，其余是 IO 失败。
+                TryDelete(activeTmp, warnings);
+                var writeKind = ex is UnauthorizedAccessException or SecurityException
+                    ? WorkspaceFileError.Permission
+                    : WorkspaceFileError.IoError;
+                return FailSave(ex, writeKind, warnings);
+            }
+
+            try
+            {
+                _fileSystem.Move(activeTmp, fullPath, overwrite: true);
+                return new SaveResult(true, null) { Warnings = warnings };
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SecurityException)
+            {
+                // 替换失败：原文件保持不变；本次 tmp 必须删除（删除失败只进 Warnings）。
+                // Windows 对“目标被其它进程占用”的原子替换报 UnauthorizedAccessException
+                //（Access denied），语义是 IO/占用而非权限不足，替换阶段统一归 IoError；
+                // 只有 SecurityException 仍按权限拒绝处理。
+                TryDelete(activeTmp, warnings);
+                var moveKind = ex is SecurityException
+                    ? WorkspaceFileError.Permission
+                    : WorkspaceFileError.IoError;
+                return FailSave(ex, moveKind, warnings);
+            }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        finally
         {
-            TryDelete(tmp);
-            return new SaveResult(false, $"{ex.GetType().Name}: {ex.Message}");
+            gate.Release();
         }
     }
 
     public LoadResult Load(string path)
     {
         // 区分缺失与非法：目录、非法路径、元数据读取异常都必须结构化失败，
-        // 不能让 FileInfo.Length 抛到调用方（Minor-2）。
-        if (string.IsNullOrWhiteSpace(path))
-            return new LoadResult(null, "path is null or empty");
+        // 不能让 FileInfo.Length 抛到调用方。
+        if (IsInvalidPath(path))
+            return LoadFail("path is null, empty or contains invalid characters",
+                WorkspaceFileError.InvalidPath);
 
-        // 显式拒绝含非法字符的路径：File.Exists/Directory.Exists 对非法路径会静默返回 false，
-        // 直接走 "missing" 分支会让用户误以为"还没保存过"，必须当作错误暴露。
-        if (path.IndexOfAny(Path.GetInvalidPathChars()) >= 0)
-            return new LoadResult(null, "path contains invalid characters");
-
-        bool exists;
-        bool isDirectory;
-        try
-        {
-            isDirectory = Directory.Exists(path);
-            exists = !isDirectory && File.Exists(path);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or System.Security.SecurityException)
-        {
-            return new LoadResult(null, $"path check failed: {ex.Message}");
-        }
-
-        if (isDirectory)
-            return new LoadResult(null, "path is a directory, not a file");
-
-        if (!exists) return new LoadResult(null, null);
-
-        string json;
-        try
-        {
-            // 把 Length 读进 try 内：文件在 Exists 之后被删除、元数据 IO 失败等都必须走这里。
-            var info = new FileInfo(path);
-            if (info.Length > MaxLoadFileBytes)
-                return new LoadResult(null, $"file exceeds {MaxLoadFileBytes} bytes");
-
-            json = File.ReadAllText(path);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
-        {
-            return new LoadResult(null, $"read failed: {ex.Message}");
-        }
+        if (!TryGetFullPath(path, out var fullPath))
+            return LoadFail("path is not a valid file path", WorkspaceFileError.InvalidPath);
 
         try
         {
-            using var _ = JsonDocument.Parse(json);
+            if (_fileSystem.DirectoryExists(fullPath))
+                return LoadFail("path is a directory, not a file", WorkspaceFileError.InvalidPath);
+
+            if (!_fileSystem.FileExists(fullPath))
+                return new LoadResult(null, null, WorkspaceFileError.Missing);
+
+            // 先看元数据再读；两次之间的增长由有界读取兜底（最多读“上限 + 1”字节）。
+            var length = _fileSystem.GetLength(fullPath);
+            if (length > MaxLoadFileBytes)
+                return LoadFail($"file exceeds {MaxLoadFileBytes} bytes", WorkspaceFileError.TooLarge);
+
+            var bytes = _fileSystem.ReadAllBytes(fullPath, (int)(MaxLoadFileBytes + 1));
+            if (bytes.LongLength > MaxLoadFileBytes)
+                return LoadFail($"file exceeds {MaxLoadFileBytes} bytes", WorkspaceFileError.TooLarge);
+
+            var json = DecodeUtf8(bytes);
+            try
+            {
+                using var _ = JsonDocument.Parse(json);
+            }
+            catch (JsonException ex)
+            {
+                return LoadFail($"corrupt workspace json: {ex.Message}", WorkspaceFileError.Corrupt);
+            }
+
+            return new LoadResult(json, null);
         }
-        catch (JsonException ex)
+        catch (UnauthorizedAccessException ex)
         {
-            return new LoadResult(null, $"corrupt workspace json: {ex.Message}");
+            return LoadFail($"access denied: {ex.Message}", WorkspaceFileError.Permission);
         }
-        return new LoadResult(json, null);
+        catch (SecurityException ex)
+        {
+            return LoadFail($"access denied: {ex.Message}", WorkspaceFileError.Permission);
+        }
+        catch (Exception ex) when (ex is IOException or ArgumentException or NotSupportedException)
+        {
+            return LoadFail($"read failed: {ex.Message}", WorkspaceFileError.IoError);
+        }
     }
 
-    private static void TryDelete(string path)
+    /// <summary>
+    /// 保存前尽力清理同一目标的陈旧 tmp：只匹配 <c>{fileName}.*.tmp</c>，跳过本次活动名；
+    /// 删除失败（含被其它进程锁定）只记 Warnings，不得把保存判成失败。
+    /// </summary>
+    private void CleanupStaleTmp(
+        string? directory, string fileName, string activeTmp, List<string> warnings)
     {
-        try { if (File.Exists(path)) File.Delete(path); } catch { /* best effort */ }
+        if (string.IsNullOrEmpty(directory))
+            return;
+
+        try
+        {
+            foreach (var candidate in _fileSystem.EnumerateFiles(directory, fileName + ".*.tmp"))
+            {
+                if (string.Equals(candidate, activeTmp, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                try
+                {
+                    _fileSystem.Delete(candidate);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SecurityException)
+                {
+                    warnings.Add($"stale tmp cleanup skipped: {candidate}: {ex.Message}");
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
+            or SecurityException or ArgumentException)
+        {
+            warnings.Add($"stale tmp cleanup enumeration failed: {directory}: {ex.Message}");
+        }
     }
+
+    private void TryDelete(string path, List<string> warnings)
+    {
+        try
+        {
+            if (_fileSystem.FileExists(path))
+                _fileSystem.Delete(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            warnings.Add($"tmp cleanup failed: {path}: {ex.Message}");
+        }
+    }
+
+    private static string DecodeUtf8(byte[] bytes)
+    {
+        var span = bytes.AsSpan();
+        // 接受 UTF-8 BOM（旧文件可能来自带 BOM 的编辑器）；保存时不会写回。
+        if (span.Length >= 3 && span[0] == 0xEF && span[1] == 0xBB && span[2] == 0xBF)
+            span = span[3..];
+
+        // replacement fallback：非法 UTF-8 交给 JSON 解析归类为 Corrupt，而不是抛解码异常。
+        return new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetString(span);
+    }
+
+    private static bool IsInvalidPath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || path.IndexOfAny(Path.GetInvalidPathChars()) >= 0)
+            return true;
+
+        // 文件名部分额外拒绝 * ? 等“只对文件名非法”的字符：它们会变成 tmp 清理
+        // 模式里的通配符，可能误删同目录的其它临时文件。
+        var fileName = Path.GetFileName(path);
+        return fileName.Length > 0 && fileName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0;
+    }
+
+    private static bool TryGetFullPath(string path, out string fullPath)
+    {
+        try
+        {
+            fullPath = Path.GetFullPath(path);
+            return true;
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException
+            or IOException or SecurityException)
+        {
+            fullPath = string.Empty;
+            return false;
+        }
+    }
+
+    private static SaveResult FailSave(
+        Exception exception, WorkspaceFileError kind, IReadOnlyList<string> warnings)
+        => new(false, $"{exception.GetType().Name}: {exception.Message}", kind)
+        {
+            Warnings = warnings,
+        };
+
+    private static LoadResult LoadFail(string error, WorkspaceFileError kind)
+        => new(null, error, kind);
 }
