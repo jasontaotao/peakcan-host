@@ -115,6 +115,85 @@ public class ViewportRestoreFlowTests
         plot.Axes.Bottom.Min.Should().Be(1);
         plot.Axes.Bottom.Max.Should().Be(2);
     }
+
+    [Fact]
+    public void Restore_Extended_Message_Derives_Format_From_Parsed_Message_Not_Key_Length()
+    {
+        // DBC 报文是扩展帧（merged Id 带 bit31），但保存键沿用 AddToWatch 的 3 位
+        // 裸 ID 形态 "0x100"；格式必须取解析出的 msg.Id bit31，否则会按标准帧
+        // 过滤帧 → 零帧，恢复失败。
+        var (vm, _, _) = ViewportFixture.New(
+            ("src:ext", "runtime-ext", "J1939Data", "0x00000100", "ExtSignal"));
+        var context = ViewportFixture.Context(("src:ext", "runtime-ext"));
+        var plot = new ScottPlot.Plot();
+        vm.ChartViewModel.PlotResolver = _ => plot;
+        var saved = ViewportFixture.State(
+            ("src:ext", "J1939Data", "0x100", "ExtSignal", 3, 4, false, false));
+
+        var report = vm.RestoreViewports(saved, context);
+
+        report.Rebuilt.Should().Be(1,
+            "扩展帧必须按 msg.Id 的 IDE 位匹配，而不是 canIdHex 字符串长度");
+        vm.ChartViewModel.Series.Should().ContainSingle();
+        var series = vm.ChartViewModel.Series[0];
+        series.EffectiveKey.Should().Contain("runtime-ext");
+        series.EffectiveKey.Should().Contain("J1939Data");
+
+        vm.NotifyPlotReady(series.EffectiveKey);
+        plot.Axes.Bottom.Min.Should().Be(3);
+        plot.Axes.Bottom.Max.Should().Be(4);
+    }
+
+    [Fact]
+    public void MarkSavedAndDeferPending_Keeps_Built_So_Late_PlotReady_Applies_Saved_Axis()
+    {
+        // Ruling P22：只有真正 Pending 项转 Deferred；Built/PlotReady 的 Plot 可能
+        // 晚到，保存轴仍必须能应用。
+        var (vm, _, _) = ViewportFixture.New(
+            ("src:a", "runtime-a", "EngineData", "0x100", "RPM"));
+        var context = ViewportFixture.Context(("src:a", "runtime-a"));
+        var plot = new ScottPlot.Plot();
+        vm.ChartViewModel.PlotResolver = _ => plot;
+        vm.RestoreViewports(
+            ViewportFixture.State(
+                ("src:a", "EngineData", "0x100", "RPM", 4, 9, false, false)),
+            context);
+        var series = vm.ChartViewModel.Series.Single();
+
+        vm.MarkSavedAndDeferPending();
+        vm.IsViewportRestoreActive.Should().BeTrue("Built 未转 Deferred，仍在等待 PlotReady");
+
+        vm.NotifyPlotReady(series.EffectiveKey);
+        plot.Axes.Bottom.Min.Should().Be(4);
+        plot.Axes.Bottom.Max.Should().Be(9);
+        vm.IsViewportRestoreActive.Should().BeFalse();
+    }
+
+    [Fact]
+    public void ResetViewportRestoreSession_Clears_States_Mappings_And_UserRemoved()
+    {
+        var (vm, _, _) = ViewportFixture.New(
+            ("src:a", "runtime-a", "EngineData", "0x100", "RPM"));
+        var context = ViewportFixture.Context(("src:a", "runtime-a"));
+        var plot = new ScottPlot.Plot();
+        vm.ChartViewModel.PlotResolver = _ => plot;
+        vm.RestoreViewports(
+            ViewportFixture.State(
+                ("src:a", "EngineData", "0x100", "RPM", 1, 2, false, false)),
+            context);
+        var effectiveKey = vm.ChartViewModel.Series.Single().EffectiveKey;
+        vm.NotifyPlotReady(effectiveKey);
+        vm.SetPlotOptIn(vm.WatchedSignals.Single(r => r.SignalName == "RPM"), optIn: false);
+        vm.UserRemovedViewportKeys.Should().ContainSingle();
+        vm.IsViewportRestoreManaged(effectiveKey).Should().BeTrue();
+
+        vm.ResetViewportRestoreSession();
+
+        vm.IsViewportRestoreActive.Should().BeFalse();
+        vm.IsViewportRestoreManaged(effectiveKey).Should().BeFalse();
+        vm.IsViewportRestorePending(effectiveKey).Should().BeFalse();
+        vm.UserRemovedViewportKeys.Should().BeEmpty("旧文档的移除记录不得泄漏到新会话");
+    }
 }
 
 /// <summary>

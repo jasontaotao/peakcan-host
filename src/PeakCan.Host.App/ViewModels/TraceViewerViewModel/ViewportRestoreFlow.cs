@@ -1,4 +1,5 @@
 using System.Globalization;
+using Microsoft.Extensions.Logging;
 using PeakCan.Host.App.Workspace.Layout;
 using PeakCan.Host.App.Workspace.Recovery;
 using PeakCan.HIL.Core.Dbc;
@@ -113,16 +114,16 @@ public sealed partial class TraceViewerViewModel
                 continue;
             }
 
-            if (!TryParseCanIdHex(key.CanIdHex, out var lookupId, out var isExtended))
+            if (!TryParseCanIdHex(key.CanIdHex, out var lookupId))
             {
                 warnings.Add($"ViewportSignalMissing:{key.CanIdHex}.{key.SignalName}");
                 session.States[key.StableKey] = TraceSeriesRestoreState.Pending;
                 continue;
             }
 
-            // 先按报文名（标准/扩展同数值时唯一可靠），再按合并 ID 的格式位回退——
+            // 先按报文名（标准/扩展同数值时唯一可靠），再按裸 ID 数值回退——
             // 与 PlotSignalFromTableRow 的现有两段式查找同口径。
-            var msg = ResolveMessageForSavedKey(dbc, key, lookupId, isExtended);
+            var msg = ResolveMessageForSavedKey(dbc, key, lookupId);
             var sig = msg?.Signals.FirstOrDefault(s => s.Name == key.SignalName);
             if (msg is null || sig is null)
             {
@@ -131,8 +132,13 @@ public sealed partial class TraceViewerViewModel
                 continue;
             }
 
+            // 格式位以解析出的 DBC 报文为准（spec §4.1 的 canIdHex 是裸 ID，
+            // 现有 AddToWatch 的 3 位形态也分不出标准/扩展）。用 key 长度推断会把
+            // 扩展帧画到标准报文信号上，或让同数值的扩展报文恢复失败。
+            var isExtended = (msg.Id & 0x80000000u) != 0;
+            var buildLookupId = msg.Id & 0x7FFFFFFFu;
             var built = BuildOneChartSeriesForSource(
-                source, sig, lookupId, key.CanIdHex, key.SignalName, isExtended, msg.Name);
+                source, sig, buildLookupId, key.CanIdHex, key.SignalName, isExtended, msg.Name);
             if (built is null)
             {
                 warnings.Add($"ViewportZeroFrame:{key.CanIdHex}.{key.SignalName}");
@@ -214,7 +220,8 @@ public sealed partial class TraceViewerViewModel
             .Contains(effectiveKey, StringComparer.Ordinal) == true;
 
     /// <summary>
-    /// 成功保存后调用：仍未恢复的 Pending/Built/PlotReady 转 DeferredOriginal。
+    /// 成功保存后调用：仍未解析/未建 series 的 Pending 项转 DeferredOriginal。
+    /// Built/PlotReady 不降级——它们的 Plot 可能晚到，保存轴仍须能应用（Ruling P22）。
     /// Deferred 不再抑制用户触发的轴同步，也仍保留原文（spec §4.8）。
     /// </summary>
     public void MarkSavedAndDeferPending()
@@ -222,13 +229,18 @@ public sealed partial class TraceViewerViewModel
         if (_viewportRestore is not { } session) return;
         foreach (var key in session.States.Keys.ToList())
         {
-            if (session.States[key] is TraceSeriesRestoreState.Pending
-                or TraceSeriesRestoreState.Built or TraceSeriesRestoreState.PlotReady)
-            {
+            if (session.States[key] == TraceSeriesRestoreState.Pending)
                 session.States[key] = TraceSeriesRestoreState.DeferredOriginal;
-            }
         }
     }
+
+    /// <summary>
+    /// 清空本次恢复会话（状态/映射/待应用轴/用户移除记录）。Task 13 在 codec.Apply
+    /// 进入新文档或重放重建时调用，Task 15 在 Remove→Create 复用时调用；防止旧文档的
+    /// Deferred/Applied/UserRemoved 泄漏到新文档。
+    /// </summary>
+    internal void ResetViewportRestoreSession()
+        => _viewportRestore = null;
 
     /// <summary>记录真实用户 Unplot/Remove；只有已 Applied 的项才允许在后续捕获中删除。</summary>
     internal void RecordUserRemoved(string effectiveKey)
@@ -257,6 +269,15 @@ public sealed partial class TraceViewerViewModel
         {
             var persisted = context.Sources.ToPersistedSourceId(
                 WorkspaceSourceDomain.TraceViewer, ViewportViewInstanceId, series.SourceId);
+            if (persisted is null)
+            {
+                // spec §4.7 warning 通道：无法解析持久身份时保留 original，
+                // 不得把运行时 ID 写盘，也不得静默。
+                _logger.LogWarning(
+                    "Viewport capture cannot resolve persisted identity for " +
+                    "runtime source {SourceId} (series {EffectiveKey}); original state will be kept",
+                    series.SourceId, series.EffectiveKey);
+            }
             var plot = ChartViewModel.PlotResolver?.Invoke(series.EffectiveKey);
             double? xMin = null, xMax = null;
             if (plot is not null)
@@ -299,33 +320,33 @@ public sealed partial class TraceViewerViewModel
         return null;
     }
 
-    /// <summary>canIdHex 口径：<c>0x</c> + 3 位（标准帧）或 8 位（扩展帧）。</summary>
-    private static bool TryParseCanIdHex(
-        string canIdHex, out uint rawId, out bool isExtended)
+    /// <summary>
+    /// 解析保存的 canIdHex。只取裸数值并掩掉可能的 IDE 位；标准/扩展格式由
+    /// 解析出的 DBC 报文决定，不再从字符串长度推断（J1939/既有 3 位形态都不 lose）。
+    /// </summary>
+    private static bool TryParseCanIdHex(string canIdHex, out uint rawId)
     {
         rawId = 0;
-        isExtended = false;
         if (string.IsNullOrEmpty(canIdHex)
-            || !canIdHex.StartsWith("0x", StringComparison.Ordinal)
-            || (canIdHex.Length != 5 && canIdHex.Length != 10))
+            || !canIdHex.StartsWith("0x", StringComparison.Ordinal))
         {
             return false;
         }
 
         if (!uint.TryParse(
                 canIdHex.AsSpan(2), NumberStyles.HexNumber, CultureInfo.InvariantCulture,
-                out rawId))
+                out var parsed))
         {
             return false;
         }
 
-        isExtended = canIdHex.Length == 10;
+        rawId = parsed & 0x7FFFFFFFu;
         return true;
     }
 
-    /// <summary>按保存的报文名优先、合并 ID 格式位回退的顺序定位 DBC 报文。</summary>
+    /// <summary>按保存的报文名优先、裸 ID 数值回退的顺序定位 DBC 报文。</summary>
     private static Message? ResolveMessageForSavedKey(
-        DbcDocument dbc, TraceViewerPlottedSeriesKey key, uint lookupId, bool isExtended)
+        DbcDocument dbc, TraceViewerPlottedSeriesKey key, uint lookupId)
     {
         if (!string.IsNullOrEmpty(key.MessageName))
         {
@@ -335,7 +356,7 @@ public sealed partial class TraceViewerViewModel
             if (byName is not null) return byName;
         }
 
-        return FindMessageForWatch(dbc, lookupId | (isExtended ? 0x80000000u : 0u));
+        return FindMessageForWatch(dbc, lookupId);
     }
 
     private static string CanIdHexOf(string signalKey) => SplitSignalKey(signalKey).CanIdHex;
