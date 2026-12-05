@@ -923,11 +923,11 @@ public sealed class WorkspaceCoordinatorTests
     }
 
     [Fact]
-    public void ApplyStartup_Success_Commits_Identity_Without_Confirm()
+    public void BeginStartup_Success_Commits_Identity_Without_Confirm()
     {
         var (coordinator, shell, session, _) = NewCoordinator();
 
-        coordinator.ApplyStartup(ValidDocument(), "startup.pcworkspace.json");
+        coordinator.BeginStartup(ValidDocument(), "startup.pcworkspace.json");
 
         session.CurrentPath.Should().Be("startup.pcworkspace.json");
         session.IsDirty.Should().BeFalse();
@@ -940,16 +940,50 @@ public sealed class WorkspaceCoordinatorTests
     }
 
     [Fact]
-    public void ApplyStartup_Partial_Restore_Enters_Untitled_Dirty()
+    public void BeginStartup_Partial_Restore_Enters_Untitled_Dirty()
     {
         var (coordinator, shell, session, _) = NewCoordinator();
         shell.MaterializeHandler = _ => throw new InvalidOperationException("factory boom");
 
-        coordinator.ApplyStartup(ValidDocument(), "startup.pcworkspace.json");
+        coordinator.BeginStartup(ValidDocument(), "startup.pcworkspace.json");
 
         session.CurrentPath.Should().BeNull();
         session.IsDirty.Should().BeTrue();
         coordinator.CurrentDocument.Should().NotBeNull("部分恢复仍保留文档底座供后续保存");
+    }
+
+    // ---------- Task 6：恢复作用域可嵌套 ----------
+
+    [Fact]
+    public void Session_Nested_Restore_Scope_Stays_Active_Until_Outer_Ends()
+    {
+        var session = new WorkspaceSession();
+
+        session.BeginRestore();
+        session.BeginRestore();
+        session.EndRestore();
+
+        session.IsRestoring.Should().BeTrue("内层 EndRestore 不得提前结束外层恢复作用域");
+        session.MarkDirty();
+        session.IsDirty.Should().BeFalse("恢复作用域内的布局/源事件不得置脏");
+
+        session.EndRestore();
+
+        session.IsRestoring.Should().BeFalse();
+        session.MarkDirty();
+        session.IsDirty.Should().BeTrue();
+    }
+
+    [Fact]
+    public void Session_EndRestore_Without_Matching_Begin_Is_NoOp()
+    {
+        var session = new WorkspaceSession();
+
+        session.EndRestore();
+
+        session.IsRestoring.Should().BeFalse();
+        session.BeginRestore();
+        session.IsRestoring.Should().BeTrue();
     }
 
     // ---------- Task 10: 重置当前布局 / 恢复出厂布局 ----------
@@ -3272,7 +3306,7 @@ public sealed class WorkspaceCoordinatorTests
     }
 
     [Fact]
-    public async Task ApplyStartup_Clears_Previous_Resolver()
+    public async Task BeginStartup_Clears_Previous_Resolver()
     {
         const string persisted = WorkspaceStartupDocuments.PersistedSourceId;
         var fixture = NewCoordinatorWithRecovery();
@@ -3287,13 +3321,13 @@ public sealed class WorkspaceCoordinatorTests
                 WorkspaceSourceDomain.TraceViewer, persisted, "runtime-old", "traceviewer"));
         (await fixture.Coordinator.OpenAsync(source, null)).Ok.Should().BeTrue();
 
-        fixture.Coordinator.ApplyStartup(
+        fixture.Coordinator.BeginStartup(
             SingleViewerDocument(WorkspaceLifecycle.Visible, """{"zoom":3}"""),
             fixture.WorkspacePath);
 
         fixture.Codec.AppliedContexts[^1].Sources.ToRuntimeSourceId(
             WorkspaceSourceDomain.TraceViewer, "traceviewer", persisted)
-            .Should().BeNull("ApplyStartup 必须先清空上一工作区的 resolver");
+            .Should().BeNull("BeginStartup 必须先清空上一工作区的 resolver");
     }
 
     // ---------- Task 5：共享 Finalize 记账 ----------

@@ -28,7 +28,7 @@ public interface IWorkspaceImportPrompt
 /// <see cref="Error"/>/<see cref="Message"/>，<see cref="Warnings"/> 不阻断启动。
 /// <see cref="Imported"/> 只在本次启动真正完成旧布局导入时为 true。
 /// </summary>
-public sealed record WorkspaceStartupResolution(
+public sealed record WorkspaceImportResolution(
     WorkspaceDocument? Document,
     string? Path,
     bool Imported,
@@ -70,7 +70,7 @@ public sealed class WorkspaceImportService
     // 持久化状态，下一次 Resolve 可能再次走到导入分支；这里用内存哨兵兜底，
     // 并复用首次提示的结果，避免重复弹窗。
     private bool _promptIssued;
-    private WorkspaceStartupResolution? _promptOutcome;
+    private WorkspaceImportResolution? _promptOutcome;
 
     public WorkspaceImportService(
         WorkspacePaths paths,
@@ -92,7 +92,7 @@ public sealed class WorkspaceImportService
     /// 解析本次启动应打开的工作区（设计 §5.4 决策表）。显式路径失败不回退默认
     /// 路径、也不导入旧文件；默认工作区存在时无论有效与否都不导入。
     /// </summary>
-    public WorkspaceStartupResolution Resolve(string? explicitPath, Window? owner)
+    public WorkspaceImportResolution Resolve(string? explicitPath, Window? owner)
     {
         if (!string.IsNullOrWhiteSpace(explicitPath))
             return LoadExplicit(explicitPath);
@@ -118,37 +118,37 @@ public sealed class WorkspaceImportService
 
     // ---------- 分支：显式路径 / 默认工作区 ----------
 
-    private WorkspaceStartupResolution LoadExplicit(string path)
+    private WorkspaceImportResolution LoadExplicit(string path)
     {
         var loaded = _store.Load(path);
         return loaded.Document is null
-            ? new WorkspaceStartupResolution(
+            ? new WorkspaceImportResolution(
                 null, null, false, loaded.Error, loaded.Message, loaded.Warnings)
-            : new WorkspaceStartupResolution(
+            : new WorkspaceImportResolution(
                 loaded.Document, path, false, null, null, loaded.Warnings);
     }
 
-    private WorkspaceStartupResolution LoadDefaultExisting()
+    private WorkspaceImportResolution LoadDefaultExisting()
     {
         var loaded = _store.Load(_paths.DefaultWorkspace);
         if (loaded.Document is not null)
         {
-            return new WorkspaceStartupResolution(
+            return new WorkspaceImportResolution(
                 loaded.Document, _paths.DefaultWorkspace, false, null, null, loaded.Warnings);
         }
 
         // 默认工作区存在但无效：保留原字节，不覆盖、不导入；每次启动最多一次 warning。
         var warnings = new List<string>(loaded.Warnings) { DefaultWorkspaceInvalidWarning };
-        return new WorkspaceStartupResolution(
+        return new WorkspaceImportResolution(
             null, null, false, loaded.Error ?? WorkspaceLoadError.Corrupt, loaded.Message, warnings);
     }
 
-    private static WorkspaceStartupResolution Untitled() =>
+    private static WorkspaceImportResolution Untitled() =>
         new(null, null, false, null, null, Array.Empty<string>());
 
     // ---------- 分支：导入 ----------
 
-    private WorkspaceStartupResolution TryImport(Window? owner)
+    private WorkspaceImportResolution TryImport(Window? owner)
     {
         // 本实例已提示过：直接复用首次结果。即使 skipped marker 没写成功，
         // 重复 Resolve 也不会再次弹窗（每次启动最多一次）。
@@ -193,7 +193,7 @@ public sealed class WorkspaceImportService
         {
             // overwrite:false 的失败意味着本次没有创建目标（tmp 写失败或替换失败），
             // 因此不得删除目标——它可能属于并发的另一个进程。
-            return new WorkspaceStartupResolution(
+            return new WorkspaceImportResolution(
                 null, null, false, MapSaveFailure(saved.Error), saved.Message, saved.Warnings);
         }
 
@@ -204,7 +204,7 @@ public sealed class WorkspaceImportService
             // 只删除“本次写入且此后未被改动”的目标：若重读失败期间目标已被
             // 另一个进程替换/改写，删除会破坏不属于本次导入的数据。
             DeleteTargetIfStillOwned(saved.Json);
-            return new WorkspaceStartupResolution(
+            return new WorkspaceImportResolution(
                 null, null, false, reread.Error ?? WorkspaceLoadError.Corrupt,
                 reread.Message, reread.Warnings);
         }
@@ -216,7 +216,7 @@ public sealed class WorkspaceImportService
         if (!WriteMarker(skipped: false, workspacePath: _paths.DefaultWorkspace))
             warnings.Add(ImportMarkerWriteFailedWarning);
 
-        return new WorkspaceStartupResolution(
+        return new WorkspaceImportResolution(
             reread.Document, _paths.DefaultWorkspace, true, null, null, warnings);
     }
 
@@ -228,7 +228,7 @@ public sealed class WorkspaceImportService
         return (WorkspaceStore.MapLoadError(kind), result.Error ?? $"读取旧文件失败（{kind}）");
     }
 
-    private WorkspaceStartupResolution PromptRetryOrSkip(
+    private WorkspaceImportResolution PromptRetryOrSkip(
         Window? owner, WorkspaceLoadError error, string? message)
     {
         // 先置哨兵再询问：即使 Ask 抛异常，本实例也不会再次弹出第二个对话框。
@@ -241,21 +241,21 @@ public sealed class WorkspaceImportService
             "选择“重试”将在下次启动时再次尝试；选择“跳过”将不再提示。",
             owner);
 
-        WorkspaceStartupResolution outcome;
+        WorkspaceImportResolution outcome;
         if (choice == WorkspaceImportPromptChoice.Skip)
         {
             var warnings = new List<string> { ImportSkippedWarning };
             if (!WriteMarker(skipped: true, workspacePath: null))
                 warnings.Add(ImportMarkerWriteFailedWarning);
 
-            outcome = new WorkspaceStartupResolution(
+            outcome = new WorkspaceImportResolution(
                 null, null, false, error, message, warnings);
         }
         else
         {
             // Retry：本次启动保持未命名空工作区，不写 skipped 标记，下次启动再试；
             // 每次 Resolve 最多提示一次，绝不循环提问。
-            outcome = new WorkspaceStartupResolution(
+            outcome = new WorkspaceImportResolution(
                 null, null, false, error, message, Array.Empty<string>());
         }
 

@@ -16,12 +16,22 @@ public sealed class WorkspaceSession
     /// <summary>编辑代数。只由真实变化推进；保存动作本身不是变化来源。</summary>
     public long Revision { get; private set; }
 
-    /// <summary>恢复流程进行中。此期间工作区模型尚未装配完成，不能置脏。</summary>
-    public bool IsRestoring { get; private set; }
+    /// <summary>
+    /// 恢复作用域深度。启动路径的外层作用域必须覆盖 Commit 与 codec 重放，
+    /// 而 RestoreDocument 内部也有自己的作用域，因此这里使用可嵌套计数：
+    /// 只有最外层结束后才真正退出恢复态。
+    /// </summary>
+    private int _restoreDepth;
 
-    public void BeginRestore() => IsRestoring = true;
+    /// <summary>恢复流程进行中（可嵌套）。此期间工作区模型尚未装配完成，不能置脏。</summary>
+    public bool IsRestoring => _restoreDepth > 0;
 
-    public void EndRestore() => IsRestoring = false;
+    public void BeginRestore() => _restoreDepth++;
+
+    public void EndRestore()
+    {
+        if (_restoreDepth > 0) _restoreDepth--;
+    }
 
     /// <summary>记录一次真实变化。恢复期间直接忽略，不推进代数。</summary>
     public void MarkDirty()

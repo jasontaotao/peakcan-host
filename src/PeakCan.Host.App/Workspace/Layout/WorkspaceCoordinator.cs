@@ -14,6 +14,25 @@ namespace PeakCan.Host.App.Workspace.Layout;
 public enum WorkspaceOperation
 { Idle, Preparing, AwaitingResourceChoices, TearingDown, Restoring, Saving, Closing }
 
+/// <summary>
+/// 启动恢复的最终结果。<see cref="None"/> 表示尚未尝试；<see cref="Failed"/> 表示
+/// 文档不可用（门闩保持 open，旧 AutoSaver 仍可运行）；<see cref="Applied"/> 表示
+/// 文档已被接受（Complete/Partial 都算应用，门闩保持 closed）。
+/// </summary>
+public enum WorkspaceStartupOutcome
+{ None, Failed, Applied }
+
+/// <summary>
+/// 启动第一阶段（S1–S2）的结果。<see cref="NeedsAsyncCompletion"/> 为 true 时
+/// 骨架与暂存已建立，资源管线/重放/Finalize 由启动续体（Task 7）收尾。
+/// </summary>
+public sealed record WorkspaceStartupResolution(
+    WorkspaceStartupOutcome Outcome,
+    string? Path,
+    bool NeedsAsyncCompletion,
+    IReadOnlyList<string> Warnings,
+    string? Message);
+
 /// <summary>壳上报的活视图条目：实例 id、类型 id 与当前生命周期状态。</summary>
 public sealed record WorkspaceLiveView(
     string InstanceId, string TypeId, ViewInstanceState State);
@@ -214,6 +233,14 @@ public sealed class WorkspaceCoordinator
     private int _generation;
     private bool _partialRestore;
 
+    // 启动状态机（S1–S6）。_startupPending 跨越 BeginStartup 的同步阶段，
+    // 由启动续体（Task 7）消费并负责最终的 token/恢复作用域收尾。
+    private WorkspaceRestoreGate _restoreGate = new();
+    private WorkspaceDocument? _startupDocument;
+    private string? _startupPath;
+    private bool _startupPending;
+    private WorkspaceStartupOutcome _startupOutcome = WorkspaceStartupOutcome.None;
+
     /// <summary>
     /// 骨架（文档布局、默认布局、空骨架）全部构建失败：当前停靠树不完整，
     /// 不得再作为保存投影。保存必须返回 CaptureFailed，直到下一次骨架成功建立。
@@ -303,6 +330,9 @@ public sealed class WorkspaceCoordinator
     }
 
     public WorkspaceOperation State { get; private set; } = WorkspaceOperation.Idle;
+
+    /// <summary>最近一次启动恢复的结果；App 用它决定是否跳过旧 AutoSaver（Task 9）。</summary>
+    public WorkspaceStartupOutcome StartupOutcome => _startupOutcome;
 
     /// <summary>
     /// 工作区身份提交：完整恢复成功时带新路径；部分恢复（含拆除后取消）用 null
@@ -1513,61 +1543,121 @@ public sealed class WorkspaceCoordinator
     }
 
     /// <summary>
-    /// 启动阶段的恢复：调用方保证没有附件与 live 视图。不弹风险确认、不拆除；
-    /// 成功绑定文件身份，部分恢复则进入未命名脏状态。警告写入日志（void 接口）。
+    /// 启动第一阶段（S1–S2）：解析资源结构 → 同步关门 → 建立骨架并恢复视图。
+    /// 解析失败保持 NormalStartup（门闩不关、不应用坏文档）；解析成功后任何失败
+    /// 都只能进入 Partial，不得回退成 NormalStartup。无 resources/bindings 的 9a
+    /// 文档在 S2 后直接同步 Finalize；含资源的文档返回 NeedsAsyncCompletion=true，
+    /// 由启动续体（Task 7）完成 S3–S6。
     /// </summary>
-    public void ApplyStartup(WorkspaceDocument document, string path)
+    public WorkspaceStartupResolution BeginStartup(WorkspaceDocument document, string path)
     {
         ArgumentNullException.ThrowIfNull(document);
-        // 启动恢复没有资源 staging（Task 9/10 接线前）；旧 overlay 与上一会话的
-        // 身份映射都不得跨会话残留。
-        ResetSourceIdentity();
+        ArgumentException.ThrowIfNullOrEmpty(path);
+
+        // teardown 点：旧会话身份/投影不得跨启动残留；_partialRestore 必须显式复位，
+        // 否则上一次部分打开留下的 true 会让 9a 文档误判为 Partial（Finalize 只看该字段）。
         ResetCapturedProjection();
         _failedViewInstances.Clear();
         _pinnedViewStates.Clear();
-        // 启动路径不 staging 任何资源：所有条目都按未恢复项保留 Original。
         _restoredResourceIds.Clear();
         _restoredBindingKeys.Clear();
+        ResetSourceIdentity();
+        _startupDocument = null;
+        _startupPath = null;
+        _startupPending = false;
+        _startupOutcome = WorkspaceStartupOutcome.None;
+        _partialRestore = false;
 
-        var token = new WorkspaceOperationToken(++_generation, CancellationToken.None);
-        _activeToken = token;
-        try
+        // S1：有资源时先同步解析；失败保持 NormalStartup（门闩不关、不应用坏文档）。
+        if (document.Resources.Count > 0 || document.SessionBindings.Count > 0)
         {
-            var partial = true;
-            List<string> warnings = [];
+            WorkspaceResourceParseResult parsed;
             try
             {
-                partial = RestoreDocument(document, token, out warnings);
+                parsed = WorkspaceResourceDocument.Parse(document);
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "workspace startup restore failed");
-                warnings.Add("RestoreFailed");
-                partial = true;
+                _logger.LogWarning(ex, "workspace startup resource parse failed");
+                _startupOutcome = WorkspaceStartupOutcome.Failed;
+                return new WorkspaceStartupResolution(
+                    WorkspaceStartupOutcome.Failed, null, false, [], "资源结构解析失败");
             }
 
-            foreach (var warning in warnings)
-                _logger.LogWarning("workspace startup restore warning: {Warning}", warning);
-
-            _currentDocument = document;
-            if (partial)
+            if (parsed.Errors.Count > 0)
             {
-                _partialRestore = true;
-                _session.BeginPartialSwitch();
-            }
-            else
-            {
-                _partialRestore = false;
-                _session.SetWorkspace(path);
+                _startupOutcome = WorkspaceStartupOutcome.Failed;
+                return new WorkspaceStartupResolution(
+                    WorkspaceStartupOutcome.Failed, null, false, parsed.Errors, parsed.Errors[0]);
             }
         }
-        finally
+
+        // S1 成功：同步关门；此后失败只能进 Partial，不得回 NormalStartup。
+        _restoreGate.Close();
+        _startupOutcome = WorkspaceStartupOutcome.Applied;
+        _startupDocument = document;
+        _startupPath = path;
+
+        var token = new WorkspaceOperationToken(++_generation, CancellationToken.None);
+        _activeToken = token;
+        State = WorkspaceOperation.Restoring;
+        _session.BeginRestore();
+        try
         {
-            token.Cancel();
-            if (ReferenceEquals(_activeToken, token))
-                _activeToken = null;
-            token.Dispose();
+            List<string> warnings = [];
+            var partial = RestoreDocument(document, token, out warnings);
+            _currentDocument = document;
+
+            if (document.Resources.Count == 0 && document.SessionBindings.Count == 0)
+            {
+                // 9a 文档：S2 即 S6-C。恢复结果必须先收敛进 _partialRestore，
+                // Finalize 只按该字段判定 Complete/Partial（骨架/物化失败不得吞掉）。
+                _session.EndRestore();
+                _startupPending = false;
+                _partialRestore = partial || token.IsCancelled;
+                var finalized = FinalizeRestoredDocument(
+                    document, [], [], null, decisionsApplied: false,
+                    startup: true, path, warnings);
+                State = WorkspaceOperation.Idle;
+                ReleaseStartupToken(token);
+                return new WorkspaceStartupResolution(
+                    WorkspaceStartupOutcome.Applied, path, false,
+                    finalized.Warnings, null);
+            }
+
+            // 含资源：骨架已应用，但资源管线/重放/Finalize 必须等 Show() 之后。
+            // token 与外层恢复作用域由启动续体收尾，本路径不得提前取消/释放。
+            _startupPending = true;
+            return new WorkspaceStartupResolution(
+                WorkspaceStartupOutcome.Applied, path, true,
+                warnings.Concat(partial ? ["StartupSkeletonPartial"] : []).ToList(), null);
         }
+        catch (Exception ex)
+        {
+            _session.EndRestore();
+            _logger.LogError(ex, "workspace startup skeleton restore failed");
+            _startupPending = false;
+            _startupOutcome = WorkspaceStartupOutcome.Applied;
+            _partialRestore = true;
+            _session.BeginPartialSwitch();
+            _currentDocument = document;
+            State = WorkspaceOperation.Idle;
+            ReleaseStartupToken(token);
+            return new WorkspaceStartupResolution(
+                WorkspaceStartupOutcome.Applied, null, false, ["RestoreFailed"], ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// 结束一次不再需要的启动操作：取消、引用相等时清 <see cref="_activeToken"/>、释放。
+    /// 与 <see cref="OpenAsync"/> 的 finally 同口径；NeedsAsyncCompletion 的 token
+    /// 由启动续体负责同样清理。
+    /// </summary>
+    private void ReleaseStartupToken(WorkspaceOperationToken token)
+    {
+        token.Cancel();
+        if (ReferenceEquals(_activeToken, token)) _activeToken = null;
+        token.Dispose();
     }
 
     /// <summary>
@@ -2138,6 +2228,23 @@ public sealed class WorkspaceCoordinator
         => new(false, null, "工作区正在执行其它操作，打开/新建被拒绝", [], null);
 
     // ---------- 测试接缝（InternalsVisibleTo 可见；不改变生产语义） ----------
+
+    /// <summary>测试探针：当前启动/打开操作的 token（关闭协议断言用）。</summary>
+    internal WorkspaceOperationToken? ActiveTokenForTest => _activeToken;
+
+    /// <summary>
+    /// 测试探针：异步启动续体尚未处理的输入（含 pending 标记）。
+    /// 生产侧读取点在 Task 7 的 CompleteStartupRestoreAsync。
+    /// </summary>
+    internal (WorkspaceDocument? Document, string? Path, bool Pending) StartupPendingForTest
+        => (_startupDocument, _startupPath, _startupPending);
+
+    /// <summary>测试接缝：替换进程级恢复门闩（组合根接线在 Task 9/17）。</summary>
+    internal WorkspaceCoordinator WithRestoreGateForTest(WorkspaceRestoreGate gate)
+    {
+        _restoreGate = gate ?? throw new ArgumentNullException(nameof(gate));
+        return this;
+    }
 
     internal WorkspaceCoordinator WithLoader(IWorkspaceDocumentLoader loader)
         => new(_store, loader, _registry, _codecs, _session, _shell,

@@ -198,16 +198,26 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
             var resolution = import.Resolve(WorkspaceStartupPath, this);
             if (resolution.Document is { } document && resolution.Path is { } path)
             {
-                coordinator.ApplyStartup(document, path);
-                (DataContext as AppShellViewModel)?.SetWorkspacePath(path);
-                // 兼容/降级告警必须用户可见：导入成功但带 warning（例如旧 dockLayout
-                // 被宽松归一化）时，若只在返回值/日志里存在，用户会以为布局丢了。
-                if (resolution.Warnings.Count > 0 && DataContext is AppShellViewModel workspaceVm)
+                // Task 6 最小切换：启动 S1–S2 由 BeginStartup 负责；完整续体与
+                // WorkspacePathCommitted 订阅在 Task 9 接线。
+                var startupResolution = coordinator.BeginStartup(document, path);
+                workspaceApplied = startupResolution.Outcome == WorkspaceStartupOutcome.Applied;
+                // 身份只在同步 Finalize 后存在；异步启动此时 CurrentPath 仍为 null。
+                (DataContext as AppShellViewModel)?.SetWorkspacePath(coordinator.Session.CurrentPath);
+                if (startupResolution.Outcome == WorkspaceStartupOutcome.Applied)
                 {
-                    workspaceVm.StatusMessage =
-                        $"工作区已恢复（{resolution.Warnings.Count} 条提示：{resolution.Warnings[0]}）";
+                    // 兼容/降级告警必须用户可见：导入成功但带 warning（例如旧 dockLayout
+                    // 被宽松归一化）时，若只在返回值/日志里存在，用户会以为布局丢了。
+                    if (resolution.Warnings.Count > 0 && DataContext is AppShellViewModel workspaceVm)
+                    {
+                        workspaceVm.StatusMessage =
+                            $"工作区已恢复（{resolution.Warnings.Count} 条提示：{resolution.Warnings[0]}）";
+                    }
                 }
-                workspaceApplied = true;
+                else if (DataContext is AppShellViewModel failedVm)
+                {
+                    failedVm.StatusMessage = $"工作区加载失败：{startupResolution.Message}";
+                }
             }
             else
             {
