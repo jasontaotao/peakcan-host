@@ -1881,6 +1881,20 @@ public sealed class WorkspaceCoordinator
         _activeToken = token;
         State = WorkspaceOperation.Restoring;
         _session.BeginRestore();
+
+        // 正常启动时壳里不应已有任何 live 视图；命中说明调用方在 BeginStartup 前
+        // 就物化/恢复过视图（接线错误）。此时骨架尚未重置，必须保留现场并按
+        // Partial 上报，不得用恢复流程静默覆盖已有源（Ruling P20）。
+        if (_shell.LiveViews.Any(v => v.State is ViewInstanceState.Visible))
+        {
+            _startupPending = true;
+            _partialRestore = true;
+            _currentDocument = document;
+            return new WorkspaceStartupResolution(
+                WorkspaceStartupOutcome.Applied, path, true,
+                ["StartupLiveSourceConflict"], "启动前已有 live 源，按部分恢复处理");
+        }
+
         try
         {
             List<string> warnings = [];
@@ -1954,6 +1968,24 @@ public sealed class WorkspaceCoordinator
 
         var token = _activeToken ?? throw new InvalidOperationException(
             "startup continuation without an active operation token");
+
+        // BeginStartup 因“启动前已有 live 源”已置 Partial 并保留现场：这里不得
+        // 进入 staging/Commit，否则会用另一套源静默覆盖启动前已存在的现场。
+        // 与 FinalizeStartupPartialAsync 同口径收尾为 untitled dirty（Ruling P20）。
+        if (_partialRestore)
+        {
+            _session.EndRestore();
+            _session.BeginPartialSwitch();
+            _startupPending = false;
+            State = WorkspaceOperation.Idle;
+            CaptureOverlayOriginal(document);
+            WorkspacePathCommitted?.Invoke(null);
+            ReleaseStartupToken(token);
+            return new WorkspaceStartupCompletion(
+                _startupOutcome, false,
+                ["StartupLiveSourceConflict"], "启动前已有 live 源，按部分恢复处理");
+        }
+
         var warnings = new List<string>();
         WorkspaceStagedSession? staged = null;
         var decisionsApplied = false;

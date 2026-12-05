@@ -495,6 +495,399 @@ public sealed class WorkspaceStartupTests
         fixture.Session.IsDirty.Should().BeTrue("Cancel 不保存");
     }
 
+    // ---------- Task 10：§6.1 启动状态机验收 ----------
+
+    // Startup_HiddenViewer_AppliesOnFirstMaterialize（spec §6.1 / Ruling P20）在本阶段
+    // 没有生产入口：hidden 视图不物化，壳的 ViewMaterialized 事件要到 Task 15 才存在。
+    // 该用例由 Task 15 的 Startup_HiddenViewer_Is_NotMaterialized_Until_UserOpens 覆盖，
+    // 这里不重复造私有反射测试。
+
+    [Fact]
+    public void Startup_Failure_DoesNotCloseLatch()
+    {
+        var fixture = NewStartupFixture();
+        var (bad, path) = WriteCorruptStartupDocument();
+
+        var resolution = fixture.Coordinator.BeginStartup(bad, path);
+
+        resolution.Outcome.Should().Be(WorkspaceStartupOutcome.Failed);
+        resolution.NeedsAsyncCompletion.Should().BeFalse();
+        fixture.Gate.IsClosed.Should().BeFalse("S1 解析失败必须保持 NormalStartup");
+        fixture.Coordinator.StartupOutcome.Should().Be(WorkspaceStartupOutcome.Failed);
+        fixture.Coordinator.State.Should().Be(WorkspaceOperation.Idle);
+        fixture.Shell.Adopted.Should().BeEmpty("坏文档不得进入骨架恢复");
+        fixture.Session.CurrentPath.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Startup_LiveSourceConflict_IsPartialGuard()
+    {
+        var fixture = NewStartupFixture();
+        var (doc, path, fingerprint) = WriteStartupDocumentWithSource();
+        SetupHost(fixture.Host, BindingKey, fingerprint, restored: true);
+        // 启动前已有 live 源只可能是调用方接线错误：必须保留现场并按 Partial 上报。
+        fixture.Shell.Views.Add(new WorkspaceLiveView(
+            "trace", "trace", ViewInstanceState.Visible));
+
+        var resolution = fixture.Coordinator.BeginStartup(doc, path);
+        var completion = await fixture.Coordinator.CompleteStartupRestoreAsync(null);
+
+        resolution.Outcome.Should().Be(WorkspaceStartupOutcome.Applied);
+        resolution.NeedsAsyncCompletion.Should().BeTrue();
+        resolution.Warnings.Should().Contain("StartupLiveSourceConflict");
+        completion.Complete.Should().BeFalse();
+        completion.Warnings.Should().Contain("StartupLiveSourceConflict");
+        fixture.Session.IsDirty.Should().BeTrue("冲突按 untitled 部分恢复处理");
+
+        // 不得用恢复管线覆盖现场：没有骨架重建，也没有 staging/Commit。
+        fixture.Shell.Adopted.Should().BeEmpty();
+        fixture.Shell.Materialized.Should().BeEmpty();
+        _ = fixture.Host.DidNotReceive().InspectAsync(
+            Arg.Any<WorkspaceResourceParseResult>(), Arg.Any<string>(),
+            Arg.Any<CancellationToken>());
+        _ = fixture.Host.DidNotReceive().StageAsync(
+            Arg.Any<WorkspaceRecoveryInspection>(), Arg.Any<WorkspaceRestorePlan>(),
+            Arg.Any<WorkspaceDecisionSet>(), Arg.Any<CancellationToken>());
+        fixture.Host.DidNotReceive().Commit(Arg.Any<WorkspaceStagedSession>());
+
+        fixture.Coordinator.StartupPendingForTest.Pending.Should().BeFalse();
+        fixture.Coordinator.ActiveTokenForTest.Should().BeNull("冲突早退必须清理启动 token");
+        fixture.Coordinator.State.Should().Be(WorkspaceOperation.Idle);
+        fixture.Session.IsRestoring.Should().BeFalse();
+    }
+
+    [Fact]
+    public void Startup_SaveDuringStage_PinsPendingOriginal()
+    {
+        var fixture = NewStartupFixture();
+        var originalState = new JsonObject
+        {
+            ["sourceId"] = WorkspaceStartupDocuments.PersistedSourceId,
+            ["zoom"] = 3,
+        };
+        var (doc, path, fingerprint) = WriteStartupDocumentWithSource(originalState);
+        SetupHost(fixture.Host, BindingKey, fingerprint, restored: true);
+        // S2 物化时把 live 视图登记进壳（测试壳的 Materialize 不自动登记）；这样
+        // BeginStartup 前 LiveViews 为空，不会命中“启动前已有 live 源”的冲突守卫。
+        fixture.Shell.MaterializeHandler = id => fixture.Shell.Views.Add(
+            new WorkspaceLiveView(id, id, ViewInstanceState.Visible));
+        fixture.Shell.Capture = () => new WorkspaceDockTree(
+            DockNodeJson.Write(new DockLeaf("traceviewer")), "traceviewer", [], null);
+
+        fixture.Coordinator.BeginStartup(doc, path);
+        fixture.Coordinator.SetClosePromptForTest(
+            new ScriptedClosePrompt(WorkspaceCloseChoice.Save));
+
+        var decision = fixture.Coordinator.HandleClosing(null, NoopHooks());
+
+        decision.Should().Be(WorkspaceClosingDecision.Exit);
+        fixture.Session.CurrentPath.Should().Be(path);
+        var saved = new WorkspaceStore(new WorkspaceFileStore()).Load(path);
+        saved.Document.Should().NotBeNull(saved.Message);
+        saved.Document!.SessionBindings.Count.Should().Be(
+            1, "S3 期间关闭保存必须保留 pending binding 原文");
+        var state = saved.Document.Views.Single(v => v.TypeId == "traceviewer").State;
+        JsonNode.DeepEquals(state, originalState)
+            .Should().BeTrue("recording codec 必须把 pending 原文保存进 state");
+        fixture.Session.IsDirty.Should().BeFalse("保存成功后 dirty 归零");
+    }
+
+    [Fact]
+    public void Startup_ClosePathChooserCancel_KeepsRestoring()
+    {
+        var fixture = NewStartupFixture();
+        var (doc, _, _) = WriteStartupDocumentWithSource();
+        // P16 让“启动路径已知”优先于路径选择器；空白启动路径是公开 BeginStartup
+        // 唯一还能触达选择器的输入（它只拒绝 null/空串）。该分支是防御性回退，
+        // 用公开入口钉住“选择器取消不得释放启动状态”，不触碰私有字段。
+        fixture.Coordinator.BeginStartup(doc, " ");
+        var token = fixture.Coordinator.ActiveTokenForTest;
+        fixture.Coordinator.SetClosePromptForTest(
+            new ScriptedClosePrompt(WorkspaceCloseChoice.Save));
+        var chooserCalls = 0;
+        var hooks = NoopHooks() with
+        {
+            ChooseSavePath = _ =>
+            {
+                chooserCalls++;
+                return null;
+            },
+        };
+
+        var decision = fixture.Coordinator.HandleClosing(null, hooks);
+
+        decision.Should().Be(WorkspaceClosingDecision.Stay);
+        Volatile.Read(ref chooserCalls).Should().Be(1, "空白启动路径必须询问保存路径");
+        fixture.Coordinator.State.Should().Be(WorkspaceOperation.Restoring);
+        token!.IsCancelled.Should().BeFalse("路径选择器取消不得取消启动 token");
+        fixture.Coordinator.StartupPendingForTest.Pending.Should().BeTrue();
+        fixture.Session.IsRestoring.Should().BeTrue("启动恢复作用域必须保留");
+    }
+
+    [Fact]
+    public void Startup_CloseRiskCancel_KeepsRestoring()
+    {
+        var fixture = NewStartupFixture();
+        var (doc, path, _) = WriteStartupDocumentWithSource();
+        fixture.Coordinator.BeginStartup(doc, path);
+        var token = fixture.Coordinator.ActiveTokenForTest;
+        var prompts = 0;
+        fixture.Coordinator.SetClosePromptForTest(new ScriptedClosePrompt(
+            WorkspaceCloseChoice.Save, () => Interlocked.Increment(ref prompts)));
+        var hooks = NoopHooks() with { ConfirmExitRisks = () => false };
+
+        var decision = fixture.Coordinator.HandleClosing(null, hooks);
+
+        decision.Should().Be(WorkspaceClosingDecision.Stay);
+        Volatile.Read(ref prompts).Should().Be(0, "风险确认取消后不得再弹三向提示");
+        fixture.Coordinator.State.Should().Be(WorkspaceOperation.Restoring);
+        token!.IsCancelled.Should().BeFalse("风险取消不得取消启动 token");
+        fixture.Coordinator.StartupPendingForTest.Pending.Should().BeTrue();
+        fixture.Session.IsRestoring.Should().BeTrue("启动恢复作用域必须保留");
+    }
+
+    [Fact]
+    public void Startup_CloseDiscard_CancelsStartup_NoWrite()
+    {
+        var fixture = NewStartupFixture();
+        var (doc, path, _) = WriteStartupDocumentWithSource();
+        var before = File.ReadAllText(path);
+        fixture.Coordinator.BeginStartup(doc, path);
+        var token = fixture.Coordinator.ActiveTokenForTest;
+        fixture.Coordinator.SetClosePromptForTest(
+            new ScriptedClosePrompt(WorkspaceCloseChoice.Discard));
+        var finalWrites = 0;
+        var hooks = NoopHooks() with
+        {
+            RunFinalWrites = () => Interlocked.Increment(ref finalWrites),
+        };
+
+        var decision = fixture.Coordinator.HandleClosing(null, hooks);
+
+        decision.Should().Be(WorkspaceClosingDecision.Exit);
+        token!.IsCancelled.Should().BeTrue("Discard 确认后启动 token 必须取消");
+        fixture.Coordinator.State.Should().Be(WorkspaceOperation.Closing);
+        File.ReadAllText(path).Should().Be(before, "Discard 不得写盘");
+        fixture.Session.CurrentPath.Should().BeNull("Discard 不得提交启动路径");
+        Volatile.Read(ref finalWrites).Should().Be(1);
+        // 退出已提交：重复关闭直接放行，不再重跑提示。
+        fixture.Coordinator.HandleClosing(null, NoopHooks())
+            .Should().Be(WorkspaceClosingDecision.Exit);
+    }
+
+    [Fact]
+    public async Task Startup_Complete_BindsPath_OnlyAfterFinalize()
+    {
+        var fixture = NewStartupFixture();
+        var (doc, path, fingerprint) = WriteStartupDocumentWithSource();
+        SetupHost(fixture.Host, BindingKey, fingerprint, restored: true);
+        var committed = new List<string?>();
+        fixture.Coordinator.WorkspacePathCommitted += committed.Add;
+
+        var resolution = fixture.Coordinator.BeginStartup(doc, path);
+
+        resolution.NeedsAsyncCompletion.Should().BeTrue();
+        committed.Should().BeEmpty("S2 不得提前提交工作区身份");
+        fixture.Session.CurrentPath.Should().BeNull();
+
+        var completion = await fixture.Coordinator.CompleteStartupRestoreAsync(null);
+
+        completion.Complete.Should().BeTrue(completion.Message);
+        committed.Should().ContainSingle().Which.Should().Be(path);
+        fixture.Session.CurrentPath.Should().Be(path);
+    }
+
+    [Fact]
+    public async Task Startup_CompleteWithoutDecision_IsClean()
+    {
+        var fixture = NewStartupFixture();
+        var (doc, path, fingerprint) = WriteStartupDocumentWithSource();
+        SetupHost(fixture.Host, BindingKey, fingerprint, restored: true);
+
+        fixture.Coordinator.BeginStartup(doc, path);
+        var completion = await fixture.Coordinator.CompleteStartupRestoreAsync(null);
+
+        completion.Complete.Should().BeTrue(completion.Message);
+        fixture.Session.CurrentPath.Should().Be(path);
+        fixture.Session.IsDirty.Should().BeFalse("没有决策写回时完整恢复必须保持干净");
+        fixture.Coordinator.IsPartialRestore.Should().BeFalse();
+        fixture.Coordinator.State.Should().Be(WorkspaceOperation.Idle);
+    }
+
+    [Fact]
+    public async Task Startup_CompleteWithDecision_IsDirty_Relocate()
+    {
+        var fixture = NewStartupFixture();
+        var (doc, path, fingerprint) = WriteStartupDocumentWithSource();
+        var moved = Path.Combine(Path.GetDirectoryName(path)!, "moved.asc");
+        File.WriteAllText(moved, "relocated payload");
+        File.Delete(Path.Combine(Path.GetDirectoryName(path)!, "a.asc"));
+        SetupHost(fixture.Host, BindingKey, fingerprint, restored: true);
+        fixture.Prompt.Ask(Arg.Any<WorkspaceRestorePlan>(), Arg.Any<Window?>())
+            .Returns(new WorkspaceResourceChoiceResult(
+                [new WorkspaceResourceDecision("r1", WorkspaceDecisionKind.Relocate, moved)],
+                [], false));
+
+        fixture.Coordinator.BeginStartup(doc, path);
+        var completion = await fixture.Coordinator.CompleteStartupRestoreAsync(null);
+
+        completion.Complete.Should().BeTrue(completion.Message);
+        fixture.Session.CurrentPath.Should().Be(path);
+        fixture.Session.IsDirty.Should().BeTrue("Relocate 写回文档必须保持脏，等待用户保存");
+    }
+
+    [Fact]
+    public async Task Startup_CompleteWithDecision_IsDirty_UseNew()
+    {
+        var fixture = NewStartupFixture();
+        var (doc, path, fingerprint) = WriteStartupDocumentWithSource();
+        var moved = Path.Combine(Path.GetDirectoryName(path)!, "new-source.asc");
+        File.WriteAllText(moved, "use-new payload");
+        File.Delete(Path.Combine(Path.GetDirectoryName(path)!, "a.asc"));
+        SetupHost(fixture.Host, BindingKey, fingerprint, restored: true);
+        fixture.Prompt.Ask(Arg.Any<WorkspaceRestorePlan>(), Arg.Any<Window?>())
+            .Returns(new WorkspaceResourceChoiceResult(
+                [new WorkspaceResourceDecision("r1", WorkspaceDecisionKind.UseNew, moved)],
+                [], false));
+
+        fixture.Coordinator.BeginStartup(doc, path);
+        var completion = await fixture.Coordinator.CompleteStartupRestoreAsync(null);
+
+        completion.Complete.Should().BeTrue(completion.Message);
+        fixture.Session.CurrentPath.Should().Be(path);
+        fixture.Session.IsDirty.Should().BeTrue("UseNew 写回文档必须保持脏，等待用户保存");
+    }
+
+    [Fact]
+    public async Task Startup_CompleteWithDecision_IsDirty_UseAsNew()
+    {
+        var fixture = NewStartupFixture();
+        var (doc, path, fingerprint) = WriteStartupDocumentWithSource();
+        File.Delete(Path.Combine(Path.GetDirectoryName(path)!, "a.asc"));
+        SetupHost(fixture.Host, BindingKey, fingerprint, restored: true);
+        fixture.Prompt.Ask(Arg.Any<WorkspaceRestorePlan>(), Arg.Any<Window?>())
+            .Returns(new WorkspaceResourceChoiceResult(
+                [new WorkspaceResourceDecision("r1", WorkspaceDecisionKind.UseAsNew, null)],
+                [], false));
+
+        fixture.Coordinator.BeginStartup(doc, path);
+        var completion = await fixture.Coordinator.CompleteStartupRestoreAsync(null);
+
+        completion.Complete.Should().BeTrue(completion.Message);
+        fixture.Session.CurrentPath.Should().Be(path);
+        fixture.Session.IsDirty.Should().BeTrue("UseAsNew 迁移写回文档必须保持脏");
+        fixture.Codec.AppliedContexts[^1].PersistedSourceIdRemap.Keys.Should()
+            .Contain(WorkspaceStartupDocuments.PersistedSourceId,
+                "UseAsNew 必须把旧 persisted id 迁移成新身份");
+    }
+
+    [Fact]
+    public async Task Startup_CompleteWithDecision_IsDirty_Candidate()
+    {
+        var fixture = NewStartupFixture();
+        var (doc, path, fingerprint) = WriteStartupDocumentWithSource();
+        fixture.Host.InspectAsync(
+                Arg.Any<WorkspaceResourceParseResult>(), Arg.Any<string>(),
+                Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(new WorkspaceRecoveryInspection(
+                new Dictionary<string, IReadOnlyList<WorkspaceLocatorCandidate>>(
+                    StringComparer.Ordinal)
+                {
+                    [BindingKey] =
+                    [
+                        new WorkspaceLocatorCandidate("runtime-a", null, fingerprint, 0),
+                        new WorkspaceLocatorCandidate("runtime-b", null, fingerprint, 1),
+                    ],
+                },
+                new Dictionary<string, TraceSessionBundleDto>(),
+                new Dictionary<string, string>())));
+        fixture.Host.StageAsync(
+                Arg.Any<WorkspaceRecoveryInspection>(), Arg.Any<WorkspaceRestorePlan>(),
+                Arg.Any<WorkspaceDecisionSet>(), Arg.Any<CancellationToken>())
+            .Returns(_ => Task.FromResult(BuildStaged(fingerprint, restored: true)));
+        fixture.Prompt.Ask(Arg.Any<WorkspaceRestorePlan>(), Arg.Any<Window?>())
+            .Returns(new WorkspaceResourceChoiceResult(
+                [],
+                [new WorkspaceBindingDecision(
+                    BindingKey, WorkspaceDecisionKind.UseAsNew, "runtime-b")],
+                false));
+
+        fixture.Coordinator.BeginStartup(doc, path);
+        var completion = await fixture.Coordinator.CompleteStartupRestoreAsync(null);
+
+        completion.Complete.Should().BeTrue(completion.Message);
+        fixture.Session.CurrentPath.Should().Be(path);
+        fixture.Session.IsDirty.Should().BeTrue("候选选择写回 binding 必须保持脏");
+    }
+
+    [Fact]
+    public async Task Startup_SaveAfterRestore_DoesNotResurrectOriginal()
+    {
+        var fixture = NewStartupFixture();
+        var (doc, path, fingerprint) = WriteStartupDocumentWithSource();
+        SetupHost(fixture.Host, BindingKey, fingerprint, restored: true);
+        fixture.Coordinator.BeginStartup(doc, path);
+        var completion = await fixture.Coordinator.CompleteStartupRestoreAsync(null);
+        completion.Complete.Should().BeTrue(completion.Message);
+
+        // 用户移除已恢复的源：live 捕获为空。保存不得从 overlay 复活原 resource/binding。
+        fixture.Host.CaptureLiveSourcesAsync(Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult<IReadOnlyList<WorkspaceLiveSource>>([]));
+        EnableSaveProjection(fixture);
+
+        var saved = await fixture.Coordinator.SaveCoreAsync();
+
+        saved.Ok.Should().BeTrue(saved.Message);
+        fixture.Session.IsDirty.Should().BeFalse();
+        var reloaded = new WorkspaceStore(new WorkspaceFileStore()).Load(path);
+        reloaded.Document.Should().NotBeNull(reloaded.Message);
+        reloaded.Document!.Resources.Should().BeEmpty("已恢复后移除的源不得复活");
+        reloaded.Document.SessionBindings.Should().BeEmpty("已恢复后移除的 binding 不得复活");
+        reloaded.Document.Views.Should().ContainSingle(v => v.TypeId == "traceviewer");
+    }
+
+    [Fact]
+    public async Task Startup_AndOpen_SameFinalizeBookkeeping()
+    {
+        var startup = NewStartupFixture();
+        var (startupDoc, startupPath, startupFingerprint) = WriteStartupDocumentWithSource();
+        SetupHost(startup.Host, BindingKey, startupFingerprint, restored: true);
+        startup.Coordinator.BeginStartup(startupDoc, startupPath);
+        var startupCompletion = await startup.Coordinator.CompleteStartupRestoreAsync(null);
+        startupCompletion.Complete.Should().BeTrue(startupCompletion.Message);
+
+        var open = NewStartupFixture();
+        var (_, openPath, openFingerprint) = WriteStartupDocumentWithSource();
+        SetupHost(open.Host, BindingKey, openFingerprint, restored: true);
+        (await open.Coordinator.OpenAsync(openPath, null)).Ok.Should().BeTrue();
+
+        // 可观察终态一致：两条路径都由 Finalize 接管文件身份并清空部分恢复标记。
+        startup.Session.CurrentPath.Should().Be(startupPath);
+        open.Session.CurrentPath.Should().Be(openPath);
+        startup.Session.IsDirty.Should().BeFalse();
+        open.Session.IsDirty.Should().BeFalse();
+        startup.Coordinator.IsPartialRestore.Should().BeFalse();
+        open.Coordinator.IsPartialRestore.Should().BeFalse();
+        startup.Coordinator.State.Should().Be(WorkspaceOperation.Idle);
+        open.Coordinator.State.Should().Be(WorkspaceOperation.Idle);
+
+        // 可观察记账一致：移除已恢复源后保存并真实重读，两边都不得复活 resource/binding。
+        foreach (var (fixture, savedPath) in new (StartupFixture Fixture, string Path)[]
+                 { (startup, startupPath), (open, openPath) })
+        {
+            fixture.Host.CaptureLiveSourcesAsync(Arg.Any<CancellationToken>())
+                .Returns(Task.FromResult<IReadOnlyList<WorkspaceLiveSource>>([]));
+            EnableSaveProjection(fixture);
+            var saved = await fixture.Coordinator.SaveCoreAsync();
+            saved.Ok.Should().BeTrue(saved.Message);
+            var reloaded = new WorkspaceStore(new WorkspaceFileStore()).Load(savedPath);
+            reloaded.Document.Should().NotBeNull(reloaded.Message);
+            reloaded.Document!.Resources.Should().BeEmpty();
+            reloaded.Document.SessionBindings.Should().BeEmpty();
+            reloaded.Document.Views.Should().ContainSingle(v => v.TypeId == "traceviewer");
+        }
+    }
+
     private static WorkspaceClosingHooks NoopHooks()
         => new(() => true, () => true, () => { });
 
@@ -536,6 +929,24 @@ public sealed class WorkspaceStartupTests
             "traceviewer", "traceviewer", ViewInstanceState.Visible));
         fixture.Shell.Capture = () => new WorkspaceDockTree(
             DockNodeJson.Write(new DockLeaf("traceviewer")), "traceviewer", [], null);
+    }
+
+    /// <summary>写一个结构损坏（非法指纹）的工作区文件，供 S1 解析失败用例使用。</summary>
+    private static (WorkspaceDocument Doc, string Path) WriteCorruptStartupDocument()
+    {
+        var document = WorkspaceStartupDocuments.OneRawBinding() with
+        {
+            Resources = new JsonArray(new JsonObject
+            {
+                ["id"] = "r1", ["kind"] = "asc", ["path"] = "a.asc",
+                ["pathKind"] = "relative", ["fingerprint"] = "md5:bad",
+            }),
+        };
+        var directory = Directory.CreateTempSubdirectory();
+        var path = Path.Combine(directory.FullName, "bad.pcworkspace.json");
+        var saved = new WorkspaceStore(new WorkspaceFileStore()).Save(document, path);
+        saved.Ok.Should().BeTrue(saved.Message);
+        return (document, path);
     }
 
     /// <summary>在 workspace 同目录写一个真实 asc 并返回与内容匹配的指纹。</summary>

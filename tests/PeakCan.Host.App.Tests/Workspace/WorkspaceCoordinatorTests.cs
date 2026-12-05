@@ -3377,6 +3377,9 @@ public sealed class WorkspaceCoordinatorTests
                 WorkspaceSourceDomain.TraceViewer, persisted, "runtime-old", "traceviewer"));
         (await fixture.Coordinator.OpenAsync(source, null)).Ok.Should().BeTrue();
 
+        // Task 10：启动（新进程）前壳里不得残留上一轮 live 视图，否则会命中
+        // BeginStartup 的 LiveSourceConflict 守卫而跳过骨架恢复。
+        fixture.Shell.Views.Clear();
         fixture.Coordinator.BeginStartup(
             SingleViewerDocument(WorkspaceLifecycle.Visible, """{"zoom":3}"""),
             fixture.WorkspacePath);
