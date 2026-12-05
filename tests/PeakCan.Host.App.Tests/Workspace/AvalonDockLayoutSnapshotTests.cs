@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -262,6 +263,20 @@ public sealed class AvalonDockLayoutSnapshotTests
             group.Layout.As<DockTabs>().ViewInstanceIds.Should().Equal("traceviewer", "vendor.future");
             group.Layout.As<DockTabs>().ActiveIndex.Should().Be(1);
         });
+    }
+
+    [Fact]
+    public void ConvertFloatingModel_Skips_Empty_Floating_Window()
+    {
+        // AvalonDock 关闭浮动窗后，模型可能已没有 RootPanel；此时没有可捕获内容。
+        // 捕获不得 NRE，必须把该窗口当作空模型跳过。
+        var window = new LayoutAnchorableFloatingWindow { RootPanel = null };
+        window.RootPanel.Should().BeNull("模拟已关闭窗口的空模型");
+
+        var converted = AvalonDockLayoutSnapshot.ConvertFloatingModel(
+            window, new HashSet<string>(StringComparer.Ordinal));
+
+        converted.Should().BeNull("空模型没有可捕获内容，不得抛 NRE");
     }
 
     // ---- Task 10：旧右栏像素宽度 → 分隔比例（§8.4）----

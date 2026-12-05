@@ -102,6 +102,11 @@ public static class AvalonDockLayoutSnapshot
             throw new NotSupportedException(
                 $"floating window model '{model.GetType().Name}' cannot be converted into a dock group");
 
+        // 已关闭/正在关闭的浮动窗仍留在 manager.FloatingWindows 里，但其模型
+        // 已没有 RootPanel；此时没有可捕获的内容，跳过该窗口不属于布局丢失。
+        if (anchorableWindow.RootPanel is null)
+            return null;
+
         return ConvertContainer(
             anchorableWindow.RootPanel.Children.Cast<ILayoutPanelElement>(),
             Orientation.Horizontal,

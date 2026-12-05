@@ -2783,7 +2783,12 @@ public sealed class WorkspaceCoordinator
                     {
                         partial = true;
                         warnings.Add("FloatingWindowRestoreFailed");
-                        foreach (var id in FlattenIds(failedWindow.Layout))
+                        var failedIds = FlattenIds(failedWindow.Layout).ToList();
+                        // 同一 code 可能对应多个失败窗口；日志必须带视图 id 才能定位。
+                        _logger.LogWarning(
+                            "workspace floating window restore failed for {Ids}",
+                            string.Join(',', failedIds));
+                        foreach (var id in failedIds)
                             _failedViewInstances.Add(id);
                     }
                 }
@@ -2831,6 +2836,11 @@ public sealed class WorkspaceCoordinator
         finally
         {
             _session.EndRestore();
+
+            // 恢复降级必须可诊断：结果里的 warning 目前只在状态栏显示数量，
+            // 原文只有写进日志才能被排查（离屏回退、浮动窗降级、骨架回退等）。
+            foreach (var warning in warnings)
+                _logger.LogWarning("workspace restore warning: {Warning}", warning);
         }
     }
 
