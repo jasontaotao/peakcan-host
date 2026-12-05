@@ -351,6 +351,8 @@ public sealed class TraceViewerWorkspaceCodecTests
         coordinator.SetCurrentDocumentForTest(
             DocumentWithViewerState("""{"saved":1,"futureField":"keep"}"""), path);
 
+        // 替身的 Capture 返回污染值：只有失败视图的 pin 记账生效时，保存才会写回
+        // 原始 {"saved":1}；删除记账后保存将改走 live 捕获得到 999（R29）。
         shell.RaiseViewMaterialized("traceviewer"); // codec.Apply 抛错 → pin 原 state
 
         var result = coordinator.SaveCore();
@@ -703,9 +705,13 @@ public sealed class TraceViewerWorkspaceCodecTests
 
     private sealed class ThrowingApplyCodec : IWorkspaceViewStateCodec
     {
+        /// <summary>
+        /// 污染捕获值：Apply 失败后若协调器没有 pin 原始 state，保存会走这条
+        /// live 捕获并写出 999，使 pin 记账成为可观察差异（R29）。
+        /// </summary>
         public JsonNode Capture(
             string instanceId, JsonNode originalState, WorkspaceViewStateContext context)
-            => originalState.DeepClone();
+            => new JsonObject { ["saved"] = 999, ["futureField"] = "polluted" };
 
         public void Apply(string instanceId, JsonNode state, WorkspaceViewStateContext context)
             => throw new InvalidOperationException("apply boom");

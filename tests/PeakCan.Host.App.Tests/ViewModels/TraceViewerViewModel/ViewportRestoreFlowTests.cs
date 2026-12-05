@@ -9,6 +9,7 @@ using NSubstitute;
 using ScottPlot;
 using PeakCan.Host.App.Services;
 using PeakCan.Host.App.Services.Trace;
+using PeakCan.Host.App.Tests.Views;
 using PeakCan.Host.App.ViewModels;
 using PeakCan.Host.App.Views;
 using PeakCan.Host.App.Workspace.Layout;
@@ -70,7 +71,7 @@ public class ViewportRestoreFlowTests
     }
 
     [Fact]
-    public void TwoSeries_With_Different_Axes_Both_Survive()
+    public void TwoSeries_DifferentAxes_BothSurvive_Rebuild()
     {
         var (vm, _, _) = ViewportFixture.New(
             ("src:a", "runtime-a", "EngineData", "0x100", "RPM"),
@@ -98,7 +99,7 @@ public class ViewportRestoreFlowTests
     }
 
     [Fact]
-    public void SourcesChanged_During_Restore_Does_Not_Sync_Axes()
+    public void SourcesChanged_DuringRestore_DoesNotSyncAxes()
     {
         var (vm, registry, _) = ViewportFixture.New(
             ("src:a", "runtime-a", "EngineData", "0x100", "RPM"));
@@ -228,34 +229,65 @@ public class ViewportRestoreFlowTests
     [Fact]
     public void FillCompletion_Before_And_After_Apply_Keeps_SavedAxes()
     {
+        // R15：必须驱动生产完成回调（OnChartPlotLoaded 的 handler），否则删除
+        // fitX: !restoreManaged 判定后，完成回调的 AutoScale 仍会覆盖保存 X。
+        // 两种顺序：填充在 Loaded 前已完成 / Loaded 后才完成。
+        TraceViewerViewLifecycleTests.RunSta(() =>
+        {
+            AssertFillCompletionKeepsSavedAxis(completeBeforeLoad: true);
+            AssertFillCompletionKeepsSavedAxis(completeBeforeLoad: false);
+        });
+    }
+
+    private static void AssertFillCompletionKeepsSavedAxis(bool completeBeforeLoad)
+    {
         var (vm, _, _) = ViewportFixture.New(
             ("src:a", "runtime-a", "EngineData", "0x100", "RPM"));
         var context = ViewportFixture.Context(("src:a", "runtime-a"));
-        var plot = new ScottPlot.Plot();
-        vm.ChartViewModel.PlotResolver = _ => plot;
         vm.RestoreViewports(ViewportFixture.State(
             ("src:a", "EngineData", "0x100", "RPM", 2, 8, false, false)), context);
-        var effectiveKey = vm.ChartViewModel.Series.Single().EffectiveKey;
-        vm.IsViewportRestoreManaged(effectiveKey).Should().BeTrue(
-            "生产完成回调按 managed 传 fitX:false");
+        var series = vm.ChartViewModel.Series.Single();
+        var source = series.ProgressiveSource!;
+        // 停掉生产填充循环：完成范围由用例控制，避免后台线程竞态。
+        vm.FillEngineForTest.CancelAll();
 
-        // 顺序 A：填充完成先于延迟 Apply——只允许改 Y，随后 Apply 才能落 X。
-        TraceViewerView.ApplyCompletionFit(plot, yMin: 10, yMax: 20, fitX: false);
-        plot.Axes.Bottom.Min.Should().NotBe(2, "完成拟合不得触碰 X");
-        vm.NotifyPlotReady(effectiveKey);
+        var view = new TraceViewerView(vm)
+        {
+            // 完成回调经生产 DispatchGuarded 排队；内联执行以固定断言时序。
+            UiDispatchForTest = action =>
+            {
+                action();
+                return Task.CompletedTask;
+            },
+        };
+        var plot = new ScottPlot.WPF.WpfPlot { DataContext = series };
 
-        plot.Axes.Bottom.Min.Should().Be(2);
-        plot.Axes.Bottom.Max.Should().Be(8);
-        plot.Axes.Left.Min.Should().Be(10);
-        plot.Axes.Left.Max.Should().Be(20);
+        if (completeBeforeLoad)
+            CompleteSource(source);
 
-        // 顺序 B：Apply 后的填充完成——X 必须保持保存值，只更新 Y。
-        TraceViewerView.ApplyCompletionFit(plot, yMin: -5, yMax: 5, fitX: false);
+        TraceViewerViewLifecycleTests.InvokeLoaded(view, plot);
 
-        plot.Axes.Bottom.Min.Should().Be(2, "Apply 后完成拟合只允许 Y 变化");
-        plot.Axes.Bottom.Max.Should().Be(8);
-        plot.Axes.Left.Min.Should().Be(-5);
-        plot.Axes.Left.Max.Should().Be(5);
+        vm.AppliedViewportCountForTest.Should().Be(1);
+        plot.Plot.Axes.Bottom.Min.Should().Be(2);
+        plot.Plot.Axes.Bottom.Max.Should().Be(8);
+
+        if (!completeBeforeLoad)
+            CompleteSource(source);
+
+        // 生产回调用实际数据范围 + 10% padding 设置 Y；X 必须保持保存值。
+        var (dataMin, dataMax) = source.GetActualYRange();
+        var pad = (dataMax - dataMin) * 0.1;
+        plot.Plot.Axes.Bottom.Min.Should().Be(2, "完成回调不得覆盖保存的 X");
+        plot.Plot.Axes.Bottom.Max.Should().Be(8);
+        plot.Plot.Axes.Left.Min.Should().Be(dataMin - pad, "完成回调必须按数据范围更新 Y");
+        plot.Plot.Axes.Left.Max.Should().Be(dataMax + pad);
+    }
+
+    private static void CompleteSource(ProgressiveScatterSource source)
+    {
+        source.AddPoint(10, 10);
+        source.AddPoint(20, 20);
+        source.MarkCompleted();
     }
 
     [Fact]
