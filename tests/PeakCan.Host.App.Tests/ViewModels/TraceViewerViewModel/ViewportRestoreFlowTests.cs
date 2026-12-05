@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using System.Globalization;
 using System.IO;
+using System.Text.Json.Nodes;
 using FluentAssertions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -259,6 +260,40 @@ internal static class ViewportFixture
         return new TraceViewerViewportState(keys, viewports, Array.Empty<string>());
     }
 
+    /// <summary>
+    /// Task 13：同一组条目写成 view state JSON（codec.Apply 的生产输入就是文档里的
+    /// JsonNode，而不是解析后的 <see cref="TraceViewerViewportState"/>）。
+    /// </summary>
+    public static JsonNode StateJson(
+        params (string Persisted, string Message, string CanId, string Signal,
+                double XMin, double XMax, bool IsFocused, bool IsCollapsed)[] items)
+    {
+        var series = new JsonArray();
+        var viewports = new JsonArray();
+        foreach (var item in items)
+        {
+            series.Add(Identity(item));
+            var viewport = Identity(item);
+            viewport["xMin"] = item.XMin;
+            viewport["xMax"] = item.XMax;
+            viewport["isFocused"] = item.IsFocused;
+            viewport["isCollapsed"] = item.IsCollapsed;
+            viewports.Add(viewport);
+        }
+
+        return new JsonObject { ["plottedSeries"] = series, ["viewports"] = viewports };
+    }
+
+    private static JsonObject Identity(
+        (string Persisted, string Message, string CanId, string Signal,
+            double XMin, double XMax, bool IsFocused, bool IsCollapsed) item) => new()
+    {
+        ["persistedSourceId"] = item.Persisted,
+        ["messageName"] = item.Message,
+        ["canIdHex"] = item.CanId,
+        ["signalName"] = item.Signal,
+    };
+
     public static WorkspaceViewStateContext Context(
         params (string Persisted, string Runtime)[] pairs)
     {
@@ -269,6 +304,25 @@ internal static class ViewportFixture
             new Dictionary<string, string>(StringComparer.Ordinal),
             new HashSet<string>(StringComparer.Ordinal));
     }
+
+    /// <summary>
+    /// Task 13：带未知字段的原文（spec §4.1 原样保留）。Capture 只更新命中项的
+    /// 已知字段，Remap 只改 persistedSourceId；两处都不得丢弃未知字段。
+    /// </summary>
+    public static JsonNode OriginalStateWithUnknown() => JsonNode.Parse("""
+        {
+          "futureField": "keep",
+          "plottedSeries": [
+            { "persistedSourceId": "src:a", "messageName": "EngineData",
+              "canIdHex": "0x100", "signalName": "RPM", "unknownSeries": 7 }
+          ],
+          "viewports": [
+            { "persistedSourceId": "src:a", "messageName": "EngineData",
+              "canIdHex": "0x100", "signalName": "RPM", "xMin": 1, "xMax": 2,
+              "isFocused": false, "isCollapsed": false, "unknownViewport": "keep" }
+          ]
+        }
+        """)!;
 
     private static ReplayFrame Frame(string canIdHex, double timestamp)
     {

@@ -70,24 +70,6 @@ public partial class AppHostBuilder
                 // P2-6: legacy layout persistence. 工作区路径不读取；保留注入只为
                 // legacy 回退路径（测试/设计器）仍能用旧文件。
                 LayoutStateStore = layoutStore,
-                // 9a：工作区运行时（协调器/导入/MRU/浮窗恢复的唯一入口）。
-                WorkspaceRuntime = new WorkspaceRuntimeServices(
-                    workspaceStore,
-                    workspacePaths,
-                    workspaceRecent,
-                    sp.GetRequiredService<WorkspaceViewStateCodecRegistry>(),
-                    sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<WorkspaceCoordinator>>(),
-                    // 9b：恢复宿主必须是 DI 单例（AppServicesFlow 已注册）；在这里
-                    // new 第二个会让 ReplayViewModel.StagingServiceFactory 未接线。
-                    // 资源选择提示是生产 WPF 实现：缺失/变化资源必须由用户显式决策，
-                    // 绝不静默自动选择。测试壳不注入该项时协调器按取消处理。
-                    RecoveryHost: sp.GetRequiredService<
-                        PeakCan.Host.App.Workspace.Recovery.IWorkspaceRecoveryHost>(),
-                    ChoicePrompt:
-                        new PeakCan.Host.App.Views.Workspace.WpfWorkspaceResourceChoicePrompt(),
-                    ContentHasher: sp.GetRequiredService<
-                        PeakCan.Host.App.Workspace.Recovery.IWorkspaceContentHasher>(),
-                    RestoreGate: workspaceRestoreGate),
                 // 9a §5.3：浮动窗恢复按各显示器 WorkArea 夹取。漏注入没有编译错，
                 // 显示器断开后恢复的窗口会停在屏幕外——组合根显式注入并配接线断言。
                 WorkspaceScreenGeometry = new PeakCan.Host.App.Workspace.Wpf.WpfWorkspaceScreenGeometry(),
@@ -119,6 +101,30 @@ public partial class AppHostBuilder
                     PeakCan.Host.App.Services.ChatTools.TraceChatToolContext>(),
                 UdsLogAnalysis = udsLogAnalysis,
             };
+            // 9c Task 13 / Ruling P21：codec 必须在 shell 构造之后（provider 捕获壳、
+            // 按需解析当前 VM）、WorkspaceRuntime 赋值之前注册——协调器首次保存/恢复
+            // 前目录必须就绪。registry 是 DI 单例，必须与协调器共用同一实例。
+            var viewStateCodecs = sp.GetRequiredService<WorkspaceViewStateCodecRegistry>();
+            viewStateCodecs.Register("traceviewer", new TraceViewerWorkspaceCodec(
+                () => (shell.DataContext as AppShellViewModel)?.TraceViewer));
+            // 9a：工作区运行时（协调器/导入/MRU/浮窗恢复的唯一入口）。
+            shell.WorkspaceRuntime = new WorkspaceRuntimeServices(
+                workspaceStore,
+                workspacePaths,
+                workspaceRecent,
+                viewStateCodecs,
+                sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<WorkspaceCoordinator>>(),
+                // 9b：恢复宿主必须是 DI 单例（AppServicesFlow 已注册）；在这里
+                // new 第二个会让 ReplayViewModel.StagingServiceFactory 未接线。
+                // 资源选择提示是生产 WPF 实现：缺失/变化资源必须由用户显式决策，
+                // 绝不静默自动选择。测试壳不注入该项时协调器按取消处理。
+                RecoveryHost: sp.GetRequiredService<
+                    PeakCan.Host.App.Workspace.Recovery.IWorkspaceRecoveryHost>(),
+                ChoicePrompt:
+                    new PeakCan.Host.App.Views.Workspace.WpfWorkspaceResourceChoicePrompt(),
+                ContentHasher: sp.GetRequiredService<
+                    PeakCan.Host.App.Workspace.Recovery.IWorkspaceContentHasher>(),
+                RestoreGate: workspaceRestoreGate);
             // 呈现契约回设：UDS 事务回跳的成败依赖它（R3 重要 I3）。
             udsLogAnalysis.Presenter = shell;
             return shell;
