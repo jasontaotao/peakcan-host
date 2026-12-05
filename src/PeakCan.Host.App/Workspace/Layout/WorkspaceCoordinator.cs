@@ -2297,9 +2297,14 @@ public sealed class WorkspaceCoordinator
             // Complete 只看 _partialRestore：S2 骨架结果、S5 重放结果、staging 真正
             // 恢复的数量与明确未解析的 binding 在 Finalize 前一次性收敛
             // （不得在方法开头提前置位）。
+            // Ruling P44：资源判据只统计 recovery host 实际 staging 的 kind
+            // （Asc/Blf/Tmtrace）。DBC/ODX/A2L/参数集/Bench 从不进入 staging，
+            // 把它们算作“未恢复”会让含这些资源的工作区永远 Partial。
+            var stagingResourceCount = parsed.Resources.Count(
+                resource => WorkspaceRecoveryHost.IsStagedResourceKind(resource.Kind));
             _partialRestore = _startupSkeletonPartial
                 || replayFailed
-                || restoredResourceIds.Count < document.Resources.Count
+                || restoredResourceIds.Count < stagingResourceCount
                 || restoredBindingKeys.Count < document.SessionBindings.Count
                 || unresolvedKeys.Count > 0;
             var finalized = FinalizeRestoredDocument(

@@ -101,6 +101,7 @@ public class ViewportRestoreFlowTests
     [Fact]
     public void SourcesChanged_DuringRestore_DoesNotSyncAxes()
     {
+        // R20 / Ruling P43：恢复中（Built，尚未 NotifyPlotReady）必须抑制 X 同步。
         var (vm, registry, _) = ViewportFixture.New(
             ("src:a", "runtime-a", "EngineData", "0x100", "RPM"));
         var plot = new ScottPlot.Plot();
@@ -109,14 +110,41 @@ public class ViewportRestoreFlowTests
             ViewportFixture.State(
                 ("src:a", "EngineData", "0x100", "RPM", 1, 2, false, false)),
             ViewportFixture.Context(("src:a", "runtime-a")));
-        var series = vm.ChartViewModel.Series.Single();
-        vm.NotifyPlotReady(series.EffectiveKey);
+        vm.ChartViewModel.Series.Should().ContainSingle();
+        vm.IsViewportRestoreActive.Should().BeTrue("前置：Built 仍处于恢复会话中");
         plot.Axes.SetLimitsX(1, 2);
 
         registry.SourcesChanged += Raise.Event<Action>();
 
         plot.Axes.Bottom.Min.Should().Be(1);
         plot.Axes.Bottom.Max.Should().Be(2);
+    }
+
+    [Fact]
+    public void SourcesChanged_AfterRestore_ResumesAxisSync()
+    {
+        // Finding 3 / spec §4.6：全部 Applied 后恢复期结束，SourcesChanged 必须
+        // 重新触发 SyncXAxis（全局范围 = [0, fixture TotalDuration]）。
+        var (vm, registry, _) = ViewportFixture.New(
+            ("src:a", "runtime-a", "EngineData", "0x100", "RPM"));
+        var plot = new ScottPlot.Plot();
+        vm.ChartViewModel.PlotResolver = _ => plot;
+        vm.RestoreViewports(
+            ViewportFixture.State(
+                ("src:a", "EngineData", "0x100", "RPM", 5, 10, false, false)),
+            ViewportFixture.Context(("src:a", "runtime-a")));
+        var series = vm.ChartViewModel.Series.Single();
+        vm.NotifyPlotReady(series.EffectiveKey);
+        plot.Axes.Bottom.Min.Should().Be(5, "前置：保存轴已应用");
+        plot.Axes.Bottom.Max.Should().Be(10);
+        vm.IsViewportRestoreActive.Should().BeFalse();
+
+        registry.SourcesChanged += Raise.Event<Action>();
+
+        plot.Axes.Bottom.Min.Should().Be(0,
+            "恢复完成后不得再抑制用户触发的 X 同步");
+        plot.Axes.Bottom.Max.Should().Be(1,
+            "SyncXAxis 使用 master 的 TotalDuration（fixture = 1.0）");
     }
 
     [Fact]

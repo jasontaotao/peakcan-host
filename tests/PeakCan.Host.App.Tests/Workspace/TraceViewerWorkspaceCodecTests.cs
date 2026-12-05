@@ -2,6 +2,7 @@ using System.IO;
 using System.Reflection;
 using System.Text.Json.Nodes;
 using FluentAssertions;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 using PeakCan.Host.App.Services.Trace;
@@ -30,7 +31,8 @@ public sealed class TraceViewerWorkspaceCodecTests
     public void Capture_Starts_From_Original_State_And_Keeps_Unknown_Fields()
     {
         var (vm, _, _) = ViewportFixture.New(("src:a", "runtime-a", "EngineData", "0x100", "RPM"));
-        var codec = new TraceViewerWorkspaceCodec(() => vm);
+        var codec = new TraceViewerWorkspaceCodec(
+            () => vm, NullLogger<TraceViewerWorkspaceCodec>.Instance);
         var context = ViewportFixture.Context(("src:a", "runtime-a"));
         // 走生产入口：先恢复得到 Built，Plot 就绪后由 NotifyPlotReady 应用保存轴。
         vm.RestoreViewports(ViewportFixture.State(
@@ -52,7 +54,8 @@ public sealed class TraceViewerWorkspaceCodecTests
     public void Apply_With_Empty_Resolver_Registers_Pending_Without_Throwing()
     {
         var (vm, _, _) = ViewportFixture.New();
-        var codec = new TraceViewerWorkspaceCodec(() => vm);
+        var codec = new TraceViewerWorkspaceCodec(
+            () => vm, NullLogger<TraceViewerWorkspaceCodec>.Instance);
 
         var act = () => codec.Apply("traceviewer", ViewportFixture.StateJson(
             ("src:a", "EngineData", "0x100", "RPM", 1, 2, false, false)),
@@ -67,7 +70,8 @@ public sealed class TraceViewerWorkspaceCodecTests
     public void Remap_Rewrites_State_Without_Touching_Unknown_Fields()
     {
         var (vm, _, _) = ViewportFixture.New();
-        var codec = new TraceViewerWorkspaceCodec(() => vm);
+        var codec = new TraceViewerWorkspaceCodec(
+            () => vm, NullLogger<TraceViewerWorkspaceCodec>.Instance);
 
         var remapped = codec.RemapPersistedSourceIds(
             ViewportFixture.OriginalStateWithUnknown(),
@@ -79,12 +83,50 @@ public sealed class TraceViewerWorkspaceCodecTests
     }
 
     [Fact]
+    public void Apply_Logs_Restore_Warnings_And_Pending_Without_Throwing()
+    {
+        // Finding 1：Apply 不得吞 RestoreViewports 的 report——未识别条目与未解析源
+        // 都必须进日志，Pending > 0 还要有聚合行。
+        var (vm, _, _) = ViewportFixture.New();
+        var logger = new RecordingLogger<TraceViewerWorkspaceCodec>();
+        var codec = new TraceViewerWorkspaceCodec(() => vm, logger);
+        var state = JsonNode.Parse("""
+            {
+              "plottedSeries": [
+                { "persistedSourceId": "src:a", "messageName": "EngineData",
+                  "canIdHex": "0x100", "signalName": "RPM" },
+                { "persistedSourceId": "not-a-valid-id" }
+              ],
+              "viewports": []
+            }
+            """)!;
+
+        var act = () => codec.Apply(
+            "traceviewer", state, WorkspaceViewStateContext.Empty);
+
+        act.Should().NotThrow("恢复告警必须落日志，不得以异常打断文档应用");
+        logger.Entries.Should().Contain(
+            e => e.Level == LogLevel.Warning
+                 && e.Message.Contains("ViewportEntryUnrecognized"),
+            "未识别条目必须产生 warning");
+        logger.Entries.Should().Contain(
+            e => e.Level == LogLevel.Warning
+                 && e.Message.Contains("ViewportSourceUnresolved"),
+            "空 resolver 下未解析源必须产生 warning");
+        logger.Entries.Should().Contain(
+            e => e.Level == LogLevel.Warning
+                 && e.Message.Contains("pending", StringComparison.OrdinalIgnoreCase),
+            "Pending > 0 必须有一条聚合 warning");
+    }
+
+    [Fact]
     public void Apply_Resets_Previous_Restore_Session_Before_Restore()
     {
         // Ruling P21：同一 codec 跨文档 Apply 必须重建恢复会话，
         // 旧文档的 UserRemoved 不得泄漏到新文档导致误删。
         var (vm, _, _) = ViewportFixture.New(("src:a", "runtime-a", "EngineData", "0x100", "RPM"));
-        var codec = new TraceViewerWorkspaceCodec(() => vm);
+        var codec = new TraceViewerWorkspaceCodec(
+            () => vm, NullLogger<TraceViewerWorkspaceCodec>.Instance);
         var context = ViewportFixture.Context(("src:a", "runtime-a"));
         vm.RestoreViewports(ViewportFixture.State(
             ("src:a", "EngineData", "0x100", "RPM", 1, 2, false, false)), context);
@@ -105,7 +147,8 @@ public sealed class TraceViewerWorkspaceCodecTests
     public void Capture_And_Apply_Throw_When_Vm_Is_Not_Materialized()
     {
         // Ruling：VM 未物化必须抛错，不得静默跳过或返回空 state。
-        var codec = new TraceViewerWorkspaceCodec(() => null);
+        var codec = new TraceViewerWorkspaceCodec(
+            () => null, NullLogger<TraceViewerWorkspaceCodec>.Instance);
 
         var capture = () => codec.Capture(
             "traceviewer", new JsonObject(), WorkspaceViewStateContext.Empty);
@@ -368,7 +411,8 @@ public sealed class TraceViewerWorkspaceCodecTests
     public void RemapPersistedSourceIds_UseAsNew()
     {
         var (vm, _, _) = ViewportFixture.New();
-        var codec = new TraceViewerWorkspaceCodec(() => vm);
+        var codec = new TraceViewerWorkspaceCodec(
+            () => vm, NullLogger<TraceViewerWorkspaceCodec>.Instance);
 
         var remapped = codec.RemapPersistedSourceIds(
             ViewportFixture.OriginalStateWithUnknown(),
@@ -389,7 +433,8 @@ public sealed class TraceViewerWorkspaceCodecTests
         var persisted = WorkspaceStartupDocuments.PersistedSourceId;
         var (vm, _, _) = ViewportFixture.New(
             (persisted, "runtime-a", "EngineData", "0x100", "RPM"));
-        var codec = new TraceViewerWorkspaceCodec(() => vm);
+        var codec = new TraceViewerWorkspaceCodec(
+            () => vm, NullLogger<TraceViewerWorkspaceCodec>.Instance);
         var codecs = new WorkspaceViewStateCodecRegistry();
         codecs.Register("traceviewer", codec);
         var shell = new TestWorkspaceShellAdapter();
@@ -444,7 +489,8 @@ public sealed class TraceViewerWorkspaceCodecTests
         var persisted = WorkspaceStartupDocuments.PersistedSourceId;
         var (vm, _, _) = ViewportFixture.New(
             (persisted, "runtime-a", "EngineData", "0x100", "RPM"));
-        var codec = new TraceViewerWorkspaceCodec(() => vm);
+        var codec = new TraceViewerWorkspaceCodec(
+            () => vm, NullLogger<TraceViewerWorkspaceCodec>.Instance);
         var codecs = new WorkspaceViewStateCodecRegistry();
         codecs.Register("traceviewer", codec);
         var shell = new TestWorkspaceShellAdapter();
@@ -476,7 +522,8 @@ public sealed class TraceViewerWorkspaceCodecTests
         var (vm, _, _) = ViewportFixture.New(
             ("src:a", "runtime-a", "EngineData", "0x100", "RPM"));
         var holder = new VmHolder(vm);
-        var codec = new TraceViewerWorkspaceCodec(() => holder.Vm);
+        var codec = new TraceViewerWorkspaceCodec(
+            () => holder.Vm, NullLogger<TraceViewerWorkspaceCodec>.Instance);
         var codecs = new WorkspaceViewStateCodecRegistry();
         codecs.Register("traceviewer", codec);
         var (coordinator, shell, _, path) = EmptyCoordinator(codecs);
@@ -524,6 +571,21 @@ public sealed class TraceViewerWorkspaceCodecTests
 
     // ---------- 辅助夹具 ----------
 
+    /// <summary>Finding 1：捕获 codec Apply 的日志条目（Level + 渲染后的消息）。</summary>
+    private sealed class RecordingLogger<T> : ILogger<T>
+    {
+        public List<(LogLevel Level, string Message)> Entries { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter)
+            => Entries.Add((logLevel, formatter(state, exception)));
+    }
+
     /// <summary>真实 VM 的可替换持有者：Remove 后 provider 指向新 VM（生产 Recreate 形状）。</summary>
     private sealed class VmHolder(TraceViewerViewModel vm)
     {
@@ -535,7 +597,8 @@ public sealed class TraceViewerWorkspaceCodecTests
         WorkspaceStore Store, string Path) CoordinatorWithCodec(TraceViewerViewModel vm)
     {
         var codecs = new WorkspaceViewStateCodecRegistry();
-        codecs.Register("traceviewer", new TraceViewerWorkspaceCodec(() => vm));
+        codecs.Register("traceviewer", new TraceViewerWorkspaceCodec(
+            () => vm, NullLogger<TraceViewerWorkspaceCodec>.Instance));
         return EmptyCoordinator(codecs);
     }
 

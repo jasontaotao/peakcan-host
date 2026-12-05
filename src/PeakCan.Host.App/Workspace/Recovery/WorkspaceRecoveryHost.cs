@@ -40,6 +40,15 @@ public interface IWorkspaceRecoveryHost
 /// <summary>生产实现：持有 Trace 会话服务、Replay VM 与 bundle library。</summary>
 public sealed class WorkspaceRecoveryHost : IWorkspaceRecoveryHost
 {
+    /// <summary>
+    /// 本宿主实际参与 staging 的资源类型（Ruling P44）：raw Asc/Blf 与 bundle
+    /// Tmtrace（Replay bundle 同 kind）。DBC/ODX/A2L/参数集/Bench 由各自子域消费，
+    /// 不在启动资源管线内，因此不能计入“未恢复”数量。
+    /// </summary>
+    public static bool IsStagedResourceKind(WorkspaceResourceKind kind)
+        => kind is WorkspaceResourceKind.Asc or WorkspaceResourceKind.Blf
+            or WorkspaceResourceKind.Tmtrace;
+
     private readonly ITraceSessionService _trace;
     private readonly ReplayViewModel _replay;
     private readonly TraceSessionLibrary _library;

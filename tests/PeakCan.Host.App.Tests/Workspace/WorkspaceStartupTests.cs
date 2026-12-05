@@ -332,6 +332,42 @@ public sealed class WorkspaceStartupTests
     }
 
     [Fact]
+    public async Task Startup_NonStaging_Resource_Does_Not_Force_Partial()
+    {
+        // Ruling P44（Finding 2）：DBC 等非 staging 资源由各自子域消费，不得计入
+        // 启动 Complete 的资源判据；同一文档在 Open 下是 Ok，启动也必须一样。
+        var fixture = NewStartupFixture();
+        var (doc, path, fingerprint) = WriteStartupDocumentWithSource();
+        // DBC 文件必须真实存在且指纹匹配，否则 Planner 会要求用户决策，
+        // 这会把用例变成“取消决策 → Partial”，掩盖资源计数公式的差异。
+        var dbcPath = Path.Combine(Path.GetDirectoryName(path)!, "a.dbc");
+        File.WriteAllText(dbcPath, "dbc payload");
+        var dbcFingerprint = await new Sha256WorkspaceContentHasher().ComputeAsync(dbcPath);
+        dbcFingerprint.Should().NotBeNull();
+        var resources = new JsonArray();
+        foreach (var node in doc.Resources)
+            resources.Add(node?.DeepClone());
+        resources.Add(JsonNode.Parse($$"""
+            {"id":"r-dbc","kind":"dbc","path":"a.dbc","pathKind":"relative",
+             "fingerprint":"{{dbcFingerprint}}"}
+            """)!.AsObject());
+        var withDbc = doc with { Resources = resources };
+        new WorkspaceStore(new WorkspaceFileStore()).Save(withDbc, path).Ok.Should().BeTrue();
+        SetupHost(fixture.Host, BindingKey, fingerprint, restored: true);
+
+        var resolution = fixture.Coordinator.BeginStartup(withDbc, path);
+        resolution.NeedsAsyncCompletion.Should().BeTrue();
+
+        var completion = await fixture.Coordinator.CompleteStartupRestoreAsync(null);
+
+        completion.Complete.Should().BeTrue(
+            "DBC 资源不参与 staging，不能把恢复成功的工作区判成 Partial");
+        fixture.Session.CurrentPath.Should().Be(path);
+        fixture.Session.IsDirty.Should().BeFalse();
+        fixture.Coordinator.IsPartialRestore.Should().BeFalse();
+    }
+
+    [Fact]
     public async Task Startup_Partial_IsUntitledDirty_AndKeepsOriginal()
     {
         var fixture = NewStartupFixture();

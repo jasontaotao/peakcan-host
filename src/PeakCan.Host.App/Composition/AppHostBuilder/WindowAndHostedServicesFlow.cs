@@ -110,7 +110,11 @@ public partial class AppHostBuilder
             // 前目录必须就绪。registry 是 DI 单例，必须与协调器共用同一实例。
             var viewStateCodecs = sp.GetRequiredService<WorkspaceViewStateCodecRegistry>();
             viewStateCodecs.Register("traceviewer", new TraceViewerWorkspaceCodec(
-                () => (shell.DataContext as AppShellViewModel)?.TraceViewer));
+                () => (shell.DataContext as AppShellViewModel)?.TraceViewer,
+                // Finding 1：恢复 warning 必须进生产日志；漏注入会让 Apply
+                // 丢弃 report 时用户与诊断日志都看不到。
+                sp.GetRequiredService<
+                    Microsoft.Extensions.Logging.ILogger<TraceViewerWorkspaceCodec>>()));
             // 9a：工作区运行时（协调器/导入/MRU/浮窗恢复的唯一入口）。
             shell.WorkspaceRuntime = new WorkspaceRuntimeServices(
                 workspaceStore,

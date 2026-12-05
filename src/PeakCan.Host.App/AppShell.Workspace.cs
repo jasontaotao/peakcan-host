@@ -89,13 +89,53 @@ public partial class AppShell
     /// <summary>
     /// Show 之后执行启动续体（S3–S6：资源管线/决策/重放/Finalize）。无协调器时
     /// 返回中性 completion，调用方据此不显示失败或部分恢复提示。
+    /// <para>
+    /// Finding 5：异步完成后 Partial 必须对用户可见——壳状态栏此前只反映同步
+    /// resolution，S3–S6 的失败会让用户以为工作区完整恢复。只处理 Applied
+    /// 的 completion；None/Failed 的提示由启动失败路径负责，不得在这里覆盖。
+    /// </para>
     /// </summary>
-    public Task<WorkspaceStartupCompletion> CompleteStartupRestoreAsync()
-        => WorkspaceCoordinator is { } coordinator
-            ? coordinator.CompleteStartupRestoreAsync(this)
-            : Task.FromResult(new WorkspaceStartupCompletion(
-                PeakCan.Host.App.Workspace.Layout.WorkspaceStartupOutcome.None,
-                Complete: true, Warnings: [], Message: null));
+    public async Task<WorkspaceStartupCompletion> CompleteStartupRestoreAsync()
+    {
+        if (WorkspaceCoordinator is not { } coordinator)
+        {
+            return new WorkspaceStartupCompletion(
+                WorkspaceStartupOutcome.None, Complete: true, Warnings: [], Message: null);
+        }
+
+        var completion = await coordinator.CompleteStartupRestoreAsync(this)
+            .ConfigureAwait(true);
+        if (completion.Outcome == WorkspaceStartupOutcome.Applied)
+        {
+            ApplyStartupCompletionStatus(completion);
+            RefreshRecentWorkspaces();
+        }
+
+        return completion;
+    }
+
+    /// <summary>
+    /// 把启动续体结果写进状态栏（Finding 5）。Partial 文案必须固定包含
+    /// “工作区仅部分恢复”，协调器的具体原因（如用户取消资源选择）作为补充；
+    /// Complete 只在有 warning 时给摘要，零 warning 不覆盖既有状态。
+    /// </summary>
+    private void ApplyStartupCompletionStatus(WorkspaceStartupCompletion completion)
+    {
+        if (DataContext is not AppShellViewModel vm) return;
+
+        if (!completion.Complete)
+        {
+            var message = string.IsNullOrWhiteSpace(completion.Message)
+                || completion.Message.Contains("部分恢复", StringComparison.Ordinal)
+                    ? completion.Message ?? "工作区仅部分恢复"
+                    : $"工作区仅部分恢复：{completion.Message}";
+            vm.StatusMessage = WithWarnings(message, completion.Warnings.Count);
+        }
+        else if (completion.Warnings.Count > 0)
+        {
+            vm.StatusMessage = WithWarnings("工作区已恢复", completion.Warnings.Count);
+        }
+    }
 
     /// <summary>测试接缝：替换生产三向关闭提示（禁止 offscreen 用例弹真实对话框）。</summary>
     internal IWorkspaceClosePrompt? WorkspaceClosePromptForTest { get; set; }

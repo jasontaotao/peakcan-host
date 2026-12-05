@@ -50,11 +50,12 @@ public sealed partial class TraceViewerViewModel
                 or TraceSeriesRestoreState.PlotReady);
 
         /// <summary>
-        /// SourcesChanged 期间的轴重置抑制。已 Applied 的保存轴同样不得被重置
-        /// （spec §4.6）；只有成功保存后转 DeferredOriginal 的项解除抑制（R24b）。
+        /// SourcesChanged 期间的轴重置抑制（spec §4.6 / Ruling P43）：只有仍在恢复中
+        /// （Pending/Built/PlotReady）的项才抑制；全部 Applied 或转 DeferredOriginal 后
+        /// 恢复用户触发的 X 同步。Applied 项本身的保存轴在 PlotReady 时已应用，
+        /// 正常同步不会重放它。
         /// </summary>
-        public bool SuppressAxisSync => States.Values.Any(
-            s => s is not TraceSeriesRestoreState.DeferredOriginal);
+        public bool SuppressAxisSync => Active;
     }
 
     // codec / coordinator 与恢复流共用的稳定视图实例身份（spec §4.1）。
@@ -305,7 +306,7 @@ public sealed partial class TraceViewerViewModel
         return items;
     }
 
-    /// <summary>内部同步抑制探针：恢复会话中存在非 Deferred 项。</summary>
+    /// <summary>内部同步抑制探针：恢复会话仍有未 Applied 的项（Pending/Built/PlotReady）。</summary>
     private bool IsViewportRestoreSyncSuppressed =>
         _viewportRestore?.SuppressAxisSync == true;
 

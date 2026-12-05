@@ -19,6 +19,7 @@ using PeakCan.Host.App.ViewModels;
 using PeakCan.Host.App.ViewModels.Uds;
 using PeakCan.Host.App.ViewModels.Uds.FlashPipeline;
 using PeakCan.Host.App.Views;
+using PeakCan.Host.App.Workspace.Layout;
 using PeakCan.Host.App.Workspace.Recovery;
 using PeakCan.HIL.Core.Dbc;
 using PeakCan.Host.Core.Replay;
@@ -157,6 +158,14 @@ public class AppHostBuilderTests
                 "生产壳必须注入资源恢复提示，否则含缺失资源的工作区会被静默按取消处理");
             shell.WorkspaceRuntime.RecoveryHost.Should().NotBeNull();
             shell.WorkspaceRuntime.ContentHasher.Should().NotBeNull();
+            // Finding 4：codec 注册是 viewports 生效的唯一接线；删掉 Register 后
+            // 其余测试仍绿，生产保存/恢复却静默失效，必须在此钉住。
+            shell.WorkspaceRuntime.Codecs.TryGet("traceviewer", out var traceViewCodec)
+                .Should().BeTrue(
+                    "生产组合根必须为 traceviewer 注册 view state codec；" +
+                    "漏注册时 viewports 永不捕获/恢复");
+            traceViewCodec.Should().BeOfType<TraceViewerWorkspaceCodec>(
+                "traceviewer 的 codec 必须是生产实现，测试替身不算接线");
             shell.TraceSessionRegistry.Should().NotBeNull(
                 "Trace 源变化是工作区脏源；漏注入时关闭保存不会提示，源引用会丢失");
 

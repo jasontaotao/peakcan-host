@@ -42,6 +42,7 @@ using PeakCan.Host.App.Views.Bench;
 using PeakCan.Host.App.Workspace.Context;
 using PeakCan.Host.App.Workspace.Docking;
 using PeakCan.Host.App.Workspace.Layout;
+using PeakCan.Host.App.Workspace.Recovery;
 using PeakCan.Host.App.Workspace.Registry;
 using PeakCan.Host.App.Workspace.Wpf;
 using PeakCan.HIL.Core;
@@ -4273,6 +4274,139 @@ public sealed class AppShellDockShellTests
         App.ShouldSkipStartupAutoSavers(WorkspaceStartupOutcome.Applied).Should().BeTrue();
         App.ShouldSkipStartupAutoSavers(WorkspaceStartupOutcome.Failed).Should().BeFalse();
         App.ShouldSkipStartupAutoSavers(WorkspaceStartupOutcome.None).Should().BeFalse();
+    }
+
+    // ---- 9c Finding 5：启动 Partial 必须对用户可见 ----
+
+    [Fact]
+    public void CompleteStartup_With_Partial_Result_Writes_StatusBar()
+    {
+        RunSta(() =>
+        {
+            var directory = Directory.CreateTempSubdirectory();
+            var startupPath = Path.Combine(directory.FullName, "ws.pcworkspace.json");
+            var sourcePath = Path.Combine(directory.FullName, "a.asc");
+            File.WriteAllText(sourcePath, "startup payload");
+            var fingerprint = new Sha256WorkspaceContentHasher()
+                .ComputeAsync(sourcePath).GetAwaiter().GetResult()!;
+            var document = StartupDoc(
+                new JsonArray(JsonNode.Parse($$"""
+                    {"id":"r1","kind":"asc","path":"a.asc","pathKind":"relative","fingerprint":"{{fingerprint}}"}
+                    """)!.AsObject()),
+                new JsonArray(JsonNode.Parse("""
+                    {"resourceId":"r1","viewInstance":"trace","sourceDomain":"TraceViewer","persistedSourceId":"src:11111111-1111-1111-1111-111111111111"}
+                    """)!.AsObject()));
+            new WorkspaceStore(new WorkspaceFileStore()).Save(document, startupPath)
+                .Ok.Should().BeTrue();
+
+            // Inspect 失败让 S3 直接收敛为 Partial（真实异常路径，不靠假 completion）。
+            var recoveryHost = Substitute.For<IWorkspaceRecoveryHost>();
+            recoveryHost.InspectAsync(
+                    Arg.Any<WorkspaceResourceParseResult>(), Arg.Any<string>(),
+                    Arg.Any<CancellationToken>())
+                .Returns(Task.FromException<WorkspaceRecoveryInspection>(
+                    new InvalidOperationException("inspect boom")));
+            var paths = StartupPaths(directory.FullName);
+            var runtime = new WorkspaceRuntimeServices(
+                new WorkspaceStore(new WorkspaceFileStore()),
+                paths,
+                new WorkspaceRecentStore(paths.Recent),
+                new WorkspaceViewStateCodecRegistry(),
+                NullLogger<WorkspaceCoordinator>.Instance,
+                RecoveryHost: recoveryHost,
+                ContentHasher: new Sha256WorkspaceContentHasher());
+            var shell = NewShell(NewStore(), workspaceRuntime: runtime);
+            shell.WorkspaceStartupPath = startupPath;
+            try
+            {
+                ShowShell(shell);
+
+                var completion = PumpUntil(shell.CompleteStartupRestoreAsync());
+
+                completion.Outcome.Should().Be(WorkspaceStartupOutcome.Applied);
+                completion.Complete.Should().BeFalse("Inspect 失败必须收敛为 Partial");
+                var vm = (AppShellViewModel)shell.DataContext!;
+                vm.StatusMessage.Should().Contain("部分恢复",
+                    "异步 Partial 完成后用户必须在状态栏看到提示，而不是只进日志");
+            }
+            finally
+            {
+                shell.Close();
+                Pump();
+            }
+        });
+    }
+
+    [Fact]
+    public void CompleteStartup_With_Complete_Result_Does_Not_Write_PartialStatus()
+    {
+        RunSta(() =>
+        {
+            var directory = Directory.CreateTempSubdirectory();
+            var startupPath = Path.Combine(directory.FullName, "ws.pcworkspace.json");
+            var document = StartupDoc(new JsonArray(), new JsonArray());
+            new WorkspaceStore(new WorkspaceFileStore()).Save(document, startupPath)
+                .Ok.Should().BeTrue();
+
+            var paths = StartupPaths(directory.FullName);
+            var runtime = new WorkspaceRuntimeServices(
+                new WorkspaceStore(new WorkspaceFileStore()),
+                paths,
+                new WorkspaceRecentStore(paths.Recent),
+                new WorkspaceViewStateCodecRegistry(),
+                NullLogger<WorkspaceCoordinator>.Instance);
+            var shell = NewShell(NewStore(), workspaceRuntime: runtime);
+            shell.WorkspaceStartupPath = startupPath;
+            try
+            {
+                ShowShell(shell);
+                var vm = (AppShellViewModel)shell.DataContext!;
+                var before = vm.StatusMessage;
+
+                var completion = PumpUntil(shell.CompleteStartupRestoreAsync());
+
+                completion.Complete.Should().BeTrue(
+                    "无资源文档在 S2 即完成，续体只是幂等查询");
+                vm.StatusMessage.Should().NotContain("部分恢复");
+                vm.StatusMessage.Should().NotContain("失败");
+                vm.StatusMessage.Should().Be(before,
+                    "Complete 且无 warning 时不得覆盖既有状态栏");
+            }
+            finally
+            {
+                shell.Close();
+                Pump();
+            }
+        });
+    }
+
+    private static WorkspaceDocument StartupDoc(JsonArray resources, JsonArray bindings)
+        => new(1, "ws", null,
+            [new WorkspaceViewEntry(
+                "trace", "trace", WorkspaceLifecycle.Visible, new JsonObject(), null)],
+            new WorkspaceDockTree(
+                DockNodeJson.Write(new DockLeaf("trace")), null, [], null),
+            null, resources, bindings, null, null,
+            new JsonArray(), new JsonObject(), null, null);
+
+    private static WorkspacePaths StartupPaths(string directory)
+        => new(
+            Path.Combine(directory, "default.pcworkspace.json"),
+            Path.Combine(directory, "recent.json"),
+            Path.Combine(directory, "import.json"),
+            Path.Combine(directory, "layout.json"),
+            Path.Combine(directory, "window-state.json"));
+
+    /// <summary>在 STA 线程上泵消息直到 <paramref name="task"/> 完成。</summary>
+    private static T PumpUntil<T>(Task<T> task)
+    {
+        var dispatcher = Dispatcher.CurrentDispatcher;
+        var frame = new DispatcherFrame();
+        task.ContinueWith(
+            _ => dispatcher.BeginInvoke(new Action(() => frame.Continue = false)),
+            TaskScheduler.Default);
+        Dispatcher.PushFrame(frame);
+        return task.GetAwaiter().GetResult();
     }
 
     // ---- STA helpers（照 AppShellViewLayoutTests）----
