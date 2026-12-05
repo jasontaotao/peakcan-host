@@ -6,6 +6,7 @@ using PeakCan.Host.App.Composition;
 using PeakCan.Host.App.Services.Trace;
 using PeakCan.Host.App.ViewModels;
 using PeakCan.Host.App.ViewModels.Uds.FlashPipeline;
+using PeakCan.Host.App.Workspace.Layout;
 using Serilog;
 using SerilogLogger = Serilog.ILogger;
 
@@ -141,6 +142,33 @@ public partial class App : Application
             // was the root cause of Trace Viewer surviving AppShell close.
             Application.Current.MainWindow = shell;
             shell.Show();
+
+            // 9c Task 9：Show 之后才跑启动续体（资源选择提示需要 owner 窗口）。
+            // Applied 包含 Partial：文档已被接受，旧 AutoSaver 的两套快照必须让位；
+            // Failed/None 表示没有可用工作区文档，继续按旧路径提示恢复。
+            if (ShouldSkipStartupAutoSavers(shell.WorkspaceStartupOutcome))
+            {
+                try
+                {
+                    var completion = await shell.CompleteStartupRestoreAsync()
+                        .ConfigureAwait(true);
+                    if (!completion.Complete)
+                    {
+                        Log.Logger.Warning(
+                            "Workspace startup finished partially: {Message}",
+                            completion.Message);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    // 可预期失败已由协调器收敛为 completion；逃出来的是意外异常，
+                    // 必须留日志并继续使用当前已恢复的布局，不得静默无痕。
+                    Log.Logger.Warning(ex, "Workspace startup completion failed");
+                }
+
+                return; // 文档存在（Partial 也算）时跳过两条旧 AutoSaver
+            }
+
             try
             {
                 await autoSaver.ApplyAutoSnapshotAsync(traceSession, CancellationToken.None)
@@ -161,6 +189,14 @@ public partial class App : Application
             }
         });
     }
+
+    /// <summary>
+    /// 启动文档已被工作区接受（含 Partial）时，旧的 Trace/Replay AutoSaver 必须
+    /// 跳过：它们恢复的是另一套快照真相，会在工作区恢复之后覆盖视图状态。
+    /// Failed/None 没有可用文档，继续旧 AutoSaver 路径。
+    /// </summary>
+    internal static bool ShouldSkipStartupAutoSavers(WorkspaceStartupOutcome outcome)
+        => outcome == WorkspaceStartupOutcome.Applied;
 
     /// <summary>
     /// 真实 <see cref="OnExit"/> 完成信号（测试接缝）。任务在进入 shutdown

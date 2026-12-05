@@ -212,6 +212,22 @@ public sealed class WorkspaceCoordinatorTests
     }
 
     [Fact]
+    public void SaveAs_Success_Commits_Identity_Through_Event()
+    {
+        // 9c Task 9：壳不再回读 Session；另存为必须经唯一身份事件刷新。
+        var (coordinator, _, session, path) = NewCoordinator();
+        session.SetWorkspace(path);
+        string? committed = null;
+        coordinator.WorkspacePathCommitted += p => committed = p;
+        var newPath = path + ".new";
+
+        var result = coordinator.SaveAsCore(newPath);
+
+        result.Ok.Should().BeTrue(result.Message);
+        committed.Should().Be(newPath, "另存为成功必须提交新身份");
+    }
+
+    [Fact]
     public void SaveAs_MruFailure_Does_Not_Fail_Completed_Operation()
     {
         var (coordinator, _, session, path) = NewCoordinator(recent: new ThrowingRecent());
@@ -903,6 +919,40 @@ public sealed class WorkspaceCoordinatorTests
         session.IsDirty.Should().BeFalse();
         shell.Events.Should().Contain("close:trace");
         coordinator.State.Should().Be(WorkspaceOperation.Idle);
+    }
+
+    [Fact]
+    public async Task NewAsync_Commits_Untitled_Identity_Through_Event()
+    {
+        // 9c Task 9：新建没有 Finalize；壳身份必须在拆除点的提交事件里清空。
+        var (coordinator, _, session, path) = NewCoordinator();
+        session.SetWorkspace(path);
+        var commits = new List<string?>();
+        coordinator.WorkspacePathCommitted += commits.Add;
+
+        var result = await coordinator.NewAsync(null);
+
+        result.Ok.Should().BeTrue(result.Message);
+        commits.Should().ContainSingle().Which.Should().BeNull("新建从拆除点起就是未命名");
+    }
+
+    [Fact]
+    public async Task Open_TeardownFailure_Commits_No_Path_So_Shell_Clears_Identity()
+    {
+        // 9c Task 9：拆除点已完成 BeginPartialSwitch，但 Finalize 不会运行；
+        // 若不发事件，壳会继续显示已被放弃的旧路径。
+        var (coordinator, shell, session, path) = NewCoordinator(initial: ValidDocument());
+        session.SetWorkspace(path);
+        shell.Views.Add(new WorkspaceLiveView("trace", "trace", ViewInstanceState.Visible));
+        shell.Close = _ => false;
+        string? committed = "sentinel";
+        coordinator.WorkspacePathCommitted += p => committed = p;
+
+        var result = await coordinator.OpenAsync(path, null);
+
+        result.Ok.Should().BeFalse();
+        committed.Should().BeNull("拆除失败后旧身份已被放弃");
+        session.CurrentPath.Should().BeNull();
     }
 
     [Fact]

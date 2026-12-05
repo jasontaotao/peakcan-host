@@ -248,7 +248,7 @@ public sealed class WorkspaceCoordinator
 
     // 启动状态机（S1–S6）。_startupPending 跨越 BeginStartup 的同步阶段，
     // 由启动续体（Task 7）消费并负责最终的 token/恢复作用域收尾。
-    private WorkspaceRestoreGate _restoreGate = new();
+    private WorkspaceRestoreGate _restoreGate;
     private WorkspaceDocument? _startupDocument;
     private string? _startupPath;
     private bool _startupPending;
@@ -354,7 +354,8 @@ public sealed class WorkspaceCoordinator
         ILogger<WorkspaceCoordinator> logger,
         IWorkspaceRecoveryHost? recoveryHost = null,
         IWorkspaceResourceChoicePrompt? choicePrompt = null,
-        IWorkspaceContentHasher? contentHasher = null)
+        IWorkspaceContentHasher? contentHasher = null,
+        WorkspaceRestoreGate? restoreGate = null)
     {
         _store = store ?? throw new ArgumentNullException(nameof(store));
         _loader = loader ?? throw new ArgumentNullException(nameof(loader));
@@ -368,6 +369,8 @@ public sealed class WorkspaceCoordinator
         _recoveryHost = recoveryHost;
         _choicePrompt = choicePrompt;
         _contentHasher = contentHasher;
+        // Task 9：生产组合根注入进程级单例；未注入（测试/设计器）时保持原行为。
+        _restoreGate = restoreGate ?? new WorkspaceRestoreGate();
     }
 
     public WorkspaceOperation State { get; private set; } = WorkspaceOperation.Idle;
@@ -376,8 +379,9 @@ public sealed class WorkspaceCoordinator
     public WorkspaceStartupOutcome StartupOutcome => _startupOutcome;
 
     /// <summary>
-    /// 工作区身份提交：完整恢复成功时带新路径；部分恢复（含拆除后取消）用 null
-    /// 通知壳层清空身份。壳层只允许在这一个通知点更新当前工作区路径。
+    /// 工作区身份提交事件（壳层唯一身份写入口）：启动/打开完整成功带新路径，
+    /// 部分恢复（含拆除后取消）用 null 清空身份；另存为成功带新路径，新建在
+    /// 拆除点提交 null。壳层不得再自行回读 <see cref="WorkspaceSession.CurrentPath"/>。
     /// </summary>
     public event Action<string?>? WorkspacePathCommitted;
 
@@ -590,6 +594,9 @@ public sealed class WorkspaceCoordinator
 
         _session.SetWorkspace(newPath);
         RecordRecent(newPath);
+        // 另存为是用户命令路径里唯一会改变已提交身份的提交点（Finalize 之外）。
+        // 壳只订阅 WorkspacePathCommitted，不再自行回读 Session。
+        WorkspacePathCommitted?.Invoke(newPath);
         ResetCapturedProjection();
         _currentDocument = parsed;
         _partialRestore = false;
@@ -1523,6 +1530,9 @@ public sealed class WorkspaceCoordinator
             if (!TeardownLiveViews(load.Warnings, out var teardownResult))
             {
                 staged?.Dispose();
+                // 拆除点旧身份已放弃（BeginPartialSwitch），但 Finalize 不会运行；
+                // 必须在这里把“无标题”提交给壳，避免界面继续显示旧路径。
+                WorkspacePathCommitted?.Invoke(null);
                 return teardownResult!;
             }
 
@@ -1609,7 +1619,11 @@ public sealed class WorkspaceCoordinator
             warnings.InsertRange(0, decisionWarnings);
             warnings.InsertRange(0, load.Warnings);
             if (generation != _generation)
+            {
+                // 拆除后又被更新的操作取代：Finalize 不会运行，旧身份同样不得残留。
+                WorkspacePathCommitted?.Invoke(null);
                 return CancelledOpen(warnings);
+            }
 
             // Finalize 以该字段作为 Complete 输入：teardown 点先置 true，恢复结果
             // （含拆除后 token 取消，无法回滚旧身份）出来后在这里收敛为最终值。
@@ -1745,6 +1759,8 @@ public sealed class WorkspaceCoordinator
             _restoredResourceIds.Clear();
             _restoredBindingKeys.Clear();
             _session.BeginPartialSwitch();
+            // 新建从拆除点起就是未命名：无论后续物化是否部分失败，壳身份都只能是 null。
+            WorkspacePathCommitted?.Invoke(null);
             _currentDocument = null;
             _partialRestore = true;
             if (!TeardownLiveViews([], out var teardownResult))
@@ -2900,15 +2916,18 @@ public sealed class WorkspaceCoordinator
 
     internal WorkspaceCoordinator WithLoader(IWorkspaceDocumentLoader loader)
         => new(_store, loader, _registry, _codecs, _session, _shell,
-            _closePrompt, _recent, _logger, _recoveryHost, _choicePrompt, _contentHasher);
+            _closePrompt, _recent, _logger, _recoveryHost, _choicePrompt, _contentHasher,
+            _restoreGate);
 
     internal WorkspaceCoordinator WithCodecs(WorkspaceViewStateCodecRegistry codecs)
         => new(_store, _loader, _registry, codecs, _session, _shell,
-            _closePrompt, _recent, _logger, _recoveryHost, _choicePrompt, _contentHasher);
+            _closePrompt, _recent, _logger, _recoveryHost, _choicePrompt, _contentHasher,
+            _restoreGate);
 
     internal WorkspaceCoordinator WithClosePrompt(IWorkspaceClosePrompt prompt)
         => new(_store, _loader, _registry, _codecs, _session, _shell,
-            prompt, _recent, _logger, _recoveryHost, _choicePrompt, _contentHasher);
+            prompt, _recent, _logger, _recoveryHost, _choicePrompt, _contentHasher,
+            _restoreGate);
 
     /// <summary>测试接缝：给基础夹具补资源恢复依赖（宿主/选择提示/哈希器）。</summary>
     internal WorkspaceCoordinator WithRecoveryForTest(
@@ -2916,7 +2935,8 @@ public sealed class WorkspaceCoordinator
         IWorkspaceResourceChoicePrompt? choicePrompt,
         IWorkspaceContentHasher? contentHasher)
         => new(_store, _loader, _registry, _codecs, _session, _shell,
-            _closePrompt, _recent, _logger, recoveryHost, choicePrompt, contentHasher);
+            _closePrompt, _recent, _logger, recoveryHost, choicePrompt, contentHasher,
+            _restoreGate);
 
     /// <summary>测试接缝：壳已持有协调器后替换三向关闭提示（不可换协调器实例）。</summary>
     internal void SetClosePromptForTest(IWorkspaceClosePrompt prompt)

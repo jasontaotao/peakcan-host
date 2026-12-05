@@ -31,7 +31,10 @@ public sealed record WorkspaceRuntimeServices(
     ILogger<WorkspaceCoordinator> Logger,
     IWorkspaceRecoveryHost? RecoveryHost = null,
     IWorkspaceResourceChoicePrompt? ChoicePrompt = null,
-    IWorkspaceContentHasher? ContentHasher = null);
+    IWorkspaceContentHasher? ContentHasher = null,
+    // Task 9：进程级恢复门闩。组合根注入 DI 单例；Task 17 会让旧 AutoSaver
+    // 与用户 Open 共用同一实例。null 只允许出现在测试/设计器路径。
+    WorkspaceRestoreGate? RestoreGate = null);
 
 /// <summary>把同步的 <see cref="WorkspaceStore.Load"/> 适配成协调器需要的异步加载接缝。</summary>
 public sealed class WorkspaceStoreLoader : IWorkspaceDocumentLoader
@@ -74,6 +77,25 @@ public partial class AppShell
 
     /// <summary>测试探针：工作区协调器；未配置运行时或尚未初始化时为 null。</summary>
     internal WorkspaceCoordinator? WorkspaceCoordinator { get; private set; }
+
+    /// <summary>
+    /// 最近一次启动恢复的结果（App 用它决定是否跳过旧 AutoSaver）。无工作区
+    /// 运行时（legacy/设计器/测试壳）时视为 <see cref="WorkspaceStartupOutcome.None"/>。
+    /// </summary>
+    public WorkspaceStartupOutcome WorkspaceStartupOutcome
+        => WorkspaceCoordinator?.StartupOutcome
+           ?? PeakCan.Host.App.Workspace.Layout.WorkspaceStartupOutcome.None;
+
+    /// <summary>
+    /// Show 之后执行启动续体（S3–S6：资源管线/决策/重放/Finalize）。无协调器时
+    /// 返回中性 completion，调用方据此不显示失败或部分恢复提示。
+    /// </summary>
+    public Task<WorkspaceStartupCompletion> CompleteStartupRestoreAsync()
+        => WorkspaceCoordinator is { } coordinator
+            ? coordinator.CompleteStartupRestoreAsync(this)
+            : Task.FromResult(new WorkspaceStartupCompletion(
+                PeakCan.Host.App.Workspace.Layout.WorkspaceStartupOutcome.None,
+                Complete: true, Warnings: [], Message: null));
 
     /// <summary>测试接缝：替换生产三向关闭提示（禁止 offscreen 用例弹真实对话框）。</summary>
     internal IWorkspaceClosePrompt? WorkspaceClosePromptForTest { get; set; }
@@ -127,7 +149,16 @@ public partial class AppShell
             runtime.Recent, runtime.Logger,
             // 9b：资源恢复宿主/哈希器/选择提示。null 只在未注入（测试/设计器）
             // 时出现；含 resources/sessionBindings 的文档会显式失败，不会静默降级。
-            runtime.RecoveryHost, runtime.ChoicePrompt, runtime.ContentHasher);
+            runtime.RecoveryHost, runtime.ChoicePrompt, runtime.ContentHasher,
+            // 9c Task 9：组合根注入的进程级门闩；未注入时协调器自建（测试用）。
+            runtime.RestoreGate);
+
+        // Task 9：壳身份只有这一个写入口。启动的同步 Finalize（9a 文档）在本方法
+        // 返回后立即触发；含资源的异步续体在 Show 之后触发；新建/另存为也由协调器
+        // 在提交点发事件。壳不再从 Session.CurrentPath 回读身份。
+        WorkspaceCoordinator.WorkspacePathCommitted += path =>
+            (DataContext as AppShellViewModel)?.SetWorkspacePath(path);
+
         runtime.Store.Registry = _viewRegistry; // 生产校验单实例 instance == type
         _workspaceImport = new WorkspaceImportService(
             runtime.Paths, new WorkspaceFileStore(), runtime.Store,
@@ -314,7 +345,7 @@ public partial class AppShell
         }
         finally
         {
-            RefreshWorkspaceIdentity(coordinator, runtime);
+            RefreshRecentAfterCommand(runtime);
         }
     }
 
@@ -394,15 +425,13 @@ public partial class AppShell
     }
 
     /// <summary>
-    /// 身份只从协调器会话回读：SaveAs 失败、非 Idle 拒绝与用户取消都不改变路径；
-    /// MRU 的权威源是 <see cref="WorkspaceRuntimeServices.Recent"/>，每次命令结束后
-    /// 统一回填（保持顺序）。状态栏只在失败分支写。
+    /// 命令结束后的 MRU 回填。工作区身份已由协调器
+    /// <see cref="WorkspaceCoordinator.WorkspacePathCommitted"/> 在提交点更新，
+    /// 这里不得再回读 Session——否则 Open/新建/另存为会存在两个身份写入点。
     /// </summary>
-    private void RefreshWorkspaceIdentity(
-        WorkspaceCoordinator coordinator, WorkspaceRuntimeServices runtime)
+    private void RefreshRecentAfterCommand(WorkspaceRuntimeServices runtime)
     {
         if (DataContext is not AppShellViewModel vm) return;
-        vm.SetWorkspacePath(coordinator.Session.CurrentPath);
         FillRecentWorkspaces(vm, runtime);
     }
 

@@ -39,6 +39,7 @@ using PeakCan.Host.App.Views;
 using PeakCan.Host.App.Views.Bench;
 using PeakCan.Host.App.Workspace.Context;
 using PeakCan.Host.App.Workspace.Docking;
+using PeakCan.Host.App.Workspace.Layout;
 using PeakCan.Host.App.Workspace.Registry;
 using PeakCan.Host.App.Workspace.Wpf;
 using PeakCan.HIL.Core;
@@ -4097,6 +4098,34 @@ public sealed class AppShellDockShellTests
                 queue.Enqueue(VisualTreeHelper.GetChild(node, i));
         }
         return null;
+    }
+
+    // ---- 9c Task 9：启动 outcome 与 App 的旧 AutoSaver 跳过决策 ----
+
+    [Fact]
+    public void Show_RaisesSourceInitializedSynchronously_OutcomeDetermined()
+    {
+        RunSta(() =>
+        {
+            var store = NewStore();
+            var shell = NewShell(store);
+            try
+            {
+                ShowShell(shell);
+                shell.WorkspaceStartupOutcome.Should().BeOneOf(
+                    WorkspaceStartupOutcome.None, WorkspaceStartupOutcome.Failed,
+                    WorkspaceStartupOutcome.Applied);
+            }
+            finally { shell.Close(); }
+        });
+    }
+
+    [Fact]
+    public void ShouldSkip_AutoSavers_Only_When_Workspace_Applied()
+    {
+        App.ShouldSkipStartupAutoSavers(WorkspaceStartupOutcome.Applied).Should().BeTrue();
+        App.ShouldSkipStartupAutoSavers(WorkspaceStartupOutcome.Failed).Should().BeFalse();
+        App.ShouldSkipStartupAutoSavers(WorkspaceStartupOutcome.None).Should().BeFalse();
     }
 
     // ---- STA helpers（照 AppShellViewLayoutTests）----

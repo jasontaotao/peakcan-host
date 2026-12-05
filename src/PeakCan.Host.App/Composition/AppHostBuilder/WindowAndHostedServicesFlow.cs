@@ -3,6 +3,7 @@ using Microsoft.Extensions.DependencyInjection;
 using PeakCan.Host.App.Services.Ui;
 using PeakCan.Host.App.ViewModels;
 using PeakCan.Host.App.Workspace.Layout;
+using PeakCan.Host.App.Workspace.Recovery;
 
 namespace PeakCan.Host.App.Composition;
 
@@ -21,6 +22,10 @@ public partial class AppHostBuilder
         // 9a（Task 14）：视图状态 codec 目录。工作区运行时用它捕获/恢复各视图的
         // 会话状态；9a 没有生产 codec，注册空目录让壳与协调器共用同一实例。
         services.AddSingleton<WorkspaceViewStateCodecRegistry>();
+
+        // 9c Task 9：进程级恢复门闩单例。启动解析成功即关门，后续由 Task 17
+        // 接到旧 AutoSaver 与用户 Open 上；壳与协调器必须拿到同一个实例。
+        services.AddSingleton<WorkspaceRestoreGate>();
 
         // Windows: AppShell is a WPF Window whose ctor requires an STA thread
         // (xunit's MTA threadpool cannot instantiate it). Register via a
@@ -55,6 +60,8 @@ public partial class AppHostBuilder
             var workspacePaths = WorkspacePaths.Default;
             var workspaceRecent = new WorkspaceRecentStore(workspacePaths.Recent);
             workspaceRecent.Load();
+            // 9c Task 9：门闩由容器持有，壳与协调器共用同一实例。
+            var workspaceRestoreGate = sp.GetRequiredService<WorkspaceRestoreGate>();
             var shell = new AppShell
             {
                 DataContext = sp.GetRequiredService<AppShellViewModel>(),
@@ -79,7 +86,8 @@ public partial class AppHostBuilder
                     ChoicePrompt:
                         new PeakCan.Host.App.Views.Workspace.WpfWorkspaceResourceChoicePrompt(),
                     ContentHasher: sp.GetRequiredService<
-                        PeakCan.Host.App.Workspace.Recovery.IWorkspaceContentHasher>()),
+                        PeakCan.Host.App.Workspace.Recovery.IWorkspaceContentHasher>(),
+                    RestoreGate: workspaceRestoreGate),
                 // 9a §5.3：浮动窗恢复按各显示器 WorkArea 夹取。漏注入没有编译错，
                 // 显示器断开后恢复的窗口会停在屏幕外——组合根显式注入并配接线断言。
                 WorkspaceScreenGeometry = new PeakCan.Host.App.Workspace.Wpf.WpfWorkspaceScreenGeometry(),

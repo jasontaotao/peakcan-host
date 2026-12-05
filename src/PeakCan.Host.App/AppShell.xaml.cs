@@ -195,37 +195,48 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
                 ?? throw new InvalidOperationException("workspace coordinator was not initialized");
             var import = _workspaceImport
                 ?? throw new InvalidOperationException("workspace import service was not initialized");
-            var resolution = import.Resolve(WorkspaceStartupPath, this);
-            if (resolution.Document is { } document && resolution.Path is { } path)
+            var importResolution = import.Resolve(WorkspaceStartupPath, this);
+            if (importResolution.Document is { } document && importResolution.Path is { } path)
             {
-                // Task 6 最小切换：启动 S1–S2 由 BeginStartup 负责；完整续体与
-                // WorkspacePathCommitted 订阅在 Task 9 接线。
+                // Task 9：启动 S1–S2 由协调器负责；壳身份只由 WorkspacePathCommitted
+                // （同步 Finalize 或 Show 后的续体）提交，这里绝不直接写 WorkspacePath。
                 var startupResolution = coordinator.BeginStartup(document, path);
-                workspaceApplied = startupResolution.Outcome == WorkspaceStartupOutcome.Applied;
-                // 身份只在同步 Finalize 后存在；异步启动此时 CurrentPath 仍为 null。
-                (DataContext as AppShellViewModel)?.SetWorkspacePath(coordinator.Session.CurrentPath);
+                if (startupResolution.Path is { Length: > 0 } resolvedPath)
+                {
+                    // 仅用于诊断：resolvedPath 尚未提交——异步续体仍可能转 Partial。
+                    Log.Information("Workspace startup resolved from {Path}", resolvedPath);
+                }
+
                 if (startupResolution.Outcome == WorkspaceStartupOutcome.Applied)
                 {
-                    // 兼容/降级告警必须用户可见：导入成功但带 warning（例如旧 dockLayout
-                    // 被宽松归一化）时，若只在返回值/日志里存在，用户会以为布局丢了。
-                    if (resolution.Warnings.Count > 0 && DataContext is AppShellViewModel workspaceVm)
+                    workspaceApplied = true;
+                    // 导入兼容 warning（如 LegacyDockLayoutNormalized）与启动骨架
+                    // warning 都必须用户可见：换返回对象不得让任一来源被吞掉。
+                    var warnings = importResolution.Warnings
+                        .Concat(startupResolution.Warnings).ToList();
+                    if (warnings.Count > 0 && DataContext is AppShellViewModel workspaceVm)
                     {
+                        var prefix = startupResolution.NeedsAsyncCompletion
+                            ? "工作区恢复中"
+                            : "工作区已恢复";
                         workspaceVm.StatusMessage =
-                            $"工作区已恢复（{resolution.Warnings.Count} 条提示：{resolution.Warnings[0]}）";
+                            $"{prefix}（{warnings.Count} 条提示：{warnings[0]}）";
                     }
                 }
-                else if (DataContext is AppShellViewModel failedVm)
+                else
                 {
-                    failedVm.StatusMessage = $"工作区加载失败：{startupResolution.Message}";
+                    (DataContext as AppShellViewModel)?.SetWorkspacePath(null);
+                    (DataContext as AppShellViewModel)?.StatusMessage =
+                        $"工作区加载失败：{startupResolution.Message}";
                 }
             }
             else
             {
                 (DataContext as AppShellViewModel)?.SetWorkspacePath(null);
-                if (resolution.Error is not null)
+                if (importResolution.Error is not null)
                 {
                     (DataContext as AppShellViewModel)?.StatusMessage =
-                        $"工作区加载失败：{resolution.Error} {resolution.Message}";
+                        $"工作区加载失败：{importResolution.Error} {importResolution.Message}";
                 }
             }
 
