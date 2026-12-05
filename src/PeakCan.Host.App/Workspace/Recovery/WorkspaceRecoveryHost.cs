@@ -190,6 +190,10 @@ public sealed class WorkspaceRecoveryHost : IWorkspaceRecoveryHost
             // 中移除，用户之后卸载源才不会在下次保存时“复活”。
             var restoredResourceIds = new List<string>();
             var restoredBindingKeys = new List<string>();
+            // 打开侧身份记账：只记录最终 staging 真正绑定到 live 运行时源的项；
+            // 未命中的 binding key 进 unresolved，由 WorkspaceStagedSession 暴露。
+            var bindingRuntime = new Dictionary<string, string>(StringComparer.Ordinal);
+            var unresolved = new List<string>();
             string? stagedTraceBundleResourceId = null;
             string? stagedReplayBundleResourceId = null;
 
@@ -259,6 +263,25 @@ public sealed class WorkspaceRecoveryHost : IWorkspaceRecoveryHost
                         }
                     }
 
+                    // bundle 源的 runtime id 来自 staging 的 BundleToRuntimeSourceIds；
+                    // 缺失源（未加载成功）不映射，由 unresolved 显式表达。
+                    foreach (var status in bundleGroup)
+                    {
+                        var bundleSourceId =
+                            chosenSources.GetValueOrDefault(status.Binding.Key)
+                            ?? status.Binding.BundleSourceId;
+                        if (bundleSourceId is not null
+                            && traceStaging.BundleToRuntimeSourceIds.TryGetValue(
+                                bundleSourceId, out var runtime))
+                        {
+                            bindingRuntime[status.Binding.Key] = runtime;
+                        }
+                        else if (!restoredBindingKeys.Contains(status.Binding.Key))
+                        {
+                            unresolved.Add(status.Binding.Key);
+                        }
+                    }
+
                     // 同一 TraceViewer 会话不可能同时由 bundle 与 raw 文件描述；
                     // 已 stage bundle 时 raw 资源不加载，但不能静默丢弃。
                     foreach (var (resourceId, _) in rawPaths)
@@ -277,6 +300,34 @@ public sealed class WorkspaceRecoveryHost : IWorkspaceRecoveryHost
                         restoredResourceIds.Add(resourceId);
                         foreach (var status in traceGroups.First(g => g.Key == resourceId))
                             restoredBindingKeys.Add(status.Binding.Key);
+                    }
+
+                    // raw 源按最终有效路径 + 输入顺序（occurrence）与 staging 结果配对：
+                    // 同路径多实例从该路径的队列中依次消费，不得按文件名或首项兜底。
+                    var pools = traceStaging.RawSourceResults
+                        .GroupBy(r => Path.GetFullPath(r.Path), StringComparer.OrdinalIgnoreCase)
+                        .ToDictionary(g => g.Key, g => new Queue<TraceSourceStagingResult>(g),
+                            StringComparer.OrdinalIgnoreCase);
+                    foreach (var (resourceId, path) in rawPaths)
+                    {
+                        var group = traceGroups.First(g => g.Key == resourceId);
+                        TraceSourceStagingResult? match = null;
+                        if (pools.TryGetValue(Path.GetFullPath(path), out var queue)
+                            && queue.Count > 0)
+                        {
+                            match = queue.Dequeue();
+                        }
+
+                        if (match?.RuntimeSourceId is { } runtime)
+                        {
+                            foreach (var status in group)
+                                bindingRuntime[status.Binding.Key] = runtime;
+                        }
+                        else
+                        {
+                            foreach (var status in group)
+                                unresolved.Add(status.Binding.Key);
+                        }
                     }
                 }
             }
@@ -301,8 +352,12 @@ public sealed class WorkspaceRecoveryHost : IWorkspaceRecoveryHost
                     if (!isRawFile) stagedReplayBundleResourceId = supported.Key;
                     warnings.AddRange(replayStaging.Warnings);
                     restoredResourceIds.Add(supported.Key);
+                    // Replay 会话只有一个 live 源，运行时 id 固定为 "replay"。
                     foreach (var status in supported)
+                    {
                         restoredBindingKeys.Add(status.Binding.Key);
+                        bindingRuntime[status.Binding.Key] = "replay";
+                    }
                 }
                 else
                 {
@@ -335,9 +390,23 @@ public sealed class WorkspaceRecoveryHost : IWorkspaceRecoveryHost
                     ? b.Binding with { BundleSourceId = chosen }
                     : b.Binding)
                 .ToList();
+
+            // 已进入 staging 口径（TraceViewer/Replay）但最终没有运行时映射的
+            // binding 一律显式 unresolved；包括资源路径缺失与 unsupported 多实例。
+            foreach (var binding in bindings)
+            {
+                if (binding.Domain is WorkspaceSourceDomain.TraceViewer
+                        or WorkspaceSourceDomain.Replay
+                    && !bindingRuntime.ContainsKey(binding.Key))
+                {
+                    unresolved.Add(binding.Key);
+                }
+            }
+
             return new WorkspaceStagedSession(
                 traceStaging, replayStaging, warnings, bindings,
-                fullyRestoredResourceIds.ToList(), restoredBindingKeys)
+                fullyRestoredResourceIds.ToList(), restoredBindingKeys,
+                bindingRuntime, unresolved.Distinct().ToList())
             {
                 TraceBundleResourceId = stagedTraceBundleResourceId,
                 ReplayBundleResourceId = stagedReplayBundleResourceId,

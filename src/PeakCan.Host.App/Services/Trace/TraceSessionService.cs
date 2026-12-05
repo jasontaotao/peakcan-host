@@ -423,12 +423,16 @@ public sealed partial class TraceSessionService : ObservableObject, ITraceSessio
         try
         {
             var firstLoaded = true;
-            foreach (var path in paths)
+            for (var index = 0; index < paths.Count; index++)
             {
+                var path = paths[index];
                 ct.ThrowIfCancellationRequested();
                 try
                 {
                     var loaded = await stagingRegistry.LoadAsync(path, ct).ConfigureAwait(true);
+                    // raw 结果必须与输入顺序一一对应：同路径多实例靠 occurrence 区分，
+                    // 不能按文件名或首项配对。
+                    staging.RawSourceResults.Add(new(index, path, loaded.SourceId, null));
                     // 首个成功加载的源成为 master；raw 源没有 bundle 内的 master 声明。
                     if (firstLoaded)
                     {
@@ -440,6 +444,7 @@ public sealed partial class TraceSessionService : ObservableObject, ITraceSessio
                     or ReplayException)
                 {
                     staging.MissingPaths.Add(path);
+                    staging.RawSourceResults.Add(new(index, path, null, ex.Message));
                     staging.Warnings.Add($"RawSourceMissing:{path}");
                     LogSourceMissing(_logger, path, ex);
                 }
@@ -586,6 +591,13 @@ public sealed partial class TraceSessionService : ObservableObject, ITraceSessio
 }
 
 /// <summary>
+/// 单个 raw 源 staging 结果。<see cref="Index"/> 是 <c>StageSourcesAsync</c> 输入
+/// 列表中的下标；同路径多实例只能按它（occurrence）与输入配对。
+/// </summary>
+public sealed record TraceSourceStagingResult(
+    int Index, string Path, string? RuntimeSourceId, string? Error);
+
+/// <summary>
 /// 一次 staged Trace 会话。持有独立 registry/DBC 与迁移后的会话集合；
 /// Commit 前不得触碰 live 会话。Dispose 只释放尚未 detach 的源。
 /// </summary>
@@ -596,6 +608,8 @@ public sealed class TraceSessionStaging : IDisposable
     internal List<string> MissingPaths { get; } = [];
     internal List<string> Warnings { get; } = [];
     internal Dictionary<string, string> BundleToRuntimeSourceIds { get; } = new(StringComparer.Ordinal);
+    /// <summary>raw 源的逐输入结果，顺序与 <c>StageSourcesAsync</c> 输入一一对应。</summary>
+    internal List<TraceSourceStagingResult> RawSourceResults { get; } = [];
     internal string? MigratedMasterSourceId { get; set; }
     internal List<WatchedSignalRow> WatchedSignals { get; init; } = [];
     internal List<WatchedSignalGroup> SignalGroups { get; init; } = [];

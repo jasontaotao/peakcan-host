@@ -43,6 +43,8 @@ public sealed record WorkspaceSourceIdentityMap(
         IReadOnlyList<WorkspaceSessionBinding> bindings,
         IReadOnlyDictionary<string, string> bindingRuntimeSourceIds)
     {
+        ArgumentNullException.ThrowIfNull(bindings);
+        ArgumentNullException.ThrowIfNull(bindingRuntimeSourceIds);
         var runtimeToPersisted = new Dictionary<string, string>(StringComparer.Ordinal);
         var persistedToRuntime = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var binding in bindings)

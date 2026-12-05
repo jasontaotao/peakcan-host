@@ -10,7 +10,9 @@ public sealed class WorkspaceStagedSession : IDisposable
         TraceSessionStaging? trace, ReplayStaging? replay, IReadOnlyList<string> warnings,
         IReadOnlyList<WorkspaceSessionBinding>? bindings = null,
         IReadOnlyList<string>? restoredResourceIds = null,
-        IReadOnlyList<string>? restoredBindingKeys = null)
+        IReadOnlyList<string>? restoredBindingKeys = null,
+        IReadOnlyDictionary<string, string>? bindingRuntimeSourceIds = null,
+        IReadOnlyList<string>? unresolvedBindingKeys = null)
     {
         Trace = trace;
         Replay = replay;
@@ -18,6 +20,13 @@ public sealed class WorkspaceStagedSession : IDisposable
         Bindings = bindings ?? [];
         RestoredResourceIds = restoredResourceIds ?? [];
         RestoredBindingKeys = restoredBindingKeys ?? [];
+        BindingRuntimeSourceIds = bindingRuntimeSourceIds
+            ?? new Dictionary<string, string>(StringComparer.Ordinal);
+        UnresolvedBindingKeys = unresolvedBindingKeys ?? [];
+        // 打开侧身份映射只从最终 staging 的 binding→runtime 记账派生；运行时
+        // GUID 不得写进文档，只在本会话内存中供 codec Apply 使用。
+        SourceIdentity = WorkspaceSourceIdentityMap.FromBindingRuntimeMap(
+            Bindings, BindingRuntimeSourceIds);
     }
 
     internal TraceSessionStaging? Trace { get; }
@@ -37,6 +46,21 @@ public sealed class WorkspaceStagedSession : IDisposable
 
     /// <summary>本次 staging 真正恢复成功的 binding key（同 Key 口径）。</summary>
     public IReadOnlyList<string> RestoredBindingKeys { get; }
+
+    /// <summary>
+    /// 本次最终 staging 得到的 binding.Key → live 运行时 source id。只含真实
+    /// 加载成功的源；未恢复/缺失项不在此表中。
+    /// </summary>
+    public IReadOnlyDictionary<string, string> BindingRuntimeSourceIds { get; }
+
+    /// <summary>
+    /// 本次 staging 未能映射到 live 运行时源的 binding key（缺失源、unsupported
+    /// 多实例、冻结资源等）。协调器据此填充 codec 的未解决集合。
+    /// </summary>
+    public IReadOnlyList<string> UnresolvedBindingKeys { get; }
+
+    /// <summary>打开侧 runtime↔persisted 复合键映射；Commit 成功后才可安装到协调器。</summary>
+    public WorkspaceSourceIdentityMap SourceIdentity { get; }
 
     /// <summary>
     /// 本次 Trace staging 来自 bundle 时，bundle 对应的资源 id；raw 源或未

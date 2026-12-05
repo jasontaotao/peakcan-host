@@ -87,7 +87,19 @@ public sealed class WorkspaceStagingTests : IDisposable
         => new(
             new Dictionary<string, IReadOnlyList<WorkspaceLocatorCandidate>>(),
             new Dictionary<string, TraceSessionBundleDto>(),
-            paths.ToDictionary(p => p.ResourceId, p => p.Path, StringComparer.Ordinal));
+            paths.ToDictionary(p => p.ResourceId, p => p.Path, StringComparer.Ordinal),
+            // 生产 InspectAsync 从 parsed.Resources 带出 kind；测试按扩展名补齐，
+            // 否则 raw .asc 会被误分派到 bundle 分支。
+            paths.ToDictionary(p => p.ResourceId, p => KindOfPath(p.Path), StringComparer.Ordinal));
+
+    private static WorkspaceResourceKind KindOfPath(string path)
+        => Path.GetExtension(path).ToLowerInvariant() switch
+        {
+            ".asc" => WorkspaceResourceKind.Asc,
+            ".blf" => WorkspaceResourceKind.Blf,
+            ".tmtrace" => WorkspaceResourceKind.Tmtrace,
+            _ => WorkspaceResourceKind.Unknown,
+        };
 
     private static TraceSessionBundleDto Bundle(string sourcePath, string bundleSourceId = "bundle-A")
         => new()
@@ -243,6 +255,58 @@ public sealed class WorkspaceStagingTests : IDisposable
 
         service.Sources.Select(s => s.SourceId).Should().BeEquivalentTo(expected.Values,
             "commit 后真实源 id 必须与 staging 映射一一对应（roundtrip）");
+    }
+
+    [Fact]
+    public async Task StageSources_Records_Raw_Results_By_Input_Occurrence()
+    {
+        var ascA = Asc("dup.asc");
+        var ascB = Asc("dup.asc"); // 同一路径的两次输入：必须按 occurrence 而非文件名分配
+        var (service, _, _) = MakeService();
+
+        var staging = await service.StageSourcesAsync(
+            [ascA, ascB, Path.Combine(_dir, "missing.asc")]);
+
+        staging.RawSourceResults.Should().HaveCount(3);
+        staging.RawSourceResults[0].Index.Should().Be(0);
+        staging.RawSourceResults[0].Path.Should().Be(ascA);
+        staging.RawSourceResults[0].RuntimeSourceId.Should().NotBeNullOrEmpty();
+        staging.RawSourceResults[1].RuntimeSourceId.Should().NotBeNullOrEmpty();
+        staging.RawSourceResults[0].RuntimeSourceId.Should()
+            .NotBe(staging.RawSourceResults[1].RuntimeSourceId);
+        staging.RawSourceResults[2].RuntimeSourceId.Should().BeNull();
+        staging.RawSourceResults[2].Error.Should().NotBeNullOrEmpty();
+    }
+
+    [Fact]
+    public async Task StageAsync_Maps_Raw_Bindings_To_Runtime_By_Occurrence()
+    {
+        var ascA = Asc("same.asc");
+        var ascB = Asc("same.asc");
+        var (service, library, _) = MakeService();
+        var replay = MakeReplay();
+        var host = new WorkspaceRecoveryHost(
+            service, replay, library, Substitute.For<IWorkspaceContentHasher>());
+        var bindings = new[]
+        {
+            NewBinding("r1", WorkspaceSourceDomain.TraceViewer, "src:a"),
+            NewBinding("r2", WorkspaceSourceDomain.TraceViewer, "src:b"),
+        };
+        var plan = NewPlan(bindings);
+        var inspection = NewInspection(("r1", ascA), ("r2", ascB));
+
+        var staged = await host.StageAsync(
+            inspection, plan, WorkspaceDecisionSet.Empty, CancellationToken.None);
+
+        staged.BindingRuntimeSourceIds[bindings[0].Key].Should().NotBeNullOrEmpty();
+        staged.BindingRuntimeSourceIds[bindings[1].Key].Should().NotBeNullOrEmpty();
+        staged.BindingRuntimeSourceIds[bindings[0].Key]
+            .Should().NotBe(staged.BindingRuntimeSourceIds[bindings[1].Key]);
+        staged.SourceIdentity.PersistedToRuntime[
+            WorkspaceSourceIdentityResolver.CompositeKey(
+                WorkspaceSourceDomain.TraceViewer, "v", "src:a")]
+            .Should().Be(staged.BindingRuntimeSourceIds[bindings[0].Key]);
+        staged.Dispose();
     }
 
     [Fact]
