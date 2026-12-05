@@ -60,6 +60,36 @@ public sealed class WorkspaceLiveProjectionTests
     }
 
     [Fact]
+    public void Project_Exposes_Runtime_To_Persisted_Identity_Map()
+    {
+        var live = new[]
+        {
+            new WorkspaceLiveSource(
+                WorkspaceSourceDomain.TraceViewer, "traceviewer", "rt-1",
+                "bundle-src-1", null, 0, "A", null, "a.asc"),
+            new WorkspaceLiveSource(
+                WorkspaceSourceDomain.Replay, "replay", "replay",
+                null, null, 1, "B", null, "b.asc"),
+        };
+
+        var result = WorkspaceLiveProjection.Project(
+            WorkspaceResourceParseResult.Empty, live, @"C:\ws\ws.pcworkspace.json",
+            () => "src:11111111-1111-1111-1111-111111111111",
+            () => "resource:1");
+
+        result.SourceIdentity.RuntimeToPersisted.Should().HaveCount(2);
+        var traceKey = WorkspaceSourceIdentityResolver.CompositeKey(
+            WorkspaceSourceDomain.TraceViewer, "traceviewer", "rt-1");
+        result.SourceIdentity.RuntimeToPersisted[traceKey]
+            .Should().Be("src:11111111-1111-1111-1111-111111111111");
+        result.SourceIdentity.PersistedToRuntime[
+            WorkspaceSourceIdentityResolver.CompositeKey(
+                WorkspaceSourceDomain.TraceViewer, "traceviewer",
+                "src:11111111-1111-1111-1111-111111111111")]
+            .Should().Be("rt-1");
+    }
+
+    [Fact]
     public void Project_Explicit_ResourceId_Emits_No_Path_Derived_Resources_For_Multi_Source_Bundle()
     {
         var dir = Directory.CreateTempSubdirectory();

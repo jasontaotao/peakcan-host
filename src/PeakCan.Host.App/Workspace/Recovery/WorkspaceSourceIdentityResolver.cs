@@ -66,6 +66,22 @@ public sealed class WorkspaceSourceIdentityResolver : IWorkspaceSourceIdentityRe
         WorkspaceSourceDomain domain, string viewInstance, string runtimeSourceId)
         => _toPersisted.GetValueOrDefault(CompositeKey(domain, viewInstance, runtimeSourceId));
 
+    public static WorkspaceSourceIdentityResolver FromMap(WorkspaceSourceIdentityMap map)
+    {
+        ArgumentNullException.ThrowIfNull(map);
+        var pairs = new List<(WorkspaceSourceDomain, string, string, string)>();
+        foreach (var (composite, runtime) in map.PersistedToRuntime)
+        {
+            var parts = composite.Split('\u001f');
+            if (parts.Length != 3 || !Enum.TryParse<WorkspaceSourceDomain>(parts[0], out var domain))
+                throw new InvalidOperationException(
+                    $"invalid workspace source identity key: '{composite}'");
+            pairs.Add((domain, parts[1], parts[2], runtime));
+        }
+
+        return new WorkspaceSourceIdentityResolver(pairs);
+    }
+
     internal static string CompositeKey(
         WorkspaceSourceDomain domain, string viewInstance, string id)
         => domain + "\u001f" + viewInstance + "\u001f" + id;
