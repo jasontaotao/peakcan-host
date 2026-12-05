@@ -1,19 +1,23 @@
 # 第 9 批子 spec 9a：工作区文件、布局与浮动（总 spec §8）
 
 - 日期：2026-12-03（2026-12-04 拆分修订）
-- 状态：**9a 草案 R13**。由拆分前的完整 §8 草案（R11）收敛而来；已完成 9a 专项
-  两路评审（架构一致性、测试可判别性）与修复后 scoped 复审，所有 Critical/Important
-  已闭合。**待用户审阅，未批准，不得实施。**
+- 状态：**已实施（2026-12-04，最终 HEAD `a6445a12`）**。规格冻结于 R13；
+  实施台账见 `.superpowers/sdd/2026-12-04-workspace-file-persistence/progress.md`。
+  下文保留冻结时的草案正文，后续拆分见 9b/9c。
 - 上级：`2026-11-29-canoe-workspace-design.md` §5.3、§8、§8.3a、§8.4、§13.2#7/#11/#12
 - 前置：第 8 批（8a，TraceViewer 接入工作台）已完成，最终 HEAD `98baafa0`；
   `WorkspaceFileStore` 已由骨架 spike 落地（结构化 Save/Load、原子替换、tmp 清理、8MB 上限）。
-- 配套：9b 草案 `2026-12-03-workspace-resources-design.md`（未批准，继承 R11 未闭合项）；
-  拆分前的完整 R11 草案归档于 `archive/2026-12-03-workspace-full-draft-r11.md`。
+- 配套：9b 草案 `2026-12-03-workspace-resources-design.md`（资源恢复；未批准）、
+  9c 草案 `2026-12-03-workspace-viewports-startup-design.md`（Viewports/启动门闩；
+  未批准）；拆分前的完整 R11 草案归档于
+  `archive/2026-12-03-workspace-full-draft-r11.md`。
 - 分批：**9a（本文）** = 工作区文档/Store、布局与浮动、旧布局导入、dirty/退出、
   UI 命令、未知视图与未知字段。**9b** = 资源引用/指纹、会话绑定与源身份、
-  staging 恢复、恢复计划/依赖图/overlay、共享证据/时间光标/联动组、Viewports、
-  启动 AutoSaver 门闩。9a 完成时只能声称“工作区文件与布局/浮动/导入可用”，
-  **不得声称 §8 或 9b 验收通过**。
+  staging 恢复、恢复计划/依赖图/overlay、SaveAs 路径重写、恢复 UX。
+  **9c** = TraceViewer Viewports、启动 AutoSaver 门闩。
+  `sharedEvidence`/`timeCursor`/`linkGroups`/`followOptions` 因无运行时成功主体延后。
+  9a 完成时只能声称“工作区文件与布局/浮动/导入可用”，
+  **不得声称 §8、9b 或 9c 验收通过**。
 
 ## 1. 现状（回源码核实）
 
@@ -86,7 +90,7 @@
 - 启动时 `App.xaml.cs:134-162` 在 `shell.Show()` 后异步执行
   `TraceSessionAutoSaver.ApplyAutoSnapshotAsync` 与 `ReplaySessionAutoSaver.ApplyAutoSnapshotAsync`；
   两条都可能实际应用 bundle 并弹提示。**9a 不改变这两条启动路径**；
-  打开指定工作区时的 AutoSaver 门闩属于 9b（工作区尚未在 9a 恢复会话）。
+  打开指定工作区时的 AutoSaver 门闩属于 9c（工作区尚未在 9a 恢复会话）。
 - 退出守卫 `AppShell.ExitRisks` 当前覆盖刷写/脚本未保存/脚本运行/HIL 运行/试运行/
   ECU 编辑器未保存；没有 workspace dirty。
 - `IMessageBoxPrompt.Confirm` 只有二选一（是/否），没有 Save/Discard/Cancel 三向接口；
@@ -121,16 +125,18 @@
 
 - 不复制 `.tmtrace` 会话内容、参数集值、Bench 卡片内容、日志内容到 workspace 文件。
 - 不保存凭据、API Key、密码。
-- 不在 9a 恢复资源、会话源、证据或时间光标；这些字段只透传，语义归 9b。
-- 不在 9a 实现联动组/follow options 或 Viewports；归 9b。
+- 不在 9a 恢复资源、会话源、证据或时间光标；资源/绑定语义归 9b；
+  证据/时间光标/联动组/follow options 无运行时成功主体，另立 spec，9b/9c 只透传。
+- 不在 9a 实现联动组/follow options（另立 spec）或 Viewports（归 9c）。
 - 不改变 `.tmtrace`、DBC/ODX/A2L/ASC/BLF/MF4 的既有格式与加载语义。
 - 不实现跨进程工作区共享/锁文件/协作编辑。
 - 不保证多浮动窗 z-order 与停靠组结构逐字节一致；只保证窗口组、实例与几何恢复。
 
-### 2.3 与 9b 的边界（硬约束）
+### 2.3 与 9b/9c 的边界（硬约束）
 
-schema v1 中以下字段是 **9b 保留区**：`resources[]`、`sessionBindings[]`、
-`sharedEvidence`、`timeCursor`、`linkGroups[]`、`followOptions`。
+schema v1 中以下字段是 **9b/9c 保留区**：`resources[]`、`sessionBindings[]`、
+`sharedEvidence`、`timeCursor`、`linkGroups[]`、`followOptions`（9b：前两项；
+其余四项无运行时成功主体，9b/9c 均延后，另立 spec）。
 
 - 9a 把它们当作**不透明 JSON**：加载时只校验顶层 JSON 类型（数组/对象/null），
   不解释字段、不做资源存在性、指纹、`(sourceDomain, persistedSourceId)` 唯一性
@@ -139,11 +145,11 @@ schema v1 中以下字段是 **9b 保留区**：`resources[]`、`sessionBindings
   Save/SaveAs 时**原样透传**（深拷贝后写回，不得清空或重排）；
 - 9a 的保存成功/失败、dirty、退出与切换流程不得因保留区内容非空而改变语义
   （唯一的例外是 §4.1 的 `SaveAs` 路径未重写 warning）；
-- 9b 在**同一 schemaVersion = 1** 内为保留区赋予语义并补校验；只有形状变化才升
-  `schemaVersion`。9b 必须继续满足“未知字段/未知视图同版本无损”的保证；
+- 9b/9c 在**同一 schemaVersion = 1** 内为保留区赋予语义并补校验；只有形状变化才升
+  `schemaVersion`。9b/9c 必须继续满足“未知字段/未知视图同版本无损”的保证；
 - `resources[].path` 的相对路径语义由 9b 定义。9a 的 `SaveAs` **不重写**这些路径；
   若 `resources` 非空，SaveAs 返回 warning `ReservedResourcesNotRebased`，
-  并保持原文件/内存文档可写。
+  并保持原文件/内存文档可写。9b 实现路径重写并移除该 warning。
 
 ## 3. 工作区文档模型（schema v1）
 
@@ -1105,12 +1111,15 @@ New/Open 必须按以下阶段执行；任一步取消/失败都不得把当前�
 
 ### 9.2 已知缺口（必须在实施台账可见）
 
-- 9a **不恢复资源、会话绑定、证据、时间光标、联动组、Viewports**；保留区只透传，
-  语义与 UX 归 9b。打开一个带非空保留区的文档时，9a 只恢复布局。
-- 9a 不实现启动 AutoSaver 门闩；打开工作区时旧的 Trace/Replay 启动恢复仍按现状运行。
+- 9a **不恢复资源、会话绑定、证据、时间光标、联动组、Viewports**；保留区只透传。
+  资源/绑定语义与 UX 归 9b，Viewports 归 9c，其余四项另立 spec。
+  打开一个带非空保留区的文档时，9a 只恢复布局。
+- 9a 不实现启动 AutoSaver 门闩（归 9c）；打开工作区时旧的 Trace/Replay 启动恢复
+  仍按现状运行。
 - 9a 的 `SaveAs` 不重写 `resources[].path`；非空时只 warning。路径重写归 9b。
 - AI 会话/Handoff 证据不持久化到 workspace；AI 证据链接恢复未认领。
-- 实时 Trace/Signal 没有可重放输入：重启后相关证据/光标进入 unresolved（9b 语义）。
+- 实时 Trace/Signal 没有可重放输入；证据/时间光标/联动组的持久化语义延后
+  （另立 spec），本批不承诺 unresolved 或重绑定。
 - AvalonDock 5.1.0 的多浮动窗 z-order/停靠组结构不保证逐字节一致；
   只保证窗口组、实例与几何恢复。
 - 应用主窗口几何继续由 `window-state.json` 拥有，不并入工作区文件；
