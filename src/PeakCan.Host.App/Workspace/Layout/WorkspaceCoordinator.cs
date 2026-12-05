@@ -1989,6 +1989,14 @@ public sealed class WorkspaceCoordinator
                         deferred.Owner, deferred.Hooks, deferred.OnSaveFailure);
                     if (closeDecision == WorkspaceClosingDecision.Exit)
                     {
+                        // Ruling P18：原 WPF Closing 已被 Stay 取消，窗口保持打开；延迟分支
+                        // 只完成了保存/丢弃，不能把“退出已提交”留给下一次关闭。复位退出提交
+                        // 与延迟创建的 ClosingAttempt，下一次用户关闭必须重新走普通保存/确认管道。
+                        var deferredAttempt = _closingAttempt;
+                        _exitCommitted = false;
+                        if (ReferenceEquals(_closingAttempt, deferredAttempt))
+                            _closingAttempt = null;
+
                         staged.Dispose();
                         staged = null;
                         return StartupCancelled(token);

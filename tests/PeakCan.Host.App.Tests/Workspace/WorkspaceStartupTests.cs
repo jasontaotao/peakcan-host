@@ -456,6 +456,45 @@ public sealed class WorkspaceStartupTests
         fixture.Session.CurrentPath.Should().BeNull("Discard 不得把启动路径提交为工作区身份");
     }
 
+    [Fact]
+    public async Task Startup_DeferredClose_NextCloseUsesNormalPipeline()
+    {
+        using var blocking = new BlockingChoicePrompt();
+        var fixture = NewStartupFixture(blocking);
+        var (doc, path, fingerprint) = WriteStartupDocumentWithSource();
+        SetupHost(fixture.Host, BindingKey, fingerprint, restored: false);
+        fixture.Coordinator.SetClosePromptForTest(
+            new ScriptedClosePrompt(WorkspaceCloseChoice.Discard));
+        fixture.Coordinator.BeginStartup(doc, path);
+
+        var completionTask = Task.Run(
+            () => fixture.Coordinator.CompleteStartupRestoreAsync(null));
+        blocking.WaitEntered(TimeSpan.FromSeconds(10)).Should().BeTrue();
+        fixture.Coordinator.HandleClosing(null, NoopHooks())
+            .Should().Be(WorkspaceClosingDecision.Stay);
+        blocking.Release();
+        var completion = await completionTask;
+        completion.Complete.Should().BeFalse();
+        fixture.Coordinator.State.Should().Be(WorkspaceOperation.Idle);
+
+        // 窗口仍开着：用户继续编辑后再次点 X，必须重新走普通三向提示，不得零提示退出。
+        fixture.Coordinator.MarkLayoutDirty();
+        var secondAsks = 0;
+        fixture.Coordinator.SetClosePromptForTest(new ScriptedClosePrompt(
+            WorkspaceCloseChoice.Cancel, () => Interlocked.Increment(ref secondAsks)));
+
+        var decision = fixture.Coordinator.HandleClosing(null, NoopHooks());
+
+        decision.Should().Be(WorkspaceClosingDecision.Stay,
+            "延迟关闭没有真正关窗，下一次关闭不得无条件 Exit");
+        Volatile.Read(ref secondAsks).Should().Be(1, "第二次关闭必须重新进入三向提示");
+        fixture.Coordinator.State.Should().Be(WorkspaceOperation.Idle);
+        fixture.Coordinator.ClosingTokenForTest.Should().BeNull(
+            "普通关闭 Cancel 必须释放 attempt");
+        fixture.Coordinator.ActiveTokenForTest.Should().BeNull();
+        fixture.Session.IsDirty.Should().BeTrue("Cancel 不保存");
+    }
+
     private static WorkspaceClosingHooks NoopHooks()
         => new(() => true, () => true, () => { });
 
