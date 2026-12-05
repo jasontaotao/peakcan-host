@@ -1259,6 +1259,12 @@ public sealed class WorkspaceCoordinator
         if (State != WorkspaceOperation.Idle)
             return BusyOpen();
 
+        // 9c §5.1：用户 Open 先关门，再等待已进入的 AutoSaver restore（prefs→
+        // prompt→apply）释放排他租约；此后才允许 staging/teardown，避免与新
+        // 工作区恢复并发。失败/取消/Busy 都不复位门闩。
+        _restoreGate.Close();
+        await _restoreGate.WaitForRestoresToFinishAsync(ct).ConfigureAwait(true);
+
         var generation = ++_generation;
         var token = new WorkspaceOperationToken(generation, ct);
         _activeToken = token;

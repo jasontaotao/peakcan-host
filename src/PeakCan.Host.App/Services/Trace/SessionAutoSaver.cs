@@ -1,6 +1,7 @@
 using System.IO;
 using System.Windows;
 using Microsoft.Extensions.Logging;
+using PeakCan.Host.App.Workspace.Recovery;
 
 namespace PeakCan.Host.App.Services.Trace;
 
@@ -16,6 +17,7 @@ public abstract class SessionAutoSaver<TVm>
     private readonly IAutoSavePrefsStore _prefs;
     private readonly IMessageBoxPrompt _prompt;
     private readonly ILogger _logger;
+    private readonly IWorkspaceRestoreGate? _gate;
 
     /// <summary>Logger routed through to the base's default log hooks.
     /// <c>protected</c> so subclasses can forward to their own
@@ -30,13 +32,15 @@ public abstract class SessionAutoSaver<TVm>
         IAutoSavePrefsStore prefs,
         IMessageBoxPrompt prompt,
         ILogger logger,
-        string autoSavePath)
+        string autoSavePath,
+        IWorkspaceRestoreGate? gate = null)
     {
         _library = library ?? throw new ArgumentNullException(nameof(library));
         _prefs = prefs ?? throw new ArgumentNullException(nameof(prefs));
         _prompt = prompt ?? throw new ArgumentNullException(nameof(prompt));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         AutoSavePath = autoSavePath ?? throw new ArgumentNullException(nameof(autoSavePath));
+        _gate = gate;
         var dir = Path.GetDirectoryName(AutoSavePath);
         if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
     }
@@ -166,19 +170,42 @@ public abstract class SessionAutoSaver<TVm>
     /// <summary>
     /// Prompt the user to restore the previous auto-saved session.
     /// Idempotent against the NeverRestore flag.
+    /// <para>
+    /// 9c §5.3：AutoSaver 的 restore 与 workspace Open/启动恢复共用门闩排他通道。
+    /// 租约覆盖 prefs→prompt→apply；门闩已关闭时返回结构化
+    /// <see cref="RestoreOutcome.Suppressed"/>，不提示、不写 prefs、不应用。
+    /// 每个 await 后立即复查，保证关闭点之后不再产生任何副作用。
+    /// </para>
     /// </summary>
     public async Task<RestoreOutcome> ApplyAutoSnapshotAsync(
         TVm vm,
         CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(vm);
+        IDisposable? lease = null;
+        if (_gate is not null)
+        {
+            try
+            {
+                lease = await _gate.EnterRestoreAsync(ct).ConfigureAwait(true);
+            }
+            catch (WorkspaceRestoreSuppressedException)
+            {
+                return RestoreOutcome.Suppressed;
+            }
+        }
+
         try
         {
+            if (_gate?.IsClosed == true) return RestoreOutcome.Suppressed;
+
             var prefs = await _prefs.LoadAsync(ct).ConfigureAwait(true);
+            if (_gate?.IsClosed == true) return RestoreOutcome.Suppressed;
             if (prefs.NeverRestore)
                 return new RestoreOutcome(false, false, RestoreAnswer.NeverRestore);
 
             var load = await TryLoadAutoSnapshotAsync(ct).ConfigureAwait(true);
+            if (_gate?.IsClosed == true) return RestoreOutcome.Suppressed;
             if (load.Dto is null)
                 return new RestoreOutcome(false, false, RestoreAnswer.NoFile);
 
@@ -186,14 +213,17 @@ public abstract class SessionAutoSaver<TVm>
             var answer = await _prompt.ShowAsync(
                 RestorePromptTitle, FormatRestoreMessage(load.SavedAt), owner)
                 .ConfigureAwait(true);
+            if (_gate?.IsClosed == true) return RestoreOutcome.Suppressed;
 
             if (answer != MessageBoxResult.Yes)
             {
+                if (_gate?.IsClosed == true) return RestoreOutcome.Suppressed;
                 await _prefs.SaveAsync(
                     new AutoSavePrefs(NeverRestore: true), ct).ConfigureAwait(true);
                 return new RestoreOutcome(false, true, RestoreAnswer.No);
             }
 
+            if (_gate?.IsClosed == true) return RestoreOutcome.Suppressed;
             var missing = await ApplySnapshotToVmAsync(vm, load.SourceFile)
                 .ConfigureAwait(true);
             if (missing.Count > 0)
@@ -204,6 +234,10 @@ public abstract class SessionAutoSaver<TVm>
         {
             OnApplyFailed(ex);
             return new RestoreOutcome(false, true, RestoreAnswer.ApplyFailed);
+        }
+        finally
+        {
+            lease?.Dispose();
         }
     }
 }

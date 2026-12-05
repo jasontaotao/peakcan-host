@@ -283,6 +283,11 @@ public partial class AppShell
     /// </summary>
     private void OnWorkspaceCommandRequested(WorkspaceCommandRequest request)
     {
+        // 9c Task 17 第二道防线（spec §5.2）：收到 Open/OpenRecent 意图后、
+        // 任何 await 之前再次关门。协调器入口还有最后一道。
+        if (request.Kind is WorkspaceCommandKind.Open or WorkspaceCommandKind.OpenRecent)
+            WorkspaceRuntime?.RestoreGate?.Close();
+
         if (WorkspaceCoordinator is not { } coordinator || WorkspaceRuntime is not { } runtime)
             return;
 

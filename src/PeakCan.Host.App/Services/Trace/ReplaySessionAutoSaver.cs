@@ -3,6 +3,7 @@ using System.Windows;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using PeakCan.Host.App.ViewModels;
+using PeakCan.Host.App.Workspace.Recovery;
 
 namespace PeakCan.Host.App.Services.Trace;
 
@@ -31,8 +32,9 @@ public sealed partial class ReplaySessionAutoSaver : SessionAutoSaver<ReplayView
         TraceSessionLibrary library,
         IAutoSavePrefsStore prefs,
         IMessageBoxPrompt prompt,
-        ILogger<ReplaySessionAutoSaver> logger)
-        : base(library, prefs, prompt, logger, DefaultPath())
+        ILogger<ReplaySessionAutoSaver> logger,
+        IWorkspaceRestoreGate? gate = null)
+        : base(library, prefs, prompt, logger, DefaultPath(), gate)
     {
         _vmProvider = vmProvider ?? throw new ArgumentNullException(nameof(vmProvider));
     }
@@ -44,8 +46,9 @@ public sealed partial class ReplaySessionAutoSaver : SessionAutoSaver<ReplayView
         IAutoSavePrefsStore prefs,
         IMessageBoxPrompt prompt,
         ILogger<ReplaySessionAutoSaver> logger,
-        string autoSavePath)
-        : base(library, prefs, prompt, logger, autoSavePath)
+        string autoSavePath,
+        IWorkspaceRestoreGate? gate = null)
+        : base(library, prefs, prompt, logger, autoSavePath, gate)
     {
         _vmProvider = vmProvider ?? throw new ArgumentNullException(nameof(vmProvider));
     }

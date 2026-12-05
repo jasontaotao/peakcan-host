@@ -7,6 +7,8 @@ using NSubstitute;
 using ScottPlot;
 using PeakCan.Host.App.Services.Trace;
 using PeakCan.Host.App.ViewModels;
+using PeakCan.Host.App.Workspace.Layout;
+using PeakCan.Host.App.Workspace.Recovery;
 using Xunit;
 
 namespace PeakCan.Host.App.Tests.Services.Trace;
@@ -99,13 +101,14 @@ public sealed class TraceSessionAutoSaverTests : IDisposable
         string autoSavePath,
         ITraceSessionService session,
         IAutoSavePrefsStore prefs,
-        IMessageBoxPrompt prompt)
+        IMessageBoxPrompt prompt,
+        IWorkspaceRestoreGate? gate = null)
     {
         var library = MakeLib(autoSavePath);
         return new TraceSessionAutoSaver(
             session, library, prefs, prompt,
             NullLogger<TraceSessionAutoSaver>.Instance,
-            autoSavePath);
+            autoSavePath, gate);
     }
 
     // InMemoryPrefsStore now lives in its own file (Services/Trace/InMemoryPrefsStore.cs,
@@ -256,5 +259,126 @@ public sealed class TraceSessionAutoSaverTests : IDisposable
         outcome.PromptShown.Should().BeFalse();
         outcome.Answer.Should().Be(RestoreAnswer.NeverRestore);
         await prompt.DidNotReceiveWithAnyArgs().ShowAsync(default!, default!, default);
+    }
+
+    // ---------- 9c Task 17：启动门闩与 Suppressed 语义（§6.4） ----------
+
+    [Fact]
+    public async Task OpenWorkspace_Startup_Does_Not_Invoke_Trace_AutoSaver()
+    {
+        // 启动文档存在（Applied）：门闩在 S1 已关；App 跳过旧 AutoSaver。
+        var gate = new WorkspaceRestoreGate();
+        var src = new TraceSource(
+            "src-old", "old-trace-snapshot", @"C:/snapshot/old.asc", Colors.Blue, new LineStyle());
+        var session = MakeSessionWith(src);
+        var prefs = new InMemoryPrefsStore();
+        var prompt = new WorkspaceRestoreGateTests.TestPrompt { Result = MessageBoxResult.Yes };
+        var sut = MakeSaver(NewAutoSavePath(), session, prefs, prompt, gate);
+        (await sut.TrySaveAutoSnapshotAsync(CancellationToken.None)).Should().BeTrue();
+        gate.Close();
+
+        App.ShouldSkipStartupAutoSavers(WorkspaceStartupOutcome.Applied).Should().BeTrue(
+            "Applied 启动文档必须让 App 跳过旧 AutoSaver");
+
+        // 即使有防御性调用到达，门闩也必须拒绝，不提示、不应用、不写 prefs。
+        var outcome = await sut.ApplyAutoSnapshotAsync(session, CancellationToken.None);
+
+        outcome.Answer.Should().Be(RestoreAnswer.Suppressed);
+        outcome.Applied.Should().BeFalse();
+        prompt.Calls.Should().Be(0);
+        prefs.SaveCount.Should().Be(0);
+        await session.DidNotReceive().OpenSessionAsync(Arg.Any<string>());
+
+        // 独立 NormalStartup fixture 正对照：门闩未关时仍必须提示并应用。
+        var normalGate = new WorkspaceRestoreGate();
+        var normalSession = MakeSessionWith(new TraceSource(
+            "src-new", "new-trace-snapshot", @"C:/snapshot/new.asc", Colors.Red, new LineStyle()));
+        var normalPrefs = new InMemoryPrefsStore();
+        var normalPrompt = new WorkspaceRestoreGateTests.TestPrompt { Result = MessageBoxResult.Yes };
+        var normal = MakeSaver(
+            NewAutoSavePath(), normalSession, normalPrefs, normalPrompt, normalGate);
+        (await normal.TrySaveAutoSnapshotAsync(CancellationToken.None)).Should().BeTrue();
+        App.ShouldSkipStartupAutoSavers(WorkspaceStartupOutcome.None).Should().BeFalse(
+            "NormalStartup 必须继续走旧 AutoSaver");
+
+        var normalOutcome = await normal.ApplyAutoSnapshotAsync(
+            normalSession, CancellationToken.None);
+
+        normalOutcome.Answer.Should().Be(RestoreAnswer.Yes);
+        normalOutcome.Applied.Should().BeTrue();
+        normalPrompt.Calls.Should().Be(1);
+        await normalSession.Received(1).OpenSessionAsync(Arg.Any<string>());
+    }
+
+    [Fact]
+    public async Task PromptYes_ClosedBeforeApply_NoApply()
+    {
+        // P30：prompt 返回 Yes 之前关门——验证「prompt 后、apply 前」检查点，
+        // 不是在调用入口前关门。
+        var gate = new WorkspaceRestoreGate();
+        var src = new TraceSource("src1", "gate-yes", @"C:/gate-yes.asc", Colors.Green, new LineStyle());
+        var session = MakeSessionWith(src);
+        var prefs = new InMemoryPrefsStore();
+        var prompt = new WorkspaceRestoreGateTests.TestPrompt
+        {
+            Result = MessageBoxResult.Yes,
+            OnShow = gate.Close,
+        };
+        var sut = MakeSaver(NewAutoSavePath(), session, prefs, prompt, gate);
+        (await sut.TrySaveAutoSnapshotAsync(CancellationToken.None)).Should().BeTrue();
+
+        var outcome = await sut.ApplyAutoSnapshotAsync(session, CancellationToken.None);
+
+        outcome.Answer.Should().Be(RestoreAnswer.Suppressed);
+        outcome.Applied.Should().BeFalse();
+        prompt.Calls.Should().Be(1, "提示已经发生，但 apply 不得发生");
+        prefs.SaveCount.Should().Be(0, "Suppressed 不得写 preferences");
+        await session.DidNotReceive().OpenSessionAsync(Arg.Any<string>());
+    }
+
+    [Fact]
+    public async Task PromptNo_ClosedBeforePrefsSave_NeverRestoreUnchanged()
+    {
+        // prompt 已返回 No、prefs.Save 之前关门：post-prompt 检查通过，
+        // pre-save 检查必须拒绝写入 NeverRestore。
+        var deferredGate = new WorkspaceRestoreGateTests.DeferredCloseGate();
+        var src = new TraceSource("src1", "gate-no", @"C:/gate-no.asc", Colors.Green, new LineStyle());
+        var session = MakeSessionWith(src);
+        var prefs = new InMemoryPrefsStore();
+        var prompt = new WorkspaceRestoreGateTests.TestPrompt
+        {
+            Result = MessageBoxResult.No,
+            OnShow = deferredGate.Arm,
+        };
+        var sut = MakeSaver(NewAutoSavePath(), session, prefs, prompt, deferredGate);
+        (await sut.TrySaveAutoSnapshotAsync(CancellationToken.None)).Should().BeTrue();
+        var savesBefore = prefs.SaveCount;
+
+        var outcome = await sut.ApplyAutoSnapshotAsync(session, CancellationToken.None);
+
+        outcome.Answer.Should().Be(RestoreAnswer.Suppressed);
+        prefs.SaveCount.Should().Be(savesBefore, "Suppressed 不得写 preferences");
+        prefs.Current.NeverRestore.Should().BeFalse();
+        prompt.Calls.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task ClosedAtEntry_SuppressesWithoutPrompt()
+    {
+        var gate = new WorkspaceRestoreGate();
+        gate.Close();
+        var src = new TraceSource("src1", "gate-entry", @"C:/gate-entry.asc", Colors.Green, new LineStyle());
+        var session = MakeSessionWith(src);
+        var prefs = new InMemoryPrefsStore();
+        var prompt = new WorkspaceRestoreGateTests.TestPrompt { Result = MessageBoxResult.Yes };
+        var sut = MakeSaver(NewAutoSavePath(), session, prefs, prompt, gate);
+        (await sut.TrySaveAutoSnapshotAsync(CancellationToken.None)).Should().BeTrue();
+
+        var outcome = await sut.ApplyAutoSnapshotAsync(session, CancellationToken.None);
+
+        outcome.Answer.Should().Be(RestoreAnswer.Suppressed);
+        prompt.Calls.Should().Be(0, "入口即关门时不得提示");
+        prefs.SaveCount.Should().Be(0);
+        await session.DidNotReceive().OpenSessionAsync(Arg.Any<string>());
     }
 }

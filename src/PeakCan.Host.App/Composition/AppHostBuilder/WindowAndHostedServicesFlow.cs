@@ -26,6 +26,10 @@ public partial class AppHostBuilder
         // 9c Task 9：进程级恢复门闩单例。启动解析成功即关门，后续由 Task 17
         // 接到旧 AutoSaver 与用户 Open 上；壳与协调器必须拿到同一个实例。
         services.AddSingleton<WorkspaceRestoreGate>();
+        // 9c Task 17：接口转发必须指向同一个具体单例；AutoSaver 构造注入
+        // IWorkspaceRestoreGate，用户 Open 侧（AppShellViewModel）也用接口。
+        services.AddSingleton<IWorkspaceRestoreGate>(sp =>
+            sp.GetRequiredService<WorkspaceRestoreGate>());
 
         // Windows: AppShell is a WPF Window whose ctor requires an STA thread
         // (xunit's MTA threadpool cannot instantiate it). Register via a

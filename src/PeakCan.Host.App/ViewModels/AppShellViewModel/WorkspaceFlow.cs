@@ -3,6 +3,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Microsoft.Extensions.Logging;
 using PeakCan.Host.App.Services.Measurement;
+using PeakCan.Host.App.Workspace.Recovery;
 
 namespace PeakCan.Host.App.ViewModels;
 
@@ -39,6 +40,12 @@ public sealed partial class AppShellViewModel
     /// <summary>最近工作区列表（Task 15 的命令/菜单绑定；Task 14 先供启动刷新）。</summary>
     public ObservableCollection<string> RecentWorkspaces { get; } = [];
 
+    /// <summary>
+    /// 9c Task 17：进程级恢复门闩（组合根注入；测试/设计器为 null）。
+    /// 用户 Open 必须在文件对话框返回前关门，防止旧 AutoSaver 快照覆盖新工作区。
+    /// </summary>
+    public IWorkspaceRestoreGate? WorkspaceRestoreGate { get; set; }
+
     /// <summary>当前工作区文件路径；未命名/部分恢复后为 null。</summary>
     [ObservableProperty]
     private string? _workspacePath;
@@ -64,6 +71,8 @@ public sealed partial class AppShellViewModel
     [RelayCommand]
     private void OpenWorkspace()
     {
+        // 9c §5.2：文件对话框返回前同步关门；用户取消也不复位。
+        WorkspaceRestoreGate?.Close();
         var path = _fileDialogs.ShowOpenDialog(
             "PeakCan 工作区 (*.pcworkspace.json)|*.pcworkspace.json|所有文件 (*.*)|*.*");
         if (!string.IsNullOrWhiteSpace(path))
@@ -88,6 +97,8 @@ public sealed partial class AppShellViewModel
     [RelayCommand]
     private void OpenRecentWorkspace(string? path)
     {
+        // 9c §5.2：发出 OpenRecent 意图前同步关门（无路径也不复位）。
+        WorkspaceRestoreGate?.Close();
         if (!string.IsNullOrWhiteSpace(path))
             Request(new(WorkspaceCommandKind.OpenRecent, path));
     }

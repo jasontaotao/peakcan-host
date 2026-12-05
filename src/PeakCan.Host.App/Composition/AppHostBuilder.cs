@@ -673,64 +673,72 @@ public partial class AppHostBuilder
         // for SelectedChannel persistence. Wire via factory so the DI
         // container resolves the host's IConfiguration; this keeps the
         // existing parameterless AddSingleton call sites (test fakes) working.
-        builder.Services.AddSingleton<AppShellViewModel>(sp => new AppShellViewModel(
-            sp.GetRequiredService<ChannelRouter>(),
-            sp.GetRequiredService<ILogger<AppShellViewModel>>(),
-            sp.GetRequiredService<TraceViewModel>(),
-            sp.GetRequiredService<SendService>(),
-            sp.GetRequiredService<IChannelProbe>(),
-            sp.GetRequiredService<IChannelFactory>(),
-            sp.GetRequiredService<DbcViewModel>(),
-            sp.GetRequiredService<SendViewModel>(),
-            sp.GetRequiredService<SignalViewModel>(),
-            sp.GetRequiredService<StatsViewModel>(),
-            sp.GetRequiredService<ScriptViewModel>(),
-            sp.GetRequiredService<UdsViewModel>(),
-            // v3.50.1 PATCH-A: RecordViewModel wiring restored.
-            sp.GetRequiredService<RecordViewModel>(),
-            sp.GetRequiredService<ReplayViewModel>(),
-            sp.GetRequiredService<PeakCan.Host.App.ViewModels.MultiFrameSendViewModel>(),
-            // v3.x (会话状态剥离 Task 2): AppShell 不再注入 TraceViewerViewModel，
-            // 改注入 ITraceSessionService（会话命令） + Func 工厂（开窗时懒解析 VM）。
-            // v3.x Task 5 final: VM 已 transient（Task 3 完成），工厂每次开窗都解析
-            // 新实例；会话状态已剥离到 singleton service，窗口关闭即丢弃窗口级状态。
-            sp.GetRequiredService<PeakCan.Host.App.Services.Trace.ITraceSessionService>(),
-            () => sp.GetRequiredService<TraceViewerViewModel>(),
-            sp.GetRequiredService<PeakCan.Host.App.Services.Trace.RecentSessionsService>(),
-            sp.GetRequiredService<PeakCan.HIL.Core.IFileDialogService>(),
-            // v3.10.0 MINOR T1 (C1): IMessageBoxPrompt seam — replaces
-            // the direct MessageBox.Show calls in OpenSessionAsync /
-            // OpenRecentSessionAsync (WPFMessageBoxPrompt wired by DI
-            // registration above; tests inject Substitute.For<...>()).
-            sp.GetRequiredService<PeakCan.Host.App.Services.Trace.IMessageBoxPrompt>(),
-            // Sprint 3: HIL testing panel VM
-            sp.GetRequiredService<ViewModels.HilViewModel>(),
-            sp.GetRequiredService<ViewModels.EcuScriptEditorViewModel>(),
-            sp.GetService<PeakCan.Host.Core.IChannelEnumerator>(),
-            sp.GetRequiredService<IConfiguration>(),
-            // P1-2: all device providers for the connection-settings panel.
-            deviceProviders: sp.GetServices<PeakCan.Host.Core.Devices.ICanDeviceProvider>(),
-            // P0-3: shared secondary-window host (DI singleton).
-            windowHost: sp.GetRequiredService<PeakCan.Host.App.Services.Ui.WindowHostService>(),
-            // P1-2（2026-09-06）: 已连接通道快照源（HilViewModel 消费）。
-            connectedChannelsSource: sp.GetRequiredService<PeakCan.Host.App.Services.IConnectedChannelsSource>(),
-            // 2026-09-06 设计层 MEDIUM：连接成功时更新总线负载分母（标称波特率）。
-            busStats: sp.GetRequiredService<PeakCan.Host.Infrastructure.Statistics.BusStatisticsCollector>(),
-            hilPanelStateStore: sp.GetRequiredService<PeakCan.Host.App.Services.HilPanel.HilPanelStateStore>(),
-            // SecOC App 接线（2026-09-16 plan fix round 1）：显式工厂必须显式
-            // 转发——MS DI 对工厂注册不回填未提供的可选参数，遗漏即生产静默裸跑。
-            secOcVerdicts: sp.GetRequiredService<PeakCan.Host.Infrastructure.Channel.SecOc.SecOcVerdictTable>(),
-            secOcPduProvider: sp.GetRequiredService<Func<ushort, IReadOnlyDictionary<uint, PeakCan.Host.Infrastructure.Channel.SecOc.SecOcPduConfig>?>>(),
-            secOcBadgeJoiner: sp.GetRequiredService<PeakCan.Host.App.Services.SecOc.SecOcBadgeJoiner>(),
-            // S3-T8（D1）：XCP 主 tab VM——显式工厂必须显式转发可选参（见上注）。
-            xcpViewModel: sp.GetRequiredService<PeakCan.Host.App.ViewModels.Xcp.XcpViewModel>(),
-            // 第 6 批：台架面板 VM（工作区 view:bench；显式工厂转发可选参）。
-            benchPanelViewModel: sp.GetRequiredService<PeakCan.Host.App.ViewModels.Bench.BenchPanelViewModel>(),
-            // 3b：全局测量协调器。真正消费它的是 VM（`_measurement`），不是 AppShell 窗口属性。
-            // 这里漏转发 → 顶部永远显示「无采集控制」、开始/停止永远置灰，且无编译错。
-            // AppShell 工厂同时注入同一个 DI 单例，两处指向同一实例。
-            measurementCoordinator: sp.GetRequiredService<
-                PeakCan.Host.App.Services.Measurement.GlobalMeasurementCoordinator>()));
+        builder.Services.AddSingleton<AppShellViewModel>(sp =>
+        {
+            var vm = new AppShellViewModel(
+                sp.GetRequiredService<ChannelRouter>(),
+                sp.GetRequiredService<ILogger<AppShellViewModel>>(),
+                sp.GetRequiredService<TraceViewModel>(),
+                sp.GetRequiredService<SendService>(),
+                sp.GetRequiredService<IChannelProbe>(),
+                sp.GetRequiredService<IChannelFactory>(),
+                sp.GetRequiredService<DbcViewModel>(),
+                sp.GetRequiredService<SendViewModel>(),
+                sp.GetRequiredService<SignalViewModel>(),
+                sp.GetRequiredService<StatsViewModel>(),
+                sp.GetRequiredService<ScriptViewModel>(),
+                sp.GetRequiredService<UdsViewModel>(),
+                // v3.50.1 PATCH-A: RecordViewModel wiring restored.
+                sp.GetRequiredService<RecordViewModel>(),
+                sp.GetRequiredService<ReplayViewModel>(),
+                sp.GetRequiredService<PeakCan.Host.App.ViewModels.MultiFrameSendViewModel>(),
+                // v3.x (会话状态剥离 Task 2): AppShell 不再注入 TraceViewerViewModel，
+                // 改注入 ITraceSessionService（会话命令） + Func 工厂（开窗时懒解析 VM）。
+                // v3.x Task 5 final: VM 已 transient（Task 3 完成），工厂每次开窗都解析
+                // 新实例；会话状态已剥离到 singleton service，窗口关闭即丢弃窗口级状态。
+                sp.GetRequiredService<PeakCan.Host.App.Services.Trace.ITraceSessionService>(),
+                () => sp.GetRequiredService<TraceViewerViewModel>(),
+                sp.GetRequiredService<PeakCan.Host.App.Services.Trace.RecentSessionsService>(),
+                sp.GetRequiredService<PeakCan.HIL.Core.IFileDialogService>(),
+                // v3.10.0 MINOR T1 (C1): IMessageBoxPrompt seam — replaces
+                // the direct MessageBox.Show calls in OpenSessionAsync /
+                // OpenRecentSessionAsync (WPFMessageBoxPrompt wired by DI
+                // registration above; tests inject Substitute.For<...>()).
+                sp.GetRequiredService<PeakCan.Host.App.Services.Trace.IMessageBoxPrompt>(),
+                // Sprint 3: HIL testing panel VM
+                sp.GetRequiredService<ViewModels.HilViewModel>(),
+                sp.GetRequiredService<ViewModels.EcuScriptEditorViewModel>(),
+                sp.GetService<PeakCan.Host.Core.IChannelEnumerator>(),
+                sp.GetRequiredService<IConfiguration>(),
+                // P1-2: all device providers for the connection-settings panel.
+                deviceProviders: sp.GetServices<PeakCan.Host.Core.Devices.ICanDeviceProvider>(),
+                // P0-3: shared secondary-window host (DI singleton).
+                windowHost: sp.GetRequiredService<PeakCan.Host.App.Services.Ui.WindowHostService>(),
+                // P1-2（2026-09-06）: 已连接通道快照源（HilViewModel 消费）。
+                connectedChannelsSource: sp.GetRequiredService<PeakCan.Host.App.Services.IConnectedChannelsSource>(),
+                // 2026-09-06 设计层 MEDIUM：连接成功时更新总线负载分母（标称波特率）。
+                busStats: sp.GetRequiredService<PeakCan.Host.Infrastructure.Statistics.BusStatisticsCollector>(),
+                hilPanelStateStore: sp.GetRequiredService<PeakCan.Host.App.Services.HilPanel.HilPanelStateStore>(),
+                // SecOC App 接线（2026-09-16 plan fix round 1）：显式工厂必须显式
+                // 转发——MS DI 对工厂注册不回填未提供的可选参数，遗漏即生产静默裸跑。
+                secOcVerdicts: sp.GetRequiredService<PeakCan.Host.Infrastructure.Channel.SecOc.SecOcVerdictTable>(),
+                secOcPduProvider: sp.GetRequiredService<Func<ushort, IReadOnlyDictionary<uint, PeakCan.Host.Infrastructure.Channel.SecOc.SecOcPduConfig>?>>(),
+                secOcBadgeJoiner: sp.GetRequiredService<PeakCan.Host.App.Services.SecOc.SecOcBadgeJoiner>(),
+                // S3-T8（D1）：XCP 主 tab VM——显式工厂必须显式转发可选参（见上注）。
+                xcpViewModel: sp.GetRequiredService<PeakCan.Host.App.ViewModels.Xcp.XcpViewModel>(),
+                // 第 6 批：台架面板 VM（工作区 view:bench；显式工厂转发可选参）。
+                benchPanelViewModel: sp.GetRequiredService<PeakCan.Host.App.ViewModels.Bench.BenchPanelViewModel>(),
+                // 3b：全局测量协调器。真正消费它的是 VM（`_measurement`），不是 AppShell 窗口属性。
+                // 这里漏转发 → 顶部永远显示「无采集控制」、开始/停止永远置灰，且无编译错。
+                // AppShell 工厂同时注入同一个 DI 单例，两处指向同一实例。
+                measurementCoordinator: sp.GetRequiredService<
+                    PeakCan.Host.App.Services.Measurement.GlobalMeasurementCoordinator>());
+            // 9c Task 17：用户 Open 在弹文件对话框前关门；与协调器/AutoSaver
+            // 共用同一 DI 单例。
+            vm.WorkspaceRestoreGate = sp.GetRequiredService<
+                PeakCan.Host.App.Workspace.Recovery.IWorkspaceRestoreGate>();
+            return vm;
+        });
 
         // === Flow G: Window + hosted services extracted to AppHostBuilder/WindowAndHostedServicesFlow.cs (W11 Task 6 — LAST extraction) ===
         RegisterWindowAndHostedServices(builder.Services);

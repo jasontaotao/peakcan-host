@@ -1,6 +1,7 @@
 using System.IO;
 using System.Windows;
 using Microsoft.Extensions.Logging;
+using PeakCan.Host.App.Workspace.Recovery;
 
 namespace PeakCan.Host.App.Services.Trace;
 
@@ -30,6 +31,8 @@ public enum RestoreAnswer
     Yes,
     /// <summary>Prompt or apply threw an exception.</summary>
     ApplyFailed,
+    /// <summary>工作区门闩已关闭，本次恢复被抑制（不提示、不写 prefs、不应用）。</summary>
+    Suppressed,
 }
 
 /// <summary>
@@ -40,7 +43,15 @@ public enum RestoreAnswer
 /// <see cref="AutoSavePrefs.NeverRestore"/> or skipped because no
 /// bundle existed).
 /// </summary>
-public sealed record RestoreOutcome(bool Applied, bool PromptShown, RestoreAnswer Answer);
+public sealed record RestoreOutcome(bool Applied, bool PromptShown, RestoreAnswer Answer)
+{
+    /// <summary>
+    /// 9c §5.3：门闩关闭时的结构化结果。不提示、不应用、不写 preferences，
+    /// 且不得与 No/Yes/ApplyFailed 混淆。
+    /// </summary>
+    public static RestoreOutcome Suppressed { get; } =
+        new(false, false, RestoreAnswer.Suppressed);
+}
 
 /// <summary>
 /// v3.6.0 MINOR T2: owner-bound modal prompt abstraction. The default
@@ -106,8 +117,9 @@ public sealed partial class TraceSessionAutoSaver : SessionAutoSaver<ITraceSessi
         TraceSessionLibrary library,
         IAutoSavePrefsStore prefs,
         IMessageBoxPrompt prompt,
-        ILogger<TraceSessionAutoSaver> logger)
-        : base(library, prefs, prompt, logger, DefaultPath())
+        ILogger<TraceSessionAutoSaver> logger,
+        IWorkspaceRestoreGate? gate = null)
+        : base(library, prefs, prompt, logger, DefaultPath(), gate)
     {
         _session = session ?? throw new ArgumentNullException(nameof(session));
     }
@@ -119,8 +131,9 @@ public sealed partial class TraceSessionAutoSaver : SessionAutoSaver<ITraceSessi
         IAutoSavePrefsStore prefs,
         IMessageBoxPrompt prompt,
         ILogger<TraceSessionAutoSaver> logger,
-        string autoSavePath)
-        : base(library, prefs, prompt, logger, autoSavePath)
+        string autoSavePath,
+        IWorkspaceRestoreGate? gate = null)
+        : base(library, prefs, prompt, logger, autoSavePath, gate)
     {
         _session = session ?? throw new ArgumentNullException(nameof(session));
     }

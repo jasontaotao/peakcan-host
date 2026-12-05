@@ -6,6 +6,8 @@ using NSubstitute;
 using PeakCan.Host.App;
 using PeakCan.Host.App.Services.Trace;
 using PeakCan.Host.App.ViewModels;
+using PeakCan.Host.App.Workspace.Layout;
+using PeakCan.Host.App.Workspace.Recovery;
 using PeakCan.HIL.Core;
 using PeakCan.Host.Core.Replay;
 using PeakCan.Host.Core.Services;
@@ -46,7 +48,8 @@ public sealed class ReplaySessionAutoSaverTests : IDisposable
     private string Track(string p) { _files.Add(p); return p; }
 
     private (ReplaySessionAutoSaver Saver, IReplayViewModelProvider Provider, ReplayViewModel Vm)
-        MakeSaver(string path, IAutoSavePrefsStore prefs, IMessageBoxPrompt prompt)
+        MakeSaver(string path, IAutoSavePrefsStore prefs, IMessageBoxPrompt prompt,
+            IWorkspaceRestoreGate? gate = null)
     {
         var library = new TraceSessionLibrary(path, NullLogger<TraceSessionLibrary>.Instance);
         var vm = new ReplayViewModel(
@@ -64,7 +67,7 @@ public sealed class ReplaySessionAutoSaverTests : IDisposable
         provider.GetCurrent().Returns(vm);
         return (new ReplaySessionAutoSaver(
             provider, library, prefs, prompt,
-            NullLogger<ReplaySessionAutoSaver>.Instance, path),
+            NullLogger<ReplaySessionAutoSaver>.Instance, path, gate),
             provider, vm);
     }
 
@@ -185,5 +188,92 @@ public sealed class ReplaySessionAutoSaverTests : IDisposable
         outcome.PromptShown.Should().BeFalse();
         outcome.Answer.Should().Be(RestoreAnswer.NeverRestore);
         await prompt.DidNotReceiveWithAnyArgs().ShowAsync(default!, default!, default);
+    }
+
+    // ---------- 9c Task 17：启动门闩与 Suppressed 语义（§6.4） ----------
+
+    [Fact]
+    public async Task OpenWorkspace_Startup_Does_Not_Invoke_Replay_AutoSaver()
+    {
+        // 启动文档存在（Applied）：门闩在 S1 已关；App 跳过旧 AutoSaver。
+        var gate = new WorkspaceRestoreGate();
+        var prefs = new InMemoryPrefsStore();
+        var prompt = new WorkspaceRestoreGateTests.TestPrompt { Result = MessageBoxResult.Yes };
+        var (saver, _, vm) = MakeSaver(NewAutoSavePath(), prefs, prompt, gate);
+        (await saver.TrySaveAutoSnapshotAsync(CancellationToken.None)).Should().BeTrue();
+        gate.Close();
+
+        App.ShouldSkipStartupAutoSavers(WorkspaceStartupOutcome.Applied).Should().BeTrue(
+            "Applied 启动文档必须让 App 跳过旧 AutoSaver");
+
+        var outcome = await saver.ApplyAutoSnapshotAsync(vm, CancellationToken.None);
+
+        outcome.Answer.Should().Be(RestoreAnswer.Suppressed);
+        outcome.Applied.Should().BeFalse();
+        prompt.Calls.Should().Be(0);
+        prefs.SaveCount.Should().Be(0);
+
+        // 独立 NormalStartup fixture 正对照：门闩未关时仍必须提示并应用。
+        var normalGate = new WorkspaceRestoreGate();
+        var normalPrefs = new InMemoryPrefsStore();
+        var normalPrompt = new WorkspaceRestoreGateTests.TestPrompt { Result = MessageBoxResult.Yes };
+        var (normal, _, normalVm) = MakeSaver(
+            NewAutoSavePath(), normalPrefs, normalPrompt, normalGate);
+        (await normal.TrySaveAutoSnapshotAsync(CancellationToken.None)).Should().BeTrue();
+        App.ShouldSkipStartupAutoSavers(WorkspaceStartupOutcome.None).Should().BeFalse();
+
+        var normalOutcome = await normal.ApplyAutoSnapshotAsync(
+            normalVm, CancellationToken.None);
+
+        normalOutcome.Answer.Should().Be(RestoreAnswer.Yes);
+        normalOutcome.Applied.Should().BeTrue();
+        normalPrompt.Calls.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task PromptYes_ClosedBeforeApply_NoApply()
+    {
+        // P30：prompt 返回 Yes 之前关门——验证「prompt 后、apply 前」检查点。
+        var gate = new WorkspaceRestoreGate();
+        var prefs = new InMemoryPrefsStore();
+        var prompt = new WorkspaceRestoreGateTests.TestPrompt
+        {
+            Result = MessageBoxResult.Yes,
+            OnShow = gate.Close,
+        };
+        var (saver, _, vm) = MakeSaver(NewAutoSavePath(), prefs, prompt, gate);
+        (await saver.TrySaveAutoSnapshotAsync(CancellationToken.None)).Should().BeTrue();
+
+        var outcome = await saver.ApplyAutoSnapshotAsync(vm, CancellationToken.None);
+
+        outcome.Answer.Should().Be(RestoreAnswer.Suppressed);
+        outcome.Applied.Should().BeFalse();
+        prompt.Calls.Should().Be(1, "提示已经发生，但 apply 不得发生");
+        prefs.SaveCount.Should().Be(0, "Suppressed 不得写 preferences");
+    }
+
+    [Fact]
+    public async Task PromptNo_ClosedBeforePrefsSave_NeverRestoreUnchanged()
+    {
+        // prompt 已返回 No、prefs.Save 之前关门：post-prompt 检查通过，
+        // pre-save 检查必须拒绝写入 NeverRestore。
+        var deferredGate = new WorkspaceRestoreGateTests.DeferredCloseGate();
+        var prefs = new InMemoryPrefsStore();
+        var prompt = new WorkspaceRestoreGateTests.TestPrompt
+        {
+            Result = MessageBoxResult.No,
+            OnShow = deferredGate.Arm,
+        };
+        var (saver, _, vm) = MakeSaver(
+            NewAutoSavePath(), prefs, prompt, deferredGate);
+        (await saver.TrySaveAutoSnapshotAsync(CancellationToken.None)).Should().BeTrue();
+        var savesBefore = prefs.SaveCount;
+
+        var outcome = await saver.ApplyAutoSnapshotAsync(vm, CancellationToken.None);
+
+        outcome.Answer.Should().Be(RestoreAnswer.Suppressed);
+        prefs.SaveCount.Should().Be(savesBefore, "Suppressed 不得写 preferences");
+        prefs.Current.NeverRestore.Should().BeFalse();
+        prompt.Calls.Should().Be(1);
     }
 }

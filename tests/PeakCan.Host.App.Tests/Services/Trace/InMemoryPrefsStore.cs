@@ -22,10 +22,15 @@ namespace PeakCan.Host.App.Tests.Services.Trace;
 internal sealed class InMemoryPrefsStore : IAutoSavePrefsStore
 {
     public AutoSavePrefs Current { get; set; } = new(NeverRestore: false);
+
+    /// <summary>Save 调用次数。Suppressed 路径必须保持为 0（9c Task 17）。</summary>
+    public int SaveCount { get; private set; }
+
     public Task<AutoSavePrefs> LoadAsync(CancellationToken ct) =>
         Task.FromResult(Current);
     public Task SaveAsync(AutoSavePrefs prefs, CancellationToken ct)
     {
+        SaveCount++;
         Current = prefs;
         return Task.CompletedTask;
     }
