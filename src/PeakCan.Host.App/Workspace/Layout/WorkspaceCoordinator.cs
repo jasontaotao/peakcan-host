@@ -2452,6 +2452,9 @@ public sealed class WorkspaceCoordinator
                 warnings.Add("LayoutResetRollbackFailed");
                 // 布局已不可信：按部分恢复语义放弃旧身份，后续保存以 live 布局为准。
                 _session.BeginPartialSwitch();
+                // Ruling P19：拆除/回滚双失败不会进入 Finalize；必须在这里把
+                // “无标题”提交给壳，位置与 Open 的拆除失败边界一致。
+                WorkspacePathCommitted?.Invoke(null);
                 return new WorkspaceResetResult(
                     false, $"重置布局失败且回滚失败：{ex.Message}；{rollback.Message}", warnings);
             }

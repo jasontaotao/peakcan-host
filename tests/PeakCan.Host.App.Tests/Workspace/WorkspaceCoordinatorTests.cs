@@ -1155,12 +1155,18 @@ public sealed class WorkspaceCoordinatorTests
         coordinator.SetCurrentDocumentForTest(DocumentWithState("""{"zoom":7}"""), path);
         session.SetWorkspace(path);
         shell.RebuildHandler = _ => throw new InvalidOperationException("apply boom");
+        var commits = new List<string?>();
+        coordinator.WorkspacePathCommitted += commits.Add;
 
         var result = coordinator.ResetCurrentLayout(owner: null);
 
         result.Ok.Should().BeFalse();
         session.CurrentPath.Should().BeNull();
         session.IsDirty.Should().BeTrue();
+        // Ruling P19：双失败已按部分恢复放弃旧身份，Finalize 不会运行；
+        // 必须提交 null，否则壳继续显示已被放弃的路径。
+        commits.Should().ContainSingle().Which.Should().BeNull(
+            "重置与回滚双失败后壳身份必须清空");
         coordinator.State.Should().Be(WorkspaceOperation.Idle);
     }
 
