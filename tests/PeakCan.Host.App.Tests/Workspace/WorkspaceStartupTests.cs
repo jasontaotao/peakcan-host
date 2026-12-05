@@ -1,8 +1,10 @@
 using System.IO;
 using System.Text.Json.Nodes;
+using System.Windows;
 using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
+using PeakCan.Host.App.Services.Trace;
 using PeakCan.Host.App.Workspace.Layout;
 using PeakCan.Host.App.Workspace.Recovery;
 using PeakCan.Host.App.Workspace.Registry;
@@ -123,5 +125,223 @@ public sealed class WorkspaceStartupTests
         coordinator.IsPartialRestore.Should().BeFalse("teardown 必须显式复位部分恢复标记");
         session.CurrentPath.Should().Be(@"C:\ws\ws.pcworkspace.json");
         session.IsDirty.Should().BeFalse();
+    }
+
+    // ---------- Task 7：S3–S6 资源管线与共用 Finalize ----------
+
+    private const string BindingKey =
+        "binding:TraceViewer:" + WorkspaceStartupDocuments.PersistedSourceId;
+
+    /// <summary>
+    /// 启动续体夹具：真实文件（资源指纹与候选一致）、recording codec 与假恢复宿主。
+    /// 资源选择提示默认按取消处理，避免测试触碰真实对话框或依赖 substitute 的 null 返回值。
+    /// </summary>
+    private sealed record StartupFixture(
+        WorkspaceCoordinator Coordinator,
+        IWorkspaceRecoveryHost Host,
+        TestWorkspaceShellAdapter Shell,
+        WorkspaceSession Session,
+        WorkspaceRestoreGate Gate,
+        StartupRecordingCodec Codec);
+
+    private static StartupFixture NewStartupFixture()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        var path = Path.Combine(directory.FullName, "ws.pcworkspace.json");
+        var store = new WorkspaceStore(new WorkspaceFileStore());
+        var shell = new TestWorkspaceShellAdapter();
+        var session = new WorkspaceSession();
+        var gate = new WorkspaceRestoreGate();
+        var codec = new StartupRecordingCodec();
+        var codecs = new WorkspaceViewStateCodecRegistry();
+        codecs.Register("traceviewer", codec);
+        var host = Substitute.For<IWorkspaceRecoveryHost>();
+        var prompt = Substitute.For<IWorkspaceResourceChoicePrompt>();
+        prompt.Ask(Arg.Any<WorkspaceRestorePlan>(), Arg.Any<Window?>())
+            .Returns(WorkspaceResourceChoiceResult.Cancel());
+        var coordinator = new WorkspaceCoordinator(
+            store, new ImmediateLoader(store), new WorkspaceViewRegistry(), codecs,
+            session, shell, new AlwaysSavePrompt(), new RecordingRecent(),
+            NullLogger<WorkspaceCoordinator>.Instance, host, prompt,
+            new Sha256WorkspaceContentHasher());
+        return new StartupFixture(
+            coordinator.WithRestoreGateForTest(gate), host, shell, session, gate, codec);
+    }
+
+    [Fact]
+    public async Task Startup_RawWorkspace_RestoresSources_AndViewports()
+    {
+        var fixture = NewStartupFixture();
+        var (doc, path, fingerprint) = WriteStartupDocumentWithSource();
+        SetupHost(fixture.Host, BindingKey, fingerprint, restored: true);
+        string? committed = null;
+        fixture.Coordinator.WorkspacePathCommitted += p => committed = p;
+
+        var resolution = fixture.Coordinator.BeginStartup(doc, path);
+        resolution.NeedsAsyncCompletion.Should().BeTrue();
+
+        var completion = await fixture.Coordinator.CompleteStartupRestoreAsync(null);
+
+        completion.Complete.Should().BeTrue(completion.Message);
+        fixture.Host.Received(1).Commit(Arg.Any<WorkspaceStagedSession>());
+        fixture.Codec.AppliedContexts.Should().HaveCountGreaterThanOrEqualTo(
+            2, "S2 骨架登记 + Commit 后重放各应用一次");
+        fixture.Codec.AppliedContexts[^1].Sources.ToRuntimeSourceId(
+                WorkspaceSourceDomain.TraceViewer, "traceviewer",
+                WorkspaceStartupDocuments.PersistedSourceId)
+            .Should().Be("runtime-a", "S5 重放必须携带已安装的打开侧身份");
+        fixture.Session.CurrentPath.Should().Be(path);
+        fixture.Session.IsDirty.Should().BeFalse();
+        fixture.Gate.IsClosed.Should().BeTrue();
+        committed.Should().Be(path);
+        fixture.Coordinator.State.Should().Be(WorkspaceOperation.Idle);
+        fixture.Coordinator.StartupPendingForTest.Pending.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Startup_Partial_IsUntitledDirty_AndKeepsOriginal()
+    {
+        var fixture = NewStartupFixture();
+        var (doc, path, fingerprint) = WriteStartupDocumentWithSource();
+        SetupHost(fixture.Host, BindingKey, fingerprint, restored: false);
+
+        var resolution = fixture.Coordinator.BeginStartup(doc, path);
+        resolution.NeedsAsyncCompletion.Should().BeTrue();
+        var completion = await fixture.Coordinator.CompleteStartupRestoreAsync(null);
+
+        completion.Complete.Should().BeFalse();
+        completion.Message.Should().Be("用户取消资源选择");
+        fixture.Session.CurrentPath.Should().BeNull("Partial 必须进入 untitled");
+        fixture.Session.IsDirty.Should().BeTrue();
+        fixture.Coordinator.IsPartialRestore.Should().BeTrue();
+        fixture.Coordinator.CurrentDocument!.SessionBindings.Count.Should().Be(
+            1, "未恢复 binding 必须按 original 保留");
+        fixture.Coordinator.State.Should().Be(WorkspaceOperation.Idle);
+        fixture.Coordinator.StartupPendingForTest.Pending.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Startup_CommitFailure_DoesNotExposeRuntimeIds_AndStaysPartial()
+    {
+        var fixture = NewStartupFixture();
+        var (doc, path, fingerprint) = WriteStartupDocumentWithSource();
+        SetupHost(fixture.Host, BindingKey, fingerprint, restored: true);
+        fixture.Host.When(h => h.Commit(Arg.Any<WorkspaceStagedSession>()))
+            .Do(_ => throw new InvalidOperationException("swap failed"));
+
+        fixture.Coordinator.BeginStartup(doc, path);
+        var completion = await fixture.Coordinator.CompleteStartupRestoreAsync(null);
+
+        completion.Complete.Should().BeFalse();
+        fixture.Coordinator.IsPartialRestore.Should().BeTrue();
+        fixture.Codec.AppliedContexts.Should().ContainSingle(
+            "S2 骨架已应用一次；Commit 失败不得重放");
+        fixture.Session.IsDirty.Should().BeTrue();
+        fixture.Session.CurrentPath.Should().BeNull();
+        fixture.Coordinator.State.Should().Be(WorkspaceOperation.Idle);
+    }
+
+    /// <summary>在 workspace 同目录写一个真实 asc 并返回与内容匹配的指纹。</summary>
+    private static (WorkspaceDocument Doc, string Path, string Fingerprint)
+        WriteStartupDocumentWithSource()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        var path = Path.Combine(directory.FullName, "ws.pcworkspace.json");
+        var sourcePath = Path.Combine(directory.FullName, "a.asc");
+        File.WriteAllText(sourcePath, "startup payload");
+        var fingerprint = new Sha256WorkspaceContentHasher()
+            .ComputeAsync(sourcePath).GetAwaiter().GetResult();
+        fingerprint.Should().NotBeNull();
+        var doc = StartupDocWithOneRawBinding(fingerprint!);
+        var saved = new WorkspaceStore(new WorkspaceFileStore()).Save(doc, path);
+        saved.Ok.Should().BeTrue(saved.Message);
+        return (doc, path, fingerprint!);
+    }
+
+    private static WorkspaceDocument StartupDocWithOneRawBinding(string fingerprint)
+        => WorkspaceStartupDocuments.OneRawBinding() with
+        {
+            Resources = new JsonArray(new JsonObject
+            {
+                ["id"] = "r1", ["kind"] = "asc", ["path"] = "a.asc",
+                ["pathKind"] = "relative", ["fingerprint"] = fingerprint,
+            }),
+            SessionBindings = new JsonArray(new JsonObject
+            {
+                ["resourceId"] = "r1", ["viewInstance"] = "traceviewer",
+                ["sourceDomain"] = "TraceViewer",
+                ["persistedSourceId"] = WorkspaceStartupDocuments.PersistedSourceId,
+                ["sourceFingerprint"] = fingerprint,
+            }),
+        };
+
+    /// <summary>
+    /// restored=true 时 inspection 必须给出与 binding 指纹匹配的唯一候选，
+    /// planner 才会进入 Resolved；restored=false 用空候选，让目标变成 Partial。
+    /// </summary>
+    private static void SetupHost(
+        IWorkspaceRecoveryHost host, string bindingKey, string fingerprint, bool restored)
+    {
+        var candidates = restored
+            ? new Dictionary<string, IReadOnlyList<WorkspaceLocatorCandidate>>(
+                StringComparer.Ordinal)
+            {
+                [bindingKey] = [new WorkspaceLocatorCandidate("runtime-a", null, fingerprint, 0)],
+            }
+            : new Dictionary<string, IReadOnlyList<WorkspaceLocatorCandidate>>(
+                StringComparer.Ordinal);
+        host.InspectAsync(
+                Arg.Any<WorkspaceResourceParseResult>(), Arg.Any<string>(),
+                Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(new WorkspaceRecoveryInspection(
+                candidates,
+                new Dictionary<string, TraceSessionBundleDto>(),
+                new Dictionary<string, string>())));
+
+        host.StageAsync(
+                Arg.Any<WorkspaceRecoveryInspection>(), Arg.Any<WorkspaceRestorePlan>(),
+                Arg.Any<WorkspaceDecisionSet>(), Arg.Any<CancellationToken>())
+            .Returns(_ => Task.FromResult(BuildStaged(fingerprint, restored)));
+    }
+
+    private static WorkspaceStagedSession BuildStaged(string fingerprint, bool restored)
+    {
+        var binding = new WorkspaceSessionBinding(
+            "r1", "traceviewer", WorkspaceSourceDomain.TraceViewer, "TraceViewer",
+            WorkspaceStartupDocuments.PersistedSourceId, null, fingerprint,
+            null, null, null, null, new JsonObject());
+        return new WorkspaceStagedSession(
+            trace: null, replay: null, warnings: [],
+            bindings: [binding],
+            restoredResourceIds: restored ? ["r1"] : [],
+            restoredBindingKeys: restored ? [binding.Key] : [],
+            bindingRuntimeSourceIds: restored
+                ? new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    [binding.Key] = "runtime-a",
+                }
+                : new Dictionary<string, string>(StringComparer.Ordinal),
+            unresolvedBindingKeys: restored ? [] : [binding.Key]);
+    }
+
+    /// <summary>记录 Apply state/context 的 codec；Capture 原样返回 original state。</summary>
+    private sealed class StartupRecordingCodec : IWorkspaceViewStateCodec
+    {
+        public List<JsonNode> AppliedStates { get; } = [];
+        public List<WorkspaceViewStateContext> AppliedContexts { get; } = [];
+
+        public JsonNode Capture(
+            string instanceId, JsonNode originalState, WorkspaceViewStateContext context)
+            => originalState.DeepClone();
+
+        public void Apply(string instanceId, JsonNode state, WorkspaceViewStateContext context)
+        {
+            AppliedStates.Add(state.DeepClone());
+            AppliedContexts.Add(context);
+        }
+
+        public JsonNode RemapPersistedSourceIds(
+            JsonNode state, IReadOnlyDictionary<string, string> persistedSourceIdRemap)
+            => state.DeepClone();
     }
 }

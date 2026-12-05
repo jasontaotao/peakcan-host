@@ -33,6 +33,16 @@ public sealed record WorkspaceStartupResolution(
     IReadOnlyList<string> Warnings,
     string? Message);
 
+/// <summary>
+/// 启动续体（S3–S6）的最终结果。Complete 为 false 表示部分恢复：会话已进入
+/// untitled dirty，文档底座按 original 保留；Message 携带结构化失败原因。
+/// </summary>
+public sealed record WorkspaceStartupCompletion(
+    WorkspaceStartupOutcome Outcome,
+    bool Complete,
+    IReadOnlyList<string> Warnings,
+    string? Message);
+
 /// <summary>壳上报的活视图条目：实例 id、类型 id 与当前生命周期状态。</summary>
 public sealed record WorkspaceLiveView(
     string InstanceId, string TypeId, ViewInstanceState State);
@@ -240,6 +250,12 @@ public sealed class WorkspaceCoordinator
     private string? _startupPath;
     private bool _startupPending;
     private WorkspaceStartupOutcome _startupOutcome = WorkspaceStartupOutcome.None;
+
+    /// <summary>
+    /// S2 骨架/物化是否部分失败。BeginStartup 只放 warning 字符串；续体在 Finalize
+    /// 前必须与 staging 的恢复数量一起收敛进 _partialRestore（Complete 只看该字段）。
+    /// </summary>
+    private bool _startupSkeletonPartial;
 
     /// <summary>
     /// 骨架（文档布局、默认布局、空骨架）全部构建失败：当前停靠树不完整，
@@ -1566,6 +1582,7 @@ public sealed class WorkspaceCoordinator
         _startupPath = null;
         _startupPending = false;
         _startupOutcome = WorkspaceStartupOutcome.None;
+        _startupSkeletonPartial = false;
         _partialRestore = false;
 
         // S1：有资源时先同步解析；失败保持 NormalStartup（门闩不关、不应用坏文档）。
@@ -1606,6 +1623,8 @@ public sealed class WorkspaceCoordinator
         {
             List<string> warnings = [];
             var partial = RestoreDocument(document, token, out warnings);
+            // 续体 Finalize 前必须知道 S2 骨架/物化是否部分失败（warning 字符串不够）。
+            _startupSkeletonPartial = partial || token.IsCancelled;
             _currentDocument = document;
 
             if (document.Resources.Count == 0 && document.SessionBindings.Count == 0)
@@ -1659,6 +1678,295 @@ public sealed class WorkspaceCoordinator
         if (ReferenceEquals(_activeToken, token)) _activeToken = null;
         token.Dispose();
     }
+
+    /// <summary>
+    /// 启动续体（S3–S6）：资源预检 → 计划 → 决策 → staging → Commit → 安装
+    /// resolver → 重放 visible 视图 → 共用 Finalize。无 pending 时是幂等查询；
+    /// 取消/失败/部分恢复都必须结构化返回，不得吞异常。
+    /// </summary>
+    public async Task<WorkspaceStartupCompletion> CompleteStartupRestoreAsync(
+        Window? owner, CancellationToken ct = default)
+    {
+        if (!_startupPending || _startupDocument is not { } document || _startupPath is not { } path)
+            return new WorkspaceStartupCompletion(_startupOutcome, !_partialRestore, [], null);
+
+        var token = _activeToken ?? throw new InvalidOperationException(
+            "startup continuation without an active operation token");
+        var warnings = new List<string>();
+        WorkspaceStagedSession? staged = null;
+        var decisionsApplied = false;
+        var bindingKeyRemap = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        try
+        {
+            var parsed = WorkspaceResourceDocument.Parse(document);
+            var inspection = await _recoveryHost!.InspectAsync(parsed, path, token.LinkedToken)
+                .ConfigureAwait(true);
+            if (!await ContinueStartupAsync(token, ct).ConfigureAwait(true))
+                return StartupCancelled(token);
+
+            var plan = await WorkspaceRestorePlanner.PlanAsync(
+                    parsed, path, _contentHasher!, inspection.CandidatesByBindingKey,
+                    token.LinkedToken)
+                .ConfigureAwait(true);
+            warnings.AddRange(plan.Warnings);
+            if (!await ContinueStartupAsync(token, ct).ConfigureAwait(true))
+                return StartupCancelled(token);
+
+            State = WorkspaceOperation.Preparing;
+            staged = await _recoveryHost.StageAsync(
+                    inspection, plan, WorkspaceDecisionSet.Empty, token.LinkedToken)
+                .ConfigureAwait(true);
+            warnings.AddRange(staged.Warnings);
+            if (!await ContinueStartupAsync(token, ct).ConfigureAwait(true))
+            {
+                staged.Dispose();
+                staged = null;
+                return StartupCancelled(token);
+            }
+
+            if (plan.NeedsDecisions)
+            {
+                State = WorkspaceOperation.AwaitingResourceChoices;
+                var choice = AskResourceChoices(plan, owner);
+                if (choice.Cancelled)
+                {
+                    staged.Dispose();
+                    staged = null;
+                    return await FinalizeStartupPartialAsync(
+                        document, path, warnings, "用户取消资源选择", token).ConfigureAwait(true);
+                }
+
+                var decisions = new WorkspaceDecisionSet(choice.Resources, choice.Bindings);
+                var (migration, errors) = WorkspaceDecisionPlanner.Validate(
+                    plan, decisions, parsed.Bindings, _session.NewPersistedSourceId);
+                if (errors.Count > 0)
+                {
+                    staged.Dispose();
+                    staged = null;
+                    return await FinalizeStartupPartialAsync(
+                        document, path, warnings, errors[0], token).ConfigureAwait(true);
+                }
+
+                if (migration is not null || decisions.Resources.Count > 0
+                    || decisions.Bindings.Count > 0)
+                {
+                    // 重 stage 前先释放旧会话；异常时不得再 Dispose 一次。
+                    staged.Dispose();
+                    staged = null;
+                    staged = await _recoveryHost.StageAsync(
+                            inspection, plan, decisions, token.LinkedToken)
+                        .ConfigureAwait(true);
+                    warnings.AddRange(staged.Warnings);
+                    if (!await ContinueStartupAsync(token, ct).ConfigureAwait(true))
+                    {
+                        staged.Dispose();
+                        staged = null;
+                        return StartupCancelled(token);
+                    }
+                }
+
+                // UseAsNew：与 OpenAsync 同一段重写，保留每条 binding 的未知字段。
+                if (migration is { Bindings.Count: > 0 })
+                {
+                    bindingKeyRemap = migration.Bindings.ToDictionary(
+                        m => m.OldKey, m => m.Updated.Key, StringComparer.Ordinal);
+                    var updates = migration.Bindings.ToDictionary(
+                        m => m.OldKey, m => m.Updated, StringComparer.Ordinal);
+                    var migratedBindings = new JsonArray();
+                    foreach (var node in document.SessionBindings)
+                    {
+                        var key = BindingKeyOf(node);
+                        migratedBindings.Add(
+                            key is not null && updates.TryGetValue(key, out var updated)
+                                ? updated.ToJson()
+                                : node?.DeepClone());
+                    }
+
+                    document = document with { SessionBindings = migratedBindings };
+                    decisionsApplied = true;
+                }
+
+                if (decisions.Resources.Any(d => d.Kind
+                        is WorkspaceDecisionKind.Relocate or WorkspaceDecisionKind.UseNew))
+                {
+                    document = await ApplyResourceLocatorUpdatesAsync(
+                            document, decisions.Resources, path, token.LinkedToken)
+                        .ConfigureAwait(true);
+                    decisionsApplied = true;
+                }
+
+                if (decisions.Bindings.Any(d => !string.IsNullOrWhiteSpace(d.RuntimeSourceId)))
+                {
+                    document = ApplyBindingChoiceUpdates(document, decisions.Bindings);
+                    decisionsApplied = true;
+                }
+
+                State = WorkspaceOperation.Preparing;
+            }
+
+            // Commit/安装 resolver/重放/Finalize 是无 await 同步区：关闭请求不可能
+            // 插进中间（Task 8 的关闭协议依赖这一点）。
+            if (!ContinueStartupSynchronously(token))
+            {
+                staged.Dispose();
+                staged = null;
+                return StartupCancelled(token);
+            }
+
+            var restoredResourceIds = staged.RestoredResourceIds;
+            var restoredBindingKeys = staged.RestoredBindingKeys;
+            var sourceIdentity = staged.SourceIdentity;
+            var unresolvedKeys = staged.UnresolvedBindingKeys;
+            try
+            {
+                _recoveryHost!.Commit(staged);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "workspace startup commit failed");
+                staged.Dispose();
+                staged = null;
+                warnings.Add("CommitFailed");
+                return await FinalizeStartupPartialAsync(
+                    document, path, warnings, "资源提交失败", token).ConfigureAwait(true);
+            }
+
+            staged = null;
+            _sourceResolver = sourceIdentity.ToResolver();
+            _restoredResourceIds = restoredResourceIds.ToHashSet(StringComparer.Ordinal);
+            _restoredBindingKeys = restoredBindingKeys
+                .Select(key => bindingKeyRemap.GetValueOrDefault(key) ?? key)
+                .ToHashSet(StringComparer.Ordinal);
+            // staging 的 unresolved 记账使用迁移前的 key；先按 remap 查，再回退原 key。
+            _unresolvedPersistedSourceIds = unresolvedKeys
+                .Select(key => BindingPersistedIdOf(
+                        document, bindingKeyRemap.GetValueOrDefault(key) ?? key)
+                    ?? BindingPersistedIdOf(document, key))
+                .Where(id => id is not null).Select(id => id!)
+                .ToHashSet(StringComparer.Ordinal);
+
+            ReplayVisibleViews(document, token);
+
+            _session.EndRestore();
+            // Complete 只看 _partialRestore：S2 骨架结果、staging 真正恢复的数量与
+            // 明确未解析的 binding 在 Finalize 前一次性收敛（不得在方法开头提前置位）。
+            _partialRestore = _startupSkeletonPartial
+                || restoredResourceIds.Count < document.Resources.Count
+                || restoredBindingKeys.Count < document.SessionBindings.Count
+                || unresolvedKeys.Count > 0;
+            var finalized = FinalizeRestoredDocument(
+                document, _restoredResourceIds.ToList(), _restoredBindingKeys.ToList(),
+                bindingKeyRemap, decisionsApplied, startup: true, path, warnings);
+            _startupPending = false;
+            State = WorkspaceOperation.Idle;
+            ReleaseStartupToken(token);
+            return new WorkspaceStartupCompletion(
+                _startupOutcome, finalized.Complete, finalized.Warnings,
+                finalized.Complete ? null : "工作区仅部分恢复");
+        }
+        catch (OperationCanceledException)
+        {
+            staged?.Dispose();
+            return StartupCancelled(token);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "workspace startup restore failed");
+            staged?.Dispose();
+            return await FinalizeStartupPartialAsync(
+                document, path, warnings, ex.Message, token).ConfigureAwait(true);
+        }
+    }
+
+    /// <summary>
+    /// 启动续体的异步取消闸门。Task 7 不接关闭协议：只响应调用方 ct 与操作 token，
+    /// 关闭期间的“等待用户决策”由 Task 8 扩展。
+    /// </summary>
+    private static Task<bool> ContinueStartupAsync(
+        WorkspaceOperationToken token, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        return Task.FromResult(!token.IsCancelled);
+    }
+
+    /// <summary>无 await 的 Commit/重放/Finalize 区只能检查 token（关闭请求无法插入）。</summary>
+    private static bool ContinueStartupSynchronously(WorkspaceOperationToken token)
+        => !token.IsCancelled;
+
+    /// <summary>取消终态：退出外层恢复作用域、复位 pending/State 并释放启动 token。</summary>
+    private WorkspaceStartupCompletion StartupCancelled(WorkspaceOperationToken token)
+    {
+        _session.EndRestore();
+        _startupPending = false;
+        State = WorkspaceOperation.Idle;
+        ReleaseStartupToken(token);
+        return new WorkspaceStartupCompletion(
+            _startupOutcome, false, ["StartupCancelled"], "启动恢复已取消");
+    }
+
+    /// <summary>
+    /// 部分恢复终态：保留文档底座（未恢复项按 original 保留）并进入 untitled dirty；
+    /// 壳层必须清空旧身份，绝不暴露半恢复的路径。
+    /// </summary>
+    private Task<WorkspaceStartupCompletion> FinalizeStartupPartialAsync(
+        WorkspaceDocument document, string path, List<string> warnings, string message,
+        WorkspaceOperationToken token)
+    {
+        _ = path;
+        _session.EndRestore();
+        _currentDocument = document;
+        _restoredResourceIds.Clear();
+        _restoredBindingKeys.Clear();
+        _sourceResolver = WorkspaceSourceIdentityResolver.Empty;
+        _unresolvedPersistedSourceIds.Clear();
+        // 未恢复项必须按 original 保留；commit 失败时不得把回滚掉的 runtime id 写进 overlay。
+        CaptureOverlayOriginal(document);
+        _session.BeginPartialSwitch();
+        _partialRestore = true;
+        _startupPending = false;
+        State = WorkspaceOperation.Idle;
+        ReleaseStartupToken(token);
+        WorkspacePathCommitted?.Invoke(null);
+        return Task.FromResult(new WorkspaceStartupCompletion(
+            WorkspaceStartupOutcome.Applied, false,
+            warnings.Concat(["StartupPartialRestore"]).ToList(), message));
+    }
+
+    /// <summary>
+    /// S5：Commit 成功后重新对 visible 且声明 codec 的视图应用一次 state，
+    /// 让 codec 拿到刚安装的打开侧身份。hidden 视图不重放；单视图失败只 pin
+    /// 原 state 并记失败实例，绝不打断启动。
+    /// </summary>
+    private void ReplayVisibleViews(WorkspaceDocument document, WorkspaceOperationToken token)
+    {
+        if (token.IsCancelled) return;
+        foreach (var view in document.Views.Where(v =>
+                     v.Lifecycle == WorkspaceLifecycle.Visible))
+        {
+            if (!_codecs.TryGet(view.TypeId, out var codec) || codec is null) continue;
+            try
+            {
+                codec.Apply(view.InstanceId, view.State.DeepClone(), BuildViewStateContext());
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(
+                    ex, "workspace startup replay failed for {Instance}", view.InstanceId);
+                _failedViewInstances.Add(view.InstanceId);
+                _pinnedViewStates[view.InstanceId] = view.State.DeepClone();
+            }
+        }
+    }
+
+    /// <summary>按 binding key 从工作文档读 persistedSourceId；条目不存在返回 null。</summary>
+    private static string? BindingPersistedIdOf(WorkspaceDocument document, string bindingKey)
+        => document.SessionBindings.OfType<JsonObject>()
+            .FirstOrDefault(node => BindingKeyOf(node) == bindingKey) is { } obj
+            && obj["persistedSourceId"] is JsonValue value
+            && value.TryGetValue<string>(out var persisted)
+                ? persisted
+                : null;
 
     /// <summary>
     /// 重置当前布局：把 live 布局恢复成当前工作区文档里保存的 dockTree。
