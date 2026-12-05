@@ -1604,6 +1604,10 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
             // 而不是在根面板新建窗格（那样停靠位置就丢了）。
             RestoreSkeletonSlot(viewTypeId);
 
+            // Task 15 / Ruling P24：只有真正的首次物化（或移除后重建）才通知协调器
+            // 重放文档 state；Hidden→Visible 是唤回已有 VM，不得覆盖实时视口。
+            var before = _viewController.StateOf(viewTypeId);
+
             try
             {
                 // 与旧菜单一致：重新勾选只恢复可见，不抢当前焦点，所以走 Materialize
@@ -1618,6 +1622,9 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
 
             // 重新挂载的视图不在原骨架里：补标题、脏标记桥与激活订阅。
             if (DataContext is AppShellViewModel shell) WireDockSkeleton(shell);
+
+            if (before is ViewInstanceState.NotCreated or ViewInstanceState.Removed)
+                WorkspaceCoordinator?.OnViewMaterialized(viewTypeId);
             return;
         }
 
@@ -1963,6 +1970,10 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
             // 挂 EnsureInstanceWiring 的话，恢复出来的 trace#2 点开后没有发布者，
             // 在它里面选中帧不会广播，2b 的 Trace→Signal 定位对它静默失效。
             EnsureInstanceWiring(viewInstanceId);
+            // Task 15 / Ruling P24：只有首次物化（NotCreated/Removed/Failed 重试）
+            // 才由生产壳通知协调器重放文档 state。Hidden/Visible 是唤回已有实例，
+            // 重放会用文档 state 覆盖用户实时视口。必须用解析后的 instanceId。
+            if (!existedBefore) WorkspaceCoordinator?.OnViewMaterialized(viewInstanceId);
             // 2c §3.5：激活成功后上报活动 Trace 实例，快捷键据此分派。
             ReportActiveTraceInstance(viewInstanceId);
             // 6b：菜单/代码路径激活录制视图后，工具栏镜像必须跟上。

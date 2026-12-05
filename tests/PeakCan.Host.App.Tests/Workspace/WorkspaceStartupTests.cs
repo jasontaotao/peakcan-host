@@ -204,6 +204,26 @@ public sealed class WorkspaceStartupTests
             .Which["saved"]!.GetValue<int>().Should().Be(2);
     }
 
+    [Fact]
+    public void Repeated_Materialize_Event_Does_Not_Reuse_RemovedState_Cache()
+    {
+        // Remove 缓存是一次性的：成功应用后再次收到事件必须回落到文档 state，
+        // 防止误发事件用旧缓存覆盖实时视口。
+        var (coordinator, shell, codec) = NewCoordinatorWithRecordingCodec();
+        var document = DocumentWithVisibleViewer("""{"saved":2}""");
+        coordinator.SetCurrentDocumentForTest(document, @"C:\ws\ws.pcworkspace.json");
+        codec.CaptureResult = JsonNode.Parse("""{"last":3}""")!;
+
+        shell.CloseView("traceviewer"); // 缓存 {"last":3}
+        shell.RaiseViewMaterialized("traceviewer");
+        shell.RaiseViewMaterialized("traceviewer");
+
+        codec.AppliedStates.Should().HaveCount(2);
+        codec.AppliedStates[0]["last"]!.GetValue<int>().Should().Be(3);
+        codec.AppliedStates[1]["saved"]!.GetValue<int>().Should().Be(
+            2, "缓存已消费；后续事件必须使用当前文档 state");
+    }
+
     /// <summary>Task 15 夹具：注册 traceviewer recording codec 的协调器。</summary>
     private static (WorkspaceCoordinator Coordinator, TestWorkspaceShellAdapter Shell,
         StartupRecordingCodec Codec) NewCoordinatorWithRecordingCodec()

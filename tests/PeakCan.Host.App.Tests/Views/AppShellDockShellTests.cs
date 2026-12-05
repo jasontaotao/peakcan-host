@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.IO;
 using System.Linq;
+using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -30,6 +31,7 @@ using PeakCan.HIL.Core.HIL;
 using PeakCan.Host.App.Tests.Collections;
 using PeakCan.Host.App.Tests.Services;
 using PeakCan.Host.App.Tests.ViewModels;
+using PeakCan.Host.App.Tests.Workspace;
 using PeakCan.Host.App.ViewModels;
 using PeakCan.Host.App.Models.Bench;
 using PeakCan.Host.App.Tests.ViewModels.Bench;
@@ -324,7 +326,8 @@ public sealed class AppShellDockShellTests
     internal static AppShell NewShell(LayoutStateStore store, AppShellViewModel? vm = null,
         bool withAiView = false, UdsLogAnalysisViewModel? udsLogAnalysis = null,
         XcpViewModel? xcpVm = null, HilViewModel? hilVm = null,
-        HilPanelStateStore? hilPanelStateStore = null)
+        HilPanelStateStore? hilPanelStateStore = null,
+        WorkspaceRuntimeServices? workspaceRuntime = null)
     {
         var shellVm = vm ?? AppShellViewModelTests.NewVm(
             xcpVm: xcpVm, hilVm: hilVm, hilPanelStateStore: hilPanelStateStore);
@@ -346,6 +349,15 @@ public sealed class AppShellDockShellTests
                 secOcJoiner: null, hub, shellVm.TraceViewModel),
             // 4e-4：离线报告源生命周期测试需要壳与目录拿到同一个 LogAnalysis。
             UdsLogAnalysis = udsLogAnalysis,
+            WorkspaceRuntime = workspaceRuntime,
+            // 带工作区运行时时，Close/启动导入会走真实三向/导入提示；统一注入
+            // 脚本化替身，绝不弹真实对话框。
+            WorkspaceClosePromptForTest = workspaceRuntime is null
+                ? null
+                : new ScriptedClosePrompt(WorkspaceCloseChoice.Discard),
+            WorkspaceImportPromptForTest = workspaceRuntime is null
+                ? null
+                : new SkipImportPrompt(),
         };
     }
 
@@ -2762,6 +2774,141 @@ public sealed class AppShellDockShellTests
                 shell.Close();
             }
         });
+    }
+
+    // ---- Task 15 / Ruling P24：hidden 延迟物化的生产事件源 ----
+
+    [Fact]
+    public void Hidden_View_Menu_First_Open_Applies_State_Once()
+    {
+        // 菜单勾选（OnMainTabVisibilityChanged → controller.Materialize）是 hidden
+        // 视图真正的重开路径；首次物化必须由生产壳事件驱动一次 Apply。
+        RunSta(() =>
+        {
+            var codec = new RecordingViewStateCodec();
+            var shell = NewShell(NewStore(), workspaceRuntime: NewWorkspaceRuntime(codec));
+            try
+            {
+                ShowShell(shell);
+                shell.WorkspaceCoordinator!.SetCurrentDocumentForTest(
+                    HiddenViewDocument(), @"C:\ws\ws.pcworkspace.json");
+                var vm = (AppShellViewModel)shell.DataContext!;
+
+                vm.ShowDbcTab = false; // 先收起默认骨架（dbc 尚未物化）
+                vm.ShowDbcTab = true;  // 菜单勾选 = 用户重开 hidden 视图
+                Pump();
+
+                codec.AppliedStates.Should().ContainSingle(
+                    "首次从菜单物化 hidden 视图必须恰好重放一次 state");
+                codec.AppliedStates[0]["saved"]!.GetValue<int>().Should().Be(1);
+            }
+            finally { shell.Close(); }
+        });
+    }
+
+    [Fact]
+    public void Hidden_View_First_Activation_Applies_State_Once()
+    {
+        // 激活路径（TryActivateMainView）同样是 hidden 视图的首次物化入口。
+        RunSta(() =>
+        {
+            var codec = new RecordingViewStateCodec();
+            var shell = NewShell(NewStore(), workspaceRuntime: NewWorkspaceRuntime(codec));
+            try
+            {
+                ShowShell(shell);
+                shell.WorkspaceCoordinator!.SetCurrentDocumentForTest(
+                    HiddenViewDocument(), @"C:\ws\ws.pcworkspace.json");
+
+                ((IViewPresenter)shell).TryPresent("dbc").Should().BeTrue();
+                Pump();
+
+                codec.AppliedStates.Should().ContainSingle(
+                    "首次激活 hidden 视图必须恰好重放一次 state");
+                codec.AppliedStates[0]["saved"]!.GetValue<int>().Should().Be(1);
+            }
+            finally { shell.Close(); }
+        });
+    }
+
+    [Fact]
+    public void Hidden_Then_Shown_Existing_Instance_Does_Not_Reapply()
+    {
+        // Hidden→Visible 只是唤回已有 VM，不得用文档 state 覆盖用户当前的实时视口。
+        RunSta(() =>
+        {
+            var codec = new RecordingViewStateCodec();
+            var shell = NewShell(NewStore(), workspaceRuntime: NewWorkspaceRuntime(codec));
+            try
+            {
+                ShowShell(shell);
+                shell.WorkspaceCoordinator!.SetCurrentDocumentForTest(
+                    HiddenViewDocument(), @"C:\ws\ws.pcworkspace.json");
+                var vm = (AppShellViewModel)shell.DataContext!;
+
+                ((IViewPresenter)shell).TryPresent("dbc").Should().BeTrue();
+                codec.AppliedStates.Should().ContainSingle("首次激活先应用一次");
+
+                vm.ShowDbcTab = false; // Visible → Hidden，实例保留
+                vm.ShowDbcTab = true;  // Hidden → Visible，唤回已有实例
+                Pump();
+
+                codec.AppliedStates.Should().ContainSingle(
+                    "唤回已有实例不得再次 Apply，否则会用文档 state 覆盖实时视口");
+            }
+            finally { shell.Close(); }
+        });
+    }
+
+    /// <summary>带工作区运行时并注册 dbc codec 的测试壳（codec 注入到协调器）。</summary>
+    private static WorkspaceRuntimeServices NewWorkspaceRuntime(RecordingViewStateCodec codec)
+    {
+        var codecs = new WorkspaceViewStateCodecRegistry();
+        codecs.Register("dbc", codec);
+        var dir = Directory.CreateTempSubdirectory().FullName;
+        var paths = new WorkspacePaths(
+            Path.Combine(dir, "default.pcworkspace.json"),
+            Path.Combine(dir, "recent.json"),
+            Path.Combine(dir, "import.json"),
+            Path.Combine(dir, "layout.json"),
+            Path.Combine(dir, "window-state.json"));
+        return new WorkspaceRuntimeServices(
+            new WorkspaceStore(new WorkspaceFileStore()), paths,
+            new WorkspaceRecentStore(paths.Recent), codecs,
+            NullLogger<WorkspaceCoordinator>.Instance);
+    }
+
+    /// <summary>hidden dbc 视图 + 文档 state {"saved":1}；布局不引用任何视图。</summary>
+    private static WorkspaceDocument HiddenViewDocument() => new(
+        1, "menu-hidden", null,
+        [new WorkspaceViewEntry("dbc", "dbc", WorkspaceLifecycle.Hidden,
+            JsonNode.Parse("""{"saved":1}""")!, null)],
+        new WorkspaceDockTree(null, null, [], null), null,
+        new JsonArray(), new JsonArray(), null, null,
+        new JsonArray(), new JsonObject(), null, null);
+
+    /// <summary>记录 Apply state 的 codec；Capture 原样返回原 state。</summary>
+    private sealed class RecordingViewStateCodec : IWorkspaceViewStateCodec
+    {
+        public List<JsonNode> AppliedStates { get; } = [];
+
+        public JsonNode Capture(
+            string instanceId, JsonNode originalState, WorkspaceViewStateContext context)
+            => originalState.DeepClone();
+
+        public void Apply(string instanceId, JsonNode state, WorkspaceViewStateContext context)
+            => AppliedStates.Add(state.DeepClone());
+
+        public JsonNode RemapPersistedSourceIds(
+            JsonNode state, IReadOnlyDictionary<string, string> persistedSourceIdRemap)
+            => state.DeepClone();
+    }
+
+    /// <summary>启动导入询问固定 Skip，避免工作区壳弹真实对话框。</summary>
+    private sealed class SkipImportPrompt : IWorkspaceImportPrompt
+    {
+        public WorkspaceImportPromptChoice Ask(string title, string message, Window? owner)
+            => WorkspaceImportPromptChoice.Skip;
     }
 
     private static LayoutPanel? FindTwoChildHorizontalPanel(ILayoutElement? node)

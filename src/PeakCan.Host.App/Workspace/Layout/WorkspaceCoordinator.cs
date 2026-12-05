@@ -2860,6 +2860,9 @@ public sealed class WorkspaceCoordinator
         try
         {
             codec.Apply(instanceId, state.DeepClone(), BuildViewStateContext());
+            // 缓存是一次性的：已成功应用到 live 实例后，后续任何误发事件都必须
+            // 回落到当前文档 state，不得再用旧缓存覆盖实时视口。
+            _removedViewStates.Remove(instanceId);
         }
         catch (Exception ex)
         {
