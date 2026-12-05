@@ -3051,6 +3051,18 @@ public sealed class WorkspaceCoordinatorTests
         fixture.Codec.AppliedStates.Should().ContainSingle().Which["remapped"]!
             .GetValue<bool>().Should().BeTrue(
                 "visible 视图的 Apply 必须看到 remap 后的 state");
+        var context = fixture.Codec.AppliedContexts.Single();
+        context.Sources.ToRuntimeSourceId(
+            WorkspaceSourceDomain.TraceViewer, "traceviewer", migrated)
+            .Should().Be("runtime-new",
+                "resolver 的 persisted 侧必须换成迁移后的新 id");
+        context.Sources.ToPersistedSourceId(
+            WorkspaceSourceDomain.TraceViewer, "traceviewer", "runtime-new")
+            .Should().Be(migrated,
+                "捕获必须写回新 id，不得把旧身份又写进文档");
+        context.Sources.ToRuntimeSourceId(
+            WorkspaceSourceDomain.TraceViewer, "traceviewer", oldPersisted)
+            .Should().BeNull("UseAsNew 后旧身份不得继续解析");
     }
 
     [Fact]

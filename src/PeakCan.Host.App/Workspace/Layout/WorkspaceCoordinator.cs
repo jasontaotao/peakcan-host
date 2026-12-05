@@ -1262,7 +1262,13 @@ public sealed class WorkspaceCoordinator
                 // resolver 只在 Commit 成功后安装；未恢复 binding 的 persisted id
                 // 进未解决集合。UseAsNew 后 staging 记账仍是旧 key，必须先走
                 // bindingKeyRemap；查不到时回退原 key（防御异常/旧文档路径）。
-                _sourceResolver = stagedSourceIdentity.ToResolver();
+                // staging identity 也是迁移前 binding 构造的，必须把 persisted 侧
+                // 改成新 id 再安装，否则新 id 文档/视图无法被 resolver 反查，捕获也
+                // 会把旧 id 写回。view remap 失败时保留旧身份以匹配未改写的 state。
+                var identity = !remapFailed && persistedIdRemap is { Count: > 0 }
+                    ? stagedSourceIdentity.RemapPersisted(persistedIdRemap)
+                    : stagedSourceIdentity;
+                _sourceResolver = identity.ToResolver();
                 _unresolvedPersistedSourceIds = stagedUnresolvedKeys
                     .Select(key => WorkingBindingByKey(
                             workingDocument, bindingKeyRemap?.GetValueOrDefault(key) ?? key)

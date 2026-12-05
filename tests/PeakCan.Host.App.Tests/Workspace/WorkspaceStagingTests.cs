@@ -425,6 +425,52 @@ public sealed class WorkspaceStagingTests : IDisposable
     }
 
     [Fact]
+    public void SourceIdentityMap_RemapPersisted_Rewrites_BothDirections()
+    {
+        var first = NewBinding("r1", WorkspaceSourceDomain.TraceViewer, "src:old1");
+        var second = NewBinding("r2", WorkspaceSourceDomain.TraceViewer, "src:old2");
+        var map = WorkspaceSourceIdentityMap.FromBindingRuntimeMap(
+            [first, second],
+            new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                [first.Key] = "runtime-x",
+                [second.Key] = "runtime-y",
+            });
+
+        var remapped = map.RemapPersisted(
+            new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["src:old1"] = "src:new1",
+                ["src:old2"] = "src:new2",
+            });
+
+        remapped.PersistedToRuntime[
+            WorkspaceSourceIdentityResolver.CompositeKey(
+                WorkspaceSourceDomain.TraceViewer, "v", "src:new1")]
+            .Should().Be("runtime-x");
+        remapped.RuntimeToPersisted[
+            WorkspaceSourceIdentityResolver.CompositeKey(
+                WorkspaceSourceDomain.TraceViewer, "v", "runtime-x")]
+            .Should().Be("src:new1", "resolver 的 runtime→persisted 也必须换到新 id");
+        remapped.PersistedToRuntime.Should().NotContainKey(
+            WorkspaceSourceIdentityResolver.CompositeKey(
+                WorkspaceSourceDomain.TraceViewer, "v", "src:old1"),
+            "UseAsNew 后旧 persisted id 不再是 resolver 的身份");
+
+        map.RemapPersisted(new Dictionary<string, string>())
+            .Should().BeSameAs(map, "无 UseAsNew 时身份映射必须原样保留");
+
+        Action collision = () => map.RemapPersisted(
+            new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["src:old1"] = "src:new",
+                ["src:old2"] = "src:new",
+            });
+        collision.Should().Throw<InvalidOperationException>(
+            "remap 后同一 persisted id 对应多个 runtime 仍是一对多");
+    }
+
+    [Fact]
     public async Task Commit_Stage_Performs_Zero_Load_Calls()
     {
         var asc = Asc("a.asc");
