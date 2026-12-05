@@ -3296,6 +3296,120 @@ public sealed class WorkspaceCoordinatorTests
             .Should().BeNull("ApplyStartup 必须先清空上一工作区的 resolver");
     }
 
+    // ---------- Task 5：共享 Finalize 记账 ----------
+
+    /// <summary>1 个 raw 资源 + 1 个 TraceViewer binding，且视图带可辨识原始 state。</summary>
+    private static WorkspaceDocument DocumentWithResourcesAndState()
+    {
+        var document = WorkspaceStartupDocuments.OneRawBinding();
+        return document with
+        {
+            Views =
+            [
+                document.Views[0] with
+                {
+                    State = JsonNode.Parse(
+                        $$"""{"sourceId":"{{WorkspaceStartupDocuments.PersistedSourceId}}"}""")!,
+                },
+            ],
+        };
+    }
+
+    /// <summary>
+    /// Task 5 局部夹具：traceviewer recording codec（Capture 返回 originalState）。
+    /// <see cref="RaiseApplied"/> 由壳的 MaterializeHandler 调用，记录物化即应用。
+    /// </summary>
+    private sealed class RecordingCodecRegistry
+    {
+        public WorkspaceViewStateCodecRegistry Registry { get; } = new();
+
+        public List<string> Applied { get; } = [];
+
+        public RecordingCodecRegistry()
+            => Registry.Register("traceviewer", new Codec());
+
+        public void RaiseApplied(string instanceId) => Applied.Add(instanceId);
+
+        private sealed class Codec : IWorkspaceViewStateCodec
+        {
+            public JsonNode Capture(
+                string instanceId, JsonNode originalState, WorkspaceViewStateContext context)
+                => originalState.DeepClone();
+
+            public void Apply(
+                string instanceId, JsonNode state, WorkspaceViewStateContext context)
+            {
+            }
+
+            public JsonNode RemapPersistedSourceIds(
+                JsonNode state, IReadOnlyDictionary<string, string> persistedSourceIdRemap)
+                => state.DeepClone();
+        }
+    }
+
+    [Fact]
+    public async Task Open_Uses_Shared_Finalize_Bookkeeping()
+    {
+        var fixture = NewCoordinatorWithRecovery();
+        var source = WriteDocument(DocumentWithResourcesAndState());
+        var codecs = new RecordingCodecRegistry();
+        var coordinator = fixture.Coordinator.WithCodecs(codecs.Registry);
+        string? committedPath = null;
+        coordinator.WorkspacePathCommitted += p => committedPath = p;
+        fixture.Shell.MaterializeHandler = id => codecs.RaiseApplied(id);
+        fixture.Host.StageAsync(
+                Arg.Any<WorkspaceRecoveryInspection>(),
+                Arg.Any<WorkspaceRestorePlan>(), Arg.Any<WorkspaceDecisionSet>(),
+                Arg.Any<CancellationToken>())
+            .Returns(_ => StagedWithBinding(
+                WorkspaceSourceDomain.TraceViewer,
+                WorkspaceStartupDocuments.PersistedSourceId,
+                "runtime-finalize", "traceviewer"));
+
+        var result = await coordinator.OpenAsync(source, null);
+
+        result.Ok.Should().BeTrue(result.Message);
+        committedPath.Should().Be(source, "壳身份只由 Finalize 统一提交");
+        fixture.Session.CurrentPath.Should().Be(source);
+        fixture.Session.IsDirty.Should().BeFalse("无资源决策写回时完整成功必须 clean");
+        codecs.Applied.Should().Contain("traceviewer");
+    }
+
+    [Fact]
+    public async Task Open_Partial_Finalize_Commits_No_Path()
+    {
+        var fixture = NewCoordinatorWithRecovery();
+        var source = WriteDocument(DocumentWithResourcesAndState());
+        var coordinator = fixture.Coordinator.WithCodecs(new RecordingCodecRegistry().Registry);
+        string? committedPath = "sentinel";
+        var commits = 0;
+        coordinator.WorkspacePathCommitted += p =>
+        {
+            commits++;
+            committedPath = p;
+        };
+        fixture.Shell.MaterializeHandler =
+            _ => throw new InvalidOperationException("materialize boom");
+        fixture.Host.StageAsync(
+                Arg.Any<WorkspaceRecoveryInspection>(),
+                Arg.Any<WorkspaceRestorePlan>(), Arg.Any<WorkspaceDecisionSet>(),
+                Arg.Any<CancellationToken>())
+            .Returns(_ => StagedWithBinding(
+                WorkspaceSourceDomain.TraceViewer,
+                WorkspaceStartupDocuments.PersistedSourceId,
+                "runtime-finalize", "traceviewer"));
+
+        var result = await coordinator.OpenAsync(source, null);
+
+        result.Ok.Should().BeFalse();
+        result.Message.Should().Contain("部分恢复");
+        commits.Should().Be(1);
+        committedPath.Should().BeNull("部分恢复只能提交无标题身份");
+        fixture.Session.CurrentPath.Should().BeNull();
+        fixture.Session.IsDirty.Should().BeTrue();
+        coordinator.IsPartialRestore.Should().BeTrue();
+    }
+
     private sealed class ScriptedBindingChoicePrompt(string runtimeSourceId)
         : IWorkspaceResourceChoicePrompt
     {

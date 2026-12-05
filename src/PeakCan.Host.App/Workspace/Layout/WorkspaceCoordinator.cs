@@ -237,6 +237,13 @@ public sealed class WorkspaceCoordinator
         public bool Committed { get; set; }
     }
 
+    /// <summary>
+    /// 恢复记账的最终结果：<see cref="Complete"/> 为 false 表示部分恢复（未命名脏状态）；
+    /// <see cref="DecisionDirty"/> 表示本次恢复有资源决策写回文档，Complete 也必须保持脏。
+    /// </summary>
+    private sealed record FinalizeOutcome(
+        bool Complete, bool DecisionDirty, List<string> Warnings);
+
     private readonly Dictionary<string, JsonNode> _pinnedViewStates = new(StringComparer.Ordinal);
     private readonly HashSet<string> _failedViewInstances = new(StringComparer.Ordinal);
 
@@ -296,6 +303,12 @@ public sealed class WorkspaceCoordinator
     }
 
     public WorkspaceOperation State { get; private set; } = WorkspaceOperation.Idle;
+
+    /// <summary>
+    /// 工作区身份提交：完整恢复成功时带新路径；部分恢复（含拆除后取消）用 null
+    /// 通知壳层清空身份。壳层只允许在这一个通知点更新当前工作区路径。
+    /// </summary>
+    public event Action<string?>? WorkspacePathCommitted;
 
     public WorkspaceSession Session => _session;
 
@@ -1310,28 +1323,21 @@ public sealed class WorkspaceCoordinator
             if (generation != _generation)
                 return CancelledOpen(warnings);
 
-            // 拆除后 token 取消无法回滚旧身份：按“部分恢复”诚实上报，绝不伪装成未发生切换。
-            if (partial || token.IsCancelled)
-            {
-                _partialRestore = true;
-                _currentDocument = workingDocument;
-                _session.BeginPartialSwitch();
-                CaptureOverlayOriginal(workingDocument);
+            // Finalize 以该字段作为 Complete 输入：teardown 点先置 true，恢复结果
+            // （含拆除后 token 取消，无法回滚旧身份）出来后在这里收敛为最终值。
+            _partialRestore = partial || token.IsCancelled;
+            var finalized = FinalizeRestoredDocument(
+                workingDocument,
+                _restoredResourceIds.ToList(),
+                _restoredBindingKeys.ToList(),
+                bindingKeyRemap,
+                decisionsApplied: migrationApplied || locatorApplied || bindingChoiceApplied,
+                startup: false, path, warnings);
+            if (!finalized.Complete)
                 return new WorkspaceOpenResult(false, null,
                     "工作区仅部分恢复；已进入未命名脏状态，保存将以当前 live 布局为准",
-                    warnings, null);
-            }
-
-            _currentDocument = workingDocument;
-            _partialRestore = false;
-            _session.SetWorkspace(path);
-            // UseAsNew 迁移或 UseNew/Relocate locator 更新改变了文件内容，成功打开后
-            // 必须保持脏：下一次保存才落盘。放在身份 commit 之后、且只在确有变更时
-            // 调用一次（teardown 失败不置脏）。
-            if (migrationApplied || locatorApplied || bindingChoiceApplied) _session.MarkDirty();
-            RecordRecent(path);
-            CaptureOverlayOriginal(workingDocument);
-            return new WorkspaceOpenResult(true, null, null, warnings, path);
+                    finalized.Warnings, null);
+            return new WorkspaceOpenResult(true, null, null, finalized.Warnings, path);
         }
         finally
         {
@@ -1344,6 +1350,65 @@ public sealed class WorkspaceCoordinator
 
             token.Dispose();
         }
+    }
+
+    /// <summary>
+    /// 打开与启动恢复共用的最终记账（spec §3.4）。调用方负责 Commit 与 resolver
+    /// 安装，并在调用前把本次恢复是否完整收敛进 <see cref="_partialRestore"/>
+    /// （teardown 点先置 true，恢复结果出来后写最终值）；本方法据它决定终态。
+    /// 内部顺序固定：restored 集合落账与 restore-aware overlay → 新文档底座 →
+    /// 会话身份/脏标记 → recent 与壳身份事件。
+    /// </summary>
+    private FinalizeOutcome FinalizeRestoredDocument(
+        WorkspaceDocument document,
+        IReadOnlyList<string> restoredResourceIds,
+        IReadOnlyList<string> restoredBindingKeys,
+        IReadOnlyDictionary<string, string>? bindingKeyRemap,
+        bool decisionsApplied,
+        bool startup,
+        string path,
+        List<string> warnings)
+    {
+        // startup 的 Outcome/门闩由启动状态机自己维护；recent/身份事件与用户 Open
+        // 语义相同，这里不重复记账，参数保留给共享契约。
+        _ = startup;
+
+        var complete = !_partialRestore;
+
+        // 1. 最终 restored 集合落账按 UseAsNew 重映射。调用方传入的 key 可能已是
+        //    迁移后的值，重复映射是无操作；overlay 只为未恢复项保留 Original。
+        _restoredResourceIds = restoredResourceIds.ToHashSet(StringComparer.Ordinal);
+        _restoredBindingKeys = restoredBindingKeys
+            .Select(key => bindingKeyRemap?.GetValueOrDefault(key) ?? key)
+            .ToHashSet(StringComparer.Ordinal);
+        CaptureOverlayOriginal(document, _restoredResourceIds, _restoredBindingKeys);
+
+        // 2. 新文档底座。部分恢复同样保留文档：保存以 live 投影 + 未恢复项原文为准。
+        _currentDocument = document;
+
+        if (complete)
+        {
+            // 3. 完整恢复：文件身份接管、脏标记归零；决策写回改变过文件内容时保持脏。
+            _partialRestore = false;
+            _session.SetWorkspace(path);
+            if (decisionsApplied) _session.MarkDirty();
+
+            // 5. 只有完整成功才写 recent 并提交壳身份。
+            RecordRecent(path);
+            WorkspacePathCommitted?.Invoke(path);
+        }
+        else
+        {
+            // 4. 部分恢复：拆除后无法回滚，进入未命名脏状态并以 live 布局保存。
+            _partialRestore = true;
+            _session.BeginPartialSwitch();
+
+            // 5. 壳层必须清空旧身份，绝不暴露半恢复的路径。
+            WorkspacePathCommitted?.Invoke(null);
+        }
+
+        // 6. Complete: !partial；DecisionDirty 供后续启动/壳层判定决策是否已写回。
+        return new FinalizeOutcome(complete, decisionsApplied, warnings);
     }
 
     /// <summary>
@@ -2274,16 +2339,23 @@ public sealed class WorkspaceCoordinator
 
     /// <summary>
     /// Open 成功后捕获原始底座；Live 项由保存投影在 Save 时生成。解析失败只记录：
-    /// _currentDocument 仍是权威底座，同步保存不会因此丢项。
+    /// _currentDocument 仍是权威底座，同步保存不会因此丢项。显式传入 restored 集合时
+    /// 按该集合过滤（Finalize 的最终记账）；未传时沿用协调器当前记账。
     /// </summary>
-    private void CaptureOverlayOriginal(WorkspaceDocument document)
+    private void CaptureOverlayOriginal(
+        WorkspaceDocument document,
+        IReadOnlySet<string>? restoredResourceIds = null,
+        IReadOnlySet<string>? restoredBindingKeys = null)
     {
         if (document.Resources.Count == 0 && document.SessionBindings.Count == 0) return;
         try
         {
             var parsed = WorkspaceResourceDocument.Parse(document);
             if (parsed.Errors.Count == 0)
-                _overlay.CaptureOriginal(parsed, _restoredResourceIds, _restoredBindingKeys);
+                _overlay.CaptureOriginal(
+                    parsed,
+                    restoredResourceIds ?? _restoredResourceIds,
+                    restoredBindingKeys ?? _restoredBindingKeys);
         }
         catch (Exception ex)
         {
