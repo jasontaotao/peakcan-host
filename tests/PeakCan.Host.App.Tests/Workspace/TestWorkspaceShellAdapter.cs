@@ -329,3 +329,26 @@ internal static class WorkspaceTestData
         1, "", null, [], new WorkspaceDockTree(null, null, [], null), null,
         new JsonArray(), new JsonArray(), null, null, new JsonArray(), new JsonObject(), null, null);
 }
+
+/// <summary>
+/// 9c 打开/启动资源恢复测试共用的文档夹具。
+/// persistedSourceId 必须是 <c>src:</c> + 小写 UUID（WorkspaceFingerprint 口径），
+/// 不能使用 "src:a" 这类简写。
+/// </summary>
+internal static class WorkspaceStartupDocuments
+{
+    public const string PersistedSourceId = "src:11111111-1111-1111-1111-111111111111";
+
+    /// <summary>一个 visible traceviewer + raw asc 资源 + TraceViewer binding。</summary>
+    public static WorkspaceDocument OneRawBinding() => new(
+        1, "ws", null,
+        [new WorkspaceViewEntry("traceviewer", "traceviewer",
+            WorkspaceLifecycle.Visible, new JsonObject(), null)],
+        new WorkspaceDockTree(
+            DockNodeJson.Write(new DockLeaf("traceviewer")), "traceviewer", [], null), null,
+        [JsonNode.Parse(
+            """{"id":"r1","kind":"asc","path":"a.asc","pathKind":"relative"}""")!.AsObject()],
+        [JsonNode.Parse(
+            $$"""{"resourceId":"r1","viewInstance":"traceviewer","sourceDomain":"TraceViewer","persistedSourceId":"{{PersistedSourceId}}"}""")!.AsObject()],
+        null, null, new JsonArray(), new JsonObject(), null, null);
+}

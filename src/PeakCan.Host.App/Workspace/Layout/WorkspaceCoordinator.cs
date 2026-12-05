@@ -935,6 +935,8 @@ public sealed class WorkspaceCoordinator
             // UseAsNew 迁移后的 binding key 映射（OldKey → 新 Key）。staging 的
             // restored 记账使用迁移前的 key，写入协调器状态前必须重映射。
             Dictionary<string, string>? bindingKeyRemap = null;
+            // UseAsNew 的 persisted id 重写表（oldId → newId），供 codec remap 使用。
+            Dictionary<string, string>? persistedIdRemap = null;
 
             if (load.Document.Resources.Count > 0 || load.Document.SessionBindings.Count > 0)
             {
@@ -1069,6 +1071,7 @@ public sealed class WorkspaceCoordinator
                     {
                         bindingKeyRemap = migration.Bindings.ToDictionary(
                             m => m.OldKey, m => m.Updated.Key, StringComparer.Ordinal);
+                        persistedIdRemap = BuildPersistedIdRemap(bindingKeyRemap);
                         var updates = migration.Bindings.ToDictionary(
                             m => m.OldKey, m => m.Updated, StringComparer.Ordinal);
                         var migrated = new JsonArray();
@@ -1174,9 +1177,35 @@ public sealed class WorkspaceCoordinator
 
             // 从这里开始不可回滚：旧身份已随拆除放弃，旧工作区的失败/pin 元数据不再属于任何身份。
             // overlay/投影同样只能描述新文档，旧条目绝不能泄漏到后续保存。
+            // UseAsNew 的视图 state 改写必须发生在 RestoreDocument 重放之前；codec
+            // 失败转为结构化的部分恢复，不得让 remap 异常越过恢复记账。
+            // remap 必须在清空 pinned 之前执行：启动路径 S2→S6 复用同一批 pinned
+            // state；Open 随后丢弃旧工作区元数据。
+            var remapFailed = false;
+            if (persistedIdRemap is { Count: > 0 })
+            {
+                try
+                {
+                    workingDocument = RemapUseAsNewViews(workingDocument, persistedIdRemap);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "workspace use-as-new state remap failed");
+                    decisionWarnings.Add("UseAsNewRemapFailed");
+                    remapFailed = true;
+                }
+            }
+
             _failedViewInstances.Clear();
             _pinnedViewStates.Clear();
             ResetCapturedProjection();
+            ResetSourceIdentity();
+            if (!remapFailed && persistedIdRemap is { Count: > 0 })
+            {
+                _persistedSourceIdRemap = new Dictionary<string, string>(
+                    persistedIdRemap, StringComparer.Ordinal);
+            }
+
             _session.BeginPartialSwitch();
             _currentDocument = null; // 旧文档底座不得在拆除失败后复活已移除视图
             _partialRestore = true;
@@ -1185,6 +1214,11 @@ public sealed class WorkspaceCoordinator
             var stagedRestoredResourceIds = staged?.RestoredResourceIds ?? [];
             var stagedRestoredBindingKeys = staged?.RestoredBindingKeys ?? [];
             IReadOnlyList<string> stagedWarnings = staged?.Warnings ?? [];
+            // staged 在 commit 后会被置 null；身份映射必须在 dispose 之前捕获成局部变量。
+            var stagedSourceIdentity = staged?.SourceIdentity
+                ?? WorkspaceSourceIdentityMap.Empty;
+            IReadOnlyList<string> stagedUnresolvedKeys =
+                staged?.UnresolvedBindingKeys ?? [];
             if (!TeardownLiveViews(load.Warnings, out var teardownResult))
             {
                 staged?.Dispose();
@@ -1225,6 +1259,17 @@ public sealed class WorkspaceCoordinator
                 _restoredBindingKeys = stagedRestoredBindingKeys
                     .Select(key => bindingKeyRemap?.GetValueOrDefault(key) ?? key)
                     .ToHashSet(StringComparer.Ordinal);
+                // resolver 只在 Commit 成功后安装；未恢复 binding 的 persisted id
+                // 进未解决集合。UseAsNew 后 staging 记账仍是旧 key，必须先走
+                // bindingKeyRemap；查不到时回退原 key（防御异常/旧文档路径）。
+                _sourceResolver = stagedSourceIdentity.ToResolver();
+                _unresolvedPersistedSourceIds = stagedUnresolvedKeys
+                    .Select(key => WorkingBindingByKey(
+                            workingDocument, bindingKeyRemap?.GetValueOrDefault(key) ?? key)
+                        ?? WorkingBindingByKey(workingDocument, key))
+                    .Where(binding => binding is not null)
+                    .Select(binding => binding!.PersistedSourceId)
+                    .ToHashSet(StringComparer.Ordinal);
                 // UseAsNew 改变 binding 身份后，overlay 里若有旧 key 条目必须跟随；
                 // 正常情况下 overlay 已在 teardown 点清空，这里是防御性重映射。
                 if (bindingKeyRemap is not null && _overlay.HasEntries)
@@ -1234,6 +1279,8 @@ public sealed class WorkspaceCoordinator
             {
                 _restoredResourceIds.Clear();
                 _restoredBindingKeys.Clear();
+                _sourceResolver = WorkspaceSourceIdentityResolver.Empty;
+                _unresolvedPersistedSourceIds.Clear();
             }
 
             var partial = true;
@@ -1241,7 +1288,7 @@ public sealed class WorkspaceCoordinator
             try
             {
                 partial = RestoreDocument(workingDocument, token, out warnings);
-                if (commitFailed) partial = true;
+                if (commitFailed || remapFailed) partial = true;
             }
             catch (Exception ex)
             {
@@ -1335,6 +1382,7 @@ public sealed class WorkspaceCoordinator
             _failedViewInstances.Clear();
             _pinnedViewStates.Clear();
             ResetCapturedProjection();
+            ResetSourceIdentity();
             _restoredResourceIds.Clear();
             _restoredBindingKeys.Clear();
             _session.BeginPartialSwitch();
@@ -1400,7 +1448,9 @@ public sealed class WorkspaceCoordinator
     public void ApplyStartup(WorkspaceDocument document, string path)
     {
         ArgumentNullException.ThrowIfNull(document);
-        // 启动恢复没有资源 staging（Task 9/10 接线前）；旧 overlay 不得跨会话残留。
+        // 启动恢复没有资源 staging（Task 9/10 接线前）；旧 overlay 与上一会话的
+        // 身份映射都不得跨会话残留。
+        ResetSourceIdentity();
         ResetCapturedProjection();
         _failedViewInstances.Clear();
         _pinnedViewStates.Clear();
@@ -2383,6 +2433,103 @@ public sealed class WorkspaceCoordinator
         var domain = obj["sourceDomain"] is JsonValue d && d.TryGetValue<string>(out var ds) ? ds : null;
         var id = obj["persistedSourceId"] is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
         return domain is null || id is null ? null : $"binding:{domain}:{id}";
+    }
+
+    /// <summary>
+    /// 由 UseAsNew 的 binding key 映射推导 persisted id 重写表。key 形如
+    /// <c>binding:{domain}:{persistedId}</c>，persistedId 自身含冒号，因此只跳过
+    /// 前两段；old/new 相同的项不进入 remap。同一 oldId 映射到不同 newId 属于
+    /// 校验失败（宁可在构造点失败，不在视图状态里静默挑一个）。
+    /// </summary>
+    private static Dictionary<string, string> BuildPersistedIdRemap(
+        IReadOnlyDictionary<string, string> bindingKeyRemap)
+    {
+        var remap = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (oldKey, newKey) in bindingKeyRemap)
+        {
+            var oldId = PersistedSourceIdOfBindingKey(oldKey);
+            var newId = PersistedSourceIdOfBindingKey(newKey);
+            if (oldId is null || newId is null
+                || string.Equals(oldId, newId, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (remap.TryGetValue(oldId, out var existing)
+                && !string.Equals(existing, newId, StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException(
+                    $"workspace use-as-new remap is ambiguous for persisted source '{oldId}'");
+            }
+
+            remap[oldId] = newId;
+        }
+
+        return remap;
+    }
+
+    /// <summary>从 binding key 取出 persisted id；非 binding key 返回 null。</summary>
+    private static string? PersistedSourceIdOfBindingKey(string bindingKey)
+    {
+        const string prefix = "binding:";
+        if (!bindingKey.StartsWith(prefix, StringComparison.Ordinal)) return null;
+        var separator = bindingKey.IndexOf(':', prefix.Length);
+        return separator < 0 || separator == bindingKey.Length - 1
+            ? null
+            : bindingKey[(separator + 1)..];
+    }
+
+    /// <summary>
+    /// 在 Commit 成功后的工作文档里按 binding key 找 binding。文档已通过
+    /// WorkspaceResourceDocument.Parse 校验；Parse 对无效输入返回 Errors（不抛），
+    /// 因此这里不吞异常，让真正的编程错误暴露。
+    /// </summary>
+    private static WorkspaceSessionBinding? WorkingBindingByKey(
+        WorkspaceDocument document, string bindingKey)
+        => WorkspaceResourceDocument.Parse(document).Bindings
+            .FirstOrDefault(binding => binding.Key == bindingKey);
+
+    /// <summary>
+    /// UseAsNew 迁移后对所有声明 codec 的视图 state（含 hidden）执行一次 remap，
+    /// 并把 pinned state 一并改写。调用点必须仍在 RestoreDocument 之前、且已过
+    /// 最后一个可取消闸门；codec 异常由调用方转为结构化部分恢复。
+    /// </summary>
+    private WorkspaceDocument RemapUseAsNewViews(
+        WorkspaceDocument document, IReadOnlyDictionary<string, string> persistedIdRemap)
+    {
+        var views = new List<WorkspaceViewEntry>(document.Views.Count);
+        foreach (var view in document.Views)
+        {
+            views.Add(_codecs.TryGet(view.TypeId, out var codec) && codec is not null
+                ? view with
+                {
+                    State = codec.RemapPersistedSourceIds(view.State, persistedIdRemap),
+                }
+                : view);
+        }
+
+        foreach (var id in _pinnedViewStates.Keys.ToList())
+        {
+            var typeId = _shell.LiveViews
+                .FirstOrDefault(v => v.InstanceId == id)?.TypeId;
+            if (typeId is not null
+                && _codecs.TryGet(typeId, out var pinnedCodec)
+                && pinnedCodec is not null)
+            {
+                _pinnedViewStates[id] = pinnedCodec.RemapPersistedSourceIds(
+                    _pinnedViewStates[id], persistedIdRemap);
+            }
+        }
+
+        return document with { Views = views };
+    }
+
+    /// <summary>teardown 点清空上一工作区的身份上下文（resolver/remap/unresolved）。</summary>
+    private void ResetSourceIdentity()
+    {
+        _sourceResolver = WorkspaceSourceIdentityResolver.Empty;
+        _persistedSourceIdRemap.Clear();
+        _unresolvedPersistedSourceIds.Clear();
     }
 
     /// <summary>

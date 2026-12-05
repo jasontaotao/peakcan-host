@@ -72,9 +72,10 @@ public sealed class WorkspaceStagingTests : IDisposable
     }
 
     private static WorkspaceSessionBinding NewBinding(
-        string resourceId, WorkspaceSourceDomain domain, string persistedSourceId)
+        string resourceId, WorkspaceSourceDomain domain, string persistedSourceId,
+        string? bundleSourceId = null)
         => new(resourceId, "v", domain, domain.ToString(), persistedSourceId,
-            null, null, null, null, null, null, new());
+            bundleSourceId, null, null, null, null, null, new());
 
     private static WorkspaceRestorePlan NewPlan(params WorkspaceSessionBinding[] bindings)
         => new([], bindings
@@ -307,6 +308,120 @@ public sealed class WorkspaceStagingTests : IDisposable
                 WorkspaceSourceDomain.TraceViewer, "v", "src:a")]
             .Should().Be(staged.BindingRuntimeSourceIds[bindings[0].Key]);
         staged.Dispose();
+    }
+
+    [Fact]
+    public async Task SameFile_MultipleBindings_MapsByPersistedId()
+    {
+        // 两个资源指向同一路径：raw 配对必须按输入 occurrence，不是按路径 First。
+        var asc = Asc("same-file.asc");
+        var (service, library, _) = MakeService();
+        var host = new WorkspaceRecoveryHost(
+            service, MakeReplay(), library, Substitute.For<IWorkspaceContentHasher>());
+        var first = NewBinding("r1", WorkspaceSourceDomain.TraceViewer, "src:a");
+        var second = NewBinding("r2", WorkspaceSourceDomain.TraceViewer, "src:b");
+        var inspection = NewInspection(("r1", asc), ("r2", asc));
+
+        var staged = await host.StageAsync(
+            inspection, NewPlan(first, second), WorkspaceDecisionSet.Empty,
+            CancellationToken.None);
+
+        var firstRuntime = staged.BindingRuntimeSourceIds[first.Key];
+        var secondRuntime = staged.BindingRuntimeSourceIds[second.Key];
+        firstRuntime.Should().NotBeNullOrEmpty();
+        secondRuntime.Should().NotBeNullOrEmpty();
+        firstRuntime.Should().NotBe(secondRuntime,
+            "同文件的两个 binding 必须各自绑定一个运行时源");
+        staged.SourceIdentity.PersistedToRuntime[
+            WorkspaceSourceIdentityResolver.CompositeKey(
+                WorkspaceSourceDomain.TraceViewer, "v", "src:a")]
+            .Should().Be(firstRuntime);
+        staged.SourceIdentity.PersistedToRuntime[
+            WorkspaceSourceIdentityResolver.CompositeKey(
+                WorkspaceSourceDomain.TraceViewer, "v", "src:b")]
+            .Should().Be(secondRuntime);
+        staged.Dispose();
+    }
+
+    [Fact]
+    public async Task Bundle_MultiSource_BindingToRuntime()
+    {
+        var ascA = Asc("bundle-a.asc");
+        var ascB = Asc("bundle-b.asc");
+        var (service, library, _) = MakeService();
+        var bundlePath = Path.Combine(_dir, "multi-source.tmtrace");
+        library.Save(
+            new TraceSessionBundleDto
+            {
+                Sources =
+                [
+                    new BundleSourceDto { SourceId = "bundle-A", Path = ascA, DisplayName = "A" },
+                    new BundleSourceDto { SourceId = "bundle-B", Path = ascB, DisplayName = "B" },
+                ],
+                Playback = new BundlePlaybackDto { MasterSourceId = "bundle-A" },
+                WatchedSignals =
+                [
+                    new BundleWatchedSignalDto
+                    { CanIdHex = "0x100", SignalName = "SigA", SourceId = "bundle-A" },
+                    new BundleWatchedSignalDto
+                    { CanIdHex = "0x101", SignalName = "SigB", SourceId = "bundle-B" },
+                ],
+                Groups =
+                [
+                    new BundleGroupDto
+                    {
+                        Id = "g1",
+                        SignalKeys = ["0x100.SigA.bundle-A", "0x101.SigB.bundle-B"],
+                    },
+                ],
+            },
+            bundlePath);
+        var host = new WorkspaceRecoveryHost(
+            service, MakeReplay(), library, Substitute.For<IWorkspaceContentHasher>());
+        var bindingA = NewBinding(
+            "r1", WorkspaceSourceDomain.TraceViewer, "src:a", "bundle-A");
+        var bindingB = NewBinding(
+            "r1", WorkspaceSourceDomain.TraceViewer, "src:b", "bundle-B");
+
+        var staged = await host.StageAsync(
+            NewInspection(("r1", bundlePath)), NewPlan(bindingA, bindingB),
+            WorkspaceDecisionSet.Empty, CancellationToken.None);
+
+        staged.Trace.Should().NotBeNull();
+        var runtimeA = staged.Trace!.BundleToRuntimeSourceIds["bundle-A"];
+        var runtimeB = staged.Trace.BundleToRuntimeSourceIds["bundle-B"];
+        runtimeA.Should().NotBe(runtimeB);
+        staged.BindingRuntimeSourceIds[bindingA.Key].Should().Be(runtimeA);
+        staged.BindingRuntimeSourceIds[bindingB.Key].Should().Be(runtimeB);
+        staged.SourceIdentity.PersistedToRuntime[
+            WorkspaceSourceIdentityResolver.CompositeKey(
+                WorkspaceSourceDomain.TraceViewer, "v", "src:a")]
+            .Should().Be(runtimeA);
+        staged.SourceIdentity.PersistedToRuntime[
+            WorkspaceSourceIdentityResolver.CompositeKey(
+                WorkspaceSourceDomain.TraceViewer, "v", "src:b")]
+            .Should().Be(runtimeB);
+        staged.Dispose();
+    }
+
+    [Fact]
+    public void SourceIdentityResolver_Rejects_OneToMany_Mappings()
+    {
+        Action sameRuntime = () => _ = new WorkspaceSourceIdentityResolver(
+        [
+            (WorkspaceSourceDomain.TraceViewer, "v", "src:a", "runtime-x"),
+            (WorkspaceSourceDomain.TraceViewer, "v", "src:b", "runtime-x"),
+        ]);
+        Action samePersisted = () => _ = new WorkspaceSourceIdentityResolver(
+        [
+            (WorkspaceSourceDomain.TraceViewer, "v", "src:a", "runtime-x"),
+            (WorkspaceSourceDomain.TraceViewer, "v", "src:a", "runtime-y"),
+        ]);
+
+        sameRuntime.Should().Throw<InvalidOperationException>(
+            "同一 runtime 对应多个 persisted id 属于一对多");
+        samePersisted.Should().Throw<InvalidOperationException>(
+            "同一 persisted id 对应多个 runtime 属于一对多");
     }
 
     [Fact]

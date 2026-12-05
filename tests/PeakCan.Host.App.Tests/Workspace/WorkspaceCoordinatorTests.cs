@@ -2695,6 +2695,595 @@ public sealed class WorkspaceCoordinatorTests
             .Which["persistedSourceId"]!.GetValue<string>().Should().Be(persisted);
     }
 
+    // ---------- Task 4：打开侧身份安装 / UseAsNew remap / 生命周期 ----------
+
+    private sealed class RecoveryFixture(
+        WorkspaceCoordinator coordinator,
+        IWorkspaceRecoveryHost host,
+        TestRecordingCodec codec,
+        TestWorkspaceShellAdapter shell,
+        WorkspaceSession session,
+        WorkspaceStore store,
+        string workspacePath)
+    {
+        public WorkspaceCoordinator Coordinator { get; } = coordinator;
+        public IWorkspaceRecoveryHost Host { get; } = host;
+        public TestRecordingCodec Codec { get; } = codec;
+        public TestWorkspaceShellAdapter Shell { get; } = shell;
+        public WorkspaceSession Session { get; } = session;
+        public WorkspaceStore Store { get; } = store;
+        public string WorkspacePath { get; } = workspacePath;
+        public string WorkspaceDirectory => Path.GetDirectoryName(WorkspacePath)!;
+    }
+
+    /// <summary>
+    /// Task 4 局部夹具：真实协调器 + 假恢复宿主 + recording codec。
+    /// host 默认返回空 inspection；各用例按需覆盖 StageAsync。
+    /// </summary>
+    private static RecoveryFixture NewCoordinatorWithRecovery(
+        WorkspaceViewRegistry? registry = null,
+        IWorkspaceResourceChoicePrompt? prompt = null)
+    {
+        var dir = Directory.CreateTempSubdirectory();
+        var workspacePath = Path.Combine(dir.FullName, "ws.pcworkspace.json");
+        var store = new WorkspaceStore(new WorkspaceFileStore());
+        var shell = new TestWorkspaceShellAdapter();
+        var session = new WorkspaceSession();
+        var codec = new TestRecordingCodec();
+        var codecs = new WorkspaceViewStateCodecRegistry();
+        codecs.Register("traceviewer", codec);
+        var host = Substitute.For<IWorkspaceRecoveryHost>();
+        host.InspectAsync(
+                Arg.Any<WorkspaceResourceParseResult>(), Arg.Any<string>(),
+                Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(new WorkspaceRecoveryInspection(
+                new Dictionary<string, IReadOnlyList<WorkspaceLocatorCandidate>>(),
+                new Dictionary<string, TraceSessionBundleDto>(),
+                new Dictionary<string, string>())));
+        host.CaptureLiveSourcesAsync(Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult<IReadOnlyList<WorkspaceLiveSource>>([]));
+        var coordinator = new WorkspaceCoordinator(
+            store, new ImmediateLoader(store), registry ?? new WorkspaceViewRegistry(), codecs,
+            session, shell, new AlwaysSavePrompt(), new RecordingRecent(),
+            NullLogger<WorkspaceCoordinator>.Instance, host,
+            prompt ?? new SkipAllChoicePrompt(), new Sha256WorkspaceContentHasher());
+        return new RecoveryFixture(
+            coordinator, host, codec, shell, session, store, workspacePath);
+    }
+
+    private static WorkspaceStagedSession StagedWithBinding(
+        WorkspaceSourceDomain domain, string persisted, string runtime, string view,
+        string resourceId = "r1", bool unresolved = false)
+    {
+        var binding = new WorkspaceSessionBinding(
+            resourceId, view, domain, domain.ToString(), persisted,
+            null, null, null, null, null, null, new JsonObject());
+        return new WorkspaceStagedSession(
+            trace: null, replay: null, warnings: [],
+            bindings: [binding],
+            restoredResourceIds: unresolved ? [] : [resourceId],
+            restoredBindingKeys: unresolved ? [] : [binding.Key],
+            bindingRuntimeSourceIds: unresolved
+                ? new Dictionary<string, string>(StringComparer.Ordinal)
+                : new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    [binding.Key] = runtime,
+                },
+            unresolvedBindingKeys: unresolved ? [binding.Key] : []);
+    }
+
+    /// <summary>记录 Apply/Capture/Remap 的 codec；不改写 state。</summary>
+    private sealed class TestRecordingCodec : IWorkspaceViewStateCodec
+    {
+        public List<JsonNode> AppliedStates { get; } = [];
+        public List<WorkspaceViewStateContext> AppliedContexts { get; } = [];
+        public List<JsonNode> CapturedOriginals { get; } = [];
+        public List<WorkspaceViewStateContext> CapturedContexts { get; } = [];
+        public List<JsonNode> RemappedStates { get; } = [];
+        public List<IReadOnlyDictionary<string, string>> RemapMaps { get; } = [];
+
+        /// <summary>可按用例注入 state 改写结果；null 表示原样返回深拷贝。</summary>
+        public Func<JsonNode, JsonNode>? RemapTransform { get; set; }
+
+        public JsonNode Capture(
+            string instanceId, JsonNode originalState, WorkspaceViewStateContext context)
+        {
+            CapturedOriginals.Add(originalState.DeepClone());
+            CapturedContexts.Add(context);
+            return originalState.DeepClone();
+        }
+
+        public void Apply(string instanceId, JsonNode state, WorkspaceViewStateContext context)
+        {
+            AppliedStates.Add(state.DeepClone());
+            AppliedContexts.Add(context);
+        }
+
+        public JsonNode RemapPersistedSourceIds(
+            JsonNode state, IReadOnlyDictionary<string, string> persistedSourceIdRemap)
+        {
+            RemappedStates.Add(state.DeepClone());
+            RemapMaps.Add(new Dictionary<string, string>(
+                persistedSourceIdRemap, StringComparer.Ordinal));
+            return RemapTransform?.Invoke(state.DeepClone()) ?? state.DeepClone();
+        }
+    }
+
+    private sealed class ScriptedResourceChoicePrompt(
+        string resourceId, WorkspaceDecisionKind kind, string? newPath)
+        : IWorkspaceResourceChoicePrompt
+    {
+        public WorkspaceResourceChoiceResult Ask(WorkspaceRestorePlan plan, Window? owner)
+            => new([new WorkspaceResourceDecision(resourceId, kind, newPath)], [], false);
+    }
+
+    /// <summary>只有 traceviewer 一个视图、无资源/绑定的文档。</summary>
+    private static WorkspaceDocument SingleViewerDocument(
+        string lifecycle, string stateJson)
+        => WorkspaceStartupDocuments.OneRawBinding() with
+        {
+            Resources = new JsonArray(),
+            SessionBindings = new JsonArray(),
+            Views =
+            [
+                new WorkspaceViewEntry(
+                    "traceviewer", "traceviewer", lifecycle,
+                    JsonNode.Parse(stateJson)!, null),
+            ],
+        };
+
+    private static WorkspaceDockTree TraceViewerLayout()
+        => new(DockNodeJson.Write(new DockLeaf("traceviewer")), "traceviewer", [], null);
+
+    [Fact]
+    public async Task Open_Installs_Resolver_For_Apply_And_Caps_Capture_Without_Runtime_Guid()
+    {
+        var fixture = NewCoordinatorWithRecovery();
+        const string persisted = WorkspaceStartupDocuments.PersistedSourceId;
+        var document = WorkspaceStartupDocuments.OneRawBinding();
+        var source = WriteDocument(document);
+        fixture.Shell.Views.Add(new WorkspaceLiveView(
+            "traceviewer", "traceviewer", ViewInstanceState.Visible));
+        fixture.Host.StageAsync(
+                Arg.Any<WorkspaceRecoveryInspection>(),
+                Arg.Any<WorkspaceRestorePlan>(), Arg.Any<WorkspaceDecisionSet>(),
+                Arg.Any<CancellationToken>())
+            .Returns(_ => StagedWithBinding(
+                WorkspaceSourceDomain.TraceViewer, persisted, "runtime-fixed", "traceviewer"));
+
+        var opened = await fixture.Coordinator.OpenAsync(source, null);
+
+        opened.Ok.Should().BeTrue(opened.Message);
+        fixture.Codec.AppliedContexts.Should().ContainSingle(
+            "真实 Open 的 RestoreDocument 会调用 codec.Apply");
+        fixture.Codec.AppliedContexts[0].Sources.ToRuntimeSourceId(
+            WorkspaceSourceDomain.TraceViewer, "traceviewer", persisted)
+            .Should().Be("runtime-fixed");
+
+        var saved = fixture.Coordinator.SaveCore();
+        saved.Ok.Should().BeTrue(saved.Message);
+        fixture.Codec.CapturedContexts.Should().NotBeEmpty();
+        fixture.Codec.CapturedContexts[^1].Sources.ToPersistedSourceId(
+            WorkspaceSourceDomain.TraceViewer, "traceviewer", "runtime-fixed")
+            .Should().Be(persisted, "Capture 只能经 resolver 写稳定身份");
+        File.ReadAllText(source).Should().NotContain("runtime-",
+            "运行时 GUID 永不得写进工作区文件");
+    }
+
+    [Fact]
+    public async Task CandidateChoice_RemapsToChosenSource()
+    {
+        const string persisted = WorkspaceStartupDocuments.PersistedSourceId;
+        const string fingerprint =
+            "sha256:1111111111111111111111111111111111111111111111111111111111111111";
+        var fixture = NewCoordinatorWithRecovery(
+            prompt: new ScriptedBindingChoicePrompt("bundle-b"));
+        var document = WorkspaceStartupDocuments.OneRawBinding() with
+        {
+            SessionBindings = new JsonArray(new JsonObject
+            {
+                ["resourceId"] = "r1", ["viewInstance"] = "traceviewer",
+                ["sourceDomain"] = "TraceViewer",
+                ["persistedSourceId"] = persisted,
+                ["sourceFingerprint"] = fingerprint,
+            }),
+        };
+        var source = WriteDocument(document);
+        fixture.Host.InspectAsync(
+                Arg.Any<WorkspaceResourceParseResult>(), Arg.Any<string>(),
+                Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(new WorkspaceRecoveryInspection(
+                new Dictionary<string, IReadOnlyList<WorkspaceLocatorCandidate>>
+                {
+                    [$"binding:TraceViewer:{persisted}"] =
+                    [
+                        new WorkspaceLocatorCandidate("runtime-a", "bundle-a", fingerprint, 0),
+                        new WorkspaceLocatorCandidate("runtime-b", "bundle-b", fingerprint, 1),
+                    ],
+                },
+                new Dictionary<string, TraceSessionBundleDto>(),
+                new Dictionary<string, string>())));
+        fixture.Host.StageAsync(
+                Arg.Any<WorkspaceRecoveryInspection>(),
+                Arg.Any<WorkspaceRestorePlan>(), Arg.Any<WorkspaceDecisionSet>(),
+                Arg.Any<CancellationToken>())
+            .Returns(_ => StagedWithBinding(
+                WorkspaceSourceDomain.TraceViewer, persisted, "runtime-b", "traceviewer"));
+
+        var opened = await fixture.Coordinator.OpenAsync(source, null);
+
+        opened.Ok.Should().BeTrue(opened.Message);
+        fixture.Coordinator.CurrentDocument!.SessionBindings.Single()!
+            ["bundleSourceId"]!.GetValue<string>().Should().Be(
+                "bundle-b", "候选选择必须写回文档 binding");
+        fixture.Codec.AppliedContexts.Single().Sources.ToRuntimeSourceId(
+            WorkspaceSourceDomain.TraceViewer, "traceviewer", persisted)
+            .Should().Be("runtime-b", "resolver 必须指向用户选定的源，而不是首选项");
+    }
+
+    [Theory]
+    [InlineData(WorkspaceDecisionKind.Relocate)]
+    [InlineData(WorkspaceDecisionKind.UseNew)]
+    public async Task Relocate_UseNew_DoNotChangePersistedId(WorkspaceDecisionKind kind)
+    {
+        const string persisted = WorkspaceStartupDocuments.PersistedSourceId;
+        var movedDir = Directory.CreateTempSubdirectory();
+        var newPath = Path.Combine(movedDir.FullName, "moved.asc");
+        File.WriteAllText(newPath, "payload");
+        var fixture = NewCoordinatorWithRecovery(
+            prompt: new ScriptedResourceChoicePrompt("r1", kind, newPath));
+        var source = WriteDocument(WorkspaceStartupDocuments.OneRawBinding());
+        fixture.Host.StageAsync(
+                Arg.Any<WorkspaceRecoveryInspection>(),
+                Arg.Any<WorkspaceRestorePlan>(), Arg.Any<WorkspaceDecisionSet>(),
+                Arg.Any<CancellationToken>())
+            .Returns(_ => StagedWithBinding(
+                WorkspaceSourceDomain.TraceViewer, persisted, "runtime-moved", "traceviewer"));
+
+        var opened = await fixture.Coordinator.OpenAsync(source, null);
+
+        opened.Ok.Should().BeTrue(opened.Message);
+        var bindings = fixture.Coordinator.CurrentDocument!.SessionBindings;
+        bindings.Single()!["persistedSourceId"]!.GetValue<string>().Should().Be(
+            persisted, "Relocate/UseNew 只改 locator，不得迁移稳定身份");
+        var resource = fixture.Coordinator.CurrentDocument.Resources.Single()!;
+        resource["path"]!.GetValue<string>().Should().NotBe("a.asc");
+        fixture.Codec.AppliedContexts.Single().Sources.ToRuntimeSourceId(
+            WorkspaceSourceDomain.TraceViewer, "traceviewer", persisted)
+            .Should().Be("runtime-moved");
+    }
+
+    [Fact]
+    public async Task UseAsNew_RemapsHiddenPinnedViewState()
+    {
+        var fixture = NewCoordinatorWithRecovery(
+            prompt: new UseAsNewChoicePrompt("r1"));
+        const string oldPersisted = WorkspaceStartupDocuments.PersistedSourceId;
+        fixture.Shell.Views.Add(new WorkspaceLiveView(
+            "traceviewer", "traceviewer", ViewInstanceState.Visible));
+
+        // 第一次部分打开：可见视图物化失败 → pin 原始 state。
+        var pinnedSource = WriteDocument(
+            SingleViewerDocument(WorkspaceLifecycle.Visible, """{"origin":"pinned"}"""));
+        fixture.Shell.MaterializeHandler = _ =>
+            throw new InvalidOperationException("materialize boom");
+        var first = await fixture.Coordinator.OpenAsync(pinnedSource, null);
+        first.Ok.Should().BeFalse("物化失败必须进入部分恢复并 pin");
+        fixture.Shell.MaterializeHandler = _ => { };
+
+        // 第二次打开：hidden 视图 + UseAsNew 迁移；hidden 与 pinned 都必须 remap。
+        var hiddenDocument = WorkspaceStartupDocuments.OneRawBinding() with
+        {
+            DockTree = new WorkspaceDockTree(null, null, [], null),
+            Views =
+            [
+                new WorkspaceViewEntry(
+                    "traceviewer", "traceviewer", WorkspaceLifecycle.Hidden,
+                    JsonNode.Parse("""{"origin":"hidden"}""")!, null),
+            ],
+        };
+        var hiddenSource = WriteDocument(hiddenDocument);
+        fixture.Host.StageAsync(
+                Arg.Any<WorkspaceRecoveryInspection>(),
+                Arg.Any<WorkspaceRestorePlan>(), Arg.Any<WorkspaceDecisionSet>(),
+                Arg.Any<CancellationToken>())
+            .Returns(_ => StagedWithBinding(
+                WorkspaceSourceDomain.TraceViewer, oldPersisted, "runtime-new",
+                "traceviewer"));
+
+        var second = await fixture.Coordinator.OpenAsync(hiddenSource, null);
+
+        second.Ok.Should().BeTrue(second.Message);
+        var migrated = fixture.Coordinator.CurrentDocument!.SessionBindings.Single()!
+            ["persistedSourceId"]!.GetValue<string>();
+        migrated.Should().NotBe(oldPersisted);
+        var remappedOrigins = fixture.Codec.RemappedStates
+            .Select(state => state["origin"]!.GetValue<string>())
+            .ToList();
+        remappedOrigins.Should().HaveCount(2,
+            "hidden 文档 state 与上一工作区 pinned state 都必须经 codec remap");
+        remappedOrigins.Should().Contain("hidden");
+        remappedOrigins.Should().Contain("pinned");
+        fixture.Codec.RemapMaps.Should().OnlyContain(map =>
+            map[oldPersisted] == migrated);
+    }
+
+    [Fact]
+    public async Task UseAsNew_RemapsViewportState()
+    {
+        const string oldPersisted = WorkspaceStartupDocuments.PersistedSourceId;
+        var fixture = NewCoordinatorWithRecovery(
+            prompt: new UseAsNewChoicePrompt("r1"));
+        fixture.Shell.Views.Add(new WorkspaceLiveView(
+            "traceviewer", "traceviewer", ViewInstanceState.Visible));
+        var document = WorkspaceStartupDocuments.OneRawBinding() with
+        {
+            Views =
+            [
+                new WorkspaceViewEntry(
+                    "traceviewer", "traceviewer", WorkspaceLifecycle.Visible,
+                    JsonNode.Parse("""{"origin":"visible"}""")!, null),
+            ],
+        };
+        var source = WriteDocument(document);
+        fixture.Codec.RemapTransform = state =>
+        {
+            var clone = (JsonObject)state.DeepClone();
+            clone["remapped"] = true;
+            return clone;
+        };
+        fixture.Host.StageAsync(
+                Arg.Any<WorkspaceRecoveryInspection>(),
+                Arg.Any<WorkspaceRestorePlan>(), Arg.Any<WorkspaceDecisionSet>(),
+                Arg.Any<CancellationToken>())
+            .Returns(_ => StagedWithBinding(
+                WorkspaceSourceDomain.TraceViewer, oldPersisted, "runtime-new",
+                "traceviewer"));
+
+        var opened = await fixture.Coordinator.OpenAsync(source, null);
+
+        opened.Ok.Should().BeTrue(opened.Message);
+        var migrated = fixture.Coordinator.CurrentDocument!.SessionBindings.Single()!
+            ["persistedSourceId"]!.GetValue<string>();
+        migrated.Should().NotBe(oldPersisted);
+        fixture.Codec.RemappedStates.Should().ContainSingle()
+            .Which["origin"]!.GetValue<string>().Should().Be("visible");
+        fixture.Codec.AppliedStates.Should().ContainSingle().Which["remapped"]!
+            .GetValue<bool>().Should().BeTrue(
+                "visible 视图的 Apply 必须看到 remap 后的 state");
+    }
+
+    [Fact]
+    public async Task SaveAs_KeepsIdentity_ChangesOnlyPaths()
+    {
+        const string persisted = WorkspaceStartupDocuments.PersistedSourceId;
+        var fixture = NewCoordinatorWithRecovery();
+        var ascPath = Path.Combine(fixture.WorkspaceDirectory, "a.asc");
+        File.WriteAllText(ascPath, "payload");
+        var fingerprint = await new Sha256WorkspaceContentHasher().ComputeAsync(ascPath);
+        var document = WorkspaceStartupDocuments.OneRawBinding() with
+        {
+            Resources = new JsonArray(new JsonObject
+            {
+                ["id"] = "r1", ["kind"] = "asc", ["path"] = "a.asc",
+                ["pathKind"] = "relative", ["fingerprint"] = fingerprint,
+            }),
+            SessionBindings = new JsonArray(new JsonObject
+            {
+                ["resourceId"] = "r1", ["viewInstance"] = "traceviewer",
+                ["sourceDomain"] = "TraceViewer",
+                ["persistedSourceId"] = persisted,
+                ["sourceFingerprint"] = fingerprint,
+            }),
+        };
+        fixture.Store.Save(document, fixture.WorkspacePath).Ok.Should().BeTrue();
+        fixture.Shell.Views.Add(new WorkspaceLiveView(
+            "traceviewer", "traceviewer", ViewInstanceState.Visible));
+        fixture.Shell.Capture = TraceViewerLayout;
+        fixture.Host.InspectAsync(
+                Arg.Any<WorkspaceResourceParseResult>(), Arg.Any<string>(),
+                Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(new WorkspaceRecoveryInspection(
+                new Dictionary<string, IReadOnlyList<WorkspaceLocatorCandidate>>
+                {
+                    [$"binding:TraceViewer:{persisted}"] =
+                        [new WorkspaceLocatorCandidate("runtime-a", null, fingerprint, 0)],
+                },
+                new Dictionary<string, TraceSessionBundleDto>(),
+                new Dictionary<string, string>())));
+        fixture.Host.StageAsync(
+                Arg.Any<WorkspaceRecoveryInspection>(),
+                Arg.Any<WorkspaceRestorePlan>(), Arg.Any<WorkspaceDecisionSet>(),
+                Arg.Any<CancellationToken>())
+            .Returns(_ => StagedWithBinding(
+                WorkspaceSourceDomain.TraceViewer, persisted, "runtime-a", "traceviewer"));
+
+        var opened = await fixture.Coordinator.OpenAsync(fixture.WorkspacePath, null);
+        opened.Ok.Should().BeTrue(opened.Message);
+
+        var target = Path.Combine(
+            Directory.CreateTempSubdirectory().FullName, "ws-as.pcworkspace.json");
+        var saved = fixture.Coordinator.SaveAsCore(target);
+
+        saved.Ok.Should().BeTrue(saved.Message);
+        fixture.Codec.CapturedContexts.Should().NotBeEmpty();
+        fixture.Codec.CapturedContexts[^1].Sources.ToRuntimeSourceId(
+            WorkspaceSourceDomain.TraceViewer, "traceviewer", persisted)
+            .Should().Be("runtime-a", "SaveAs 只重定位资源路径，不得清除打开侧身份");
+        var reloaded = new WorkspaceStore(new WorkspaceFileStore()).Load(target).Document!;
+        reloaded.Resources.Single()!["path"]!.GetValue<string>().Should().NotBe(
+            "a.asc", "SaveAs 必须按新位置重写资源路径");
+        reloaded.SessionBindings.Single()!["persistedSourceId"]!.GetValue<string>()
+            .Should().Be(persisted);
+    }
+
+    [Fact]
+    public async Task Capture_UnresolvedSource_KeepsOriginal_WritesNoRuntimeGuid()
+    {
+        const string persisted = WorkspaceStartupDocuments.PersistedSourceId;
+        var fixture = NewCoordinatorWithRecovery();
+        fixture.Shell.Views.Add(new WorkspaceLiveView(
+            "traceviewer", "traceviewer", ViewInstanceState.Visible));
+        fixture.Shell.Capture = TraceViewerLayout;
+        var document = WorkspaceStartupDocuments.OneRawBinding() with
+        {
+            Views =
+            [
+                new WorkspaceViewEntry(
+                    "traceviewer", "traceviewer", WorkspaceLifecycle.Visible,
+                    JsonNode.Parse($$"""{"sourceId":"{{persisted}}"}""")!, null),
+            ],
+        };
+        var source = WriteDocument(document);
+        fixture.Host.StageAsync(
+                Arg.Any<WorkspaceRecoveryInspection>(),
+                Arg.Any<WorkspaceRestorePlan>(), Arg.Any<WorkspaceDecisionSet>(),
+                Arg.Any<CancellationToken>())
+            .Returns(_ => StagedWithBinding(
+                WorkspaceSourceDomain.TraceViewer, persisted, "runtime-unused",
+                "traceviewer", unresolved: true));
+
+        var opened = await fixture.Coordinator.OpenAsync(source, null);
+        opened.Ok.Should().BeTrue(opened.Message);
+        var saved = fixture.Coordinator.SaveCore();
+        saved.Ok.Should().BeTrue(saved.Message);
+
+        var context = fixture.Codec.CapturedContexts[^1];
+        context.UnresolvedPersistedSourceIds.Should().Contain(persisted);
+        context.Sources.ToRuntimeSourceId(
+            WorkspaceSourceDomain.TraceViewer, "traceviewer", persisted)
+            .Should().BeNull("未恢复的源不得出现在 resolver 中");
+        var json = File.ReadAllText(source);
+        json.Should().Contain(persisted);
+        json.Should().NotContain("runtime-",
+            "未解析源必须保留原文，不得把运行时 GUID 写成持久身份");
+    }
+
+    [Fact]
+    public async Task Apply_UnresolvedSource_SkipsAndKeepsOriginal()
+    {
+        const string persisted = WorkspaceStartupDocuments.PersistedSourceId;
+        var originalState = JsonNode.Parse($$"""{"sourceId":"{{persisted}}"}""")!;
+        var fixture = NewCoordinatorWithRecovery();
+        fixture.Shell.Views.Add(new WorkspaceLiveView(
+            "traceviewer", "traceviewer", ViewInstanceState.Visible));
+        var source = WriteDocument(WorkspaceStartupDocuments.OneRawBinding() with
+        {
+            Views =
+            [
+                new WorkspaceViewEntry(
+                    "traceviewer", "traceviewer", WorkspaceLifecycle.Visible,
+                    originalState.DeepClone(), null),
+            ],
+        });
+        fixture.Host.StageAsync(
+                Arg.Any<WorkspaceRecoveryInspection>(),
+                Arg.Any<WorkspaceRestorePlan>(), Arg.Any<WorkspaceDecisionSet>(),
+                Arg.Any<CancellationToken>())
+            .Returns(_ => StagedWithBinding(
+                WorkspaceSourceDomain.TraceViewer, persisted, "runtime-unused",
+                "traceviewer", unresolved: true));
+
+        var opened = await fixture.Coordinator.OpenAsync(source, null);
+
+        opened.Ok.Should().BeTrue(opened.Message);
+        var context = fixture.Codec.AppliedContexts.Single();
+        context.Sources.ToRuntimeSourceId(
+            WorkspaceSourceDomain.TraceViewer, "traceviewer", persisted)
+            .Should().BeNull("空 resolver 必须跳过未解析源");
+        context.UnresolvedPersistedSourceIds.Should().Contain(persisted);
+        JsonNode.DeepEquals(fixture.Codec.AppliedStates.Single(), originalState)
+            .Should().BeTrue("未解析源必须保留原文，不得清空");
+        JsonNode.DeepEquals(
+                fixture.Coordinator.CurrentDocument!.Views.Single().State, originalState)
+            .Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task Open_Teardown_Clears_Previous_Resolver()
+    {
+        const string persisted = WorkspaceStartupDocuments.PersistedSourceId;
+        var fixture = NewCoordinatorWithRecovery();
+        fixture.Shell.Views.Add(new WorkspaceLiveView(
+            "traceviewer", "traceviewer", ViewInstanceState.Visible));
+        var firstSource = WriteDocument(WorkspaceStartupDocuments.OneRawBinding());
+        fixture.Host.StageAsync(
+                Arg.Any<WorkspaceRecoveryInspection>(),
+                Arg.Any<WorkspaceRestorePlan>(), Arg.Any<WorkspaceDecisionSet>(),
+                Arg.Any<CancellationToken>())
+            .Returns(_ => StagedWithBinding(
+                WorkspaceSourceDomain.TraceViewer, persisted, "runtime-old", "traceviewer"));
+
+        var first = await fixture.Coordinator.OpenAsync(firstSource, null);
+        first.Ok.Should().BeTrue(first.Message);
+        fixture.Codec.AppliedContexts[^1].Sources.ToRuntimeSourceId(
+            WorkspaceSourceDomain.TraceViewer, "traceviewer", persisted)
+            .Should().Be("runtime-old");
+
+        var secondSource = WriteDocument(
+            SingleViewerDocument(WorkspaceLifecycle.Visible, """{"zoom":2}"""));
+        var second = await fixture.Coordinator.OpenAsync(secondSource, null);
+
+        second.Ok.Should().BeTrue(second.Message);
+        fixture.Codec.AppliedContexts[^1].Sources.ToRuntimeSourceId(
+            WorkspaceSourceDomain.TraceViewer, "traceviewer", persisted)
+            .Should().BeNull("Open 拆除点必须清空上一工作区的 resolver");
+    }
+
+    [Fact]
+    public async Task New_Clears_Previous_Resolver()
+    {
+        const string persisted = WorkspaceStartupDocuments.PersistedSourceId;
+        var registry = new WorkspaceViewRegistry();
+        registry.Register(new ViewDescriptor(
+            "traceviewer", "追踪查看器", WorkspaceDockLayoutBuilder.MainCategory,
+            ViewCapability.None, ViewInstancePolicy.Single, DefaultPlacement.Docked,
+            _ => throw new InvalidOperationException("test adapter does not use the factory")));
+        var fixture = NewCoordinatorWithRecovery(registry: registry);
+        fixture.Shell.Views.Add(new WorkspaceLiveView(
+            "traceviewer", "traceviewer", ViewInstanceState.Visible));
+        var source = WriteDocument(WorkspaceStartupDocuments.OneRawBinding());
+        fixture.Host.StageAsync(
+                Arg.Any<WorkspaceRecoveryInspection>(),
+                Arg.Any<WorkspaceRestorePlan>(), Arg.Any<WorkspaceDecisionSet>(),
+                Arg.Any<CancellationToken>())
+            .Returns(_ => StagedWithBinding(
+                WorkspaceSourceDomain.TraceViewer, persisted, "runtime-old", "traceviewer"));
+        (await fixture.Coordinator.OpenAsync(source, null)).Ok.Should().BeTrue();
+
+        var created = await fixture.Coordinator.NewAsync(null);
+
+        created.Ok.Should().BeTrue(created.Message);
+        fixture.Codec.AppliedContexts[^1].Sources.ToRuntimeSourceId(
+            WorkspaceSourceDomain.TraceViewer, "traceviewer", persisted)
+            .Should().BeNull("New 拆除点必须清空上一工作区的 resolver");
+    }
+
+    [Fact]
+    public async Task ApplyStartup_Clears_Previous_Resolver()
+    {
+        const string persisted = WorkspaceStartupDocuments.PersistedSourceId;
+        var fixture = NewCoordinatorWithRecovery();
+        fixture.Shell.Views.Add(new WorkspaceLiveView(
+            "traceviewer", "traceviewer", ViewInstanceState.Visible));
+        var source = WriteDocument(WorkspaceStartupDocuments.OneRawBinding());
+        fixture.Host.StageAsync(
+                Arg.Any<WorkspaceRecoveryInspection>(),
+                Arg.Any<WorkspaceRestorePlan>(), Arg.Any<WorkspaceDecisionSet>(),
+                Arg.Any<CancellationToken>())
+            .Returns(_ => StagedWithBinding(
+                WorkspaceSourceDomain.TraceViewer, persisted, "runtime-old", "traceviewer"));
+        (await fixture.Coordinator.OpenAsync(source, null)).Ok.Should().BeTrue();
+
+        fixture.Coordinator.ApplyStartup(
+            SingleViewerDocument(WorkspaceLifecycle.Visible, """{"zoom":3}"""),
+            fixture.WorkspacePath);
+
+        fixture.Codec.AppliedContexts[^1].Sources.ToRuntimeSourceId(
+            WorkspaceSourceDomain.TraceViewer, "traceviewer", persisted)
+            .Should().BeNull("ApplyStartup 必须先清空上一工作区的 resolver");
+    }
+
     private sealed class ScriptedBindingChoicePrompt(string runtimeSourceId)
         : IWorkspaceResourceChoicePrompt
     {
