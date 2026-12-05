@@ -306,3 +306,67 @@ public sealed class WorkspaceSourceIdentityTests
         ex.Message.Should().Contain($"binding:UdsOffline:{duplicate}");
     }
 }
+
+/// <summary>
+/// 9c 打开/保存共用的双向身份映射：键必须带 domain + viewInstance，
+/// 任何一侧出现一对多都必须在构造点失败（spec §2.2）。
+/// </summary>
+public sealed class WorkspaceSourceIdentityResolverTests
+{
+    private static (WorkspaceSourceDomain, string, string, string) Pair(
+        string persisted, string runtime, string view = "traceviewer")
+        => (WorkspaceSourceDomain.TraceViewer, view, persisted, runtime);
+
+    [Fact]
+    public void Resolves_Both_Directions_With_Domain_And_View()
+    {
+        var sut = new WorkspaceSourceIdentityResolver([
+            Pair("src:a", "runtime-a"),
+            Pair("src:b", "runtime-b", view: "traceviewer"),
+        ]);
+
+        sut.ToRuntimeSourceId(WorkspaceSourceDomain.TraceViewer, "traceviewer", "src:a")
+            .Should().Be("runtime-a");
+        sut.ToPersistedSourceId(WorkspaceSourceDomain.TraceViewer, "traceviewer", "runtime-b")
+            .Should().Be("src:b");
+        sut.ToRuntimeSourceId(WorkspaceSourceDomain.Replay, "traceviewer", "src:a")
+            .Should().BeNull("域是键的一部分");
+        sut.ToRuntimeSourceId(WorkspaceSourceDomain.TraceViewer, "trace#2", "src:a")
+            .Should().BeNull("视图实例是键的一部分");
+    }
+
+    [Fact]
+    public void Rejects_Two_Persisted_Ids_For_One_Runtime()
+    {
+        var act = () => new WorkspaceSourceIdentityResolver([
+            Pair("src:a", "runtime"),
+            Pair("src:b", "runtime"),
+        ]);
+
+        act.Should().Throw<InvalidOperationException>()
+            .WithMessage("*runtime*");
+    }
+
+    [Fact]
+    public void Rejects_Two_Runtime_Ids_For_One_Persisted()
+    {
+        var act = () => new WorkspaceSourceIdentityResolver([
+            Pair("src:a", "runtime-1"),
+            Pair("src:a", "runtime-2"),
+        ]);
+
+        act.Should().Throw<InvalidOperationException>()
+            .WithMessage("*src:a*");
+    }
+
+    [Fact]
+    public void Empty_Resolver_Returns_Null_For_Everything()
+    {
+        WorkspaceSourceIdentityResolver.Empty
+            .ToRuntimeSourceId(WorkspaceSourceDomain.TraceViewer, "traceviewer", "src:a")
+            .Should().BeNull();
+        WorkspaceSourceIdentityResolver.Empty
+            .ToPersistedSourceId(WorkspaceSourceDomain.TraceViewer, "traceviewer", "rt")
+            .Should().BeNull();
+    }
+}

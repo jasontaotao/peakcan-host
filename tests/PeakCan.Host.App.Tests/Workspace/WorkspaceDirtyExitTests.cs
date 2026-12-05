@@ -64,11 +64,13 @@ public sealed class WorkspaceDirtyExitTests
     {
         var registry = new WorkspaceViewStateCodecRegistry();
         var codec = Substitute.For<IWorkspaceViewStateCodec>();
-        codec.Capture("trace").Returns(JsonNode.Parse("""{"zoom":2}""")!);
+        codec.Capture("trace", Arg.Any<JsonNode>(), Arg.Any<WorkspaceViewStateContext>())
+            .Returns(JsonNode.Parse("""{"zoom":2}""")!);
         registry.Register("trace", codec);
 
         registry.TryGet("trace", out var resolved).Should().BeTrue();
-        resolved!.Capture("trace")["zoom"]!.GetValue<int>().Should().Be(2);
+        resolved!.Capture("trace", new JsonObject(), WorkspaceViewStateContext.Empty)["zoom"]!
+            .GetValue<int>().Should().Be(2);
         registry.TryGet("unknown", out _).Should().BeFalse();
     }
 

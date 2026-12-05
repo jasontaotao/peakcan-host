@@ -90,7 +90,8 @@ public sealed class WorkspaceCoordinatorTests
     {
         var codecs = new WorkspaceViewStateCodecRegistry();
         var codec = Substitute.For<IWorkspaceViewStateCodec>();
-        codec.Capture("trace").Returns(_ => throw new InvalidOperationException("codec boom"));
+        codec.Capture("trace", Arg.Any<JsonNode>(), Arg.Any<WorkspaceViewStateContext>())
+            .Returns(_ => throw new InvalidOperationException("codec boom"));
         codecs.Register("trace", codec);
         var (coordinator, shell, session, path) = NewCoordinator(codecs: codecs);
         session.SetWorkspace(path);
@@ -106,6 +107,37 @@ public sealed class WorkspaceCoordinatorTests
         File.Exists(path).Should().BeFalse("捕获失败必须零写盘");
         session.IsDirty.Should().BeTrue();
         session.Revision.Should().Be(revision);
+    }
+
+    [Fact]
+    public void Codec_Capture_Receives_OriginalState_And_Context()
+    {
+        JsonNode? seenOriginal = null;
+        WorkspaceViewStateContext? seenContext = null;
+        var codecs = new WorkspaceViewStateCodecRegistry();
+        var codec = Substitute.For<IWorkspaceViewStateCodec>();
+        codec.Capture("trace", Arg.Any<JsonNode>(), Arg.Any<WorkspaceViewStateContext>())
+            .Returns(ci =>
+            {
+                seenOriginal = ci.Arg<JsonNode>();
+                seenContext = ci.Arg<WorkspaceViewStateContext>();
+                return JsonNode.Parse("""{"live":1}""")!;
+            });
+        codecs.Register("trace", codec);
+        var (coordinator, shell, session, path) = NewCoordinator(codecs: codecs);
+        session.SetWorkspace(path);
+        var document = DocumentWithState("""{"saved":1}""");
+        coordinator.SetCurrentDocumentForTest(document, path);
+        shell.Views.Add(new WorkspaceLiveView("trace", "trace", ViewInstanceState.Visible));
+        shell.Capture = () => new WorkspaceDockTree(
+            DockNodeJson.Write(new DockLeaf("trace")), "trace", [], null);
+
+        var result = coordinator.SaveCore();
+
+        result.Ok.Should().BeTrue(result.Message);
+        seenOriginal!["saved"]!.GetValue<int>().Should().Be(1, "原始 state 必须传给 codec");
+        seenContext.Should().NotBeNull();
+        seenContext!.Sources.Should().NotBeNull();
     }
 
     [Fact]
@@ -127,11 +159,12 @@ public sealed class WorkspaceCoordinatorTests
     {
         var codecs = new WorkspaceViewStateCodecRegistry();
         var codec = Substitute.For<IWorkspaceViewStateCodec>();
-        codec.Capture("trace").Returns(_ =>
-        {
-            // 模拟保存期间用户继续编辑：捕获之后 revision 又增长。
-            return JsonNode.Parse("""{"zoom":3}""")!;
-        });
+        codec.Capture("trace", Arg.Any<JsonNode>(), Arg.Any<WorkspaceViewStateContext>())
+            .Returns(_ =>
+            {
+                // 模拟保存期间用户继续编辑：捕获之后 revision 又增长。
+                return JsonNode.Parse("""{"zoom":3}""")!;
+            });
         codecs.Register("trace", codec);
         var (coordinator, shell, session, path) = NewCoordinator(codecs: codecs);
         session.SetWorkspace(path);
@@ -139,7 +172,9 @@ public sealed class WorkspaceCoordinatorTests
         shell.Capture = () => new WorkspaceDockTree(
             DockNodeJson.Write(new DockLeaf("trace")), "trace", [], null);
         session.MarkDirty();
-        codec.When(c => c.Capture("trace")).Do(_ => session.MarkDirty());
+        codec.When(c => c.Capture(
+                "trace", Arg.Any<JsonNode>(), Arg.Any<WorkspaceViewStateContext>()))
+            .Do(_ => session.MarkDirty());
 
         var result = coordinator.SaveCore();
 
@@ -443,15 +478,20 @@ public sealed class WorkspaceCoordinatorTests
 
     private sealed class HugeStateCodec : IWorkspaceViewStateCodec
     {
-        public JsonNode Capture(string instanceId)
+        public JsonNode Capture(
+            string instanceId, JsonNode originalState, WorkspaceViewStateContext context)
             => new JsonObject
             {
                 ["blob"] = new string('x', (int)WorkspaceFileStore.MaxWorkspaceFileBytes + 1024),
             };
 
-        public void Apply(string instanceId, JsonNode state)
+        public void Apply(string instanceId, JsonNode state, WorkspaceViewStateContext context)
         {
         }
+
+        public JsonNode RemapPersistedSourceIds(
+            JsonNode state, IReadOnlyDictionary<string, string> persistedSourceIdRemap)
+            => state.DeepClone();
     }
 
     [Fact]
@@ -595,7 +635,8 @@ public sealed class WorkspaceCoordinatorTests
         var source = WriteDocument(document);
         var codecs = new WorkspaceViewStateCodecRegistry();
         var codec = Substitute.For<IWorkspaceViewStateCodec>();
-        codec.Capture("trace").Returns(JsonNode.Parse("""{"zoom":9}""")!);
+        codec.Capture("trace", Arg.Any<JsonNode>(), Arg.Any<WorkspaceViewStateContext>())
+            .Returns(JsonNode.Parse("""{"zoom":9}""")!);
         codecs.Register("trace", codec);
         coordinator = coordinator.WithCodecs(codecs);
         shell.Views.Add(new WorkspaceLiveView("trace", "trace", ViewInstanceState.Visible));

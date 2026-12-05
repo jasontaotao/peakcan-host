@@ -246,6 +246,13 @@ public sealed class WorkspaceCoordinator
     private readonly IWorkspaceContentHasher? _contentHasher;
     private WorkspaceRestoreOverlay _overlay = new();
 
+    // 9c 视图状态身份上下文：resolver 由打开/恢复流程安装，保存与物化时经
+    // BuildViewStateContext 传给 codec。Task 1 只接空 resolver，行为与 9a 一致。
+    private IWorkspaceSourceIdentityResolver _sourceResolver =
+        WorkspaceSourceIdentityResolver.Empty;
+    private Dictionary<string, string> _persistedSourceIdRemap = new(StringComparer.Ordinal);
+    private HashSet<string> _unresolvedPersistedSourceIds = new(StringComparer.Ordinal);
+
     /// <summary>SaveCoreAsync 捕获的 live 投影；只在保存事务内有效。</summary>
     private JsonArray? _capturedResources;
     private JsonArray? _capturedBindings;
@@ -1874,7 +1881,7 @@ public sealed class WorkspaceCoordinator
         {
             _shell.Materialize(view.InstanceId);
             if (_codecs.TryGet(view.TypeId, out var codec) && codec is not null)
-                codec.Apply(view.InstanceId, view.State.DeepClone());
+                codec.Apply(view.InstanceId, view.State.DeepClone(), BuildViewStateContext());
         }
         catch (Exception ex)
         {
@@ -2379,6 +2386,13 @@ public sealed class WorkspaceCoordinator
     }
 
     /// <summary>
+    /// 构造本次 codec 调用的身份上下文。Task 1 只接空 resolver；打开/staging
+    /// 成功后由后续任务安装真实映射，未安装时行为与 9a 保持一致。
+    /// </summary>
+    private WorkspaceViewStateContext BuildViewStateContext()
+        => new(_sourceResolver, _persistedSourceIdRemap, _unresolvedPersistedSourceIds);
+
+    /// <summary>
     /// 生成写盘的视图条目：同时覆盖 live、hidden、恢复失败占位与被用户关闭的视图。
     /// </summary>
     private List<WorkspaceViewEntry> BuildViewEntries(
@@ -2435,7 +2449,12 @@ public sealed class WorkspaceCoordinator
             if (!failed && liveView is not null
                 && _codecs.TryGet(typeId, out var codec) && codec is not null)
             {
-                state = codec.Capture(id);
+                // 原始 state 恒非 null；类型不匹配/条目缺失时归一化为空对象，
+                // codec 以它为底合并，未知字段才能保留。
+                var originalState = original is not null && original.TypeId == typeId
+                    ? original.State
+                    : new JsonObject();
+                state = codec.Capture(id, originalState, BuildViewStateContext());
             }
             else if (_pinnedViewStates.TryGetValue(id, out var pinned))
             {

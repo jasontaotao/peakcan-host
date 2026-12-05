@@ -1,6 +1,23 @@
 using System.Text.Json.Nodes;
+using PeakCan.Host.App.Workspace.Recovery;
 
 namespace PeakCan.Host.App.Workspace.Layout;
+
+/// <summary>
+/// 一次视图状态编解码的身份上下文（spec §2.1）：打开/保存共用的双向源身份映射、
+/// UseAsNew 迁移的 persisted id 重写表，以及尚未解析的 persisted id 集合。
+/// 无身份映射的路径（9a）使用 <see cref="Empty"/>。
+/// </summary>
+public sealed record WorkspaceViewStateContext(
+    IWorkspaceSourceIdentityResolver Sources,
+    IReadOnlyDictionary<string, string> PersistedSourceIdRemap,
+    IReadOnlySet<string> UnresolvedPersistedSourceIds)
+{
+    public static WorkspaceViewStateContext Empty { get; } = new(
+        WorkspaceSourceIdentityResolver.Empty,
+        new Dictionary<string, string>(StringComparer.Ordinal),
+        new HashSet<string>(StringComparer.Ordinal));
+}
 
 /// <summary>
 /// 单个视图实例的状态编解码器（spec §4.2）。
@@ -9,9 +26,15 @@ namespace PeakCan.Host.App.Workspace.Layout;
 /// </summary>
 public interface IWorkspaceViewStateCodec
 {
-    JsonNode Capture(string instanceId);
+    /// <summary>Capture live state. <paramref name="originalState"/> is never null;
+    /// missing original state is normalized to an empty object so unknown fields survive.</summary>
+    JsonNode Capture(string instanceId, JsonNode originalState, WorkspaceViewStateContext context);
 
-    void Apply(string instanceId, JsonNode state);
+    void Apply(string instanceId, JsonNode state, WorkspaceViewStateContext context);
+
+    /// <summary>UseAsNew：把 state 内的旧 persisted id 改写为新 id；View 特定实现。</summary>
+    JsonNode RemapPersistedSourceIds(
+        JsonNode state, IReadOnlyDictionary<string, string> persistedSourceIdRemap);
 }
 
 /// <summary>

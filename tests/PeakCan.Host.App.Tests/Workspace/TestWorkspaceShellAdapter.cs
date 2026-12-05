@@ -212,15 +212,20 @@ internal sealed class TestWorkspaceCoordinatorFixture
 
     private sealed class MarkDirtyOnCaptureCodec(WorkspaceSession session) : IWorkspaceViewStateCodec
     {
-        public JsonNode Capture(string instanceId)
+        public JsonNode Capture(
+            string instanceId, JsonNode originalState, WorkspaceViewStateContext context)
         {
             session.MarkDirty();
             return new JsonObject();
         }
 
-        public void Apply(string instanceId, JsonNode state)
+        public void Apply(string instanceId, JsonNode state, WorkspaceViewStateContext context)
         {
         }
+
+        public JsonNode RemapPersistedSourceIds(
+            JsonNode state, IReadOnlyDictionary<string, string> persistedSourceIdRemap)
+            => state.DeepClone();
     }
 }
 
