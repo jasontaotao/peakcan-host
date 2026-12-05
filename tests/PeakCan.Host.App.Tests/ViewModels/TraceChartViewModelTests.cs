@@ -3,6 +3,7 @@ using FluentAssertions;
 using ScottPlot;
 using PeakCan.Host.App.Services.Trace;
 using PeakCan.Host.App.ViewModels;
+using PeakCan.Host.App.Views;
 using Xunit;
 
 namespace PeakCan.Host.App.Tests.ViewModels;
@@ -411,5 +412,19 @@ public class TraceChartViewModelTests
         {
             if (File.Exists(path)) File.Delete(path);
         }
+    }
+
+    // ---------- Task 14: 完成回调不得覆盖恢复管理项的保存 X 视口 ----------
+
+    [Fact]
+    public void ApplyCompletionFit_Does_Not_Overwrite_X_When_RestoreManaged()
+    {
+        var plot = new Plot();
+        plot.Axes.SetLimitsX(2, 8);
+
+        TraceViewerView.ApplyCompletionFit(plot, 0, 100, fitX: false);
+
+        plot.Axes.Bottom.Min.Should().Be(2);
+        plot.Axes.Bottom.Max.Should().Be(8);
     }
 }

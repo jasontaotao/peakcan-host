@@ -477,6 +477,10 @@ public partial class TraceViewerView : UserControl
         // 返回值表示本次是否新增了 Scatter：重挂载时曲线已存在，不重复添加。
         var addedScatter = vm.PopulatePlot(plot.Plot, series);
 
+        // 恢复路径的延迟 Apply（spec §4.4）：Plot 已登记且已填充，应用一次保存轴。
+        // 重复 Loaded 是幂等重放：只改轴与标志，不重建 series。
+        vm.NotifyPlotReady(series.EffectiveKey);
+
         // X-axis sync + wheel-axis behavior + double-click fit are all
         // wired here because UserInputProcessor lives on WpfPlot/IPlotControl.
         ConfigurePlotInteractivity(plot, series, vm);
@@ -541,7 +545,9 @@ public partial class TraceViewerView : UserControl
                 {
                     if (plot.Plot is not null)
                     {
-                        ApplyCompletionFit(plot.Plot, yMin, yMax);
+                        // 恢复管理的曲线：保存的 X 视口优先，完成拟合不得 AutoScale 改 X。
+                        var restoreManaged = vm.IsViewportRestoreManaged(series.EffectiveKey);
+                        ApplyCompletionFit(plot.Plot, yMin, yMax, fitX: !restoreManaged);
                         plot.Refresh();
                     }
                 });
@@ -728,11 +734,15 @@ public partial class TraceViewerView : UserControl
     /// 会让后续点画在视口外。这里用完整数据 AutoScale 重设 X，再用精确 Y 覆盖
     /// （AutoScale 也会设置 Y）。只在填充完成时调用一次，不在每次重挂载时调用。
     /// </para>
+    /// <para>
+    /// Task 14：<paramref name="fitX"/> 为 false 时不得改 X——恢复管理的曲线保存了
+    /// 用户视口，完成拟合只能用数据范围重设 Y，X 必须保留保存值（spec §4.4/§4.6）。
+    /// </para>
     /// </summary>
-    internal static void ApplyCompletionFit(Plot plot, double yMin, double yMax)
+    internal static void ApplyCompletionFit(Plot plot, double yMin, double yMax, bool fitX)
     {
         ArgumentNullException.ThrowIfNull(plot);
-        plot.Axes.AutoScale();
+        if (fitX) plot.Axes.AutoScale();
         plot.Axes.SetLimitsY(yMin, yMax);
     }
 

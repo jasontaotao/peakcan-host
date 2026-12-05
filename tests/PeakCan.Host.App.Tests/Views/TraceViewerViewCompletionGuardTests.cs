@@ -57,7 +57,7 @@ public class TraceViewerViewCompletionGuardTests
         source.MaxRenderIndex = 200;
         source.MarkCompleted();
 
-        TraceViewerView.ApplyCompletionFit(plot, yMin: -8.0, yMax: 8.0);
+        TraceViewerView.ApplyCompletionFit(plot, yMin: -8.0, yMax: 8.0, fitX: true);
 
         var fitted = plot.Axes.GetLimits();
         fitted.Left.Should().BeLessThanOrEqualTo(0.0,
