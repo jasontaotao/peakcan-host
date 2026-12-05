@@ -290,7 +290,9 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
             var decision = coordinator.HandleClosing(this, new WorkspaceClosingHooks(
                 ConfirmExitRisks: () => !ShouldCancelExit(Prompt, BuildExitRisks(), this),
                 FlushScriptDraft: FlushScriptDraftOrConfirm,
-                RunFinalWrites: () => _workspaceAdapter!.RunFinalWrites()),
+                RunFinalWrites: () => _workspaceAdapter!.RunFinalWrites(),
+                // 启动关闭保存真未命名时的路径选择；复用另存为对话框。
+                ChooseSavePath: _ => PickWorkspaceSavePath()),
                 onSaveFailure: failure =>
                 {
                     if (workspaceVm is not null)

@@ -214,11 +214,14 @@ public sealed record WorkspaceResetResult(
 /// <summary>
 /// 关闭流程的既有确认与收尾钩子：退出风险确认、脚本草稿刷写、不可取消的
 /// best-effort 最终写入（HIL 状态/窗口几何等由组合根注入）。
+/// <see cref="ChooseSavePath"/> 只在启动关闭保存时真未命名（既无会话路径也无启动路径）
+/// 才被调用；返回 null 表示用户取消。
 /// </summary>
 public sealed record WorkspaceClosingHooks(
     Func<bool> ConfirmExitRisks,
     Func<bool> FlushScriptDraft,
-    Action RunFinalWrites);
+    Action RunFinalWrites,
+    Func<Window?, string?>? ChooseSavePath = null);
 
 /// <summary>关闭决策：<see cref="Exit"/> 允许窗口关闭；<see cref="Stay"/> 取消本次关闭。</summary>
 public enum WorkspaceClosingDecision { Exit, Stay }
@@ -262,6 +265,28 @@ public sealed class WorkspaceCoordinator
     /// 不得再作为保存投影。保存必须返回 CaptureFailed，直到下一次骨架成功建立。
     /// </summary>
     private bool _skeletonUnavailable;
+
+    /// <summary>
+    /// 启动期间关闭请求的用户最终选择。异步启动续体在关闭决策在途时必须停在
+    /// <see cref="ContinueStartupAsync"/> 闸门，Save/Discard 确认后不得再推进。
+    /// </summary>
+    private enum WorkspaceStartupCloseDecision { Continue, Save, Discard }
+
+    /// <summary>启动关闭协议在途（含三向提示打开期间）；嵌套关闭只 Stay，不重入第二个提示。</summary>
+    private bool _startupClosePending;
+
+    /// <summary>启动关闭协议的异步闸门；Continue 只由 <see cref="ResumeStartup"/> 完成。</summary>
+    private TaskCompletionSource<WorkspaceStartupCloseDecision>? _startupCloseDecision;
+
+    /// <summary>进入启动关闭协议前的状态；取消关闭时必须原样恢复。</summary>
+    private WorkspaceOperation _previousStartupState;
+
+    /// <summary>
+    /// 资源选择提示返回前到达的关闭请求。提示是模态的，关闭协议必须延迟到
+    /// <see cref="CompleteStartupRestoreAsync"/> 从 AskResourceChoices 返回后执行。
+    /// </summary>
+    private (Window? Owner, WorkspaceClosingHooks Hooks, Action<WorkspaceSaveResult>? OnSaveFailure)?
+        _deferredStartupClose;
 
     private IWorkspaceClosePrompt _closePrompt;
 
@@ -820,6 +845,25 @@ public sealed class WorkspaceCoordinator
 
         // 提交后的继续关闭：不重跑任何确认/保存/收尾写入。
         if (_exitCommitted) return WorkspaceClosingDecision.Exit;
+        // 启动关闭协议在途（三向提示的嵌套 dispatcher 可能再次送达 Closing）：
+        // 零提示静默拒绝，绝不重入第二个模态提示。
+        if (_startupClosePending) return WorkspaceClosingDecision.Stay;
+        // 启动恢复期间的关闭走专用协议：启动 token 与恢复作用域必须由它收尾，
+        // 不能落进普通 Idle 关闭管道。
+        if (_startupPending
+            && State is WorkspaceOperation.Restoring or WorkspaceOperation.AwaitingResourceChoices)
+        {
+            // 资源选择提示是模态的：关闭请求不能在 prompt 的嵌套 dispatcher 里重入。
+            // 只记录，等 AskResourceChoices 返回后由启动续体执行关闭协议。
+            if (State == WorkspaceOperation.AwaitingResourceChoices)
+            {
+                _deferredStartupClose = (owner, hooks, onSaveFailure);
+                return WorkspaceClosingDecision.Stay;
+            }
+
+            return HandleStartupClosing(owner, hooks, onSaveFailure);
+        }
+
         // 嵌套 Close 在提交前到达（覆盖 Closing 与 Closing -> Saving 子阶段）：零提示静默拒绝。
         if (_closingAttempt is { Committed: false }) return WorkspaceClosingDecision.Stay;
         if (State != WorkspaceOperation.Idle) return WorkspaceClosingDecision.Stay;
@@ -941,6 +985,204 @@ public sealed class WorkspaceCoordinator
         if (ReferenceEquals(_closingAttempt, attempt)) _closingAttempt = null;
         State = WorkspaceOperation.Idle;
     }
+
+    /// <summary>
+    /// 启动恢复期间的关闭协议：风险确认 → 草稿刷写 → 三向提示 → 保存或放弃 → 收尾写入。
+    /// 与普通关闭不同：Cancel 只恢复启动状态（不释放启动 token/恢复作用域）；
+    /// Save/Discard 确认后才创建 ClosingAttempt、取消启动 token 并终止启动恢复。
+    /// </summary>
+    private WorkspaceClosingDecision HandleStartupClosing(
+        Window? owner, WorkspaceClosingHooks hooks, Action<WorkspaceSaveResult>? onSaveFailure)
+    {
+        // 已有启动关闭决策在途：嵌套关闭静默拒绝。
+        if (_startupClosePending) return WorkspaceClosingDecision.Stay;
+
+        _previousStartupState = State;
+        _startupClosePending = true;
+        var pending = _startupCloseDecision =
+            new TaskCompletionSource<WorkspaceStartupCloseDecision>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+
+        try
+        {
+            // 风险确认/草稿刷写异常与普通关闭同口径：按取消关闭处理并释放闸门。
+            bool risksConfirmed;
+            bool draftFlushed;
+            try
+            {
+                risksConfirmed = hooks.ConfirmExitRisks();
+                draftFlushed = risksConfirmed && hooks.FlushScriptDraft();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "startup close hooks failed; cancelling close");
+                ResumeStartup();
+                return WorkspaceClosingDecision.Stay;
+            }
+
+            if (!risksConfirmed || !draftFlushed)
+            {
+                ResumeStartup();
+                return WorkspaceClosingDecision.Stay;
+            }
+
+            // 启动期间即使还没置脏也要给用户保存/放弃/取消的选择：
+            // 未恢复项原文只能通过保存落盘。
+            WorkspaceCloseChoice choice;
+            try
+            {
+                choice = _closePrompt.Ask(
+                    "保存工作区",
+                    "工作区正在恢复，是否保存当前恢复状态？\n\n保存 / 放弃 / 取消？",
+                    owner);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "startup close prompt failed; treating as cancel");
+                ResumeStartup();
+                return WorkspaceClosingDecision.Stay;
+            }
+
+            if (choice == WorkspaceCloseChoice.Cancel)
+            {
+                ResumeStartup();
+                return WorkspaceClosingDecision.Stay;
+            }
+
+            // Ruling P16：优先当前身份，其次启动路径；只有两者都空（真未命名）
+            // 才询问用户。启动路径已知时绝不能无谓弹路径选择器。
+            string? savePath = null;
+            if (choice == WorkspaceCloseChoice.Save)
+            {
+                savePath = _session.CurrentPath ?? _startupPath;
+                if (string.IsNullOrWhiteSpace(savePath))
+                {
+                    try
+                    {
+                        savePath = hooks.ChooseSavePath?.Invoke(owner);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogWarning(
+                            ex, "startup close save-path chooser failed; treating as cancel");
+                        ResumeStartup();
+                        return WorkspaceClosingDecision.Stay;
+                    }
+
+                    if (string.IsNullOrWhiteSpace(savePath))
+                    {
+                        ResumeStartup();
+                        return WorkspaceClosingDecision.Stay;
+                    }
+                }
+            }
+
+            // 确定 Save（已取得路径）/ Discard：进入 Closing、取消启动 token。
+            // 从这一刻起启动续体不得再推进（闸门给出 Save/Discard）。
+            var attempt = new ClosingAttempt
+            {
+                Token = new WorkspaceOperationToken(++_generation, CancellationToken.None),
+            };
+            _closingAttempt = attempt;
+            State = WorkspaceOperation.Closing;
+            _activeToken?.Cancel();
+            _startupClosePending = false;
+            pending.TrySetResult(choice == WorkspaceCloseChoice.Save
+                ? WorkspaceStartupCloseDecision.Save
+                : WorkspaceStartupCloseDecision.Discard);
+            _startupCloseDecision = null;
+
+            if (choice == WorkspaceCloseChoice.Save)
+            {
+                var saved = SaveAsResultAsSave(SaveAsCore(savePath!, attempt.Token));
+                if (!saved.Ok)
+                {
+                    try
+                    {
+                        onSaveFailure?.Invoke(saved);
+                    }
+                    catch (Exception callbackEx)
+                    {
+                        _logger.LogWarning(
+                            callbackEx, "workspace startup close save-failure callback failed");
+                    }
+
+                    EndClosingAttempt(attempt); // State -> Idle
+                    // Ruling P17：保存失败必须释放启动恢复作用域并保持 partial/dirty，
+                    // 不再恢复启动；用户可重试保存/关闭。
+                    AbandonStartupAfterFailedCloseSave();
+                    return WorkspaceClosingDecision.Stay;
+                }
+            }
+
+            try
+            {
+                hooks.RunFinalWrites();
+            }
+            catch (Exception ex)
+            {
+                // 与普通关闭同口径：收尾写入 best-effort，不取消已提交的退出。
+                _logger.LogWarning(ex, "workspace final writes failed");
+            }
+
+            attempt.Committed = true;
+            _exitCommitted = true;
+            State = WorkspaceOperation.Closing;
+            return WorkspaceClosingDecision.Exit;
+        }
+        catch
+        {
+            // 只兜决策阶段（token 尚未取消）的意外异常：恢复启动状态后再抛，
+            // 不留 _startupClosePending=true。Save/Discard 确认后启动 token 已取消，
+            // 此阶段异常不得伪装成“可恢复”。
+            if (_startupClosePending) ResumeStartup();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// 启动关闭被取消：完成异步闸门让启动续体继续，并把 State 恢复成进入前的状态。
+    /// 不取消启动 token，也不结束外层恢复作用域。
+    /// </summary>
+    private void ResumeStartup()
+    {
+        _startupClosePending = false;
+        _startupCloseDecision?.TrySetResult(WorkspaceStartupCloseDecision.Continue);
+        _startupCloseDecision = null;
+        if (State is WorkspaceOperation.Closing) State = _previousStartupState;
+    }
+
+    /// <summary>
+    /// 启动关闭保存失败后的终态（Ruling P17）：保存失败不能继续启动，必须与
+    /// <see cref="BeginStartup"/> 的外层恢复作用域配对收尾；否则 IsRestoring 永真
+    /// （MarkDirty 被吞），且 CompleteStartupRestoreAsync 还能从 Idle 续跑。
+    /// 未恢复项按 original 保留，会话进入 untitled dirty。
+    /// </summary>
+    private void AbandonStartupAfterFailedCloseSave()
+    {
+        _session.EndRestore();
+        _startupPending = false;
+        var token = _activeToken;
+        if (token is not null)
+        {
+            token.Cancel();
+            if (ReferenceEquals(_activeToken, token)) _activeToken = null;
+            token.Dispose();
+        }
+
+        if (_startupDocument is { } document)
+        {
+            _currentDocument = document;
+            CaptureOverlayOriginal(document);
+        }
+
+        _session.BeginPartialSwitch();
+        _partialRestore = true;
+    }
+
+    /// <summary>SaveAs 结果转成普通保存结果（关闭保存只关心 Ok/Error/Message/Warnings）。</summary>
+    private static WorkspaceSaveResult SaveAsResultAsSave(WorkspaceSaveAsResult result)
+        => new(result.Ok, result.Error, result.Message, result.Warnings);
 
     /// <summary>
     /// 打开工作区文件。取消/失败时保持旧身份与脏状态；只有完整恢复成功才提交新路径。
@@ -1581,6 +1823,10 @@ public sealed class WorkspaceCoordinator
         _startupDocument = null;
         _startupPath = null;
         _startupPending = false;
+        // 关闭协议字段不得跨启动残留：上一轮未完成的闸门/延迟请求全部作废。
+        _startupClosePending = false;
+        _startupCloseDecision = null;
+        _deferredStartupClose = null;
         _startupOutcome = WorkspaceStartupOutcome.None;
         _startupSkeletonPartial = false;
         _partialRestore = false;
@@ -1731,6 +1977,41 @@ public sealed class WorkspaceCoordinator
             {
                 State = WorkspaceOperation.AwaitingResourceChoices;
                 var choice = AskResourceChoices(plan, owner);
+
+                // 资源选择提示是模态的，期间到达的关闭请求只记录不重入。prompt 返回后
+                // 窗口仍开着：先执行延迟关闭协议。Exit 表示保存/丢弃已完成——原 WPF
+                // Closing 已被 Stay 取消，由壳在下一次关闭时按 _exitCommitted 放行窗口
+                // 关闭（IWorkspaceShellAdapter 没有请求关闭入口，本任务不新造接口）。
+                if (_deferredStartupClose is { } deferred)
+                {
+                    _deferredStartupClose = null;
+                    var closeDecision = HandleStartupClosing(
+                        deferred.Owner, deferred.Hooks, deferred.OnSaveFailure);
+                    if (closeDecision == WorkspaceClosingDecision.Exit)
+                    {
+                        staged.Dispose();
+                        staged = null;
+                        return StartupCancelled(token);
+                    }
+
+                    // 保存失败已由 P17 完成启动终态清理（pending/token/恢复作用域），
+                    // 这里不得再续跑或重复清理。
+                    if (!_startupPending)
+                    {
+                        staged.Dispose();
+                        staged = null;
+                        return new WorkspaceStartupCompletion(
+                            _startupOutcome, false, ["StartupCancelled"], "启动恢复已取消");
+                    }
+
+                    if (!await ContinueStartupAsync(token, ct).ConfigureAwait(true))
+                    {
+                        staged.Dispose();
+                        staged = null;
+                        return StartupCancelled(token);
+                    }
+                }
+
                 if (choice.Cancelled)
                 {
                     staged.Dispose();
@@ -1920,19 +2201,29 @@ public sealed class WorkspaceCoordinator
     }
 
     /// <summary>
-    /// 启动续体的异步取消闸门。Task 7 不接关闭协议：只响应调用方 ct 与操作 token，
-    /// 关闭期间的“等待用户决策”由 Task 8 扩展。
+    /// 启动续体的异步取消闸门。除调用方 ct 与操作 token 外，还必须响应关闭协议：
+    /// 关闭决策在途时停在这里等用户在提示里的选择；Save/Discard 确认后不得再推进，
+    /// Cancel 则恢复启动并继续。
     /// </summary>
-    private static Task<bool> ContinueStartupAsync(
+    private async Task<bool> ContinueStartupAsync(
         WorkspaceOperationToken token, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        return Task.FromResult(!token.IsCancelled);
+        while (_startupClosePending && _startupCloseDecision is { } pending)
+        {
+            var decision = await pending.Task.ConfigureAwait(true);
+            if (decision != WorkspaceStartupCloseDecision.Continue) return false;
+        }
+
+        return !token.IsCancelled;
     }
 
-    /// <summary>无 await 的 Commit/重放/Finalize 区只能检查 token（关闭请求无法插入）。</summary>
-    private static bool ContinueStartupSynchronously(WorkspaceOperationToken token)
-        => !token.IsCancelled;
+    /// <summary>
+    /// 无 await 的 Commit/重放/Finalize 区只能检查 token 与在途关闭决策：
+    /// 关闭请求无法在这段插入，但闸门可能已经把决策置位。
+    /// </summary>
+    private bool ContinueStartupSynchronously(WorkspaceOperationToken token)
+        => !token.IsCancelled && !_startupClosePending;
 
     /// <summary>取消终态：退出外层恢复作用域、复位 pending/State 并释放启动 token。</summary>
     private WorkspaceStartupCompletion StartupCancelled(WorkspaceOperationToken token)
