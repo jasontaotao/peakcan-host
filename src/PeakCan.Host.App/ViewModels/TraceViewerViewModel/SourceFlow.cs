@@ -287,9 +287,14 @@ public sealed partial class TraceViewerViewModel
         if (_dbcService.Current is not null)
         {
             RefreshFrameCounts();
-            RemoveOrphanChartSeries();
+            // spec §4.6：恢复会话期间不删 orphan；已 Applied 的保存轴也不得被
+            // SourcesChanged 重置成默认范围（Deferred 解除抑制，R24b）。
+            // SyncYAxes 只改 Y，仍照常执行。
+            var suppressAxisSync = IsViewportRestoreSyncSuppressed;
+            if (!IsViewportRestoreActive) RemoveOrphanChartSeries();
             ChartViewModel.SyncYAxes();
-            ChartViewModel.SyncXAxis(0, _masterService?.TotalDuration ?? 0);
+            if (!suppressAxisSync)
+                ChartViewModel.SyncXAxis(0, _masterService?.TotalDuration ?? 0);
         }
     }
 

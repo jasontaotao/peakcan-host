@@ -160,7 +160,8 @@ public sealed partial class TraceViewerViewModel
 
         // Y 轴初始范围只在首次填充时设置；重挂载保留用户当前缩放。
         // 数据填充完成后 OnCompleted 回调会精确适配。
-        if (added)
+        // 恢复中的 series 在 PlotReady 之前不得被 AutoScale 改 X（spec §4.5）。
+        if (added && !IsViewportRestorePending(series.EffectiveKey))
         {
             plot.Axes.AutoScale();
         }

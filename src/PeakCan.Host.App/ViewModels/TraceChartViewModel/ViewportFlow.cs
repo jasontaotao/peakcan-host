@@ -15,11 +15,14 @@ public sealed partial class TraceChartViewModel
         {
             // v12 fix: Plot is null until the View creates its own Plot
             // (common during AI chat before the chart tab is visited).
-            if (s.Plot is null) continue;
+            // spec §4.4：统一走 PlotResolver（View 登记的按 effectiveKey 的映射），
+            // 只有没有 resolver 时才退回 series.Plot。
+            var plot = PlotResolver?.Invoke(s.EffectiveKey) ?? s.Plot;
+            if (plot is null) continue;
             // v3.62.0 MINOR: IAxis.Min/Max replaces
             // xAxis.ActualMinimum/ActualMaximum
-            var xMin = s.Plot.Axes.Bottom.Min;
-            var xMax = s.Plot.Axes.Bottom.Max;
+            var xMin = plot.Axes.Bottom.Min;
+            var xMax = plot.Axes.Bottom.Max;
             if (double.IsNaN(xMin) || double.IsNaN(xMax)) continue;
             result.Add(new BundleViewportDto
             {
@@ -48,11 +51,11 @@ public sealed partial class TraceChartViewModel
             var cur = Series[i];
             if (!byKey.TryGetValue(cur.EffectiveKey, out var vp)) continue;
             // v3.62.0 MINOR: SetLimitsX replaces xAxis.Minimum/Maximum.
-            // Plot is null until the View creates its own Plot (same reason as
-            // CaptureViewports above) — guard before dereferencing.
-            if (!double.IsNaN(vp.XMin) && !double.IsNaN(vp.XMax) && cur.Plot is not null)
+            // spec §4.4：Plot 读取统一走 PlotResolver，退回 series.Plot。
+            var plot = PlotResolver?.Invoke(cur.EffectiveKey) ?? cur.Plot;
+            if (!double.IsNaN(vp.XMin) && !double.IsNaN(vp.XMax) && plot is not null)
             {
-                cur.Plot.Axes.SetLimitsX(vp.XMin, vp.XMax);
+                plot.Axes.SetLimitsX(vp.XMin, vp.XMax);
                 cur.RefreshCallback?.Invoke();
             }
             var focusOrCollapseChanged = cur.IsFocused != vp.IsFocused || cur.IsCollapsed != vp.IsCollapsed;
@@ -63,5 +66,34 @@ public sealed partial class TraceChartViewModel
             }
         }
         if (changed && (anyFocused || anyCollapsed)) RecomputeHeights();
+    }
+
+    /// <summary>
+    /// 应用单个恢复项的保存 viewport（spec §4.4 延迟 Apply）：Plot 未就绪返回 false，
+    /// 调用方保持 PlotReady 等待下一次 Loaded；返回 true 时轴与标志已落定。
+    /// 重复调用是幂等重放：只改轴与标志，不重建 series。
+    /// </summary>
+    public bool ApplyViewportTo(
+        string effectiveKey, double xMin, double xMax, bool isFocused, bool isCollapsed)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(effectiveKey);
+        var plot = PlotResolver?.Invoke(effectiveKey);
+        if (plot is null) return false;
+
+        plot.Axes.SetLimitsX(xMin, xMax);
+        for (int i = 0; i < Series.Count; i++)
+        {
+            var current = Series[i];
+            if (!string.Equals(current.EffectiveKey, effectiveKey, StringComparison.Ordinal))
+                continue;
+            if (current.IsFocused != isFocused || current.IsCollapsed != isCollapsed)
+            {
+                Series[i] = current with { IsFocused = isFocused, IsCollapsed = isCollapsed };
+                RecomputeHeights();
+            }
+            current.RefreshCallback?.Invoke();
+            break;
+        }
+        return true;
     }
 }

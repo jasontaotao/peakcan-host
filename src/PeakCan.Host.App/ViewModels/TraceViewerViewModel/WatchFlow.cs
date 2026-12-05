@@ -403,7 +403,11 @@ public sealed partial class TraceViewerViewModel
                         && KeysMatch(s.SignalKey, key))
             .ToList();
         foreach (var s in matches)
+        {
+            // 只有真实用户 Unplot 才允许后续捕获删除 original 项（spec §4.7）。
+            RecordUserRemoved(s.EffectiveKey);
             ChartViewModel.RemoveSeries(s);
+        }
     }
 
     /// <summary>
