@@ -19,6 +19,7 @@ using PeakCan.Host.App.ViewModels;
 using PeakCan.Host.App.ViewModels.Uds;
 using PeakCan.Host.App.ViewModels.Uds.FlashPipeline;
 using PeakCan.Host.App.Views;
+using PeakCan.Host.App.Workspace.Recovery;
 using PeakCan.HIL.Core.Dbc;
 using PeakCan.Host.Core.Replay;
 using PeakCan.HIL.Core.Uds.IsoTp;
@@ -158,6 +159,23 @@ public class AppHostBuilderTests
             shell.WorkspaceRuntime.ContentHasher.Should().NotBeNull();
             shell.TraceSessionRegistry.Should().NotBeNull(
                 "Trace 源变化是工作区脏源；漏注入时关闭保存不会提示，源引用会丢失");
+
+            // 9c Task 17（Ruling P33）：AutoSaver / 协调器 / 用户 Open 必须共用
+            // 同一个门闩实例。接口回退成第二实例或漏转发时这里变红。
+            var gateConcrete = host.Services.GetRequiredService<WorkspaceRestoreGate>();
+            var gateInterface = host.Services.GetRequiredService<IWorkspaceRestoreGate>();
+            ReferenceEquals(gateConcrete, gateInterface).Should().BeTrue(
+                "IWorkspaceRestoreGate 必须转发到同一个具体单例");
+            shell.WorkspaceRuntime.RestoreGate.Should().NotBeNull(
+                "协调器必须收到门闩；否则 Open 不会等待/抑制 AutoSaver");
+            ReferenceEquals(shell.WorkspaceRuntime.RestoreGate, gateInterface).Should().BeTrue(
+                "协调器与 AutoSaver/用户 Open 必须共用同一门闩实例");
+            (shell.DataContext as AppShellViewModel)!.WorkspaceRestoreGate.Should().BeSameAs(
+                gateInterface, "AppShellViewModel 的用户 Open 必须用同一个门闩");
+            host.Services.GetRequiredService<TraceSessionAutoSaver>().Should().NotBeNull(
+                "Trace AutoSaver 必须能从生产容器解析，且可选 gate 由 DI 注入");
+            host.Services.GetRequiredService<ReplaySessionAutoSaver>().Should().NotBeNull(
+                "Replay AutoSaver 必须能从生产容器解析，且可选 gate 由 DI 注入");
         });
     }
 

@@ -268,6 +268,42 @@ public sealed class WorkspaceRestoreGateTests : IDisposable
     // ---------- NormalStartup 正对照与 Partial ----------
 
     [Theory]
+    [InlineData(WorkspaceStartupOutcome.None)]
+    [InlineData(WorkspaceStartupOutcome.Failed)]
+    public async Task NormalStartup_RunStartupRecovery_Runs_Both_Savers(
+        WorkspaceStartupOutcome outcome)
+    {
+        // Ruling P31：None/Failed 没有可用的工作区文档，App 的 seam 必须让两条
+        // 旧 AutoSaver 都执行，且不得先跑启动续体。
+        var completeCalls = 0;
+        var traceCalls = 0;
+        var replayCalls = 0;
+        await App.RunStartupRecoveryAsync(
+            outcome,
+            () =>
+            {
+                completeCalls++;
+                return Task.FromResult(new WorkspaceStartupCompletion(
+                    outcome, Complete: false, [], null));
+            },
+            _ =>
+            {
+                traceCalls++;
+                return Task.FromResult(RestoreOutcome.Suppressed);
+            },
+            _ =>
+            {
+                replayCalls++;
+                return Task.FromResult(RestoreOutcome.Suppressed);
+            },
+            SerilogNullLogger.None);
+
+        completeCalls.Should().Be(0, "NormalStartup 不得执行启动续体");
+        traceCalls.Should().Be(1, "NormalStartup 必须允许 Trace AutoSaver");
+        replayCalls.Should().Be(1, "NormalStartup 必须允许 Replay AutoSaver");
+    }
+
+    [Theory]
     [InlineData(MessageBoxResult.Yes, MessageBoxResult.Yes)]
     [InlineData(MessageBoxResult.Yes, MessageBoxResult.No)]
     [InlineData(MessageBoxResult.No, MessageBoxResult.Yes)]

@@ -10,6 +10,7 @@ using PeakCan.Host.App.ViewModels;
 using PeakCan.Host.App.Workspace.Layout;
 using PeakCan.Host.App.Workspace.Recovery;
 using Xunit;
+using SerilogNullLogger = Serilog.Core.Logger;
 
 namespace PeakCan.Host.App.Tests.Services.Trace;
 
@@ -266,7 +267,36 @@ public sealed class TraceSessionAutoSaverTests : IDisposable
     [Fact]
     public async Task OpenWorkspace_Startup_Does_Not_Invoke_Trace_AutoSaver()
     {
-        // 启动文档存在（Applied）：门闩在 S1 已关；App 跳过旧 AutoSaver。
+        // Ruling P31：驱动 App.OnStartup 实际调用的生产 seam。Applied 时只允许
+        // completeStartup，两条旧 AutoSaver 委托都不得调用（删 skip 分支即红）。
+        var completeCalls = 0;
+        var traceCalls = 0;
+        var replayCalls = 0;
+        await App.RunStartupRecoveryAsync(
+            WorkspaceStartupOutcome.Applied,
+            () =>
+            {
+                completeCalls++;
+                return Task.FromResult(new WorkspaceStartupCompletion(
+                    WorkspaceStartupOutcome.Applied, Complete: true, [], null));
+            },
+            _ =>
+            {
+                traceCalls++;
+                return Task.FromResult(RestoreOutcome.Suppressed);
+            },
+            _ =>
+            {
+                replayCalls++;
+                return Task.FromResult(RestoreOutcome.Suppressed);
+            },
+            SerilogNullLogger.None);
+
+        completeCalls.Should().Be(1, "Applied 必须先完成启动续体");
+        traceCalls.Should().Be(0, "Applied 时 App 不得调用 Trace AutoSaver");
+        replayCalls.Should().Be(0, "Applied 时 App 不得调用 Replay AutoSaver");
+
+        // 启动文档存在（Applied）：门闩在 S1 已关；即使有防御性调用也必须被抑制。
         var gate = new WorkspaceRestoreGate();
         var src = new TraceSource(
             "src-old", "old-trace-snapshot", @"C:/snapshot/old.asc", Colors.Blue, new LineStyle());
@@ -280,7 +310,6 @@ public sealed class TraceSessionAutoSaverTests : IDisposable
         App.ShouldSkipStartupAutoSavers(WorkspaceStartupOutcome.Applied).Should().BeTrue(
             "Applied 启动文档必须让 App 跳过旧 AutoSaver");
 
-        // 即使有防御性调用到达，门闩也必须拒绝，不提示、不应用、不写 prefs。
         var outcome = await sut.ApplyAutoSnapshotAsync(session, CancellationToken.None);
 
         outcome.Answer.Should().Be(RestoreAnswer.Suppressed);
@@ -313,18 +342,19 @@ public sealed class TraceSessionAutoSaverTests : IDisposable
     [Fact]
     public async Task PromptYes_ClosedBeforeApply_NoApply()
     {
-        // P30：prompt 返回 Yes 之前关门——验证「prompt 后、apply 前」检查点，
-        // 不是在调用入口前关门。
-        var gate = new WorkspaceRestoreGate();
+        // P32：用读计数的 DeferredCloseGate 把第一次关门读放在 pre-apply 检查；
+        // 正常流程 post-prompt 读仍报 open，pre-apply 读关门并拒绝。
+        // 删除任一检查点（post-prompt 或 pre-apply）都会让 apply 发生而变红。
+        var deferredGate = new WorkspaceRestoreGateTests.DeferredCloseGate();
         var src = new TraceSource("src1", "gate-yes", @"C:/gate-yes.asc", Colors.Green, new LineStyle());
         var session = MakeSessionWith(src);
         var prefs = new InMemoryPrefsStore();
         var prompt = new WorkspaceRestoreGateTests.TestPrompt
         {
             Result = MessageBoxResult.Yes,
-            OnShow = gate.Close,
+            OnShow = deferredGate.Arm,
         };
-        var sut = MakeSaver(NewAutoSavePath(), session, prefs, prompt, gate);
+        var sut = MakeSaver(NewAutoSavePath(), session, prefs, prompt, deferredGate);
         (await sut.TrySaveAutoSnapshotAsync(CancellationToken.None)).Should().BeTrue();
 
         var outcome = await sut.ApplyAutoSnapshotAsync(session, CancellationToken.None);

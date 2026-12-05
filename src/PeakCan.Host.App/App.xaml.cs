@@ -143,50 +143,14 @@ public partial class App : Application
             Application.Current.MainWindow = shell;
             shell.Show();
 
-            // 9c Task 9：Show 之后才跑启动续体（资源选择提示需要 owner 窗口）。
-            // Applied 包含 Partial：文档已被接受，旧 AutoSaver 的两套快照必须让位；
-            // Failed/None 表示没有可用工作区文档，继续按旧路径提示恢复。
-            if (ShouldSkipStartupAutoSavers(shell.WorkspaceStartupOutcome))
-            {
-                try
-                {
-                    var completion = await shell.CompleteStartupRestoreAsync()
-                        .ConfigureAwait(true);
-                    if (!completion.Complete)
-                    {
-                        Log.Logger.Warning(
-                            "Workspace startup finished partially: {Message}",
-                            completion.Message);
-                    }
-                }
-                catch (Exception ex)
-                {
-                    // 可预期失败已由协调器收敛为 completion；逃出来的是意外异常，
-                    // 必须留日志并继续使用当前已恢复的布局，不得静默无痕。
-                    Log.Logger.Warning(ex, "Workspace startup completion failed");
-                }
-
-                return; // 文档存在（Partial 也算）时跳过两条旧 AutoSaver
-            }
-
-            try
-            {
-                await autoSaver.ApplyAutoSnapshotAsync(traceSession, CancellationToken.None)
-                    .ConfigureAwait(true);
-            }
-            catch (Exception ex)
-            {
-                Log.Logger.Warning(ex, "Auto-restore prompt failed");
-            }
-            try
-            {
-                await replaySaver.ApplyAutoSnapshotAsync(replayVm, CancellationToken.None)
-                    .ConfigureAwait(true);
-            }
-            catch (Exception ex)
-            {
-                Log.Logger.Warning(ex, "Replay auto-restore prompt failed");
-            }
+            // 9c Task 9/17：Show 之后才跑启动续体（资源选择提示需要 owner 窗口）。
+            // 具体分流抽到 RunStartupRecoveryAsync，测试可驱动真实决策路径。
+            await RunStartupRecoveryAsync(
+                shell.WorkspaceStartupOutcome,
+                () => shell.CompleteStartupRestoreAsync(),
+                ct => autoSaver.ApplyAutoSnapshotAsync(traceSession, ct),
+                ct => replaySaver.ApplyAutoSnapshotAsync(replayVm, ct),
+                Log.Logger).ConfigureAwait(true);
         });
     }
 
@@ -197,6 +161,73 @@ public partial class App : Application
     /// </summary>
     internal static bool ShouldSkipStartupAutoSavers(WorkspaceStartupOutcome outcome)
         => outcome == WorkspaceStartupOutcome.Applied;
+
+    /// <summary>
+    /// Show 之后的启动恢复分流（9c Task 17 / Ruling P31）。
+    /// <para>
+    /// <b>Applied（含 Partial）：</b>只执行 <paramref name="completeStartup"/> 完成
+    /// 启动续体，两条旧 AutoSaver 委托都不得调用——文档已被工作区接受，旧快照
+    /// 真相不得覆盖视图状态。
+    /// <b>Failed/None：</b>没有可用工作区文档，按 NormalStartup 调用两条 AutoSaver。
+    /// </para>
+    /// <para>
+    /// 这是 <see cref="OnStartup"/> dispatcher 块实际调用的生产 seam；测试直接驱动
+    /// 它，删除 skip 分支会让 Applied 用例变红。异常按既有语义只记 warning，
+    /// 不阻断启动。
+    /// </para>
+    /// </summary>
+    internal static async Task RunStartupRecoveryAsync(
+        WorkspaceStartupOutcome outcome,
+        Func<Task<WorkspaceStartupCompletion>> completeStartup,
+        Func<CancellationToken, Task<RestoreOutcome>> traceRestore,
+        Func<CancellationToken, Task<RestoreOutcome>> replayRestore,
+        SerilogLogger logger)
+    {
+        ArgumentNullException.ThrowIfNull(completeStartup);
+        ArgumentNullException.ThrowIfNull(traceRestore);
+        ArgumentNullException.ThrowIfNull(replayRestore);
+        ArgumentNullException.ThrowIfNull(logger);
+
+        if (ShouldSkipStartupAutoSavers(outcome))
+        {
+            try
+            {
+                var completion = await completeStartup().ConfigureAwait(true);
+                if (!completion.Complete)
+                {
+                    // 可预期失败已由协调器收敛为 completion；这里只留诊断日志。
+                    logger.Warning(
+                        "Workspace startup finished partially: {Message}",
+                        completion.Message);
+                }
+            }
+            catch (Exception ex)
+            {
+                // 逃出来的是意外异常，必须留日志并继续使用当前已恢复的布局。
+                logger.Warning(ex, "Workspace startup completion failed");
+            }
+
+            return; // 文档存在（Partial 也算）时跳过两条旧 AutoSaver
+        }
+
+        try
+        {
+            await traceRestore(CancellationToken.None).ConfigureAwait(true);
+        }
+        catch (Exception ex)
+        {
+            logger.Warning(ex, "Auto-restore prompt failed");
+        }
+
+        try
+        {
+            await replayRestore(CancellationToken.None).ConfigureAwait(true);
+        }
+        catch (Exception ex)
+        {
+            logger.Warning(ex, "Replay auto-restore prompt failed");
+        }
+    }
 
     /// <summary>
     /// 真实 <see cref="OnExit"/> 完成信号（测试接缝）。任务在进入 shutdown
