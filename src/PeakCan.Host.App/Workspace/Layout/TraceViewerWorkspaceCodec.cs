@@ -4,11 +4,22 @@ using PeakCan.Host.App.ViewModels;
 namespace PeakCan.Host.App.Workspace.Layout;
 
 /// <summary>
+/// 保存成功钩子（9c Task 16）：协调器在文档真正写盘成功后通知 live codec。
+/// 只有成功保存才允许改变视图恢复会话（例如 Pending→DeferredOriginal）；
+/// 保存失败/取消绝不能调用。
+/// </summary>
+public interface IWorkspaceViewStateCodecSaveAware
+{
+    void OnWorkspaceSaved(string instanceId);
+}
+
+/// <summary>
 /// TraceViewer 的生产 view state codec（9c Task 13）。VM 是窗口级 transient、按需物化，
 /// 组合根注入延迟 provider，codec 在捕获/恢复时才解析当前实例。
 /// </summary>
 public sealed class TraceViewerWorkspaceCodec(Func<TraceViewerViewModel?> vmProvider)
-    : IWorkspaceViewStateCodec
+    : IWorkspaceViewStateCodec,
+    IWorkspaceViewStateCodecSaveAware
 {
     private readonly Func<TraceViewerViewModel?> _vmProvider =
         vmProvider ?? throw new ArgumentNullException(nameof(vmProvider));
@@ -40,6 +51,13 @@ public sealed class TraceViewerWorkspaceCodec(Func<TraceViewerViewModel?> vmProv
         vm.ResetViewportRestoreSession();
         vm.RestoreViewports(TraceViewerViewportState.Parse(state), context);
     }
+
+    /// <summary>
+    /// 保存成功：未解析/未建 series 的 Pending 转 DeferredOriginal（spec §4.8）。
+    /// VM 未物化时静默返回——保存已经完成，视图不在不是错误。
+    /// </summary>
+    public void OnWorkspaceSaved(string instanceId)
+        => _vmProvider()?.MarkSavedAndDeferPending();
 
     public JsonNode RemapPersistedSourceIds(
         JsonNode state, IReadOnlyDictionary<string, string> persistedSourceIdRemap)

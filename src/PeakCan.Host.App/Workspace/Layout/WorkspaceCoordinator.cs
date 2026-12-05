@@ -547,6 +547,9 @@ public sealed class WorkspaceCoordinator
         }
 
         _session.MarkSaved(captureRevision);
+        // Task 16：文档已真正写盘成功，才允许 live codec 改变恢复会话
+        // （Pending→DeferredOriginal）。失败/取消路径绝不会走到这里。
+        NotifyViewStatesSaved(liveViews);
         ResetCapturedProjection();
         _currentDocument = parsed;
         _partialRestore = false;
@@ -618,6 +621,8 @@ public sealed class WorkspaceCoordinator
         }
 
         _session.SetWorkspace(newPath);
+        // 另存为同样以成功写盘为唯一提交点：通知 live codec 后 Pending 才转 Deferred。
+        NotifyViewStatesSaved(liveViews);
         RecordRecent(newPath);
         // 另存为是用户命令路径里唯一会改变已提交身份的提交点（Finalize 之外）。
         // 壳只订阅 WorkspacePathCommitted，不再自行回读 Session。
@@ -630,6 +635,32 @@ public sealed class WorkspaceCoordinator
         _failedViewInstances.RemoveWhere(id =>
             liveViews.Any(v => v.InstanceId == id && _codecs.TryGet(v.TypeId, out _)));
         return new WorkspaceSaveAsResult(true, null, null, warnings, saved.Document);
+    }
+
+    /// <summary>
+    /// 保存成功钩子（Task 16）：只通知 <see cref="BuildDocument"/> 已返回的 live codec。
+    /// 钩子异常只记 warning，不得把已完成的写盘回报为失败，也不得阻断其他视图的钩子。
+    /// </summary>
+    private void NotifyViewStatesSaved(IReadOnlyList<WorkspaceLiveView> liveViews)
+    {
+        foreach (var liveView in liveViews)
+        {
+            if (!_codecs.TryGet(liveView.TypeId, out var codec)
+                || codec is not IWorkspaceViewStateCodecSaveAware saveAware)
+            {
+                continue;
+            }
+
+            try
+            {
+                saveAware.OnWorkspaceSaved(liveView.InstanceId);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(
+                    ex, "workspace saved hook failed for {Instance}", liveView.InstanceId);
+            }
+        }
     }
 
     /// <summary>

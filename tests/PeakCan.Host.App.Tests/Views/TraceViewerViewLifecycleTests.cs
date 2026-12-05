@@ -27,7 +27,7 @@ namespace PeakCan.Host.App.Tests.Views;
 [Collection(WpfAppTestCollection.Name)]
 public sealed class TraceViewerViewLifecycleTests
 {
-    private static void RunSta(Action body)
+    internal static void RunSta(Action body)
     {
         Exception? caught = null;
         var thread = new Thread(() =>

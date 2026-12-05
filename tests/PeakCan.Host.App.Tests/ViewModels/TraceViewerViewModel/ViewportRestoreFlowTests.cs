@@ -10,6 +10,7 @@ using ScottPlot;
 using PeakCan.Host.App.Services;
 using PeakCan.Host.App.Services.Trace;
 using PeakCan.Host.App.ViewModels;
+using PeakCan.Host.App.Views;
 using PeakCan.Host.App.Workspace.Layout;
 using PeakCan.Host.App.Workspace.Recovery;
 using PeakCan.HIL.Core.Dbc;
@@ -195,6 +196,140 @@ public class ViewportRestoreFlowTests
         vm.IsViewportRestorePending(effectiveKey).Should().BeFalse();
         vm.UserRemovedViewportKeys.Should().BeEmpty("旧文档的移除记录不得泄漏到新会话");
     }
+
+    // ---------- Task 16：零帧、填充完成顺序与用户移除信号 ----------
+
+    [Fact]
+    public void ZeroFrameSeries_Is_Not_Recovered_Preserves_Original()
+    {
+        // 源/DBC/信号都能解析，但没有任何帧：builder 返回 null，绝不伪造空 series。
+        var (vm, _, _) = ViewportFixture.NewZeroFrames(
+            ("src:a", "runtime-a", "EngineData", "0x100", "RPM"));
+        var context = ViewportFixture.Context(("src:a", "runtime-a"));
+        var original = ViewportFixture.StateJson(
+            ("src:a", "EngineData", "0x100", "RPM", 1, 2, false, false));
+
+        var report = vm.RestoreViewports(TraceViewerViewportState.Parse(original), context);
+
+        report.Rebuilt.Should().Be(0);
+        report.Warnings.Should().ContainMatch("*ViewportZeroFrame*");
+        vm.ChartViewModel.Series.Should().BeEmpty("零帧不得伪造 series");
+
+        var merged = TraceViewerViewportState.Merge(
+            original, vm.CaptureViewportSeries(context),
+            context.UnresolvedPersistedSourceIds, vm.UserRemovedViewportKeys);
+
+        merged["plottedSeries"]!.AsArray().Should().ContainSingle(
+            "零帧项没有 live 捕获时保留原文");
+        merged["viewports"]!.AsArray().Single()!["xMin"]!.GetValue<double>()
+            .Should().Be(1, "保存轴必须原样保留");
+    }
+
+    [Fact]
+    public void FillCompletion_Before_And_After_Apply_Keeps_SavedAxes()
+    {
+        var (vm, _, _) = ViewportFixture.New(
+            ("src:a", "runtime-a", "EngineData", "0x100", "RPM"));
+        var context = ViewportFixture.Context(("src:a", "runtime-a"));
+        var plot = new ScottPlot.Plot();
+        vm.ChartViewModel.PlotResolver = _ => plot;
+        vm.RestoreViewports(ViewportFixture.State(
+            ("src:a", "EngineData", "0x100", "RPM", 2, 8, false, false)), context);
+        var effectiveKey = vm.ChartViewModel.Series.Single().EffectiveKey;
+        vm.IsViewportRestoreManaged(effectiveKey).Should().BeTrue(
+            "生产完成回调按 managed 传 fitX:false");
+
+        // 顺序 A：填充完成先于延迟 Apply——只允许改 Y，随后 Apply 才能落 X。
+        TraceViewerView.ApplyCompletionFit(plot, yMin: 10, yMax: 20, fitX: false);
+        plot.Axes.Bottom.Min.Should().NotBe(2, "完成拟合不得触碰 X");
+        vm.NotifyPlotReady(effectiveKey);
+
+        plot.Axes.Bottom.Min.Should().Be(2);
+        plot.Axes.Bottom.Max.Should().Be(8);
+        plot.Axes.Left.Min.Should().Be(10);
+        plot.Axes.Left.Max.Should().Be(20);
+
+        // 顺序 B：Apply 后的填充完成——X 必须保持保存值，只更新 Y。
+        TraceViewerView.ApplyCompletionFit(plot, yMin: -5, yMax: 5, fitX: false);
+
+        plot.Axes.Bottom.Min.Should().Be(2, "Apply 后完成拟合只允许 Y 变化");
+        plot.Axes.Bottom.Max.Should().Be(8);
+        plot.Axes.Left.Min.Should().Be(-5);
+        plot.Axes.Left.Max.Should().Be(5);
+    }
+
+    [Fact]
+    public void AppliedThenUserRemoved_DropsItem_OnlyAfterSaveCapture()
+    {
+        var (vm, _, _) = ViewportFixture.New(
+            ("src:a", "runtime-a", "EngineData", "0x100", "RPM"));
+        var context = ViewportFixture.Context(("src:a", "runtime-a"));
+        var plot = new ScottPlot.Plot();
+        vm.ChartViewModel.PlotResolver = _ => plot;
+        vm.RestoreViewports(ViewportFixture.State(
+            ("src:a", "EngineData", "0x100", "RPM", 1, 2, false, false)), context);
+        var series = vm.ChartViewModel.Series.Single();
+        vm.NotifyPlotReady(series.EffectiveKey);
+        vm.SetPlotOptIn(vm.WatchedSignals.Single(r => r.SignalName == "RPM"), optIn: false);
+
+        vm.UserRemovedViewportKeys.Should().ContainSingle("真实 Unplot 必须记录用户移除");
+        var merged = TraceViewerViewportState.Merge(
+            ViewportFixture.OriginalStateWithOneSeries(), vm.CaptureViewportSeries(context),
+            new HashSet<string>(), vm.UserRemovedViewportKeys);
+
+        merged["plottedSeries"]!.AsArray().Should().BeEmpty();
+        merged["viewports"]!.AsArray().Should().BeEmpty();
+    }
+
+    [Fact]
+    public void RepeatedLoaded_ReappliesAxes_WithoutRebuild()
+    {
+        // 与 View 层 InvokeLoaded 用例同语义的恢复流探针：重复就绪只幂等重放轴，
+        // 不重复重建 series（View 的 Loaded 处理最终调用 NotifyPlotReady）。
+        var (vm, _, _) = ViewportFixture.New(
+            ("src:a", "runtime-a", "EngineData", "0x100", "RPM"));
+        var context = ViewportFixture.Context(("src:a", "runtime-a"));
+        var plot = new ScottPlot.Plot();
+        vm.ChartViewModel.PlotResolver = _ => plot;
+        vm.RestoreViewports(ViewportFixture.State(
+            ("src:a", "EngineData", "0x100", "RPM", 2, 8, false, false)), context);
+        var effectiveKey = vm.ChartViewModel.Series.Single().EffectiveKey;
+
+        vm.NotifyPlotReady(effectiveKey);
+        vm.NotifyPlotReady(effectiveKey);
+
+        plot.Axes.Bottom.Min.Should().Be(2);
+        plot.Axes.Bottom.Max.Should().Be(8);
+        vm.ChartViewModel.Series.Should().ContainSingle("幂等重放不得重建 series");
+        vm.AppliedViewportCountForTest.Should().Be(2);
+    }
+
+    [Fact]
+    public void OrphanSourceRemoval_DoesNotRecordUserRemoved()
+    {
+        // Task 16 约束：只有 UnplotSignalFromTableRow 记录用户移除；
+        // OnRegistrySourcesChanged 的 orphan 清理不得冒充用户信号（否则保存会误删原项）。
+        var (vm, registry, _) = ViewportFixture.New(
+            ("src:a", "runtime-a", "EngineData", "0x100", "RPM"),
+            ("src:b", "runtime-b", "EngineTemp", "0x101", "Temp"));
+        var context = ViewportFixture.Context(
+            ("src:a", "runtime-a"), ("src:b", "runtime-b"));
+        var plot = new ScottPlot.Plot();
+        vm.ChartViewModel.PlotResolver = _ => plot;
+        vm.RestoreViewports(ViewportFixture.State(
+            ("src:a", "EngineData", "0x100", "RPM", 1, 2, false, false)), context);
+        var effectiveKey = vm.ChartViewModel.Series.Single().EffectiveKey;
+        vm.NotifyPlotReady(effectiveKey);
+
+        var remaining = registry.Sources
+            .Where(s => s.SourceId != "runtime-a").ToList();
+        registry.Sources.Returns(remaining);
+        registry.SourcesChanged += Raise.Event<Action>();
+
+        vm.ChartViewModel.Series.Should().BeEmpty("源卸载后 orphan series 必须清理");
+        vm.UserRemovedViewportKeys.Should().BeEmpty(
+            "orphan 移除不是用户 Unplot，不得记录为删除信号");
+    }
 }
 
 /// <summary>
@@ -207,13 +342,30 @@ internal static class ViewportFixture
 {
     public static (TraceViewerViewModel Vm, ITraceSessionRegistry Registry, DbcService Dbc)
         New(params (string Persisted, string Runtime, string Message, string CanId, string Signal)[] sources)
+        => NewCore(sources, zeroFrames: false);
+
+    /// <summary>
+    /// 零帧夹具（Task 16）：源/DBC/信号均存在，但服务不提供任何帧，
+    /// 用于让 <c>BuildOneChartSeriesForSource</c> 返回 null。
+    /// </summary>
+    public static (TraceViewerViewModel Vm, ITraceSessionRegistry Registry, DbcService Dbc)
+        NewZeroFrames(
+            params (string Persisted, string Runtime, string Message, string CanId, string Signal)[] sources)
+        => NewCore(sources, zeroFrames: true);
+
+    private static (TraceViewerViewModel Vm, ITraceSessionRegistry Registry, DbcService Dbc)
+        NewCore(
+            (string Persisted, string Runtime, string Message, string CanId, string Signal)[] sources,
+            bool zeroFrames)
     {
         var registry = Substitute.For<ITraceSessionRegistry>();
         var traceSources = sources.Select(s => new TraceSource(
             s.Runtime, s.Persisted, s.Persisted + ".asc", Colors.Blue, new LineStyle())).ToList();
         registry.Sources.Returns(traceSources);
 
-        var frames = sources.Select(s => Frame(s.CanId, 0.0)).ToList();
+        var frames = zeroFrames
+            ? new List<ReplayFrame>()
+            : sources.Select(s => Frame(s.CanId, 0.0)).ToList();
         foreach (var s in sources)
         {
             var service = Substitute.For<ITraceViewerService>();
@@ -320,6 +472,21 @@ internal static class ViewportFixture
             { "persistedSourceId": "src:a", "messageName": "EngineData",
               "canIdHex": "0x100", "signalName": "RPM", "xMin": 1, "xMax": 2,
               "isFocused": false, "isCollapsed": false, "unknownViewport": "keep" }
+          ]
+        }
+        """)!;
+
+    /// <summary>Task 16：单 series 的持久原文，供用户移除三路合并用例使用。</summary>
+    public static JsonNode OriginalStateWithOneSeries() => JsonNode.Parse("""
+        {
+          "plottedSeries": [
+            { "persistedSourceId": "src:a", "messageName": "EngineData",
+              "canIdHex": "0x100", "signalName": "RPM" }
+          ],
+          "viewports": [
+            { "persistedSourceId": "src:a", "messageName": "EngineData",
+              "canIdHex": "0x100", "signalName": "RPM", "xMin": 1, "xMax": 2,
+              "isFocused": false, "isCollapsed": false }
           ]
         }
         """)!;
