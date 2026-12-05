@@ -1696,6 +1696,8 @@ public sealed class WorkspaceCoordinator
         WorkspaceStagedSession? staged = null;
         var decisionsApplied = false;
         var bindingKeyRemap = new Dictionary<string, string>(StringComparer.Ordinal);
+        // UseAsNew 的 persisted id 重写表（oldId → newId），供视图 state 与 resolver 使用。
+        Dictionary<string, string>? persistedIdRemap = null;
 
         try
         {
@@ -1814,6 +1816,29 @@ public sealed class WorkspaceCoordinator
                 return StartupCancelled(token);
             }
 
+            // UseAsNew：S2 已物化/应用过视图 state，迁移后必须在重放前把 visible+hidden
+            // 的 state 与 pinned state 一并改写，否则保存会写回旧 persisted id，下次打开
+            // 判 unresolved（spec §3.4 第 9 项）。
+            if (bindingKeyRemap.Count > 0)
+            {
+                try
+                {
+                    persistedIdRemap = BuildPersistedIdRemap(bindingKeyRemap);
+                    if (persistedIdRemap.Count > 0)
+                        document = RemapUseAsNewViews(document, persistedIdRemap);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "workspace startup use-as-new state remap failed");
+                    warnings.Add("UseAsNewRemapFailed");
+                    staged.Dispose();
+                    staged = null;
+                    return await FinalizeStartupPartialAsync(
+                        document, path, warnings,
+                        $"UseAsNew 状态迁移失败：{ex.Message}", token).ConfigureAwait(true);
+                }
+            }
+
             var restoredResourceIds = staged.RestoredResourceIds;
             var restoredBindingKeys = staged.RestoredBindingKeys;
             var sourceIdentity = staged.SourceIdentity;
@@ -1833,7 +1858,18 @@ public sealed class WorkspaceCoordinator
             }
 
             staged = null;
-            _sourceResolver = sourceIdentity.ToResolver();
+            // staging identity 是迁移前 binding 构造的，安装 resolver 前必须把 persisted
+            // 侧改成新 id，否则新 id 文档/视图无法被 resolver 反查，捕获也会写回旧 id。
+            var identity = persistedIdRemap is { Count: > 0 }
+                ? sourceIdentity.RemapPersisted(persistedIdRemap)
+                : sourceIdentity;
+            _sourceResolver = identity.ToResolver();
+            if (persistedIdRemap is { Count: > 0 })
+            {
+                _persistedSourceIdRemap = new Dictionary<string, string>(
+                    persistedIdRemap, StringComparer.Ordinal);
+            }
+
             _restoredResourceIds = restoredResourceIds.ToHashSet(StringComparer.Ordinal);
             _restoredBindingKeys = restoredBindingKeys
                 .Select(key => bindingKeyRemap.GetValueOrDefault(key) ?? key)
@@ -1846,12 +1882,16 @@ public sealed class WorkspaceCoordinator
                 .Where(id => id is not null).Select(id => id!)
                 .ToHashSet(StringComparer.Ordinal);
 
-            ReplayVisibleViews(document, token);
+            // S5 重放失败同样属于部分恢复：视图已经物化但新身份未应用，必须进入
+            // untitled dirty 并由 pinned 原 state 保住未应用内容（spec §3.2/§3.4）。
+            var replayFailed = !ReplayVisibleViews(document, token);
 
             _session.EndRestore();
-            // Complete 只看 _partialRestore：S2 骨架结果、staging 真正恢复的数量与
-            // 明确未解析的 binding 在 Finalize 前一次性收敛（不得在方法开头提前置位）。
+            // Complete 只看 _partialRestore：S2 骨架结果、S5 重放结果、staging 真正
+            // 恢复的数量与明确未解析的 binding 在 Finalize 前一次性收敛
+            // （不得在方法开头提前置位）。
             _partialRestore = _startupSkeletonPartial
+                || replayFailed
                 || restoredResourceIds.Count < document.Resources.Count
                 || restoredBindingKeys.Count < document.SessionBindings.Count
                 || unresolvedKeys.Count > 0;
@@ -1936,11 +1976,13 @@ public sealed class WorkspaceCoordinator
     /// <summary>
     /// S5：Commit 成功后重新对 visible 且声明 codec 的视图应用一次 state，
     /// 让 codec 拿到刚安装的打开侧身份。hidden 视图不重放；单视图失败只 pin
-    /// 原 state 并记失败实例，绝不打断启动。
+    /// 原 state 并记失败实例，绝不打断启动——由调用方把失败纳入 Complete 判据。
+    /// 返回 true 表示所有可见视图重放成功。
     /// </summary>
-    private void ReplayVisibleViews(WorkspaceDocument document, WorkspaceOperationToken token)
+    private bool ReplayVisibleViews(WorkspaceDocument document, WorkspaceOperationToken token)
     {
-        if (token.IsCancelled) return;
+        if (token.IsCancelled) return false;
+        var failed = false;
         foreach (var view in document.Views.Where(v =>
                      v.Lifecycle == WorkspaceLifecycle.Visible))
         {
@@ -1955,8 +1997,11 @@ public sealed class WorkspaceCoordinator
                     ex, "workspace startup replay failed for {Instance}", view.InstanceId);
                 _failedViewInstances.Add(view.InstanceId);
                 _pinnedViewStates[view.InstanceId] = view.State.DeepClone();
+                failed = true;
             }
         }
+
+        return !failed;
     }
 
     /// <summary>按 binding key 从工作文档读 persistedSourceId；条目不存在返回 null。</summary>

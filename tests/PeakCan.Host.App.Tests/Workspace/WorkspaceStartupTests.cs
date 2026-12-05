@@ -5,6 +5,7 @@ using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 using PeakCan.Host.App.Services.Trace;
+using PeakCan.Host.App.Workspace.Docking;
 using PeakCan.Host.App.Workspace.Layout;
 using PeakCan.Host.App.Workspace.Recovery;
 using PeakCan.Host.App.Workspace.Registry;
@@ -139,6 +140,7 @@ public sealed class WorkspaceStartupTests
     private sealed record StartupFixture(
         WorkspaceCoordinator Coordinator,
         IWorkspaceRecoveryHost Host,
+        IWorkspaceResourceChoicePrompt Prompt,
         TestWorkspaceShellAdapter Shell,
         WorkspaceSession Session,
         WorkspaceRestoreGate Gate,
@@ -165,7 +167,7 @@ public sealed class WorkspaceStartupTests
             NullLogger<WorkspaceCoordinator>.Instance, host, prompt,
             new Sha256WorkspaceContentHasher());
         return new StartupFixture(
-            coordinator.WithRestoreGateForTest(gate), host, shell, session, gate, codec);
+            coordinator.WithRestoreGateForTest(gate), host, prompt, shell, session, gate, codec);
     }
 
     [Fact]
@@ -241,9 +243,92 @@ public sealed class WorkspaceStartupTests
         fixture.Coordinator.State.Should().Be(WorkspaceOperation.Idle);
     }
 
+    [Fact]
+    public async Task Startup_UseAsNew_RemapsViewStateAndResolverIdentity()
+    {
+        var fixture = NewStartupFixture();
+        var oldId = WorkspaceStartupDocuments.PersistedSourceId;
+        var (doc, path, fingerprint) = WriteStartupDocumentWithSource(
+            new JsonObject { ["sourceId"] = oldId });
+        // 空候选让 planner 需要决策；UseAsNew 只改稳定身份，不依赖 locator。
+        SetupHost(fixture.Host, BindingKey, fingerprint, restored: false);
+        fixture.Host.StageAsync(
+                Arg.Any<WorkspaceRecoveryInspection>(), Arg.Any<WorkspaceRestorePlan>(),
+                Arg.Any<WorkspaceDecisionSet>(), Arg.Any<CancellationToken>())
+            .Returns(call => Task.FromResult(BuildStaged(
+                fingerprint, restored: call.Arg<WorkspaceDecisionSet>().Resources.Count > 0)));
+        fixture.Prompt.Ask(Arg.Any<WorkspaceRestorePlan>(), Arg.Any<Window?>())
+            .Returns(new WorkspaceResourceChoiceResult(
+                [new WorkspaceResourceDecision("r1", WorkspaceDecisionKind.UseAsNew, null)],
+                [], false));
+
+        fixture.Coordinator.BeginStartup(doc, path);
+        var completion = await fixture.Coordinator.CompleteStartupRestoreAsync(null);
+
+        completion.Complete.Should().BeTrue(completion.Message);
+        var context = fixture.Codec.AppliedContexts[^1];
+        var newId = context.PersistedSourceIdRemap[oldId];
+        newId.Should().NotBe(oldId);
+        context.Sources.ToRuntimeSourceId(
+                WorkspaceSourceDomain.TraceViewer, "traceviewer", newId)
+            .Should().Be("runtime-a");
+        context.Sources.ToPersistedSourceId(
+                WorkspaceSourceDomain.TraceViewer, "traceviewer", "runtime-a")
+            .Should().Be(newId);
+        fixture.Codec.RemapMaps.Should().ContainSingle(map => map.ContainsKey(oldId));
+
+        EnableSaveProjection(fixture);
+        var target = Path.Combine(
+            Directory.CreateTempSubdirectory().FullName, "use-as-new.pcworkspace.json");
+        var saved = fixture.Coordinator.SaveAsCore(target);
+        saved.Ok.Should().BeTrue(saved.Message);
+        var reloaded = new WorkspaceStore(new WorkspaceFileStore()).Load(target);
+        var savedState = reloaded.Document!.Views.Single().State.ToJsonString();
+        savedState.Should().NotContain(oldId).And.Contain(newId);
+    }
+
+    [Fact]
+    public async Task Startup_ReplayFailure_StaysPartial_AndPinsOriginalState()
+    {
+        var fixture = NewStartupFixture();
+        var originalState = new JsonObject { ["zoom"] = 3 };
+        var (doc, path, fingerprint) = WriteStartupDocumentWithSource(originalState);
+        SetupHost(fixture.Host, BindingKey, fingerprint, restored: true);
+        fixture.Codec.FailOnApplyNumber = 2; // S2 成功，S5 重放抛错
+
+        fixture.Coordinator.BeginStartup(doc, path);
+        var completion = await fixture.Coordinator.CompleteStartupRestoreAsync(null);
+
+        completion.Complete.Should().BeFalse();
+        completion.Message.Should().Be("工作区仅部分恢复");
+        fixture.Coordinator.IsPartialRestore.Should().BeTrue();
+        fixture.Session.CurrentPath.Should().BeNull();
+        fixture.Session.IsDirty.Should().BeTrue();
+        fixture.Codec.AppliedContexts.Should().ContainSingle(
+            "S2 应用成功；S5 重放抛错不得记录为成功");
+
+        EnableSaveProjection(fixture);
+        var target = Path.Combine(
+            Directory.CreateTempSubdirectory().FullName, "replay-failed.pcworkspace.json");
+        var saved = fixture.Coordinator.SaveAsCore(target);
+        saved.Ok.Should().BeTrue(saved.Message);
+        var reloaded = new WorkspaceStore(new WorkspaceFileStore()).Load(target);
+        JsonNode.DeepEquals(reloaded.Document!.Views.Single().State, originalState)
+            .Should().BeTrue("重放失败必须按 pinned 原 state 保存");
+    }
+
+    /// <summary>让产出的工作区可在保存时保留 traceviewer 条目与 live state。</summary>
+    private static void EnableSaveProjection(StartupFixture fixture)
+    {
+        fixture.Shell.Views.Add(new WorkspaceLiveView(
+            "traceviewer", "traceviewer", ViewInstanceState.Visible));
+        fixture.Shell.Capture = () => new WorkspaceDockTree(
+            DockNodeJson.Write(new DockLeaf("traceviewer")), "traceviewer", [], null);
+    }
+
     /// <summary>在 workspace 同目录写一个真实 asc 并返回与内容匹配的指纹。</summary>
     private static (WorkspaceDocument Doc, string Path, string Fingerprint)
-        WriteStartupDocumentWithSource()
+        WriteStartupDocumentWithSource(JsonNode? viewState = null)
     {
         var directory = Directory.CreateTempSubdirectory();
         var path = Path.Combine(directory.FullName, "ws.pcworkspace.json");
@@ -252,14 +337,16 @@ public sealed class WorkspaceStartupTests
         var fingerprint = new Sha256WorkspaceContentHasher()
             .ComputeAsync(sourcePath).GetAwaiter().GetResult();
         fingerprint.Should().NotBeNull();
-        var doc = StartupDocWithOneRawBinding(fingerprint!);
+        var doc = StartupDocWithOneRawBinding(fingerprint!, viewState);
         var saved = new WorkspaceStore(new WorkspaceFileStore()).Save(doc, path);
         saved.Ok.Should().BeTrue(saved.Message);
         return (doc, path, fingerprint!);
     }
 
-    private static WorkspaceDocument StartupDocWithOneRawBinding(string fingerprint)
-        => WorkspaceStartupDocuments.OneRawBinding() with
+    private static WorkspaceDocument StartupDocWithOneRawBinding(
+        string fingerprint, JsonNode? viewState = null)
+    {
+        var doc = WorkspaceStartupDocuments.OneRawBinding() with
         {
             Resources = new JsonArray(new JsonObject
             {
@@ -274,6 +361,10 @@ public sealed class WorkspaceStartupTests
                 ["sourceFingerprint"] = fingerprint,
             }),
         };
+        return viewState is null
+            ? doc
+            : doc with { Views = [doc.Views[0] with { State = viewState.DeepClone() }] };
+    }
 
     /// <summary>
     /// restored=true 时 inspection 必须给出与 binding 指纹匹配的唯一候选，
@@ -324,11 +415,17 @@ public sealed class WorkspaceStartupTests
             unresolvedBindingKeys: restored ? [] : [binding.Key]);
     }
 
-    /// <summary>记录 Apply state/context 的 codec；Capture 原样返回 original state。</summary>
+    /// <summary>记录 Apply state/context 与 remap 输入的 codec；Capture 原样返回 original state。</summary>
     private sealed class StartupRecordingCodec : IWorkspaceViewStateCodec
     {
+        private int _applyCount;
+
         public List<JsonNode> AppliedStates { get; } = [];
         public List<WorkspaceViewStateContext> AppliedContexts { get; } = [];
+        public List<IReadOnlyDictionary<string, string>> RemapMaps { get; } = [];
+
+        /// <summary>让第 N 次 Apply 抛错（1 基）。-1 表示从不失败。</summary>
+        public int FailOnApplyNumber { get; set; } = -1;
 
         public JsonNode Capture(
             string instanceId, JsonNode originalState, WorkspaceViewStateContext context)
@@ -336,12 +433,71 @@ public sealed class WorkspaceStartupTests
 
         public void Apply(string instanceId, JsonNode state, WorkspaceViewStateContext context)
         {
+            _applyCount++;
+            if (_applyCount == FailOnApplyNumber)
+                throw new InvalidOperationException("replay apply failed");
             AppliedStates.Add(state.DeepClone());
             AppliedContexts.Add(context);
         }
 
         public JsonNode RemapPersistedSourceIds(
             JsonNode state, IReadOnlyDictionary<string, string> persistedSourceIdRemap)
-            => state.DeepClone();
+        {
+            RemapMaps.Add(new Dictionary<string, string>(
+                persistedSourceIdRemap, StringComparer.Ordinal));
+            var clone = state.DeepClone();
+            ReplacePersistedIds(clone, persistedSourceIdRemap);
+            return clone;
+        }
+
+        /// <summary>递归把 state 中等于旧 persisted id 的字符串替换成新 id。</summary>
+        private static void ReplacePersistedIds(
+            JsonNode node, IReadOnlyDictionary<string, string> remap)
+        {
+            switch (node)
+            {
+                case JsonObject obj:
+                    foreach (var key in obj.Select(pair => pair.Key).ToList())
+                    {
+                        if (obj[key] is { } child)
+                            ReplaceChild(obj, key, child, remap);
+                    }
+
+                    break;
+                case JsonArray array:
+                    for (var i = 0; i < array.Count; i++)
+                    {
+                        if (array[i] is not { } child) continue;
+                        if (child is JsonValue value
+                            && value.TryGetValue<string>(out var text)
+                            && remap.TryGetValue(text, out var replacement))
+                        {
+                            array[i] = replacement;
+                        }
+                        else
+                        {
+                            ReplacePersistedIds(child, remap);
+                        }
+                    }
+
+                    break;
+            }
+        }
+
+        private static void ReplaceChild(
+            JsonObject obj, string key, JsonNode child,
+            IReadOnlyDictionary<string, string> remap)
+        {
+            if (child is JsonValue value
+                && value.TryGetValue<string>(out var text)
+                && remap.TryGetValue(text, out var replacement))
+            {
+                obj[key] = replacement;
+            }
+            else
+            {
+                ReplacePersistedIds(child, remap);
+            }
+        }
     }
 }
