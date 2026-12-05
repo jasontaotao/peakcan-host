@@ -135,6 +135,12 @@ public interface IWorkspaceResourceChoicePrompt
 /// </summary>
 public interface IWorkspaceShellAdapter
 {
+    /// <summary>壳完成一次视图物化后触发（含用户重新打开 hidden 视图）。</summary>
+    event Action<string>? ViewMaterialized;
+
+    /// <summary>视图即将被移除、VM 仍存活时触发；必须在 Dispose 之前。</summary>
+    event Action<string>? ViewRemoving;
+
     /// <summary>当前已实例化的视图（含 hidden/failed 占位）。</summary>
     IReadOnlyList<WorkspaceLiveView> LiveViews { get; }
 
@@ -315,6 +321,18 @@ public sealed class WorkspaceCoordinator
     private readonly Dictionary<string, JsonNode> _pinnedViewStates = new(StringComparer.Ordinal);
     private readonly HashSet<string> _failedViewInstances = new(StringComparer.Ordinal);
 
+    /// <summary>
+    /// Remove→Create：视图被移除前捕获的最新 state。用户重开同一 instanceId 时优先
+    /// 用它应用；保存成功或切换工作区（teardown）后清空，回落到当前文档 state。
+    /// </summary>
+    private readonly Dictionary<string, JsonNode> _removedViewStates = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Ruling P9：协调器自身物化（MaterializeOne）期间抑制 Shell.ViewMaterialized
+    /// 回流的二次 Apply；直接 Apply 仍由 MaterializeOne 负责。计数支持嵌套。
+    /// </summary>
+    private int _materializingFromCoordinator;
+
     // 9b 资源恢复/保存投影。全部可空：文档无 resources/sessionBindings 时 9a 行为不变。
     private readonly IWorkspaceRecoveryHost? _recoveryHost;
     private readonly IWorkspaceResourceChoicePrompt? _choicePrompt;
@@ -371,6 +389,11 @@ public sealed class WorkspaceCoordinator
         _contentHasher = contentHasher;
         // Task 9：生产组合根注入进程级单例；未注入（测试/设计器）时保持原行为。
         _restoreGate = restoreGate ?? new WorkspaceRestoreGate();
+
+        // Task 15：壳生命周期事件。订阅集中在主构造器；With* 克隆各自新建实例、
+        // 各自订阅，不再在克隆路径重复挂接。
+        _shell.ViewRemoving += OnViewRemoving;
+        _shell.ViewMaterialized += OnViewMaterialized;
     }
 
     public WorkspaceOperation State { get; private set; } = WorkspaceOperation.Idle;
@@ -527,6 +550,8 @@ public sealed class WorkspaceCoordinator
         ResetCapturedProjection();
         _currentDocument = parsed;
         _partialRestore = false;
+        // 保存成功后当前文档已是权威 state：Remove→Create 缓存使命结束。
+        _removedViewStates.Clear();
         // 已经有 live 条目且声明了 codec 的失败视图视为已解决；未知占位继续 pin。
         _failedViewInstances.RemoveWhere(id =>
             liveViews.Any(v => v.InstanceId == id && _codecs.TryGet(v.TypeId, out _)));
@@ -600,6 +625,8 @@ public sealed class WorkspaceCoordinator
         ResetCapturedProjection();
         _currentDocument = parsed;
         _partialRestore = false;
+        // 另存为成功同样是文档权威：丢弃关闭前捕获的临时 state。
+        _removedViewStates.Clear();
         _failedViewInstances.RemoveWhere(id =>
             liveViews.Any(v => v.InstanceId == id && _codecs.TryGet(v.TypeId, out _)));
         return new WorkspaceSaveAsResult(true, null, null, warnings, saved.Document);
@@ -1506,6 +1533,8 @@ public sealed class WorkspaceCoordinator
 
             _failedViewInstances.Clear();
             _pinnedViewStates.Clear();
+            // teardown 点：旧工作区的 Remove→Create 缓存不得跨身份残留。
+            _removedViewStates.Clear();
             ResetCapturedProjection();
             ResetSourceIdentity();
             if (!remapFailed && persistedIdRemap is { Count: > 0 })
@@ -1754,6 +1783,8 @@ public sealed class WorkspaceCoordinator
             // 新建是未命名工作区：旧 overlay/投影绝不能把已不在 live 的旧资源带进保存。
             _failedViewInstances.Clear();
             _pinnedViewStates.Clear();
+            // teardown 点：旧工作区的 Remove→Create 缓存不得跨身份残留。
+            _removedViewStates.Clear();
             ResetCapturedProjection();
             ResetSourceIdentity();
             _restoredResourceIds.Clear();
@@ -1833,6 +1864,8 @@ public sealed class WorkspaceCoordinator
         ResetCapturedProjection();
         _failedViewInstances.Clear();
         _pinnedViewStates.Clear();
+        // teardown 点：上一次工作区的 Remove→Create 缓存不得跨启动残留。
+        _removedViewStates.Clear();
         _restoredResourceIds.Clear();
         _restoredBindingKeys.Clear();
         ResetSourceIdentity();
@@ -2782,6 +2815,62 @@ public sealed class WorkspaceCoordinator
     }
 
     /// <summary>
+    /// 视图移除前捕获当前 state（必须在 VM Dispose 之前，由壳保证时序）。
+    /// capture 失败时 warning + 保留原 state，不得静默丢弃用户最后的视口。
+    /// </summary>
+    internal void OnViewRemoving(string instanceId)
+    {
+        var view = _currentDocument?.Views.FirstOrDefault(v =>
+            string.Equals(v.InstanceId, instanceId, StringComparison.Ordinal));
+        if (view is null) return;
+        if (!_codecs.TryGet(view.TypeId, out var codec) || codec is null) return;
+
+        var originalState = view.State;
+        try
+        {
+            _removedViewStates[instanceId] =
+                codec.Capture(instanceId, originalState, BuildViewStateContext());
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(
+                ex, "workspace view capture on remove failed for {Instance}", instanceId);
+            _removedViewStates[instanceId] = originalState.DeepClone();
+        }
+    }
+
+    /// <summary>
+    /// 壳物化视图后按当前文档重放 state（hidden 视图延迟到用户真正打开时）。
+    /// 协调器自身物化的回流由 <see cref="_materializingFromCoordinator"/> 抑制；
+    /// Apply 失败按恢复失败记账并 pin 最后一次 state，不打断壳操作。
+    /// </summary>
+    internal void OnViewMaterialized(string instanceId)
+    {
+        // Ruling P9：MaterializeOne 已直接 Apply，事件回流不得再 Apply 一次。
+        if (_materializingFromCoordinator > 0) return;
+
+        var view = _currentDocument?.Views.FirstOrDefault(v =>
+            string.Equals(v.InstanceId, instanceId, StringComparison.Ordinal));
+        if (view is null || _failedViewInstances.Contains(instanceId)) return;
+        if (!_codecs.TryGet(view.TypeId, out var codec) || codec is null) return;
+
+        var state = _removedViewStates.TryGetValue(instanceId, out var cached)
+            ? cached
+            : view.State;
+        try
+        {
+            codec.Apply(instanceId, state.DeepClone(), BuildViewStateContext());
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(
+                ex, "workspace view apply on materialize failed for {Instance}", instanceId);
+            _failedViewInstances.Add(instanceId);
+            _pinnedViewStates[instanceId] = state.DeepClone();
+        }
+    }
+
+    /// <summary>
     /// 物化单个视图并应用其状态；失败一律转为 partial + pinned 原始 state。
     /// 返回 false 表示 token 已取消、本次没有尝试物化——调用方不得把它记为已处理，
     /// 否则 <see cref="PinUnprocessedViews"/> 不会接管，保存时会被当成用户关闭而删除。
@@ -2791,18 +2880,36 @@ public sealed class WorkspaceCoordinator
         List<string> warnings, ref bool partial)
     {
         if (token.IsCancelled) return false;
+        JsonNode? appliedState = null;
         try
         {
-            _shell.Materialize(view.InstanceId);
+            // Ruling P9：协调器自身的物化由本方法直接 Apply；期间壳触发的
+            // ViewMaterialized 必须抑制，否则同一 state 会被应用两次。
+            _materializingFromCoordinator++;
+            try
+            {
+                _shell.Materialize(view.InstanceId);
+            }
+            finally
+            {
+                _materializingFromCoordinator--;
+            }
+
             if (_codecs.TryGet(view.TypeId, out var codec) && codec is not null)
-                codec.Apply(view.InstanceId, view.State.DeepClone(), BuildViewStateContext());
+            {
+                // Remove→Create 后重开：优先重放关闭前捕获的最新 state。
+                appliedState = _removedViewStates.TryGetValue(view.InstanceId, out var cached)
+                    ? cached
+                    : view.State;
+                codec.Apply(view.InstanceId, appliedState.DeepClone(), BuildViewStateContext());
+            }
         }
         catch (Exception ex)
         {
             partial = true;
             warnings.Add("ViewRestoreFailed");
             _failedViewInstances.Add(view.InstanceId);
-            _pinnedViewStates[view.InstanceId] = view.State.DeepClone();
+            _pinnedViewStates[view.InstanceId] = (appliedState ?? view.State).DeepClone();
             _logger.LogWarning(ex, "workspace view restore failed for {Instance}", view.InstanceId);
         }
 

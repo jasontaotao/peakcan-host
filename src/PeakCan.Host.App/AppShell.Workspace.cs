@@ -471,6 +471,14 @@ public partial class AppShell
                     a.InstanceId, a.ViewTypeId, _shell._viewController.StateOf(a.InstanceId)))
                 .ToList();
 
+        public event Action<string>? ViewMaterialized;
+
+        // 真实壳的移除路径由 AppShell.OnViewInstanceRemoved（traceviewer 分支）在 VM
+        // Dispose 前直接调用协调器；适配器不转发，避免同一次关闭被捕获两次。
+#pragma warning disable CS0067 // ViewRemoving is invoked by AppShell.OnViewInstanceRemoved instead
+        public event Action<string>? ViewRemoving;
+#pragma warning restore CS0067
+
         public string? ActiveViewInstanceId => _shell.DockHost?.ActiveViewInstanceId;
 
         public WorkspaceDockTree CaptureLayout() => _shell.DockHost!.CaptureLayout();
@@ -504,6 +512,8 @@ public partial class AppShell
             {
                 _shell._viewController!.Materialize(id);
                 _shell.EnsureInstanceWiring(id);
+                // 物化完成后通知协调器重放文档 state（hidden 视图由用户打开时触发）。
+                ViewMaterialized?.Invoke(id);
             }
             catch (Exception ex)
             {

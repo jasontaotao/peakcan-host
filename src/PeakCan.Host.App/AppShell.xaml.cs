@@ -1223,7 +1223,9 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
         if (string.Equals(typeId, "traceviewer", StringComparison.Ordinal))
         {
             // Remove 是唯一释放 VM 的位置：图表填充、NM watcher、session 订阅与 AI 宿主
-            // 都在 TraceViewerViewModel.Dispose 里清理。
+            // 都在 TraceViewerViewModel.Dispose 里清理。捕获必须在 Dispose 之前完成，
+            // 之后 VM 的视口状态不可用（Task 15）。
+            WorkspaceCoordinator?.OnViewRemoving(viewInstanceId);
             if (DataContext is AppShellViewModel shellVm)
                 shellVm.DisposeCurrentTraceViewer();
             return;

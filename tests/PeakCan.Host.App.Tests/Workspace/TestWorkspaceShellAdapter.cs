@@ -45,6 +45,15 @@ internal sealed class TestWorkspaceShellAdapter : IWorkspaceShellAdapter
 
     public IReadOnlyList<WorkspaceLiveView> LiveViews => Views;
 
+    public event Action<string>? ViewMaterialized;
+    public event Action<string>? ViewRemoving;
+
+    /// <summary>模拟壳的物化完成事件（生产壳在 Materialize 成功后触发）。</summary>
+    public void RaiseViewMaterialized(string id) => ViewMaterialized?.Invoke(id);
+
+    /// <summary>模拟壳在 VM Dispose 之前的移除事件。</summary>
+    public void RaiseViewRemoving(string id) => ViewRemoving?.Invoke(id);
+
     public WorkspaceDockTree CaptureLayout()
     {
         Events.Add("capture");
@@ -87,6 +96,7 @@ internal sealed class TestWorkspaceShellAdapter : IWorkspaceShellAdapter
         Materialized.Add(id);
         Events.Add("materialize:" + id);
         MaterializeHandler(id);
+        ViewMaterialized?.Invoke(id);
     }
 
     public void Activate(string id)
@@ -99,6 +109,8 @@ internal sealed class TestWorkspaceShellAdapter : IWorkspaceShellAdapter
     public bool CloseView(string id)
     {
         Events.Add("close:" + id);
+        // 生产壳在 VM Dispose 之前触发；测试替身保持同一时序。
+        ViewRemoving?.Invoke(id);
         return Close(id);
     }
 

@@ -128,6 +128,115 @@ public sealed class WorkspaceStartupTests
         session.IsDirty.Should().BeFalse();
     }
 
+    // ---------- Task 15：hidden 延迟物化与 Remove→Create 生命周期 ----------
+
+    [Fact]
+    public void Hidden_UserReopen_AppliesViewportState_Through_ShellEvent()
+    {
+        var (coordinator, shell, codec) = NewCoordinatorWithRecordingCodec();
+        var document = DocumentWithHiddenViewer("""{"saved":1}""");
+        coordinator.SetCurrentDocumentForTest(document, @"C:\ws\ws.pcworkspace.json");
+
+        shell.RaiseViewMaterialized("traceviewer");
+
+        codec.AppliedStates.Should().ContainSingle()
+            .Which["saved"]!.GetValue<int>().Should().Be(1);
+    }
+
+    [Fact]
+    public void Remove_Recreate_Captures_Before_Dispose_And_Reapplies_Last_State()
+    {
+        var (coordinator, shell, codec) = NewCoordinatorWithRecordingCodec();
+        var document = DocumentWithVisibleViewer("""{"saved":2}""");
+        coordinator.SetCurrentDocumentForTest(document, @"C:\ws\ws.pcworkspace.json");
+        shell.Views.Add(new WorkspaceLiveView("traceviewer", "traceviewer", ViewInstanceState.Visible));
+        codec.CaptureResult = JsonNode.Parse("""{"last":3}""")!;
+        shell.Close = id =>
+        {
+            shell.Views.RemoveAll(v => string.Equals(v.InstanceId, id, StringComparison.Ordinal));
+            return true;
+        };
+
+        shell.CloseView("traceviewer"); // 适配器在关闭前触发 ViewRemoving
+        codec.CaptureCount.Should().Be(1, "关闭必须先捕获，再允许 VM 释放");
+        shell.RaiseViewMaterialized("traceviewer");
+
+        codec.AppliedStates.Should().ContainSingle()
+            .Which["last"]!.GetValue<int>().Should().Be(3);
+    }
+
+    [Fact]
+    public void Startup_HiddenViewer_Is_NotMaterialized_Until_UserOpens()
+    {
+        // 启动不物化 hidden；用户从菜单打开时由壳的 ViewMaterialized 事件重放当前文档 state。
+        var (coordinator, shell, codec) = NewCoordinatorWithRecordingCodec();
+        var document = DocumentWithHiddenViewer("""{"hidden":1}""");
+
+        coordinator.BeginStartup(document, @"C:\ws\ws.pcworkspace.json");
+
+        shell.Materialized.Should().NotContain("traceviewer");
+        codec.AppliedStates.Should().BeEmpty("启动期不得强制物化 hidden 视图");
+
+        shell.RaiseViewMaterialized("traceviewer");
+
+        codec.AppliedStates.Should().ContainSingle()
+            .Which["hidden"]!.GetValue<int>().Should().Be(1);
+    }
+
+    [Fact]
+    public void Remove_CaptureFailure_ReappliesOriginalDocumentState()
+    {
+        // Capture 失败不得静默丢状态：警告 + 回落原 state，重开仍能重放。
+        var (coordinator, shell, codec) = NewCoordinatorWithRecordingCodec();
+        var document = DocumentWithVisibleViewer("""{"saved":2}""");
+        coordinator.SetCurrentDocumentForTest(document, @"C:\ws\ws.pcworkspace.json");
+        codec.FailOnCapture = true;
+        shell.Close = id =>
+        {
+            shell.Views.RemoveAll(v => string.Equals(v.InstanceId, id, StringComparison.Ordinal));
+            return true;
+        };
+
+        shell.CloseView("traceviewer");
+        shell.RaiseViewMaterialized("traceviewer");
+
+        codec.AppliedStates.Should().ContainSingle()
+            .Which["saved"]!.GetValue<int>().Should().Be(2);
+    }
+
+    /// <summary>Task 15 夹具：注册 traceviewer recording codec 的协调器。</summary>
+    private static (WorkspaceCoordinator Coordinator, TestWorkspaceShellAdapter Shell,
+        StartupRecordingCodec Codec) NewCoordinatorWithRecordingCodec()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        var path = Path.Combine(directory.FullName, "ws.pcworkspace.json");
+        var store = new WorkspaceStore(new WorkspaceFileStore());
+        var shell = new TestWorkspaceShellAdapter();
+        var session = new WorkspaceSession();
+        var codec = new StartupRecordingCodec();
+        var codecs = new WorkspaceViewStateCodecRegistry();
+        codecs.Register("traceviewer", codec);
+        var coordinator = new WorkspaceCoordinator(
+            store, new ImmediateLoader(store), new WorkspaceViewRegistry(), codecs,
+            session, shell, new AlwaysSavePrompt(), new RecordingRecent(),
+            NullLogger<WorkspaceCoordinator>.Instance);
+        return (coordinator, shell, codec);
+    }
+
+    private static WorkspaceDocument DocumentWithHiddenViewer(string stateJson)
+        => DocumentWithViewer(WorkspaceLifecycle.Hidden, stateJson);
+
+    private static WorkspaceDocument DocumentWithVisibleViewer(string stateJson)
+        => DocumentWithViewer(WorkspaceLifecycle.Visible, stateJson);
+
+    private static WorkspaceDocument DocumentWithViewer(
+        string lifecycle, string stateJson) => new(
+        1, "ws", null,
+        [new WorkspaceViewEntry("traceviewer", "traceviewer", lifecycle,
+            JsonNode.Parse(stateJson)!, null)],
+        new WorkspaceDockTree(null, null, [], null), null,
+        new JsonArray(), new JsonArray(), null, null, new JsonArray(), new JsonObject(), null, null);
+
     // ---------- Task 7：S3–S6 资源管线与共用 Finalize ----------
 
     private const string BindingKey =
@@ -1047,12 +1156,25 @@ public sealed class WorkspaceStartupTests
         public List<WorkspaceViewStateContext> AppliedContexts { get; } = [];
         public List<IReadOnlyDictionary<string, string>> RemapMaps { get; } = [];
 
+        /// <summary>Task 15：Capture 调用次数（Remove→Create 必须先捕获）。</summary>
+        public int CaptureCount { get; private set; }
+
+        /// <summary>Task 15：Capture 返回值覆盖；null 时原样返回 original state。</summary>
+        public JsonNode? CaptureResult { get; set; }
+
+        /// <summary>Task 15：让 Capture 抛错（验证移除钩子的失败回退）。</summary>
+        public bool FailOnCapture { get; set; }
+
         /// <summary>让第 N 次 Apply 抛错（1 基）。-1 表示从不失败。</summary>
         public int FailOnApplyNumber { get; set; } = -1;
 
         public JsonNode Capture(
             string instanceId, JsonNode originalState, WorkspaceViewStateContext context)
-            => originalState.DeepClone();
+        {
+            CaptureCount++;
+            if (FailOnCapture) throw new InvalidOperationException("capture failed");
+            return CaptureResult?.DeepClone() ?? originalState.DeepClone();
+        }
 
         public void Apply(string instanceId, JsonNode state, WorkspaceViewStateContext context)
         {
