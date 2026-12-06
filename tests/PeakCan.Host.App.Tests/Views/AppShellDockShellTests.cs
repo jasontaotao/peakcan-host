@@ -20,7 +20,6 @@ using NSubstitute;
 using PeakCan.Host.App;
 using PeakCan.Host.App.Services;
 using PeakCan.Host.App.Services.HilPanel;
-using PeakCan.Host.App.Services.MultiFrame;
 using PeakCan.Host.App.Services.Scripting;
 using PeakCan.Host.App.Services.ChatTools;
 using PeakCan.Host.App.Services.Nm;

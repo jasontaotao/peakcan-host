@@ -26,7 +26,7 @@ public sealed class WorkspaceDockLayoutBuilderTests
 
     // Floating 视图注册在目录里，但不进入默认骨架；目录断言与树断言必须分开。
     private static readonly string[] ExpectedRegisteredIds =
-        [.. ExpectedDockedIds, "multiframe", "script", "hil", "ecu.editor", "traceviewer"];
+        [.. ExpectedDockedIds, "script", "hil", "ecu.editor", "traceviewer"];
 
     [Fact]
     public void Catalog_Registers_All_Eight_Docked_Views()
@@ -36,7 +36,7 @@ public sealed class WorkspaceDockLayoutBuilderTests
 
         registry.All.Select(d => d.ViewTypeId).Should().BeEquivalentTo(
             ExpectedRegisteredIds,
-            "停靠视图 + 浮动视图（multiframe）；Bench/XCP 未注入时不出现");
+            "停靠视图 + 浮动视图；Bench/XCP 未注入时不出现（multiframe 已并入 send）");
     }
 
     [Fact]

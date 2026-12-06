@@ -34,9 +34,7 @@ public sealed class EmptyStateCoverageTests
     {
         new("DbcView.xaml",    "还没有加载 DBC",        "HasNoMessages",            "True", typeof(DbcViewModel)),
         new("DbcView.xaml",    "搜索没有匹配的消息",    "IsSearchEmpty",            "True", typeof(DbcViewModel)),
-        new("SendView.xaml",   "帧库还是空的",          "Library.Count",            "0",    typeof(SendViewModel)),
-        // 信号表在 <StackPanel DataContext="{Binding DbcSend}"> 里，宿主不是 SendViewModel。
-        new("SendView.xaml",   "先选一条 DBC 消息",     "SignalRows.Count",         "0",    typeof(DbcSendViewModel)),
+        new("TransmitView.xaml", "发送列表是空的",      "Rows.Count",               "0",    typeof(TransmitViewModel)),
         new("ReplayView.xaml", "还没有书签",            "Bookmarks.Count",          "0",    typeof(ReplayViewModel)),
         new("TraceView.xaml",  "还没有 ID 统计",        "StatsRows.Count",          "0",    typeof(TraceViewModel)),
         new("TraceView.xaml",  "还没有 J1939 会话事件", "J1939SessionEvents.Count", "0",    typeof(TraceViewModel)),

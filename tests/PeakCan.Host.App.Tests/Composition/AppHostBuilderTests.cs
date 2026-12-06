@@ -83,7 +83,7 @@ public class AppHostBuilderTests
         using var host = new AppHostBuilder().Build();
         host.Services.GetService<AppShellViewModel>().Should().NotBeNull();
         host.Services.GetService<TraceViewModel>().Should().NotBeNull();
-        host.Services.GetService<SendViewModel>().Should().NotBeNull();
+        host.Services.GetService<TransmitViewModel>().Should().NotBeNull();
         host.Services.GetService<DbcViewModel>().Should().NotBeNull();
         host.Services.GetService<SignalViewModel>().Should().NotBeNull();
         host.Services.GetService<StatsViewModel>().Should().NotBeNull();
@@ -450,15 +450,15 @@ public class AppHostBuilderTests
     }
 
     [Fact]
-    public void Build_Registers_SendViewModel_As_Both_Singleton_And_HostedService_Same_Instance()
+    public void Build_Registers_TransmitViewModel_As_Both_Singleton_And_HostedService_Same_Instance()
     {
         using var host = new AppHostBuilder().Build();
 
-        var singleton = host.Services.GetRequiredService<SendViewModel>();
+        var singleton = host.Services.GetRequiredService<TransmitViewModel>();
         var hosted = host.Services.GetServices<IHostedService>()
-            .OfType<SendViewModel>().Single();
+            .OfType<TransmitViewModel>().Single();
         hosted.Should().BeSameAs(singleton,
-            "SendViewModel IHostedService registration must reuse the singleton or its DispatcherTimer never disposes (Item 6 fix)");
+            "TransmitViewModel IHostedService 必须复用单例，否则宿主停止时停不到真实的周期发送");
     }
 
     [Fact]

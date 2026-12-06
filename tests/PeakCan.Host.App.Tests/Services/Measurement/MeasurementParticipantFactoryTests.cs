@@ -8,7 +8,6 @@ using PeakCan.Host.App.Models.Bench;
 using PeakCan.Host.App.Services;
 using PeakCan.Host.App.Services.J1939;
 using PeakCan.Host.App.Services.Measurement;
-using PeakCan.Host.App.Services.MultiFrame;
 using PeakCan.Host.App.Services.Scripting;
 using PeakCan.Host.App.Services.Transmit;
 using PeakCan.Host.App.Services.Trace;
@@ -324,8 +323,6 @@ public class MeasurementParticipantFactoryTests
     private static GlobalMeasurementCoordinator BuildCoordinator(
         IServiceProvider sp,
         BenchPanelViewModel? bench = null,
-        J1939CyclicSendService? j1939 = null,
-        MultiFrameSendViewModel? multiFrame = null,
         HilViewModel? hil = null,
         TransmitViewModel? transmit = null)
     {
@@ -336,12 +333,6 @@ public class MeasurementParticipantFactoryTests
             sp.GetRequiredService<XcpAcquisitionPanelViewModel>(),
             sp.GetRequiredService<ReplayViewModel>(),
             bench ?? sp.GetRequiredService<BenchPanelViewModel>(),
-            sp.GetRequiredService<CyclicSendService>(),
-            sp.GetRequiredService<SendViewModel>(),
-            sp.GetRequiredService<CyclicDbcSendService>(),
-            sp.GetRequiredService<DbcSendViewModel>(),
-            j1939 ?? sp.GetRequiredService<J1939CyclicSendService>(),
-            multiFrame ?? sp.GetRequiredService<MultiFrameSendViewModel>(),
             transmit ?? sp.GetRequiredService<TransmitViewModel>(),
             sp.GetRequiredService<ScriptEngine>(),
             sp.GetRequiredService<ScriptViewModel>(),

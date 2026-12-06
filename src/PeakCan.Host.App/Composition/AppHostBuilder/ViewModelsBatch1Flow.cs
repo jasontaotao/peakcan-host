@@ -15,41 +15,6 @@ public partial class AppHostBuilder
     /// </summary>
     private void RegisterViewModelsBatch1(IServiceCollection services)
     {
-        // v2.1.0 MINOR: multi-frame sequence send. SequenceSendService
-        // wraps SendService for concurrent/sequential frame dispatch;
-        // MultiFrameSendViewModel drives the non-modal window's UI.
-        // The Window itself is NOT DI-registered — WPF Window
-        // construction requires STA + live Application, so DI
-        // resolution throws on the test thread. SendViewModel
-        // lazy-creates the Window on first OpenMultiFrameSend call.
-        // v2.1.1 PATCH: SequenceSendService now also depends on
-        // DbcEncodeService + DbcService for DBC-row encoding; the
-        // MultiFrameSendViewModel depends on DbcService for the
-        // message picker. Both already registered above.
-        services.AddSingleton<PeakCan.Host.App.Services.MultiFrame.SequenceSendService>(sp =>
-            new PeakCan.Host.App.Services.MultiFrame.SequenceSendService(
-                sp.GetRequiredService<PeakCan.Host.App.Services.SendService>(),
-                sp.GetRequiredService<PeakCan.HIL.Core.Dbc.DbcEncodeService>(),
-                sp.GetRequiredService<PeakCan.Host.App.Services.DbcService>()));
-        // v2.1.2 PATCH: SequenceLibrary persists named sequences to
-        // %APPDATA%\PeakCan.Host\sequences.json. Wired into the
-        // multi-frame VM factory so SaveCurrent / LoadSaved / DeleteSaved
-        // commands reach the library.
-        services.AddSingleton<PeakCan.Host.App.Services.Sequence.SequenceLibrary>();
-        services.AddSingleton<PeakCan.Host.App.ViewModels.MultiFrameSendViewModel>(sp =>
-        {
-            var sendSvc = sp.GetRequiredService<PeakCan.Host.App.Services.SendService>();
-            Func<long>? rejectedCountProvider = sendSvc is PeakCan.Host.App.Services.RateLimitedSendService rateLimited
-                ? () => rateLimited.RejectedFrameCount
-                : null;
-            return new PeakCan.Host.App.ViewModels.MultiFrameSendViewModel(
-                sp.GetRequiredService<PeakCan.Host.App.Services.MultiFrame.SequenceSendService>(),
-                sp.GetRequiredService<PeakCan.Host.App.Services.DbcService>(),
-                sp.GetRequiredService<PeakCan.Host.App.Services.Sequence.SequenceLibrary>(),
-                // v3.1.0 MINOR: real ILogger<> (W1 silent-log fix).
-                sp.GetRequiredService<ILogger<PeakCan.Host.App.ViewModels.MultiFrameSendViewModel>>(),
-                rateLimitRejectedCountProvider: rejectedCountProvider);
-        });
         // v1.2.11 PATCH Item 6: Recording tab VM (wraps RecordService).
         // v1.2.12 PATCH Item 6: also register as IHostedService so the
         // host disposes it on shutdown — the VM's DispatcherTimer would

@@ -5,7 +5,6 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 using PeakCan.Host.App.Services;
-using PeakCan.Host.App.Services.MultiFrame;
 using PeakCan.Host.App.Services.Scripting;
 using PeakCan.Host.App.Services.Trace;
 using PeakCan.Host.App.Services.Ui;
@@ -178,8 +177,6 @@ public class AppShellViewModelTests
         Func<TraceViewerViewModel>? traceViewerFactory = null,
         // Task 10：顶部测量命令与状态文字需要协调器；不传即 null（命令置灰）。
         PeakCan.Host.App.Services.Measurement.GlobalMeasurementCoordinator? measurementCoordinator = null,
-        // 第 6 批：真实 WPF 用例需要注入可控的 MultiFrame VM（阻塞发送）。
-        MultiFrameSendViewModel? multiFrameVmOverride = null,
         // 第 6b 批：DBC 移动状态用例需要能主动触发 DbcLoaded 的真实 DBC VM。
         DbcViewModel? dbcVm = null,
         // 第 7 批：真实 Close / 隐藏运行用例需要注入阻塞的 HIL VM。

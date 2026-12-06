@@ -137,7 +137,6 @@ public partial class AppHostBuilder
         // writer thread + 1Hz flush need IHostedService registration.
         // Without this, ExecuteAsync never starts and frames never reach disk.
         services.AddHostedService(sp => sp.GetRequiredService<RecordService>());
-        services.AddSingleton<CyclicSendService>();
         // 3b：全局测量协调器。参与者清单的唯一来源是 MeasurementParticipantFactory，
         // 集中在一处才有一条测试能钉住「漏掉一个领域」。
         //
@@ -153,12 +152,6 @@ public partial class AppHostBuilder
                 sp.GetRequiredService<XcpAcquisitionPanelViewModel>(),
                 sp.GetRequiredService<ReplayViewModel>(),
                 sp.GetRequiredService<BenchPanelViewModel>(),
-                sp.GetRequiredService<CyclicSendService>(),
-                sp.GetRequiredService<SendViewModel>(),
-                sp.GetRequiredService<CyclicDbcSendService>(),
-                sp.GetRequiredService<DbcSendViewModel>(),
-                sp.GetRequiredService<J1939CyclicSendService>(),
-                sp.GetRequiredService<MultiFrameSendViewModel>(),
                 sp.GetRequiredService<TransmitViewModel>(),
                 sp.GetRequiredService<ScriptEngine>(),
                 sp.GetRequiredService<ScriptViewModel>(),
@@ -177,13 +170,6 @@ public partial class AppHostBuilder
                 // §6.3：Stop 执行期间关闭它，拒绝新的写请求。
                 sp.GetRequiredService<PeakCan.Host.App.Services.Measurement.WriteGate>());
         });
-        // v1.2.11 PATCH Item 3: register cyclic service as its interface
-        // so SendViewModel can be tested with a fake via ICyclicSendService.
-        services.AddSingleton<ICyclicSendService>(sp =>
-            sp.GetRequiredService<CyclicSendService>());
-        // v1.2.11 PATCH Item 5: named-frame library persistence.
-        services.AddSingleton<SendFrameLibrary>();
-
         // v1.4.0 MINOR Replay: ReplayFrameSinkAdapter wraps SendService so
         // replay frames traverse the same outbound path as the SendView
         // (the adapter's XML doc explains why SendService and not
@@ -223,42 +209,8 @@ public partial class AppHostBuilder
                 sp.GetRequiredService<PeakCan.Host.App.Workspace.Recovery.IWorkspaceContentHasher>(),
                 sp.GetRequiredService<PeakCan.Host.App.ViewModels.Uds.UdsLogAnalysisViewModel>());
         });
-        // v1.4.0 MINOR Send DBC: stateless DbcEncodeService singleton
-        // shared by DbcSendViewModel.
+        // stateless DBC signal encoder；统一发送执行器（TransmitExecutor）消费。
         services.AddSingleton<DbcEncodeService>();
-
-        // v1.5.1 PATCH Item 2 (Periodic DBC send): independent service
-        // per Decision 7 — does NOT share code with CyclicSendService.
-        // Register concrete type first so the IReplayService-style
-        // "interface and concrete resolve to same instance" pattern is
-        // preserved.
-        services.AddSingleton<CyclicDbcSendService>();
-        services.AddSingleton<ICyclicDbcSendService>(sp =>
-            sp.GetRequiredService<CyclicDbcSendService>());
-        // v2.0.6 PATCH Bug-2: DbcSendViewModel must be registered as a
-        // singleton so SendViewModel.DbcSend resolves to a real instance
-        // in production (its ctor param defaults to null and DI never
-        // wired it up). Without this, SendView.xaml's
-        // DataContext="{Binding DbcSend}" evaluates to null, the DBC
-        // sub-panel's ComboBox / DataGrid / Send button all bind to
-        // nothing, and "DBC mode" appears empty even after a successful
-        // DBC load. Dependencies (DbcEncodeService, SendService,
-        // DbcService, ICyclicDbcSendService) are registered above.
-        services.AddSingleton<DbcSendViewModel>(sp =>
-        {
-            var sendSvc = sp.GetRequiredService<PeakCan.Host.App.Services.SendService>();
-            Func<long>? rejectedCountProvider = sendSvc is PeakCan.Host.App.Services.RateLimitedSendService rateLimited
-                ? () => rateLimited.RejectedFrameCount
-                : null;
-            return new DbcSendViewModel(
-                sp.GetRequiredService<DbcEncodeService>(),
-                sendSvc,
-                sp.GetRequiredService<DbcService>(),
-                sp.GetRequiredService<ICyclicDbcSendService>(),
-                // v3.1.0 MINOR: real ILogger<> (W1 silent-log fix).
-                sp.GetRequiredService<ILogger<DbcSendViewModel>>(),
-                rateLimitRejectedCountProvider: rejectedCountProvider);
-        });
 
         // v3.53.1 PATCH P1a: API Key secure storage via Windows Credential Manager
         // (DPAPI-encrypted; NEVER plaintext appsettings.json per v3.52.0 hard-boundary).

@@ -264,44 +264,6 @@ public partial class AppHostBuilder
             sp.GetService<SecOcBadgeJoiner>(),
             sp.GetRequiredService<PeakCan.Host.App.Services.Trace.TraceInstanceHub>(),
             sp.GetRequiredService<TraceViewModel>()));
-        // A4 orphan PATCH (v3.0.8): SendViewModel needs a
-        // Func<long> that returns the current rate-limit rejected
-        // frame count. Resolved by pattern-matching the registered
-        // SendService against RateLimitedSendService. The null branch
-        // is defensive-only — current DI always wraps the SendService
-        // in a RateLimitedSendService decorator (line 175-180 below
-        // registers a factory that always returns the decorator, even
-        // when MaxFramesPerSecond=0 the decorator instance is still
-        // constructed and its RejectedFrameCount stays at 0). The
-        // pattern-match is future-proofing against a DI refactor that
-        // might bypass the decorator for callers that opt out of rate
-        // limiting.
-        // Task 19: J1939 send panel (spec §8.2)。CyclicSendService 走 Core 的
-        // ITimerFactory（CyclicTimerFactory，CoreInfrastructureFlow 已注册）；VM 与
-        // 服务均 singleton——运行状态跨 tab 切换保持（同 NodeSetupViewModel 先例）。
-        services.AddSingleton<PeakCan.Host.App.Services.J1939.J1939CyclicSendService>();
-        services.AddSingleton<J1939SendViewModel>();
-        services.AddSingleton<SendViewModel>(sp =>
-        {
-            var sendSvc = sp.GetRequiredService<PeakCan.Host.App.Services.SendService>();
-            Func<long>? rejectedCountProvider = sendSvc is PeakCan.Host.App.Services.RateLimitedSendService rateLimited
-                ? () => rateLimited.RejectedFrameCount
-                : null;
-            return new SendViewModel(
-                sendSvc,
-                sp.GetRequiredService<ILogger<SendViewModel>>(),
-                sp.GetRequiredService<ICyclicSendService>(),
-                sp.GetService<SendFrameLibrary>(),
-                dbcSend: sp.GetRequiredService<DbcSendViewModel>(),
-                multiFrameVm: sp.GetRequiredService<MultiFrameSendViewModel>(),
-                rateLimitRejectedCountProvider: rejectedCountProvider,
-                // Task 19: J1939 send sub-panel (DI auto-resolves the VM +
-                // its J1939CyclicSendService dependency).
-                j1939Send: sp.GetRequiredService<J1939SendViewModel>());
-        });
-        // v1.2.12 PATCH Item 6: also register as IHostedService so the
-        // host disposes it on shutdown (same rationale as RecordViewModel).
-        services.AddHostedService(sp => sp.GetRequiredService<SendViewModel>());
         services.AddSingleton<DbcViewModel>();
         // 二期：33ms 实时刷新 Timer 持有在 VM 内，注册为 hosted service 让宿主退出时 Dispose。
         services.AddHostedService(sp => sp.GetRequiredService<DbcViewModel>());
