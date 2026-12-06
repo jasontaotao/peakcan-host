@@ -245,8 +245,10 @@ public sealed class WorkspaceImportTests
     }
 
     [Fact]
-    public void Import_MultiFrame_BenchPanel_WindowState_Becomes_Single_View_Floating_Groups()
+    public void Import_BenchPanel_WindowState_Becomes_A_Floating_Group()
     {
+        // MultiFrame 已合并进 send：旧窗口键不再生成浮动窗口，视图 id 由
+        // 规范化统一收口（不出现 multiframe）。
         var windowState = """
         {
           "version":"window-state/v1",
@@ -261,12 +263,38 @@ public sealed class WorkspaceImportTests
             Layout(DockJson("""{"kind":"leaf","viewInstanceId":"trace"}""")),
             windowState, Context());
 
-        result.Document.DockTree.FloatingWindows.Should().HaveCount(2);
-        var multiframe = result.Document.DockTree.FloatingWindows
-            .Single(w => DockNodeJson.Parse(w.Layout).As<DockLeaf>().ViewInstanceId == "multiframe");
-        multiframe.Left.Should().Be(10);
+        result.Document.DockTree.FloatingWindows.Should().ContainSingle();
+        var bench = result.Document.DockTree.FloatingWindows[0];
+        DockNodeJson.Parse(bench.Layout).As<DockLeaf>().ViewInstanceId.Should().Be("bench");
+        bench.Left.Should().Be(30);
         result.Document.DockTree.FloatingWindows.Should().NotContain(w =>
             DockNodeJson.Parse(w.Layout).As<DockLeaf>().ViewInstanceId == "trace");
+        result.Document.Views.Should().NotContain(v => v.TypeId == "multiframe");
+        result.Document.DockTree.Root!.ToJsonString().Should().NotContain("multiframe");
+    }
+
+    [Fact]
+    public void Import_Rewrites_Multiframe_In_DockLayout_When_Send_Does_Not_Exist()
+    {
+        var instanceTypes = JsonSerializer.Serialize(new[]
+        {
+            new { id = "trace", type = "trace", ordinal = 1 },
+            new { id = "multiframe", type = "multiframe", ordinal = 1 },
+        });
+        var dock = """
+        {
+          "root":{"kind":"tabs","viewInstanceIds":["trace","multiframe"],"activeIndex":1},
+          "floating":[]
+        }
+        """;
+        var result = LegacyWorkspaceImporter.Import(
+            Layout(dock, instanceTypes), """{"version":"window-state/v1","windows":{}}""", Context());
+
+        result.Document.Views.Should().NotContain(v => v.TypeId == "multiframe");
+        result.Document.Views.Should().ContainSingle(v => v.TypeId == "send");
+        var root = DockNodeJson.Parse(result.Document.DockTree.Root!);
+        root.As<DockTabs>().ViewInstanceIds.Should().BeEquivalentTo(["trace", "send"]);
+        AssertDocumentRoundTrips(result.Document);
     }
 
     [Fact]

@@ -622,11 +622,11 @@ public sealed class WorkspaceFileOffscreenTests
                 "trace",
                 [
                     new WorkspaceFloatingWindow(100, 100, -1, 600,
-                        DockNodeJson.Write(new DockLeaf("multiframe")), null),
+                        DockNodeJson.Write(new DockLeaf("script")), null),
                 ],
                 null);
             SaveDocument(docPath, Doc("bad-floating", layout,
-                Visible("trace"), Visible("multiframe")));
+                Visible("trace"), Visible("script")));
             var originalBytes = File.ReadAllBytes(docPath);
 
             var logger = new RecordingLogger<WorkspaceCoordinator>();
@@ -643,10 +643,10 @@ public sealed class WorkspaceFileOffscreenTests
                 e => e.Message.Contains("FloatingWindowRestoreFailed", StringComparison.Ordinal),
                 "失败必须降级为可诊断 warning，不得静默丢失浮动窗口");
 
-            // 失败窗口的视图按目录默认 placement 回退：multiframe 默认浮动 → 弹出并浮动。
+            // 失败窗口的视图按目录默认 placement 回退：script 默认浮动 → 弹出并浮动。
             var host = (AvalonDockWorkspaceHost)shell.DockHost!;
             host.Manager.FloatingWindows
-                .Should().ContainSingle(w => FloatingIds(w).Contains("multiframe"));
+                .Should().ContainSingle(w => FloatingIds(w).Contains("script"));
 
             // 回退后的 live 布局可以成功保存并重新加载。
             var savedPath = Path.Combine(dir, "fallback-saved.pcworkspace.json");
@@ -788,24 +788,24 @@ public sealed class WorkspaceFileOffscreenTests
                 Directory.CreateTempSubdirectory().FullName, "active-floating.pcworkspace.json");
             var layout = new WorkspaceDockTree(
                 DockNodeJson.Write(new DockLeaf("trace")),
-                "multiframe",
+                "script",
                 [
                     new WorkspaceFloatingWindow(100, 100, 900, 600,
-                        DockNodeJson.Write(new DockLeaf("multiframe")), null),
+                        DockNodeJson.Write(new DockLeaf("script")), null),
                 ],
                 null);
             SaveDocument(docPath, Doc("active-floating", layout,
-                Visible("trace"), Visible("multiframe")));
+                Visible("trace"), Visible("script")));
 
             var shell = NewShell(out _, startupPath: docPath);
             ShowShellForTest(shell);
             PumpForTest();
 
-            shell.DockHost!.ActiveViewInstanceId.Should().Be("multiframe",
+            shell.DockHost!.ActiveViewInstanceId.Should().Be("script",
                 "文档 activeViewInstanceId 指向浮动视图时必须在恢复后成为真实活动实例");
-            FloatingControlContaining(((AvalonDockWorkspaceHost)shell.DockHost).Manager, "multiframe")
+            FloatingControlContaining(((AvalonDockWorkspaceHost)shell.DockHost).Manager, "script")
                 .Model!.Descendents().OfType<LayoutAnchorable>()
-                .Single(a => a.ContentId == "multiframe").IsActive.Should().BeTrue();
+                .Single(a => a.ContentId == "script").IsActive.Should().BeTrue();
 
             CloseShellForTest(shell);
         });
@@ -1368,11 +1368,11 @@ public sealed class WorkspaceFileOffscreenTests
                 "trace",
                 [
                     new WorkspaceFloatingWindow(5000, 5000, 320, 200,
-                        DockNodeJson.Write(new DockLeaf("multiframe")), null),
+                        DockNodeJson.Write(new DockLeaf("script")), null),
                 ],
                 null);
             SaveDocument(docPath, Doc("offscreen-floating", layout,
-                Visible("trace"), Visible("multiframe")));
+                Visible("trace"), Visible("script")));
 
             var logger = new RecordingLogger<WorkspaceCoordinator>();
             var shell = NewShell(out _, startupPath: docPath, coordinatorLogger: logger);
@@ -1386,7 +1386,7 @@ public sealed class WorkspaceFileOffscreenTests
                 ShowShellForTest(shell, pump: false);
 
                 var control = FloatingControlContaining(
-                    ((AvalonDockWorkspaceHost)shell.DockHost!).Manager, "multiframe");
+                    ((AvalonDockWorkspaceHost)shell.DockHost!).Manager, "script");
                 // 浮动窗显示后 WPF 会按显示器 DPI 重新表达 Left/Top（本机实测
                 // 140% 缩放），所以这里断言“已不再是保存的 5000,5000 且远在桌面外”；
                 // 精确的 WorkArea 夹取数值由宿主级测试（未显示窗口）逐项断言。

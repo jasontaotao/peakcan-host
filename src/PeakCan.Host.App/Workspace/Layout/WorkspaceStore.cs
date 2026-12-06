@@ -60,6 +60,28 @@ public sealed class WorkspaceStore
             return new WorkspaceLoadResult(null, WorkspaceLoadError.Missing, null, []);
 
         var validation = WorkspaceDocumentValidator.Validate(file.Json, path, Registry);
+
+        // 已退役视图 id 必须在业务层看到文档之前规范化。只在需要时才重写并重校验：
+        // 规范化后的树可能折叠/删除节点，必须让 validator 再跑一遍（它负责
+        // 唯一性与 visible 计数），不能直接信任改写结果。
+        if (validation.Document is { } loaded
+            && file.Json.Contains("\"multiframe\"", StringComparison.Ordinal))
+        {
+            var normalized = WorkspaceDocumentNormalizer.NormalizeRetiredViewIds(loaded);
+            try
+            {
+                var json = WorkspaceDocumentJson.Write(normalized).ToJsonString();
+                validation = WorkspaceDocumentValidator.Validate(json, path, Registry);
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or InvalidDataException
+                or WorkspaceDocumentException or System.Text.Json.JsonException)
+            {
+                // 规范化只应由我们写坏的节点触发；出错按损坏上报，不静默回退到未规范化文档。
+                return new WorkspaceLoadResult(
+                    null, WorkspaceLoadError.Corrupt, $"工作区规范化失败：{ex.Message}", []);
+            }
+        }
+
         return new WorkspaceLoadResult(
             validation.Document, validation.Error, validation.Message, validation.Warnings);
     }

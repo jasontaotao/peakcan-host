@@ -65,7 +65,8 @@ public static class LegacyWorkspaceImporter
     /// <summary>旧 window-state 键 → 单实例视图 id（8a 已退役的 TraceViewer 与 AppShell 不在映射内）。</summary>
     private static readonly (string WindowKey, string ViewInstanceId)[] WindowStateFloatingViews =
     [
-        ("MultiFrame", "multiframe"),
+        // MultiFrame 已于 2026-12 合并进 send（不再生成浮动窗口）；旧 dockLayout
+        // 里残留的 multiframe 实例由 WorkspaceDocumentNormalizer 统一收口。
         ("BenchPanel", "bench"),
     ];
 
@@ -116,7 +117,9 @@ public static class LegacyWorkspaceImporter
             RawEnvelope: null,
             OriginPath: null);
 
-        return new LegacyImportResult(document, warnings);
+        // 退役视图 id（multiframe → send）在导入出口统一规范化：instanceTypes 与
+        // dockLayout 两条来源都可能带旧 id，集中在一处收口，避免各自漏改。
+        return new LegacyImportResult(WorkspaceDocumentNormalizer.NormalizeRetiredViewIds(document), warnings);
     }
 
     // ---------- 版本与结构 ----------
