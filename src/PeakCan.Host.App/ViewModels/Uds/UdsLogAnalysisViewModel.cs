@@ -926,8 +926,12 @@ public sealed partial class UdsLogAnalysisViewModel : ObservableObject, IUdsOffl
     /// </summary>
     public WorkspaceLiveSource? CreateLiveSource()
     {
-        if (Report is not { } report || string.IsNullOrWhiteSpace(report.SourcePath))
+        // 被取消的分析只有 partial 报告：不得登记为工作区资源（spec §1.2）。
+        if (Report is not { IsPartial: false } report
+            || string.IsNullOrWhiteSpace(report.SourcePath))
+        {
             return null;
+        }
 
         return new WorkspaceLiveSource(
             WorkspaceSourceDomain.UdsOffline,

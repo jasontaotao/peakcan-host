@@ -215,4 +215,14 @@ public sealed class UdsLogAnalysisRestoreTests
         source.Path.Should().Be("C:\\logs\\a.asc");
         source.DisplayName.Should().Be("a.asc");
     }
+
+    [Fact]
+    public void CreateLiveSource_Returns_Null_For_Partial_Report()
+    {
+        var vm = NewVm(new CountingLoader(UdsOfflineFixtures.FingerprintA));
+        vm.Report = UdsOfflineFixtures.PartialReport();
+
+        vm.CreateLiveSource().Should().BeNull(
+            "被取消的分析只有部分报告，不得登记为工作区资源");
+    }
 }
