@@ -27,6 +27,7 @@ using PeakCan.HIL.Core.Uds.IsoTp;
 using PeakCan.Host.Infrastructure.Channel;
 using PeakCan.Host.Infrastructure.Statistics;
 using PeakCan.Host.App.Tests.Collections;
+using PeakCan.Host.App.Tests.Services;
 using PeakCan.Host.Core.Uds.IsoTp;
 
 namespace PeakCan.Host.App.Tests.Composition;
@@ -981,6 +982,35 @@ public class AppHostBuilderTests
             "presenter 必须在构造 shell 后回设——UDS 事务回跳的成败依赖它");
         shell.OfflineEvidenceLogger.Should().NotBeNull(
             "发布器的 warning logger 必须由组合根注入；缺了它「选中不可发布」只能靠猜");
+
+        var codecs = host.Services.GetRequiredService<WorkspaceViewStateCodecRegistry>();
+        codecs.TryGet("uds.logAnalysis", out var udsCodec).Should().BeTrue(
+            "uds.logAnalysis 的视图状态必须注册；漏了重启后文件和配置都不会恢复");
+        udsCodec.Should().BeOfType<UdsLogAnalysisWorkspaceCodec>();
+    }
+
+    /// <summary>
+    /// 9e：离线日志分析报告必须作为工作区 live 源被捕获。
+    /// 恢复宿主漏注入 provider 时，捕获静默少一条源，保存的工作区永远不会
+    /// 记录这次分析——没有任何报错，所以用组合根断言钉住。
+    /// </summary>
+    [Fact]
+    public async Task Recovery_Host_Captures_The_Uds_Offline_Analysis_As_A_Live_Source()
+    {
+        using var host = new AppHostBuilder().Build();
+        var vm = host.Services.GetRequiredService<UdsLogAnalysisViewModel>();
+        vm.Report = UdsOfflineFixtures.Report() with
+        {
+            SourcePath = "C:\\logs\\a.asc",
+            SourceId = UdsOfflineFixtures.FingerprintA,
+        };
+
+        var sources = await host.Services
+            .GetRequiredService<IWorkspaceRecoveryHost>()
+            .CaptureLiveSourcesAsync(CancellationToken.None);
+
+        sources.Should().ContainSingle(s => s.Domain == WorkspaceSourceDomain.UdsOffline)
+            .Which.RuntimeSourceId.Should().Be(UdsOfflineFixtures.FingerprintA);
     }
 
     /// <summary>
