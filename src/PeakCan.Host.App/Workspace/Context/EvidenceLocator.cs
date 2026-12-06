@@ -1,4 +1,6 @@
 using PeakCan.Host.App.ViewModels;
+using PeakCan.Host.App.ViewModels.Uds;
+using PeakCan.Host.Core.Analysis.Uds;
 
 namespace PeakCan.Host.App.Workspace.Context;
 
@@ -23,6 +25,7 @@ public sealed class EvidenceLocator : IDisposable
     private readonly Func<string?> _activeViewInstanceId;
     private readonly Func<string, bool>? _activateTraceInstance;
     private readonly SignalViewModel _signal;
+    private readonly UdsLogAnalysisViewModel? _udsOffline;
     private bool _disposed;
 
     /// <summary>
@@ -37,13 +40,18 @@ public sealed class EvidenceLocator : IDisposable
     /// 壳以委托形式注入（<c>WorkspaceViewController.Activate</c>）。
     /// 默认 null 保持既有构造点零改动。
     /// </param>
+    /// <param name="udsOffline">
+    /// 9d：离线分析页 VM。离线证据（<see cref="EvidenceOrigin.UdsOffline"/>）只在这里
+    /// 定位，绝不回落到实时 Trace；默认 null 保持既有构造点零改动。
+    /// </param>
     public EvidenceLocator(
         WorkspaceContext context,
         Func<string, TraceViewModel?> resolveTrace,
         Func<IReadOnlyList<string>> traceInstanceIds,
         Func<string?> activeViewInstanceId,
         SignalViewModel signal,
-        Func<string, bool>? activateTraceInstance = null)
+        Func<string, bool>? activateTraceInstance = null,
+        UdsLogAnalysisViewModel? udsOffline = null)
     {
         _context = context ?? throw new ArgumentNullException(nameof(context));
         _resolveTrace = resolveTrace ?? throw new ArgumentNullException(nameof(resolveTrace));
@@ -51,6 +59,7 @@ public sealed class EvidenceLocator : IDisposable
         _activeViewInstanceId = activeViewInstanceId ?? throw new ArgumentNullException(nameof(activeViewInstanceId));
         _signal = signal ?? throw new ArgumentNullException(nameof(signal));
         _activateTraceInstance = activateTraceInstance;
+        _udsOffline = udsOffline;
         _context.SelectedEvidenceChanged += OnSelectedEvidenceChanged;
         _context.UnresolvedChanged += OnUnresolvedChanged;
     }
@@ -94,7 +103,12 @@ public sealed class EvidenceLocator : IDisposable
             return;
         }
 
-        ReportStale("原数据源已断开，这条证据不再指向实时数据（仍保留，便于追查）");
+        // 失效提示必须写到证据所属的那个视图：离线证据的源失效只属于离线页，
+        // 写进 Trace/Signal 会让用户看着“源已断开”却找不到它说的是哪条证据。
+        if (evidence.Origin == EvidenceOrigin.UdsOffline)
+            ReportStale("原日志文件已不可用，这条证据仍保留，便于追查", outlet: EvidenceOutlet.UdsOffline);
+        else
+            ReportStale("原数据源已断开，这条证据不再指向实时数据（仍保留，便于追查）");
     }
 
     private void OnSelectedEvidenceChanged(EvidenceRef? evidence)
@@ -117,10 +131,17 @@ public sealed class EvidenceLocator : IDisposable
                     vm.EvidenceStaleText = "";
                 }
                 _signal.SelectedSignalKey = null;
+                // 9d：context 已无证据，离线页也不能还高亮一行。
+                if (_udsOffline is { } offline) offline.SelectedTransaction = null;
             });
             _context.ClearLocateFailure();
             _signal.LocateFailureText = "";
             _signal.EvidenceStaleText = "";
+            if (_udsOffline is { } offlineVm)
+            {
+                offlineVm.LocateFailureText = "";
+                offlineVm.EvidenceStaleText = "";
+            }
             return;
         }
 
@@ -128,7 +149,10 @@ public sealed class EvidenceLocator : IDisposable
         // 之前这里只有一句裸 return——失效只存在于内存里，用户界面上毫无提示。
         if (_context.IsUnresolved(evidence))
         {
-            ReportStale("原数据源已断开，这条证据不再指向实时数据（仍保留，便于追查）");
+            if (evidence.Origin == EvidenceOrigin.UdsOffline)
+                ReportStale("原日志文件已不可用，这条证据仍保留，便于追查", outlet: EvidenceOutlet.UdsOffline);
+            else
+                ReportStale("原数据源已断开，这条证据不再指向实时数据（仍保留，便于追查）");
             return;
         }
 
@@ -146,6 +170,11 @@ public sealed class EvidenceLocator : IDisposable
             case EvidenceOrigin.Uds:
                 // UDS 事务证据带完整响应帧身份 → 直接定位到 Trace 行
                 LocateTrace(evidence);
+                return;
+            case EvidenceOrigin.UdsOffline:
+                // 9d：离线证据只服务离线分析页。**绝不**回落到实时 Trace——
+                // 离线 SourceId 是文件指纹，与实时域不互通，坐标巧合会选中无关帧。
+                LocateUdsOffline(evidence);
                 return;
             case EvidenceOrigin.Trace:
             default:
@@ -186,14 +215,33 @@ public sealed class EvidenceLocator : IDisposable
         return PrimaryTraceOrNull();
     }
 
+    /// <summary>文案写往哪个视图域。离线失败不得污染实时页头，反之亦然。</summary>
+    private enum EvidenceOutlet
+    {
+        /// <summary>实时 Trace + Signal。</summary>
+        Trace,
+
+        /// <summary>仅 UDS 离线分析页。</summary>
+        UdsOffline,
+    }
+
     /// <summary>
     /// 上报失败原因，同时写进两个 VM 的页头文案（子 spec §6.4：UI 必须在定位
     /// 目标视图的页头显示该文案）。VM 不认识 context，由定位器代写。
     /// </summary>
     /// <param name="target">目标 Trace 实例；null 时解析活动实例、再退主实例。</param>
-    private void ReportFailure(string reason, TraceViewModel? target = null)
+    /// <param name="outlet">
+    /// 文案落点。离线证据只写离线页；实时证据维持既有「Trace + Signal 都写」。
+    /// </param>
+    private void ReportFailure(
+        string reason, TraceViewModel? target = null, EvidenceOutlet outlet = EvidenceOutlet.Trace)
     {
         _context.ReportLocateFailure(reason);
+        if (outlet == EvidenceOutlet.UdsOffline)
+        {
+            if (_udsOffline is { } offline) offline.LocateFailureText = reason;
+            return;
+        }
         TargetOrFallback(target)?.LocateFailureText = reason;
         _signal.LocateFailureText = reason;
     }
@@ -204,6 +252,8 @@ public sealed class EvidenceLocator : IDisposable
         _context.ClearLocateFailure();
         TargetOrFallback(target)?.LocateFailureText = "";
         _signal.LocateFailureText = "";
+        // 一次成功定位说明「当前证据」的方向已经明确，离线页上一条失败文案不该再挂着。
+        if (_udsOffline is { } offline) offline.LocateFailureText = "";
     }
 
     /// <summary>
@@ -214,8 +264,14 @@ public sealed class EvidenceLocator : IDisposable
     /// 混成一条，用户分不清要处理哪一个。
     /// </para>
     /// </summary>
-    private void ReportStale(string reason, TraceViewModel? target = null)
+    private void ReportStale(
+        string reason, TraceViewModel? target = null, EvidenceOutlet outlet = EvidenceOutlet.Trace)
     {
+        if (outlet == EvidenceOutlet.UdsOffline)
+        {
+            if (_udsOffline is { } offline) offline.EvidenceStaleText = reason;
+            return;
+        }
         TargetOrFallback(target)?.EvidenceStaleText = reason;
         _signal.EvidenceStaleText = reason;
     }
@@ -225,6 +281,7 @@ public sealed class EvidenceLocator : IDisposable
     {
         TargetOrFallback(target)?.EvidenceStaleText = "";
         _signal.EvidenceStaleText = "";
+        if (_udsOffline is { } offline) offline.EvidenceStaleText = "";
     }
 
     private void LocateSignal(EvidenceRef evidence)
@@ -280,6 +337,84 @@ public sealed class EvidenceLocator : IDisposable
         }
 
         ClearFailure(trace);
+    }
+
+    /// <summary>
+    /// 正常联动的离线定位：选中提交必须抑制发布，否则「context 收到证据 → 定位器
+    /// 写选中 → 发布者再发一条」形成回环。该抑制只包住写选中这一段。
+    /// </summary>
+    private void LocateUdsOffline(EvidenceRef evidence)
+        => _context.SuppressBroadcast(() => TryLocateUdsOffline(evidence, out _));
+
+    /// <summary>
+    /// 按「坐标（主键）+ 序号（一致性校验/消歧）」在离线报告里选中事务。
+    /// <b>本方法本身不抑制发布</b>：AI 回跳成功后共享上下文应跟随用户落点。
+    /// 正常联动由 <see cref="LocateUdsOffline"/> 在外层抑制。
+    /// </summary>
+    public bool TryLocateUdsOffline(EvidenceRef evidence, out string? failure)
+    {
+        ArgumentNullException.ThrowIfNull(evidence);
+
+        if (_udsOffline is null)
+            return Fail("UDS 离线视图不可用，无法定位", out failure);
+
+        if (_udsOffline.Report is not { } report)
+            return Fail("UDS 离线报告尚未加载，无法定位", out failure);
+
+        if (!UdsOfflineEvidence.IsValid(evidence))
+            return Fail("证据格式无效，无法定位", out failure);
+
+        if (!string.Equals(report.SourceId, evidence.SourceId, StringComparison.Ordinal))
+            return Fail("当前 UDS 离线报告与证据来源不一致（文件已更换），无法定位", out failure);
+
+        var coordinate = new UdsOfflineCoordinate(
+            evidence.ChannelHandle,
+            evidence.TimestampMicroseconds,
+            evidence.FrameIdRaw!.Value,
+            evidence.FrameIsExtended!.Value);
+
+        var candidates = UdsOfflineEvidence.FindByCoordinate(report, coordinate);
+        if (candidates.Count == 0)
+            return Fail("目标事务不在当前 UDS 离线报告中（文件已变化或报告不完整）", out failure);
+
+        UdsOfflineTransaction? target = null;
+        foreach (var candidate in candidates)
+        {
+            if (candidate.Index != evidence.TransactionIndex) continue;
+            target = candidate;
+            break;
+        }
+
+        if (target is null)
+        {
+            // 序号只做一致性校验与消歧，不能反过来当定位主键：坐标相同但序号
+            // 对不上时宁可明确失败，也不能跳到另一条事务上。
+            return Fail(
+                candidates.Count > 1
+                    ? "证据与当前报告不一致（存在多条候选事务），无法定位"
+                    : "证据序号与当前报告不一致（分析配置已变化），无法定位",
+                out failure);
+        }
+
+        if (!_udsOffline.TrySelectTransaction(target.Index))
+        {
+            return Fail(
+                string.IsNullOrEmpty(_udsOffline.LocateFailureText)
+                    ? "无法激活 UDS 离线视图（可能已被关闭或布局正在重建）"
+                    : _udsOffline.LocateFailureText,
+                out failure);
+        }
+
+        ClearFailure();
+        failure = null;
+        return true;
+    }
+
+    private bool Fail(string reason, out string? failure)
+    {
+        failure = reason;
+        ReportFailure(reason, outlet: EvidenceOutlet.UdsOffline);
+        return false;
     }
 
     /// <summary>
@@ -406,9 +541,9 @@ public sealed class EvidenceLocator : IDisposable
             preferred = evidence.ViewInstanceId;
         }
 
-        // UDS 离线证据的 ViewInstanceId 是 "uds.offline"，没有原实例；
-        // 它**不应**走帧定位（离线 SourceId 与实时域不互通），
-        // 这个分支只服务 Origin == Trace。
+        // 9d：离线证据走 Origin == UdsOffline + ViewInstanceId "uds.logAnalysis"，
+        // 由 LocateUdsOffline 服务（离线 SourceId 与实时域不互通）。
+        // 本方法只服务 Origin == Trace 的帧回跳。
         var targetId = preferred ?? ResolveTargetTraceInstanceId();
         if (targetId is null)
         {
