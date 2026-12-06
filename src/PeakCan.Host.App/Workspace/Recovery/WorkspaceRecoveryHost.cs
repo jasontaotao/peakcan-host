@@ -412,18 +412,30 @@ public sealed class WorkspaceRecoveryHost : IWorkspaceRecoveryHost
                 // Changed 且未决策一律 unresolved——不得静默采用新内容。
                 var restorable = status?.State == WorkspaceResourceState.Ok
                     || (status?.State == WorkspaceResourceState.Changed && decided);
-                if (restorable
-                    && effectivePaths.TryGetValue(resourceId, out var udsPath)
-                    && File.Exists(udsPath))
+                if (restorable && effectivePaths.TryGetValue(resourceId, out var udsPath))
                 {
-                    var actual = await _hasher.ComputeAsync(udsPath, ct).ConfigureAwait(true);
+                    string? actual = null;
+                    var unreadable = false;
+                    try
+                    {
+                        actual = await _hasher.ComputeAsync(udsPath, ct).ConfigureAwait(true);
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        // 可选证据文件读不了不得让整个工作区打开失败：结构化告警 + unresolved。
+                        unreadable = true;
+                        warnings.Add($"UdsOfflineResourceUnreadable:{resourceId}:{ex.Message}");
+                    }
+
                     if (actual is null)
                     {
-                        // File.Exists 刚确认为真；此时拿不到指纹说明文件在检查与读取之间
-                        // 消失。不得登记空身份，显式失败由上层转成可见的恢复失败。
-                        throw new InvalidOperationException(
-                            $"无法读取 UdsOffline 资源指纹：{udsPath}");
+                        if (!unreadable)
+                            warnings.Add($"UdsOfflineResourceMissing:{resourceId}");
+                        foreach (var item in group)
+                            unresolved.Add(item.Binding.Key);
+                        continue;
                     }
+
                     restoredResourceIds.Add(resourceId);
                     foreach (var item in group)
                     {

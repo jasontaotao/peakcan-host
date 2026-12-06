@@ -1559,6 +1559,9 @@ public sealed class WorkspaceStagingTests : IDisposable
         staged.BindingRuntimeSourceIds.Should().ContainKey("binding:UdsOffline:src-1")
             .WhoseValue.Should().Be(fingerprint);
         staged.RestoredBindingKeys.Should().Contain("binding:UdsOffline:src-1");
+        staged.RestoredResourceIds.Should().Contain("r1");
+        staged.Trace.Should().BeNull("UdsOffline staging 不加载 Trace 会话");
+        staged.Replay.Should().BeNull("UdsOffline staging 不加载 Replay 会话");
     }
 
     [Fact]
@@ -1621,5 +1624,71 @@ public sealed class WorkspaceStagingTests : IDisposable
 
         staged.BindingRuntimeSourceIds.Should().NotContainKey("binding:UdsOffline:src-1",
             "内容变化必须先让用户决策，不得静默按新内容恢复");
+    }
+
+    [Fact]
+    public async Task Inspect_Does_Not_Create_UdsOffline_Candidate_Without_Fingerprint()
+    {
+        var path = Path.Combine(_dir, "uds-nofp.asc");
+        await File.WriteAllTextAsync(path, "header");
+        var parsed = new WorkspaceResourceParseResult(
+            [new WorkspaceResourceEntry(
+                "r1", WorkspaceResourceKind.Asc, "asc", Path.GetFileName(path), "relative",
+                null, null, ["uds.logAnalysis"], new JsonObject())],
+            [new WorkspaceSessionBinding(
+                "r1", "uds.logAnalysis", WorkspaceSourceDomain.UdsOffline, "UdsOffline",
+                "src-1", null, null, 0, null, "a.asc", null, new JsonObject())],
+            [], []);
+        var (service, library, _) = MakeService();
+        var hasher = new Sha256WorkspaceContentHasher();
+        var host = new WorkspaceRecoveryHost(service, MakeReplay(), library, hasher);
+        var workspacePath = Path.Combine(_dir, "ws.json");
+        var inspection = await host.InspectAsync(parsed, workspacePath, CancellationToken.None);
+        var plan = await WorkspaceRestorePlanner.PlanAsync(
+            parsed, workspacePath, hasher, inspection.CandidatesByBindingKey);
+
+        plan.Bindings.Single().Outcome.Should().Be(WorkspaceLocatorOutcome.Unresolved,
+            "指纹缺失时不得凭空发明运行时身份");
+    }
+
+    [Fact]
+    public async Task Changed_Resource_Restores_When_User_Relocates_To_A_New_File()
+    {
+        var oldPath = Path.Combine(_dir, "uds-relocate-old.asc");
+        await File.WriteAllTextAsync(oldPath, "old content");
+        var oldFingerprint = await new Sha256WorkspaceContentHasher().ComputeAsync(oldPath);
+        var newPath = Path.Combine(_dir, "uds-relocate-new.asc");
+        await File.WriteAllTextAsync(newPath, "new content");
+        var newFingerprint = await new Sha256WorkspaceContentHasher().ComputeAsync(newPath);
+        // 计划时看到的是变化后的内容：资源进入 Changed，等待用户决策。
+        await File.WriteAllTextAsync(oldPath, "changed content");
+
+        var parsed = new WorkspaceResourceParseResult(
+            [new WorkspaceResourceEntry(
+                "r1", WorkspaceResourceKind.Asc, "asc", Path.GetFileName(oldPath), "relative",
+                oldFingerprint, null, ["uds.logAnalysis"], new JsonObject())],
+            [new WorkspaceSessionBinding(
+                "r1", "uds.logAnalysis", WorkspaceSourceDomain.UdsOffline, "UdsOffline",
+                "src-1", null, oldFingerprint, 0, null, "a.asc", null, new JsonObject())],
+            [], []);
+        var (service, library, _) = MakeService();
+        var hasher = new Sha256WorkspaceContentHasher();
+        var host = new WorkspaceRecoveryHost(service, MakeReplay(), library, hasher);
+        var workspacePath = Path.Combine(_dir, "ws.json");
+        var inspection = await host.InspectAsync(parsed, workspacePath, CancellationToken.None);
+        var plan = await WorkspaceRestorePlanner.PlanAsync(
+            parsed, workspacePath, hasher, inspection.CandidatesByBindingKey);
+        plan.Resources.Single().State.Should().Be(WorkspaceResourceState.Changed,
+            "前提：原文件内容已变");
+
+        using var staged = await host.StageAsync(
+            inspection, plan,
+            new WorkspaceDecisionSet(
+                [new WorkspaceResourceDecision("r1", WorkspaceDecisionKind.Relocate, newPath)], []),
+            CancellationToken.None);
+
+        staged.BindingRuntimeSourceIds["binding:UdsOffline:src-1"].Should().Be(newFingerprint,
+            "用户重定位后运行时身份必须是新文件的实际指纹");
+        staged.UnresolvedBindingKeys.Should().NotContain("binding:UdsOffline:src-1");
     }
 }
