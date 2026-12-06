@@ -111,7 +111,7 @@ public sealed class UdsLogHandoffTests
         var evidence = ai.PendingHandoffForTest!;
         evidence.Origin.Should().Be(HandoffOrigin.Uds);
         evidence.SourceId.Should().Be(vm.Report.SourceId,
-            "离线报告的 SourceId 是文件名，不能伪装成实时会话 ID");
+            "离线报告的 SourceId 是内容指纹，不能伪装成实时会话 ID");
         var selected = evidence.Selected.Should().BeOfType<UdsSelected>().Subject;
         selected.TransactionIndex.Should().Be(vm.Report.Transactions[0].Index);
         selected.RequestSid.Should().Be(0x10);

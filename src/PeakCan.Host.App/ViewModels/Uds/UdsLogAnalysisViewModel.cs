@@ -858,6 +858,19 @@ public sealed partial class UdsLogAnalysisViewModel : ObservableObject
         try
         {
             var path = FilePath;
+
+            string fullPath;
+            try
+            {
+                fullPath = Path.GetFullPath(path);
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                // 非法路径必须结构化失败，不能把异常留给 WPF 未处理异常处理器。
+                Status = "路径无效：" + ex.Message;
+                return;
+            }
+
             Status = "读取文件中…";
             // 解析必须显式放到线程池：File.OpenRead 打开的是同步 FileStream，
             // ReadLineAsync 可能整段同步完成，于是几十 MB 的解析会一直占用调用线程——
@@ -868,7 +881,7 @@ public sealed partial class UdsLogAnalysisViewModel : ObservableObject
             // VS 调试器下会多卡一秒量级。
             var (frames, channels) = await Task.Run(async () =>
             {
-                var result = await _loader.LoadAsync(path, cts.Token).ConfigureAwait(false);
+                var result = await _loader.LoadAsync(fullPath, cts.Token).ConfigureAwait(false);
                 var distinct = result.Frames
                     .Select(f => f.Channel)
                     .Distinct()
@@ -894,8 +907,8 @@ public sealed partial class UdsLogAnalysisViewModel : ObservableObject
             Status = "分析中…";
             var request = new UdsOfflineAnalysisRequest(
                 Guid.NewGuid(),
-                Path.GetFileName(path),
-                path,
+                frames.SourceFingerprint,
+                fullPath,
                 frames.Frames,
                 address,
                 SnapshotDiagnostics(),

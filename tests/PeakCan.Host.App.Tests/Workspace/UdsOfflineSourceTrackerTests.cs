@@ -1,3 +1,4 @@
+using System.IO;
 using FluentAssertions;
 using NSubstitute;
 using PeakCan.HIL.Core;
@@ -72,8 +73,8 @@ public class UdsOfflineSourceTrackerTests
 
         await AnalyzeAsync(vm, "B.asc");
 
-        context.Unresolved.Should().Contain("A.asc");
-        context.Unresolved.Should().NotContain("B.asc", "新报告已提交，源应可用");
+        context.Unresolved.Should().Contain(UdsOfflineFixtures.FingerprintA);
+        context.Unresolved.Should().NotContain(UdsOfflineFixtures.FingerprintB, "新报告已提交，源应可用");
         tracker.Dispose();
     }
 
@@ -87,8 +88,8 @@ public class UdsOfflineSourceTrackerTests
         // 同名重载的真实时序是 A → null → A；null 不得被当成卸载。
         await AnalyzeAsync(vm, "A.asc");
 
-        events.Should().BeEmpty("同一文件名重新分析不应制造假失效");
-        context.Unresolved.Should().NotContain("A.asc");
+        events.Should().BeEmpty("同一文件重新分析不应制造假失效");
+        context.Unresolved.Should().NotContain(UdsOfflineFixtures.FingerprintA);
         tracker.Dispose();
     }
 
@@ -101,7 +102,7 @@ public class UdsOfflineSourceTrackerTests
         await AnalyzeAsync(vm, "bad.asc");
 
         vm.Report.Should().BeNull("前提：失败的分析没有提交报告");
-        context.Unresolved.Should().NotContain("A.asc",
+        context.Unresolved.Should().NotContain(UdsOfflineFixtures.FingerprintA,
             "源文件仍可用，只是这份报告没加载；不能报「来源已卸载」");
         tracker.Dispose();
     }
@@ -120,7 +121,7 @@ public class UdsOfflineSourceTrackerTests
 
         vm.Report.Should().NotBeNull("前提：取消产生部分报告，而不是 null");
         vm.Report!.IsPartial.Should().BeTrue("前提：真实分析器的取消路径");
-        context.Unresolved.Should().NotContain("A.asc",
+        context.Unresolved.Should().NotContain(UdsOfflineFixtures.FingerprintA,
             "部分报告只切换当前源，不代表旧源被替换");
         tracker.Dispose();
     }
@@ -132,11 +133,12 @@ public class UdsOfflineSourceTrackerTests
 
         tracker.OnSourceClosed();
 
-        context.Unresolved.Should().Contain("A.asc", "最后一个 UDS 视图移除 = 真正的关闭");
+        context.Unresolved.Should().Contain(UdsOfflineFixtures.FingerprintA,
+            "最后一个 UDS 视图移除 = 真正的关闭");
 
         // 重开分析同名文件：新报告提交后应清除关闭遗留的标记。
         await AnalyzeAsync(vm, "A.asc");
-        context.Unresolved.Should().NotContain("A.asc");
+        context.Unresolved.Should().NotContain(UdsOfflineFixtures.FingerprintA);
         tracker.Dispose();
     }
 
@@ -145,7 +147,7 @@ public class UdsOfflineSourceTrackerTests
     {
         var context = new WorkspaceContext();
         var vm = NewVm(new MapLoader());
-        vm.Report = UdsOfflineFixtures.Report() with { SourceId = "A.asc" };
+        vm.Report = UdsOfflineFixtures.Report() with { SourceId = UdsOfflineFixtures.FingerprintA };
 
         using var tracker = new UdsOfflineSourceTracker(context, vm);
 
@@ -160,15 +162,86 @@ public class UdsOfflineSourceTrackerTests
         tracker.Dispose();
         await AnalyzeAsync(vm, "B.asc");
 
-        context.Unresolved.Should().NotContain("A.asc",
+        context.Unresolved.Should().NotContain(UdsOfflineFixtures.FingerprintA,
             "Dispose 必须退订；旧 context 不得再被写入");
+    }
+
+    // ========================================================================
+    // 报告身份：内容指纹 + 规范化绝对路径
+    // ========================================================================
+
+    [Fact]
+    public async Task Analyze_Report_SourceId_Is_Fingerprint_Not_FileName()
+    {
+        var vm = NewVm(new MapLoader());
+        await AnalyzeAsync(vm, "A.asc");
+
+        vm.Report!.SourceId.Should().Be(UdsOfflineFixtures.FingerprintA,
+            "SourceId 必须是内容指纹；文件名换目录就会错位");
+        vm.Report.SourceId.Should().NotBe(Path.GetFileName("A.asc"));
+    }
+
+    [Fact]
+    public async Task Analyze_Uses_Normalized_Absolute_SourcePath()
+    {
+        var vm = NewVm(new MapLoader());
+        await AnalyzeAsync(vm, "A.asc");
+
+        vm.Report!.SourcePath.Should().Be(Path.GetFullPath("A.asc"));
+        Path.IsPathFullyQualified(vm.Report.SourcePath).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task UdsOfflineSourceTracker_Same_Content_Different_Path_Stays_Resolved()
+    {
+        var context = new WorkspaceContext();
+        var vm = NewVm(new MapLoader());
+        var tracker = new UdsOfflineSourceTracker(context, vm);
+
+        await AnalyzeAsync(vm, "first.asc");
+        await AnalyzeAsync(vm, "second.asc");
+
+        context.Unresolved.Should().BeEmpty("同一内容换路径仍是同一源，不得判失效");
+        tracker.Dispose();
+    }
+
+    [Fact]
+    public async Task UdsOfflineSourceTracker_Changed_Content_Marks_Old_Source_Unresolved()
+    {
+        var context = new WorkspaceContext();
+        var vm = NewVm(new ChangedContentLoader());
+        var tracker = new UdsOfflineSourceTracker(context, vm);
+
+        await AnalyzeAsync(vm, "same.asc");   // FingerprintA
+        await AnalyzeAsync(vm, "same.asc");   // FingerprintB
+
+        context.Unresolved.Should().Contain(UdsOfflineFixtures.FingerprintA);
+        context.Unresolved.Should().NotContain(UdsOfflineFixtures.FingerprintB);
+        tracker.Dispose();
     }
 
     private sealed class MapLoader : IUdsOfflineTraceLoader
     {
         public Task<UdsOfflineTraceLoadResult> LoadAsync(string path, CancellationToken ct = default)
-            => path.Contains("bad", StringComparison.Ordinal)
-                ? throw new UdsOfflineLoadException("fixture: unreadable")
-                : Task.FromResult(new UdsOfflineTraceLoadResult(Frames, "ASC", UdsOfflineFixtures.FingerprintA));
+        {
+            if (path.Contains("bad", StringComparison.Ordinal))
+                throw new UdsOfflineLoadException("fixture: unreadable");
+            // 只按文件名判断 A/B：AnalyzeAsync 传下来的是绝对路径，
+            // 目录名里的 b（如 bin）不能让夹具的映射结果漂移。
+            var fingerprint = Path.GetFileName(path).Contains('b', StringComparison.OrdinalIgnoreCase)
+                ? UdsOfflineFixtures.FingerprintB
+                : UdsOfflineFixtures.FingerprintA;
+            return Task.FromResult(new UdsOfflineTraceLoadResult(Frames, "ASC", fingerprint));
+        }
+    }
+
+    private sealed class ChangedContentLoader : IUdsOfflineTraceLoader
+    {
+        private int _calls;
+
+        public Task<UdsOfflineTraceLoadResult> LoadAsync(string path, CancellationToken ct = default)
+            => Task.FromResult(new UdsOfflineTraceLoadResult(
+                Frames, "ASC",
+                _calls++ == 0 ? UdsOfflineFixtures.FingerprintA : UdsOfflineFixtures.FingerprintB));
     }
 }

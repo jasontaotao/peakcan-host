@@ -212,7 +212,7 @@ public sealed class UdsLogAnalysisViewModelTests
         await slowRun;
 
         vm.Status.Should().Contain("分析完成", "旧任务被取消后不得把自己的状态写回去");
-        vm.Report!.SourcePath.Should().Be("fast.asc");
+        vm.Report!.SourcePath.Should().Be(Path.GetFullPath("fast.asc"));
     }
 
     /// <summary>

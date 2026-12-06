@@ -1225,7 +1225,7 @@ public sealed class AppShellDockShellTests
         {
             var logAnalysis = NewLogAnalysis();
             // 初始已有报告：壳初始化时只记录，不得无条件标失效。
-            logAnalysis.Report = Report("initial.asc");
+            logAnalysis.Report = Report(UdsOfflineFixtures.FingerprintA);
             var shellVm = AppShellViewModelTests.NewVm(
                 udsVm: AppShellViewModelTests.NewUdsVmForTests(logAnalysis));
             var shell = NewShell(NewStore(), shellVm, udsLogAnalysis: logAnalysis);
@@ -1235,10 +1235,10 @@ public sealed class AppShellDockShellTests
                 shell.WorkspaceContext!.Unresolved.Should().BeEmpty(
                     "初始已有报告不是「刚被替换」");
 
-                logAnalysis.Report = Report("new.asc");
+                logAnalysis.Report = Report(UdsOfflineFixtures.FingerprintB);
 
-                shell.WorkspaceContext.Unresolved.Should().Contain("initial.asc");
-                shell.WorkspaceContext.Unresolved.Should().NotContain("new.asc");
+                shell.WorkspaceContext.Unresolved.Should().Contain(UdsOfflineFixtures.FingerprintA);
+                shell.WorkspaceContext.Unresolved.Should().NotContain(UdsOfflineFixtures.FingerprintB);
             }
             finally
             {
@@ -1259,7 +1259,7 @@ public sealed class AppShellDockShellTests
             try
             {
                 ShowShell(shell);
-                logAnalysis.Report = Report("A.asc");
+                logAnalysis.Report = Report(UdsOfflineFixtures.FingerprintA);
 
                 var oldContext = shell.WorkspaceContext!;
                 var events = new List<string>();
@@ -1268,9 +1268,9 @@ public sealed class AppShellDockShellTests
                 shell.Dispose();
                 // 漏退订时，tracker 会把旧 context 的 A 标成 unresolved——断言必须看集合，
                 // 不能只看「不抛」。
-                logAnalysis.Report = Report("B.asc");
+                logAnalysis.Report = Report(UdsOfflineFixtures.FingerprintB);
 
-                oldContext.Unresolved.Should().NotContain("A.asc");
+                oldContext.Unresolved.Should().NotContain(UdsOfflineFixtures.FingerprintA);
                 events.Should().BeEmpty();
                 shell.Invoking(s => s.Dispose()).Should().NotThrow("Dispose 必须幂等");
             }
@@ -1293,13 +1293,13 @@ public sealed class AppShellDockShellTests
             try
             {
                 ShowShell(shell);
-                logAnalysis.Report = Report("A.asc");
+                logAnalysis.Report = Report(UdsOfflineFixtures.FingerprintA);
                 ((IViewPresenter)shell).TryPresent("uds.did").Should().BeTrue();
                 ((IViewPresenter)shell).TryPresent("uds.logAnalysis").Should().BeTrue();
 
                 shell.ViewController!.TryClose("uds.did", _ => true).Should().BeTrue();
 
-                shell.WorkspaceContext!.Unresolved.Should().NotContain("A.asc",
+                shell.WorkspaceContext!.Unresolved.Should().NotContain(UdsOfflineFixtures.FingerprintA,
                     "还有别的 UDS 视图存活，报告源没有卸载");
             }
             finally
@@ -1321,14 +1321,14 @@ public sealed class AppShellDockShellTests
             try
             {
                 ShowShell(shell);
-                logAnalysis.Report = Report("A.asc");
+                logAnalysis.Report = Report(UdsOfflineFixtures.FingerprintA);
                 ((IViewPresenter)shell).TryPresent("uds.did").Should().BeTrue();
                 ((IViewPresenter)shell).TryPresent("uds.logAnalysis").Should().BeTrue();
 
                 shell.ViewController!.TryClose("uds.did", _ => true).Should().BeTrue();
                 shell.ViewController.TryClose("uds.logAnalysis", _ => true).Should().BeTrue();
 
-                shell.WorkspaceContext!.Unresolved.Should().Contain("A.asc",
+                shell.WorkspaceContext!.Unresolved.Should().Contain(UdsOfflineFixtures.FingerprintA,
                     "最后一个 UDS 视图移除才是真正的关闭");
             }
             finally
