@@ -35,6 +35,13 @@ public sealed partial class TransmitViewModel : ObservableObject, IDisposable
 
     public bool IsBusy => IsRunning || IsCyclicRunning;
 
+    /// <summary>通道下拉框用 ushort 句柄；<see cref="ChannelId"/> 是只读 record struct，无法直接从绑定写回。</summary>
+    public ushort? DefaultChannelHandle
+    {
+        get => DefaultChannelId?.Handle;
+        set => DefaultChannelId = value is { } handle ? new ChannelId(handle) : null;
+    }
+
     public System.Windows.Visibility RateLimitRejectedVisibility
         => RateLimitRejectedCount > 0
             ? System.Windows.Visibility.Visible
@@ -76,6 +83,9 @@ public sealed partial class TransmitViewModel : ObservableObject, IDisposable
     }
 
     private TransmitRow NewRow() => new() { Channel = DefaultChannelId };
+
+    partial void OnDefaultChannelIdChanged(ChannelId? value)
+        => OnPropertyChanged(nameof(DefaultChannelHandle));
 
     partial void OnIsRunningChanged(bool value) => OnPropertyChanged(nameof(IsBusy));
 
