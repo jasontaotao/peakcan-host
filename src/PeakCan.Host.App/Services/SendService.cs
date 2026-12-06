@@ -105,6 +105,10 @@ public partial class SendService
     public virtual void SetChannels(IReadOnlyDictionary<ChannelId, ICanChannel>? channels)
         => Volatile.Write(ref _channels, channels);
 
+    /// <summary>True when the multi-channel snapshot currently contains this id.</summary>
+    public virtual bool IsChannelAvailable(ChannelId channelId)
+        => Volatile.Read(ref _channels)?.ContainsKey(channelId) == true;
+
     /// <summary>
     /// Transmit <paramref name="frame"/> on the <see cref="ActiveChannel"/>.
     /// Returns a failed <see cref="Result{T}"/> with
