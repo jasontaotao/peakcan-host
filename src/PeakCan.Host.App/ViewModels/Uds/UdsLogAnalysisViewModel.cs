@@ -887,6 +887,10 @@ public sealed partial class UdsLogAnalysisViewModel : ObservableObject
         Report = null;
         VisibleTransactions.Clear();
         SelectedEvidence.Clear();
+        // 旧报告已经作废：上一份报告的定位失败 / 源失效文案随之失去所指。
+        // 不能等定位成功或 context 发 null 才清——分析失败/取消都不会发那条广播。
+        LocateFailureText = "";
+        EvidenceStaleText = "";
         IsBusy = true;
         IsPartial = false;
         AddressHint = null;
@@ -1041,6 +1045,10 @@ public sealed partial class UdsLogAnalysisViewModel : ObservableObject
         VisibleTransactions.Clear();
         SelectedEvidence.Clear();
         SelectedTransaction = null;
+        // 重开窗口必须是新的空状态：定位失败 / 源失效横幅也不能残留。
+        // Report 本来就是 null 时 OnReportChanged 不会触发，这里必须显式清。
+        LocateFailureText = "";
+        EvidenceStaleText = "";
         IsPartial = false;
         IsBusy = false;
         FilterText = "";
@@ -1052,6 +1060,11 @@ public sealed partial class UdsLogAnalysisViewModel : ObservableObject
 
     partial void OnReportChanged(UdsOfflineReport? value)
     {
+        // 报告换了，上一份报告的定位失败 / 源失效文案失去所指。
+        // 任何切换都要清（不只是置空）：新报告上的旧原因比空白更危险。
+        LocateFailureText = "";
+        EvidenceStaleText = "";
+
         // 警告行依赖报告内容（含证据帧身份），换报告必须重建缓存。
         _warningRowsCache = null;
         OnPropertyChanged(nameof(Noise));

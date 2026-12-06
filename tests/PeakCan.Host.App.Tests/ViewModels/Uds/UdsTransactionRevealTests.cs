@@ -134,6 +134,7 @@ public sealed class UdsTransactionRevealTests
         vm.SelectedTransaction = first;
         vm.FilterText = "不存在的服务";
         var oldFilter = vm.FilterText;
+        vm.VisibleTransactions.Should().NotContain(second, "先决条件：筛选隐藏了目标行");
 
         vm.LocateRequested += _ => throw new InvalidOperationException("grid torn down");
         var ok = vm.TrySelectTransaction(second.Index);
@@ -156,6 +157,41 @@ public sealed class UdsTransactionRevealTests
 
         ok.Should().BeTrue();
         vm.LocateFailureText.Should().BeEmpty();
+    }
+
+    /// <summary>
+    /// 重新分析一份日志后，上一份报告的定位失败 / 源失效横幅必须撤掉：
+    /// 两个字段描述的是「当前报告里的那次定位」，报告换了就失去所指，
+    /// 挂在页头会让用户把旧原因当成新报告的结论。
+    /// </summary>
+    [Fact]
+    public async Task A_New_Analysis_Clears_Previous_Locate_And_Stale_Text()
+    {
+        var vm = await AnalyzedVmAsync(new FakePresenter());
+        vm.LocateFailureText = "旧原因";
+        vm.EvidenceStaleText = "旧失效";
+
+        await vm.AnalyzeAsync();
+
+        vm.LocateFailureText.Should().BeEmpty("旧报告的定位失败不能挂到新报告上");
+        vm.EvidenceStaleText.Should().BeEmpty("旧报告的源失效不能挂到新报告上");
+    }
+
+    /// <summary>
+    /// 报告直接换成另一份（不经过 AnalyzeAsync 的显式清理）也必须撤掉横幅：
+    /// 两个字段描述的是「当前报告里的那次定位」，任何报告切换都让它失去所指。
+    /// </summary>
+    [Fact]
+    public async Task A_Report_Switch_Clears_Previous_Locate_And_Stale_Text()
+    {
+        var vm = await TwoTransactionVmAsync(new FakePresenter());
+        vm.LocateFailureText = "旧原因";
+        vm.EvidenceStaleText = "旧失效";
+
+        vm.Report = vm.Report! with { EngineVersion = "next" };
+
+        vm.LocateFailureText.Should().BeEmpty("换报告后旧定位失败失去所指");
+        vm.EvidenceStaleText.Should().BeEmpty("换报告后旧源失效提示失去所指");
     }
 
     [Fact]

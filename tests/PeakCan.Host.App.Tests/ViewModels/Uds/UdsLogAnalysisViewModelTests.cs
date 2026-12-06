@@ -601,6 +601,8 @@ public sealed class UdsLogAnalysisViewModelTests
         vm.FilePath = "fake.asc";
         await vm.AnalyzeAsync();
         vm.Report.Should().NotBeNull();
+        vm.LocateFailureText = "旧原因";
+        vm.EvidenceStaleText = "旧失效";
 
         vm.StopForWindowClose();
 
@@ -608,6 +610,8 @@ public sealed class UdsLogAnalysisViewModelTests
         vm.VisibleTransactions.Should().BeEmpty();
         vm.Status.Should().Be("未选择文件");
         vm.IsBusy.Should().BeFalse();
+        vm.LocateFailureText.Should().BeEmpty("重开窗口必须是新的空状态");
+        vm.EvidenceStaleText.Should().BeEmpty("重开窗口必须是新的空状态");
     }
 
     [Fact]
