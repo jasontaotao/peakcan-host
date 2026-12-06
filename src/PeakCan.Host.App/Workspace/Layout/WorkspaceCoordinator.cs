@@ -849,7 +849,26 @@ public sealed class WorkspaceCoordinator
         var projection = WorkspaceLiveProjection.Project(
             parsed, liveSources, workspacePath, _session.NewPersistedSourceId,
             () => "resource:" + Guid.NewGuid().ToString("D"));
-        _overlay.CaptureOriginal(parsed, _restoredResourceIds, _restoredBindingKeys);
+        // 9e C2：恢复分析在途时 UDS 没有 live 源，但配置仍在视图里；已恢复的
+        // UDS 资源/binding 必须留在 Original，否则本次保存会丢掉引用。
+        var restoredResourceIds = _restoredResourceIds;
+        var restoredBindingKeys = _restoredBindingKeys;
+        if (ShouldRetainUdsOfflineOriginal(_currentDocument, liveSources))
+        {
+            var udsResourceIds = parsed.Bindings
+                .Where(b => b.Domain == WorkspaceSourceDomain.UdsOffline
+                         && b.ResourceId is not null)
+                .Select(b => b.ResourceId!)
+                .ToHashSet(StringComparer.Ordinal);
+            restoredResourceIds = restoredResourceIds
+                .Where(id => !udsResourceIds.Contains(id))
+                .ToHashSet(StringComparer.Ordinal);
+            restoredBindingKeys = restoredBindingKeys
+                .Where(key => !key.StartsWith("binding:UdsOffline:", StringComparison.Ordinal))
+                .ToHashSet(StringComparer.Ordinal);
+        }
+
+        _overlay.CaptureOriginal(parsed, restoredResourceIds, restoredBindingKeys);
         foreach (var (key, node) in projection.LiveOverlay)
             _overlay.MarkLive(key, node);
         _capturedResources = projection.Resources;
@@ -857,6 +876,19 @@ public sealed class WorkspaceCoordinator
         _capturedProjectionWarnings = projection.Warnings;
         _hasCapturedProjection = true;
     }
+
+    /// <summary>
+    /// 9e C2：恢复分析在途时 UDS 没有 live 源，但视图仍打开且带配置；
+    /// 此时已 restored 的 UDS 项不得从 Original 排除，否则保存会丢掉引用。
+    /// </summary>
+    internal static bool ShouldRetainUdsOfflineOriginal(
+        WorkspaceDocument? document,
+        IReadOnlyList<WorkspaceLiveSource> liveSources)
+        => !liveSources.Any(s => s.Domain == WorkspaceSourceDomain.UdsOffline)
+           && document?.Views.Any(v =>
+                  string.Equals(v.TypeId, "uds.logAnalysis", StringComparison.Ordinal)
+                  && v.State is JsonObject state
+                  && state["udsOffline"] is JsonObject) == true;
 
     /// <summary>
     /// 只丢弃本次保存捕获的投影，保留 overlay 底座。异步保存失败后必须调用：
@@ -1593,6 +1625,11 @@ public sealed class WorkspaceCoordinator
                 ?? WorkspaceSourceIdentityMap.Empty;
             IReadOnlyList<string> stagedUnresolvedKeys =
                 staged?.UnresolvedBindingKeys ?? [];
+            // 9e C1：staging 的 runtime 记账（迁移前 key）必须在 commit 置 null 前捕获，
+            // 决策后的视图状态需要用它判断 UDS 资源是否真正恢复。
+            IReadOnlyDictionary<string, string> stagedBindingRuntime =
+                staged?.BindingRuntimeSourceIds
+                ?? new Dictionary<string, string>(StringComparer.Ordinal);
             if (!TeardownLiveViews(load.Warnings, out var teardownResult))
             {
                 staged?.Dispose();
@@ -1664,6 +1701,24 @@ public sealed class WorkspaceCoordinator
                 _restoredBindingKeys.Clear();
                 _sourceResolver = WorkspaceSourceIdentityResolver.Empty;
                 _unresolvedPersistedSourceIds.Clear();
+            }
+
+            // 9e C1：Commit 成功后把 staging 决策结果写回 UDS 视图状态，
+            // RestoreDocument/MaterializeOne 再据此只恢复配置或发起分析。
+            if (restoredCommitted)
+            {
+                try
+                {
+                    workingDocument = ApplyUdsOfflineRestoreState(
+                        workingDocument,
+                        WorkspaceResourceDocument.Parse(workingDocument),
+                        path, stagedBindingRuntime, bindingKeyRemap);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "workspace uds offline restore state failed");
+                    decisionWarnings.Add("UdsOfflineRestoreStateFailed");
+                }
             }
 
             var partial = true;
@@ -1968,7 +2023,9 @@ public sealed class WorkspaceCoordinator
         try
         {
             List<string> warnings = [];
-            var partial = RestoreDocument(document, token, out warnings);
+            // S2 在 Commit 之前物化视图：UDS 等需要恢复分析的 codec 必须等 S5/物化。
+            var partial = RestoreDocument(
+                document, token, out warnings, viewsRestoreCommitted: false);
             // 续体 Finalize 前必须知道 S2 骨架/物化是否部分失败（warning 字符串不够）。
             _startupSkeletonPartial = partial || token.IsCancelled;
             _currentDocument = document;
@@ -2250,6 +2307,8 @@ public sealed class WorkspaceCoordinator
             var restoredBindingKeys = staged.RestoredBindingKeys;
             var sourceIdentity = staged.SourceIdentity;
             var unresolvedKeys = staged.UnresolvedBindingKeys;
+            // 9e C1：runtime 记账（迁移前 key）必须在 commit 置 null 前捕获。
+            var stagedBindingRuntime = staged.BindingRuntimeSourceIds;
             try
             {
                 _recoveryHost!.Commit(staged);
@@ -2288,6 +2347,20 @@ public sealed class WorkspaceCoordinator
                     ?? BindingPersistedIdOf(document, key))
                 .Where(id => id is not null).Select(id => id!)
                 .ToHashSet(StringComparer.Ordinal);
+
+            // 9e C1：Commit 成功后把 staging 决策结果写回 UDS 视图状态；
+            // S5 重放/后续物化据此只恢复配置或发起一次分析。
+            try
+            {
+                document = ApplyUdsOfflineRestoreState(
+                    document, WorkspaceResourceDocument.Parse(document),
+                    path, stagedBindingRuntime, bindingKeyRemap);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "workspace uds offline restore state failed");
+                warnings.Add("UdsOfflineRestoreStateFailed");
+            }
 
             // S5 重放失败同样属于部分恢复：视图已经物化但新身份未应用，必须进入
             // untitled dirty 并由 pinned 原 state 保住未应用内容（spec §3.2/§3.4）。
@@ -2704,7 +2777,8 @@ public sealed class WorkspaceCoordinator
     /// warning/partial，并把未处理的 visible 视图按失败保留，避免保存时被当成已移除。
     /// </summary>
     private bool RestoreDocument(
-        WorkspaceDocument document, WorkspaceOperationToken token, out List<string> warnings)
+        WorkspaceDocument document, WorkspaceOperationToken token, out List<string> warnings,
+        bool viewsRestoreCommitted = true)
     {
         warnings = [];
         var partial = false;
@@ -2797,7 +2871,7 @@ public sealed class WorkspaceCoordinator
                              .Where(v => v.Lifecycle == WorkspaceLifecycle.Visible))
                 {
                     if (token.IsCancelled) break;
-                    if (MaterializeOne(view, token, warnings, ref partial))
+                    if (MaterializeOne(view, token, warnings, ref partial, viewsRestoreCommitted))
                         processed.Add(view.InstanceId);
                 }
 
@@ -2932,7 +3006,7 @@ public sealed class WorkspaceCoordinator
     /// </summary>
     private bool MaterializeOne(
         WorkspaceViewEntry view, WorkspaceOperationToken token,
-        List<string> warnings, ref bool partial)
+        List<string> warnings, ref bool partial, bool viewsRestoreCommitted = true)
     {
         if (token.IsCancelled) return false;
         JsonNode? appliedState = null;
@@ -2956,7 +3030,9 @@ public sealed class WorkspaceCoordinator
                 appliedState = _removedViewStates.TryGetValue(view.InstanceId, out var cached)
                     ? cached
                     : view.State;
-                codec.Apply(view.InstanceId, appliedState.DeepClone(), BuildViewStateContext());
+                codec.Apply(
+                    view.InstanceId, appliedState.DeepClone(),
+                    BuildViewStateContext(viewsRestoreCommitted));
             }
         }
         catch (Exception ex)
@@ -3300,6 +3376,90 @@ public sealed class WorkspaceCoordinator
     }
 
     /// <summary>
+    /// 9e：把 staging 的最终结果写回 uds.logAnalysis 视图状态。
+    /// resolved → 用 staging 实际指纹与资源最终路径；unresolved → 打标记，由 codec 只恢复配置不分析。
+    /// </summary>
+    internal static WorkspaceDocument ApplyUdsOfflineRestoreState(
+        WorkspaceDocument document,
+        WorkspaceResourceParseResult parsed,
+        string workspacePath,
+        IReadOnlyDictionary<string, string> bindingRuntimeSourceIds,
+        IReadOnlyDictionary<string, string>? bindingKeyRemap)
+    {
+        var udsBindings = parsed.Bindings
+            .Where(b => b.Domain == WorkspaceSourceDomain.UdsOffline)
+            .ToList();
+        if (udsBindings.Count == 0) return document;
+
+        var dir = Path.GetDirectoryName(Path.GetFullPath(workspacePath)) ?? ".";
+        var binding = udsBindings[0];
+        var resolved = TryGetRuntimeSourceId(
+            bindingRuntimeSourceIds, bindingKeyRemap, binding.Key, out var runtimeId);
+
+        var views = document.Views.Select(view =>
+        {
+            if (!string.Equals(view.TypeId, "uds.logAnalysis", StringComparison.Ordinal))
+                return view;
+            if (view.State is not JsonObject original
+                || original["udsOffline"] is not JsonObject)
+                return view;
+
+            var state = (JsonObject)original.DeepClone();
+            var config = (JsonObject)state["udsOffline"]!;
+            if (resolved)
+            {
+                var resource = binding.ResourceId is { } rid
+                    ? parsed.Resources.FirstOrDefault(
+                        r => string.Equals(r.Id, rid, StringComparison.Ordinal))
+                    : null;
+                if (resource is not null)
+                {
+                    config["filePath"] = resource.PathKind == "absolute"
+                        ? resource.Path
+                        : Path.GetFullPath(Path.Combine(dir, resource.Path));
+                }
+                config["sourceFingerprint"] = runtimeId;
+                config.Remove("unresolved");
+            }
+            else
+            {
+                config["unresolved"] = true;
+            }
+            state["udsOffline"] = config;
+            return view with { State = state };
+        }).ToList();
+
+        return document with { Views = views };
+    }
+
+    /// <summary>
+    /// staging 的 runtime 记账使用迁移前 binding key，而视图文档可能已按 UseAsNew
+    /// 换成新 key；两个方向都查，查不到才算未恢复（绝不凭空发明身份）。
+    /// </summary>
+    private static bool TryGetRuntimeSourceId(
+        IReadOnlyDictionary<string, string> runtimeSourceIds,
+        IReadOnlyDictionary<string, string>? bindingKeyRemap,
+        string bindingKey, out string? runtimeSourceId)
+    {
+        if (runtimeSourceIds.TryGetValue(bindingKey, out runtimeSourceId)) return true;
+        if (bindingKeyRemap is not null)
+        {
+            // remap 是 oldKey → newKey；runtime 表按 oldKey 记账。
+            foreach (var (oldKey, newKey) in bindingKeyRemap)
+            {
+                if (string.Equals(newKey, bindingKey, StringComparison.Ordinal)
+                    && runtimeSourceIds.TryGetValue(oldKey, out runtimeSourceId))
+                {
+                    return true;
+                }
+            }
+        }
+
+        runtimeSourceId = null;
+        return false;
+    }
+
+    /// <summary>
     /// 保存投影的最后一步：以原始底座为准，用 live 项覆盖；未恢复项保持原文，
     /// 绝不把默认值/缺失值当成用户删除（spec §6）。
     /// </summary>
@@ -3589,9 +3749,14 @@ public sealed class WorkspaceCoordinator
     /// <summary>
     /// 构造本次 codec 调用的身份上下文。Task 1 只接空 resolver；打开/staging
     /// 成功后由后续任务安装真实映射，未安装时行为与 9a 保持一致。
+    /// <paramref name="restoreCommitted"/> 为 false 时表示资源 staging 尚未 Commit
+    /// （启动 S2 物化），视图 codec 不得启动恢复分析（9e C1）。
     /// </summary>
-    private WorkspaceViewStateContext BuildViewStateContext()
-        => new(_sourceResolver, _persistedSourceIdRemap, _unresolvedPersistedSourceIds);
+    private WorkspaceViewStateContext BuildViewStateContext(bool restoreCommitted = true)
+        => new(_sourceResolver, _persistedSourceIdRemap, _unresolvedPersistedSourceIds)
+        {
+            IsRestoreCommitted = restoreCommitted,
+        };
 
     /// <summary>
     /// 生成写盘的视图条目：同时覆盖 live、hidden、恢复失败占位与被用户关闭的视图。

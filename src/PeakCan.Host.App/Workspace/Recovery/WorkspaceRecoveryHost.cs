@@ -408,10 +408,12 @@ public sealed class WorkspaceRecoveryHost : IWorkspaceRecoveryHost
                     string.Equals(d.ResourceId, resourceId, StringComparison.Ordinal)
                     && d.Kind is WorkspaceDecisionKind.Relocate or WorkspaceDecisionKind.UseNew);
 
-                // Ok：指纹未变；Changed + 用户决策：按用户指到的新文件重新取指纹。
-                // Changed 且未决策一律 unresolved——不得静默采用新内容。
+                // Ok：指纹未变；Changed/Missing + 用户决策：按用户指到的新文件重新取指纹。
+                // Changed/Missing 且未决策一律 unresolved——不得静默采用新内容或凭空恢复。
                 var restorable = status?.State == WorkspaceResourceState.Ok
-                    || (status?.State == WorkspaceResourceState.Changed && decided);
+                    || (status?.State is WorkspaceResourceState.Changed
+                            or WorkspaceResourceState.Missing
+                        && decided);
                 if (restorable && effectivePaths.TryGetValue(resourceId, out var udsPath))
                 {
                     string? actual = null;

@@ -13,6 +13,12 @@ public sealed record WorkspaceViewStateContext(
     IReadOnlyDictionary<string, string> PersistedSourceIdRemap,
     IReadOnlySet<string> UnresolvedPersistedSourceIds)
 {
+    /// <summary>
+    /// true = 资源 staging 已 Commit，视图可以安全启动恢复分析（9e §3.4）。
+    /// 启动 S2 的物化发生在 Commit 之前，必须为 false。
+    /// </summary>
+    public bool IsRestoreCommitted { get; init; } = true;
+
     public static WorkspaceViewStateContext Empty { get; } = new(
         WorkspaceSourceIdentityResolver.Empty,
         new Dictionary<string, string>(StringComparer.Ordinal),

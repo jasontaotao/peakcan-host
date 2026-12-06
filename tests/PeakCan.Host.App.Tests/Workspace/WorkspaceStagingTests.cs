@@ -1595,6 +1595,9 @@ public sealed class WorkspaceStagingTests : IDisposable
 
         staged.BindingRuntimeSourceIds.Should().NotContainKey("binding:UdsOffline:src-1");
         staged.UnresolvedBindingKeys.Should().Contain("binding:UdsOffline:src-1");
+        staged.Warnings.Should().Contain(
+            w => w.StartsWith("UdsOfflineResourceMissing:", StringComparison.Ordinal),
+            "缺文件的恢复失败必须结构化上报，不能只进 unresolved");
     }
 
     [Fact]
@@ -1624,6 +1627,8 @@ public sealed class WorkspaceStagingTests : IDisposable
 
         staged.BindingRuntimeSourceIds.Should().NotContainKey("binding:UdsOffline:src-1",
             "内容变化必须先让用户决策，不得静默按新内容恢复");
+        staged.UnresolvedBindingKeys.Should().Contain("binding:UdsOffline:src-1",
+            "未决策的 Changed 资源必须在结构化出口里显式暴露");
     }
 
     [Fact]
@@ -1692,5 +1697,82 @@ public sealed class WorkspaceStagingTests : IDisposable
         staged.BindingRuntimeSourceIds["binding:UdsOffline:src-1"].Should().Be(newFingerprint,
             "用户重定位后运行时身份必须是新文件的实际指纹");
         staged.UnresolvedBindingKeys.Should().NotContain("binding:UdsOffline:src-1");
+    }
+
+    [Fact]
+    public async Task Missing_Resource_With_Relocate_Decision_Restores_New_File()
+    {
+        // 计划时原文件不存在（Missing），用户通过 Relocate 指向真实新文件：
+        // Missing 也是可决策状态，必须按新路径重新取指纹并恢复。
+        var missingPath = Path.Combine(_dir, "uds-missing-relocate.asc");
+        var newPath = Path.Combine(_dir, "uds-relocated.asc");
+        await File.WriteAllTextAsync(newPath, "relocated");
+        var storedFingerprint = UdsOfflineFixtures.FingerprintA;
+        var parsed = new WorkspaceResourceParseResult(
+            [new WorkspaceResourceEntry(
+                "r1", WorkspaceResourceKind.Asc, "asc", Path.GetFileName(missingPath), "relative",
+                storedFingerprint, null, ["uds.logAnalysis"], new JsonObject())],
+            [new WorkspaceSessionBinding(
+                "r1", "uds.logAnalysis", WorkspaceSourceDomain.UdsOffline, "UdsOffline",
+                "src-1", null, storedFingerprint, 0, null, "a.asc", null, new JsonObject())],
+            [], []);
+        var (service, library, _) = MakeService();
+        var hasher = new Sha256WorkspaceContentHasher();
+        var host = new WorkspaceRecoveryHost(service, MakeReplay(), library, hasher);
+        var workspacePath = Path.Combine(_dir, "ws.json");
+        var inspection = await host.InspectAsync(parsed, workspacePath, CancellationToken.None);
+        var plan = await WorkspaceRestorePlanner.PlanAsync(
+            parsed, workspacePath, hasher, inspection.CandidatesByBindingKey);
+        plan.Resources.Single().State.Should().Be(
+            WorkspaceResourceState.Missing, "前提：计划时原文件不存在");
+
+        var newFingerprint = await hasher.ComputeAsync(newPath);
+        using var staged = await host.StageAsync(
+            inspection, plan,
+            new WorkspaceDecisionSet(
+                [new WorkspaceResourceDecision("r1", WorkspaceDecisionKind.Relocate, newPath)], []),
+            CancellationToken.None);
+
+        staged.BindingRuntimeSourceIds["binding:UdsOffline:src-1"].Should().Be(newFingerprint,
+            "Missing 资源经用户重定位后必须按新文件指纹恢复");
+        staged.UnresolvedBindingKeys.Should().NotContain("binding:UdsOffline:src-1");
+        staged.RestoredResourceIds.Should().Contain("r1");
+    }
+
+    [Fact]
+    public async Task Unreadable_File_Leaves_Binding_Unresolved_With_Warning()
+    {
+        // 计划时文件可读（Ok），staging 前被独占锁住：不得让整个打开失败，
+        // 必须结构化告警 + unresolved。
+        var path = Path.Combine(_dir, "uds-locked.asc");
+        await File.WriteAllTextAsync(path, "header");
+        var fingerprint = await new Sha256WorkspaceContentHasher().ComputeAsync(path);
+        var parsed = new WorkspaceResourceParseResult(
+            [new WorkspaceResourceEntry(
+                "r1", WorkspaceResourceKind.Asc, "asc", Path.GetFileName(path), "relative",
+                fingerprint, null, ["uds.logAnalysis"], new JsonObject())],
+            [new WorkspaceSessionBinding(
+                "r1", "uds.logAnalysis", WorkspaceSourceDomain.UdsOffline, "UdsOffline",
+                "src-1", null, fingerprint, 0, null, "a.asc", null, new JsonObject())],
+            [], []);
+        var (service, library, _) = MakeService();
+        var hasher = new Sha256WorkspaceContentHasher();
+        var host = new WorkspaceRecoveryHost(service, MakeReplay(), library, hasher);
+        var workspacePath = Path.Combine(_dir, "ws.json");
+        var inspection = await host.InspectAsync(parsed, workspacePath, CancellationToken.None);
+        var plan = await WorkspaceRestorePlanner.PlanAsync(
+            parsed, workspacePath, hasher, inspection.CandidatesByBindingKey);
+        plan.Resources.Single().State.Should().Be(WorkspaceResourceState.Ok, "前提：计划时文件可读");
+
+        using var exclusive = new FileStream(
+            path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        using var staged = await host.StageAsync(
+            inspection, plan, new WorkspaceDecisionSet([], []), CancellationToken.None);
+
+        staged.BindingRuntimeSourceIds.Should().NotContainKey("binding:UdsOffline:src-1");
+        staged.UnresolvedBindingKeys.Should().Contain("binding:UdsOffline:src-1");
+        staged.Warnings.Should().Contain(
+            w => w.StartsWith("UdsOfflineResourceUnreadable:", StringComparison.Ordinal),
+            "读取失败必须是带前缀的结构化告警，不能静默降级");
     }
 }

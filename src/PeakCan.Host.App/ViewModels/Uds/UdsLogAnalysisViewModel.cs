@@ -884,9 +884,14 @@ public sealed partial class UdsLogAnalysisViewModel : ObservableObject, IUdsOffl
     /// <para>
     /// <b>不重复分析：</b>报告指纹已匹配（同一份文件已分析）或正在分析时返回 null。
     /// </para>
+    /// <para>
+    /// <b>allowAnalysis=false：</b>资源恢复未完成（文件缺失/内容变化未决策）时只写配置与
+    /// 可见状态，不发起分析；由 Save 投影保留配置（9e C1/C2）。
+    /// </para>
     /// </summary>
     internal Task? RestoreFromWorkspace(
-        string filePath, UdsOfflineAddress address, string sourceFingerprint)
+        string filePath, UdsOfflineAddress address, string sourceFingerprint,
+        bool allowAnalysis = true)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
         ArgumentNullException.ThrowIfNull(address);
@@ -904,6 +909,14 @@ public sealed partial class UdsLogAnalysisViewModel : ObservableObject, IUdsOffl
             : "";
         IsExtended = address.IsExtended;
 
+        // 资源未恢复（文件缺失/内容变化未决策）：即使文件此刻存在也不得分析，
+        // 只保留配置并给出可见状态（9e §3.3）。
+        if (!allowAnalysis)
+        {
+            Status = "离线日志资源未恢复（文件缺失或内容已变化），未重新分析";
+            return null;
+        }
+
         if (!File.Exists(filePath))
         {
             // 协议：文件缺失只保留路径与可见状态，不发起分析。
@@ -919,6 +932,9 @@ public sealed partial class UdsLogAnalysisViewModel : ObservableObject, IUdsOffl
 
     /// <summary>测试探针：最近一次恢复分析任务；未发起时为 null。</summary>
     internal Task? PendingRestoreAnalysis { get; private set; }
+
+    /// <summary>恢复分析尚未完成（保存时用于保留原视图配置，9e C2）。</summary>
+    internal bool IsRestorePending => PendingRestoreAnalysis is { IsCompleted: false };
 
     /// <summary>
     /// 9e：报告就是可捕获的 live 源。身份用指纹，路径用报告冻结的绝对路径；

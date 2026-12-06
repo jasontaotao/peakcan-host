@@ -27,8 +27,12 @@ public sealed class UdsLogAnalysisWorkspaceCodec(
     {
         var state = (JsonObject)originalState.DeepClone();
         var vm = _vmProvider();
-        if (vm?.Report is not { } report || string.IsNullOrWhiteSpace(report.SourcePath))
+        if (vm?.Report is not { IsPartial: false } report
+            || string.IsNullOrWhiteSpace(report.SourcePath))
         {
+            // 恢复分析在途时 Report 为 null；那不是用户删除配置，保存必须保留原引用。
+            if (vm?.IsRestorePending == true && state.ContainsKey(ConfigKey))
+                return state;
             // 没有报告就没有可恢复的配置：清掉旧配置，未知字段保留。
             state.Remove(ConfigKey);
             return state;
@@ -60,6 +64,9 @@ public sealed class UdsLogAnalysisWorkspaceCodec(
             return;
         }
 
+        // 9e §3.4：启动 S2 在 Commit 前应用 state，只等 S5/物化再启动分析。
+        if (!context.IsRestoreCommitted) return;
+
         var vm = _vmProvider() ?? throw new InvalidOperationException(
             $"uds.logAnalysis codec apply: VM 未物化 ({instanceId})");
 
@@ -88,11 +95,15 @@ public sealed class UdsLogAnalysisWorkspaceCodec(
         var address = new UdsOfflineAddress(
             (ushort)channel, requestId, responseId, isExtended, functionalId);
 
+        // 9e §3.4：unresolved 状态只恢复配置，不发起分析（文件缺失/内容变化未决策）。
+        var unresolved = config["unresolved"] is JsonValue unresolvedValue
+            && unresolvedValue.TryGetValue<bool>(out var flag) && flag;
+
         _logger.LogInformation(
             "uds.logAnalysis restore ({InstanceId}): {Path}", instanceId, filePath);
 
         // 同步发起、不等待：调用点在布局状态应用里，200MB 日志不能阻塞启动。
-        _ = vm.RestoreFromWorkspace(filePath, address, fingerprint);
+        _ = vm.RestoreFromWorkspace(filePath, address, fingerprint, allowAnalysis: !unresolved);
     }
 
     public JsonNode RemapPersistedSourceIds(
