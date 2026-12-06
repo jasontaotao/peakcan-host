@@ -25,6 +25,8 @@ public sealed class SignalSelectionPublisher : IDisposable
         _context = context ?? throw new ArgumentNullException(nameof(context));
         _vm = vm ?? throw new ArgumentNullException(nameof(vm));
         _sourceId = sourceId ?? throw new ArgumentNullException(nameof(sourceId));
+        // 清空所有权按视图实例精确匹配：空实例 ID 会在清空时抛，提前到构造期暴露。
+        ArgumentException.ThrowIfNullOrWhiteSpace(viewInstanceId);
         _viewInstanceId = viewInstanceId;
         _vm.PropertyChanged += OnVmPropertyChanged;
     }
@@ -37,7 +39,7 @@ public sealed class SignalSelectionPublisher : IDisposable
         // 选中，静默跳过会让 context 留着旧证据。
         if (_vm.SelectedSignalKey is not { } key)
         {
-            _context.ClearSelectedEvidenceIfOwned(_lastPublished);
+            _context.ClearSelectedEvidenceIfOwned(_lastPublished, _viewInstanceId);
             return;
         }
 

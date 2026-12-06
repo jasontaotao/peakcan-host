@@ -110,15 +110,33 @@ public sealed class SelectionOwnershipTests
         context.SelectedEvidence.Should().NotBeNull();
 
         // 定位器的 AI 回跳：把导航用的新实例写成当前证据（无主）。
+        // ViewInstanceId 指向本发布者所属的实例（Rig 里 Trace 发布者是 "trace"）。
+        var navigation = new EvidenceRef(
+            "ses-nav", 1, 2_000_000UL, "trace", FrameIdRaw: 0x200, FrameIsExtended: false);
+        context.SetCurrentEvidenceWithoutBroadcast(navigation);
+
+        traceVm.SelectedEntry = null;
+
+        context.SelectedEvidence.Should().BeNull(
+            "导航产物没有所有者，它所属视图的发布者清空选中时必须清掉它；"
+            + "否则 context 会残留证据，会话结束时被误挂失效横幅");
+    }
+
+    [Fact]
+    public void Adopted_Navigation_Evidence_Is_Only_Clearable_By_Its_Target_View()
+    {
+        var (context, _, _, traceVm, _) = Rig();
+        traceVm.SelectedEntry = Entry(0x100, 1_000_000);
+
+        // AI 回跳导航到「另一个」追踪实例 trace#2；清理者仍是 "trace"。
         var navigation = new EvidenceRef(
             "ses-nav", 1, 2_000_000UL, "trace#2", FrameIdRaw: 0x200, FrameIsExtended: false);
         context.SetCurrentEvidenceWithoutBroadcast(navigation);
 
         traceVm.SelectedEntry = null;
 
-        context.SelectedEvidence.Should().BeNull(
-            "导航产物没有所有者，任一发布者的清空都必须能清掉它；"
-            + "否则 context 会残留证据，会话结束时被误挂失效横幅");
+        context.SelectedEvidence.Should().BeSameAs(navigation,
+            "无主证据只能由它所属的视图实例清空；其它视图清空不得误清别的视图的导航结果");
     }
 
     [Fact]
@@ -142,15 +160,15 @@ public sealed class SelectionOwnershipTests
         var mine = new EvidenceRef("s", 1, 1UL, "v");
         context.PublishTraceEvidence(mine);
 
-        context.ClearSelectedEvidenceIfOwned(null);
-        context.ClearSelectedEvidenceIfOwned(mine with { ViewInstanceId = "other" });
+        context.ClearSelectedEvidenceIfOwned(null, "v");
+        context.ClearSelectedEvidenceIfOwned(mine with { ViewInstanceId = "other" }, "v");
         // 值相等但引用不同的副本同样不算自己发布的——所有权按实例判，不按 record 值判。
-        context.ClearSelectedEvidenceIfOwned(mine with { });
+        context.ClearSelectedEvidenceIfOwned(mine with { }, "v");
 
         context.SelectedEvidence.Should().BeSameAs(mine,
             "只有同一个实例才算自己发布的；等值但不同实例不得清空");
 
-        context.ClearSelectedEvidenceIfOwned(mine);
+        context.ClearSelectedEvidenceIfOwned(mine, "v");
         context.SelectedEvidence.Should().BeNull();
     }
 }

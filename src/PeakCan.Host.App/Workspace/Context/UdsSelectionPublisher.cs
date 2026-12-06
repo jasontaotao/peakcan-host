@@ -44,14 +44,14 @@ public sealed class UdsSelectionPublisher : IDisposable
         if (transaction is null)
         {
             // 只清自己发布的证据：离线/其它视图发布的当前证据不属于本发布者。
-            _context.ClearSelectedEvidenceIfOwned(_lastPublished);
+            _context.ClearSelectedEvidenceIfOwned(_lastPublished, _viewInstanceId);
             return;
         }
 
         // 只有这四类有响应侧数据。Pending / TimedOut 没有帧可指向。
         if (transaction.State is UdsTransactionState.Pending or UdsTransactionState.TimedOut)
         {
-            _context.ClearSelectedEvidenceIfOwned(_lastPublished);
+            _context.ClearSelectedEvidenceIfOwned(_lastPublished, _viewInstanceId);
             return;
         }
 
@@ -62,7 +62,7 @@ public sealed class UdsSelectionPublisher : IDisposable
         {
             // 清掉上一条，不构造假证据。用 0 兜底会让定位器报「尚未收到」——
             // 而真实原因是「这条事务没有完整的响应身份」。
-            _context.ClearSelectedEvidenceIfOwned(_lastPublished);
+            _context.ClearSelectedEvidenceIfOwned(_lastPublished, _viewInstanceId);
             return;
         }
 

@@ -47,7 +47,7 @@ public sealed class UdsOfflineSelectionPublisher : IDisposable
         {
             // 分析起点 / 失败 / 取消都会把 Report 置空：之前发布的证据失去所指。
             if (_vm.Report is null)
-                _context.ClearSelectedEvidenceIfOwned(_lastPublished);
+                _context.ClearSelectedEvidenceIfOwned(_lastPublished, UdsOfflineEvidence.ViewInstanceId);
             return;
         }
 
@@ -55,14 +55,14 @@ public sealed class UdsOfflineSelectionPublisher : IDisposable
 
         if (_vm.SelectedTransaction is not { } transaction)
         {
-            _context.ClearSelectedEvidenceIfOwned(_lastPublished);
+            _context.ClearSelectedEvidenceIfOwned(_lastPublished, UdsOfflineEvidence.ViewInstanceId);
             return;
         }
 
         if (!TryBuild(transaction, out var evidence))
         {
             // 新选中不可发布：context 不得继续指着旧事务。
-            _context.ClearSelectedEvidenceIfOwned(_lastPublished);
+            _context.ClearSelectedEvidenceIfOwned(_lastPublished, UdsOfflineEvidence.ViewInstanceId);
             _logger.LogWarning(
                 "uds offline selection is not publishable: hasReport={HasReport}, index={Index}",
                 _vm.Report is not null, transaction.Index);

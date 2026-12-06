@@ -84,21 +84,26 @@ public sealed class WorkspaceContext
     }
 
     /// <summary>
-    /// 仅当当前证据属于调用方时清空。
+    /// 仅当当前证据属于调用方时清空。两种归属：
+    /// <list type="number">
+    /// <item>当前证据就是 <paramref name="ownerPublished"/> 这个实例（发布者自己发布的）；</item>
+    /// <item>当前证据无主（AI 回跳导航写入的产物），且它的 <c>ViewInstanceId</c>
+    /// 正是 <paramref name="ownerViewInstanceId"/>——即导航落点就是调用方所在的视图。</item>
+    /// </list>
     /// <para>
     /// <b>用引用相等，不用 SourceId、也不用 record 的值相等：</b>Trace 与 Signal
     /// 共用同一个实时会话 SourceId；值相等还会把「另一视图发布的同坐标证据」当成
     /// 自己的。只有发布出去的那个实例才是所有权凭证。
     /// </para>
     /// <para>
-    /// <b>无主分支：</b><see cref="SetCurrentEvidenceWithoutBroadcast"/> 写入的导航
-    /// 证据（定位器 AI 回跳）不属于任何发布者，此时任一发布者的「清空选中」都应能
-    /// 清掉它。代价是：别的发布者清空自己的选中时会顺带清掉这条导航证据——这正是
-    /// 期望行为，导航证据只是「当前指向」，选中都没了它就不该留下。
+    /// <b>无主证据按视图实例精确匹配：</b>导航产物没有发布者，但它的
+    /// <c>ViewInstanceId</c> 记录了回跳目标。只按「无主」清空会让任一视图的
+    /// 清空动作误清另一个视图的导航结果（例如清 Signal 选中却抹掉 trace#2 的高亮）。
     /// </para>
     /// </summary>
-    public void ClearSelectedEvidenceIfOwned(EvidenceRef? ownerPublished)
+    public void ClearSelectedEvidenceIfOwned(EvidenceRef? ownerPublished, string ownerViewInstanceId)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(ownerViewInstanceId);
         if (SelectedEvidence is null) return;
 
         if (ReferenceEquals(SelectedEvidence, ownerPublished))
@@ -107,9 +112,13 @@ public sealed class WorkspaceContext
             return;
         }
 
-        // 当前是无主导航证据：任何发布者的「清空选中」都能收走它，
-        // 否则 AI 回跳写入的实例永远没有发布者能匹配上，证据会残留到会话结束。
-        if (_selectedOwner is null) ClearSelectedEvidence();
+        // 无主导航证据：只允许它的落点视图清空。否则 AI 回跳写入的实例会残留，
+        // 但也不能让任何视图都能清——否则跨视图误清。
+        if (_selectedOwner is null
+            && string.Equals(SelectedEvidence.ViewInstanceId, ownerViewInstanceId, StringComparison.Ordinal))
+        {
+            ClearSelectedEvidence();
+        }
     }
 
     /// <summary>上报一次帧级/行级定位失败。不写 unresolved。</summary>
