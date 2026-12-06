@@ -70,7 +70,7 @@ internal static class TransmitLibraryMigration
         {
             doc = JsonDocument.Parse(File.ReadAllText(path));
         }
-        catch (JsonException ex)
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
         {
             results.Add((null, null, $"旧帧库不可读：{ex.Message}"));
             return results;
@@ -126,7 +126,7 @@ internal static class TransmitLibraryMigration
         {
             doc = JsonDocument.Parse(File.ReadAllText(path));
         }
-        catch (JsonException ex)
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
         {
             results.Add((null, null, $"旧序列库不可读：{ex.Message}"));
             return results;

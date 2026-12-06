@@ -110,6 +110,30 @@ public partial class SendService
         => Volatile.Read(ref _channels)?.ContainsKey(channelId) == true;
 
     /// <summary>
+    /// Transmit on an explicitly named channel with <b>no fallback</b>: if the
+    /// snapshot is missing the id (or is null), the call fails instead of
+    /// falling back to <see cref="ActiveChannel"/>. Callers that promised the
+    /// user "this frame goes to channel X" must use this overload — the legacy
+    /// <see cref="SendAsync(CanFrame, ChannelId, CancellationToken)"/> keeps
+    /// its best-effort fallback for the six old senders.
+    /// </summary>
+    public virtual ValueTask<Result<Unit>> SendAsyncStrict(CanFrame frame, ChannelId channelId, CancellationToken ct = default)
+    {
+        if (_writeGate is { AllowsWrite: false })
+        {
+            return ValueTask.FromResult(Result<Unit>.Fail(
+                ErrorCode.InvalidState, "全局停止执行中，新的写请求被拒绝"));
+        }
+
+        var map = Volatile.Read(ref _channels);
+        if (map is not null && map.TryGetValue(channelId, out var ch))
+            return ch.WriteAsync(frame, ct);
+
+        return ValueTask.FromResult(Result<Unit>.Fail(
+            ErrorCode.InvalidState, $"通道不可用：{channelId}"));
+    }
+
+    /// <summary>
     /// Transmit <paramref name="frame"/> on the <see cref="ActiveChannel"/>.
     /// Returns a failed <see cref="Result{T}"/> with
     /// <see cref="ErrorCode.InvalidState"/> when no channel is connected.

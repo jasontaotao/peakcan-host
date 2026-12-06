@@ -30,6 +30,12 @@ internal sealed class RecordingSend : SendService
         Sent.Add((frame, id));
         return ValueTask.FromResult(Result<Unit>.Ok(default));
     }
+
+    public override ValueTask<Result<Unit>> SendAsyncStrict(CanFrame frame, ChannelId id, CancellationToken ct = default)
+    {
+        Sent.Add((frame, id));
+        return ValueTask.FromResult(Result<Unit>.Ok(default));
+    }
 }
 
 internal static class TestExecutor

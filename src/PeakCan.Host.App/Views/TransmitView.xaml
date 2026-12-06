@@ -32,7 +32,8 @@
             <ComboBox Width="140" Margin="4,0,12,0"
                       ItemsSource="{Binding DataContext.ChannelConnections, RelativeSource={RelativeSource AncestorType=Window}}"
                       DisplayMemberPath="Name" SelectedValuePath="Channel.Id"
-                      SelectedValue="{Binding DefaultChannelHandle, Mode=TwoWay}"
+                      SelectedValue="{Binding DefaultChannelId, Mode=TwoWay}"
+                      IsEnabled="{Binding IsBusy, Converter={StaticResource InverseBool}}"
                       ToolTip="新行继承这条通道；留空表示用活动通道" />
             <ComboBox Width="160" ItemsSource="{Binding Configs}"
                       SelectedItem="{Binding SelectedConfig}" DisplayMemberPath="Name" />
@@ -65,15 +66,30 @@
                   AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False"
                   RowDetailsVisibilityMode="VisibleWhenSelected">
             <DataGrid.Columns>
-                <DataGridComboBoxColumn Header="类型" Width="90"
-                                        ItemsSource="{x:Static vm:TransmitOptions.Kinds}"
-                                        DisplayMemberPath="Label" SelectedValuePath="Kind"
-                                        SelectedValueBinding="{Binding Kind}" />
-                <DataGridTextColumn Header="ID / PGN" Width="100"
+                <DataGridTemplateColumn Header="类型" Width="90">
+                    <DataGridTemplateColumn.CellTemplate>
+                        <DataTemplate>
+                            <ComboBox ItemsSource="{x:Static vm:TransmitOptions.Kinds}"
+                                      DisplayMemberPath="Label" SelectedValuePath="Kind"
+                                      SelectedValue="{Binding Kind, Mode=TwoWay}"
+                                      IsEnabled="{Binding DataContext.IsBusy, RelativeSource={RelativeSource AncestorType=DataGrid}, Converter={StaticResource InverseBool}}"
+                                      BorderThickness="0" Background="Transparent" />
+                        </DataTemplate>
+                    </DataGridTemplateColumn.CellTemplate>
+                </DataGridTemplateColumn>
+                <DataGridTextColumn Header="ID / PGN" Width="100" IsReadOnly="True"
                                     Binding="{Binding RawId, Converter={StaticResource HexConverter}}" />
                 <DataGridTextColumn Header="数据 / 消息" Width="*" Binding="{Binding DataHex}" />
-                <DataGridTextColumn Header="通道" Width="70" Binding="{Binding Channel.Handle}" />
-                <DataGridTextColumn Header="周期(ms)" Width="70" Binding="{Binding PeriodMs}" />
+                <DataGridTextColumn Header="通道" Width="70" IsReadOnly="True" Binding="{Binding Channel.Handle}" />
+                <DataGridTemplateColumn Header="周期(ms)" Width="70">
+                    <DataGridTemplateColumn.CellTemplate>
+                        <DataTemplate>
+                            <TextBox Text="{Binding PeriodMs, UpdateSourceTrigger=LostFocus}"
+                                     BorderThickness="0" Background="Transparent"
+                                     IsEnabled="{Binding DataContext.IsBusy, RelativeSource={RelativeSource AncestorType=DataGrid}, Converter={StaticResource InverseBool}}" />
+                        </DataTemplate>
+                    </DataGridTemplateColumn.CellTemplate>
+                </DataGridTemplateColumn>
                 <DataGridTextColumn Header="成功" Width="60" Binding="{Binding SuccessCount}" IsReadOnly="True" />
                 <DataGridTextColumn Header="失败" Width="60" Binding="{Binding FailureCount}" IsReadOnly="True" />
                 <DataGridTextColumn Header="状态" Width="180" Binding="{Binding LastError}" IsReadOnly="True" />
@@ -83,9 +99,23 @@
                 <DataTemplate>
                     <Border Padding="8" Background="{StaticResource SurfaceSubtle}">
                         <StackPanel>
+                            <!-- 行通道（留空 = 活动通道）；运行中锁定 -->
+                            <StackPanel Orientation="Horizontal" Margin="0,0,0,6"
+                                        IsEnabled="{Binding DataContext.IsBusy, RelativeSource={RelativeSource AncestorType=UserControl}, Converter={StaticResource InverseBool}}">
+                                <TextBlock Text="通道:" VerticalAlignment="Center" Margin="0,0,4,0" />
+                                <ComboBox Width="150"
+                                          ItemsSource="{Binding DataContext.ChannelConnections, RelativeSource={RelativeSource AncestorType=Window}}"
+                                          DisplayMemberPath="Name" SelectedValuePath="Channel.Id"
+                                          SelectedValue="{Binding Channel, Mode=TwoWay}" />
+                                <TextBlock Text="留空 = 活动通道" Margin="8,0,0,0"
+                                           VerticalAlignment="Center" Foreground="{StaticResource TextSecondary}" />
+                            </StackPanel>
+
                             <!-- 原始帧 -->
                             <StackPanel Visibility="{Binding IsRaw, Converter={StaticResource BoolToVis}}">
-                                <StackPanel Orientation="Horizontal">
+                                <!-- 结构字段：运行中锁定（spec §6.1）；数据 hex 保持可改 -->
+                                <StackPanel Orientation="Horizontal"
+                                            IsEnabled="{Binding DataContext.IsBusy, RelativeSource={RelativeSource AncestorType=UserControl}, Converter={StaticResource InverseBool}}">
                                     <TextBlock Text="ID (hex):" Width="80" VerticalAlignment="Center" />
                                     <TextBox Width="110" Text="{Binding RawId, Converter={StaticResource HexConverter}, UpdateSourceTrigger=LostFocus}" />
                                     <CheckBox Content="扩展" IsChecked="{Binding IsExtended}" Margin="8,0" />
@@ -109,7 +139,8 @@
                                               ItemsSource="{Binding DataContext.AvailableDbcMessages, RelativeSource={RelativeSource AncestorType=UserControl}}"
                                               DisplayMemberPath="Name"
                                               SelectedValuePath="Name"
-                                              SelectedValue="{Binding DbcMessageName, Mode=TwoWay}" />
+                                              SelectedValue="{Binding DbcMessageName, Mode=TwoWay}"
+                                              IsEnabled="{Binding DataContext.IsBusy, RelativeSource={RelativeSource AncestorType=UserControl}, Converter={StaticResource InverseBool}}" />
                                 </StackPanel>
                                 <DataGrid ItemsSource="{Binding SignalValues}" AutoGenerateColumns="False"
                                           CanUserAddRows="True" CanUserDeleteRows="True"
@@ -126,7 +157,8 @@
 
                             <!-- J1939 -->
                             <StackPanel Visibility="{Binding IsJ1939, Converter={StaticResource BoolToVis}}">
-                                <StackPanel Orientation="Horizontal">
+                                <StackPanel Orientation="Horizontal"
+                                            IsEnabled="{Binding DataContext.IsBusy, RelativeSource={RelativeSource AncestorType=UserControl}, Converter={StaticResource InverseBool}}">
                                     <TextBlock Text="PGN" VerticalAlignment="Center" Margin="0,0,4,0" />
                                     <TextBox Width="80" Text="{Binding PgnHex}" />
                                     <TextBlock Text="优先级" VerticalAlignment="Center" Margin="12,0,4,0" />

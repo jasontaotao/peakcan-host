@@ -40,11 +40,17 @@ public sealed partial class TransmitExecutor : IDisposable, IAsyncDisposable
     private readonly Dictionary<TransmitRow, ICyclicTimer> _cyclicTimers = new();
     private readonly Dictionary<TransmitRow, Task> _inFlight = new();
     private readonly HashSet<string> _cyclicTpKeys = new(StringComparer.Ordinal);
-    // 每行自己的代际：一次运行的结果只对「当前仍属该行」的世代有效。
+    // 一次性运行期间占用的 TP 键：周期启动要避让它们，否则同一 BAM (PGN,SA)
+    // 的两条会话会在总线上交错。
+    private readonly HashSet<string> _oneShotTpKeys = new(StringComparer.Ordinal);
+    private readonly Dictionary<TransmitRow, CancellationTokenSource> _cyclicCts = new();
+    // 每行自己的代际：周期结果只对「当前仍属该行」的世代有效。
     // 用全局单一计数器会让后启动的行把先前行的结果全部作废。
     private readonly ConcurrentDictionary<TransmitRow, long> _rowGeneration = new();
     private CancellationTokenSource? _runCts;
+    private Task? _oneShotTask;
     private long _generation;
+    private long _oneShotGeneration;
 
     public TransmitExecutor(
         SendService send,
@@ -83,31 +89,65 @@ public sealed partial class TransmitExecutor : IDisposable, IAsyncDisposable
         ArgumentOutOfRangeException.ThrowIfLessThan(iterations, 1);
         ArgumentOutOfRangeException.ThrowIfNegative(delayMs);
 
-        var gen = Interlocked.Increment(ref _generation);
+        var runGen = Interlocked.Increment(ref _oneShotGeneration);
+        Dictionary<TransmitRow, string> tpConflicts;
+        CancellationTokenSource cts;
         lock (_gate)
         {
             if (IsRunning) throw new InvalidOperationException("已有一次性发送任务在运行");
             SetRunning(true);
+
+            // 周期行的上报所有权不能被一次性运行夺走——否则一次性结束后
+            // 该行所有周期 tick 都会因代际不符而永久丢弃（计数冻结）。
+            foreach (var row in rows)
+            {
+                if (!_cyclicTimers.ContainsKey(row)) _rowGeneration[row] = runGen;
+            }
+
+            // TP 同键在启动前静态判定：既要查本批行，也要避让正在运行的周期会话。
+            tpConflicts = TransmitRequestBuilder.FindDuplicateTpRows(rows, _cyclicTpKeys);
+            _oneShotTpKeys.Clear();
+            foreach (var row in rows)
+            {
+                if (TransmitRequestBuilder.TpKey(row) is { } key) _oneShotTpKeys.Add(key);
+            }
+
+            cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            _runCts = cts;
         }
 
-        foreach (var row in rows) _rowGeneration[row] = gen;
-        // TP 同键在启动前静态判定：并发帧交互时序不可预测，发送后再仲裁就晚了。
-        var tpConflicts = TransmitRequestBuilder.FindDuplicateTpRows(rows);
-
-        _runCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        var token = _runCts.Token;
+        var token = cts.Token;
         var sent = 0;
         var failed = 0;
         var completedIterations = 0;
 
+        var run = RunIterationsAsync();
+        lock (_gate) _oneShotTask = run;
+
         try
+        {
+            return await run.ConfigureAwait(false);
+        }
+        finally
+        {
+            lock (_gate)
+            {
+                _oneShotTask = null;
+                _oneShotTpKeys.Clear();
+                _runCts = null;
+                SetRunning(false);
+            }
+            cts.Dispose();
+        }
+
+        async Task<TransmitRunResult> RunIterationsAsync()
         {
             for (var iteration = 0; iteration < iterations; iteration++)
             {
                 token.ThrowIfCancellationRequested();
                 if (mode == TransmitRunMode.Concurrent)
                 {
-                    var tasks = rows.Select(row => SendRowOnceAsync(row, gen, tpConflicts, token)).ToArray();
+                    var tasks = rows.Select(row => SendRowOnceAsync(row, runGen, tpConflicts, countOnRow: false, token)).ToArray();
                     var results = await Task.WhenAll(tasks).ConfigureAwait(false);
                     sent += results.Count(ok => ok);
                     failed += results.Count(ok => !ok);
@@ -116,9 +156,11 @@ public sealed partial class TransmitExecutor : IDisposable, IAsyncDisposable
                 {
                     for (var i = 0; i < rows.Count; i++)
                     {
+                        token.ThrowIfCancellationRequested();
                         if (i > 0 && delayMs > 0)
                             await Task.Delay(delayMs, token).ConfigureAwait(false);
-                        var ok = await SendRowOnceAsync(rows[i], gen, tpConflicts, token).ConfigureAwait(false);
+                        var ok = await SendRowOnceAsync(rows[i], runGen, tpConflicts, countOnRow: false, token)
+                            .ConfigureAwait(false);
                         if (ok) sent++; else failed++;
                     }
                 }
@@ -126,45 +168,55 @@ public sealed partial class TransmitExecutor : IDisposable, IAsyncDisposable
                 completedIterations++;
                 progress?.Report(sent + failed);
             }
-        }
-        finally
-        {
-            _runCts?.Dispose();
-            _runCts = null;
-            SetRunning(false);
-        }
 
-        return new TransmitRunResult(sent, failed, completedIterations);
+            return new TransmitRunResult(sent, failed, completedIterations);
+        }
     }
 
     private async Task<bool> SendRowOnceAsync(
         TransmitRow row, long gen,
         IReadOnlyDictionary<TransmitRow, string>? tpConflicts,
-        CancellationToken ct)
+        bool countOnRow, CancellationToken ct)
     {
+        void ReportResult(bool ok, string? error) =>
+            Report(row, ok, error, gen, countOnRow);
+
         if (tpConflicts is not null && tpConflicts.TryGetValue(row, out var conflictKey))
         {
-            Report(row, false, $"J1939 TP 目标重复，已拒绝并发（{conflictKey}）", gen);
+            ReportResult(false, $"J1939 TP 目标重复，已拒绝并发（{conflictKey}）");
             return false;
         }
 
-        var request = TransmitRequestBuilder.Build(row, _dbc, _encoder);
+        TransmitRequest request;
+        try
+        {
+            request = TransmitRequestBuilder.Build(row, _dbc, _encoder);
+        }
+        catch (Exception ex)
+        {
+            // 行字段损坏（例如库文件里 PgnHex 为 null）不能让整轮发送崩掉，
+            // 更不能把 IsRunning 卡在 true——按该行失败上报。
+            _logger.LogError(ex, "Transmit row build failed");
+            ReportResult(false, $"行构建失败：{ex.Message}");
+            return false;
+        }
+
         if (!request.IsSuccess)
         {
-            Report(row, false, request.Error, gen);
+            ReportResult(false, request.Error);
             return false;
         }
 
         if (request.J1939 is { } spec)
         {
             var result = await SendTpAsync(row, spec, ct).ConfigureAwait(false);
-            Report(row, result.Ok, result.Error, gen);
+            ReportResult(result.Ok, result.Error);
             return result.Ok;
         }
 
         if (row.Channel is { } channel && !_send.IsChannelAvailable(channel))
         {
-            Report(row, false, $"通道不可用：{channel}", gen);
+            ReportResult(false, $"通道不可用：{channel}");
             return false;
         }
 
@@ -172,16 +224,17 @@ public sealed partial class TransmitExecutor : IDisposable, IAsyncDisposable
         {
             // CanFrame 是 readonly record struct，Frame 是 Nullable<CanFrame>。
             var frame = request.Frame!.Value;
+            // 指定通道必须走严格重载：快照竞争窗口里也绝不回落到 ActiveChannel。
             var result = row.Channel is { } cid
-                ? await _send.SendAsync(frame, cid, ct).ConfigureAwait(false)
+                ? await _send.SendAsyncStrict(frame, cid, ct).ConfigureAwait(false)
                 : await _send.SendAsync(frame, ct).ConfigureAwait(false);
-            Report(row, result.IsSuccess, result.IsSuccess ? null : $"{result.Error!.Code} {result.Error.Message}", gen);
+            ReportResult(result.IsSuccess, result.IsSuccess ? null : $"{result.Error!.Code} {result.Error.Message}");
             return result.IsSuccess;
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Transmit row failed");
-            Report(row, false, ex.Message, gen);
+            ReportResult(false, ex.Message);
             return false;
         }
     }
@@ -199,7 +252,7 @@ public sealed partial class TransmitExecutor : IDisposable, IAsyncDisposable
                     new CanId(J1939Id.Compose(spec.Priority, spec.Pgn, spec.Sa, spec.Da), FrameFormat.Extended),
                     spec.Payload, FrameFlags.None, ChannelId.None, default);
                 var r = row.Channel is { } cid
-                    ? await _send.SendAsync(frame, cid, ct).ConfigureAwait(false)
+                    ? await _send.SendAsyncStrict(frame, cid, ct).ConfigureAwait(false)
                     : await _send.SendAsync(frame, ct).ConfigureAwait(false);
                 return (r.IsSuccess, r.IsSuccess ? null : r.Error!.Message);
             case TpMode.Bam:
@@ -215,14 +268,29 @@ public sealed partial class TransmitExecutor : IDisposable, IAsyncDisposable
         }
     }
 
-    internal void Report(TransmitRow row, bool ok, string? error, long generation)
+    /// <param name="countOnRow">
+    /// true = 周期 tick 的结果：写行计数，并受该行代际约束；
+    /// false = 一次性结果：只写 <see cref="TransmitRow.LastError"/>（spec §5.6），
+    /// 计数留给完成摘要，也绝不改动周期行的代际。
+    /// </param>
+    internal void Report(TransmitRow row, bool ok, string? error, long generation, bool countOnRow = true)
     {
-        // 该行当前的有效代际不匹配 → 结果来自已停止 / 已重开的旧任务，丢弃。
-        if (!_rowGeneration.TryGetValue(row, out var current) || current != generation) return;
+        bool IsCurrent() => countOnRow
+            ? _rowGeneration.TryGetValue(row, out var current) && current == generation
+            : generation == Volatile.Read(ref _oneShotGeneration);
+
+        // 先粗筛再排队；委托真正在 UI 线程执行时再复核一次，
+        // 防止「通过检查 → 停止并重启 → 旧委托才执行」污染新一轮计数。
+        if (!IsCurrent()) return;
+
         ((Action)(() =>
         {
-            if (ok) row.SuccessCount++;
-            else row.FailureCount++;
+            if (!IsCurrent()) return;
+            if (countOnRow)
+            {
+                if (ok) row.SuccessCount++;
+                else row.FailureCount++;
+            }
             row.LastError = error;
             RowCompleted?.Invoke(this, new TransmitRowResult(row, ok, error, generation));
         })).RunOnUiPost();
@@ -263,19 +331,26 @@ public sealed partial class TransmitExecutor : IDisposable, IAsyncDisposable
             if (_cyclicTimers.ContainsKey(row)) return;
 
             var key = TransmitRequestBuilder.TpKey(row);
-            if (key is not null && !_cyclicTpKeys.Add(key))
+            if (key is not null)
             {
-                // 同一 TP 目标已有周期会话：拒绝启动，不留一个永远失败的定时器。
-                row.LastError = $"J1939 TP 目标重复，已拒绝并发（{key}）";
-                row.FailureCount++;
-                BusyStateChanged?.Invoke(this, EventArgs.Empty);
-                return;
+                // 同一 TP 目标已有周期会话（或正在跑的一次性会话）：拒绝启动，
+                // 不留一个永远失败的定时器，更不让两个 BAM 会话在总线上交错。
+                var conflict = _oneShotTpKeys.Contains(key) || !_cyclicTpKeys.Add(key);
+                if (conflict)
+                {
+                    row.LastError = $"J1939 TP 目标重复，已拒绝并发（{key}）";
+                    row.FailureCount++;
+                    BusyStateChanged?.Invoke(this, EventArgs.Empty);
+                    return;
+                }
             }
 
             row.SuccessCount = 0;
             row.FailureCount = 0;
             var gen = Interlocked.Increment(ref _generation);
             _rowGeneration[row] = gen;
+            var rowCts = new CancellationTokenSource();
+            _cyclicCts[row] = rowCts;
             var timer = _timerFactory.CreateCyclicTimer(
                 _ => _ = TickAsync(row, gen), null,
                 TimeSpan.FromMilliseconds(row.PeriodMs));
@@ -289,18 +364,25 @@ public sealed partial class TransmitExecutor : IDisposable, IAsyncDisposable
     /// <summary>
     /// 一次 tick：每行最多一个在途发送。数据（ID/hex/信号值）在发送时读取，
     /// 因此运行中改值下一拍即生效（spec §0）。
+    /// <para>
+    /// 停止后 Timer.Dispose 不会取消已经排队的回调——这里先校验该行代际仍然
+    /// 有效，再用行级 token 发送，保证停止后的排队 tick 与在途 TP 等待都能终止。
+    /// </para>
     /// </summary>
     private async Task TickAsync(TransmitRow row, long gen)
     {
         Task task;
         lock (_gate)
         {
+            if (!_rowGeneration.TryGetValue(row, out var current) || current != gen) return;
+            if (!_cyclicCts.TryGetValue(row, out var rowCts)) return;
             if (_inFlight.ContainsKey(row)) return; // 行级 in-flight 闸
-            task = SendRowOnceAsync(row, gen, tpConflicts: null, CancellationToken.None);
+            task = SendRowOnceAsync(row, gen, tpConflicts: null, countOnRow: true, rowCts.Token);
             _inFlight[row] = task;
         }
 
         try { await task.ConfigureAwait(false); }
+        catch (OperationCanceledException) { /* 停止：结果已被代际作废，不当作行失败 */ }
         finally { lock (_gate) _inFlight.Remove(row); }
     }
 
@@ -308,6 +390,7 @@ public sealed partial class TransmitExecutor : IDisposable, IAsyncDisposable
     public async Task StopCyclicAsync(TransmitRow? row, CancellationToken ct)
     {
         Task[] pending;
+        var cancelled = new List<CancellationTokenSource>();
         lock (_gate)
         {
             if (row is null)
@@ -315,6 +398,7 @@ public sealed partial class TransmitExecutor : IDisposable, IAsyncDisposable
                 foreach (var kv in _cyclicTimers)
                 {
                     kv.Value.Dispose();
+                    CancelRow(kv.Key, cancelled);
                     Invalidate(kv.Key);
                 }
                 _cyclicTimers.Clear();
@@ -324,6 +408,7 @@ public sealed partial class TransmitExecutor : IDisposable, IAsyncDisposable
             else
             {
                 if (_cyclicTimers.Remove(row, out var timer)) timer.Dispose();
+                CancelRow(row, cancelled);
                 Invalidate(row);
                 pending = _inFlight.TryGetValue(row, out var task) ? [task] : [];
             }
@@ -333,12 +418,33 @@ public sealed partial class TransmitExecutor : IDisposable, IAsyncDisposable
 
         BusyStateChanged?.Invoke(this, EventArgs.Empty);
         await WaitForInFlightAsync(pending, ct).ConfigureAwait(false);
+        foreach (var cts in cancelled) cts.Dispose();
     }
 
     public async Task StopAllAndWaitAsync(CancellationToken ct)
     {
-        _runCts?.Cancel();
+        Task? oneShot;
+        lock (_gate)
+        {
+            _runCts?.Cancel();
+            oneShot = _oneShotTask;
+        }
+
         await StopCyclicAsync(null, ct).ConfigureAwait(false);
+
+        // 一次性运行也必须等收尾：只 Cancel 不等待会让「已停止」早于最后几帧。
+        if (oneShot is not null)
+            await WaitForInFlightAsync([oneShot], ct).ConfigureAwait(false);
+    }
+
+    /// <summary>取消该行的周期 token；CTS 由停止流程在等待结束后释放。</summary>
+    private void CancelRow(TransmitRow row, List<CancellationTokenSource> cancelled)
+    {
+        if (_cyclicCts.Remove(row, out var cts))
+        {
+            cts.Cancel();
+            cancelled.Add(cts);
+        }
     }
 
     /// <summary>停止后让该行的在途结果作废，并释放其 TP 键。</summary>
@@ -383,17 +489,21 @@ public sealed partial class TransmitExecutor : IDisposable, IAsyncDisposable
 
     private void StopAllCore()
     {
-        _runCts?.Cancel();
         lock (_gate)
         {
+            _runCts?.Cancel();
+            var cancelled = new List<CancellationTokenSource>();
             foreach (var kv in _cyclicTimers)
             {
                 kv.Value.Dispose();
+                CancelRow(kv.Key, cancelled);
                 Invalidate(kv.Key);
             }
             _cyclicTimers.Clear();
             _cyclicTpKeys.Clear();
             IsCyclicRunning = false;
+            // Dispose 不等待在途任务；它们拿到的是已取消的 token，收尾后自行退出。
+            foreach (var cts in cancelled) cts.Dispose();
         }
     }
 }

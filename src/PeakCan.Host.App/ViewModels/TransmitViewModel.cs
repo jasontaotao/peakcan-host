@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.IO;
 using System.Windows.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using Microsoft.Extensions.Logging;
@@ -35,13 +36,6 @@ public sealed partial class TransmitViewModel : ObservableObject, IDisposable, M
 
     public bool IsBusy => IsRunning || IsCyclicRunning;
 
-    /// <summary>通道下拉框用 ushort 句柄；<see cref="ChannelId"/> 是只读 record struct，无法直接从绑定写回。</summary>
-    public ushort? DefaultChannelHandle
-    {
-        get => DefaultChannelId?.Handle;
-        set => DefaultChannelId = value is { } handle ? new ChannelId(handle) : null;
-    }
-
     public System.Windows.Visibility RateLimitRejectedVisibility
         => RateLimitRejectedCount > 0
             ? System.Windows.Visibility.Visible
@@ -64,11 +58,26 @@ public sealed partial class TransmitViewModel : ObservableObject, IDisposable, M
         foreach (var message in _dbc.Current?.Messages ?? [])
             AvailableDbcMessages.Add(message);
 
-        var configs = _library.LoadOrMigrate(out var report);
-        foreach (var config in configs) Configs.Add(config);
-        if (report.Skipped > 0 || report.Warnings.Count > 0)
-            Status = $"迁移完成：{report.Imported} 条，跳过 {report.Skipped} 条";
+        // 配置库读不了（占用/无权限/损坏）不能让构造失败——那会让整个 AppShell 起不来。
+        // 失败按损坏上报到状态栏，列表仍可正常使用。
+        try
+        {
+            var configs = _library.LoadOrMigrate(out var report);
+            foreach (var config in configs) Configs.Add(config);
+            if (report.Warnings.Count > 0)
+                Status = report.Warnings[0];
+            else if (report.Skipped > 0)
+                Status = $"迁移完成：{report.Imported} 条，跳过 {report.Skipped} 条";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
+            or System.Text.Json.JsonException or InvalidOperationException)
+        {
+            Status = $"发送配置库无法读取，已忽略：{ex.Message}";
+            _logger.LogError(ex, "Transmit library load failed");
+        }
 
+        // 行集合与行属性的变化要驱动命令可用性与 DBC 信号重建。
+        Rows.CollectionChanged += OnRowsCollectionChanged;
         Rows.Add(NewRow());
         SelectedRow = Rows[0];
 
@@ -84,8 +93,48 @@ public sealed partial class TransmitViewModel : ObservableObject, IDisposable, M
 
     private TransmitRow NewRow() => new() { Channel = DefaultChannelId };
 
-    partial void OnDefaultChannelIdChanged(ChannelId? value)
-        => OnPropertyChanged(nameof(DefaultChannelHandle));
+    private void OnRowsCollectionChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
+    {
+        foreach (var row in e.OldItems?.OfType<TransmitRow>() ?? [])
+            row.PropertyChanged -= OnRowPropertyChanged;
+        foreach (var row in e.NewItems?.OfType<TransmitRow>() ?? [])
+            row.PropertyChanged += OnRowPropertyChanged;
+        NotifyCommands();
+    }
+
+    private void OnRowPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (sender is not TransmitRow row) return;
+
+        // 周期决定「开始周期」是否可用；结构字段变化也要让命令重新求值。
+        if (e.PropertyName is nameof(TransmitRow.PeriodMs)
+            or nameof(TransmitRow.Kind)
+            or nameof(TransmitRow.Channel))
+        {
+            NotifyCommands();
+        }
+
+        if (e.PropertyName == nameof(TransmitRow.DbcMessageName))
+            RebindDbcMessage(row);
+    }
+
+    /// <summary>选中 DBC 消息后按 DBC 定义重建信号行（spec §6.3）。</summary>
+    private void RebindDbcMessage(TransmitRow row)
+    {
+        if (row.Kind != TransmitRowKind.Dbc) return;
+        var message = AvailableDbcMessages
+            .FirstOrDefault(m => string.Equals(m.Name, row.DbcMessageName, StringComparison.Ordinal));
+        if (message is null) return;
+        if (row.SignalValues.Count == message.Signals.Count
+            && row.SignalValues.Select(s => s.Name)
+                .SequenceEqual(message.Signals.Select(s => s.Name), StringComparer.Ordinal))
+        {
+            return; // 已是这份消息的信号表，避免把用户填的值清掉
+        }
+        row.SetDbcMessage(message);
+    }
+
+    partial void OnSelectedRowChanged(TransmitRow? value) => NotifyCommands();
 
     partial void OnIsRunningChanged(bool value) => OnPropertyChanged(nameof(IsBusy));
 
@@ -132,6 +181,8 @@ public sealed partial class TransmitViewModel : ObservableObject, IDisposable, M
     public void Dispose()
     {
         _pollTimer.Stop();
+        Rows.CollectionChanged -= OnRowsCollectionChanged;
+        foreach (var row in Rows) row.PropertyChanged -= OnRowPropertyChanged;
         _executor.RowCompleted -= OnRowCompleted;
         _executor.BusyStateChanged -= OnBusyStateChanged;
         _dbc.DbcLoaded -= OnDbcLoaded;

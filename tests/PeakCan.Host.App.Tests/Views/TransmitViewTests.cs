@@ -26,6 +26,19 @@ public sealed class TransmitViewTests
     }
 
     [Fact]
+    public void Channel_Bindings_Match_ChannelId_And_Structure_Locks_While_Busy()
+    {
+        // 默认通道用 ChannelId（SelectedValuePath=Channel.Id 的类型），不是 ushort。
+        Xaml.Should().Contain("SelectedValue=\"{Binding DefaultChannelId");
+        // 行通道列只读；行详情里提供通道编辑器。
+        Xaml.Should().Contain("SelectedValue=\"{Binding Channel,");
+        // 结构字段运行中锁定（类型/周期/通道/消息/ID/标志位），值字段不锁。
+        Xaml.Should().Contain("IsEnabled=\"{Binding DataContext.IsBusy");
+        // 行通道与 ID 列只读，编辑走行详情。
+        Xaml.Should().Contain("IsReadOnly=\"True\"");
+    }
+
+    [Fact]
     public void Does_Not_Contain_Retired_Panels()
     {
         Xaml.Should().NotContain("批量发送");

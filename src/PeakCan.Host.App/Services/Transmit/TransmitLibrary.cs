@@ -96,7 +96,18 @@ public sealed class TransmitLibrary
             var (migrated, migration) = TransmitLibraryMigration.Migrate(
                 _legacySendPath, _legacySequencePath);
             report = migration;
-            if (migrated.Count > 0) WriteAll(migrated);
+            if (migrated.Count > 0)
+            {
+                try { WriteAll(migrated); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // 迁移结果读到了但写不出去：本次仍可用，但要明确告知下次打开还会重新迁移。
+                    report = migration with
+                    {
+                        Warnings = [.. migration.Warnings, $"发送配置库写入失败：{ex.Message}"],
+                    };
+                }
+            }
             return migrated;
         }
     }
@@ -135,10 +146,11 @@ public sealed class TransmitLibrary
             var file = JsonSerializer.Deserialize<LibraryFile>(File.ReadAllText(_path));
             return file?.Configs ?? new List<SavedTransmitConfig>();
         }
-        catch (JsonException ex)
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
         {
-            // 损坏的库按空处理，但必须上报：静默返回空会让用户以为配置被清空。
-            warning = $"发送配置库损坏，已忽略：{ex.Message}";
+            // 损坏或读不了都按空处理，但必须上报：静默返回空会让用户以为配置被清空，
+            // 直接抛出则会让 TransmitViewModel 构造失败、整个应用起不来。
+            warning = $"发送配置库损坏或无法读取，已忽略：{ex.Message}";
             return new List<SavedTransmitConfig>();
         }
     }

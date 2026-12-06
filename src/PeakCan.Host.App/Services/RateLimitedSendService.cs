@@ -127,6 +127,23 @@ internal sealed partial class RateLimitedSendService : SendService
     public override void SetChannels(IReadOnlyDictionary<ChannelId, ICanChannel>? channels)
         => _inner.SetChannels(channels);
 
+    /// <summary>
+    /// 必须问内层：装饰器自己那份快照从未被写入，读基类实现会恒为 false，
+    /// 让「每行通道」在生产接线下永远不可用。
+    /// </summary>
+    public override bool IsChannelAvailable(ChannelId channelId)
+        => _inner.IsChannelAvailable(channelId);
+
+    public override ValueTask<Result<Unit>> SendAsyncStrict(
+        CanFrame frame, ChannelId channelId, CancellationToken ct = default)
+    {
+        if (!TryAcquireToken(frame))
+            return ValueTask.FromResult(Result<Unit>.Fail(
+                ErrorCode.HardwareBusy,
+                $"rate limit ({_maxFramesPerSecond} fps); frame 0x{frame.Id.Raw:X} rejected"));
+        return _inner.SendAsyncStrict(frame, channelId, ct);
+    }
+
     public override ValueTask<Result<Unit>> SendAsync(CanFrame frame, CancellationToken ct = default)
     {
         if (!TryAcquireToken(frame))
