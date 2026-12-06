@@ -130,15 +130,3 @@ public sealed partial class MultiFrameSequenceRow : ObservableObject
         return bytes;
     }
 }
-
-/// <summary>
-/// v2.1.1 PATCH: one (signal name, engineering value) pair in a
-/// <see cref="MultiFrameSequenceRow.DbcSignalValues"/> collection.
-/// Observable so the DataGrid's two-way binding keeps the value
-/// up to date as the user types.
-/// </summary>
-public sealed partial class DbcSignalValue : ObservableObject
-{
-    [ObservableProperty] private string _name = "";
-    [ObservableProperty] private double? _value;
-}
