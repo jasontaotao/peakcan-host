@@ -897,6 +897,9 @@ public sealed partial class UdsLogAnalysisViewModel : ObservableObject, IUdsOffl
         ArgumentNullException.ThrowIfNull(address);
         ArgumentException.ThrowIfNullOrWhiteSpace(sourceFingerprint);
 
+        // 新的恢复应用会重新决定资源是否可用；先清掉上一轮的未恢复标记。
+        IsRestoreUnresolved = false;
+
         // 忙时不改写输入，避免在途分析用错地址 / 覆盖其状态。
         if (IsBusy) return null;
 
@@ -913,6 +916,7 @@ public sealed partial class UdsLogAnalysisViewModel : ObservableObject, IUdsOffl
         // 只保留配置并给出可见状态（9e §3.3）。
         if (!allowAnalysis)
         {
+            IsRestoreUnresolved = true;
             Status = "离线日志资源未恢复（文件缺失或内容已变化），未重新分析";
             return null;
         }
@@ -935,6 +939,12 @@ public sealed partial class UdsLogAnalysisViewModel : ObservableObject, IUdsOffl
 
     /// <summary>恢复分析尚未完成（保存时用于保留原视图配置，9e C2）。</summary>
     internal bool IsRestorePending => PendingRestoreAnalysis is { IsCompleted: false };
+
+    /// <summary>
+    /// 最近一次恢复应用判定资源未恢复（文件缺失/内容变化未决策）。保存时必须保留配置，
+    /// 用户主动分析会清除该标记（9e C1/C2）。
+    /// </summary>
+    internal bool IsRestoreUnresolved { get; private set; }
 
     /// <summary>
     /// 9e：报告就是可捕获的 live 源。身份用指纹，路径用报告冻结的绝对路径；
@@ -984,6 +994,9 @@ public sealed partial class UdsLogAnalysisViewModel : ObservableObject, IUdsOffl
             Status = "未选择文件";
             return;
         }
+
+        // 用户主动分析即重新决定资源状态：旧恢复结果不再代表当前视图。
+        IsRestoreUnresolved = false;
 
         _cts?.Cancel();
         var generation = ++_analysisGeneration;

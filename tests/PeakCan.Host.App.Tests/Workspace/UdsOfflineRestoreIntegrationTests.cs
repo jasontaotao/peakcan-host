@@ -299,6 +299,38 @@ public sealed class UdsOfflineRestoreIntegrationTests
     }
 
     [Fact]
+    public void Capture_Preserves_Config_After_Unresolved_Apply()
+    {
+        var loader = new CountingLoader(UdsOfflineFixtures.FingerprintA);
+        var vm = NewVm(loader);
+        var file = ExistingFile();
+        var codec = NewCodec(vm);
+
+        codec.Apply(
+            "uds.logAnalysis",
+            UdsState(file, UdsOfflineFixtures.FingerprintA, unresolved: true),
+            WorkspaceViewStateContext.Empty);
+        vm.IsRestoreUnresolved.Should().BeTrue("unresolved 应用必须留下可见的恢复状态");
+
+        var original = new JsonObject
+        {
+            ["udsOffline"] = new JsonObject
+            {
+                ["filePath"] = file,
+                ["sourceFingerprint"] = UdsOfflineFixtures.FingerprintA,
+            },
+        };
+
+        var captured = codec.Capture(
+            "uds.logAnalysis", original, WorkspaceViewStateContext.Empty);
+
+        captured["udsOffline"].Should().NotBeNull(
+            "资源未恢复时配置是下一次恢复的唯一入口，保存不得删除");
+        captured["udsOffline"]!["filePath"]!.GetValue<string>().Should().Be(file);
+        loader.Calls.Should().Be(0);
+    }
+
+    [Fact]
     public void ShouldRetainUdsOfflineOriginal_When_No_Live_Uds_Source()
     {
         var document = DocumentWithUdsState(

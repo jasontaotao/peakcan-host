@@ -30,8 +30,10 @@ public sealed class UdsLogAnalysisWorkspaceCodec(
         if (vm?.Report is not { IsPartial: false } report
             || string.IsNullOrWhiteSpace(report.SourcePath))
         {
-            // 恢复分析在途时 Report 为 null；那不是用户删除配置，保存必须保留原引用。
-            if (vm?.IsRestorePending == true && state.ContainsKey(ConfigKey))
+            // 恢复分析在途或资源未恢复时 Report 为 null；那不是用户删除配置，
+            // 保存必须保留原引用。
+            if ((vm?.IsRestorePending == true || vm?.IsRestoreUnresolved == true)
+                && state.ContainsKey(ConfigKey))
                 return state;
             // 没有报告就没有可恢复的配置：清掉旧配置，未知字段保留。
             state.Remove(ConfigKey);
