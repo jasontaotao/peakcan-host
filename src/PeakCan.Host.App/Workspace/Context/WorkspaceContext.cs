@@ -75,6 +75,21 @@ public sealed class WorkspaceContext
         SelectedEvidenceChanged?.Invoke(null);
     }
 
+    /// <summary>
+    /// 仅当当前证据就是 <paramref name="ownerPublished"/> 这个实例时清空。
+    /// <para>
+    /// <b>用引用相等，不用 SourceId、也不用 record 的值相等：</b>Trace 与 Signal
+    /// 共用同一个实时会话 SourceId；值相等还会把「另一视图发布的同坐标证据」当成
+    /// 自己的。只有发布出去的那个实例才是所有权凭证。
+    /// </para>
+    /// </summary>
+    public void ClearSelectedEvidenceIfOwned(EvidenceRef? ownerPublished)
+    {
+        if (ownerPublished is null) return;
+        if (!ReferenceEquals(SelectedEvidence, ownerPublished)) return;
+        ClearSelectedEvidence();
+    }
+
     /// <summary>上报一次帧级/行级定位失败。不写 unresolved。</summary>
     public void ReportLocateFailure(string reason)
     {

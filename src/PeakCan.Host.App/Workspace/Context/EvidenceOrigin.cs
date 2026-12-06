@@ -15,4 +15,7 @@ public enum EvidenceOrigin
 
     /// <summary>UDS 事务证据：带完整响应帧身份（四项），定位到 Trace 里的那一行。</summary>
     Uds,
+
+    /// <summary>离线 UDS 事务证据：定位到 UDS 离线分析页的事务行，不进实时 Trace。</summary>
+    UdsOffline,
 }

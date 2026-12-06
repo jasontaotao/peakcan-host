@@ -12,6 +12,10 @@ namespace PeakCan.Host.App.Workspace.Context;
 /// <param name="MessageName">Signal 侧证据的 DBC 消息名。</param>
 /// <param name="SignalName">Signal 侧证据的信号名。</param>
 /// <param name="Origin">证据来自哪一侧。默认 <see cref="EvidenceOrigin.Trace"/> 保证既有构造点零改动。</param>
+/// <param name="TransactionIndex">
+/// 离线 UDS 事务序号；只做一致性校验与多候选消歧，不是定位主键（主键是帧坐标）。
+/// 追加在最后，既有构造点源码兼容。
+/// </param>
 public sealed record EvidenceRef(
     string SourceId,
     ushort ChannelHandle,
@@ -21,4 +25,5 @@ public sealed record EvidenceRef(
     bool? FrameIsExtended = null,
     string? MessageName = null,
     string? SignalName = null,
-    EvidenceOrigin Origin = EvidenceOrigin.Trace);
+    EvidenceOrigin Origin = EvidenceOrigin.Trace,
+    int? TransactionIndex = null);

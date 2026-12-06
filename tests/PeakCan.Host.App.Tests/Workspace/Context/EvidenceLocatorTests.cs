@@ -704,10 +704,12 @@ public class EvidenceLocatorTests
     }
 
     [Fact]
-    public void The_Three_Origins_Are_Distinct()
+    public void The_Four_Origins_Are_Distinct()
     {
+        // 9d 增加 UdsOffline：枚举是定位器分派的唯一依据，新增来源必须显式进守卫，
+        // 不能靠 default 分支兜底而不自知。
         Enum.GetValues<EvidenceOrigin>().Should().BeEquivalentTo(
-            [EvidenceOrigin.Trace, EvidenceOrigin.Signal, EvidenceOrigin.Uds]);
+            [EvidenceOrigin.Trace, EvidenceOrigin.Signal, EvidenceOrigin.Uds, EvidenceOrigin.UdsOffline]);
     }
 
     // ============ 4d §4.7：按 Origin 分派 ============

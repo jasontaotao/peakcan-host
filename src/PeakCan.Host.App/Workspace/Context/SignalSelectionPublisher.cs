@@ -13,6 +13,8 @@ public sealed class SignalSelectionPublisher : IDisposable
     private readonly SignalViewModel _vm;
     private readonly EvidenceSourceIdProvider _sourceId;
     private readonly string _viewInstanceId;
+    /// <summary>本发布者最后一次真正写入 context 的证据实例（所有权凭证）。</summary>
+    private EvidenceRef? _lastPublished;
     /// <summary>是否已释放（测试探针：移除视图后发布者必须停止广播）。</summary>
     internal bool IsDisposed { get; private set; }
 
@@ -35,7 +37,7 @@ public sealed class SignalSelectionPublisher : IDisposable
         // 选中，静默跳过会让 context 留着旧证据。
         if (_vm.SelectedSignalKey is not { } key)
         {
-            _context.ClearSelectedEvidence();
+            _context.ClearSelectedEvidenceIfOwned(_lastPublished);
             return;
         }
 
@@ -52,7 +54,7 @@ public sealed class SignalSelectionPublisher : IDisposable
         }
 
         _context.ClearLocateFailure();
-        _context.PublishSignalEvidence(new EvidenceRef(
+        var evidence = new EvidenceRef(
             _sourceId.Current,
             row.ChannelHandle,
             row.TimestampMicroseconds,
@@ -62,7 +64,12 @@ public sealed class SignalSelectionPublisher : IDisposable
             MessageName: key.Message,
             SignalName: key.Signal,
             // 显式标信号侧：默认值 Trace 会让定位器走「帧 → 信号」，方向反了。
-            Origin: EvidenceOrigin.Signal));
+            Origin: EvidenceOrigin.Signal);
+        _context.PublishSignalEvidence(evidence);
+        // 只有真正写入 context 的那次发布才算「我发布的」：定位器抑制期间的
+        // 回环发布不能覆盖所有权，否则之后清空会拿一个 context 从未持有的实例去比。
+        if (ReferenceEquals(_context.SelectedEvidence, evidence))
+            _lastPublished = evidence;
     }
 
     public void Dispose()
