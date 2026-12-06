@@ -3,7 +3,7 @@
   "entries": [
     {
       "oldEntryId": "click:OnExit",
-      "sourceEvidence": "AppShell.xaml:86",
+      "sourceEvidence": "AppShell.xaml:84",
       "entryKind": "menu",
       "newLocation": "command:exit",
       "ownerSpec": "total",
@@ -13,7 +13,7 @@
     },
     {
       "oldEntryId": "cmd:ActivateCommand",
-      "sourceEvidence": "AppShell.xaml:169",
+      "sourceEvidence": "AppShell.xaml:164",
       "entryKind": "menu",
       "newLocation": "command:window-activate",
       "ownerSpec": "total",
@@ -23,7 +23,7 @@
     },
     {
       "oldEntryId": "cmd:ClearRecentSessions",
-      "sourceEvidence": "AppShell.xaml:84",
+      "sourceEvidence": "AppShell.xaml:82",
       "entryKind": "menu",
       "newLocation": "command:clear-recent",
       "ownerSpec": "total",
@@ -33,7 +33,7 @@
     },
     {
       "oldEntryId": "cmd:Connect",
-      "sourceEvidence": "AppShell.xaml:197",
+      "sourceEvidence": "AppShell.xaml:192",
       "entryKind": "toolbar",
       "newLocation": "command:connect",
       "ownerSpec": "total",
@@ -43,7 +43,7 @@
     },
     {
       "oldEntryId": "cmd:Disconnect",
-      "sourceEvidence": "AppShell.xaml:232",
+      "sourceEvidence": "AppShell.xaml:227",
       "entryKind": "toolbar",
       "newLocation": "command:disconnect",
       "ownerSpec": "total",
@@ -64,7 +64,7 @@
     },
     {
       "oldEntryId": "cmd:NewScript",
-      "sourceEvidence": "AppShell.xaml:69",
+      "sourceEvidence": "AppShell.xaml:67",
       "entryKind": "menu",
       "newLocation": "command:new-script",
       "ownerSpec": "total",
@@ -74,7 +74,7 @@
     },
     {
       "oldEntryId": "cmd:OpenConnectionSettings",
-      "sourceEvidence": "AppShell.xaml:178",
+      "sourceEvidence": "AppShell.xaml:141",
       "entryKind": "toolbar",
       "newLocation": "modal:connection",
       "ownerSpec": "total",
@@ -84,27 +84,29 @@
     },
     {
       "oldEntryId": "cmd:OpenDbc",
-      "sourceEvidence": "AppShell.xaml:64",
+      "sourceEvidence": "AppShell.xaml（旧菜单项已删除）",
       "entryKind": "menu",
-      "newLocation": "command:open-dbc",
+      "newLocation": "view:dbc",
       "ownerSpec": "total",
-      "verification": "AppShellViewModelTests",
-      "currentLocation": "command:open-dbc",
-      "migrationStatus": "migrated"
+      "verification": "AppShellViewLayoutTests",
+      "currentLocation": "view:dbc",
+      "migrationStatus": "migrated",
+      "sourceRetired": true
     },
     {
       "oldEntryId": "cmd:OpenMultiFrame",
-      "sourceEvidence": "AppShell.xaml:159",
+      "sourceEvidence": "AppShell.xaml（旧菜单项已删除）",
       "entryKind": "menu",
       "newLocation": "view:multiframe",
       "ownerSpec": "total",
       "verification": "AppShellViewModelTests.OpenMultiFrameCommand_Activates_The_MultiFrame_View",
       "currentLocation": "view:multiframe",
-      "migrationStatus": "migrated"
+      "migrationStatus": "migrated",
+      "sourceRetired": true
     },
     {
       "oldEntryId": "cmd:OpenRecentSessionCommand",
-      "sourceEvidence": "AppShell.xaml:77",
+      "sourceEvidence": "AppShell.xaml:75",
       "entryKind": "menu",
       "newLocation": "command:open-recent-session",
       "ownerSpec": "total",
@@ -114,7 +116,7 @@
     },
     {
       "oldEntryId": "cmd:OpenSecOcSettings",
-      "sourceEvidence": "AppShell.xaml:187",
+      "sourceEvidence": "AppShell.xaml:142",
       "entryKind": "toolbar",
       "newLocation": "modal:secoc",
       "ownerSpec": "total",
@@ -124,7 +126,7 @@
     },
     {
       "oldEntryId": "cmd:OpenSession",
-      "sourceEvidence": "AppShell.xaml:66",
+      "sourceEvidence": "AppShell.xaml:64",
       "entryKind": "menu",
       "newLocation": "command:open-session",
       "ownerSpec": "total",
@@ -134,7 +136,7 @@
     },
     {
       "oldEntryId": "cmd:SaveCurrent",
-      "sourceEvidence": "AppShell.xaml:70",
+      "sourceEvidence": "AppShell.xaml:68",
       "entryKind": "menu",
       "newLocation": "command:save-current",
       "ownerSpec": "total",
@@ -144,7 +146,7 @@
     },
     {
       "oldEntryId": "cmd:SaveScriptAs",
-      "sourceEvidence": "AppShell.xaml:71",
+      "sourceEvidence": "AppShell.xaml:69",
       "entryKind": "menu",
       "newLocation": "command:save-script-as",
       "ownerSpec": "total",
@@ -154,7 +156,7 @@
     },
     {
       "oldEntryId": "cmd:SaveSession",
-      "sourceEvidence": "AppShell.xaml:73",
+      "sourceEvidence": "AppShell.xaml:71",
       "entryKind": "menu",
       "newLocation": "command:save-session",
       "ownerSpec": "total",
@@ -164,67 +166,73 @@
     },
     {
       "oldEntryId": "cmd:ShowBenchPanel",
-      "sourceEvidence": "AppShell.xaml:137",
+      "sourceEvidence": "AppShell.xaml（旧菜单项已删除）",
       "entryKind": "menu",
       "newLocation": "view:bench",
       "ownerSpec": "total",
       "verification": "AppShellViewModelTests.ShowBenchPanelCommand_Activates_The_Bench_View",
       "currentLocation": "view:bench",
-      "migrationStatus": "migrated"
+      "migrationStatus": "migrated",
+      "sourceRetired": true
     },
     {
       "oldEntryId": "cmd:ShowDbc",
-      "sourceEvidence": "AppShell.xaml:116",
+      "sourceEvidence": "AppShell.xaml（旧菜单项已删除）",
       "entryKind": "menu",
       "newLocation": "view:dbc",
       "ownerSpec": "total",
       "verification": "AppShellViewLayoutTests",
       "currentLocation": "view:dbc",
-      "migrationStatus": "migrated"
+      "migrationStatus": "migrated",
+      "sourceRetired": true
     },
     {
       "oldEntryId": "cmd:ShowEcuScriptEditor",
-      "sourceEvidence": "AppShell.xaml:158",
+      "sourceEvidence": "AppShell.xaml（旧菜单项已删除）",
       "entryKind": "menu",
       "newLocation": "view:ecu.editor",
       "ownerSpec": "total",
       "verification": "AppShellViewModelTests.ShowEcuScriptEditorCommand_Activates_The_Ecu_Editor_View",
       "currentLocation": "view:ecu.editor",
-      "migrationStatus": "migrated"
+      "migrationStatus": "migrated",
+      "sourceRetired": true
     },
     {
       "oldEntryId": "cmd:ShowAiView",
-      "sourceEvidence": "AppShell.xaml:135",
+      "sourceEvidence": "AppShell.xaml（旧菜单项已删除）",
       "entryKind": "menu",
       "newLocation": "view:ai",
       "ownerSpec": "traceviewer-nm-ai",
       "verification": "AiViewRegistrationTests",
       "currentLocation": "view:ai",
-      "migrationStatus": "migrated"
+      "migrationStatus": "migrated",
+      "sourceRetired": true
     },
     {
       "oldEntryId": "cmd:ShowHil",
-      "sourceEvidence": "AppShell.xaml:136",
+      "sourceEvidence": "AppShell.xaml（旧菜单项已删除）",
       "entryKind": "menu",
       "newLocation": "view:hil",
       "ownerSpec": "total",
       "verification": "AppShellViewModelTests.ShowHilCommand_Activates_The_Hil_View",
       "currentLocation": "view:hil",
-      "migrationStatus": "migrated"
+      "migrationStatus": "migrated",
+      "sourceRetired": true
     },
     {
       "oldEntryId": "cmd:ShowReplay",
-      "sourceEvidence": "AppShell.xaml:143",
+      "sourceEvidence": "AppShell.xaml（旧菜单项已删除）",
       "entryKind": "menu",
       "newLocation": "view:replay",
       "ownerSpec": "total",
       "verification": "AppShellViewLayoutTests",
       "currentLocation": "view:replay",
-      "migrationStatus": "migrated"
+      "migrationStatus": "migrated",
+      "sourceRetired": true
     },
     {
       "oldEntryId": "cmd:AddTraceInstance",
-      "sourceEvidence": "AppShell.xaml:139",
+      "sourceEvidence": "AppShell.xaml:111",
       "entryKind": "menu",
       "newLocation": "view:trace",
       "ownerSpec": "trace-replay-signal",
@@ -234,7 +242,7 @@
     },
     {
       "oldEntryId": "cmd:RemoveActiveTraceInstance",
-      "sourceEvidence": "AppShell.xaml:140",
+      "sourceEvidence": "AppShell.xaml:112",
       "entryKind": "menu",
       "newLocation": "view:trace",
       "ownerSpec": "trace-replay-signal",
@@ -244,27 +252,29 @@
     },
     {
       "oldEntryId": "cmd:ShowScript",
-      "sourceEvidence": "AppShell.xaml:145",
+      "sourceEvidence": "AppShell.xaml（旧菜单项已删除）",
       "entryKind": "menu",
       "newLocation": "view:script",
       "ownerSpec": "total",
       "verification": "AppShellShortcutTests",
       "currentLocation": "view:script",
-      "migrationStatus": "migrated"
+      "migrationStatus": "migrated",
+      "sourceRetired": true
     },
     {
       "oldEntryId": "cmd:ShowSend",
-      "sourceEvidence": "AppShell.xaml:117",
+      "sourceEvidence": "AppShell.xaml（旧菜单项已删除）",
       "entryKind": "menu",
       "newLocation": "view:send",
       "ownerSpec": "total",
       "verification": "AppShellViewModelTests",
       "currentLocation": "view:send",
-      "migrationStatus": "migrated"
+      "migrationStatus": "migrated",
+      "sourceRetired": true
     },
     {
       "oldEntryId": "cmd:ShowSignals",
-      "sourceEvidence": "AppShell.xaml:118",
+      "sourceEvidence": "AppShell.xaml:116",
       "entryKind": "menu",
       "newLocation": "view:signal.data",
       "ownerSpec": "total",
@@ -274,47 +284,71 @@
     },
     {
       "oldEntryId": "cmd:ShowSignalGraphics",
-      "sourceEvidence": "AppShell.xaml:120",
+      "sourceEvidence": "AppShell.xaml（旧菜单项已删除）",
       "entryKind": "menu",
       "newLocation": "view:signal.graphics",
       "ownerSpec": "total",
       "verification": "AppShellViewModelTests",
       "currentLocation": "view:signal.graphics",
-      "migrationStatus": "migrated"
+      "migrationStatus": "migrated",
+      "sourceRetired": true
+    },
+    {
+      "oldEntryId": "cmd:OpenLogDirectory",
+      "sourceEvidence": "AppShell.xaml:144",
+      "entryKind": "menu",
+      "newLocation": "command:OpenLogDirectory",
+      "ownerSpec": "total",
+      "verification": "AppShellMenuActionTests.OpenLogDirectory_Reports_Missing_Directory_Without_Throwing",
+      "currentLocation": "command:OpenLogDirectory",
+      "migrationStatus": "new"
+    },
+    {
+      "oldEntryId": "cmd:OpenViewCommand",
+      "sourceEvidence": "AppShell.xaml:130",
+      "entryKind": "menu",
+      "newLocation": "command:OpenViewCommand",
+      "ownerSpec": "total",
+      "verification": "AppShellViewMenuTests.OpenView_Activates_Floating_View_By_Id",
+      "currentLocation": "command:OpenViewCommand",
+      "migrationStatus": "new"
     },
     {
       "oldEntryId": "cmd:ShowStats",
-      "sourceEvidence": "AppShell.xaml:121",
+      "sourceEvidence": "AppShell.xaml（旧菜单项已删除）",
       "entryKind": "menu",
       "newLocation": "view:stats",
       "ownerSpec": "total",
-      "verification": "AppShellViewModelTests",
+      "verification": "AppShellViewLayoutTests",
       "currentLocation": "view:stats",
-      "migrationStatus": "migrated"
+      "migrationStatus": "migrated",
+      "sourceRetired": true
     },
     {
       "oldEntryId": "cmd:ShowTrace",
-      "sourceEvidence": "AppShell.xaml:115",
+      "sourceEvidence": "AppShell.xaml（旧菜单项已删除）",
       "entryKind": "menu",
       "newLocation": "view:trace",
       "ownerSpec": "total",
       "verification": "AppShellViewLayoutTests",
       "currentLocation": "view:trace",
-      "migrationStatus": "migrated"
+      "migrationStatus": "migrated",
+      "sourceRetired": true
     },
     {
       "oldEntryId": "cmd:ShowTraceViewer",
-      "sourceEvidence": "AppShell.xaml:157",
+      "sourceEvidence": "AppShell.xaml（旧菜单项已删除）",
       "entryKind": "menu",
       "newLocation": "view:traceviewer",
       "ownerSpec": "total",
       "verification": "AppShellViewModelTests.ShowTraceViewerCommand_Activates_The_TraceViewer_View",
       "currentLocation": "view:traceviewer",
-      "migrationStatus": "migrated"
+      "migrationStatus": "migrated",
+      "sourceRetired": true
     },
     {
       "oldEntryId": "cmd:ShowUds",
-      "sourceEvidence": "AppShell.xaml:127",
+      "sourceEvidence": "AppShell.xaml:115",
       "entryKind": "menu",
       "newLocation": "view:uds.session",
       "ownerSpec": "total",
@@ -324,17 +358,18 @@
     },
     {
       "oldEntryId": "cmd:ShowXcp",
-      "sourceEvidence": "AppShell.xaml:146",
+      "sourceEvidence": "AppShell.xaml（旧菜单项已删除）",
       "entryKind": "menu",
       "newLocation": "view:xcp.realtime",
       "ownerSpec": "total",
-      "verification": "AppShellShortcutTests",
+      "verification": "AppShellViewLayoutTests",
       "currentLocation": "view:xcp.realtime",
-      "migrationStatus": "migrated"
+      "migrationStatus": "migrated",
+      "sourceRetired": true
     },
     {
       "oldEntryId": "cmd:ToggleRecordingPanel",
-      "sourceEvidence": "AppShell.xaml:123",
+      "sourceEvidence": "AppShell.xaml:241",
       "entryKind": "menu",
       "newLocation": "view:record#toggle",
       "ownerSpec": "total",
@@ -534,7 +569,7 @@
     },
     {
       "oldEntryId": "pref:IsCompactTables",
-      "sourceEvidence": "AppShell.xaml:155",
+      "sourceEvidence": "AppShell.xaml:153",
       "entryKind": "menu",
       "newLocation": "pref:compact-tables",
       "ownerSpec": "total",
@@ -544,7 +579,7 @@
     },
     {
       "oldEntryId": "pref:ShowDbcTab",
-      "sourceEvidence": "AppShell.xaml:151",
+      "sourceEvidence": "AppShell.xaml:149",
       "entryKind": "menu",
       "newLocation": "pref:visible-main-tabs",
       "ownerSpec": "total",
@@ -554,16 +589,6 @@
     },
     {
       "oldEntryId": "pref:ShowReplayTab",
-      "sourceEvidence": "AppShell.xaml:152",
-      "entryKind": "menu",
-      "newLocation": "pref:visible-main-tabs",
-      "ownerSpec": "total",
-      "verification": "AppShellViewLayoutTests",
-      "currentLocation": "pref:visible-main-tabs",
-      "migrationStatus": "migrated"
-    },
-    {
-      "oldEntryId": "pref:ShowTraceTab",
       "sourceEvidence": "AppShell.xaml:150",
       "entryKind": "menu",
       "newLocation": "pref:visible-main-tabs",
@@ -573,8 +598,18 @@
       "migrationStatus": "migrated"
     },
     {
+      "oldEntryId": "pref:ShowTraceTab",
+      "sourceEvidence": "AppShell.xaml:148",
+      "entryKind": "menu",
+      "newLocation": "pref:visible-main-tabs",
+      "ownerSpec": "total",
+      "verification": "AppShellViewLayoutTests",
+      "currentLocation": "pref:visible-main-tabs",
+      "migrationStatus": "migrated"
+    },
+    {
       "oldEntryId": "pref:ShowXcpTab",
-      "sourceEvidence": "AppShell.xaml:153",
+      "sourceEvidence": "AppShell.xaml:151",
       "entryKind": "menu",
       "newLocation": "pref:visible-main-tabs",
       "ownerSpec": "total",
@@ -780,7 +815,7 @@
     },
     {
       "oldEntryId": "cmd:StartMeasurement",
-      "sourceEvidence": "AppShell.xaml:235",
+      "sourceEvidence": "AppShell.xaml:230",
       "entryKind": "toolbar",
       "newLocation": "command:start-measurement",
       "ownerSpec": "total",
@@ -790,7 +825,7 @@
     },
     {
       "oldEntryId": "cmd:StopMeasurement",
-      "sourceEvidence": "AppShell.xaml:238",
+      "sourceEvidence": "AppShell.xaml:233",
       "entryKind": "toolbar",
       "newLocation": "command:stop-measurement",
       "ownerSpec": "total",
@@ -800,7 +835,7 @@
     },
     {
       "oldEntryId": "cmd:CloseActiveView",
-      "sourceEvidence": "AppShell.xaml:142",
+      "sourceEvidence": "AppShell.xaml:113",
       "entryKind": "menu",
       "newLocation": "command:close-active-view",
       "ownerSpec": "total",
@@ -810,33 +845,36 @@
     },
     {
       "oldEntryId": "cmd:ShowUdsRoutine",
-      "sourceEvidence": "AppShell.xaml:130",
+      "sourceEvidence": "AppShell.xaml（旧菜单项已删除）",
       "entryKind": "menu",
       "newLocation": "view:uds.routine",
       "ownerSpec": "uds",
       "verification": "AppShellViewModelUdsTests",
       "currentLocation": "view:uds.routine",
-      "migrationStatus": "migrated"
+      "migrationStatus": "migrated",
+      "sourceRetired": true
     },
     {
       "oldEntryId": "cmd:ShowUdsFlash",
-      "sourceEvidence": "AppShell.xaml:131",
+      "sourceEvidence": "AppShell.xaml（旧菜单项已删除）",
       "entryKind": "menu",
       "newLocation": "view:uds.flash",
       "ownerSpec": "uds",
       "verification": "AppShellViewModelUdsTests",
       "currentLocation": "view:uds.flash",
-      "migrationStatus": "migrated"
+      "migrationStatus": "migrated",
+      "sourceRetired": true
     },
     {
       "oldEntryId": "cmd:ShowUdsLogAnalysis",
-      "sourceEvidence": "AppShell.xaml:132",
+      "sourceEvidence": "AppShell.xaml（旧菜单项已删除）",
       "entryKind": "menu",
       "newLocation": "view:uds.logAnalysis",
       "ownerSpec": "uds",
       "verification": "AppShellViewModelUdsTests",
       "currentLocation": "view:uds.logAnalysis",
-      "migrationStatus": "migrated"
+      "migrationStatus": "migrated",
+      "sourceRetired": true
     },
     {
       "oldEntryId": "nested:Uds.TabDid",
@@ -895,7 +933,7 @@
     },
     {
       "oldEntryId": "cmd:NewWorkspace",
-      "sourceEvidence": "AppShell.xaml:91",
+      "sourceEvidence": "AppShell.xaml:89",
       "entryKind": "menu",
       "newLocation": "command:NewWorkspace",
       "ownerSpec": "total",
@@ -905,7 +943,7 @@
     },
     {
       "oldEntryId": "cmd:OpenWorkspace",
-      "sourceEvidence": "AppShell.xaml:92",
+      "sourceEvidence": "AppShell.xaml:90",
       "entryKind": "menu",
       "newLocation": "command:OpenWorkspace",
       "ownerSpec": "total",
@@ -915,7 +953,7 @@
     },
     {
       "oldEntryId": "cmd:SaveWorkspace",
-      "sourceEvidence": "AppShell.xaml:93",
+      "sourceEvidence": "AppShell.xaml:91",
       "entryKind": "menu",
       "newLocation": "command:SaveWorkspace",
       "ownerSpec": "total",
@@ -925,7 +963,7 @@
     },
     {
       "oldEntryId": "cmd:SaveWorkspaceAs",
-      "sourceEvidence": "AppShell.xaml:94",
+      "sourceEvidence": "AppShell.xaml:92",
       "entryKind": "menu",
       "newLocation": "command:SaveWorkspaceAs",
       "ownerSpec": "total",
@@ -935,7 +973,7 @@
     },
     {
       "oldEntryId": "cmd:OpenRecentWorkspaceCommand",
-      "sourceEvidence": "AppShell.xaml:100",
+      "sourceEvidence": "AppShell.xaml:98",
       "entryKind": "menu",
       "newLocation": "command:OpenRecentWorkspace",
       "ownerSpec": "total",
@@ -945,7 +983,7 @@
     },
     {
       "oldEntryId": "cmd:ClearRecentWorkspaces",
-      "sourceEvidence": "AppShell.xaml:107",
+      "sourceEvidence": "AppShell.xaml:105",
       "entryKind": "menu",
       "newLocation": "command:ClearRecentWorkspaces",
       "ownerSpec": "total",
@@ -955,7 +993,7 @@
     },
     {
       "oldEntryId": "cmd:ResetLayout",
-      "sourceEvidence": "AppShell.xaml:109",
+      "sourceEvidence": "AppShell.xaml:107",
       "entryKind": "menu",
       "newLocation": "command:ResetLayout",
       "ownerSpec": "total",
@@ -965,7 +1003,7 @@
     },
     {
       "oldEntryId": "cmd:RestoreFactoryLayout",
-      "sourceEvidence": "AppShell.xaml:110",
+      "sourceEvidence": "AppShell.xaml:108",
       "entryKind": "menu",
       "newLocation": "command:RestoreFactoryLayout",
       "ownerSpec": "total",

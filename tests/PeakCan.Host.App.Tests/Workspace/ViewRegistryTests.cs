@@ -374,6 +374,54 @@ public sealed class ViewRegistryTests
             "工厂必须复用壳创建的当前 VM，不得 new 第二个");
     }
 
+    [Fact]
+    public void Production_Catalog_Labels_Every_View_With_A_Known_Menu_Group()
+    {
+        using var bench = new BenchPanelHarness();
+        var registry = WorkspaceViewCatalog.Build(
+            AppShellViewModelTests.NewVm(xcpVm: new XcpViewModel(), benchVm: bench.Vm),
+            aiVm: AppShellViewModelTests.NewAiConversationVm());
+
+        string[] known = ["实时测量", "发送与台架", "离线分析", "诊断与标定", "自动化"];
+
+        registry.All.Should().OnlyContain(d => !string.IsNullOrWhiteSpace(d.MenuGroup),
+            "每个视图都必须有用户可见的菜单分组");
+        registry.All.Should().OnlyContain(d => known.Contains(d.MenuGroup!),
+            "分组名必须来自固定表，拼错会落到「其他」");
+
+        registry.MenuGroups().SelectMany(g => g.Views)
+            .Select(d => d.ViewTypeId)
+            .Should().BeEquivalentTo(registry.All.Select(d => d.ViewTypeId),
+                "菜单分组必须覆盖目录里的每一个视图");
+    }
+
+    [Fact]
+    public void Production_Catalog_Shortcut_Texts_Match_The_KeyBindings()
+    {
+        using var bench = new BenchPanelHarness();
+        var registry = WorkspaceViewCatalog.Build(
+            AppShellViewModelTests.NewVm(xcpVm: new XcpViewModel(), benchVm: bench.Vm),
+            aiVm: AppShellViewModelTests.NewAiConversationVm());
+
+        registry.TryGet("trace", out var trace);
+        trace!.ShortcutText.Should().Be("Ctrl+1");
+        registry.TryGet("dbc", out var dbc);
+        dbc!.ShortcutText.Should().Be("Ctrl+2");
+        registry.TryGet("replay", out var replay);
+        replay!.ShortcutText.Should().Be("Ctrl+3");
+        registry.TryGet("script", out var script);
+        script!.ShortcutText.Should().Be("Ctrl+4");
+        registry.TryGet("xcp.realtime", out var xcp);
+        xcp!.ShortcutText.Should().Be("Ctrl+5");
+        registry.TryGet("send", out var send);
+        send!.ShortcutText.Should().Be("Ctrl+Shift+1");
+        // Ctrl+Shift+2 是「信号数据+曲线」复合入口，不是 signal.data 单项的手势。
+        registry.TryGet("signal.data", out var signal);
+        signal!.ShortcutText.Should().BeNull();
+        registry.TryGet("stats", out var stats);
+        stats!.ShortcutText.Should().Be("Ctrl+Shift+3");
+    }
+
     /// <summary>
     /// 在 STA 线程上创建生产资源的 WPF Application 后执行 <paramref name="body"/>。
     /// 与 <c>WorkspaceDockLayoutBuilderTests.RunStaWithViewResources</c> 同一先例。

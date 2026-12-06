@@ -58,4 +58,8 @@ public sealed record ViewDescriptor(
     // 2c：工厂接收实例 ID——多实例视图必须按 ID 建各自的 ViewModel（§3.3）。
     // 单实例视图忽略该参数（实例 ID 等于类型 ID，§5.1）。
     Func<string, ViewInstance> Factory,
-    int MenuOrder = 0);
+    int MenuOrder = 0,
+    // 用户可见的分组名（「视图」菜单用）。null 归入「其他」。
+    string? MenuGroup = null,
+    // 仅用于菜单显示（如 "Ctrl+1"）。真实键位仍由 AppShell 的 InputBindings 承担。
+    string? ShortcutText = null);

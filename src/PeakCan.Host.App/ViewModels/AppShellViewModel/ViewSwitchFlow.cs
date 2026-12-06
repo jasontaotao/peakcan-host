@@ -1,8 +1,12 @@
+using System.Diagnostics;
+using System.IO;
 using System.Windows;
+using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using PeakCan.Host.App.Composition;
 using PeakCan.Host.App.Services.Ui;
 using PeakCan.Host.App.Views;
+using PeakCan.Host.App.Workspace.Registry;
 
 namespace PeakCan.Host.App.ViewModels;
 
@@ -28,24 +32,84 @@ public sealed partial class AppShellViewModel
     //
     // [RelayCommand] attributes MUST travel with their methods.
 
+    /// <summary>「视图」菜单的分组。dock 初始化后由壳写入目录派生结果。</summary>
+    [ObservableProperty]
+    private IReadOnlyList<ViewMenuGroup> _viewMenuGroups = [];
+
+    /// <summary>dock 初始化后由壳写入；非空时用于把未知 ID 从静默失败变成状态栏上报。</summary>
+    internal IReadOnlySet<string> KnownViewTypeIds { get; set; } =
+        new HashSet<string>(StringComparer.Ordinal);
+
+    /// <summary>供测试注入不存在的目录；生产固定指向真实日志目录。</summary>
+    internal Func<string> LogDirectoryProvider { get; set; } = () => Services.AppLogPaths.LogDirectory;
+
+    /// <summary>
+    /// 「视图」菜单的统一打开入口。分派规则必须与现有 ShowXxxCommand 等价：
+    /// 主标签视图走 TrySelectMainTab（保留「已隐藏」提示），右栏视图同步下标，
+    /// 其余发 ViewActivated。
+    /// </summary>
+    [RelayCommand]
+    private void OpenView(string? viewTypeId)
+    {
+        if (string.IsNullOrWhiteSpace(viewTypeId))
+        {
+            StatusMessage = "未知视图：<空>";
+            return;
+        }
+
+        if (KnownViewTypeIds.Count > 0 && !KnownViewTypeIds.Contains(viewTypeId))
+        {
+            StatusMessage = $"未知视图「{viewTypeId}」";
+            return;
+        }
+
+        switch (viewTypeId)
+        {
+            case "record":
+                ToggleRecordingPanel();
+                return;
+            case "ecu.editor":
+                _ecuScriptEditorViewModel.SeedIfEmpty(_hilViewModel.EcuScriptPath);
+                break;
+            case "bench" when _benchPanelViewModel is null:
+                StatusMessage = "台架面板不可用：未注入 BenchPanelViewModel";
+                return;
+        }
+
+        var mainIndex = FindMainTabIndexByViewTypeId(viewTypeId);
+        if (mainIndex >= 0)
+        {
+            // 脚本是 Floating 视图：索引已是脚本时赋值同值不发通知，壳不会置前。
+            // 与旧 ShowScript 同口径，必须无条件补一次激活意图。
+            if (string.Equals(viewTypeId, "script", StringComparison.Ordinal))
+            {
+                if (MainTabs[mainIndex].IsVisible && SelectedMainTabIndex != mainIndex)
+                    SelectedMainTabIndex = mainIndex;
+                ViewActivated?.Invoke(viewTypeId);
+                return;
+            }
+
+            TrySelectMainTab(mainIndex);
+            return;
+        }
+
+        var rightIndex = FindRightTabIndexByViewTypeId(viewTypeId);
+        if (rightIndex >= 0)
+            SelectedRightTabIndex = rightIndex;
+
+        ViewActivated?.Invoke(viewTypeId);
+    }
+
     // 主区域按稳定视图 ID 导航（§4.1）；索引只作为内部实现细节存在于
     // FindMainTabIndexByViewTypeId 里。
     [RelayCommand]
-    private void ShowTrace() => TryNavigate("trace");
+    private void ShowTrace() => OpenView("trace");
 
     [RelayCommand]
-    private void ShowDbc() => TryNavigate("dbc");
+    private void ShowDbc() => OpenView("dbc");
 
     [RelayCommand]
-    private void ShowSend()
-    {
-        // 2a：先改下标（会触发 OnShellPropertyChanged → 激活 send），再显式发一次意图。
-        // 后者是必需的：若 SelectedRightTabIndex 恰好已经是 0（例如刚打开过信号曲线，
-        // 下标停在发送上），赋值同值不发 PropertyChanged，光靠下标就切不过去。
-        // Activate 对 Visible 状态幂等，多激活一次没有副作用。
-        SelectedRightTabIndex = FindRightTabIndexByViewTypeId("send");
-        ViewActivated?.Invoke("send");
-    }
+    private void ShowSend() => OpenView("send");
 
     [RelayCommand]
     private void ShowSignals()
@@ -65,7 +129,7 @@ public sealed partial class AppShellViewModel
 
     /// <summary>只打开曲线视图（2a 新增的独立菜单项）。</summary>
     [RelayCommand]
-    private void ShowSignalGraphics() => ViewActivated?.Invoke("signal.graphics");
+    private void ShowSignalGraphics() => OpenView("signal.graphics");
 
     /// <summary>2c §3.1：再开一个追踪实例。上限与拒绝原因由控制器给出。</summary>
     [RelayCommand]
@@ -79,12 +143,7 @@ public sealed partial class AppShellViewModel
     private bool CanRemoveActiveTraceInstance() => ActiveTraceInstanceId is not null;
 
     [RelayCommand]
-    private void ShowStats()
-    {
-        // 与 ShowSend 同理：下标赋值同值时不发通知，必须显式发一次意图。
-        SelectedRightTabIndex = FindRightTabIndexByViewTypeId("stats");
-        ViewActivated?.Invoke("stats");
-    }
+    private void ShowStats() => OpenView("stats");
 
     /// <summary>
     /// §3.3：UDS 复合入口。原来一个窗口切 6 个 Tab，现在 6 个视图——
@@ -114,84 +173,86 @@ public sealed partial class AppShellViewModel
     /// </para>
     /// </summary>
     [RelayCommand]
-    private void ShowUdsRoutine() => ViewActivated?.Invoke("uds.routine");
+    private void ShowUdsRoutine() => OpenView("uds.routine");
 
     /// <summary>§3.3：刷写视图的独立入口（理由同 <see cref="ShowUdsRoutine"/>）。</summary>
     [RelayCommand]
-    private void ShowUdsFlash() => ViewActivated?.Invoke("uds.flash");
+    private void ShowUdsFlash() => OpenView("uds.flash");
 
     /// <summary>
     /// §3.3：日志分析视图的独立入口。离线功能，与在线诊断无关，
     /// 所以也不在复合入口里——但必须能单独打开。
     /// </summary>
     [RelayCommand]
-    private void ShowUdsLogAnalysis() => ViewActivated?.Invoke("uds.logAnalysis");
+    private void ShowUdsLogAnalysis() => OpenView("uds.logAnalysis");
 
     /// <summary>
     /// 子 spec §3.5：AI 分析视图的入口。它是默认收起的（<c>DefaultPlacement.Hidden</c>），
     /// 这条菜单是它唯一的打开方式——没有它，用户永远看不到这个视图。
     /// </summary>
     [RelayCommand]
-    private void ShowAiView() => ViewActivated?.Invoke("ai");
+    private void ShowAiView() => OpenView("ai");
 
     [RelayCommand]
-    private void ShowReplay() => TryNavigate("replay");
+    private void ShowReplay() => OpenView("replay");
 
     [RelayCommand]
-    private void OpenMultiFrame()
-    {
-        // 第 6 批：批量发送迁为工作区视图（view:multiframe）。
-        // 菜单与 SendView 按钮都只发视图意图；壳的 ViewActivated 处理器负责
-        // 物化/浮动/前置。旧 WindowHostService 路径退役，避免两个宿主并存。
-        ViewActivated?.Invoke("multiframe");
-    }
+    private void OpenMultiFrame() => OpenView("multiframe");
 
     [RelayCommand]
-    private void ShowHil()
-    {
-        // 第 7 批：HIL 从独立窗口迁为工作区视图（默认浮动）。
-        // 视图生命周期与面板状态由目录/控制器承担，VM 只发意图。
-        ViewActivated?.Invoke("hil");
-    }
+    private void ShowHil() => OpenView("hil");
 
     /// <summary>SendView 的批量发送按钮经 VM 事件路由到工作区视图。</summary>
     private void OnMultiFrameOpenRequested(object? sender, EventArgs e)
-        => ViewActivated?.Invoke("multiframe");
+        => OpenView("multiframe");
 
     [RelayCommand]
-    private void ShowBenchPanel()
-    {
-        // 第 6 批：台架面板迁为主区域工作区视图（view:bench）。
-        // 关闭语义由 ResolveClosePolicyCore 的 RemoveWithStop 承担，
-        // 不再创建独立窗口，也不会出现窗口/视图两个宿主。
-        if (_benchPanelViewModel is null)
-        {
-            StatusMessage = "台架面板不可用：未注入 BenchPanelViewModel";
-            return;
-        }
-
-        ViewActivated?.Invoke("bench");
-    }
+    private void ShowBenchPanel() => OpenView("bench");
 
     [RelayCommand]
     private void ShowTraceViewer()
     {
         // 第 8 批：Trace Viewer 从独立窗口迁入工作区视图。
         // 视图生命周期与面板状态由目录/控制器承担，VM 只发意图。
-        ViewActivated?.Invoke("traceviewer");
+        OpenView("traceviewer");
     }
 
     // --- ECU Script Editor 独立窗口 ---
 
     [RelayCommand]
-    private void ShowEcuScriptEditor()
-    {
-        // 第 7 批：编辑器从独立窗口迁为工作区视图。种子只在这里发生，
-        // 且 SeedIfEmpty 内部保证已有内容不被 HIL 当前路径覆盖。
-        _ecuScriptEditorViewModel.SeedIfEmpty(_hilViewModel.EcuScriptPath);
-        ViewActivated?.Invoke("ecu.editor");
-    }
+    private void ShowEcuScriptEditor() => OpenView("ecu.editor");
 
     private void OnOpenEcuEditorRequested() => ShowEcuScriptEditorCommand.Execute(null);
-}
 
+    /// <summary>
+    /// 打开目录并返回是否成功。目录不存在时返回 false 并给出带绝对路径的错误——
+    /// 不弹资源管理器、不抛异常，调用方负责写状态栏。
+    /// </summary>
+    internal static bool TryOpenDirectory(string directory, out string? error)
+    {
+        if (!Directory.Exists(directory))
+        {
+            error = $"日志目录不存在：{directory}";
+            return false;
+        }
+
+        try
+        {
+            Process.Start(new ProcessStartInfo(directory) { UseShellExecute = true });
+            error = null;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = $"无法打开日志目录：{ex.Message}";
+            return false;
+        }
+    }
+
+    [RelayCommand]
+    private void OpenLogDirectory()
+    {
+        if (!TryOpenDirectory(LogDirectoryProvider(), out var error))
+            StatusMessage = error!;
+    }
+}

@@ -39,14 +39,18 @@ public static class WorkspaceViewCatalog
                 var vm = trace.Create(instanceId);
                 return new ViewInstance(new TraceView { DataContext = vm }, vm);
             },
-            MenuOrder: 10));
+            MenuOrder: 10,
+            MenuGroup: "实时测量",
+            ShortcutText: "Ctrl+1"));
 
         registry.Register(new ViewDescriptor(
             "dbc", "DBC", WorkspaceDockLayoutBuilder.MainCategory,
             ViewCapability.Offline | ViewCapability.ReadOnly,
             ViewInstancePolicy.Single, DefaultPlacement.Docked,
             _ => new ViewInstance(new DbcView { DataContext = shell.DbcViewModel }, shell.DbcViewModel),
-            MenuOrder: 20));
+            MenuOrder: 20,
+            MenuGroup: "离线分析",
+            ShortcutText: "Ctrl+2"));
 
         registry.Register(new ViewDescriptor(
             "replay", "回放", WorkspaceDockLayoutBuilder.MainCategory,
@@ -54,7 +58,9 @@ public static class WorkspaceViewCatalog
             ViewCapability.Offline | ViewCapability.Write,
             ViewInstancePolicy.Single, DefaultPlacement.Docked,
             _ => new ViewInstance(new ReplayView { DataContext = shell.ReplayViewModel }, shell.ReplayViewModel),
-            MenuOrder: 30));
+            MenuOrder: 30,
+            MenuGroup: "发送与台架",
+            ShortcutText: "Ctrl+3"));
 
         registry.Register(new ViewDescriptor(
             "script", "脚本", WorkspaceDockLayoutBuilder.MainCategory,
@@ -62,7 +68,9 @@ public static class WorkspaceViewCatalog
             // 第 7 批：总 spec §9.3 要求 Script 默认浮动；首次打开时由控制器 Detach。
             ViewInstancePolicy.Single, DefaultPlacement.Floating,
             _ => new ViewInstance(new ScriptView { DataContext = shell.ScriptViewModel }, shell.ScriptViewModel),
-            MenuOrder: 40));
+            MenuOrder: 40,
+            MenuGroup: "自动化",
+            ShortcutText: "Ctrl+4"));
 
         // ---- 第 7 批：HIL / ECU 编辑器最终接入（§9.3：默认浮动、可停靠）。----
         registry.Register(new ViewDescriptor(
@@ -76,7 +84,8 @@ public static class WorkspaceViewCatalog
                     PanelStateStore = shell.HilPanelStateStore,
                 },
                 shell.HilPanel),
-            MenuOrder: 46));
+            MenuOrder: 46,
+            MenuGroup: "自动化"));
 
         registry.Register(new ViewDescriptor(
             "ecu.editor", "ECU 脚本编辑器", WorkspaceDockLayoutBuilder.MainCategory,
@@ -85,7 +94,8 @@ public static class WorkspaceViewCatalog
             _ => new ViewInstance(
                 new EcuScriptEditorView { DataContext = shell.EcuEditor },
                 shell.EcuEditor),
-            MenuOrder: 47));
+            MenuOrder: 47,
+            MenuGroup: "自动化"));
 
         // 第 8 批：TraceViewer 从独立 Window 迁入工作区。默认浮动：
         // 保留「独立分析窗口」的使用习惯，不改变启动骨架；用户可拖回停靠区。
@@ -108,7 +118,8 @@ public static class WorkspaceViewCatalog
                     throw;
                 }
             },
-            MenuOrder: 48));
+            MenuOrder: 48,
+            MenuGroup: "离线分析"));
 
         // ---- 右栏（右列）。----
         registry.Register(new ViewDescriptor(
@@ -116,7 +127,9 @@ public static class WorkspaceViewCatalog
             ViewCapability.Online | ViewCapability.Write,
             ViewInstancePolicy.Single, DefaultPlacement.Docked,
             _ => new ViewInstance(new SendView { DataContext = shell.SendViewModel }, shell.SendViewModel),
-            MenuOrder: 50));
+            MenuOrder: 50,
+            MenuGroup: "发送与台架",
+            ShortcutText: "Ctrl+Shift+1"));
 
         // 第 6 批：MultiFrame 从独立窗口迁为工作区视图。Floating 表示
         // 「首次从菜单/SendView 打开时浮动」，不进入默认骨架（§9.2 的
@@ -128,7 +141,8 @@ public static class WorkspaceViewCatalog
             _ => new ViewInstance(
                 new MultiFrameSendView { DataContext = shell.MultiFrameSend },
                 shell.MultiFrameSend),
-            MenuOrder: 76));
+            MenuOrder: 76,
+            MenuGroup: "发送与台架"));
 
         // 2a：Signal 已拆成 graphics/data 两个视图（子 spec §4.2.1）。
         // signal.data 保留原 ID 与位置，signal.graphics 是新增（Task 5 注册）。
@@ -137,7 +151,8 @@ public static class WorkspaceViewCatalog
             ViewCapability.Offline | ViewCapability.ReadOnly,
             ViewInstancePolicy.Single, DefaultPlacement.Docked,
             _ => new ViewInstance(new SignalDataView { DataContext = shell.SignalViewModel }, shell.SignalViewModel),
-            MenuOrder: 60));
+            MenuOrder: 60,
+            MenuGroup: "实时测量"));
 
         // 2a：Signal 拆分的曲线侧（子 spec §4.2.1）。与 signal.data 共享同一 VM。
         // MenuOrder 65 紧跟 signal.data(60)，在 stats(70) 之前。
@@ -146,14 +161,17 @@ public static class WorkspaceViewCatalog
             ViewCapability.Offline | ViewCapability.ReadOnly,
             ViewInstancePolicy.Single, DefaultPlacement.Docked,
             _ => new ViewInstance(new SignalGraphicsView { DataContext = shell.SignalViewModel }, shell.SignalViewModel),
-            MenuOrder: 65));
+            MenuOrder: 65,
+            MenuGroup: "实时测量"));
 
         registry.Register(new ViewDescriptor(
             "stats", "统计", WorkspaceDockLayoutBuilder.RightCategory,
             ViewCapability.Offline | ViewCapability.ReadOnly,
             ViewInstancePolicy.Single, DefaultPlacement.Docked,
             _ => new ViewInstance(new StatsView { DataContext = shell.StatsViewModel }, shell.StatsViewModel),
-            MenuOrder: 70));
+            MenuOrder: 70,
+            MenuGroup: "实时测量",
+            ShortcutText: "Ctrl+Shift+3"));
 
         // 6b：录制从底部常驻 Expander 迁为右栏停靠视图，排在统计之后。
         // ReadOnly 指「不写总线/ECU」——录制写的是本机文件，不得标 Write。
@@ -162,7 +180,8 @@ public static class WorkspaceViewCatalog
             ViewCapability.Online | ViewCapability.ReadOnly,
             ViewInstancePolicy.Single, DefaultPlacement.Docked,
             _ => new ViewInstance(new RecordView { DataContext = shell.RecordingPanel }, shell.RecordingPanel),
-            MenuOrder: 75));
+            MenuOrder: 75,
+            MenuGroup: "实时测量"));
 
         // 第 6 批：Bench 从独立窗口迁为主区域停靠视图。只有注入 VM 时才注册，
         // 与 XCP 同款可选注册——既有测试不注入时目录少一项，生产组合根必须注入。
@@ -173,7 +192,8 @@ public static class WorkspaceViewCatalog
                 ViewCapability.Online | ViewCapability.Write,
                 ViewInstancePolicy.Single, DefaultPlacement.Docked,
                 _ => new ViewInstance(new BenchPanelView { DataContext = bench }, bench),
-                MenuOrder: 55));
+                MenuOrder: 55,
+                MenuGroup: "发送与台架"));
         }
 
         // XCP 仅在注入时存在（与 MainTabs 的追加条件一致）。
@@ -184,7 +204,9 @@ public static class WorkspaceViewCatalog
                 ViewCapability.Online | ViewCapability.Write,
                 ViewInstancePolicy.Single, DefaultPlacement.Docked,
                 _ => new ViewInstance(new XcpView { DataContext = xcp }, xcp),
-                MenuOrder: 45));
+                MenuOrder: 45,
+                MenuGroup: "诊断与标定",
+                ShortcutText: "Ctrl+5"));
         }
 
         // ---- UDS 一族（§12.2 第 4 批）。6 个视图共享同一个 UdsViewModel 单例。----
@@ -194,35 +216,40 @@ public static class WorkspaceViewCatalog
             ViewCapability.Online | ViewCapability.Write,
             ViewInstancePolicy.Single, DefaultPlacement.Docked,
             _ => new ViewInstance(new UdsSessionView { DataContext = shell.Uds }, shell.Uds),
-            MenuOrder: 80));
+            MenuOrder: 80,
+            MenuGroup: "诊断与标定"));
 
         registry.Register(new ViewDescriptor(
             "uds.did", "DID", WorkspaceDockLayoutBuilder.MainCategory,
             ViewCapability.Online | ViewCapability.Write,
             ViewInstancePolicy.Single, DefaultPlacement.Docked,
             _ => new ViewInstance(new UdsDidView { DataContext = shell.Uds }, shell.Uds),
-            MenuOrder: 81));
+            MenuOrder: 81,
+            MenuGroup: "诊断与标定"));
 
         registry.Register(new ViewDescriptor(
             "uds.routine", "例程", WorkspaceDockLayoutBuilder.MainCategory,
             ViewCapability.Online | ViewCapability.Write,
             ViewInstancePolicy.Single, DefaultPlacement.Docked,
             _ => new ViewInstance(new UdsRoutineView { DataContext = shell.Uds }, shell.Uds),
-            MenuOrder: 82));
+            MenuOrder: 82,
+            MenuGroup: "诊断与标定"));
 
         registry.Register(new ViewDescriptor(
             "uds.dtc", "DTC", WorkspaceDockLayoutBuilder.MainCategory,
             ViewCapability.Online | ViewCapability.Write,
             ViewInstancePolicy.Single, DefaultPlacement.Docked,
             _ => new ViewInstance(new UdsDtcView { DataContext = shell.Uds }, shell.Uds),
-            MenuOrder: 83));
+            MenuOrder: 83,
+            MenuGroup: "诊断与标定"));
 
         registry.Register(new ViewDescriptor(
             "uds.flash", "刷写", WorkspaceDockLayoutBuilder.MainCategory,
             ViewCapability.Online | ViewCapability.Write,
             ViewInstancePolicy.Single, DefaultPlacement.Docked,
             _ => new ViewInstance(new UdsFlashView { DataContext = shell.Uds }, shell.Uds),
-            MenuOrder: 84));
+            MenuOrder: 84,
+            MenuGroup: "诊断与标定"));
 
         registry.Register(new ViewDescriptor(
             "uds.logAnalysis", "日志分析", WorkspaceDockLayoutBuilder.MainCategory,
@@ -233,7 +260,8 @@ public static class WorkspaceViewCatalog
                 ? new ViewInstance(new UdsLogAnalysisView { DataContext = logVm }, logVm)
                 : throw new InvalidOperationException(
                     "uds.logAnalysis 需要 UdsViewModel.LogAnalysis；生产 DI 必须注入它"),
-            MenuOrder: 85));
+            MenuOrder: 85,
+            MenuGroup: "离线分析"));
 
         // ---- AI 分析（子 spec §3.4）。默认收起：用户经「视图」菜单打开。----
         // 单实例：两处宿主（TraceViewer 的 AI 页、本视图）共享同一个对话 VM，
@@ -245,7 +273,8 @@ public static class WorkspaceViewCatalog
                 ViewCapability.ReadOnly,
                 ViewInstancePolicy.Single, DefaultPlacement.Hidden,
                 _ => new ViewInstance(new AiChatView { DataContext = aiVm }, aiVm),
-                MenuOrder: 90));
+                MenuOrder: 90,
+                MenuGroup: "离线分析"));
         }
 
         return registry;

@@ -20,10 +20,9 @@ public sealed partial class AppShellViewModel
     [RelayCommand]
     private void OpenDbc()
     {
-        // Task 15: the File ▸ Open DBC... menu item routes into the DBC
-        // tab. The actual file-open dialog is owned by the per-view
-        // Open button inside DbcViewModel.OpenAsync; the menu item
-        // only navigates so the user sees the right surface.
+        // 文件菜单已不再有「打开 DBC…」——导入入口只留在 DBC 视图内。
+        // 保留该命令作为按视图 ID 导航的辅助（测试与将来的上下文入口），
+        // 不得重新加回文件菜单：那会让用户以为菜单会弹文件对话框。
         // §4.1：按稳定视图 ID 导航，不按下标——插入新标签后下标会静默指向错误页面。
         TryNavigate("dbc");
         LogOpenDbcInvoked(_logger);

@@ -78,38 +78,19 @@ public class AiViewRegistrationTests
     [Fact]
     public void View_Menu_Has_An_Ai_Entry_That_Opens_It()
     {
-        var doc = XDocument.Load(Path.Combine(
-            FindRepoRoot(), "src", "PeakCan.Host.App", "AppShell.xaml"));
-        XNamespace p = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
+        // 菜单由目录分组生成：ai 在「离线分析」组里，模板统一绑 OpenViewCommand。
+        var registry = BuildWithAi();
 
-        doc.Descendants(p + "MenuItem")
-            .Select(m => (string?)m.Attribute("Command"))
-            .Should().Contain("{Binding ShowAiViewCommand}",
+        registry.MenuGroups()
+            .SelectMany(g => g.Views)
+            .Should().Contain(d => d.ViewTypeId == "ai",
                 "ai 视图默认收起，没有菜单入口用户就永远打不开它");
+
+        registry.MenuGroups()
+            .Single(g => g.Views.Any(d => d.ViewTypeId == "ai"))
+            .Title.Should().Be("离线分析");
     }
 
-    [Fact]
-    public void Ai_Menu_Mnemonic_Is_Unique_Within_The_View_Submenu()
-    {
-        // spec 初稿写 (_A)，但「统计(_A)」已占用；重复助记符会让 Alt+A 行为不确定。
-        var doc = XDocument.Load(Path.Combine(
-            FindRepoRoot(), "src", "PeakCan.Host.App", "AppShell.xaml"));
-        XNamespace p = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
-
-        var viewMenu = doc.Descendants(p + "MenuItem")
-            .First(m => (string?)m.Attribute("Header") == "视图(_V)");
-        var mnemonics = viewMenu.Elements(p + "MenuItem")
-            .Select(m => (string?)m.Attribute("Header") ?? "")
-            .Select(h =>
-            {
-                var i = h.LastIndexOf("(_", StringComparison.Ordinal);
-                return i >= 0 && h.EndsWith(')') ? h.Substring(i + 2, 1) : null;
-            })
-            .Where(c => c is not null)
-            .ToList();
-
-        mnemonics.Should().OnlyHaveUniqueItems("同一子菜单内助记符必须唯一，否则 Alt+键 行为不确定");
-    }
 
     private static string FindRepoRoot()
     {

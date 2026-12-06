@@ -1433,6 +1433,27 @@ public sealed class AppShellDockShellTests
         });
     }
 
+    [Fact]
+    public void View_Menu_Groups_Are_Populated_After_Dock_Init()
+    {
+        RunSta(() =>
+        {
+            var shell = NewShell(NewStore());
+            try
+            {
+                ShowShell(shell);
+                var vm = (AppShellViewModel)shell.DataContext;
+
+                vm.ViewMenuGroups.Should().NotBeEmpty(
+                    "目录在 dock 初始化后必须写入菜单分组，否则「视图」菜单静默为空");
+                vm.ViewMenuGroups.SelectMany(g => g.Views)
+                    .Select(d => d.ViewTypeId)
+                    .Should().Contain("trace");
+            }
+            finally { shell.Close(); }
+        });
+    }
+
     internal static void ShowShell(AppShell shell)
     {
         // 测试窗口一律移出屏幕且不抢焦点：这些用例只需要 WPF 的 Loaded/布局生命周期，

@@ -466,90 +466,27 @@ public sealed class EntryBaselineReconciliationTests
     }
 
     [Fact]
-    public void Every_Catalog_View_Has_A_Menu_Entry_That_Opens_It()
+    public void Every_Catalog_View_Appears_In_Exactly_One_Generated_Menu_Group()
     {
-        // §4.1 的「菜单由目录生成」在本批是豁免项（菜单仍手写）。豁免的代价是
-        // 没有任何机制阻止「注册了新视图但忘记加菜单项」——用户从「视图」菜单
-        // 打不开它，而所有测试照绿。这条守卫补上单向检查：
-        // 目录里的每个视图，XAML 菜单里必须有打开它的命令。
-        //
-        // 不检查反方向：菜单里还有连接、最近会话等非视图命令，
-        // 目录里本来就没有，不为它们编造视图记录。
-        var catalog = WorkspaceViewCatalog.Build(AppShellViewModelTests.NewVm(xcpVm: new XcpViewModel()),
+        // §4.1「菜单由目录生成」已落地：不再需要「视图 ID → 手写命令」的映射表。
+        // 守卫改为直接验证目录派生的分组覆盖全部视图——目录新增视图却不给分组，
+        // 会在这里红，而不是等用户发现菜单里没有入口。
+        using var bench = new PeakCan.Host.App.Tests.ViewModels.Bench.BenchPanelHarness();
+        var catalog = WorkspaceViewCatalog.Build(
+            AppShellViewModelTests.NewVm(xcpVm: new XcpViewModel(), benchVm: bench.Vm),
             aiVm: AppShellViewModelTests.NewAiConversationVm());
 
-        var doc = XDocument.Load(AppShellXaml);
-        var menuCommands = doc.Descendants(PresentationNamespace + "MenuItem")
-            .Select(m => (string?)m.Attribute("Command") ?? "")
-            .Select(c =>
-            {
-                var match = Regex.Match(c, @"^\{Binding\s+([A-Za-z_][A-Za-z0-9_]*)\s*\}$");
-                return match.Success ? match.Groups[1].Value : "";
-            })
-            .Where(c => c.Length > 0)
-            .ToHashSet(StringComparer.Ordinal);
+        var menuViewIds = catalog.MenuGroups()
+            .SelectMany(g => g.Views)
+            .Select(d => d.ViewTypeId)
+            .ToArray();
 
-        // 视图 ID → 打开它的菜单命令。新增视图时必须同时更新这里与菜单；
-        // 漏改菜单会让下面的断言红，这正是守卫的意图。
-        var openCommandByView = new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            ["trace"] = "ShowTraceCommand",
-            ["dbc"] = "ShowDbcCommand",
-            ["replay"] = "ShowReplayCommand",
-            ["script"] = "ShowScriptCommand",
-            ["xcp.realtime"] = "ShowXcpCommand",
-            ["send"] = "ShowSendCommand",
-            ["signal.data"] = "ShowSignalsCommand",
-            ["signal.graphics"] = "ShowSignalGraphicsCommand",
-            ["stats"] = "ShowStatsCommand",
-            // 6b：录制视图从底部 Expander 迁入右栏，菜单项与工具栏共用切换命令。
-            ["record"] = "ToggleRecordingPanelCommand",
-            // 4b：UDS 拆成 6 个视图。「UDS 诊断」是复合入口，只开会话/DID/DTC。
-            // 其余三个各有独立菜单项（§3.3 末句）——**必须指到各自的命令**：
-            // 首版把它们全映射到 ShowUdsCommand，而复合入口并不打开它们，
-            // 于是「命令名存在」通过了、「用户能到达」没有。守卫的价值在于
-            // 后者，所以这里逐视图指到真正打开它的那个命令。
-            ["uds.session"] = "ShowUdsCommand",
-            ["uds.did"] = "ShowUdsCommand",
-            ["uds.dtc"] = "ShowUdsCommand",
-            ["uds.routine"] = "ShowUdsRoutineCommand",
-            ["uds.flash"] = "ShowUdsFlashCommand",
-            ["uds.logAnalysis"] = "ShowUdsLogAnalysisCommand",
-            // 4e-1：ai 视图默认收起，菜单是它唯一入口。
-            ["ai"] = "ShowAiViewCommand",
-            // 第 6 批：旧窗口入口迁到视图后，菜单命令必须仍能到达。
-            ["bench"] = "ShowBenchPanelCommand",
-            ["multiframe"] = "OpenMultiFrameCommand",
-            // 7：窗口入口迁为工作区视图后，菜单命令仍必须能到达。
-            ["hil"] = "ShowHilCommand",
-            ["ecu.editor"] = "ShowEcuScriptEditorCommand",
-            // 8a：追踪查看器从独立窗口迁为浮动工作区视图。
-            ["traceviewer"] = "ShowTraceViewerCommand",
-        };
-
-        var missing = new List<string>();
-        foreach (var viewId in catalog.All.Select(d => d.ViewTypeId))
-        {
-            if (!openCommandByView.TryGetValue(viewId, out var command))
-            {
-                missing.Add(
-                    $"目录新增了视图 '{viewId}'，但本守卫没有登记它的菜单命令——"
-                    + "请同时加菜单项并更新 openCommandByView");
-                continue;
-            }
-
-            if (!menuCommands.Contains(command))
-            {
-                missing.Add(
-                    $"视图 '{viewId}' 的菜单命令 {command} 不在 AppShell.xaml 里——"
-                    + "用户从「视图」菜单打不开它");
-            }
-        }
-
-        Assert.True(
-            missing.Count == 0,
-            "§4.1 菜单豁免的前提是「目录里的视图都能从菜单打开」。\n"
-            + string.Join("\n", missing));
+        catalog.All.Should().OnlyContain(d => !string.IsNullOrWhiteSpace(d.MenuGroup),
+            "生产目录的每个视图都必须有菜单分组");
+        menuViewIds.Should().OnlyHaveUniqueItems("一个视图只能出现在一个菜单分组里");
+        menuViewIds.Should().BeEquivalentTo(
+            catalog.All.Select(d => d.ViewTypeId),
+            "视图菜单必须覆盖目录里的每一个视图");
     }
 
     [Fact]
@@ -621,7 +558,9 @@ public sealed class EntryBaselineReconciliationTests
         // 6b：录制视图新增 cmd:ToggleRecordingPanel 一条，88 → 89。
         // 7：pref:ShowScriptTab 随脚本主标签可见性开关退役，89 → 88。
         // 9a（Task 15）：工作区菜单新增 8 条命令入口（7 个命令 + 最近项命令），88 → 96。
-        baseline.Should().HaveCount(96, "入口基线是 96 条机器可读记录（§9.4），增删必须同步改这里");
+        // 菜单 IA：目录驱动菜单新增模板命令 cmd:OpenViewCommand（96 → 97），
+        // 工具菜单新增 cmd:OpenLogDirectory（97 → 98）。
+        baseline.Should().HaveCount(98, "入口基线是 98 条机器可读记录（§9.4），增删必须同步改这里");
         baseline.Should().Contain(e => e.MigrationStatus == "migrated",
             "必须至少有一条已迁入记录，否则 migrated 相关断言全部空转");
     }
@@ -634,7 +573,7 @@ public sealed class EntryBaselineReconciliationTests
         var baseline = EntryBaselineStore.Load(EntryMapJson);
 
         var newEntries = baseline.Where(e => e.MigrationStatus == "new").ToList();
-        newEntries.Should().HaveCount(8);
+        newEntries.Should().HaveCount(10);
         foreach (var entry in newEntries)
         {
             entry.EntryKind.Should().Be("menu");

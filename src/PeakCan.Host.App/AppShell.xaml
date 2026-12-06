@@ -61,8 +61,6 @@
     <DockPanel>
         <Menu DockPanel.Dock="Top">
             <MenuItem Header="文件(_F)">
-                <MenuItem Header="打开 DBC(_D)..." Command="{Binding OpenDbcCommand}" />
-                <Separator />
                 <MenuItem Header="打开会话(_O)..." Command="{Binding OpenSessionCommand}" InputGestureText="Ctrl+O" />
                 <!-- 脚本的四个动作排在一起：新建 / 保存（按当前页分流）/ 另存为 / 会话保存。
                      菜单文字必须与 Ctrl+S 的真实行为一致：脚本页时保存的是脚本。 -->
@@ -108,45 +106,45 @@
                 <Separator />
                 <MenuItem Header="重置当前布局" Command="{Binding ResetLayoutCommand}" />
                 <MenuItem Header="恢复出厂布局" Command="{Binding RestoreFactoryLayoutCommand}" />
-            </MenuItem>
-            <MenuItem Header="视图(_V)">
-                <!-- InputGestureText 与 Window.InputBindings 一一对应：
-                     显示出来的手势必须真的能按（此前 Ctrl+O / Ctrl+S 就是只显示不生效）。 -->
-                <MenuItem Header="追踪(_T)" Command="{Binding ShowTraceCommand}" InputGestureText="Ctrl+1" />
-                <MenuItem Header="DBC" Command="{Binding ShowDbcCommand}" InputGestureText="Ctrl+2" />
-                <MenuItem Header="发送(_S)" Command="{Binding ShowSendCommand}" InputGestureText="Ctrl+Shift+1" />
-                <MenuItem Header="信号(_G)" Command="{Binding ShowSignalsCommand}" InputGestureText="Ctrl+Shift+2" />
-                <!-- 2a：Signal 拆成数据/曲线后，曲线需要独立入口（§3.7）。 -->
-                <MenuItem Header="信号曲线(_Q)" Command="{Binding ShowSignalGraphicsCommand}" />
-                <MenuItem Header="统计(_A)" Command="{Binding ShowStatsCommand}" InputGestureText="Ctrl+Shift+3" />
-                <!-- 6b：录制视图的菜单入口与工具栏/Ctrl+R 共用同一条可见性命令。 -->
-                <MenuItem Header="录制(_Z)"
-                          Command="{Binding ToggleRecordingPanelCommand}"
-                          IsChecked="{Binding IsRecordingPanelOpen, Mode=OneWay}"
-                          IsCheckable="True" />
-                <MenuItem Header="UDS 诊断(_U)" Command="{Binding ShowUdsCommand}" />
-                <!-- §3.3：复合入口只开会话/DID/DTC，这三个是低频/离线视图，
-                     必须各有独立入口——否则关掉后不可达。 -->
-                <MenuItem Header="UDS 例程(_O)" Command="{Binding ShowUdsRoutineCommand}" />
-                <MenuItem Header="UDS 刷写(_F)" Command="{Binding ShowUdsFlashCommand}" />
-                <MenuItem Header="UDS 日志分析(_J)" Command="{Binding ShowUdsLogAnalysisCommand}" />
-                <!-- 子 spec §3.5：AI 分析默认收起（DefaultPlacement.Hidden），
-                     此菜单是它唯一的入口。助记符用 (_Y)——(_A) 已被「统计」占用。 -->
-                <MenuItem Header="AI 分析(_Y)" Command="{Binding ShowAiViewCommand}" />
-                <MenuItem Header="HIL 测试(_I)" Command="{Binding ShowHilCommand}" />
-                <MenuItem Header="台架面板(_B)" Command="{Binding ShowBenchPanelCommand}" />
-                <!-- 2c：Trace 多实例（上限 4，子 spec §3.1）。第 5 个会被拒绝并在状态栏说明原因。 -->
-                <MenuItem Header="新建追踪(_N)" Command="{Binding AddTraceInstanceCommand}" />
-                <MenuItem Header="移除追踪(_R)" Command="{Binding RemoveActiveTraceInstanceCommand}" />
-                <!-- 4c：产品级关闭入口。承载库的关闭按钮被禁用，没有这一项用户关不掉视图。 -->
+                <Separator />
+                <!-- 视图实例操作与复合入口不属于单个目录项，归在工作区菜单。 -->
+                <MenuItem Header="新建追踪(_T)" Command="{Binding AddTraceInstanceCommand}" />
+                <MenuItem Header="移除追踪(_E)" Command="{Binding RemoveActiveTraceInstanceCommand}" />
                 <MenuItem Header="关闭当前视图(_W)" Command="{Binding CloseActiveViewCommand}" />
-                <MenuItem Header="回放(_P)" Command="{Binding ShowReplayCommand}" InputGestureText="Ctrl+3" />
-                <!-- 脚本与 XCP 此前只能点标签页，菜单里没有任何入口。 -->
-                <MenuItem Header="脚本(_C)" Command="{Binding ShowScriptCommand}" InputGestureText="Ctrl+4" />
-                <MenuItem Header="XCP(_X)" Command="{Binding ShowXcpCommand}" InputGestureText="Ctrl+5" />
+                <Separator />
+                <MenuItem Header="打开诊断组合（会话 + DID + DTC）" Command="{Binding ShowUdsCommand}" />
+                <MenuItem Header="打开信号组合（数据 + 曲线）" Command="{Binding ShowSignalsCommand}" />
+            </MenuItem>
+            <MenuItem Header="视图(_V)" ItemsSource="{Binding ViewMenuGroups}">
+                <!-- 5 个分组由目录派生；组内 Command 统一走 OpenView，
+                     快捷键文本来自 ViewDescriptor.ShortcutText。 -->
+                <MenuItem.ItemContainerStyle>
+                    <Style TargetType="MenuItem">
+                        <Setter Property="Header" Value="{Binding Title}" />
+                        <Setter Property="ItemsSource" Value="{Binding Views}" />
+                        <Setter Property="ItemContainerStyle">
+                            <Setter.Value>
+                                <Style TargetType="MenuItem">
+                                    <Setter Property="Header" Value="{Binding Title}" />
+                                    <Setter Property="InputGestureText" Value="{Binding ShortcutText}" />
+                                    <Setter Property="Command"
+                                            Value="{Binding DataContext.OpenViewCommand,
+                                                            RelativeSource={RelativeSource AncestorType=Menu}}" />
+                                    <Setter Property="CommandParameter" Value="{Binding ViewTypeId}" />
+                                </Style>
+                            </Setter.Value>
+                        </Setter>
+                    </Style>
+                </MenuItem.ItemContainerStyle>
+            </MenuItem>
+            <MenuItem Header="工具(_T)">
+                <MenuItem Header="连接设置(_C)..." Command="{Binding OpenConnectionSettingsCommand}" />
+                <MenuItem Header="SecOC 设置(_O)..." Command="{Binding OpenSecOcSettingsCommand}" />
+                <Separator />
+                <MenuItem Header="打开日志目录(_L)" Command="{Binding OpenLogDirectoryCommand}" />
                 <Separator />
                 <!-- P2 显示偏好：主标签子集 + 表格密度（都持久化在 layout.json）。 -->
-                <MenuItem Header="主标签(_L)">
+                <MenuItem Header="主标签(_B)">
                     <MenuItem Header="追踪" IsCheckable="True" IsChecked="{Binding ShowTraceTab, Mode=TwoWay}" />
                     <MenuItem Header="DBC" IsCheckable="True" IsChecked="{Binding ShowDbcTab, Mode=TwoWay}" />
                     <MenuItem Header="回放" IsCheckable="True" IsChecked="{Binding ShowReplayTab, Mode=TwoWay}" />
@@ -154,9 +152,6 @@
                 </MenuItem>
                 <MenuItem Header="紧凑表格(_D)" IsCheckable="True"
                           IsChecked="{Binding IsCompactTables, Mode=TwoWay}" />
-                <MenuItem Header="追踪查看器(_V)" Command="{Binding ShowTraceViewerCommand}" />
-                <MenuItem Header="ECU 脚本编辑器(_E)" Command="{Binding ShowEcuScriptEditorCommand}" />
-                <MenuItem Header="批量发送(_M)..." Command="{Binding OpenMultiFrameCommand}" />
             </MenuItem>
             <!-- P0-4: Window 菜单 —— 列出已打开的二级窗口，点击唤回/打开。
                  ItemsSource 绑 WindowHostService.OpenWindows（WindowEntry），

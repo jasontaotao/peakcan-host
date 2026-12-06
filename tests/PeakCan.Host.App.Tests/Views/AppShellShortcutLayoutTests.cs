@@ -342,4 +342,23 @@ public sealed class AppShellShortcutLayoutTests
         offenders.Should().BeEmpty(
             "同一菜单内的助记键必须唯一，否则重复项静默不可达");
     }
+
+    [Fact]
+    public void Catalog_Shortcut_Texts_Are_Backed_By_KeyBindings()
+    {
+        using var bench = new PeakCan.Host.App.Tests.ViewModels.Bench.BenchPanelHarness();
+        var catalog = PeakCan.Host.App.Workspace.Registry.WorkspaceViewCatalog.Build(
+            AppShellViewModelTests.NewVm(
+                xcpVm: new PeakCan.Host.App.ViewModels.Xcp.XcpViewModel(), benchVm: bench.Vm),
+            aiVm: AppShellViewModelTests.NewAiConversationVm());
+        var bound = KeyBindings(LoadXaml("src", "PeakCan.Host.App", "AppShell.xaml"))
+            .Select(b => (b.Key, b.Modifiers))
+            .ToHashSet();
+
+        foreach (var descriptor in catalog.All.Where(d => d.ShortcutText is not null))
+        {
+            bound.Should().Contain(ParseGestureText(descriptor.ShortcutText!),
+                $"视图 '{descriptor.ViewTypeId}' 的菜单宣称 {descriptor.ShortcutText} 可用");
+        }
+    }
 }

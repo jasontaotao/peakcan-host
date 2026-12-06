@@ -158,15 +158,7 @@ public sealed partial class AppShellViewModel
     // ====================================================================
 
     [RelayCommand]
-    private void ShowScript()
-    {
-        // 第 7 批：脚本是 Floating 视图，不能只改索引——索引已经是脚本时
-        // 赋值同值不会发 PropertyChanged，壳不会激活。必须显式发意图。
-        var index = FindMainTabIndexByViewTypeId("script");
-        if (index >= 0 && MainTabs[index].IsVisible && SelectedMainTabIndex != index)
-            SelectedMainTabIndex = index;
-        ViewActivated?.Invoke("script");
-    }
+    private void ShowScript() => OpenView("script");
 
     /// <summary>Ctrl+5：未注入 XcpViewModel 时 MainTabs 只有 4 项，命令不可用。</summary>
     [RelayCommand(CanExecute = nameof(CanShowXcp))]

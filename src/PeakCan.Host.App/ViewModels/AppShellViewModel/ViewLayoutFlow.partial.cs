@@ -31,21 +31,21 @@ public sealed partial class AppShellViewModel
     private bool _showReplayTab = true;
     private bool _showXcpTab = true;
 
-    /// <summary>视图 → 主标签 → 追踪。取消勾选即从标签栏隐藏（不影响数据）。</summary>
+    /// <summary>工具 → 主标签 → 追踪。取消勾选即从标签栏隐藏（不影响数据）。</summary>
     public bool ShowTraceTab
     {
         get => _showTraceTab;
         set => SetMainTabVisible(TraceTabIndex, value, ref _showTraceTab, nameof(ShowTraceTab));
     }
 
-    /// <summary>视图 → 主标签 → DBC。</summary>
+    /// <summary>工具 → 主标签 → DBC。</summary>
     public bool ShowDbcTab
     {
         get => _showDbcTab;
         set => SetMainTabVisible(DbcTabIndex, value, ref _showDbcTab, nameof(ShowDbcTab));
     }
 
-    /// <summary>视图 → 主标签 → 回放。</summary>
+    /// <summary>工具 → 主标签 → 回放。</summary>
     public bool ShowReplayTab
     {
         get => _showReplayTab;
@@ -55,7 +55,7 @@ public sealed partial class AppShellViewModel
     // 第 7 批：ShowScriptTab 退役。脚本改为 Floating 后不再有主标签可控制；
     // MainTabs 里的脚本项只为脏标记与兼容索引保留，IsVisible 恒为 true。
 
-    /// <summary>视图 → 主标签 → XCP（未注入 XcpViewModel 时该项不存在，始终不可见）。</summary>
+    /// <summary>工具 → 主标签 → XCP（未注入 XcpViewModel 时该项不存在，始终不可见）。</summary>
     public bool ShowXcpTab
     {
         get => _showXcpTab;
@@ -186,7 +186,7 @@ public sealed partial class AppShellViewModel
 
         if (MainTabs[value].IsVisible) return;
 
-        StatusMessage = $"「{MainTabs[value].Header}」标签已隐藏（视图 → 主标签 可恢复）";
+        StatusMessage = $"「{MainTabs[value].Header}」标签已隐藏（工具 → 主标签 可恢复）";
         SelectedMainTabIndex = FirstVisibleMainTabIndex();
     }
 
@@ -212,7 +212,7 @@ public sealed partial class AppShellViewModel
         if (index < 0 || index >= MainTabs.Count) return false;
         if (!MainTabs[index].IsVisible)
         {
-            StatusMessage = $"「{MainTabs[index].Header}」标签已隐藏（视图 → 主标签 可恢复）";
+            StatusMessage = $"「{MainTabs[index].Header}」标签已隐藏（工具 → 主标签 可恢复）";
             return false;
         }
         SelectedMainTabIndex = index;

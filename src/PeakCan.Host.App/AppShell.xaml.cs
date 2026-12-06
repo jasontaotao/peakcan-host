@@ -1115,6 +1115,12 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
         _viewRegistry = TestViewRegistry ?? WorkspaceViewCatalog.Build(
             shell, TraceInstanceFactory, AiConversationViewModel);
 
+        // 菜单分组与已知视图 ID 都从目录派生：新增视图只改 catalog 一处。
+        shell.ViewMenuGroups = _viewRegistry.MenuGroups();
+        shell.KnownViewTypeIds = _viewRegistry.All
+            .Select(d => d.ViewTypeId)
+            .ToHashSet(StringComparer.Ordinal);
+
         var host = new AvalonDockWorkspaceHost(MainDock, WorkspaceScreenGeometry);
         DockHost = host;
         _viewController = new WorkspaceViewController(
