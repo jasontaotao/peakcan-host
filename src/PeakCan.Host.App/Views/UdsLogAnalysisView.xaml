@@ -16,6 +16,9 @@
              真要单独实例化本控件，仍需先加载 token 字典。 -->
         <conv:NullToVisibilityConverter x:Key="NullToVisibilityConverter"/>
         <conv:InverseNullToVisibilityConverter x:Key="InverseNullToVisibilityConverter"/>
+        <!-- 定位失败 / 源失效横幅：空串 = 无提示。本地声明与 Trace/Signal 页头同款，
+             同时避免单独构造本视图时依赖 App.xaml 的全局资源。 -->
+        <conv:NonEmptyStringToVisibilityConverter x:Key="NonEmptyStringToVis"/>
 
         <!-- 小标题：右栏各区块共用，避免每处手写 FontWeight/Margin。 -->
         <Style x:Key="SectionHeader" TargetType="TextBlock">
@@ -149,6 +152,19 @@
                 Background="{StaticResource WarnBg}"
                 Visibility="{Binding PartialBanner, Converter={StaticResource NullToVisibilityConverter}}">
             <TextBlock Text="{Binding PartialBanner}" Foreground="{StaticResource WarnText}" TextWrapping="Wrap"/>
+        </Border>
+
+        <!-- 9d：离线定位失败 / 源失效。与 Trace/Signal 页头同款两层级，
+             但出口在本页——离线证据的失败不得污染实时视图。 -->
+        <Border DockPanel.Dock="Top" Margin="0,4,0,0" Padding="6,3"
+                Background="{StaticResource WarnBg}" BorderBrush="{StaticResource WarnBorder}" BorderThickness="1"
+                Visibility="{Binding LocateFailureText, Converter={StaticResource NonEmptyStringToVis}}">
+            <TextBlock Text="{Binding LocateFailureText}" Foreground="{StaticResource WarnText}" TextWrapping="Wrap"/>
+        </Border>
+        <Border DockPanel.Dock="Top" Margin="0,4,0,0" Padding="6,3"
+                Background="{StaticResource WarnBg}" BorderBrush="{StaticResource WarnBorder}" BorderThickness="1"
+                Visibility="{Binding EvidenceStaleText, Converter={StaticResource NonEmptyStringToVis}}">
+            <TextBlock Text="{Binding EvidenceStaleText}" Foreground="{StaticResource WarnText}" TextWrapping="Wrap"/>
         </Border>
 
         <!-- ═══ 结论带 ═══

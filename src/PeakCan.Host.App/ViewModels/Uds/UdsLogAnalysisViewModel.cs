@@ -166,6 +166,12 @@ public sealed partial class UdsLogAnalysisViewModel : ObservableObject
     [ObservableProperty] private UdsOfflineTransaction? _selectedTransaction;
     [ObservableProperty] private string _filterText = "";
 
+    /// <summary>本次定位失败原因（帧级/行级）；空串表示上次成功或还没定位过。</summary>
+    [ObservableProperty] private string _locateFailureText = "";
+
+    /// <summary>源失效提示（源级）；与 <see cref="LocateFailureText"/> 是两个层级。</summary>
+    [ObservableProperty] private string _evidenceStaleText = "";
+
     /// <summary>
     /// 零事务时「地址/通道可能填错」的可执行提示。
     /// <para>
@@ -799,13 +805,45 @@ public sealed partial class UdsLogAnalysisViewModel : ObservableObject
     }
 
     private void RevealTransaction(UdsOfflineTransaction transaction)
+        => TryRevealTransaction(transaction);
+
+    /// <summary>
+    /// 选中并滚动。**滚动先于提交**：滚动处理器抛异常时不能留下
+    /// 「后台选中 + 共享证据已更新」的假状态。
+    /// <para>
+    /// 顺序是「必要时清筛选 → 触发滚动 → 成功后写选中」。视图已卸载或表格正在
+    /// 重建时 <c>ScrollIntoView</c> 会抛异常；此时必须恢复用户原筛选、保留旧选中，
+    /// 把异常原因转成 <see cref="LocateFailureText"/> 给用户看，并返回失败。
+    /// </para>
+    /// </summary>
+    private bool TryRevealTransaction(UdsOfflineTransaction transaction)
     {
         // 目标被筛选隐藏时先清筛选：否则选中了，用户眼前仍是一张没有它的表。
+        // 但清筛选只是定位的辅助动作——失败时要恢复回用户原来的设置。
+        var previousFilter = FilterText;
+        var clearedFilter = false;
         if (FilterText.Length > 0 && !MatchesFilter(transaction))
+        {
             FilterText = "";
+            clearedFilter = true;
+        }
+
+        try
+        {
+            LocateRequested?.Invoke(transaction);
+        }
+        catch (Exception ex)
+        {
+            // 不能静默吞掉：定位失败必须可见，且原因要写进文案——固定话术
+            // 会让用户和排查者都无从下手。
+            if (clearedFilter) FilterText = previousFilter;
+            LocateFailureText = $"无法滚动到目标事务（视图异常），无法定位：{ex.Message}";
+            return false;
+        }
 
         SelectedTransaction = transaction;
-        LocateRequested?.Invoke(transaction);
+        LocateFailureText = "";
+        return true;
     }
 
     /// <summary>
@@ -824,14 +862,21 @@ public sealed partial class UdsLogAnalysisViewModel : ObservableObject
     /// </summary>
     internal bool TrySelectTransaction(int index)
     {
+        LocateFailureText = "";
         var target = Report?.Transactions.FirstOrDefault(t => t.Index == index);
-        if (target is null) return false;
+        if (target is null)
+        {
+            LocateFailureText = $"找不到事务 #{index}（报告已更新？请重新分析）";
+            return false;
+        }
 
         if (Presenter is null || !Presenter.TryPresent("uds.logAnalysis"))
+        {
+            // 激活失败的具体文案由调用方（定位器）补；这里不覆盖。
             return false;
+        }
 
-        RevealTransaction(target);
-        return true;
+        return TryRevealTransaction(target);
     }
 
     public async Task AnalyzeAsync(CancellationToken externalToken = default)

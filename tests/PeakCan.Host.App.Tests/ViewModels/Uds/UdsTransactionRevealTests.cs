@@ -36,10 +36,11 @@ public sealed class UdsTransactionRevealTests
         }
     }
 
-    private sealed class StubLoader(ReplayFrame[] frames) : IUdsOfflineTraceLoader
+    private sealed class StubLoader(ReplayFrame[] frames, string? fingerprint = null) : IUdsOfflineTraceLoader
     {
         public Task<UdsOfflineTraceLoadResult> LoadAsync(string path, CancellationToken ct = default)
-            => Task.FromResult(new UdsOfflineTraceLoadResult(frames, "ASC", UdsOfflineFixtures.FingerprintA));
+            => Task.FromResult(new UdsOfflineTraceLoadResult(
+                frames, "ASC", fingerprint ?? UdsOfflineFixtures.FingerprintA));
     }
 
     private sealed class NoopDialogs : IFileDialogService
@@ -86,6 +87,89 @@ public sealed class UdsTransactionRevealTests
         };
         await vm.AnalyzeAsync();
         return vm;
+    }
+
+    // 两条正响应事务，用于「旧选中 + 旧筛选」的前置状态。
+    private static readonly ReplayFrame[] TwoTransactions =
+    {
+        Frame(0x7E0, 0x02, 0x10, 0x01),
+        Frame(0x7E8, 0x06, 0x50, 0x01, 0x00, 0x32, 0x01, 0xF4),
+        Frame(0x7E0, 0x03, 0x22, 0xF1, 0x90),
+        Frame(0x7E8, 0x05, 0x62, 0xF1, 0x90, 0x41),
+    };
+
+    private static async Task<UdsLogAnalysisViewModel> TwoTransactionVmAsync(FakePresenter presenter)
+    {
+        var vm = new UdsLogAnalysisViewModel(
+            new StubLoader(TwoTransactions, UdsOfflineFixtures.FingerprintA),
+            new UdsOfflineAnalyzer(),
+            AppShellViewModelTests.NewAiConversationVm(),
+            new NoopDialogs(), new NoopExport(),
+            new DidDatabase(userJsonPath: null), new RoutineDatabase(userJsonPath: null),
+            new OdxImportViewModel(new NoopOdxService()))
+        {
+            Presenter = presenter,
+            ChannelText = "1",
+            FilePath = "fake.asc",
+        };
+        await vm.AnalyzeAsync();
+        return vm;
+    }
+
+    /// <summary>
+    /// 滚动是提交的一部分：视图处理器抛异常时，绝不能留下「后台选中已更新」
+    /// 的假状态，筛选也必须回到用户原来的设置。
+    /// </summary>
+    [Fact]
+    public async Task A_Scroll_Handler_Exception_Does_Not_Commit_Selection()
+    {
+        var presenter = new FakePresenter();
+        var vm = await TwoTransactionVmAsync(presenter);
+        var first = vm.Report!.Transactions[0];
+        var second = vm.Report.Transactions[1];
+
+        // 预置旧状态：非空旧选中、非空且与目标不匹配的筛选。
+        // 用「不存在的服务」保证 TryRevealTransaction 一定会尝试清筛选，
+        // 从而验证滚动失败后筛选被恢复。
+        vm.SelectedTransaction = first;
+        vm.FilterText = "不存在的服务";
+        var oldFilter = vm.FilterText;
+
+        vm.LocateRequested += _ => throw new InvalidOperationException("grid torn down");
+        var ok = vm.TrySelectTransaction(second.Index);
+
+        ok.Should().BeFalse("滚动失败不能报成功");
+        vm.SelectedTransaction.Should().BeSameAs(first, "滚动失败不得提交后台选中");
+        vm.FilterText.Should().Be(oldFilter, "失败的定位必须恢复原筛选");
+        vm.LocateFailureText.Should().Contain("无法滚动到目标事务（视图异常）");
+        vm.LocateFailureText.Should().Contain("grid torn down",
+            "失败文案必须带出真实异常原因，不能是猜的固定话术");
+    }
+
+    [Fact]
+    public async Task A_Successful_Selection_Clears_The_Failure_Text()
+    {
+        var vm = await TwoTransactionVmAsync(new FakePresenter());
+        vm.LocateFailureText = "上一条失败";
+
+        var ok = vm.TrySelectTransaction(vm.Report!.Transactions[0].Index);
+
+        ok.Should().BeTrue();
+        vm.LocateFailureText.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task A_Failed_Presentation_Does_Not_Select_Or_Touch_The_Filter()
+    {
+        var vm = await TwoTransactionVmAsync(new FakePresenter { Result = false });
+        vm.SelectedTransaction = vm.Report!.Transactions[0];
+        vm.FilterText = "正响应";
+
+        var ok = vm.TrySelectTransaction(vm.Report.Transactions[1].Index);
+
+        ok.Should().BeFalse();
+        vm.SelectedTransaction.Should().BeSameAs(vm.Report.Transactions[0]);
+        vm.FilterText.Should().Be("正响应");
     }
 
     [Fact]

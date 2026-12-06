@@ -45,7 +45,8 @@ public partial class UdsLogAnalysisView : UserControl
 
     private void RevealTransaction(UdsOfflineTransaction transaction)
     {
-        // SelectedItem 已由 VM 设好，这里只补「滚到它」。
+        // VM 只在滚动成功后提交 SelectedTransaction（先滚动后提交）；
+        // 这里若抛异常，VM 会恢复筛选并显示定位失败，不留下假选中。
         TransactionGrid.ScrollIntoView(transaction);
         TransactionGrid.UpdateLayout();
     }

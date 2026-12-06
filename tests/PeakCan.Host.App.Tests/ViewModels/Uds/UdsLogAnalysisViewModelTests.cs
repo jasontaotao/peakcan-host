@@ -196,6 +196,23 @@ public sealed class UdsLogAnalysisViewModelTests
         vm.Status.Should().Contain("读取失败");
     }
 
+    /// <summary>
+    /// 非法路径（含 NUL 字符）必须结构化失败：Status 说明路径无效，
+    /// 不能把异常留给 WPF 未处理异常处理器；也不能留下「分析中」的忙碌状态。
+    /// </summary>
+    [Fact]
+    public async Task Illegal_path_fails_structurally_without_staying_busy()
+    {
+        var vm = Vm(new FakeLoader(ThreeFrameLog()));
+        vm.FilePath = "a\0b";
+
+        await vm.AnalyzeAsync();
+
+        vm.Status.Should().StartWith("路径无效");
+        vm.Report.Should().BeNull();
+        vm.IsBusy.Should().BeFalse("失败后必须退出忙碌态，否则界面永远停在「分析中」");
+    }
+
     [Fact]
     public async Task Stale_run_cannot_overwrite_the_newer_report()
     {
