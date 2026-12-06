@@ -434,8 +434,8 @@ public sealed class EntryBaselineReconciliationTests
             "uds.session", "uds.did", "uds.routine", "uds.dtc", "uds.flash", "uds.logAnalysis",
             // 4e-1：AI 分析（默认收起）。
             "ai",
-            // 第 6 批：Bench 停靠视图 + MultiFrame 浮动视图。
-            "bench", "multiframe",
+            // 第 6 批：Bench 停靠视图（MultiFrame 已合并进 send，不再是独立视图）。
+            "bench",
             // 6b：录制从底部 Expander 迁入右栏停靠视图。
             "record",
             // 7：HIL 与 ECU 编辑器从独立窗口迁入工作区浮动视图。
@@ -444,7 +444,7 @@ public sealed class EntryBaselineReconciliationTests
             "traceviewer",
         ];
         known.Should().BeEquivalentTo(expectedViewIds,
-            "生产形状的视图目录恰好是 22 个已注册视图（含 XCP、UDS 6、AI、Bench、MultiFrame、Record、HIL、ECU Editor、TraceViewer）");
+            "生产形状的视图目录恰好是 21 个已注册视图（含 XCP、UDS 6、AI、Bench、Record、HIL、ECU Editor、TraceViewer；multiframe 已并入 send）");
 
         // 4b 裁决：不要求每个视图都有一条自己的入口记录。
         // UDS 6 个视图在旧外壳里共用「UDS 诊断」一个菜单 + 一个窗口，
@@ -454,7 +454,7 @@ public sealed class EntryBaselineReconciliationTests
         // 反向检查（基线指向的视图必须存在）+ Every_Catalog_View_Has_A_Menu_Entry。
         migratedViewIds.Should().Contain(
             ["dbc", "replay", "script", "send", "signal.data", "signal.graphics", "stats", "trace",
-             "xcp.realtime", "uds.session", "bench", "multiframe", "hil", "ecu.editor", "traceviewer"],
+             "xcp.realtime", "uds.session", "bench", "hil", "ecu.editor", "traceviewer"],
             "这些视图在旧外壳里各有独立入口，必须有 migrated 记录，否则循环空转");
 
         foreach (var raw in migratedViewIds)
@@ -463,6 +463,16 @@ public sealed class EntryBaselineReconciliationTests
                 $"入口映射声明了 view:{raw}，但视图目录里没有该 viewTypeId；"
                 + "目录是唯一入口来源（§4.1），映射不得指向不存在的视图");
         }
+    }
+
+    [Fact]
+    public void Retired_Multiframe_Entries_Point_To_Send()
+    {
+        var entries = EntryBaselineStore.Load(EntryMapJson);
+        entries.Single(e => e.OldEntryId == "cmd:OpenMultiFrame")
+            .NewLocation.Should().Be("view:send");
+        entries.Single(e => e.OldEntryId == "window:MultiFrame")
+            .NewLocation.Should().Be("view:send");
     }
 
     [Fact]
@@ -560,7 +570,8 @@ public sealed class EntryBaselineReconciliationTests
         // 9a（Task 15）：工作区菜单新增 8 条命令入口（7 个命令 + 最近项命令），88 → 96。
         // 菜单 IA：目录驱动菜单新增模板命令 cmd:OpenViewCommand（96 → 97），
         // 工具菜单新增 cmd:OpenLogDirectory（97 → 98）。
-        baseline.Should().HaveCount(98, "入口基线是 98 条机器可读记录（§9.4），增删必须同步改这里");
+        // 统一发送：新增 view:multiframe 退役迁移记录（98 → 99）。
+        baseline.Should().HaveCount(99, "入口基线是 99 条机器可读记录（§9.4），增删必须同步改这里");
         baseline.Should().Contain(e => e.MigrationStatus == "migrated",
             "必须至少有一条已迁入记录，否则 migrated 相关断言全部空转");
     }
@@ -608,7 +619,7 @@ public sealed class EntryBaselineReconciliationTests
         var catalog = WorkspaceViewCatalog.Build(
             AppShellViewModelTests.NewVm(xcpVm: new XcpViewModel(), benchVm: bench.Vm),
             aiVm: AppShellViewModelTests.NewAiConversationVm());
-        catalog.All.Should().HaveCount(22, "工作区命令不得改变视图目录 id 统计");
+        catalog.All.Should().HaveCount(21, "工作区命令不得改变视图目录 id 统计（multiframe 已退役）");
     }
 
     [Fact]

@@ -186,16 +186,29 @@ public sealed class ViewRegistryTests
     }
 
     [Fact]
-    public void Catalog_Registers_MultiFrame_As_Floating_And_Bench_When_Injected()
+    public void Catalog_Contains_Unified_Send_But_Not_Multiframe()
+    {
+        using var bench = new BenchPanelHarness();
+        var catalog = WorkspaceViewCatalog.Build(
+            AppShellViewModelTests.NewVm(xcpVm: new XcpViewModel(), benchVm: bench.Vm),
+            aiVm: AppShellViewModelTests.NewAiConversationVm());
+
+        var ids = catalog.All.Select(d => d.ViewTypeId).ToArray();
+        ids.Should().Contain("send");
+        ids.Should().NotContain("multiframe", "批量发送已合并进统一发送视图");
+        ids.Should().HaveCount(21, "生产目录 = 原 22 项减去已退役的 multiframe");
+
+        catalog.TryGet("send", out var send).Should().BeTrue();
+        send!.DefaultPlacement.Should().Be(DefaultPlacement.Docked);
+        send.InstancePolicy.Should().Be(ViewInstancePolicy.Single);
+        send.Category.Should().Be(WorkspaceDockLayoutBuilder.RightCategory);
+    }
+
+    [Fact]
+    public void Catalog_Registers_Bench_When_Injected()
     {
         var withoutBench = WorkspaceViewCatalog.Build(AppShellViewModelTests.NewVm());
 
-        withoutBench.TryGet("multiframe", out var multiFrame).Should().BeTrue(
-            "MultiFrame 必须成为工作区视图，旧窗口入口才有迁移终点");
-        multiFrame!.DefaultPlacement.Should().Be(DefaultPlacement.Floating,
-            "MultiFrame 默认浮动打开，但不应进入默认骨架");
-        multiFrame.InstancePolicy.Should().Be(ViewInstancePolicy.Single,
-            "MultiFrameSendViewModel 是 DI 单例，多实例会争同一序列");
         withoutBench.TryGet("bench", out _).Should().BeFalse(
             "未注入 BenchPanelViewModel 时目录不注册 bench（与 xcp 同款可选注册）");
 

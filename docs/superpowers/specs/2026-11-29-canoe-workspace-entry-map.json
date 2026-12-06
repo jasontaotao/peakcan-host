@@ -97,10 +97,10 @@
       "oldEntryId": "cmd:OpenMultiFrame",
       "sourceEvidence": "AppShell.xaml（旧菜单项已删除）",
       "entryKind": "menu",
-      "newLocation": "view:multiframe",
+      "newLocation": "view:send",
       "ownerSpec": "total",
-      "verification": "AppShellViewModelTests.OpenMultiFrameCommand_Activates_The_MultiFrame_View",
-      "currentLocation": "view:multiframe",
+      "verification": "ViewRegistryTests.Catalog_Contains_Unified_Send_But_Not_Multiframe",
+      "currentLocation": "view:send",
       "migrationStatus": "migrated",
       "sourceRetired": true
     },
@@ -619,7 +619,7 @@
     },
     {
       "oldEntryId": "righttab:信号",
-      "sourceEvidence": "AppShellViewModel.cs:635",
+      "sourceEvidence": "AppShellViewModel.cs:626",
       "entryKind": "tab",
       "newLocation": "view:signal.data",
       "ownerSpec": "total",
@@ -629,7 +629,7 @@
     },
     {
       "oldEntryId": "righttab:发送",
-      "sourceEvidence": "AppShellViewModel.cs:632",
+      "sourceEvidence": "AppShellViewModel.cs:623",
       "entryKind": "tab",
       "newLocation": "view:send",
       "ownerSpec": "total",
@@ -639,7 +639,7 @@
     },
     {
       "oldEntryId": "righttab:统计",
-      "sourceEvidence": "AppShellViewModel.cs:636",
+      "sourceEvidence": "AppShellViewModel.cs:627",
       "entryKind": "tab",
       "newLocation": "view:stats",
       "ownerSpec": "total",
@@ -649,7 +649,7 @@
     },
     {
       "oldEntryId": "tab:DBC",
-      "sourceEvidence": "AppShellViewModel.cs:615",
+      "sourceEvidence": "AppShellViewModel.cs:606",
       "entryKind": "tab",
       "newLocation": "view:dbc",
       "ownerSpec": "total",
@@ -659,7 +659,7 @@
     },
     {
       "oldEntryId": "tab:Dbc",
-      "sourceEvidence": "AppShellViewModel.cs:775",
+      "sourceEvidence": "AppShellViewModel.cs:766",
       "entryKind": "tab",
       "newLocation": "view:dbc",
       "ownerSpec": "total",
@@ -669,7 +669,7 @@
     },
     {
       "oldEntryId": "tab:Replay",
-      "sourceEvidence": "AppShellViewModel.cs:776",
+      "sourceEvidence": "AppShellViewModel.cs:767",
       "entryKind": "tab",
       "newLocation": "view:replay",
       "ownerSpec": "total",
@@ -679,7 +679,7 @@
     },
     {
       "oldEntryId": "tab:Script",
-      "sourceEvidence": "AppShellViewModel.cs:777",
+      "sourceEvidence": "AppShellViewModel.cs:768",
       "entryKind": "tab",
       "newLocation": "view:script",
       "ownerSpec": "total",
@@ -689,7 +689,7 @@
     },
     {
       "oldEntryId": "tab:Trace",
-      "sourceEvidence": "AppShellViewModel.cs:774",
+      "sourceEvidence": "AppShellViewModel.cs:765",
       "entryKind": "tab",
       "newLocation": "view:trace",
       "ownerSpec": "total",
@@ -699,7 +699,7 @@
     },
     {
       "oldEntryId": "tab:XCP",
-      "sourceEvidence": "AppShellViewModel.cs:627",
+      "sourceEvidence": "AppShellViewModel.cs:618",
       "entryKind": "tab",
       "newLocation": "view:xcp.realtime",
       "ownerSpec": "total",
@@ -709,7 +709,7 @@
     },
     {
       "oldEntryId": "tab:Xcp",
-      "sourceEvidence": "AppShellViewModel.cs:778",
+      "sourceEvidence": "AppShellViewModel.cs:769",
       "entryKind": "tab",
       "newLocation": "view:xcp.realtime",
       "ownerSpec": "total",
@@ -719,7 +719,7 @@
     },
     {
       "oldEntryId": "tab:回放",
-      "sourceEvidence": "AppShellViewModel.cs:616",
+      "sourceEvidence": "AppShellViewModel.cs:607",
       "entryKind": "tab",
       "newLocation": "view:replay",
       "ownerSpec": "total",
@@ -729,7 +729,7 @@
     },
     {
       "oldEntryId": "tab:脚本",
-      "sourceEvidence": "AppShellViewModel.cs:621",
+      "sourceEvidence": "AppShellViewModel.cs:612",
       "entryKind": "tab",
       "newLocation": "view:script",
       "ownerSpec": "total",
@@ -739,7 +739,7 @@
     },
     {
       "oldEntryId": "tab:追踪",
-      "sourceEvidence": "AppShellViewModel.cs:614",
+      "sourceEvidence": "AppShellViewModel.cs:605",
       "entryKind": "tab",
       "newLocation": "view:trace",
       "ownerSpec": "total",
@@ -782,12 +782,23 @@
     },
     {
       "oldEntryId": "window:MultiFrame",
-      "sourceEvidence": "ViewSwitchFlow.cs:162",
+      "sourceEvidence": "ViewSwitchFlow.cs（旧窗口入口已删除）",
       "entryKind": "window",
-      "newLocation": "view:multiframe",
+      "newLocation": "view:send",
       "ownerSpec": "total",
-      "verification": "AppShellViewModelTests.OpenMultiFrameCommand_Activates_The_MultiFrame_View",
-      "currentLocation": "view:multiframe",
+      "verification": "ViewRegistryTests.Catalog_Contains_Unified_Send_But_Not_Multiframe",
+      "currentLocation": "view:send",
+      "migrationStatus": "migrated",
+      "sourceRetired": true
+    },
+    {
+      "oldEntryId": "view:multiframe",
+      "sourceEvidence": "WorkspaceViewCatalog.cs（注册已删除）",
+      "entryKind": "view",
+      "newLocation": "view:send",
+      "ownerSpec": "total",
+      "verification": "WorkspaceDocumentNormalizerTests.Normalizer_Merges_Multiframe_Into_Existing_Send",
+      "currentLocation": "view:send",
       "migrationStatus": "migrated",
       "sourceRetired": true
     },
