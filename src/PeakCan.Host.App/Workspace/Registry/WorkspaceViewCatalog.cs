@@ -122,27 +122,16 @@ public static class WorkspaceViewCatalog
             MenuGroup: "离线分析"));
 
         // ---- 右栏（右列）。----
+        // 统一发送视图：一次发送 + 批量/周期发送合并为同一个行列表（spec 2026-12-06）。
+        // 原 multiframe 视图已退役，不再单独注册。
         registry.Register(new ViewDescriptor(
             "send", "发送", WorkspaceDockLayoutBuilder.RightCategory,
             ViewCapability.Online | ViewCapability.Write,
             ViewInstancePolicy.Single, DefaultPlacement.Docked,
-            _ => new ViewInstance(new SendView { DataContext = shell.SendViewModel }, shell.SendViewModel),
+            _ => new ViewInstance(new TransmitView { DataContext = shell.Transmit }, shell.Transmit),
             MenuOrder: 50,
             MenuGroup: "发送与台架",
             ShortcutText: "Ctrl+Shift+1"));
-
-        // 第 6 批：MultiFrame 从独立窗口迁为工作区视图。Floating 表示
-        // 「首次从菜单/SendView 打开时浮动」，不进入默认骨架（§9.2 的
-        // 总线发送预设尚未实现，不能让每次启动都弹一个空窗口）。
-        registry.Register(new ViewDescriptor(
-            "multiframe", "批量发送", WorkspaceDockLayoutBuilder.RightCategory,
-            ViewCapability.Online | ViewCapability.Write,
-            ViewInstancePolicy.Single, DefaultPlacement.Floating,
-            _ => new ViewInstance(
-                new MultiFrameSendView { DataContext = shell.MultiFrameSend },
-                shell.MultiFrameSend),
-            MenuOrder: 76,
-            MenuGroup: "发送与台架"));
 
         // 2a：Signal 已拆成 graphics/data 两个视图（子 spec §4.2.1）。
         // signal.data 保留原 ID 与位置，signal.graphics 是新增（Task 5 注册）。

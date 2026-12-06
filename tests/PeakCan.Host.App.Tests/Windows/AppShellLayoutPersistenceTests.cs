@@ -12,6 +12,7 @@ using PeakCan.Host.App.Services.Scripting;
 using PeakCan.Host.App.Services.Trace;
 using PeakCan.Host.App.Services.Ui;
 using PeakCan.Host.App.Tests.Collections;
+using PeakCan.Host.App.Tests.Services.Transmit;
 using PeakCan.Host.App.Tests.ViewModels;
 using PeakCan.Host.App.ViewModels;
 using PeakCan.Host.App.ViewModels.Uds;
@@ -100,7 +101,7 @@ public class AppShellLayoutPersistenceTests
             new DbcViewModel(new FakeDbcService(),
                              new SignalViewModel(),
                              NullLogger<DbcViewModel>.Instance),
-            new SendViewModel(new SendService(NullLogger<SendService>.Instance), NullLogger<SendViewModel>.Instance, new SendViewModelTests.FakeCyclicSendService(), null),
+            TestTransmit.CreateVm(),
             new SignalViewModel(),
             new StatsViewModel(),
             new ScriptViewModel(NullLogger<ScriptViewModel>.Instance,
@@ -118,7 +119,7 @@ public class AppShellLayoutPersistenceTests
                 Substitute.For<IAscLocator>(),
                 new TraceSessionLibrary(Path.Combine(Path.GetTempPath(), $"uds-tmtrace-{Guid.NewGuid():N}.tmtrace"), NullLogger<TraceSessionLibrary>.Instance),
                 new RecentSessionsService(NullLogger<RecentSessionsService>.Instance, recentTemp)),
-            new MultiFrameSendViewModel(new SequenceSendService(new SendService(NullLogger<SendService>.Instance))),
+
             Substitute.For<ITraceSessionService>(),
             () => Substitute.For<TraceViewerViewModel>(),
             new RecentSessionsService(NullLogger<RecentSessionsService>.Instance, recentTemp),

@@ -15,6 +15,7 @@ using PeakCan.Host.App.ViewModels.Uds;
 using PeakCan.Host.App.Workspace.Docking;
 using PeakCan.Host.App.Composition.Converters;
 using PeakCan.Host.App.Tests.Collections;
+using PeakCan.Host.App.Tests.Services.Transmit;
 using PeakCan.Host.App.Views;
 using PeakCan.HIL.Core;
 using PeakCan.HIL.Core.HIL;
@@ -148,10 +149,7 @@ public sealed class AppShellViewModelMessageBoxPromptTests : IDisposable
             new DbcViewModel(new FakeDbcService(),
                              new SignalViewModel(),
                              NullLogger<DbcViewModel>.Instance),
-            new SendViewModel(new SendService(NullLogger<SendService>.Instance),
-                              NullLogger<SendViewModel>.Instance,
-                              new SendViewModelTests.FakeCyclicSendService(),
-                              null),
+            TestTransmit.CreateVm(),
             new SignalViewModel(),
             new StatsViewModel(),
             new ScriptViewModel(NullLogger<ScriptViewModel>.Instance,
@@ -172,7 +170,7 @@ public sealed class AppShellViewModelMessageBoxPromptTests : IDisposable
                 new RecentSessionsService(
                     NullLogger<RecentSessionsService>.Instance,
                     Path.Combine(Path.GetTempPath(), $"recent-{Guid.NewGuid():N}.json"))),
-            new MultiFrameSendViewModel(new SequenceSendService(new SendService(NullLogger<SendService>.Instance))),
+
             // v3.x (会话状态剥离 Task 2): 会话命令走 service 替身；窗口 VM 工厂
             // 本测试不触发（ShowTraceViewerCommand 不执行）。
             session,

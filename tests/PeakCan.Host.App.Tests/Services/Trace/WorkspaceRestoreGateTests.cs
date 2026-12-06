@@ -12,6 +12,7 @@ using PeakCan.Host.App.Services.MultiFrame;
 using PeakCan.Host.App.Services.Scripting;
 using PeakCan.Host.App.Services.Trace;
 using PeakCan.Host.App.Tests.Workspace;
+using PeakCan.Host.App.Tests.Services.Transmit;
 using PeakCan.Host.App.ViewModels;
 using PeakCan.Host.App.ViewModels.Uds;
 using PeakCan.Host.App.Workspace.Docking;
@@ -687,10 +688,7 @@ public sealed class WorkspaceRestoreGateTests : IDisposable
             new DbcViewModel(
                 new FakeDbcService(), new SignalViewModel(),
                 NullLogger<DbcViewModel>.Instance),
-            new SendViewModel(
-                new SendService(NullLogger<SendService>.Instance),
-                NullLogger<SendViewModel>.Instance,
-                Substitute.For<ICyclicSendService>(), null),
+            TestTransmit.CreateVm(),
             new SignalViewModel(),
             new StatsViewModel(),
             new ScriptViewModel(
@@ -715,8 +713,7 @@ public sealed class WorkspaceRestoreGateTests : IDisposable
                 new RecentSessionsService(
                     NullLogger<RecentSessionsService>.Instance,
                     Path.Combine(_tempDir, $"recent-shell-replay-{Guid.NewGuid():N}.json"))),
-            new MultiFrameSendViewModel(
-                new SequenceSendService(new SendService(NullLogger<SendService>.Instance))),
+
             Substitute.For<ITraceSessionService>(),
             () => Substitute.For<TraceViewerViewModel>(),
             recent,

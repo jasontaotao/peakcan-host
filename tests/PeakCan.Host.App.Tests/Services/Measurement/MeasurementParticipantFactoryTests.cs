@@ -10,10 +10,12 @@ using PeakCan.Host.App.Services.J1939;
 using PeakCan.Host.App.Services.Measurement;
 using PeakCan.Host.App.Services.MultiFrame;
 using PeakCan.Host.App.Services.Scripting;
+using PeakCan.Host.App.Services.Transmit;
 using PeakCan.Host.App.Services.Trace;
 using PeakCan.Host.App.Tests.Collections;
 using PeakCan.Host.App.Tests.Services;
 using PeakCan.Host.App.Tests.Services.Bench;
+using PeakCan.Host.App.Tests.Services.Transmit;
 using PeakCan.Host.App.Tests.ViewModels.Bench;
 using PeakCan.Host.App.ViewModels;
 using PeakCan.Host.App.ViewModels.Bench;
@@ -65,10 +67,7 @@ public class MeasurementParticipantFactoryTests
             "xcp.acquisition",
             "replay",
             "bench.cyclic",
-            "send.cyclic",
-            "send.cyclic.dbc",
-            "send.cyclic.j1939",
-            "send.multiframe",
+            "send.transmit",
             "script",
             "hil.run",
             "hil.trial",
@@ -86,7 +85,7 @@ public class MeasurementParticipantFactoryTests
         int OrderOf(string id) => coordinator.Participants.Single(p => p.ParticipantId == id).StopOrder;
 
         // 总 spec §6.3：先停写类 → 回放 → XCP 采集 → CAN 采集门 → 记录。
-        OrderOf("send.cyclic").Should().BeLessThan(OrderOf("replay"));
+        OrderOf("send.transmit").Should().BeLessThan(OrderOf("replay"));
         OrderOf("hil.run").Should().BeLessThan(OrderOf("replay"));
         OrderOf("uds.flash").Should().BeLessThan(OrderOf("replay"));
         OrderOf("replay").Should().BeLessThan(OrderOf("xcp.acquisition"));
@@ -109,31 +108,27 @@ public class MeasurementParticipantFactoryTests
     }
 
     [Fact]
-    public async Task Cyclic_Send_Participant_Stop_Actually_Stops_The_Service()
+    public async Task Transmit_Participant_Stop_Actually_Stops_Cyclic_Rows()
     {
-        // 这条存在的理由：其余测试都只断言参与者的静态属性（StopConfirmation / StopOrder），
-        // 把 stop lambda 整段删掉仍然全绿。这里执行真实的 StopAsync，
-        // 断言它确实把底层服务停了——删掉 lambda 里的 CyclicSend.Stop() 就会红。
+        // 其余测试只断言参与者的静态属性；这里执行真实 StopAsync，
+        // 断言 stop lambda 确实调到了执行器——删掉 lambda 里的 StopAllAndWaitAsync 就会红。
         using var host = new AppHostBuilder().Build();
-        var coordinator = BuildCoordinator(host.Services);
-        var cyclic = host.Services.GetRequiredService<CyclicSendService>();
+        var timers = new FakeTimerFactory();
+        var vm = new TransmitViewModel(
+            TestExecutor.Create(new RecordingSend(), timers),
+            new TransmitLibrary(Path.Combine(Path.GetTempPath(), "pk-" + Guid.NewGuid().ToString("N") + ".json")),
+            new DbcService(NullLogger<DbcService>.Instance),
+            NullLogger<TransmitViewModel>.Instance);
+        vm.Rows[0].PeriodMs = 10;
+        vm.StartCyclicCommand.Execute(null);
+        vm.IsCyclicRunning.Should().BeTrue("前置条件：周期发送已在跑");
 
-        var p = coordinator.Participants.Single(x => x.ParticipantId == "send.cyclic");
+        var coordinator = BuildCoordinator(host.Services, transmit: vm);
+        var participant = coordinator.Participants.Single(p => p.ParticipantId == "send.transmit");
 
-        // 直接驱动底层服务进入运行态（不需要真连接：Start 只起定时器）。
-        cyclic.Start(
-            new PeakCan.HIL.Core.CanFrame(
-                new PeakCan.HIL.Core.CanId(0x123, PeakCan.HIL.Core.FrameFormat.Standard),
-                new byte[] { 0x01 }, PeakCan.HIL.Core.FrameFlags.None,
-                new PeakCan.HIL.Core.ChannelId(0x51),
-                PeakCan.HIL.Core.Timestamp.FromMicroseconds(1)),
-            TimeSpan.FromSeconds(10));
-        cyclic.IsRunning.Should().BeTrue("前置条件：周期发送已在跑");
+        var outcome = await participant.StopAsync(CancellationToken.None);
 
-        var outcome = await p.StopAsync(CancellationToken.None);
-
-        cyclic.IsRunning.Should().BeFalse(
-            "参与者的 stop lambda 必须真的调 CyclicSend.Stop()，否则全局 Stop 停不住周期发送");
+        vm.IsCyclicRunning.Should().BeFalse("参与者的 stop lambda 必须真的停掉执行器的周期发送");
         outcome.Status.Should().Be(StopStatus.Stopped);
     }
 
@@ -149,86 +144,6 @@ public class MeasurementParticipantFactoryTests
 
         tp.StopConfirmation.Should().Contain("会话",
             "不提示的话用户不知道停保活会让 ECU 退出非默认会话");
-    }
-
-    [Fact]
-    public async Task Dbc_Cyclic_Participant_Stop_Actually_Stops_The_Service()
-    {
-        using var host = new AppHostBuilder().Build();
-        var cyclic = host.Services.GetRequiredService<CyclicDbcSendService>();
-        var message = BenchTestDbc.ThreeSignals();
-        cyclic.Start(
-            () => (message, new Dictionary<string, double>(StringComparer.Ordinal)),
-            TimeSpan.FromSeconds(10));
-        cyclic.IsRunning.Should().BeTrue("前置：DBC 周期发送已在跑");
-
-        var coordinator = BuildCoordinator(host.Services);
-        var participant = coordinator.Participants.Single(p => p.ParticipantId == "send.cyclic.dbc");
-
-        await participant.StopAsync(CancellationToken.None);
-
-        cyclic.IsRunning.Should().BeFalse(
-            "参与者必须真的调 CyclicDbcSendService.Stop()，不能只报 Stopped");
-    }
-
-    [Fact]
-    public async Task J1939_Participant_Stop_Waits_For_The_InFlight_Tick()
-    {
-        using var host = new AppHostBuilder().Build();
-        var timers = new FakeTimerFactory();
-        var j1939 = new J1939CyclicSendService(timers);
-        var started = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        var layer = new J1939TpLayer(
-            (_, _) => ValueTask.FromResult(Result<Unit>.Ok(default)),
-            new J1939TpOptions { BamIntervalMs = 0 });
-        j1939.Start(new J1939SendSpec(
-            layer,
-            SingleFrameSend: async (_, _) =>
-            {
-                started.TrySetResult(true);
-                await release.Task.ConfigureAwait(false);
-                return Result<Unit>.Ok(default);
-            },
-            Pgn: 0x2600, Priority: 6, Sa: 0x56, Da: null,
-            Payload: new byte[] { 1 }, Mode: TpMode.Single),
-            TimeSpan.FromSeconds(1));
-        timers.CreatedCyclicTimers.Single().Fire();
-        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
-
-        var coordinator = BuildCoordinator(host.Services, j1939: j1939);
-        var participant = coordinator.Participants.Single(p => p.ParticipantId == "send.cyclic.j1939");
-
-        var stop = participant.StopAsync(CancellationToken.None);
-        stop.IsCompleted.Should().BeFalse(
-            "J1939 在途 BAM/单帧发送未收尾，全局 Stop 不得提前报 Stopped");
-
-        release.TrySetResult(true);
-        await stop.WaitAsync(TimeSpan.FromSeconds(5));
-        j1939.IsRunning.Should().BeFalse();
-    }
-
-    [Fact]
-    public async Task MultiFrame_Participant_Stop_Waits_For_The_Running_Sequence()
-    {
-        using var host = new AppHostBuilder().Build();
-        var send = new BlockingSendService();
-        var multiFrame = new MultiFrameSendViewModel(new SequenceSendService(send));
-
-        multiFrame.SendCommand.Execute(null);
-        await send.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
-
-        var coordinator = BuildCoordinator(host.Services, multiFrame: multiFrame);
-        var participant = coordinator.Participants.Single(p => p.ParticipantId == "send.multiframe");
-
-        var stop = participant.StopAsync(CancellationToken.None);
-        stop.IsCompleted.Should().BeFalse(
-            "MultiFrame 运行任务仍在 SendAsync 里，全局 Stop 不得提前返回");
-
-        send.Release.TrySetResult();
-        await stop.WaitAsync(TimeSpan.FromSeconds(5));
-        multiFrame.IsRunning.Should().BeFalse();
     }
 
     [Fact]
@@ -411,7 +326,8 @@ public class MeasurementParticipantFactoryTests
         BenchPanelViewModel? bench = null,
         J1939CyclicSendService? j1939 = null,
         MultiFrameSendViewModel? multiFrame = null,
-        HilViewModel? hil = null)
+        HilViewModel? hil = null,
+        TransmitViewModel? transmit = null)
     {
         var deps = new MeasurementParticipantDependencies(
             sp.GetRequiredService<ChannelRouter>(),
@@ -426,6 +342,7 @@ public class MeasurementParticipantFactoryTests
             sp.GetRequiredService<DbcSendViewModel>(),
             j1939 ?? sp.GetRequiredService<J1939CyclicSendService>(),
             multiFrame ?? sp.GetRequiredService<MultiFrameSendViewModel>(),
+            transmit ?? sp.GetRequiredService<TransmitViewModel>(),
             sp.GetRequiredService<ScriptEngine>(),
             sp.GetRequiredService<ScriptViewModel>(),
             hil ?? sp.GetRequiredService<HilViewModel>(),

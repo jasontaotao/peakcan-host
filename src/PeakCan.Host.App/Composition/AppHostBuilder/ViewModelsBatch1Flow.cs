@@ -65,5 +65,25 @@ public partial class AppHostBuilder
         // precedent (no IHostedService — ReplayVM has no Dispose-time
         // background timer that needs host shutdown).
         services.AddSingleton<ReplayViewModel>();
+
+        // 统一发送视图（docs/superpowers/specs/2026-12-06-unified-transmit-view-design.md）：
+        // 执行器、配置库与 VM 都是 App 生命周期单例；VM 作为 hosted service，
+        // 宿主关闭时调 StopAsync 停掉周期发送（否则定时器会带着进程一起退出）。
+        services.AddSingleton<PeakCan.Host.App.Services.Transmit.TransmitLibrary>();
+        services.AddSingleton<PeakCan.Host.App.Services.Transmit.TransmitExecutor>();
+        services.AddSingleton<TransmitViewModel>(sp =>
+        {
+            var sendSvc = sp.GetRequiredService<PeakCan.Host.App.Services.SendService>();
+            Func<long>? rejectedCountProvider = sendSvc is PeakCan.Host.App.Services.RateLimitedSendService rateLimited
+                ? () => rateLimited.RejectedFrameCount
+                : null;
+            return new TransmitViewModel(
+                sp.GetRequiredService<PeakCan.Host.App.Services.Transmit.TransmitExecutor>(),
+                sp.GetRequiredService<PeakCan.Host.App.Services.Transmit.TransmitLibrary>(),
+                sp.GetRequiredService<PeakCan.Host.App.Services.DbcService>(),
+                sp.GetRequiredService<ILogger<TransmitViewModel>>(),
+                rejectedCountProvider);
+        });
+        services.AddHostedService(sp => sp.GetRequiredService<TransmitViewModel>());
     }
 }

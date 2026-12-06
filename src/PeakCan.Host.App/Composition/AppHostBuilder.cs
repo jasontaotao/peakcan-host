@@ -683,7 +683,7 @@ public partial class AppHostBuilder
                 sp.GetRequiredService<IChannelProbe>(),
                 sp.GetRequiredService<IChannelFactory>(),
                 sp.GetRequiredService<DbcViewModel>(),
-                sp.GetRequiredService<SendViewModel>(),
+                sp.GetRequiredService<TransmitViewModel>(),
                 sp.GetRequiredService<SignalViewModel>(),
                 sp.GetRequiredService<StatsViewModel>(),
                 sp.GetRequiredService<ScriptViewModel>(),
@@ -691,7 +691,6 @@ public partial class AppHostBuilder
                 // v3.50.1 PATCH-A: RecordViewModel wiring restored.
                 sp.GetRequiredService<RecordViewModel>(),
                 sp.GetRequiredService<ReplayViewModel>(),
-                sp.GetRequiredService<PeakCan.Host.App.ViewModels.MultiFrameSendViewModel>(),
                 // v3.x (会话状态剥离 Task 2): AppShell 不再注入 TraceViewerViewModel，
                 // 改注入 ITraceSessionService（会话命令） + Func 工厂（开窗时懒解析 VM）。
                 // v3.x Task 5 final: VM 已 transient（Task 3 完成），工厂每次开窗都解析

@@ -22,6 +22,7 @@ internal sealed record MeasurementParticipantDependencies(
     DbcSendViewModel DbcSendVm,
     J1939.J1939CyclicSendService CyclicJ1939Send,
     MultiFrameSendViewModel MultiFrame,
+    TransmitViewModel Transmit,
     ScriptEngine ScriptEngine,
     ScriptViewModel ScriptVm,
     HilViewModel Hil,
@@ -52,30 +53,20 @@ internal static class MeasurementParticipantFactory
         return
         [
             // ---- 层 1：写类。先停写，避免停采集后还有写请求在总线上。----
+            // 统一发送：一次性与周期共用同一执行器，IsBusy 覆盖两者。
+            // Stop 必须等执行器收尾（定时器已 Dispose、在途帧写完），
+            // 不能只翻 IsRunning——否则全局 Stop 会谎报已停。
             new MeasurementParticipant(
-                "send.cyclic", "裸帧周期发送", stopOrder: 1,
-                isActive: () => d.SendVm.IsCyclicRunning,
-                stop: _ => { d.CyclicSend.Stop(); return Task.CompletedTask; },
-                stateSource: d.SendVm, activePropertyNames: [nameof(SendViewModel.IsCyclicRunning)]),
-
-            new MeasurementParticipant(
-                "send.cyclic.dbc", "DBC 周期发送", stopOrder: 1,
-                isActive: () => d.DbcSendVm.IsDbcCyclicRunning,
-                stop: _ => { d.CyclicDbcSend.Stop(); return Task.CompletedTask; },
-                stateSource: d.DbcSendVm, activePropertyNames: [nameof(DbcSendViewModel.IsDbcCyclicRunning)]),
-
-            new MeasurementParticipant(
-                "send.cyclic.j1939", "J1939 周期发送", stopOrder: 1,
-                isActive: () => d.CyclicJ1939Send.IsRunning,
-                stop: _ => d.CyclicJ1939Send.StopAsync()),
-
-            // MultiFrame 的 StopAndWaitAsync 取消并等待运行任务收尾；
-            // 不能只 Execute StopCommand（它只 Cancel，IsRunning 异步翻转）。
-            new MeasurementParticipant(
-                "send.multiframe", "多帧发送", stopOrder: 1,
-                isActive: () => d.MultiFrame.IsRunning,
-                stop: _ => d.MultiFrame.StopAndWaitAsync(),
-                stateSource: d.MultiFrame, activePropertyNames: [nameof(MultiFrameSendViewModel.IsRunning)]),
+                "send.transmit", "发送", stopOrder: 1,
+                isActive: () => d.Transmit.IsBusy,
+                stop: ct => d.Transmit.StopAllAndWaitAsync(ct),
+                stateSource: d.Transmit,
+                recheckActiveAfterStop: true,
+                activePropertyNames:
+                [
+                    nameof(TransmitViewModel.IsRunning),
+                    nameof(TransmitViewModel.IsCyclicRunning),
+                ]),
 
             new MeasurementParticipant(
                 "bench.cyclic", "台架周期发送", stopOrder: 1,

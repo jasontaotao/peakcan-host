@@ -10,6 +10,7 @@ using PeakCan.Host.App.Services.Scripting;
 using PeakCan.Host.App.Services.Trace;
 using PeakCan.Host.App.Services.Ui;
 using PeakCan.Host.App.Tests.Collections;
+using PeakCan.Host.App.Tests.Services.Transmit;
 using PeakCan.Host.App.Tests.ViewModels.Bench;
 using PeakCan.Host.App.Tests.Windows;
 using PeakCan.Host.App.ViewModels;
@@ -197,8 +198,6 @@ public class AppShellViewModelTests
         var recentTemp = System.IO.Path.Combine(
             System.IO.Path.GetTempPath(),
             $"recent-{System.Guid.NewGuid():N}.json");
-        var multiFrameVm = multiFrameVmOverride ?? new MultiFrameSendViewModel(
-            new SequenceSendService(new SendService(NullLogger<SendService>.Instance)));
         return new AppShellViewModel(
             new ChannelRouter(),
             NullLogger<AppShellViewModel>.Instance,
@@ -209,12 +208,7 @@ public class AppShellViewModelTests
             dbcVm ?? new DbcViewModel(new FakeDbcService(),
                              new SignalViewModel(),
                              NullLogger<DbcViewModel>.Instance),
-            new SendViewModel(
-                new SendService(NullLogger<SendService>.Instance),
-                NullLogger<SendViewModel>.Instance,
-                new SendViewModelTests.FakeCyclicSendService(),
-                null,
-                multiFrameVm: multiFrameVm),
+            TestTransmit.CreateVm(),
             new SignalViewModel(),
             new StatsViewModel(),
             scriptVm ?? new ScriptViewModel(NullLogger<ScriptViewModel>.Instance,
@@ -229,7 +223,6 @@ public class AppShellViewModelTests
                     Substitute.For<IAscLocator>(),
                     new TraceSessionLibrary(Path.Combine(Path.GetTempPath(), $"tmtrace-{Guid.NewGuid():N}.tmtrace"), NullLogger<TraceSessionLibrary>.Instance),
                     new RecentSessionsService(NullLogger<RecentSessionsService>.Instance, Path.Combine(Path.GetTempPath(), $"recent-{Guid.NewGuid():N}.json"))),
-                multiFrameVm,
                 Substitute.For<ITraceSessionService>(),
                 traceViewerFactory ?? (() => Substitute.For<TraceViewerViewModel>()),
                 new PeakCan.Host.App.Services.Trace.RecentSessionsService(
@@ -717,7 +710,7 @@ public class AppShellViewModelTests
             new DbcViewModel(new FakeDbcService(),
                              new SignalViewModel(),
                              NullLogger<DbcViewModel>.Instance),
-            new SendViewModel(svc, NullLogger<SendViewModel>.Instance, new SendViewModelTests.FakeCyclicSendService(), null),
+            TestTransmit.CreateVm(),
             new SignalViewModel(),
             new StatsViewModel(),
             new ScriptViewModel(NullLogger<ScriptViewModel>.Instance,
@@ -736,7 +729,7 @@ public class AppShellViewModelTests
                     Substitute.For<IAscLocator>(),
                     new TraceSessionLibrary(Path.Combine(Path.GetTempPath(), $"tmtrace-{Guid.NewGuid():N}.tmtrace"), NullLogger<TraceSessionLibrary>.Instance),
                     new RecentSessionsService(NullLogger<RecentSessionsService>.Instance, Path.Combine(Path.GetTempPath(), $"recent-{Guid.NewGuid():N}.json"))),
-                new MultiFrameSendViewModel(new SequenceSendService(new SendService(NullLogger<SendService>.Instance))),
+
                 Substitute.For<ITraceSessionService>(),
                 () => Substitute.For<TraceViewerViewModel>(),
                 new PeakCan.Host.App.Services.Trace.RecentSessionsService(
@@ -862,7 +855,7 @@ public class AppShellViewModelTests
             new DbcViewModel(new FakeDbcService(),
                              new SignalViewModel(),
                              NullLogger<DbcViewModel>.Instance),
-            new SendViewModel(new SendService(NullLogger<SendService>.Instance), NullLogger<SendViewModel>.Instance, new SendViewModelTests.FakeCyclicSendService(), null),
+            TestTransmit.CreateVm(),
             new SignalViewModel(),
             new StatsViewModel(),
             new ScriptViewModel(NullLogger<ScriptViewModel>.Instance,
@@ -881,7 +874,7 @@ public class AppShellViewModelTests
                     Substitute.For<IAscLocator>(),
                     new TraceSessionLibrary(Path.Combine(Path.GetTempPath(), $"tmtrace-{Guid.NewGuid():N}.tmtrace"), NullLogger<TraceSessionLibrary>.Instance),
                     new RecentSessionsService(NullLogger<RecentSessionsService>.Instance, Path.Combine(Path.GetTempPath(), $"recent-{Guid.NewGuid():N}.json"))),
-                new MultiFrameSendViewModel(new SequenceSendService(new SendService(NullLogger<SendService>.Instance))),
+
                 Substitute.For<ITraceSessionService>(),
                 () => Substitute.For<TraceViewerViewModel>(),
                 new PeakCan.Host.App.Services.Trace.RecentSessionsService(
@@ -1198,7 +1191,7 @@ public class AppShellViewModelTests
             new DbcViewModel(new FakeDbcService(),
                              new SignalViewModel(),
                              NullLogger<DbcViewModel>.Instance),
-            new SendViewModel(sendSvc, NullLogger<SendViewModel>.Instance, new SendViewModelTests.FakeCyclicSendService(), null),
+            TestTransmit.CreateVm(),
             new SignalViewModel(),
             new StatsViewModel(),
             new ScriptViewModel(NullLogger<ScriptViewModel>.Instance,
@@ -1217,7 +1210,7 @@ public class AppShellViewModelTests
                     Substitute.For<IAscLocator>(),
                     new TraceSessionLibrary(Path.Combine(Path.GetTempPath(), $"tmtrace-{Guid.NewGuid():N}.tmtrace"), NullLogger<TraceSessionLibrary>.Instance),
                     new RecentSessionsService(NullLogger<RecentSessionsService>.Instance, Path.Combine(Path.GetTempPath(), $"recent-{Guid.NewGuid():N}.json"))),
-                new MultiFrameSendViewModel(new SequenceSendService(new SendService(NullLogger<SendService>.Instance))),
+
                 Substitute.For<ITraceSessionService>(),
                 () => Substitute.For<TraceViewerViewModel>(),
                 new PeakCan.Host.App.Services.Trace.RecentSessionsService(
@@ -1501,7 +1494,7 @@ public class AppShellViewModelTests
             new DbcViewModel(new FakeDbcService(),
                              new SignalViewModel(),
                              NullLogger<DbcViewModel>.Instance),
-            new SendViewModel(sendSvc, NullLogger<SendViewModel>.Instance, new SendViewModelTests.FakeCyclicSendService(), null),
+            TestTransmit.CreateVm(),
             new SignalViewModel(),
             new StatsViewModel(),
             new ScriptViewModel(NullLogger<ScriptViewModel>.Instance,
@@ -1520,7 +1513,7 @@ public class AppShellViewModelTests
                     Substitute.For<IAscLocator>(),
                     new TraceSessionLibrary(Path.Combine(Path.GetTempPath(), $"tmtrace-{Guid.NewGuid():N}.tmtrace"), NullLogger<TraceSessionLibrary>.Instance),
                     new RecentSessionsService(NullLogger<RecentSessionsService>.Instance, Path.Combine(Path.GetTempPath(), $"recent-{Guid.NewGuid():N}.json"))),
-                new MultiFrameSendViewModel(new SequenceSendService(new SendService(NullLogger<SendService>.Instance))),
+
                 Substitute.For<ITraceSessionService>(),
                 () => Substitute.For<TraceViewerViewModel>(),
                 new PeakCan.Host.App.Services.Trace.RecentSessionsService(
@@ -1604,7 +1597,7 @@ public class AppShellViewModelTests
             new DbcViewModel(new FakeDbcService(),
                              new SignalViewModel(),
                              NullLogger<DbcViewModel>.Instance),
-            new SendViewModel(new SendService(NullLogger<SendService>.Instance), NullLogger<SendViewModel>.Instance, new SendViewModelTests.FakeCyclicSendService(), null),
+            TestTransmit.CreateVm(),
             new SignalViewModel(),
             new StatsViewModel(),
             new ScriptViewModel(NullLogger<ScriptViewModel>.Instance,
@@ -1623,7 +1616,7 @@ public class AppShellViewModelTests
                 Substitute.For<IAscLocator>(),
                 new TraceSessionLibrary(Path.Combine(Path.GetTempPath(), $"tmtrace-{Guid.NewGuid():N}.tmtrace"), NullLogger<TraceSessionLibrary>.Instance),
                 new RecentSessionsService(NullLogger<RecentSessionsService>.Instance, Path.Combine(Path.GetTempPath(), $"recent-{Guid.NewGuid():N}.json"))),
-            new MultiFrameSendViewModel(new SequenceSendService(new SendService(NullLogger<SendService>.Instance))),
+
             Substitute.For<ITraceSessionService>(),
             () => Substitute.For<TraceViewerViewModel>(),
             new PeakCan.Host.App.Services.Trace.RecentSessionsService(
@@ -1897,20 +1890,6 @@ public class AppShellViewModelTests
         shell.ShowReplayCommand.CanExecute(null).Should().BeTrue();
     }
 
-    // --- v2.1.7 PATCH: OpenMultiFrame routing (Pattern A2 orphan closure) ---
-
-    [Fact]
-    public void OpenMultiFrameCommand_Is_Not_Null_And_Can_Execute()
-    {
-        // v2.1.7 PATCH: closes the v2.1.0 MINOR Multi-frame orphan — the
-        // MultiFrameSendWindow + MultiFrameSendViewModel + SendView button
-        // were all built, but AppShell had no menu route. Mirror the
-        // ShowReplayCommand_Is_Not_Null_And_Can_Execute precedent.
-        var shell = NewVm();
-        shell.OpenMultiFrameCommand.Should().NotBeNull();
-        shell.OpenMultiFrameCommand.CanExecute(null).Should().BeTrue();
-    }
-
     // --- P1-5: dual TabControl tabs + lazy view caching ---
 
     [Fact]
@@ -2069,38 +2048,6 @@ public class AppShellViewModelTests
         shell.OpenSecOcSettingsCommand.Should().NotBeNull();
         shell.OpenSecOcSettingsCommand.CanExecute(null).Should().BeTrue(
             "SecOC 设置是工具栏常驻入口，任何时候都必须可执行");
-    }
-
-    /// <summary>§9.4 入口 <c>cmd:OpenMultiFrame</c>：命令必须把批量发送视图
-    /// 带到用户面前。迁移后不再创建独立窗口。</summary>
-    [Fact]
-    public void OpenMultiFrameCommand_Activates_The_MultiFrame_View()
-    {
-        var shell = NewVm();
-        string? activated = null;
-        shell.ViewActivatedForTest += id => activated = id;
-
-        shell.OpenMultiFrameCommand.Execute(null);
-
-        activated.Should().Be("multiframe",
-            "批量发送已迁为工作区视图，命令必须激活 view:multiframe");
-        shell.WindowHost.GetCached(WindowKey.MultiFrame).Should().BeNull(
-            "旧窗口路径必须退役，不能让两个宿主并存");
-    }
-
-    /// <summary>SendView 的「批量发送…」经 SendViewModel 事件路由到同一个
-    /// 工作区视图；不得再自行打开窗口。</summary>
-    [Fact]
-    public void SendViewModel_MultiFrame_Request_Routes_To_The_Workspace_View()
-    {
-        var shell = NewVm();
-        string? activated = null;
-        shell.ViewActivatedForTest += id => activated = id;
-
-        shell.SendViewModel.OpenMultiFrameSendCommand.Execute(null);
-
-        activated.Should().Be("multiframe");
-        shell.WindowHost.GetCached(WindowKey.MultiFrame).Should().BeNull();
     }
 
     /// <summary>Task 7：ShowTraceViewer 命令只发工作区激活意图，不再创建独立窗口。</summary>

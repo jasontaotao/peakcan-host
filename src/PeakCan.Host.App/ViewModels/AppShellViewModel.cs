@@ -174,7 +174,7 @@ public sealed partial class AppShellViewModel : ObservableObject, IConnectSettin
 
     private readonly TraceViewModel _traceViewModel;
     private readonly DbcViewModel _dbcViewModel;
-    private readonly SendViewModel _sendViewModel;
+    private readonly TransmitViewModel _transmit;
     private readonly SignalViewModel _signalViewModel;
     private readonly StatsViewModel _statsViewModel;
     private readonly ScriptViewModel _scriptViewModel;
@@ -190,9 +190,6 @@ public sealed partial class AppShellViewModel : ObservableObject, IConnectSettin
     // navigation route reached it. Wiring the VM through DI + ctor is the first
     // half of the fix; AppShell.xaml menu entry is the second half.
     private readonly ReplayViewModel _replayViewModel;
-    // 第 6 批：MultiFrame 已迁为工作区视图（view:multiframe）。菜单与
-    // SendView 按钮都只发视图意图，共享这个 DI 单例 VM；不再创建独立窗口。
-    private readonly MultiFrameSendViewModel _multiFrameSendViewModel;
     // v3.x (会话状态剥离 Task 2): Trace 会话打开/保存命令改走
     // ITraceSessionService（会话级状态的唯一归属）。Trace Viewer 窗口的
     // VM 由 _traceViewerFactory 工厂解析——v3.x Task 5 final: VM 已 transient
@@ -411,12 +408,10 @@ public sealed partial class AppShellViewModel : ObservableObject, IConnectSettin
     public DbcViewModel DbcViewModel => _dbcViewModel;
     public ReplayViewModel ReplayViewModel => _replayViewModel;
     public ScriptViewModel ScriptViewModel => _scriptViewModel;
-    public SendViewModel SendViewModel => _sendViewModel;
+    /// <summary>统一发送视图的 VM 单例（发送 + 批量发送合并后，view:send 的唯一数据源）。</summary>
+    public TransmitViewModel Transmit => _transmit;
     public SignalViewModel SignalViewModel => _signalViewModel;
     public StatsViewModel StatsViewModel => _statsViewModel;
-
-    /// <summary>批量发送视图与（测试用）旧窗口共用同一个 VM 单例。</summary>
-    public MultiFrameSendViewModel MultiFrameSend => _multiFrameSendViewModel;
 
     /// <summary>HIL 工作区视图复用的 VM 单例（§4.1；第 7 批）。</summary>
     public HilViewModel HilPanel => _hilViewModel;
@@ -441,7 +436,7 @@ public sealed partial class AppShellViewModel : ObservableObject, IConnectSettin
         IChannelProbe channelProbe,
         IChannelFactory channelFactory,
         DbcViewModel dbcViewModel,
-        SendViewModel sendViewModel,
+        TransmitViewModel transmit,
         SignalViewModel signalViewModel,
         StatsViewModel statsViewModel,
         ScriptViewModel scriptViewModel,
@@ -451,7 +446,6 @@ public sealed partial class AppShellViewModel : ObservableObject, IConnectSettin
         // other view; user wanted a public/easy-to-open location).
         RecordViewModel recordingPanel,
         ReplayViewModel replayViewModel,
-        MultiFrameSendViewModel multiFrameSendViewModel,
         // v3.x (会话状态剥离 Task 2): Trace 会话打开走 ITraceSessionService
         // （不再直接持有 TraceViewerViewModel）；开窗由 Func 工厂解析 VM。
         // v3.x Task 5 final: VM 已 transient，工厂每次开窗解析新实例。
@@ -508,7 +502,7 @@ public sealed partial class AppShellViewModel : ObservableObject, IConnectSettin
         _traceViewModel = traceViewModel ?? throw new ArgumentNullException(nameof(traceViewModel));
         _channelProbe = channelProbe ?? throw new ArgumentNullException(nameof(channelProbe));
         _dbcViewModel = dbcViewModel ?? throw new ArgumentNullException(nameof(dbcViewModel));
-        _sendViewModel = sendViewModel ?? throw new ArgumentNullException(nameof(sendViewModel));
+        _transmit = transmit ?? throw new ArgumentNullException(nameof(transmit));
         _signalViewModel = signalViewModel ?? throw new ArgumentNullException(nameof(signalViewModel));
         _statsViewModel = statsViewModel ?? throw new ArgumentNullException(nameof(statsViewModel));
         _scriptViewModel = scriptViewModel ?? throw new ArgumentNullException(nameof(scriptViewModel));
@@ -516,7 +510,6 @@ public sealed partial class AppShellViewModel : ObservableObject, IConnectSettin
         // v3.50.1 PATCH-A: RecordViewModel field assignment.
         _recordingPanel = recordingPanel ?? throw new ArgumentNullException(nameof(recordingPanel));
         _replayViewModel = replayViewModel ?? throw new ArgumentNullException(nameof(replayViewModel));
-        _multiFrameSendViewModel = multiFrameSendViewModel ?? throw new ArgumentNullException(nameof(multiFrameSendViewModel));
         // v3.x (会话状态剥离 Task 2): service 为必填（DI 总是注入）；
         // 工厂必填，窗口打开时才调用（测试传 lazy lambda 即可）。
         _traceSessionService = traceSessionService ?? throw new ArgumentNullException(nameof(traceSessionService));
@@ -544,8 +537,6 @@ public sealed partial class AppShellViewModel : ObservableObject, IConnectSettin
         _hilViewModel.OpenEcuEditorRequested += OnOpenEcuEditorRequested;
         // M5: Recording panel hands the recorded trace to the preview dialog.
         _recordingPanel.TraceToEnvironmentRequested += OnTraceToEnvironmentRequested;
-        // 第 6 批：SendView 的「批量发送…」与菜单入口汇合到同一工作区视图。
-        _sendViewModel.MultiFrameOpenRequested += OnMultiFrameOpenRequested;
         // v3.6.0 MINOR T3: MRU list + file-dialog wiring. The
         // RecentSessionsService is a singleton; subscribing to its
         // PropertyChanged keeps the AppShell menu in sync with
@@ -629,7 +620,7 @@ public sealed partial class AppShellViewModel : ObservableObject, IConnectSettin
         MainTabs = mainTabs;
         RightTabs = new[]
         {
-            new TabSpec("发送", () => new SendView { DataContext = _sendViewModel }, viewTypeId: "send"),
+            new TabSpec("发送", () => new TransmitView { DataContext = _transmit }, viewTypeId: "send"),
             // 2a：Signal 已拆成 graphics/data（子 spec §4.2.1）。右栏这一项承载数据侧，
             // 曲线侧走目录里的独立视图 signal.graphics（不在右栏 Tab 序列里）。
             new TabSpec("信号", () => new SignalDataView { DataContext = _signalViewModel }, viewTypeId: "signal.data"),

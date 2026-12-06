@@ -159,6 +159,7 @@ public partial class AppHostBuilder
                 sp.GetRequiredService<DbcSendViewModel>(),
                 sp.GetRequiredService<J1939CyclicSendService>(),
                 sp.GetRequiredService<MultiFrameSendViewModel>(),
+                sp.GetRequiredService<TransmitViewModel>(),
                 sp.GetRequiredService<ScriptEngine>(),
                 sp.GetRequiredService<ScriptViewModel>(),
                 sp.GetRequiredService<HilViewModel>(),

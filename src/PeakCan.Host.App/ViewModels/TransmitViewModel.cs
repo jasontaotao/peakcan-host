@@ -11,7 +11,7 @@ using PeakCan.Host.App.Services.Transmit;
 namespace PeakCan.Host.App.ViewModels;
 
 /// <summary>统一发送视图的 VM：命令接线与可观察状态；发送逻辑在 <see cref="TransmitExecutor"/>。</summary>
-public sealed partial class TransmitViewModel : ObservableObject, IDisposable
+public sealed partial class TransmitViewModel : ObservableObject, IDisposable, Microsoft.Extensions.Hosting.IHostedService
 {
     private readonly TransmitExecutor _executor;
     private readonly TransmitLibrary _library;
@@ -122,6 +122,12 @@ public sealed partial class TransmitViewModel : ObservableObject, IDisposable
     }
 
     public Task StopAllAndWaitAsync(CancellationToken ct) => _executor.StopAllAndWaitAsync(ct);
+
+    /// <summary>宿主启动无动作：发送只在用户操作时开始。</summary>
+    public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+    /// <summary>宿主关闭：停掉周期发送并等在途帧收尾，避免进程退出时定时器仍在跑。</summary>
+    public Task StopAsync(CancellationToken cancellationToken) => StopAllAndWaitAsync(cancellationToken);
 
     public void Dispose()
     {
