@@ -135,17 +135,29 @@ public sealed class WorkspaceRecoveryHost : IWorkspaceRecoveryHost
                 for (var i = 0; i < parsed.Bindings.Count; i++)
                 {
                     var binding = parsed.Bindings[i];
-                    if (binding.ResourceId != resource.Id
-                        || binding.Domain is not (WorkspaceSourceDomain.TraceViewer
-                            or WorkspaceSourceDomain.Replay))
+                    if (binding.ResourceId != resource.Id) continue;
+
+                    WorkspaceLocatorCandidate candidate;
+                    if (binding.Domain == WorkspaceSourceDomain.UdsOffline)
+                    {
+                        // 9e：离线证据的运行时身份是文件指纹；指纹缺失时不得造假身份。
+                        if (resource.Fingerprint is not { } fps) continue;
+                        candidate = new WorkspaceLocatorCandidate(fps, null, fps, i);
+                    }
+                    else if (binding.Domain is WorkspaceSourceDomain.TraceViewer
+                             or WorkspaceSourceDomain.Replay)
+                    {
+                        candidate = new WorkspaceLocatorCandidate(
+                            resource.Id, null, resource.Fingerprint, i);
+                    }
+                    else
                     {
                         continue;
                     }
 
                     if (!candidates.TryGetValue(binding.Key, out var list))
                         candidates[binding.Key] = list = new List<WorkspaceLocatorCandidate>();
-                    ((List<WorkspaceLocatorCandidate>)list).Add(new WorkspaceLocatorCandidate(
-                        resource.Id, null, resource.Fingerprint, i));
+                    ((List<WorkspaceLocatorCandidate>)list).Add(candidate);
                 }
             }
         }
@@ -380,6 +392,52 @@ public sealed class WorkspaceRecoveryHost : IWorkspaceRecoveryHost
                     warnings.Add($"MultipleReplayBundlesUnsupported:{skipped.Key}");
             }
 
+            // 9e：UdsOffline 不加载文件，只确认资源可定位并登记运行时身份。
+            var udsGroups = plan.Bindings
+                .Where(b => b.Binding.Domain == WorkspaceSourceDomain.UdsOffline
+                         && b.Binding.ResourceId is not null
+                         && !skippedResources.Contains(b.Binding.ResourceId))
+                .GroupBy(b => b.Binding.ResourceId!, StringComparer.Ordinal)
+                .ToList();
+            foreach (var group in udsGroups)
+            {
+                var resourceId = group.Key;
+                var status = plan.Resources.FirstOrDefault(
+                    r => string.Equals(r.ResourceId, resourceId, StringComparison.Ordinal));
+                var decided = decisions.Resources.Any(d =>
+                    string.Equals(d.ResourceId, resourceId, StringComparison.Ordinal)
+                    && d.Kind is WorkspaceDecisionKind.Relocate or WorkspaceDecisionKind.UseNew);
+
+                // Ok：指纹未变；Changed + 用户决策：按用户指到的新文件重新取指纹。
+                // Changed 且未决策一律 unresolved——不得静默采用新内容。
+                var restorable = status?.State == WorkspaceResourceState.Ok
+                    || (status?.State == WorkspaceResourceState.Changed && decided);
+                if (restorable
+                    && effectivePaths.TryGetValue(resourceId, out var udsPath)
+                    && File.Exists(udsPath))
+                {
+                    var actual = await _hasher.ComputeAsync(udsPath, ct).ConfigureAwait(true);
+                    if (actual is null)
+                    {
+                        // File.Exists 刚确认为真；此时拿不到指纹说明文件在检查与读取之间
+                        // 消失。不得登记空身份，显式失败由上层转成可见的恢复失败。
+                        throw new InvalidOperationException(
+                            $"无法读取 UdsOffline 资源指纹：{udsPath}");
+                    }
+                    restoredResourceIds.Add(resourceId);
+                    foreach (var item in group)
+                    {
+                        restoredBindingKeys.Add(item.Binding.Key);
+                        bindingRuntime[item.Binding.Key] = actual;
+                    }
+                }
+                else
+                {
+                    foreach (var item in group)
+                        unresolved.Add(item.Binding.Key);
+                }
+            }
+
             // 资源只有在它的全部 staged binding 都恢复成功时才归 live 所有。
             // 部分 bundle（某源缺失）时资源必须留在 Original：否则之后卸载唯一
             // 成功源会写出“binding 指向不存在资源”的悬空文档。
@@ -387,7 +445,7 @@ public sealed class WorkspaceRecoveryHost : IWorkspaceRecoveryHost
                 restoredResourceIds, StringComparer.Ordinal);
             var restoredKeySet = new HashSet<string>(
                 restoredBindingKeys, StringComparer.Ordinal);
-            foreach (var group in traceGroups.Concat(replayGroups))
+            foreach (var group in traceGroups.Concat(replayGroups).Concat(udsGroups))
             {
                 if (group.Any(status => !restoredKeySet.Contains(status.Binding.Key)))
                     fullyRestoredResourceIds.Remove(group.Key);

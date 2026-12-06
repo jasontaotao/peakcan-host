@@ -1500,4 +1500,126 @@ public sealed class WorkspaceStagingTests : IDisposable
         captured.Should().ContainSingle(s => s.Domain == WorkspaceSourceDomain.UdsOffline)
             .Which.RuntimeSourceId.Should().Be(UdsOfflineFixtures.FingerprintA);
     }
+
+    [Fact]
+    public async Task Inspect_Creates_UdsOffline_Candidates_By_Fingerprint()
+    {
+        var path = Path.Combine(_dir, "uds-offline.asc");
+        File.WriteAllText(path, "header");
+        var fingerprint = await new Sha256WorkspaceContentHasher().ComputeAsync(path);
+
+        var parsed = new WorkspaceResourceParseResult(
+            [new WorkspaceResourceEntry(
+                "r1", WorkspaceResourceKind.Asc, "asc", Path.GetFileName(path), "relative",
+                fingerprint, null, ["uds.logAnalysis"], new JsonObject())],
+            [new WorkspaceSessionBinding(
+                "r1", "uds.logAnalysis", WorkspaceSourceDomain.UdsOffline, "UdsOffline",
+                "src-1", null, fingerprint, 0, null, "a.asc", null, new JsonObject())],
+            [], []);
+
+        var (service, library, _) = MakeService();
+        var hasher = new Sha256WorkspaceContentHasher();
+        var host = new WorkspaceRecoveryHost(service, MakeReplay(), library, hasher);
+        var workspacePath = Path.Combine(_dir, "ws.json");
+        var inspection = await host.InspectAsync(parsed, workspacePath, CancellationToken.None);
+        var plan = await WorkspaceRestorePlanner.PlanAsync(
+            parsed, workspacePath, hasher, inspection.CandidatesByBindingKey);
+
+        var status = plan.Bindings.Single();
+        status.Outcome.Should().Be(WorkspaceLocatorOutcome.Matched);
+        status.RuntimeSourceId.Should().Be(fingerprint,
+            "UdsOffline 的运行时身份是文件指纹，不是资源 id");
+    }
+
+    [Fact]
+    public async Task Stage_Restores_UdsOffline_Binding_With_Fingerprint_RuntimeId()
+    {
+        var path = Path.Combine(_dir, "uds-stage.asc");
+        await File.WriteAllTextAsync(path, "header");
+        var fingerprint = await new Sha256WorkspaceContentHasher().ComputeAsync(path);
+        var parsed = new WorkspaceResourceParseResult(
+            [new WorkspaceResourceEntry(
+                "r1", WorkspaceResourceKind.Asc, "asc", Path.GetFileName(path), "relative",
+                fingerprint, null, ["uds.logAnalysis"], new JsonObject())],
+            [new WorkspaceSessionBinding(
+                "r1", "uds.logAnalysis", WorkspaceSourceDomain.UdsOffline, "UdsOffline",
+                "src-1", null, fingerprint, 0, null, "a.asc", null, new JsonObject())],
+            [], []);
+        var (service, library, _) = MakeService();
+        var hasher = new Sha256WorkspaceContentHasher();
+        var host = new WorkspaceRecoveryHost(service, MakeReplay(), library, hasher);
+        var workspacePath = Path.Combine(_dir, "ws.json");
+        var inspection = await host.InspectAsync(parsed, workspacePath, CancellationToken.None);
+        var plan = await WorkspaceRestorePlanner.PlanAsync(
+            parsed, workspacePath, hasher, inspection.CandidatesByBindingKey);
+
+        using var staged = await host.StageAsync(
+            inspection, plan, new WorkspaceDecisionSet([], []), CancellationToken.None);
+
+        staged.BindingRuntimeSourceIds.Should().ContainKey("binding:UdsOffline:src-1")
+            .WhoseValue.Should().Be(fingerprint);
+        staged.RestoredBindingKeys.Should().Contain("binding:UdsOffline:src-1");
+    }
+
+    [Fact]
+    public async Task Missing_File_Leaves_UdsOffline_Binding_Unresolved()
+    {
+        var path = Path.Combine(_dir, "uds-missing.asc");
+        await File.WriteAllTextAsync(path, "header");
+        var fingerprint = await new Sha256WorkspaceContentHasher().ComputeAsync(path);
+        var parsed = new WorkspaceResourceParseResult(
+            [new WorkspaceResourceEntry(
+                "r1", WorkspaceResourceKind.Asc, "asc", Path.GetFileName(path), "relative",
+                fingerprint, null, ["uds.logAnalysis"], new JsonObject())],
+            [new WorkspaceSessionBinding(
+                "r1", "uds.logAnalysis", WorkspaceSourceDomain.UdsOffline, "UdsOffline",
+                "src-1", null, fingerprint, 0, null, "a.asc", null, new JsonObject())],
+            [], []);
+        var (service, library, _) = MakeService();
+        var hasher = new Sha256WorkspaceContentHasher();
+        var host = new WorkspaceRecoveryHost(service, MakeReplay(), library, hasher);
+        var workspacePath = Path.Combine(_dir, "ws.json");
+        var inspection = await host.InspectAsync(parsed, workspacePath, CancellationToken.None);
+        var plan = await WorkspaceRestorePlanner.PlanAsync(
+            parsed, workspacePath, hasher, inspection.CandidatesByBindingKey);
+        plan.Resources.Single().State.Should().Be(WorkspaceResourceState.Ok,
+            "前提：计划时文件存在且指纹匹配");
+
+        File.Delete(path); // 计划之后文件消失：staging 必须重新确认存在性
+
+        using var staged = await host.StageAsync(
+            inspection, plan, new WorkspaceDecisionSet([], []), CancellationToken.None);
+
+        staged.BindingRuntimeSourceIds.Should().NotContainKey("binding:UdsOffline:src-1");
+        staged.UnresolvedBindingKeys.Should().Contain("binding:UdsOffline:src-1");
+    }
+
+    [Fact]
+    public async Task Changed_Resource_Requires_Decision_And_Does_Not_Restore()
+    {
+        var path = Path.Combine(_dir, "uds-changed.asc");
+        await File.WriteAllTextAsync(path, "new content");
+        var parsed = new WorkspaceResourceParseResult(
+            [new WorkspaceResourceEntry(
+                "r1", WorkspaceResourceKind.Asc, "asc", Path.GetFileName(path), "relative",
+                UdsOfflineFixtures.FingerprintA, null, ["uds.logAnalysis"], new JsonObject())],
+            [new WorkspaceSessionBinding(
+                "r1", "uds.logAnalysis", WorkspaceSourceDomain.UdsOffline, "UdsOffline",
+                "src-1", null, UdsOfflineFixtures.FingerprintA, 0, null, "a.asc", null, new JsonObject())],
+            [], []);
+        var (service, library, _) = MakeService();
+        var hasher = new Sha256WorkspaceContentHasher();
+        var host = new WorkspaceRecoveryHost(service, MakeReplay(), library, hasher);
+        var workspacePath = Path.Combine(_dir, "ws.json");
+        var inspection = await host.InspectAsync(parsed, workspacePath, CancellationToken.None);
+        var plan = await WorkspaceRestorePlanner.PlanAsync(
+            parsed, workspacePath, hasher, inspection.CandidatesByBindingKey);
+        plan.Resources.Single().State.Should().Be(WorkspaceResourceState.Changed, "前提：实际内容已变");
+
+        using var staged = await host.StageAsync(
+            inspection, plan, new WorkspaceDecisionSet([], []), CancellationToken.None);
+
+        staged.BindingRuntimeSourceIds.Should().NotContainKey("binding:UdsOffline:src-1",
+            "内容变化必须先让用户决策，不得静默按新内容恢复");
+    }
 }
