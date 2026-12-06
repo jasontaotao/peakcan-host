@@ -1338,6 +1338,101 @@ public sealed class AppShellDockShellTests
         });
     }
 
+    // ---- 9d：组合根接线（发布器 + 定位器）----
+    // CA1861：证据索引数组在多次构造中参数相同，用静态字段避免重复分配。
+    private static readonly int[] RequestEvidenceIndexes = { 0 };
+    private static readonly int[] ResponseEvidenceIndexes = { 1 };
+
+    private static UdsOfflineReport OfflineReportWithOneTransaction()
+    {
+        var request = new UdsOfflinePdu(UdsDirectionRole.Request, new byte[] { 0x10, 0x01 },
+            0.1, 0.1, 0, 0, RequestEvidenceIndexes, false, true, Array.Empty<string>());
+        var response = new UdsOfflinePdu(UdsDirectionRole.Response, new byte[] { 0x50, 0x01 },
+            0.2, 0.2, 1, 1, ResponseEvidenceIndexes, false, true, Array.Empty<string>());
+        var transaction = new UdsOfflineTransaction(request, new[] { response },
+            UdsFinalKind.Positive, 0, null, false, false, false, Array.Empty<string>()) { Index = 1 };
+
+        return UdsOfflineFixtures.Report() with
+        {
+            SourceId = UdsOfflineFixtures.FingerprintA,
+            Transactions = new[] { transaction },
+            Evidence = new[]
+            {
+                new UdsFrameEvidence(0, 0.1, 1, 0x7E0, false, true,
+                    UdsFrameClass.MatchedDiagnostic, null, "SingleFrame", 3, new byte[] { 0x02, 0x10, 0x01 }),
+                new UdsFrameEvidence(1, 0.2, 1, 0x7E8, false, false,
+                    UdsFrameClass.MatchedDiagnostic, null, "SingleFrame", 3, new byte[] { 0x02, 0x50, 0x01 }),
+            },
+        };
+    }
+
+    private static EvidenceRef OfflineEvidenceFor(UdsOfflineReport report, UdsOfflineTransaction tx)
+    {
+        var c = UdsOfflineEvidence.CoordinateOf(report, tx)!.Value;
+        return new EvidenceRef(report.SourceId, c.ChannelHandle, c.TimestampMicroseconds,
+            UdsOfflineEvidence.ViewInstanceId,
+            FrameIdRaw: c.FrameIdRaw, FrameIsExtended: c.IsExtended,
+            Origin: EvidenceOrigin.UdsOffline, TransactionIndex: tx.Index);
+    }
+
+    [Fact]
+    public void Shell_Publishes_And_Locates_Offline_Selection_Through_Production_Wiring()
+    {
+        RunSta(() =>
+        {
+            var logAnalysis = NewLogAnalysis();
+            var report = OfflineReportWithOneTransaction();
+            logAnalysis.Report = report;
+            var shellVm = AppShellViewModelTests.NewVm(
+                udsVm: AppShellViewModelTests.NewUdsVmForTests(logAnalysis));
+            var shell = NewShell(NewStore(), shellVm, udsLogAnalysis: logAnalysis);
+            try
+            {
+                ShowShell(shell);
+                logAnalysis.Presenter = shell;   // 生产组合根在构造期回设；测试壳没有该流程
+                var context = shell.WorkspaceContext!;
+                var tx = report.Transactions[0];
+
+                logAnalysis.SelectedTransaction = tx;
+                context.SelectedEvidence.Should().NotBeNull("选中必须经生产接线发布");
+                context.SelectedEvidence!.Origin.Should().Be(EvidenceOrigin.UdsOffline);
+                context.SelectedEvidence.TransactionIndex.Should().Be(tx.Index);
+
+                context.ClearSelectedEvidence();
+                logAnalysis.SelectedTransaction.Should().BeNull("清空联动：离线页不得残留高亮");
+
+                context.PublishUdsEvidence(OfflineEvidenceFor(report, tx));
+                logAnalysis.SelectedTransaction.Should().BeSameAs(tx,
+                    "定位器必须经壳把事务选回来并激活 uds.logAnalysis");
+            }
+            finally
+            {
+                shell.Close();
+            }
+        });
+    }
+
+    [Fact]
+    public void Shell_Disposed_OfflinePublisher_Stops_Publishing()
+    {
+        RunSta(() =>
+        {
+            var logAnalysis = NewLogAnalysis();
+            var report = OfflineReportWithOneTransaction();
+            logAnalysis.Report = report;
+            var shellVm = AppShellViewModelTests.NewVm(
+                udsVm: AppShellViewModelTests.NewUdsVmForTests(logAnalysis));
+            var shell = NewShell(NewStore(), shellVm, udsLogAnalysis: logAnalysis);
+            ShowShell(shell);
+            var context = shell.WorkspaceContext!;
+
+            shell.Close();
+            logAnalysis.SelectedTransaction = report.Transactions[0];
+
+            context.SelectedEvidence.Should().BeNull("壳释放后发布者必须退订");
+        });
+    }
+
     internal static void ShowShell(AppShell shell)
     {
         // 测试窗口一律移出屏幕且不抢焦点：这些用例只需要 WPF 的 Loaded/布局生命周期，

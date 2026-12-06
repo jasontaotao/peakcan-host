@@ -104,6 +104,11 @@ public partial class AppHostBuilder
                 ChatToolContext = sp.GetRequiredService<
                     PeakCan.Host.App.Services.ChatTools.TraceChatToolContext>(),
                 UdsLogAnalysis = udsLogAnalysis,
+                // 9d：发布器的 warning 必须进生产日志，否则「选中不可发布」只能靠猜。
+                // GetRequiredService 取不到会在启动时直接抛错，不做静默兜底。
+                OfflineEvidenceLogger = sp.GetRequiredService<
+                    Microsoft.Extensions.Logging.ILogger<
+                        PeakCan.Host.App.Workspace.Context.UdsOfflineSelectionPublisher>>(),
             };
             // 9c Task 13 / Ruling P21：codec 必须在 shell 构造之后（provider 捕获壳、
             // 按需解析当前 VM）、WorkspaceRuntime 赋值之前注册——协调器首次保存/恢复

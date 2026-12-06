@@ -140,6 +140,19 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
     // 4e-4：UDS 离线报告 → 源生命周期。只在报告提交时比较 SourceId；
     // Report=null 是分析起点/失败/取消，不是卸载。
     private UdsOfflineSourceTracker? _udsOfflineSourceTracker;
+    // 9d：离线选中 → 共享证据。绑壳生命周期，与 tracker 同建同释。
+    private UdsOfflineSelectionPublisher? _udsOfflinePublisher;
+
+    /// <summary>
+    /// 9d：组合根注入的日志器；测试壳不注入时回退 <c>NullLogger</c>。
+    /// <para>
+    /// 这是测试友好兜底，不是吞异常：生产组合根用 <c>GetRequiredService</c> 取
+    /// logger，取不到会直接抛错；这里的 null 分支只服务没有 DI 容器的测试壳。
+    /// </para>
+    /// </summary>
+    public Microsoft.Extensions.Logging.ILogger<UdsOfflineSelectionPublisher>?
+        OfflineEvidenceLogger { get; set; }
+
     private EvidenceLocator? _evidenceLocator;
     private readonly EvidenceSourceIdProvider _sourceIdProvider = new();
 
@@ -466,6 +479,11 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
         _subscribedUds = null;
         _udsPublisher?.Dispose();
         _udsPublisher = null;
+        // 9d：发布器先于 tracker 释放。两者都订阅同一离线 VM，先退发布器可保证
+        // 「释放开始后不再有新证据」；且必须在 _workspaceContext 置空之前完成。
+        // Dispose 幂等（DisposeWorkspaceContext 可能被 Close 与显式 Dispose 各触发一次）。
+        _udsOfflinePublisher?.Dispose();
+        _udsOfflinePublisher = null;
         // 4e-4：必须在 context 置空之前退订；否则离线报告仍持有旧 context。
         _udsOfflineSourceTracker?.Dispose();
         _udsOfflineSourceTracker = null;
@@ -1108,8 +1126,18 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
         // 2b：共享上下文与双向定位的接线点。VM 不认识 context，适配器在这里订阅。
         _workspaceContext = new WorkspaceContext();
         // 4e-4：离线报告的源生命周期必须独立于 AI 是否注入——AI 分支只装 resolver。
+        // 9d：离线选中 → 共享证据的发布器与 tracker 同建，同绑壳生命周期。
         if (UdsLogAnalysis is { } logAnalysis)
+        {
             _udsOfflineSourceTracker = new UdsOfflineSourceTracker(_workspaceContext, logAnalysis);
+            // Report 只用于清空；发布由 SelectedTransaction 驱动（spec §3.3）。
+            // NullLogger 是测试壳的测试友好兜底，不是吞异常——生产组合根已注入真实 logger。
+            _udsOfflinePublisher = new UdsOfflineSelectionPublisher(
+                _workspaceContext, logAnalysis,
+                OfflineEvidenceLogger
+                ?? Microsoft.Extensions.Logging.Abstractions
+                    .NullLogger<UdsOfflineSelectionPublisher>.Instance);
+        }
         // 2c：主实例的发布者；其余实例在 EnsureInstanceWiring 里按需补建。
         _tracePublishers["trace"] = new TraceSelectionPublisher(
             _workspaceContext, shell.TraceViewModel, _sourceIdProvider, "trace");
@@ -1133,7 +1161,10 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
             shell.SignalViewModel,
             // 4e-3：AI 证据链接的「让用户看见」——激活失败必须能上报给定位器，
             // 否则「选中了后台行」会被当成 Located。
-            TryActivateMainView);
+            TryActivateMainView,
+            // 9d：离线证据只在这里定位；null 时定位器对 UdsOffline 证据明确失败，
+            // 不会回落到实时 Trace。
+            udsOffline: UdsLogAnalysis);
 
         // 4e-3：工作台 Trace 视图的「在 AI 中分析」依赖（唯一安装入口）。
         // AI 未注入（既有测试构造路径）时保持命令禁用，不静默退化。
@@ -1142,18 +1173,22 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
             shell.TraceViewModel.ConfigureHandoff(
                 aiVm, () => _sourceIdProvider.Current, "trace", this);
 
-            // 4e-3：证据链接解析器。依赖壳内 locator 与工具上下文；
-            // UdsLogAnalysis 提供「回到离线事务」。生产组合根用 GetRequiredService
-            // 保证两者注入；部分测试构造的壳没有它们——此时不构造 resolver，
-            // 点击链接会明确提示「证据链接服务不可用」（不是静默无反应），
-            // 并留一条可检索的日志。
-            if (ChatToolContext is null || UdsLogAnalysis is null)
+            // 4e-3：证据链接解析器。依赖壳内 locator 与工具上下文。
+            // 9d：离线 VM 不再是 resolver 的构造前提——定位器持有的离线 VM 可为 null，
+            // UdsOffline 证据会得到明确失败文案；Trace/NM 链接不得被离线页存在与否
+            // 拖累（Task 7 评审：原先的 UdsLogAnalysis 判空是过度门控）。
+            // 只有工具上下文缺失才无法构造（它是 NM 链接的宿主访问器）。
+            if (ChatToolContext is null)
             {
-                Log.Warning(
-                    "Evidence links unavailable: ChatToolContext or UdsLogAnalysis not injected");
+                Log.Warning("Evidence links unavailable: ChatToolContext not injected");
             }
             else
             {
+                if (UdsLogAnalysis is null)
+                {
+                    Log.Warning(
+                        "UDS offline evidence links unavailable: UdsLogAnalysis not injected");
+                }
                 aiVm.LinkResolver = new EvidenceLinkResolver(
                     _workspaceContext, _evidenceLocator, ChatToolContext);
             }
