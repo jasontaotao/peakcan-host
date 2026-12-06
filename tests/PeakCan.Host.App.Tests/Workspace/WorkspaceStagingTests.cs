@@ -1644,6 +1644,8 @@ public sealed class WorkspaceStagingTests : IDisposable
         var host = new WorkspaceRecoveryHost(service, MakeReplay(), library, hasher);
         var workspacePath = Path.Combine(_dir, "ws.json");
         var inspection = await host.InspectAsync(parsed, workspacePath, CancellationToken.None);
+        inspection.CandidatesByBindingKey.Should().NotContainKey(
+            "binding:UdsOffline:src-1", "没有指纹就不得生成候选");
         var plan = await WorkspaceRestorePlanner.PlanAsync(
             parsed, workspacePath, hasher, inspection.CandidatesByBindingKey);
 
