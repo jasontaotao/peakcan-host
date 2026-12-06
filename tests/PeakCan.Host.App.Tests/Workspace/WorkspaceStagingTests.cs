@@ -5,6 +5,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 using PeakCan.Host.App.Services;
 using PeakCan.Host.App.Services.Trace;
+using PeakCan.Host.App.Tests.Services;
 using PeakCan.Host.App.ViewModels;
 using PeakCan.Host.App.Workspace.Docking;
 using PeakCan.Host.App.Workspace.Layout;
@@ -1474,5 +1475,29 @@ public sealed class WorkspaceStagingTests : IDisposable
         a.Should().NotBeSameAs(b);
         a.Should().NotBeSameAs(live);
         b.Should().NotBeSameAs(live);
+    }
+
+    private sealed class StubUdsProvider(WorkspaceLiveSource? source)
+        : IUdsOfflineLiveSourceProvider
+    {
+        public WorkspaceLiveSource? CreateLiveSource() => source;
+    }
+
+    [Fact]
+    public async Task Capture_Live_Sources_Includes_Uds_Offline_Source()
+    {
+        var (service, library, _) = MakeService();
+        var source = new WorkspaceLiveSource(
+            WorkspaceSourceDomain.UdsOffline, "uds.logAnalysis",
+            UdsOfflineFixtures.FingerprintA, null, UdsOfflineFixtures.FingerprintA,
+            0, "a.asc", null, "C:\\logs\\a.asc");
+        var host = new WorkspaceRecoveryHost(
+            service, MakeReplay(), library, new Sha256WorkspaceContentHasher(),
+            new StubUdsProvider(source));
+
+        var captured = await host.CaptureLiveSourcesAsync(CancellationToken.None);
+
+        captured.Should().ContainSingle(s => s.Domain == WorkspaceSourceDomain.UdsOffline)
+            .Which.RuntimeSourceId.Should().Be(UdsOfflineFixtures.FingerprintA);
     }
 }

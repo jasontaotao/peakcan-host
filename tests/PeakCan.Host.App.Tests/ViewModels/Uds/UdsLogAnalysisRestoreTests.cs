@@ -8,6 +8,7 @@ using PeakCan.Host.App.Services.Uds;
 using PeakCan.Host.App.Tests.Services;
 using PeakCan.Host.App.Tests.ViewModels;
 using PeakCan.Host.App.ViewModels.Uds;
+using PeakCan.Host.App.Workspace.Recovery;
 using PeakCan.Host.Core.Analysis.Uds;
 using PeakCan.Host.Core.Replay;
 using PeakCan.Host.Core.Uds.Database;
@@ -191,5 +192,27 @@ public sealed class UdsLogAnalysisRestoreTests
 
         second.Should().BeNull();
         loader.Calls.Should().Be(1, "第二次 Apply 时报告指纹已匹配，必须幂等");
+    }
+
+    [Fact]
+    public void Capture_Uses_Fingerprint_As_SourceId_Not_FileName()
+    {
+        var vm = NewVm(new CountingLoader(UdsOfflineFixtures.FingerprintA));
+        vm.Report = UdsOfflineFixtures.Report() with
+        {
+            SourceId = UdsOfflineFixtures.FingerprintA,
+            SourcePath = "C:\\logs\\a.asc",
+        };
+
+        var source = vm.CreateLiveSource();
+
+        source.Should().NotBeNull();
+        source!.Domain.Should().Be(WorkspaceSourceDomain.UdsOffline);
+        source.ViewInstance.Should().Be("uds.logAnalysis");
+        source.RuntimeSourceId.Should().Be(
+            UdsOfflineFixtures.FingerprintA, "身份必须是指纹，不是文件名");
+        source.Fingerprint.Should().Be(UdsOfflineFixtures.FingerprintA);
+        source.Path.Should().Be("C:\\logs\\a.asc");
+        source.DisplayName.Should().Be("a.asc");
     }
 }

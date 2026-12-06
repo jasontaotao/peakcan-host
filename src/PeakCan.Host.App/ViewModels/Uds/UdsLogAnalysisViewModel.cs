@@ -7,6 +7,7 @@ using CommunityToolkit.Mvvm.Input;
 using PeakCan.Host.App.Services.Uds;
 using PeakCan.Host.App.Services.Ui;
 using PeakCan.Host.App.Workspace.Context;
+using PeakCan.Host.App.Workspace.Recovery;
 using PeakCan.Host.Core.Analysis.Uds;
 using PeakCan.Host.Core.Replay;
 using PeakCan.Host.Core.Uds.Database;
@@ -22,7 +23,7 @@ namespace PeakCan.Host.App.ViewModels.Uds;
 /// 否则用户会把两次分析的结果混在一起。
 /// </para>
 /// </summary>
-public sealed partial class UdsLogAnalysisViewModel : ObservableObject
+public sealed partial class UdsLogAnalysisViewModel : ObservableObject, IUdsOfflineLiveSourceProvider
 {
     private const string TraceFilter = "ASC/BLF (*.asc;*.blf)|*.asc;*.blf|所有文件 (*.*)|*.*";
 
@@ -918,6 +919,27 @@ public sealed partial class UdsLogAnalysisViewModel : ObservableObject
 
     /// <summary>测试探针：最近一次恢复分析任务；未发起时为 null。</summary>
     internal Task? PendingRestoreAnalysis { get; private set; }
+
+    /// <summary>
+    /// 9e：报告就是可捕获的 live 源。身份用指纹，路径用报告冻结的绝对路径；
+    /// 没有报告或路径为空时返回 null。
+    /// </summary>
+    public WorkspaceLiveSource? CreateLiveSource()
+    {
+        if (Report is not { } report || string.IsNullOrWhiteSpace(report.SourcePath))
+            return null;
+
+        return new WorkspaceLiveSource(
+            WorkspaceSourceDomain.UdsOffline,
+            UdsOfflineEvidence.ViewInstanceId,
+            report.SourceId,
+            BundleSourceId: null,
+            Fingerprint: report.SourceId,
+            Index: 0,
+            DisplayName: Path.GetFileName(report.SourcePath),
+            SignalKey: null,
+            Path: report.SourcePath);
+    }
 
     /// <summary>
     /// AnalyzeAsync 只把「加载失败/格式错误/取消」写成 Status；分析器抛出的其它异常

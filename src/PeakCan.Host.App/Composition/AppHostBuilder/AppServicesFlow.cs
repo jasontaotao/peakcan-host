@@ -219,7 +219,8 @@ public partial class AppHostBuilder
                 sp.GetRequiredService<PeakCan.Host.App.Services.Trace.ITraceSessionService>(),
                 replay,
                 sp.GetRequiredService<PeakCan.Host.App.Services.Trace.TraceSessionLibrary>(),
-                sp.GetRequiredService<PeakCan.Host.App.Workspace.Recovery.IWorkspaceContentHasher>());
+                sp.GetRequiredService<PeakCan.Host.App.Workspace.Recovery.IWorkspaceContentHasher>(),
+                sp.GetRequiredService<PeakCan.Host.App.ViewModels.Uds.UdsLogAnalysisViewModel>());
         });
         // v1.4.0 MINOR Send DBC: stateless DbcEncodeService singleton
         // shared by DbcSendViewModel.

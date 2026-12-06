@@ -53,6 +53,7 @@ public sealed class WorkspaceRecoveryHost : IWorkspaceRecoveryHost
     private readonly ReplayViewModel _replay;
     private readonly TraceSessionLibrary _library;
     private readonly IWorkspaceContentHasher _hasher;
+    private readonly IUdsOfflineLiveSourceProvider? _udsOffline;
 
     /// <summary>
     /// Commit 成功后 bundle 加载源的运行时 id → 工作区资源 id。raw 源不在其中；
@@ -73,12 +74,14 @@ public sealed class WorkspaceRecoveryHost : IWorkspaceRecoveryHost
 
     public WorkspaceRecoveryHost(
         ITraceSessionService trace, ReplayViewModel replay,
-        TraceSessionLibrary library, IWorkspaceContentHasher hasher)
+        TraceSessionLibrary library, IWorkspaceContentHasher hasher,
+        IUdsOfflineLiveSourceProvider? udsOffline = null)
     {
         _trace = trace ?? throw new ArgumentNullException(nameof(trace));
         _replay = replay ?? throw new ArgumentNullException(nameof(replay));
         _library = library ?? throw new ArgumentNullException(nameof(library));
         _hasher = hasher ?? throw new ArgumentNullException(nameof(hasher));
+        _udsOffline = udsOffline;
     }
 
     public async Task<WorkspaceRecoveryInspection> InspectAsync(
@@ -503,6 +506,8 @@ public sealed class WorkspaceRecoveryHost : IWorkspaceRecoveryHost
                 null, fingerprint, index, Path.GetFileNameWithoutExtension(replayPath), null,
                 replayPath, ReplaySourceResourceId(replayPath)));
         }
+        if (_udsOffline?.CreateLiveSource() is { } udsSource)
+            result.Add(udsSource);
         return result;
     }
 
