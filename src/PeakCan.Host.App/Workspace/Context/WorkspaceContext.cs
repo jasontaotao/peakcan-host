@@ -12,6 +12,13 @@ public sealed class WorkspaceContext
     private readonly HashSet<string> _unresolved = new(StringComparer.Ordinal);
     private int _broadcastSuppressed;
 
+    // 谁是当前选中证据的所有者；null 表示无主/导航产物。
+    //
+    // 发布者按引用相等判所有权时需要知道「这条选中由哪个发布者写的」。
+    // 定位器 AI 回跳用 SetCurrentEvidenceWithoutBroadcast 写入一个导航实例，
+    // 它不属于任何发布者——记录 null 让任一发布者的「清空选中」都能收走它。
+    private EvidenceRef? _selectedOwner;
+
     /// <summary>当前选中证据；null 表示无选中。</summary>
     public EvidenceRef? SelectedEvidence { get; private set; }
 
@@ -69,6 +76,7 @@ public sealed class WorkspaceContext
         if (SelectedEvidence is null && LastLocateFailure is null) return;
 
         SelectedEvidence = null;
+        _selectedOwner = null;
         // 选中都没了，上一次定位失败的文案也不该继续挂着——它描述的是
         // 「为什么这条选中没定位成功」，选中没了就失去所指。
         ClearLocateFailure();
@@ -76,18 +84,32 @@ public sealed class WorkspaceContext
     }
 
     /// <summary>
-    /// 仅当当前证据就是 <paramref name="ownerPublished"/> 这个实例时清空。
+    /// 仅当当前证据属于调用方时清空。
     /// <para>
     /// <b>用引用相等，不用 SourceId、也不用 record 的值相等：</b>Trace 与 Signal
     /// 共用同一个实时会话 SourceId；值相等还会把「另一视图发布的同坐标证据」当成
     /// 自己的。只有发布出去的那个实例才是所有权凭证。
     /// </para>
+    /// <para>
+    /// <b>无主分支：</b><see cref="SetCurrentEvidenceWithoutBroadcast"/> 写入的导航
+    /// 证据（定位器 AI 回跳）不属于任何发布者，此时任一发布者的「清空选中」都应能
+    /// 清掉它。代价是：别的发布者清空自己的选中时会顺带清掉这条导航证据——这正是
+    /// 期望行为，导航证据只是「当前指向」，选中都没了它就不该留下。
+    /// </para>
     /// </summary>
     public void ClearSelectedEvidenceIfOwned(EvidenceRef? ownerPublished)
     {
-        if (ownerPublished is null) return;
-        if (!ReferenceEquals(SelectedEvidence, ownerPublished)) return;
-        ClearSelectedEvidence();
+        if (SelectedEvidence is null) return;
+
+        if (ReferenceEquals(SelectedEvidence, ownerPublished))
+        {
+            ClearSelectedEvidence();
+            return;
+        }
+
+        // 当前是无主导航证据：任何发布者的「清空选中」都能收走它，
+        // 否则 AI 回跳写入的实例永远没有发布者能匹配上，证据会残留到会话结束。
+        if (_selectedOwner is null) ClearSelectedEvidence();
     }
 
     /// <summary>上报一次帧级/行级定位失败。不写 unresolved。</summary>
@@ -158,6 +180,9 @@ public sealed class WorkspaceContext
     {
         ArgumentNullException.ThrowIfNull(evidence);
         SelectedEvidence = evidence;
+        // AI 回跳是导航，不是发布：这条选中没有所有者，任一发布者的
+        // 「清空选中」都能收走它（否则它会一直残留到会话结束）。
+        _selectedOwner = null;
     }
 
     private void Publish(EvidenceRef evidence)
@@ -172,6 +197,7 @@ public sealed class WorkspaceContext
         // 那条选中就是「当前证据」，只是定位器不会拿它去定位。
         // 源失效 ≠ 证据不可产生，只等于「不要再跟着它跳」（§6.4 裁决）。
         SelectedEvidence = evidence;
+        _selectedOwner = evidence;
         SelectedEvidenceChanged?.Invoke(evidence);
     }
 }

@@ -102,6 +102,40 @@ public sealed class SelectionOwnershipTests
     }
 
     [Fact]
+    public void Adopted_Navigation_Evidence_Is_Clearable_By_Publisher()
+    {
+        var (context, _, _, traceVm, _) = Rig();
+        // 先让 Trace 发布一条有主证据，建立「发布者的 _lastPublished ≠ 当前证据」前提。
+        traceVm.SelectedEntry = Entry(0x100, 1_000_000);
+        context.SelectedEvidence.Should().NotBeNull();
+
+        // 定位器的 AI 回跳：把导航用的新实例写成当前证据（无主）。
+        var navigation = new EvidenceRef(
+            "ses-nav", 1, 2_000_000UL, "trace#2", FrameIdRaw: 0x200, FrameIsExtended: false);
+        context.SetCurrentEvidenceWithoutBroadcast(navigation);
+
+        traceVm.SelectedEntry = null;
+
+        context.SelectedEvidence.Should().BeNull(
+            "导航产物没有所有者，任一发布者的清空都必须能清掉它；"
+            + "否则 context 会残留证据，会话结束时被误挂失效横幅");
+    }
+
+    [Fact]
+    public void Clear_SignalSelection_Still_Clears_Its_Own_Evidence()
+    {
+        var (context, _, _, _, signalVm) = Rig();
+        signalVm.SelectedSignalKey = ("M1", "S1");
+        context.SelectedEvidence!.Origin.Should().Be(
+            EvidenceOrigin.Signal, "前提：context 当前持有 Signal 自己发布的证据");
+
+        signalVm.SelectedSignalKey = null;
+
+        context.SelectedEvidence.Should().BeNull(
+            "正路径对称：Signal 清空自己的选中必须清掉自己发布的证据");
+    }
+
+    [Fact]
     public void ClearSelectedEvidenceIfOwned_Tolerates_Null_And_Foreign_Instances()
     {
         var context = new WorkspaceContext();

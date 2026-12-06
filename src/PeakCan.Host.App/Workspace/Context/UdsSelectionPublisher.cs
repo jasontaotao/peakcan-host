@@ -18,6 +18,8 @@ public sealed class UdsSelectionPublisher : IDisposable
 {
     private readonly WorkspaceContext _context;
     private readonly string _viewInstanceId;
+    /// <summary>本发布者最后一次真正写入 context 的证据实例（所有权凭证）。</summary>
+    private EvidenceRef? _lastPublished;
     private bool _disposed;
 
     public UdsSelectionPublisher(WorkspaceContext context, string viewInstanceId)
@@ -41,14 +43,15 @@ public sealed class UdsSelectionPublisher : IDisposable
 
         if (transaction is null)
         {
-            _context.ClearSelectedEvidence();
+            // 只清自己发布的证据：离线/其它视图发布的当前证据不属于本发布者。
+            _context.ClearSelectedEvidenceIfOwned(_lastPublished);
             return;
         }
 
         // 只有这四类有响应侧数据。Pending / TimedOut 没有帧可指向。
         if (transaction.State is UdsTransactionState.Pending or UdsTransactionState.TimedOut)
         {
-            _context.ClearSelectedEvidence();
+            _context.ClearSelectedEvidenceIfOwned(_lastPublished);
             return;
         }
 
@@ -59,18 +62,23 @@ public sealed class UdsSelectionPublisher : IDisposable
         {
             // 清掉上一条，不构造假证据。用 0 兜底会让定位器报「尚未收到」——
             // 而真实原因是「这条事务没有完整的响应身份」。
-            _context.ClearSelectedEvidence();
+            _context.ClearSelectedEvidenceIfOwned(_lastPublished);
             return;
         }
 
-        _context.PublishUdsEvidence(new EvidenceRef(
+        var evidence = new EvidenceRef(
             SourceId: sourceId,
             ChannelHandle: channel,
             TimestampMicroseconds: ts,
             ViewInstanceId: _viewInstanceId,
             FrameIdRaw: frameId,
             FrameIsExtended: isExtended,
-            Origin: EvidenceOrigin.Uds));
+            Origin: EvidenceOrigin.Uds);
+        _context.PublishUdsEvidence(evidence);
+        // 只有真正写入 context 的那次发布才算「我发布的」：定位器抑制期间的
+        // 回环发布不能覆盖所有权，否则之后清空会拿一个 context 从未持有的实例去比。
+        if (ReferenceEquals(_context.SelectedEvidence, evidence))
+            _lastPublished = evidence;
     }
 
     public void Dispose()

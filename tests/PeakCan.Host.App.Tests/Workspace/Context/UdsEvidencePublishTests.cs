@@ -1,5 +1,6 @@
 using FluentAssertions;
 using PeakCan.Host.App.Services.Uds;
+using PeakCan.Host.App.Tests.Services;
 using PeakCan.Host.App.Workspace.Context;
 using Xunit;
 
@@ -150,6 +151,47 @@ public sealed class UdsEvidencePublishTests
         publisher.Publish(null);
 
         context.SelectedEvidence.Should().BeNull("清空选中必须同步清证据，否则界面还亮着上一行");
+    }
+
+    [Fact]
+    public void Clearing_The_Selection_Does_Not_Clear_Another_Publishers_Evidence()
+    {
+        var context = new WorkspaceContext();
+        using var publisher = new UdsSelectionPublisher(context, "uds.session");
+        var offline = new EvidenceRef(
+            UdsOfflineFixtures.FingerprintA, 1, 200_000UL, UdsOfflineEvidence.ViewInstanceId,
+            FrameIdRaw: 0x7E8, FrameIsExtended: false,
+            Origin: EvidenceOrigin.UdsOffline, TransactionIndex: 1);
+        context.PublishUdsEvidence(offline);
+
+        publisher.Publish(null);
+
+        context.SelectedEvidence.Should().BeSameAs(offline,
+            "实时 UDS 清空自己的选中，不得冲掉离线发布器发布的证据");
+    }
+
+    [Fact]
+    public void Clearing_The_Selection_Only_Clears_Its_Own_Evidence()
+    {
+        var context = new WorkspaceContext();
+        using var publisher = new UdsSelectionPublisher(context, "uds.session");
+        publisher.Publish(Completed());
+        context.SelectedEvidence.Should().NotBeNull();
+
+        var foreign = new EvidenceRef("other", 1, 1UL, "trace");
+        context.PublishTraceEvidence(foreign);
+
+        // 自己先前发布的证据已被别人的覆盖：清空不得误伤。
+        publisher.Publish(null);
+        context.SelectedEvidence.Should().BeSameAs(foreign,
+            "自己已不再是当前证据的所有者，清空只该清自己的");
+
+        // 重新选中自己的事务后，清空仍必须清掉自己发布的证据。
+        publisher.Publish(Completed());
+        context.SelectedEvidence.Should().NotBeNull();
+        publisher.Publish(null);
+        context.SelectedEvidence.Should().BeNull(
+            "所有权凭证要随新发布更新——否则重新选中后永远清不掉");
     }
 
     [Fact]
