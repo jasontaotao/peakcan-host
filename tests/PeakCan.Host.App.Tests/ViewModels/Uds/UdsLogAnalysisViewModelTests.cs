@@ -4,6 +4,7 @@ using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using PeakCan.Host.App.Services;
 using PeakCan.Host.App.Services.Uds;
+using PeakCan.Host.App.Tests.Services;
 using PeakCan.Host.App.ViewModels.Uds;
 using PeakCan.Host.Core.Analysis.Uds;
 using PeakCan.Host.Core.Replay;
@@ -798,11 +799,11 @@ public sealed class UdsLogAnalysisViewModelTests
 
         public async Task<UdsOfflineTraceLoadResult> LoadAsync(string path, CancellationToken ct = default)
         {
-            if (!_first) return new UdsOfflineTraceLoadResult(ThreeFrameLog(), "ASC");
+            if (!_first) return new UdsOfflineTraceLoadResult(ThreeFrameLog(), "ASC", UdsOfflineFixtures.FingerprintA);
             _first = false;
             _started.TrySetResult();
             await _gate.Task;
-            return new UdsOfflineTraceLoadResult(ThreeFrameLog(), "ASC");
+            return new UdsOfflineTraceLoadResult(ThreeFrameLog(), "ASC", UdsOfflineFixtures.FingerprintA);
         }
     }
 
@@ -816,7 +817,7 @@ public sealed class UdsLogAnalysisViewModelTests
         public Task<UdsOfflineTraceLoadResult> LoadAsync(string path, CancellationToken ct = default)
             => FailNext
                 ? Task.FromException<UdsOfflineTraceLoadResult>(new UdsOfflineLoadException("文件不存在：fake.asc"))
-                : Task.FromResult(new UdsOfflineTraceLoadResult(Frames, "ASC"));
+                : Task.FromResult(new UdsOfflineTraceLoadResult(Frames, "ASC", UdsOfflineFixtures.FingerprintA));
     }
 
     // ========================================================================

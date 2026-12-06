@@ -2,6 +2,7 @@ using FluentAssertions;
 using PeakCan.Host.App.Services;
 using PeakCan.Host.App.Services.Uds;
 using PeakCan.Host.App.Services.Ui;
+using PeakCan.Host.App.Tests.Services;
 using PeakCan.Host.App.ViewModels.Uds;
 using PeakCan.Host.Core.Analysis.Uds;
 using PeakCan.Host.Core.Replay;
@@ -38,7 +39,7 @@ public sealed class UdsTransactionRevealTests
     private sealed class StubLoader(ReplayFrame[] frames) : IUdsOfflineTraceLoader
     {
         public Task<UdsOfflineTraceLoadResult> LoadAsync(string path, CancellationToken ct = default)
-            => Task.FromResult(new UdsOfflineTraceLoadResult(frames, "ASC"));
+            => Task.FromResult(new UdsOfflineTraceLoadResult(frames, "ASC", UdsOfflineFixtures.FingerprintA));
     }
 
     private sealed class NoopDialogs : IFileDialogService

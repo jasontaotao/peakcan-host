@@ -169,6 +169,6 @@ public class UdsOfflineSourceTrackerTests
         public Task<UdsOfflineTraceLoadResult> LoadAsync(string path, CancellationToken ct = default)
             => path.Contains("bad", StringComparison.Ordinal)
                 ? throw new UdsOfflineLoadException("fixture: unreadable")
-                : Task.FromResult(new UdsOfflineTraceLoadResult(Frames, "ASC"));
+                : Task.FromResult(new UdsOfflineTraceLoadResult(Frames, "ASC", UdsOfflineFixtures.FingerprintA));
     }
 }

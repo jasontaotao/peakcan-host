@@ -4,6 +4,7 @@ using PeakCan.Host.App.Services.ChatTools;
 using PeakCan.Host.App.Services;
 using PeakCan.Host.App.Services.Uds;
 using PeakCan.Host.App.Services.Ui;
+using PeakCan.Host.App.Tests.Services;
 using PeakCan.Host.App.ViewModels;
 using PeakCan.Host.App.ViewModels.Uds;
 using PeakCan.Host.App.Workspace.Context;
@@ -100,7 +101,7 @@ public sealed class EvidenceLinkResolverTests
     private sealed class StubLoader(ReplayFrame[] frames) : IUdsOfflineTraceLoader
     {
         public Task<UdsOfflineTraceLoadResult> LoadAsync(string path, CancellationToken ct = default)
-            => Task.FromResult(new UdsOfflineTraceLoadResult(frames, "ASC"));
+            => Task.FromResult(new UdsOfflineTraceLoadResult(frames, "ASC", UdsOfflineFixtures.FingerprintA));
     }
 
     private sealed class NoopDialogs : IFileDialogService

@@ -1,4 +1,6 @@
 using System.IO;
+using System.Security.Cryptography;
+using PeakCan.Host.App.Workspace.Recovery;
 using PeakCan.Host.Core.Replay;
 
 namespace PeakCan.Host.App.Services.Uds;
@@ -17,15 +19,26 @@ public sealed class UdsOfflineTraceLoader(ReplayOptions? options = null) : IUdsO
     {
         if (string.IsNullOrWhiteSpace(path))
             throw new UdsOfflineLoadException("未选择日志文件。");
-        if (!File.Exists(path))
-            throw new UdsOfflineLoadException($"文件不存在：{path}");
 
-        var length = new FileInfo(path).Length;
+        string fullPath;
+        try
+        {
+            fullPath = Path.GetFullPath(path);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            throw new UdsOfflineLoadException($"路径无效：{ex.Message}");
+        }
+
+        if (!File.Exists(fullPath))
+            throw new UdsOfflineLoadException($"文件不存在：{fullPath}");
+
+        var length = new FileInfo(fullPath).Length;
         if (length > _options.MaxFileSizeBytes)
             throw new UdsOfflineLoadException(
                 $"文件 {length:N0} 字节超过上限 {_options.MaxFileSizeBytes:N0} 字节（默认上限 200 MB）。");
 
-        var extension = Path.GetExtension(path).ToLowerInvariant();
+        var extension = Path.GetExtension(fullPath).ToLowerInvariant();
         if (extension is not (".asc" or ".blf"))
             throw new UdsOfflineLoadException($"不支持的日志格式：{extension}（仅支持 .asc / .blf）");
 
@@ -33,12 +46,24 @@ public sealed class UdsOfflineTraceLoader(ReplayOptions? options = null) : IUdsO
         // 不能穿透成 WPF 未处理异常，也不能被当成“分析完成”。
         try
         {
-            await using var stream = File.OpenRead(path);
-            return extension switch
+            await using var stream = File.OpenRead(fullPath);
+
+            // 指纹必须覆盖完整原始文件：BLF parser 会 seek/回退/跳对象，用「解析器
+            // 读到的字节」算哈希会漏掉被跳过的区域。同一 stream 先哈希再 rewind 再
+            // 解析，避免「指纹属于一次打开、帧属于另一次打开」。
+            string fingerprint;
+            using (var sha = SHA256.Create())
             {
-                ".asc" => new(await AscParser.ParseAsync(stream, _options, logger: null, ct).ConfigureAwait(false), "ASC"),
-                _ => new(await BlfParser.ParseAsync(stream, _options, logger: null, ct).ConfigureAwait(false), "BLF"),
-            };
+                var hash = await sha.ComputeHashAsync(stream, ct).ConfigureAwait(false);
+                fingerprint = WorkspaceFingerprint.Format(hash);
+            }
+
+            stream.Position = 0;
+            var frames = extension == ".asc"
+                ? await AscParser.ParseAsync(stream, _options, logger: null, ct).ConfigureAwait(false)
+                : await BlfParser.ParseAsync(stream, _options, logger: null, ct).ConfigureAwait(false);
+
+            return new(frames, extension == ".asc" ? "ASC" : "BLF", fingerprint);
         }
         catch (ReplayFormatException ex)
         {

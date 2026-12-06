@@ -9,6 +9,12 @@ namespace PeakCan.Host.App.Tests.Services;
 /// </summary>
 internal static class UdsOfflineFixtures
 {
+    /// <summary>合法指纹（sha256: + 64 位小写十六进制），互异且可读。</summary>
+    public static string Fingerprint(char c) => "sha256:" + new string(c, 64);
+
+    public static readonly string FingerprintA = Fingerprint('a');
+    public static readonly string FingerprintB = Fingerprint('b');
+
     private static readonly UdsOfflineAddress Address = new(Channel: 1, RequestId: 0x7E0, ResponseId: 0x7E8, IsExtended: false);
 
     public static UdsOfflineReport Report()
