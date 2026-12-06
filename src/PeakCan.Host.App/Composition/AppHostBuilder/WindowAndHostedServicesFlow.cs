@@ -120,6 +120,10 @@ public partial class AppHostBuilder
                 // 丢弃 report 时用户与诊断日志都看不到。
                 sp.GetRequiredService<
                     Microsoft.Extensions.Logging.ILogger<TraceViewerWorkspaceCodec>>()));
+            viewStateCodecs.Register("uds.logAnalysis", new UdsLogAnalysisWorkspaceCodec(
+                () => (shell.DataContext as AppShellViewModel)?.Uds?.LogAnalysis,
+                sp.GetRequiredService<
+                    Microsoft.Extensions.Logging.ILogger<UdsLogAnalysisWorkspaceCodec>>()));
             // 9a：工作区运行时（协调器/导入/MRU/浮窗恢复的唯一入口）。
             shell.WorkspaceRuntime = new WorkspaceRuntimeServices(
                 workspaceStore,
