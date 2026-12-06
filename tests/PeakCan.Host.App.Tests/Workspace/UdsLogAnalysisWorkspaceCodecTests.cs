@@ -65,7 +65,9 @@ public sealed class UdsLogAnalysisWorkspaceCodecTests
         vm.ChannelText = "1";
         await vm.AnalyzeAsync();
         vm.Report.Should().NotBeNull("前提：分析成功并提交报告");
-        // 分析完成后用户改了输入框但没有重新分析：state 必须仍取报告地址。
+        var reportSourcePath = vm.Report!.SourcePath;
+        // 分析完成后用户改了输入框和文件路径但没有重新分析：state 必须仍取报告。
+        vm.FilePath = "C:\\logs\\different.asc";
         vm.ChannelText = "9";
         vm.RequestIdText = "123";
         vm.ResponseIdText = "456";
@@ -77,7 +79,8 @@ public sealed class UdsLogAnalysisWorkspaceCodecTests
         config["requestId"]!.GetValue<long>().Should().Be(0x7E0L);
         config["responseId"]!.GetValue<long>().Should().Be(0x7E8L);
         config["sourceFingerprint"]!.GetValue<string>().Should().Be(vm.Report!.SourceId);
-        config["filePath"]!.GetValue<string>().Should().Be(vm.Report.SourcePath);
+        config["filePath"]!.GetValue<string>().Should().Be(reportSourcePath,
+            "state 必须取报告的源路径，不能取用户后来改动的输入框");
     }
 
     [Fact]
@@ -116,6 +119,7 @@ public sealed class UdsLogAnalysisWorkspaceCodecTests
         };
 
         NewCodec(vm).Apply("uds.logAnalysis", state, WorkspaceViewStateContext.Empty);
+        vm.PendingRestoreAnalysis.Should().NotBeNull();
         await vm.PendingRestoreAnalysis!;
 
         vm.FilePath.Should().Be(file);
@@ -144,6 +148,49 @@ public sealed class UdsLogAnalysisWorkspaceCodecTests
             "uds.logAnalysis", state, WorkspaceViewStateContext.Empty);
 
         act.Should().Throw<Exception>("非法配置必须让协调器记为失败视图，不能静默忽略");
+    }
+
+    [Fact]
+    public void ViewState_Apply_Rejects_Invalid_Fingerprint()
+    {
+        var vm = NewVm();
+        var state = new JsonObject
+        {
+            ["udsOffline"] = new JsonObject
+            {
+                ["filePath"] = ExistingFile(),
+                ["sourceFingerprint"] = "not-a-fingerprint",
+            },
+        };
+
+        var act = () => NewCodec(vm).Apply(
+            "uds.logAnalysis", state, WorkspaceViewStateContext.Empty);
+
+        act.Should().Throw<InvalidDataException>("非法指纹必须显式失败，不能静默忽略");
+    }
+
+    [Fact]
+    public void ViewState_Apply_Rejects_Out_Of_Range_Address()
+    {
+        var vm = NewVm();
+        var state = new JsonObject
+        {
+            ["udsOffline"] = new JsonObject
+            {
+                ["filePath"] = ExistingFile(),
+                ["sourceFingerprint"] = UdsOfflineFixtures.FingerprintA,
+                ["channel"] = 70000L,
+                ["requestId"] = 0x7E0L,
+                ["responseId"] = 0x7E8L,
+                ["isExtended"] = false,
+            },
+        };
+
+        var act = () => NewCodec(vm).Apply(
+            "uds.logAnalysis", state, WorkspaceViewStateContext.Empty);
+
+        act.Should().Throw<InvalidDataException>()
+            .WithMessage("*channel*", "越界通道不能被 unchecked 截断成另一个合法地址");
     }
 
     [Fact]

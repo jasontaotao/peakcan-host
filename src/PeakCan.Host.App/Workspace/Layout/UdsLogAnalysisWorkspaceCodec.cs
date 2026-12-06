@@ -71,12 +71,22 @@ public sealed class UdsLogAnalysisWorkspaceCodec(
             throw new InvalidDataException(
                 "uds.logAnalysis 状态的 sourceFingerprint 不是合法指纹");
 
+        // 数值越界必须显式失败：unchecked 截断会把错误配置改写成另一个”合法”地址。
+        var channel = ReadLong(config, "channel");
+        if (channel is < 0 or > ushort.MaxValue)
+            throw new InvalidDataException(
+                $"uds.logAnalysis 状态的 channel 越界：{channel}");
+        var requestId = ReadId(config, "requestId");
+        var responseId = ReadId(config, "responseId");
+        var functionalId = config["functionalId"] is JsonValue
+            ? ReadId(config, "functionalId")
+            : (uint?)null;
+        if (config["isExtended"] is not JsonValue extendedValue
+            || !extendedValue.TryGetValue<bool>(out var isExtended))
+            throw new InvalidDataException("uds.logAnalysis 状态缺少 isExtended");
+
         var address = new UdsOfflineAddress(
-            (ushort)config["channel"]!.GetValue<long>(),
-            (uint)config["requestId"]!.GetValue<long>(),
-            (uint)config["responseId"]!.GetValue<long>(),
-            config["isExtended"]!.GetValue<bool>(),
-            config["functionalId"] is JsonValue f ? (uint)f.GetValue<long>() : null);
+            (ushort)channel, requestId, responseId, isExtended, functionalId);
 
         _logger.LogInformation(
             "uds.logAnalysis restore ({InstanceId}): {Path}", instanceId, filePath);
@@ -88,4 +98,19 @@ public sealed class UdsLogAnalysisWorkspaceCodec(
     public JsonNode RemapPersistedSourceIds(
         JsonNode state, IReadOnlyDictionary<string, string> persistedSourceIdRemap)
         => state.DeepClone();
+
+    private static long ReadLong(JsonObject config, string key)
+    {
+        if (config[key] is not JsonValue value || !value.TryGetValue<long>(out var number))
+            throw new InvalidDataException($"uds.logAnalysis 状态缺少合法数值：{key}");
+        return number;
+    }
+
+    private static uint ReadId(JsonObject config, string key)
+    {
+        var value = ReadLong(config, key);
+        if (value is < 0 or > uint.MaxValue)
+            throw new InvalidDataException($"uds.logAnalysis 状态的 {key} 越界：{value}");
+        return (uint)value;
+    }
 }
