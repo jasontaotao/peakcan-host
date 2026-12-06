@@ -383,18 +383,22 @@ public sealed class UdsOfflineRestoreIntegrationTests
                 "uds.logAnalysis", "uds.logAnalysis", ViewInstanceState.Visible),
         };
 
-        WorkspaceCoordinator.ShouldRetainUdsOfflineOriginal(document, liveViews, [])
+        WorkspaceCoordinator.ShouldRetainUdsOfflineOriginal(
+                document, liveViews, new HashSet<string>(), [])
             .Should().BeTrue(
                 "没有 live UDS 源但视图仍打开且带配置，已恢复的资源/binding 必须留在 Original");
         WorkspaceCoordinator.ShouldRetainUdsOfflineOriginal(
             document,
             liveViews,
+            new HashSet<string>(),
             [
                 new WorkspaceLiveSource(
                     WorkspaceSourceDomain.TraceViewer, "traceviewer", "src-1",
                     null, null, 0, "a", null, "C:\\a.asc"),
             ]).Should().BeTrue("TraceViewer 源不影响 UDS 的保留判定");
-        WorkspaceCoordinator.ShouldRetainUdsOfflineOriginal(null, [], []).Should().BeFalse();
+        WorkspaceCoordinator.ShouldRetainUdsOfflineOriginal(
+                null, [], new HashSet<string>(), [])
+            .Should().BeFalse();
     }
 
     [Fact]
@@ -415,7 +419,8 @@ public sealed class UdsOfflineRestoreIntegrationTests
             UdsOfflineFixtures.FingerprintA, null, UdsOfflineFixtures.FingerprintA,
             0, "a.asc", null, "C:\\logs\\a.asc");
 
-        WorkspaceCoordinator.ShouldRetainUdsOfflineOriginal(document, liveViews, [live])
+        WorkspaceCoordinator.ShouldRetainUdsOfflineOriginal(
+                document, liveViews, new HashSet<string>(), [live])
             .Should().BeFalse("live 报告存在时 UDS 归 live 投影所有，不得同时保留 Original");
     }
 
@@ -428,8 +433,24 @@ public sealed class UdsOfflineRestoreIntegrationTests
                 ["udsOffline"] = new JsonObject { ["filePath"] = "C:\\logs\\a.asc" },
             });
 
-        WorkspaceCoordinator.ShouldRetainUdsOfflineOriginal(document, [], [])
+        WorkspaceCoordinator.ShouldRetainUdsOfflineOriginal(
+                document, [], new HashSet<string>(), [])
             .Should().BeFalse(
                 "_currentDocument 仍列着已关闭的 visible 视图，不能据此把 UDS 引用保留回来");
+    }
+
+    [Fact]
+    public void ShouldRetainUdsOfflineOriginal_True_When_Visible_View_Is_Pinned()
+    {
+        var document = DocumentWithUdsState(
+            new JsonObject
+            {
+                ["udsOffline"] = new JsonObject { ["filePath"] = "C:\\logs\\a.asc" },
+            });
+
+        WorkspaceCoordinator.ShouldRetainUdsOfflineOriginal(
+                document, [], new HashSet<string> { "uds.logAnalysis" }, [])
+            .Should().BeTrue(
+                "恢复失败被 pin 的 visible 视图仍持有配置，已恢复的资源必须留在 Original");
     }
 }

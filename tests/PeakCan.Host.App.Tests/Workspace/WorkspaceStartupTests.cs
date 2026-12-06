@@ -4,11 +4,22 @@ using System.Windows;
 using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
+using PeakCan.HIL.Core;
+using PeakCan.HIL.Core.Uds.Database;
+using PeakCan.Host.App.Services;
 using PeakCan.Host.App.Services.Trace;
+using PeakCan.Host.App.Services.Uds;
+using PeakCan.Host.App.Tests.Services;
+using PeakCan.Host.App.Tests.ViewModels;
+using PeakCan.Host.App.ViewModels;
+using PeakCan.Host.App.ViewModels.Uds;
 using PeakCan.Host.App.Workspace.Docking;
 using PeakCan.Host.App.Workspace.Layout;
 using PeakCan.Host.App.Workspace.Recovery;
 using PeakCan.Host.App.Workspace.Registry;
+using PeakCan.Host.Core.Analysis.Uds;
+using PeakCan.Host.Core.Replay;
+using PeakCan.Host.Core.Uds.Database;
 using Xunit;
 using static PeakCan.Host.App.Tests.Workspace.WorkspaceTestData;
 
@@ -23,6 +34,38 @@ public sealed class WorkspaceStartupTests
             new WorkspaceDockTree(null, null, [], null), null,
             resources ?? new JsonArray(), bindings ?? new JsonArray(),
             null, null, new JsonArray(), new JsonObject(), null, null);
+
+    private static UdsLogAnalysisViewModel NewUdsVm(IUdsOfflineTraceLoader loader)
+        => new(
+            loader,
+            new UdsOfflineAnalyzer(),
+            AppShellViewModelTests.NewAiConversationVm(),
+            Substitute.For<IFileDialogService>(),
+            Substitute.For<IUdsExportPrompt>(),
+            new DidDatabase(userJsonPath: null),
+            new RoutineDatabase(userJsonPath: null),
+            new OdxImportViewModel(Substitute.For<IOdxImportService>()));
+
+    private sealed class StartupUdsCountingLoader : IUdsOfflineTraceLoader
+    {
+        private static readonly ReplayFrame[] Frames =
+        [
+            new(0, 0x7E0, 0x02, [0x10, 0x01], FrameFlags.None,
+                IsExtended: false, Channel: 1, IsTransmit: null),
+            new(0, 0x7E8, 0x06, [0x50, 0x01, 0x00, 0x32, 0x01, 0xF4], FrameFlags.None,
+                IsExtended: false, Channel: 1, IsTransmit: null),
+        ];
+
+        public int Calls { get; private set; }
+
+        public Task<UdsOfflineTraceLoadResult> LoadAsync(
+            string path, CancellationToken ct = default)
+        {
+            Calls++;
+            return Task.FromResult(new UdsOfflineTraceLoadResult(
+                Frames, "ASC", UdsOfflineFixtures.FingerprintA));
+        }
+    }
 
     private static WorkspaceCoordinator NewCoordinator(
         out TestWorkspaceShellAdapter shell, out WorkspaceSession session, out WorkspaceRestoreGate gate)
@@ -99,6 +142,60 @@ public sealed class WorkspaceStartupTests
         session.CurrentPath.Should().Be(@"C:\ws\ws.pcworkspace.json");
         committed.Should().Be(@"C:\ws\ws.pcworkspace.json");
         session.IsDirty.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task No_Resource_Document_Applies_Uds_Config_And_Analyzes()
+    {
+        // 无 resources/bindings 的文档没有 Commit 可等：S2 必须直接应用视图配置并在
+        // 提交前（其实没有提交）发起分析，否则启动关闭保存会丢掉配置。
+        var dir = Directory.CreateTempSubdirectory();
+        var path = Path.Combine(dir.FullName, "ws.pcworkspace.json");
+        var file = Path.Combine(dir.FullName, "offline.asc");
+        await File.WriteAllTextAsync(file, "header");
+        var state = new JsonObject
+        {
+            ["udsOffline"] = new JsonObject
+            {
+                ["filePath"] = file,
+                ["sourceFingerprint"] = UdsOfflineFixtures.FingerprintA,
+                ["channel"] = 1L,
+                ["requestId"] = 0x7E0L,
+                ["responseId"] = 0x7E8L,
+                ["isExtended"] = false,
+            },
+        };
+        var doc = new WorkspaceDocument(
+            1, "uds", null,
+            [new WorkspaceViewEntry(
+                "uds.logAnalysis", "uds.logAnalysis", WorkspaceLifecycle.Visible, state, null)],
+            new WorkspaceDockTree(
+                DockNodeJson.Write(new DockLeaf("uds.logAnalysis")),
+                "uds.logAnalysis", [], null),
+            null, new JsonArray(), new JsonArray(), null, null,
+            new JsonArray(), new JsonObject(), null, null);
+        var loader = new StartupUdsCountingLoader();
+        var vm = NewUdsVm(loader);
+        var codecs = new WorkspaceViewStateCodecRegistry();
+        codecs.Register(
+            "uds.logAnalysis",
+            new UdsLogAnalysisWorkspaceCodec(
+                () => vm, NullLogger<UdsLogAnalysisWorkspaceCodec>.Instance));
+        var store = new WorkspaceStore(new WorkspaceFileStore());
+        var coordinator = new WorkspaceCoordinator(
+            store, new ImmediateLoader(store), new WorkspaceViewRegistry(), codecs,
+            new WorkspaceSession(), new TestWorkspaceShellAdapter(),
+            new AlwaysSavePrompt(), new RecordingRecent(),
+            NullLogger<WorkspaceCoordinator>.Instance);
+
+        var resolution = coordinator.BeginStartup(doc, path);
+
+        resolution.NeedsAsyncCompletion.Should().BeFalse("无资源文档 S2 即终态");
+        vm.PendingRestoreAnalysis.Should().NotBeNull(
+            "没有 Commit 可等，S2 必须直接应用并分析");
+        await vm.PendingRestoreAnalysis!;
+        loader.Calls.Should().Be(1);
+        vm.Report.Should().NotBeNull();
     }
 
     [Fact]
