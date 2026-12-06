@@ -249,6 +249,14 @@ public sealed partial class TransmitExecutor : IDisposable, IAsyncDisposable
     private void StartCyclicCore(TransmitRow row)
     {
         if (row.PeriodMs <= 0) return;
+        if (row.PeriodMs > 60_000)
+        {
+            // spec §4：周期范围 1–60000 ms。超范围直接拒绝，不让定时器按越界值跑。
+            row.LastError = $"周期 {row.PeriodMs} ms 超出 1–60000 ms 范围";
+            row.FailureCount++;
+            BusyStateChanged?.Invoke(this, EventArgs.Empty);
+            return;
+        }
 
         lock (_gate)
         {

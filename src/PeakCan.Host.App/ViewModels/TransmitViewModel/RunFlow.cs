@@ -1,0 +1,107 @@
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+using Microsoft.Extensions.Logging;
+using PeakCan.Host.App.Models;
+using PeakCan.Host.App.Services.Transmit;
+
+namespace PeakCan.Host.App.ViewModels;
+
+/// <summary>一次性发送与周期启停。一次性发送不与周期互斥（spec §0）。</summary>
+public sealed partial class TransmitViewModel
+{
+    [ObservableProperty] private TransmitRunMode _runMode = TransmitRunMode.Concurrent;
+    [ObservableProperty] private int _delayMs;
+    [ObservableProperty] private int _iterations = 1;
+
+    private bool CanSendSelected() => !IsRunning && SelectedRow is not null;
+    private bool CanSendAll() => !IsRunning && Rows.Count > 0;
+    private bool CanStartCyclic() => !IsCyclicRunning && Rows.Any(r => r.PeriodMs > 0);
+    private bool CanStopCyclic() => IsCyclicRunning;
+
+    [RelayCommand(CanExecute = nameof(CanSendSelected))]
+    private async Task SendSelectedAsync()
+    {
+        if (SelectedRow is null) return;
+        await RunOnceAsync([SelectedRow]);
+    }
+
+    [RelayCommand(CanExecute = nameof(CanSendAll))]
+    private async Task SendAllAsync() => await RunOnceAsync(Rows.ToList());
+
+    private async Task RunOnceAsync(IReadOnlyList<TransmitRow> rows)
+    {
+        Status = "发送中…";
+        try
+        {
+            var result = await _executor.SendOnceAsync(
+                rows, RunMode, DelayMs, Math.Max(1, Iterations));
+            Status = $"完成：成功 {result.SentCount} / 失败 {result.FailureCount} / 轮次 {result.IterationsCompleted}";
+        }
+        catch (OperationCanceledException)
+        {
+            Status = "发送已取消";
+        }
+        catch (Exception ex)
+        {
+            Status = $"发送失败：{ex.Message}";
+            _logger.LogError(ex, "Transmit one-shot run failed");
+        }
+        finally
+        {
+            NotifyCommands();
+        }
+    }
+
+    [RelayCommand(CanExecute = nameof(CanStartCyclic))]
+    private void StartCyclic()
+    {
+        _executor.StartCyclic(Rows);
+        Status = $"正在周期发送：{Rows.Count(r => r.PeriodMs > 0)} 行";
+        NotifyCommands();
+    }
+
+    [RelayCommand(CanExecute = nameof(CanStopCyclic))]
+    private async Task StopCyclicAsync()
+    {
+        Status = "正在停止…";
+        await _executor.StopCyclicAsync(null, CancellationToken.None);
+        Status = "已停止";
+        NotifyCommands();
+    }
+
+    [RelayCommand]
+    private void StartSelectedCyclic()
+    {
+        if (SelectedRow is { PeriodMs: > 0 } row)
+        {
+            _executor.StartCyclic(row);
+            NotifyCommands();
+        }
+    }
+
+    [RelayCommand]
+    private async Task StopSelectedCyclicAsync()
+    {
+        if (SelectedRow is { } row)
+        {
+            await _executor.StopCyclicAsync(row, CancellationToken.None);
+            NotifyCommands();
+        }
+    }
+
+    private void NotifyCommands()
+    {
+        AddRowCommand.NotifyCanExecuteChanged();
+        RemoveRowCommand.NotifyCanExecuteChanged();
+        DuplicateRowCommand.NotifyCanExecuteChanged();
+        MoveUpCommand.NotifyCanExecuteChanged();
+        MoveDownCommand.NotifyCanExecuteChanged();
+        ClearRowsCommand.NotifyCanExecuteChanged();
+        SendSelectedCommand.NotifyCanExecuteChanged();
+        SendAllCommand.NotifyCanExecuteChanged();
+        StartCyclicCommand.NotifyCanExecuteChanged();
+        StopCyclicCommand.NotifyCanExecuteChanged();
+        StartSelectedCyclicCommand.NotifyCanExecuteChanged();
+        StopSelectedCyclicCommand.NotifyCanExecuteChanged();
+    }
+}
