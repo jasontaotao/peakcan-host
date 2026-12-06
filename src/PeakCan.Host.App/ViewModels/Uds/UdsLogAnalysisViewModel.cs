@@ -874,6 +874,65 @@ public sealed partial class UdsLogAnalysisViewModel : ObservableObject
         return TryRevealTransaction(target);
     }
 
+    /// <summary>
+    /// 9e：从工作区视图状态恢复文件与分析配置，并按需重新分析一次。
+    /// <para>
+    /// <b>同步返回、不等待分析完成</b>：调用点是布局状态应用（恢复提交之后），
+    /// 200MB 日志的分析不能阻塞启动。返回的 Task 仅供测试等待，生产调用方丢弃。
+    /// </para>
+    /// <para>
+    /// <b>不重复分析：</b>报告指纹已匹配（同一份文件已分析）或正在分析时返回 null。
+    /// </para>
+    /// </summary>
+    internal Task? RestoreFromWorkspace(
+        string filePath, UdsOfflineAddress address, string sourceFingerprint)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
+        ArgumentNullException.ThrowIfNull(address);
+        ArgumentException.ThrowIfNullOrWhiteSpace(sourceFingerprint);
+
+        FilePath = filePath;
+        ChannelText = address.Channel.ToString(CultureInfo.InvariantCulture);
+        RequestIdText = address.RequestId.ToString("X3", CultureInfo.InvariantCulture);
+        ResponseIdText = address.ResponseId.ToString("X3", CultureInfo.InvariantCulture);
+        FunctionalIdText = address.FunctionalId is { } functional
+            ? functional.ToString("X3", CultureInfo.InvariantCulture)
+            : "";
+        IsExtended = address.IsExtended;
+
+        if (!File.Exists(filePath))
+        {
+            // 协议：文件缺失只保留路径与可见状态，不发起分析。
+            Status = "文件缺失：" + filePath + "，未重新分析";
+            return null;
+        }
+
+        if (IsBusy) return null;
+        if (string.Equals(Report?.SourceId, sourceFingerprint, StringComparison.Ordinal)) return null;
+
+        PendingRestoreAnalysis = RunRestoreAnalysisAsync();
+        return PendingRestoreAnalysis;
+    }
+
+    /// <summary>测试探针：最近一次恢复分析任务；未发起时为 null。</summary>
+    internal Task? PendingRestoreAnalysis { get; private set; }
+
+    /// <summary>
+    /// AnalyzeAsync 只把「加载失败/格式错误/取消」写成 Status；分析器抛出的其它异常
+    /// 会向外冒。恢复路径调用方在布局应用里，必须在这里兜住并落成用户可见文案。
+    /// </summary>
+    private async Task RunRestoreAnalysisAsync()
+    {
+        try
+        {
+            await AnalyzeAsync().ConfigureAwait(true);
+        }
+        catch (Exception ex)
+        {
+            Status = "恢复分析失败：" + ex.Message;
+        }
+    }
+
     public async Task AnalyzeAsync(CancellationToken externalToken = default)
     {
         if (string.IsNullOrWhiteSpace(FilePath))
