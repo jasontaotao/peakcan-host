@@ -112,6 +112,8 @@ public sealed class UdsLogHandoffTests
         evidence.Origin.Should().Be(HandoffOrigin.Uds);
         evidence.SourceId.Should().Be(vm.Report.SourceId,
             "离线报告的 SourceId 是内容指纹，不能伪装成实时会话 ID");
+        evidence.ResourceFingerprint.Should().Be(vm.Report.SourceId,
+            "SourceId 本身已是内容指纹，ResourceFingerprint 必须同源，不能再留空");
         var selected = evidence.Selected.Should().BeOfType<UdsSelected>().Subject;
         selected.TransactionIndex.Should().Be(vm.Report.Transactions[0].Index);
         selected.RequestSid.Should().Be(0x10);
@@ -134,8 +136,9 @@ public sealed class UdsLogHandoffTests
         anchor!.FrameIdRaw.Should().Be(0x7E8u);
         anchor.FrameIsExtended.Should().BeFalse();
         anchor.ChannelHandle.Should().Be(1);
-        anchor.ViewInstanceId.Should().Be("uds.offline");
-        anchor.Origin.Should().Be(EvidenceOrigin.Uds);
+        anchor.ViewInstanceId.Should().Be("uds.logAnalysis");
+        anchor.Origin.Should().Be(EvidenceOrigin.UdsOffline);
+        anchor.TransactionIndex.Should().Be(vm.Report!.Transactions[0].Index);
     }
 
     [Fact]

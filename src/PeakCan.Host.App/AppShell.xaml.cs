@@ -1155,7 +1155,7 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
             else
             {
                 aiVm.LinkResolver = new EvidenceLinkResolver(
-                    _workspaceContext, _evidenceLocator, ChatToolContext, UdsLogAnalysis);
+                    _workspaceContext, _evidenceLocator, ChatToolContext);
             }
         }
 

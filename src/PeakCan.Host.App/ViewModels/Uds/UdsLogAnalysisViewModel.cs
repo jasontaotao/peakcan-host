@@ -688,7 +688,7 @@ public sealed partial class UdsLogAnalysisViewModel : ObservableObject
         var evidence = HandoffCoordinator.CreateEvidence(
             HandoffOrigin.Uds,
             report.SourceId,
-            resourceFingerprint: null,
+            resourceFingerprint: report.SourceId,
             channelHandle: null,
             range: new TimeRange(
                 (ulong)Math.Round(tx.FirstTimestamp * 1_000_000.0),
@@ -714,27 +714,22 @@ public sealed partial class UdsLogAnalysisViewModel : ObservableObject
     /// </summary>
     private static EvidenceRef? BuildUdsAnchor(UdsOfflineReport report, UdsOfflineTransaction tx)
     {
+        // AI Handoff 只锚结论帧：None / Suppressed 返回 null（与共享证据的
+        // 「没有结论帧就用请求帧」不同用途，不能合并成一条规则）。
         if (tx.FinalKind is not (UdsFinalKind.Positive or UdsFinalKind.Negative))
             return null;
-
-        // 取最后一个响应的起始证据帧（与在线 UdsSelectionPublisher 的
-        // 「最终响应帧」语义一致）。pending 之后必有最终响应，所以取末项
-        // 在 FinalKind 为 Positive/Negative 时就是结论帧。
-        if (tx.Responses.Count == 0) return null;
-        var response = tx.Responses[^1];
-
-        // Evidence 的序号是帧级下标（非诊断帧被过滤掉），必须按 Index 查，不能按数组下标。
-        var frame = report.Evidence.FirstOrDefault(e => e.Index == response.FirstEvidenceIndex);
-        if (frame is null) return null;
+        if (UdsOfflineEvidence.CoordinateOf(report, tx) is not { } coordinate)
+            return null;
 
         return new EvidenceRef(
             report.SourceId,
-            frame.Channel,
-            (ulong)Math.Round(frame.Timestamp * 1_000_000.0),
-            ViewInstanceId: "uds.offline",
-            FrameIdRaw: frame.Id,
-            FrameIsExtended: frame.IsExtended,
-            Origin: EvidenceOrigin.Uds);
+            coordinate.ChannelHandle,
+            coordinate.TimestampMicroseconds,
+            UdsOfflineEvidence.ViewInstanceId,
+            FrameIdRaw: coordinate.FrameIdRaw,
+            FrameIsExtended: coordinate.IsExtended,
+            Origin: EvidenceOrigin.UdsOffline,
+            TransactionIndex: tx.Index);
     }
 
     [RelayCommand]

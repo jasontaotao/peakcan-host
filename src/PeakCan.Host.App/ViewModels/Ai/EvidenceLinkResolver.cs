@@ -1,5 +1,4 @@
 using PeakCan.Host.App.Services.ChatTools;
-using PeakCan.Host.App.ViewModels.Uds;
 using PeakCan.Host.App.Workspace.Context;
 
 namespace PeakCan.Host.App.ViewModels;
@@ -10,7 +9,7 @@ public enum LinkOutcome
     /// <summary>Trace 帧命中 / UDS 事务回跳 / NM 事件命中。</summary>
     Located,
 
-    /// <summary>源已卸载（unresolved）。实时会话 ID 与离线报告文件名共用该集合。</summary>
+    /// <summary>源已卸载（unresolved）。实时会话 ID 与离线报告内容指纹共用该集合。</summary>
     StaleSource,
 
     /// <summary>目标帧/事件/事务不在目标视图里。</summary>
@@ -46,18 +45,15 @@ public sealed class EvidenceLinkResolver
     private readonly WorkspaceContext _context;
     private readonly EvidenceLocator _locator;
     private readonly ITraceViewHostAccessor _hostAccessor;
-    private readonly UdsLogAnalysisViewModel _udsOffline;
 
     public EvidenceLinkResolver(
         WorkspaceContext context,
         EvidenceLocator locator,
-        ITraceViewHostAccessor hostAccessor,
-        UdsLogAnalysisViewModel udsOffline)
+        ITraceViewHostAccessor hostAccessor)
     {
         _context = context ?? throw new ArgumentNullException(nameof(context));
         _locator = locator ?? throw new ArgumentNullException(nameof(locator));
         _hostAccessor = hostAccessor ?? throw new ArgumentNullException(nameof(hostAccessor));
-        _udsOffline = udsOffline ?? throw new ArgumentNullException(nameof(udsOffline));
     }
 
     /// <summary>把一份证据快照解析成定位动作。</summary>
@@ -73,21 +69,25 @@ public sealed class EvidenceLinkResolver
 
         // 2. 源级失效优先于帧坐标缺失（2b：源级 > 帧级/行级）。
         //    UDS 没有响应帧时 Anchor 为 null；旧报告的 SourceId 仍应报「来源已卸载」，
-        //    而不是「没有可定位的帧坐标」。
+        //    而不是「没有可定位的结论帧」。SourceId 可能是长指纹，用户可见文案不带它。
         if (_context.IsUnresolved(evidence.SourceId))
             return new LinkResult(LinkOutcome.StaleSource,
-                $"这条证据的来源已卸载（{evidence.SourceId}），无法定位；重新加载源后可再次点击");
+                "这条证据的来源已卸载，无法定位；重新加载源后可再次点击");
 
-        // 3. Anchor 判空：UDS 无响应帧时 Anchor 为 null。
+        // 3. UDS 有自己的锚点判空与定位链路：必须在通用 Anchor 判空之前分流，
+        //    否则「没有结论帧」会被误报成通用帧坐标缺失。
+        if (evidence.Origin == HandoffOrigin.Uds)
+            return ResolveUds(evidence);
+
+        // 4. Anchor 判空：Trace 证据缺帧坐标时不可定位。
         if (evidence.Anchor is not { } anchor)
             return new LinkResult(LinkOutcome.TargetGone,
                 "这条证据没有可定位的帧坐标（例如事务没有收到响应帧）");
 
-        // 4. 按 Origin 路由。
+        // 5. 按 Origin 路由。
         return evidence.Origin switch
         {
             HandoffOrigin.Trace => ResolveTrace(anchor),
-            HandoffOrigin.Uds => ResolveUds(evidence, anchor),
             _ => new LinkResult(LinkOutcome.TargetGone, "未知的证据来源"),
         };
     }
@@ -97,27 +97,23 @@ public sealed class EvidenceLinkResolver
             ? new LinkResult(LinkOutcome.Located, null)
             : new LinkResult(LinkOutcome.TargetGone, failure);
 
-    private LinkResult ResolveUds(HandoffEvidence evidence, EvidenceRef anchor)
+    private LinkResult ResolveUds(HandoffEvidence evidence)
     {
         // **离线 UDS 坐标不能拿去定位实时 Trace**（R2 阻断 B4）：
-        // anchor.SourceId 是文件名，工作台 Trace 的源是实时会话 GUID，两者没有
-        // 可验证的映射。LocateTrace 只比帧四项，不校验 SourceId——实时缓冲里
+        // Anchor.SourceId 是文件内容指纹，工作台 Trace 的源是实时会话 GUID，两者
+        // 没有可验证的映射。LocateTrace 只比帧四项，不校验 SourceId——实时缓冲里
         // 恰有同 ID/格式/通道/微秒的帧时，会选中一条与报告无关的数据。
-        // 本批没有「离线源 ↔ 工作台 Trace 实例」的加载关系，因此不做帧定位。
         //
-        // 可验证的落点是**离线分析页的事务**：报告仍是同一份、序号仍存在时选中它，
-        // 并激活 uds.logAnalysis 视图。
-        if (evidence.Selected is UdsSelected u
-            && _udsOffline.Report is { } report
-            && string.Equals(report.SourceId, evidence.SourceId, StringComparison.Ordinal)
-            && _udsOffline.TrySelectTransaction(u.TransactionIndex))
-        {
-            return new LinkResult(LinkOutcome.Located,
-                "该证据来自离线报告，已回到分析页的对应事务（离线报告不参与实时帧定位）");
-        }
+        // 落点由定位器在**当前离线报告**内按坐标（主键）+ 序号（一致性校验/消歧）
+        // 解析，并激活 uds.logAnalysis 视图；失败原因原样传给调用方。
+        if (evidence.Anchor is not { } anchor)
+            return new LinkResult(LinkOutcome.TargetGone,
+                "该 AI 证据没有可定位的结论帧（离线报告只锚最终响应）");
 
-        return new LinkResult(LinkOutcome.TargetGone,
-            "无法回到该离线报告的事务（报告已重新分析，或分析页视图不可用）；请重新加载报告后再试");
+        return _locator.TryLocateUdsOffline(anchor, out var failure)
+            ? new LinkResult(LinkOutcome.Located,
+                "该证据来自离线报告，已回到分析页的对应事务（离线报告不参与实时帧定位）")
+            : new LinkResult(LinkOutcome.TargetGone, failure);
     }
 
     private LinkResult ResolveNm(HandoffEvidence evidence)

@@ -1,4 +1,5 @@
 using FluentAssertions;
+using Microsoft.Extensions.Logging.Abstractions;
 using PeakCan.HIL.Core;
 using PeakCan.Host.App.Services.ChatTools;
 using PeakCan.Host.App.Services;
@@ -41,7 +42,7 @@ public sealed class EvidenceLinkResolverTests
         public List<string> Activated { get; } = new();
         public EvidenceLocator Locator { get; }
 
-        public TraceRig()
+        public TraceRig(UdsLogAnalysisViewModel? uds = null)
         {
             Locator = new EvidenceLocator(
                 Context,
@@ -49,7 +50,8 @@ public sealed class EvidenceLinkResolverTests
                 () => TraceInstanceIds,
                 () => "trace",
                 new SignalViewModel(),
-                id => { Activated.Add(id); return true; });
+                id => { Activated.Add(id); return true; },
+                uds);
         }
 
         public void Append(uint id, ushort channel, ulong micros)
@@ -182,24 +184,30 @@ public sealed class EvidenceLinkResolverTests
             Array.Empty<ResourceRef>(), anchor: null);
 
     private static HandoffEvidence UdsEvidence(UdsLogAnalysisViewModel vm, int index)
-        => HandoffCoordinator.CreateEvidence(
-            HandoffOrigin.Uds, vm.Report!.SourceId, null, null, null,
+    {
+        var tx = vm.Report!.Transactions[0];
+        var coordinate = UdsOfflineEvidence.CoordinateOf(vm.Report, tx)!.Value;
+        return HandoffCoordinator.CreateEvidence(
+            HandoffOrigin.Uds, vm.Report.SourceId, vm.Report.SourceId, null, null,
             new UdsSelected(index, 0x10, "SessionControl", "Positive", null),
             Array.Empty<ResourceRef>(),
-            // Anchor 是「报告里那一帧」的事实记录：resolver 不用它定位，
-            // 但 Anchor 为空会在路由前被判成 TargetGone（§5.2 第 2 步）。
-            new EvidenceRef(vm.Report.SourceId, 1, 0UL, "uds.offline",
-                FrameIdRaw: 0x7E8, FrameIsExtended: false, Origin: EvidenceOrigin.Uds));
+            // Anchor 是定位器的输入：坐标来自报告里的事务 0，序号由参数指定，
+            // 这样「旧序号」用例能命中序号一致性校验而不是坐标不匹配。
+            new EvidenceRef(vm.Report.SourceId, coordinate.ChannelHandle,
+                coordinate.TimestampMicroseconds, UdsOfflineEvidence.ViewInstanceId,
+                FrameIdRaw: coordinate.FrameIdRaw, FrameIsExtended: coordinate.IsExtended,
+                Origin: EvidenceOrigin.UdsOffline, TransactionIndex: index));
+    }
 
     // ---- Trace ----
 
     [Fact]
-    public async Task A_Hit_Routes_To_The_Workspace_Trace_Row()
+    public void A_Hit_Routes_To_The_Workspace_Trace_Row()
     {
         using var rig = new TraceRig();
         rig.Append(0x7E8, 0x51, 5_000_000UL);
         var resolver = new EvidenceLinkResolver(
-            rig.Context, rig.Locator, new FakeAccessor(null), await NewUdsVmAsync());
+            rig.Context, rig.Locator, new FakeAccessor(null));
 
         var result = resolver.Resolve(TraceEvidence(TraceAnchor(0x7E8, 0x51, 5_000_000UL)));
 
@@ -209,11 +217,11 @@ public sealed class EvidenceLinkResolverTests
     }
 
     [Fact]
-    public async Task A_Missing_Frame_Is_TargetGone_With_The_Locator_Message()
+    public void A_Missing_Frame_Is_TargetGone_With_The_Locator_Message()
     {
         using var rig = new TraceRig();
         var resolver = new EvidenceLinkResolver(
-            rig.Context, rig.Locator, new FakeAccessor(null), await NewUdsVmAsync());
+            rig.Context, rig.Locator, new FakeAccessor(null));
 
         var result = resolver.Resolve(TraceEvidence(TraceAnchor(0x7E8, 0x51, 5_000_000UL)));
 
@@ -222,13 +230,13 @@ public sealed class EvidenceLinkResolverTests
     }
 
     [Fact]
-    public async Task An_Unresolved_Source_Is_StaleSource_And_Writes_No_Selection()
+    public void An_Unresolved_Source_Is_StaleSource_And_Writes_No_Selection()
     {
         using var rig = new TraceRig();
         rig.Append(0x7E8, 0x51, 5_000_000UL);
         rig.Context.MarkUnresolved(TraceSourceId);
         var resolver = new EvidenceLinkResolver(
-            rig.Context, rig.Locator, new FakeAccessor(null), await NewUdsVmAsync());
+            rig.Context, rig.Locator, new FakeAccessor(null));
 
         var result = resolver.Resolve(TraceEvidence(TraceAnchor(0x7E8, 0x51, 5_000_000UL)));
 
@@ -242,11 +250,11 @@ public sealed class EvidenceLinkResolverTests
     [Fact]
     public async Task Uds_Routes_To_The_Offline_Transaction_And_Never_To_The_Trace()
     {
-        using var rig = new TraceRig();
         var uds = await NewUdsVmAsync();
+        using var rig = new TraceRig(uds);
         var index = uds.Report!.Transactions[0].Index;
         var resolver = new EvidenceLinkResolver(
-            rig.Context, rig.Locator, new FakeAccessor(null), uds);
+            rig.Context, rig.Locator, new FakeAccessor(null));
 
         var result = resolver.Resolve(UdsEvidence(uds, index));
 
@@ -262,12 +270,12 @@ public sealed class EvidenceLinkResolverTests
     {
         var uds = await NewUdsVmAsync();
         var resolver = new EvidenceLinkResolver(
-            new WorkspaceContext(), CreateDetachedLocator(), new FakeAccessor(null), uds);
+            new WorkspaceContext(), UdsLocator(uds), new FakeAccessor(null));
 
         var result = resolver.Resolve(UdsEvidence(uds, index: 999));
 
         result.Outcome.Should().Be(LinkOutcome.TargetGone);
-        result.Message.Should().Contain("无法回到该离线报告的事务");
+        result.Message.Should().Contain("证据序号与当前报告不一致");
     }
 
     [Fact]
@@ -275,20 +283,24 @@ public sealed class EvidenceLinkResolverTests
     {
         var uds = await NewUdsVmAsync(path: "current.asc");
         var resolver = new EvidenceLinkResolver(
-            new WorkspaceContext(), CreateDetachedLocator(), new FakeAccessor(null), uds);
+            new WorkspaceContext(), UdsLocator(uds), new FakeAccessor(null));
         var index = uds.Report!.Transactions[0].Index;
 
+        // 另一个合法指纹：报告已换，序号只在原报告内有意义。
         var stale = HandoffCoordinator.CreateEvidence(
-            HandoffOrigin.Uds, "another.asc", null, null, null,
+            HandoffOrigin.Uds, UdsOfflineFixtures.FingerprintB, null, null, null,
             new UdsSelected(index, 0x10, "SessionControl", "Positive", null),
             Array.Empty<ResourceRef>(),
-            new EvidenceRef("another.asc", 1, 0UL, "uds.offline",
-                FrameIdRaw: 0x7E8, FrameIsExtended: false, Origin: EvidenceOrigin.Uds));
+            new EvidenceRef(UdsOfflineFixtures.FingerprintB, 1, 0UL,
+                UdsOfflineEvidence.ViewInstanceId,
+                FrameIdRaw: 0x7E8, FrameIsExtended: false,
+                Origin: EvidenceOrigin.UdsOffline, TransactionIndex: index));
 
         var result = resolver.Resolve(stale);
 
         result.Outcome.Should().Be(LinkOutcome.TargetGone,
             "报告已换，序号只在原报告内有意义");
+        result.Message.Should().Contain("报告与证据来源不一致");
     }
 
     [Fact]
@@ -296,7 +308,7 @@ public sealed class EvidenceLinkResolverTests
     {
         var uds = await NewUdsVmAsync();
         var resolver = new EvidenceLinkResolver(
-            new WorkspaceContext(), CreateDetachedLocator(), new FakeAccessor(null), uds);
+            new WorkspaceContext(), UdsLocator(uds), new FakeAccessor(null));
 
         var evidence = HandoffCoordinator.CreateEvidence(
             HandoffOrigin.Uds, "some.asc", null, null, null,
@@ -306,19 +318,19 @@ public sealed class EvidenceLinkResolverTests
         var result = resolver.Resolve(evidence);
 
         result.Outcome.Should().Be(LinkOutcome.TargetGone);
-        result.Message.Should().Contain("没有可定位的帧坐标");
+        result.Message.Should().Be("该 AI 证据没有可定位的结论帧（离线报告只锚最终响应）");
     }
 
     [Fact]
     public async Task A_Stale_Source_Wins_Over_A_Missing_Anchor()
     {
         // 4e-4 §3.1：UDS 无响应帧时 Anchor=null；旧报告被换掉时仍应报
-        // 「来源已卸载」，而不是「没有可定位的帧坐标」。
+        // 「来源已卸载」，而不是「没有可定位的结论帧」。
         var uds = await NewUdsVmAsync();
         var context = new WorkspaceContext();
         context.MarkUnresolved("some.asc");
         var resolver = new EvidenceLinkResolver(
-            context, CreateDetachedLocator(), new FakeAccessor(null), uds);
+            context, UdsLocator(uds), new FakeAccessor(null));
 
         var evidence = HandoffCoordinator.CreateEvidence(
             HandoffOrigin.Uds, "some.asc", null, null, null,
@@ -331,14 +343,88 @@ public sealed class EvidenceLinkResolverTests
         result.Message.Should().Contain("来源已卸载");
     }
 
+    [Fact]
+    public async Task AI_Link_Without_Anchor_Fails_Explicitly()
+    {
+        var uds = await NewUdsVmAsync();
+        var resolver = new EvidenceLinkResolver(
+            new WorkspaceContext(), UdsLocator(uds), new FakeAccessor(null));
+        var evidence = HandoffCoordinator.CreateEvidence(
+            HandoffOrigin.Uds, uds.Report!.SourceId, uds.Report.SourceId, null, null,
+            new UdsSelected(1, 0x10, "SessionControl", "None", null),
+            Array.Empty<ResourceRef>(), anchor: null);
+
+        var result = resolver.Resolve(evidence);
+
+        result.Outcome.Should().Be(LinkOutcome.TargetGone);
+        result.Message.Should().Be("该 AI 证据没有可定位的结论帧（离线报告只锚最终响应）");
+        uds.SelectedTransaction.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task AI_Link_Rejects_Old_Index_When_Coordinates_Differ()
+    {
+        var uds = await NewUdsVmAsync();                 // 一份报告，事务 #1
+        var tx = uds.Report!.Transactions[0];
+        var anchor = UdsOfflineEvidence.CoordinateOf(uds.Report, tx)!.Value
+            with { FrameIdRaw = 0x123 };                 // 同源、同序号，坐标不同
+        var evidence = HandoffCoordinator.CreateEvidence(
+            HandoffOrigin.Uds, uds.Report.SourceId, uds.Report.SourceId, null, null,
+            new UdsSelected(tx.Index, 0x10, "SessionControl", "Positive", null),
+            Array.Empty<ResourceRef>(),
+            new EvidenceRef(uds.Report.SourceId, anchor.ChannelHandle, anchor.TimestampMicroseconds,
+                UdsOfflineEvidence.ViewInstanceId,
+                FrameIdRaw: anchor.FrameIdRaw, FrameIsExtended: anchor.IsExtended,
+                Origin: EvidenceOrigin.UdsOffline, TransactionIndex: tx.Index));
+
+        var result = new EvidenceLinkResolver(
+            new WorkspaceContext(), UdsLocator(uds), new FakeAccessor(null)).Resolve(evidence);
+
+        result.Outcome.Should().Be(LinkOutcome.TargetGone, "坐标不一致时不得按旧序号猜一行");
+        uds.SelectedTransaction.Should().BeNull();
+    }
+
+    // 需要 using Microsoft.Extensions.Logging.Abstractions;（NullLogger<T>）
+    [Fact]
+    public async Task AI_Link_Updates_Shared_Evidence_Without_Republish_Loop()
+    {
+        var uds = await NewUdsVmAsync();
+        var context = new WorkspaceContext();
+        var locator = new EvidenceLocator(context, _ => null, () => Array.Empty<string>(),
+            () => null, new SignalViewModel(), udsOffline: uds);
+        using var publisher = new UdsOfflineSelectionPublisher(
+            context, uds, NullLogger<UdsOfflineSelectionPublisher>.Instance);
+        var tx = uds.Report!.Transactions[0];
+        var coordinate = UdsOfflineEvidence.CoordinateOf(uds.Report, tx)!.Value;
+        var evidence = HandoffCoordinator.CreateEvidence(
+            HandoffOrigin.Uds, uds.Report.SourceId, uds.Report.SourceId, null, null,
+            new UdsSelected(tx.Index, 0x10, "SessionControl", "Positive", null),
+            Array.Empty<ResourceRef>(),
+            new EvidenceRef(uds.Report.SourceId, coordinate.ChannelHandle, coordinate.TimestampMicroseconds,
+                UdsOfflineEvidence.ViewInstanceId,
+                FrameIdRaw: coordinate.FrameIdRaw, FrameIsExtended: coordinate.IsExtended,
+                Origin: EvidenceOrigin.UdsOffline, TransactionIndex: tx.Index));
+        var broadcasts = 0;
+        context.SelectedEvidenceChanged += _ => broadcasts++;
+
+        var result = new EvidenceLinkResolver(context, locator, new FakeAccessor(null)).Resolve(evidence);
+
+        result.Outcome.Should().Be(LinkOutcome.Located);
+        context.SelectedEvidence!.Origin.Should().Be(EvidenceOrigin.UdsOffline,
+            "用户已跳到该事务，共享上下文应跟随");
+        context.SelectedEvidence.TransactionIndex.Should().Be(tx.Index);
+        broadcasts.Should().Be(1, "回跳只产生一次新发布，不得回环");
+        evidence.Anchor.Should().NotBeNull("AI 快照不可变");
+        locator.Dispose();
+    }
+
     // ---- NM ----
 
     [Fact]
-    public async Task Nm_Without_A_Host_Is_NoHost()
+    public void Nm_Without_A_Host_Is_NoHost()
     {
         var resolver = new EvidenceLinkResolver(
-            new WorkspaceContext(), CreateDetachedLocator(), new FakeAccessor(null),
-            await NewUdsVmAsync());
+            new WorkspaceContext(), CreateDetachedLocator(), new FakeAccessor(null));
 
         var result = resolver.Resolve(NmEvidence());
 
@@ -347,15 +433,14 @@ public sealed class EvidenceLinkResolverTests
     }
 
     [Fact]
-    public async Task Nm_Evidence_With_An_Unresolved_Source_Still_Routes_To_The_Host()
+    public void Nm_Evidence_With_An_Unresolved_Source_Still_Routes_To_The_Host()
     {
         // NM 的 SourceId 是 TraceViewer registry 的 GUID；即便该源被标失效，
         // 也必须先分流到 NM（它不靠 unresolved 决定落点）。
         var context = new WorkspaceContext();
         context.MarkUnresolved(NmEvidence().SourceId);
         var resolver = new EvidenceLinkResolver(
-            context, CreateDetachedLocator(), new FakeAccessor(new FakeNmHost()),
-            await NewUdsVmAsync());
+            context, CreateDetachedLocator(), new FakeAccessor(new FakeNmHost()));
 
         var result = resolver.Resolve(NmEvidence());
 
@@ -363,12 +448,11 @@ public sealed class EvidenceLinkResolverTests
     }
 
     [Fact]
-    public async Task Nm_With_A_Host_Selects_The_Event()
+    public void Nm_With_A_Host_Selects_The_Event()
     {
         var host = new FakeNmHost();
         var resolver = new EvidenceLinkResolver(
-            new WorkspaceContext(), CreateDetachedLocator(), new FakeAccessor(host),
-            await NewUdsVmAsync());
+            new WorkspaceContext(), CreateDetachedLocator(), new FakeAccessor(host));
 
         var result = resolver.Resolve(NmEvidence());
 
@@ -377,12 +461,11 @@ public sealed class EvidenceLinkResolverTests
     }
 
     [Fact]
-    public async Task Nm_Success_Can_Carry_A_Side_Effect_Message()
+    public void Nm_Success_Can_Carry_A_Side_Effect_Message()
     {
         var host = new FakeNmHost { SelectMessage = "为定位该事件，已清除事件筛选" };
         var resolver = new EvidenceLinkResolver(
-            new WorkspaceContext(), CreateDetachedLocator(), new FakeAccessor(host),
-            await NewUdsVmAsync());
+            new WorkspaceContext(), CreateDetachedLocator(), new FakeAccessor(host));
 
         var result = resolver.Resolve(NmEvidence());
 
@@ -392,13 +475,12 @@ public sealed class EvidenceLinkResolverTests
     }
 
     [Fact]
-    public async Task Nm_Routes_Before_The_Anchor_Null_Check()
+    public void Nm_Routes_Before_The_Anchor_Null_Check()
     {
         // NM 证据的 Anchor 恒为 null；若判空在 NM 分流之前，NM 会被误杀。
         var host = new FakeNmHost();
         var resolver = new EvidenceLinkResolver(
-            new WorkspaceContext(), CreateDetachedLocator(), new FakeAccessor(host),
-            await NewUdsVmAsync());
+            new WorkspaceContext(), CreateDetachedLocator(), new FakeAccessor(host));
 
         var result = resolver.Resolve(NmEvidence());
 
@@ -407,12 +489,11 @@ public sealed class EvidenceLinkResolverTests
     }
 
     [Fact]
-    public async Task Nm_Host_Miss_Is_TargetGone()
+    public void Nm_Host_Miss_Is_TargetGone()
     {
         var host = new FakeNmHost { SelectResult = false, SelectMessage = "该事件已不在当前 NM 分析结果中" };
         var resolver = new EvidenceLinkResolver(
-            new WorkspaceContext(), CreateDetachedLocator(), new FakeAccessor(host),
-            await NewUdsVmAsync());
+            new WorkspaceContext(), CreateDetachedLocator(), new FakeAccessor(host));
 
         var result = resolver.Resolve(NmEvidence());
 
@@ -423,6 +504,11 @@ public sealed class EvidenceLinkResolverTests
     private static EvidenceLocator CreateDetachedLocator()
         => new(new WorkspaceContext(), _ => null, () => Array.Empty<string>(), () => null,
             new SignalViewModel());
+
+    /// <summary>没有 Trace 实例、只挂离线 VM 的定位器（UDS 回跳不需要 Trace）。</summary>
+    private static EvidenceLocator UdsLocator(UdsLogAnalysisViewModel uds)
+        => new(new WorkspaceContext(), _ => null, () => Array.Empty<string>(), () => null,
+            new SignalViewModel(), udsOffline: uds);
 
     // ---- OpenEvidence：调用方的状态契约 ----
 
@@ -439,11 +525,11 @@ public sealed class EvidenceLinkResolverTests
     [Fact]
     public async Task OpenEvidence_Writes_The_Side_Effect_Message_On_Success()
     {
-        using var rig = new TraceRig();
         var uds = await NewUdsVmAsync();
+        using var rig = new TraceRig(uds);
         var ai = AppShellViewModelTests.NewAiConversationVm();
         ai.LinkResolver = new EvidenceLinkResolver(
-            rig.Context, rig.Locator, new FakeAccessor(null), uds);
+            rig.Context, rig.Locator, new FakeAccessor(null));
 
         var index = uds.Report!.Transactions[0].Index;
         var evidence = UdsEvidence(uds, index);
@@ -456,13 +542,12 @@ public sealed class EvidenceLinkResolverTests
     }
 
     [Fact]
-    public async Task OpenEvidence_Writes_The_Failure_Message()
+    public void OpenEvidence_Writes_The_Failure_Message()
     {
         using var rig = new TraceRig();
-        var uds = await NewUdsVmAsync();
         var ai = AppShellViewModelTests.NewAiConversationVm();
         ai.LinkResolver = new EvidenceLinkResolver(
-            rig.Context, rig.Locator, new FakeAccessor(null), uds);
+            rig.Context, rig.Locator, new FakeAccessor(null));
 
         var evidence = TraceEvidence(TraceAnchor(0x7E8, 0x51, 5_000_000UL));
         AddEvidenceMessage(ai, evidence);
@@ -473,14 +558,13 @@ public sealed class EvidenceLinkResolverTests
     }
 
     [Fact]
-    public async Task OpenEvidence_Success_Without_A_Message_Does_Not_Clear_The_Status()
+    public void OpenEvidence_Success_Without_A_Message_Does_Not_Clear_The_Status()
     {
         using var rig = new TraceRig();
         rig.Append(0x7E8, 0x51, 5_000_000UL);
-        var uds = await NewUdsVmAsync();
         var ai = AppShellViewModelTests.NewAiConversationVm();
         ai.LinkResolver = new EvidenceLinkResolver(
-            rig.Context, rig.Locator, new FakeAccessor(null), uds);
+            rig.Context, rig.Locator, new FakeAccessor(null));
         ai.StatusMessage = "上一条错误信息";
 
         var evidence = TraceEvidence(TraceAnchor(0x7E8, 0x51, 5_000_000UL));
