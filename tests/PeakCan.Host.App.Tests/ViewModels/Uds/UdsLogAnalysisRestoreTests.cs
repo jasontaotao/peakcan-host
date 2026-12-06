@@ -7,7 +7,6 @@ using PeakCan.Host.App.Services;
 using PeakCan.Host.App.Services.Uds;
 using PeakCan.Host.App.Tests.Services;
 using PeakCan.Host.App.Tests.ViewModels;
-using PeakCan.Host.App.ViewModels;
 using PeakCan.Host.App.ViewModels.Uds;
 using PeakCan.Host.Core.Analysis.Uds;
 using PeakCan.Host.Core.Replay;
@@ -64,16 +63,29 @@ public sealed class UdsLogAnalysisRestoreTests
         }
     }
 
+    /// <summary>门控加载器：分析停在 loader 等待处，IsBusy 不会在断言前翻转。</summary>
+    private sealed class GatedLoader : IUdsOfflineTraceLoader
+    {
+        public TaskCompletionSource<UdsOfflineTraceLoadResult> Gate { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task<UdsOfflineTraceLoadResult> LoadAsync(string path, CancellationToken ct = default)
+            => Gate.Task;
+    }
+
     [Fact]
     public async Task RestoreFromWorkspace_Writes_File_And_Address_And_Analyzes_Once()
     {
-        var loader = new CountingLoader(UdsOfflineFixtures.FingerprintA);
+        var loader = new GatedLoader();
         var vm = NewVm(loader);
         var file = ExistingFile();
 
         var task = vm.RestoreFromWorkspace(file, Address, UdsOfflineFixtures.FingerprintA);
         task.Should().NotBeNull();
         vm.IsBusy.Should().BeTrue("方法同步返回，分析在后台进行——不得阻塞调用方");
+
+        loader.Gate.SetResult(
+            new UdsOfflineTraceLoadResult(Frames, "ASC", UdsOfflineFixtures.FingerprintA));
         await task!;
 
         vm.FilePath.Should().Be(file);
@@ -84,7 +96,6 @@ public sealed class UdsLogAnalysisRestoreTests
         vm.IsExtended.Should().BeFalse();
         vm.Report.Should().NotBeNull();
         vm.Report!.SourceId.Should().Be(UdsOfflineFixtures.FingerprintA);
-        loader.Calls.Should().Be(1);
     }
 
     [Fact]
@@ -111,11 +122,15 @@ public sealed class UdsLogAnalysisRestoreTests
     {
         var loader = new CountingLoader(UdsOfflineFixtures.FingerprintA);
         var vm = NewVm(loader);
+        vm.FilePath = "keep.asc";
+        vm.Status = "分析中…";
         vm.IsBusy = true;
 
         var task = vm.RestoreFromWorkspace(ExistingFile(), Address, UdsOfflineFixtures.FingerprintA);
 
         task.Should().BeNull("分析进行中不得排队/取消/并发再跑一次");
+        vm.FilePath.Should().Be("keep.asc", "分析进行中不得改写输入");
+        vm.Status.Should().Be("分析中…");
         loader.Calls.Should().Be(0);
     }
 

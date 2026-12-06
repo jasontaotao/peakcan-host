@@ -891,6 +891,9 @@ public sealed partial class UdsLogAnalysisViewModel : ObservableObject
         ArgumentNullException.ThrowIfNull(address);
         ArgumentException.ThrowIfNullOrWhiteSpace(sourceFingerprint);
 
+        // 忙时不改写输入，避免在途分析用错地址 / 覆盖其状态。
+        if (IsBusy) return null;
+
         FilePath = filePath;
         ChannelText = address.Channel.ToString(CultureInfo.InvariantCulture);
         RequestIdText = address.RequestId.ToString("X3", CultureInfo.InvariantCulture);
@@ -907,7 +910,6 @@ public sealed partial class UdsLogAnalysisViewModel : ObservableObject
             return null;
         }
 
-        if (IsBusy) return null;
         if (string.Equals(Report?.SourceId, sourceFingerprint, StringComparison.Ordinal)) return null;
 
         PendingRestoreAnalysis = RunRestoreAnalysisAsync();
