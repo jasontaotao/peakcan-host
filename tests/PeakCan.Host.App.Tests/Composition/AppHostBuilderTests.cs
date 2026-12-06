@@ -979,6 +979,8 @@ public class AppHostBuilderTests
             "组合根必须把 DI 单例注入 AppShell，否则证据链接找不到同一份报告");
         presenter.Should().BeSameAs(shell,
             "presenter 必须在构造 shell 后回设——UDS 事务回跳的成败依赖它");
+        shell.OfflineEvidenceLogger.Should().NotBeNull(
+            "发布器的 warning logger 必须由组合根注入；缺了它「选中不可发布」只能靠猜");
     }
 
     /// <summary>

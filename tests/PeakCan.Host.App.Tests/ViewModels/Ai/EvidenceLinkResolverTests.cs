@@ -276,6 +276,7 @@ public sealed class EvidenceLinkResolverTests
 
         result.Outcome.Should().Be(LinkOutcome.TargetGone);
         result.Message.Should().Contain("证据序号与当前报告不一致");
+        uds.SelectedTransaction.Should().BeNull("序号对不上时不得按近似行选中");
     }
 
     [Fact]
@@ -384,13 +385,12 @@ public sealed class EvidenceLinkResolverTests
         uds.SelectedTransaction.Should().BeNull();
     }
 
-    // 需要 using Microsoft.Extensions.Logging.Abstractions;（NullLogger<T>）
     [Fact]
     public async Task AI_Link_Updates_Shared_Evidence_Without_Republish_Loop()
     {
         var uds = await NewUdsVmAsync();
         var context = new WorkspaceContext();
-        var locator = new EvidenceLocator(context, _ => null, () => Array.Empty<string>(),
+        using var locator = new EvidenceLocator(context, _ => null, () => Array.Empty<string>(),
             () => null, new SignalViewModel(), udsOffline: uds);
         using var publisher = new UdsOfflineSelectionPublisher(
             context, uds, NullLogger<UdsOfflineSelectionPublisher>.Instance);
@@ -406,6 +406,7 @@ public sealed class EvidenceLinkResolverTests
                 Origin: EvidenceOrigin.UdsOffline, TransactionIndex: tx.Index));
         var broadcasts = 0;
         context.SelectedEvidenceChanged += _ => broadcasts++;
+        var anchorBefore = evidence.Anchor;
 
         var result = new EvidenceLinkResolver(context, locator, new FakeAccessor(null)).Resolve(evidence);
 
@@ -414,8 +415,7 @@ public sealed class EvidenceLinkResolverTests
             "用户已跳到该事务，共享上下文应跟随");
         context.SelectedEvidence.TransactionIndex.Should().Be(tx.Index);
         broadcasts.Should().Be(1, "回跳只产生一次新发布，不得回环");
-        evidence.Anchor.Should().NotBeNull("AI 快照不可变");
-        locator.Dispose();
+        evidence.Anchor.Should().BeSameAs(anchorBefore, "AI 快照不可变，定位不得替换证据对象");
     }
 
     // ---- NM ----

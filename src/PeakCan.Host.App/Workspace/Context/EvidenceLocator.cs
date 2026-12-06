@@ -226,8 +226,10 @@ public sealed class EvidenceLocator : IDisposable
     }
 
     /// <summary>
-    /// 上报失败原因，同时写进两个 VM 的页头文案（子 spec §6.4：UI 必须在定位
-    /// 目标视图的页头显示该文案）。VM 不认识 context，由定位器代写。
+    /// 上报失败原因，按 <paramref name="outlet"/> 写对应视图的页头文案
+    /// （子 spec §6.4：UI 必须在定位目标视图的页头显示该文案）。
+    /// 离线 outlet 只写离线页；实时 outlet 写 Trace + Signal。
+    /// VM 不认识 context，由定位器代写。
     /// </summary>
     /// <param name="target">目标 Trace 实例；null 时解析活动实例、再退主实例。</param>
     /// <param name="outlet">

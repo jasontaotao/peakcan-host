@@ -263,20 +263,24 @@ public sealed class EvidenceLocatorOfflineTests
     {
         var vm = await AnalyzedVmAsync(new FakePresenter());
         using var rig = new Rig(vm);
-        // Trace 里放一条与离线锚点同 ID/通道的帧：若回退到 Trace，就会选中它。
+        // 危险 fixture：Trace 里放一条与离线锚点**完全同 ID/格式/通道/微秒**的帧。
+        // 若离线证据被错误地交给实时 Trace 分支，这一帧一定会被选中。
+        var tx = vm.Report!.Transactions[0];
+        var evidence = EvidenceFor(vm, tx);
         rig.Trace.AppendBatchCore(new[]
         {
-            new CanFrame(new CanId(0x7E8, FrameFormat.Standard), new byte[] { 0x01 },
-                FrameFlags.None, new ChannelId(1), Timestamp.FromMicroseconds(0)),
+            new CanFrame(new CanId(evidence.FrameIdRaw!.Value, FrameFormat.Standard), new byte[] { 0x01 },
+                FrameFlags.None, new ChannelId(evidence.ChannelHandle),
+                Timestamp.FromMicroseconds(evidence.TimestampMicroseconds)),
         });
-        var tx = vm.Report!.Transactions[0];
 
-        rig.Context.PublishUdsEvidence(EvidenceFor(vm, tx) with { FrameIdRaw = 0x999 });
+        rig.Context.PublishUdsEvidence(evidence);
 
-        rig.Trace.SelectedEntry.Should().BeNull("离线证据与实时域不互通");
+        rig.Trace.SelectedEntry.Should().BeNull("离线证据与实时域不互通，坐标巧合也不行");
         rig.Trace.LocateFailureText.Should().BeEmpty("不得把离线失败写进 Trace 页头");
         rig.Signal.LocateFailureText.Should().BeEmpty();
-        vm.LocateFailureText.Should().NotBeEmpty();
+        vm.SelectedTransaction.Should().BeSameAs(tx, "离线证据必须在离线页按坐标定位");
+        vm.LocateFailureText.Should().BeEmpty();
     }
 
     [Fact]
@@ -292,21 +296,53 @@ public sealed class EvidenceLocatorOfflineTests
         vm.LocateFailureText.Should().Be("无法激活 UDS 离线视图（可能已被关闭或布局正在重建）");
     }
 
+    /// <summary>
+    /// R12：滚动是提交的一部分。视图处理器抛异常时必须保留旧选中与旧证据，
+    /// 恢复用户原来的筛选，并把真实异常原因写进离线页横幅。
+    /// <para>
+    /// fixture 必须预置非空旧选中 / 已发布的旧证据 / 非空筛选：旧选中为 null 时，
+    /// 「不提交选中」与「旧证据未变」都无从谈起，破坏「滚动先于提交」也测不出来。
+    /// 定位入口用 <see cref="EvidenceLocator.TryLocateUdsOffline"/>（AI 回跳路径），
+    /// 而不是先向 context 发布一条新证据——发布本身就会改写 context，
+    /// 那时「旧证据保留」不再是定位器的职责。
+    /// </para>
+    /// </summary>
     [Fact]
     public async Task Locate_Offline_Evidence_Scroll_Exception_Does_Not_Commit_Selection()
     {
-        var vm = await AnalyzedVmAsync(new FakePresenter());
+        var vm = await AnalyzedVmAsync(new FakePresenter(), TwoTransactionFrames);
         using var rig = new Rig(vm);
-        var tx = vm.Report!.Transactions[0];
-        vm.SelectedTransaction = null;
+        var first = vm.Report!.Transactions[0];
+        var second = vm.Report.Transactions[1];
+
+        // 预置旧状态：用户已选中第一条，发布器已把旧证据写进 context。
+        vm.SelectedTransaction = first;
+        var oldEvidence = rig.Context.SelectedEvidence;
+        oldEvidence.Should().NotBeNull("先决条件：旧选中已发布为共享证据");
         vm.FilterText = "不存在的服务";
 
         vm.LocateRequested += _ => throw new InvalidOperationException("grid torn down");
-        rig.Context.PublishUdsEvidence(EvidenceFor(vm, tx));
+        rig.Locator.TryLocateUdsOffline(EvidenceFor(vm, second), out var failure).Should().BeFalse();
 
-        vm.SelectedTransaction.Should().BeNull("滚动失败不得提交选中");
+        vm.SelectedTransaction.Should().BeSameAs(first, "滚动失败不得提交选中");
+        rig.Context.SelectedEvidence.Should().BeSameAs(oldEvidence, "滚动失败不得改变旧证据");
         vm.FilterText.Should().Be("不存在的服务", "失败的定位必须恢复原筛选");
+        failure.Should().Contain("无法滚动到目标事务（视图异常）");
         vm.LocateFailureText.Should().Contain("无法滚动到目标事务（视图异常）");
+    }
+
+    [Fact]
+    public async Task TryLocateUdsOffline_Without_Offline_View_Fails_With_Text()
+    {
+        var vm = await AnalyzedVmAsync(new FakePresenter());
+        using var rig = new Rig(vm, withOffline: false);
+
+        var located = rig.Locator.TryLocateUdsOffline(
+            EvidenceFor(vm, vm.Report!.Transactions[0]), out var failure);
+
+        located.Should().BeFalse("离线页不存在时不能假装定位成功");
+        failure.Should().Be("UDS 离线视图不可用，无法定位",
+            "必须明确说明落点不可用，且不得回落到实时 Trace");
     }
 
     [Fact]

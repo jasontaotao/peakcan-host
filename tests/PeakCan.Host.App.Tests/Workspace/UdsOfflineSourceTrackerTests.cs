@@ -224,7 +224,7 @@ public class UdsOfflineSourceTrackerTests
     {
         public Task<UdsOfflineTraceLoadResult> LoadAsync(string path, CancellationToken ct = default)
         {
-            if (path.Contains("bad", StringComparison.Ordinal))
+            if (Path.GetFileName(path).Contains("bad", StringComparison.Ordinal))
                 throw new UdsOfflineLoadException("fixture: unreadable");
             // 只按文件名判断 A/B：AnalyzeAsync 传下来的是绝对路径，
             // 目录名里的 b（如 bin）不能让夹具的映射结果漂移。

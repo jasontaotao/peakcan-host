@@ -3,13 +3,10 @@ using Microsoft.Extensions.Logging;
 using PeakCan.HIL.Core;
 using PeakCan.Host.App.Services;
 using PeakCan.Host.App.Services.Uds;
-using PeakCan.Host.App.Services.Ui;
 using PeakCan.Host.App.Tests.Services;
 using PeakCan.Host.App.Tests.ViewModels;
-using PeakCan.Host.App.ViewModels;
 using PeakCan.Host.App.ViewModels.Uds;
 using PeakCan.Host.App.Workspace.Context;
-using PeakCan.HIL.Core.Uds.Database;
 using PeakCan.HIL.Core.Uds.Odx;
 using PeakCan.Host.Core.Analysis.Uds;
 using PeakCan.Host.Core.Replay;
@@ -147,6 +144,25 @@ public sealed class UdsOfflineSelectionPublisherTests
         context.SelectedEvidence.Should().BeSameAs(foreign,
             "自己发布的证据已被别的视图覆盖后，清空不得误伤");
         mine.Should().NotBeNull();
+        publisher.Dispose();
+    }
+
+    /// <summary>
+    /// 分析起点 / 失败 / 取消都会把 Report 置空。此时之前发布的离线证据
+    /// 失去所指，发布器必须收走自己那份；否则 context 会一直指着一份
+    /// 已经不存在的报告里的坐标。
+    /// </summary>
+    [Fact]
+    public async Task Publish_Report_Null_Clears_Owned_Evidence()
+    {
+        var vm = await AnalyzedAsync();
+        var (context, publisher, _) = Rig(vm);
+        vm.SelectedTransaction = vm.Report!.Transactions[0];
+        context.SelectedEvidence.Should().NotBeNull("前提：选中已发布为共享证据");
+
+        vm.Report = null;
+
+        context.SelectedEvidence.Should().BeNull("Report 置空后旧证据失去所指");
         publisher.Dispose();
     }
 
