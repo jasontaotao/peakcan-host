@@ -98,6 +98,20 @@ public sealed class TransmitExecutorHardeningTests
     }
 
     [Fact]
+    public async Task Corrupt_Row_Fields_Fail_Without_Locking_IsRunning()
+    {
+        // 手改/损坏的库文件可能把字符串字段写成 null；发送必须按行失败，
+        // 而不是在 SetRunning(true) 之后抛 NRE 把 IsRunning 永久卡在 true。
+        var exec = TestExecutor.Create(new RecordingSend());
+        var row = new TransmitRow { Kind = TransmitRowKind.J1939, PgnHex = null! };
+
+        var result = await exec.SendOnceAsync([row], TransmitRunMode.Concurrent, 0, 1);
+
+        result.FailureCount.Should().Be(1);
+        exec.IsRunning.Should().BeFalse();
+    }
+
+    [Fact]
     public async Task OneShot_Does_Not_Change_Row_Cycle_Counters()
     {
         var send = new RecordingSend();

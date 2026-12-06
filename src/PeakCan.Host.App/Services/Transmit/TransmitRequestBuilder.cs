@@ -174,16 +174,16 @@ internal static class TransmitRequestBuilder
         return bytes;
     }
 
-    private static bool TryParseHexUInt32(string text, out uint value)
+    private static bool TryParseHexUInt32(string? text, out uint value)
     {
-        var s = text.Trim();
+        var s = (text ?? "").Trim();
         if (s.StartsWith("0x", StringComparison.OrdinalIgnoreCase)) s = s[2..];
         return uint.TryParse(s, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out value);
     }
 
-    private static bool TryParseHexByte(string text, out byte value)
+    private static bool TryParseHexByte(string? text, out byte value)
     {
-        var s = text.Trim();
+        var s = (text ?? "").Trim();
         if (s.StartsWith("0x", StringComparison.OrdinalIgnoreCase)) s = s[2..];
         return byte.TryParse(s, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out value);
     }
