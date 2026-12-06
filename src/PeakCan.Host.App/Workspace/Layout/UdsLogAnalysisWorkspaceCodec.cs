@@ -27,14 +27,22 @@ public sealed class UdsLogAnalysisWorkspaceCodec(
     {
         var state = (JsonObject)originalState.DeepClone();
         var vm = _vmProvider();
-        if (vm?.Report is not { IsPartial: false } report
-            || string.IsNullOrWhiteSpace(report.SourcePath))
+        if (vm?.Report is not { } report || string.IsNullOrWhiteSpace(report.SourcePath))
         {
             // 恢复分析在途或资源未恢复时 Report 为 null；那不是用户删除配置，
             // 保存必须保留原引用。
             if ((vm?.IsRestorePending == true || vm?.IsRestoreUnresolved == true)
                 && state.ContainsKey(ConfigKey))
                 return state;
+            // 启动在 S5 之前结束（部分恢复）时 VM 从未应用状态；视图状态里的
+            // unresolved 标记同样是「资源未恢复」的结构化出口，保存不得清除。
+            if (state[ConfigKey] is JsonObject existing
+                && existing["unresolved"] is JsonValue mark
+                && mark.TryGetValue<bool>(out var unresolvedMark)
+                && unresolvedMark)
+            {
+                return state;
+            }
             // 没有报告就没有可恢复的配置：清掉旧配置，未知字段保留。
             state.Remove(ConfigKey);
             return state;

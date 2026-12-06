@@ -853,7 +853,7 @@ public sealed class WorkspaceCoordinator
         // UDS 资源/binding 必须留在 Original，否则本次保存会丢掉引用。
         var restoredResourceIds = _restoredResourceIds;
         var restoredBindingKeys = _restoredBindingKeys;
-        if (ShouldRetainUdsOfflineOriginal(_currentDocument, liveSources))
+        if (ShouldRetainUdsOfflineOriginal(_currentDocument, _shell.LiveViews, liveSources))
         {
             var udsResourceIds = parsed.Bindings
                 .Where(b => b.Domain == WorkspaceSourceDomain.UdsOffline
@@ -880,15 +880,21 @@ public sealed class WorkspaceCoordinator
     /// <summary>
     /// 9e C2：恢复分析在途时 UDS 没有 live 源，但视图仍打开且带配置；
     /// 此时已 restored 的 UDS 项不得从 Original 排除，否则保存会丢掉引用。
+    /// visible 条目还必须仍存在于 live 视图里——_currentDocument 会继续列出已关闭
+    /// 的视图，不能据此把引用保留回来。
     /// </summary>
     internal static bool ShouldRetainUdsOfflineOriginal(
         WorkspaceDocument? document,
+        IReadOnlyList<WorkspaceLiveView> liveViews,
         IReadOnlyList<WorkspaceLiveSource> liveSources)
         => !liveSources.Any(s => s.Domain == WorkspaceSourceDomain.UdsOffline)
            && document?.Views.Any(v =>
                   string.Equals(v.TypeId, "uds.logAnalysis", StringComparison.Ordinal)
                   && v.State is JsonObject state
-                  && state["udsOffline"] is JsonObject) == true;
+                  && state["udsOffline"] is JsonObject
+                  && (string.Equals(v.Lifecycle, WorkspaceLifecycle.Hidden, StringComparison.Ordinal)
+                      || liveViews.Any(l => string.Equals(
+                             l.InstanceId, v.InstanceId, StringComparison.Ordinal)))) == true;
 
     /// <summary>
     /// 只丢弃本次保存捕获的投影，保留 overlay 底座。异步保存失败后必须调用：
@@ -1703,22 +1709,23 @@ public sealed class WorkspaceCoordinator
                 _unresolvedPersistedSourceIds.Clear();
             }
 
-            // 9e C1：Commit 成功后把 staging 决策结果写回 UDS 视图状态，
-            // RestoreDocument/MaterializeOne 再据此只恢复配置或发起分析。
-            if (restoredCommitted)
+            // 9e C1：Commit 成功后写回 staging 决策结果；Commit 失败/未 staging 时
+            // 也必须以空 runtime 标记未恢复，否则 RestoreDocument 会从旧配置分析，
+            // 首次保存也会从空 VM 捕获并丢掉配置。
+            IReadOnlyDictionary<string, string> udsRuntime = restoredCommitted
+                ? stagedBindingRuntime
+                : new Dictionary<string, string>(StringComparer.Ordinal);
+            try
             {
-                try
-                {
-                    workingDocument = ApplyUdsOfflineRestoreState(
-                        workingDocument,
-                        WorkspaceResourceDocument.Parse(workingDocument),
-                        path, stagedBindingRuntime, bindingKeyRemap);
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogError(ex, "workspace uds offline restore state failed");
-                    decisionWarnings.Add("UdsOfflineRestoreStateFailed");
-                }
+                workingDocument = ApplyUdsOfflineRestoreState(
+                    workingDocument,
+                    WorkspaceResourceDocument.Parse(workingDocument),
+                    path, udsRuntime, bindingKeyRemap);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "workspace uds offline restore state failed");
+                decisionWarnings.Add("UdsOfflineRestoreStateFailed");
             }
 
             var partial = true;
@@ -2062,6 +2069,8 @@ public sealed class WorkspaceCoordinator
             _startupOutcome = WorkspaceStartupOutcome.Applied;
             _partialRestore = true;
             _session.BeginPartialSwitch();
+            // 同样不会走到 S5：VM 未被应用过，必须先把 UDS 视图标记为未恢复。
+            document = MarkUdsOfflineUnresolvedForPartialStartup(document, path);
             _currentDocument = document;
             State = WorkspaceOperation.Idle;
             ReleaseStartupToken(token);
@@ -2101,6 +2110,10 @@ public sealed class WorkspaceCoordinator
         // 与 FinalizeStartupPartialAsync 同口径收尾为 untitled dirty（Ruling P20）。
         if (_partialRestore)
         {
+            // S2 以 viewsRestoreCommitted=false 物化、S5 不运行：先把 UDS 视图标记为
+            // 未恢复，首次保存才不会从空 VM 捕获并丢掉配置。
+            document = MarkUdsOfflineUnresolvedForPartialStartup(document, path);
+            _currentDocument = document;
             _session.EndRestore();
             _session.BeginPartialSwitch();
             _startupPending = false;
@@ -2448,7 +2461,7 @@ public sealed class WorkspaceCoordinator
         WorkspaceDocument document, string path, List<string> warnings, string message,
         WorkspaceOperationToken token)
     {
-        _ = path;
+        document = MarkUdsOfflineUnresolvedForPartialStartup(document, path);
         _session.EndRestore();
         _currentDocument = document;
         _restoredResourceIds.Clear();
@@ -3430,6 +3443,27 @@ public sealed class WorkspaceCoordinator
         }).ToList();
 
         return document with { Views = views };
+    }
+
+    /// <summary>
+    /// 9e C1：启动在 S5 之前结束（部分恢复/提交失败/启动前已有 live 源）时 VM 从未
+    /// 应用过视图状态；必须把 UDS 视图标记为未恢复，否则首次保存会从空 VM 捕获并
+    /// 丢掉唯一可恢复的配置。失败只降级为日志，配置按原样保留。
+    /// </summary>
+    private WorkspaceDocument MarkUdsOfflineUnresolvedForPartialStartup(
+        WorkspaceDocument document, string path)
+    {
+        try
+        {
+            return ApplyUdsOfflineRestoreState(
+                document, WorkspaceResourceDocument.Parse(document), path,
+                new Dictionary<string, string>(StringComparer.Ordinal), bindingKeyRemap: null);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "uds offline partial-finalize state update failed");
+            return document;
+        }
     }
 
     /// <summary>

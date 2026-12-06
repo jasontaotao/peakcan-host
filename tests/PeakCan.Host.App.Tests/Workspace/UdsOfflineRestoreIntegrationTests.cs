@@ -331,6 +331,45 @@ public sealed class UdsOfflineRestoreIntegrationTests
     }
 
     [Fact]
+    public void Capture_Writes_Partial_Report_Config()
+    {
+        var vm = NewVm(new CountingLoader(UdsOfflineFixtures.FingerprintA));
+        var partial = UdsOfflineFixtures.PartialReport();
+        vm.Report = partial;
+
+        var captured = NewCodec(vm).Capture(
+            "uds.logAnalysis", new JsonObject(), WorkspaceViewStateContext.Empty);
+
+        var config = captured["udsOffline"]!.AsObject();
+        config["filePath"]!.GetValue<string>().Should().Be(partial.SourcePath,
+            "partial 报告仍带 Address/SourcePath/SourceId，spec §3.2 只排除 Report 为 null");
+        config["sourceFingerprint"]!.GetValue<string>().Should().Be(partial.SourceId);
+    }
+
+    [Fact]
+    public void Capture_Preserves_Config_When_Original_Is_Marked_Unresolved()
+    {
+        var vm = NewVm(new CountingLoader(UdsOfflineFixtures.FingerprintA));
+        vm.Report.Should().BeNull("前提：VM 没有报告");
+        var original = new JsonObject
+        {
+            ["udsOffline"] = new JsonObject
+            {
+                ["filePath"] = "C:\\logs\\a.asc",
+                ["sourceFingerprint"] = UdsOfflineFixtures.FingerprintA,
+                ["unresolved"] = true,
+            },
+        };
+
+        var captured = NewCodec(vm).Capture(
+            "uds.logAnalysis", original, WorkspaceViewStateContext.Empty);
+
+        captured["udsOffline"].Should().NotBeNull(
+            "unresolved 标记是资源未恢复的结构化出口，保存不得清除");
+        captured["udsOffline"]!["unresolved"]!.GetValue<bool>().Should().BeTrue();
+    }
+
+    [Fact]
     public void ShouldRetainUdsOfflineOriginal_When_No_Live_Uds_Source()
     {
         var document = DocumentWithUdsState(
@@ -338,17 +377,24 @@ public sealed class UdsOfflineRestoreIntegrationTests
             {
                 ["udsOffline"] = new JsonObject { ["filePath"] = "C:\\logs\\a.asc" },
             });
+        var liveViews = new[]
+        {
+            new WorkspaceLiveView(
+                "uds.logAnalysis", "uds.logAnalysis", ViewInstanceState.Visible),
+        };
 
-        WorkspaceCoordinator.ShouldRetainUdsOfflineOriginal(document, []).Should().BeTrue(
-            "没有 live UDS 源但视图仍带配置，已恢复的资源/binding 必须留在 Original");
+        WorkspaceCoordinator.ShouldRetainUdsOfflineOriginal(document, liveViews, [])
+            .Should().BeTrue(
+                "没有 live UDS 源但视图仍打开且带配置，已恢复的资源/binding 必须留在 Original");
         WorkspaceCoordinator.ShouldRetainUdsOfflineOriginal(
             document,
+            liveViews,
             [
                 new WorkspaceLiveSource(
                     WorkspaceSourceDomain.TraceViewer, "traceviewer", "src-1",
                     null, null, 0, "a", null, "C:\\a.asc"),
             ]).Should().BeTrue("TraceViewer 源不影响 UDS 的保留判定");
-        WorkspaceCoordinator.ShouldRetainUdsOfflineOriginal(null, []).Should().BeFalse();
+        WorkspaceCoordinator.ShouldRetainUdsOfflineOriginal(null, [], []).Should().BeFalse();
     }
 
     [Fact]
@@ -359,12 +405,31 @@ public sealed class UdsOfflineRestoreIntegrationTests
             {
                 ["udsOffline"] = new JsonObject { ["filePath"] = "C:\\logs\\a.asc" },
             });
+        var liveViews = new[]
+        {
+            new WorkspaceLiveView(
+                "uds.logAnalysis", "uds.logAnalysis", ViewInstanceState.Visible),
+        };
         var live = new WorkspaceLiveSource(
             WorkspaceSourceDomain.UdsOffline, "uds.logAnalysis",
             UdsOfflineFixtures.FingerprintA, null, UdsOfflineFixtures.FingerprintA,
             0, "a.asc", null, "C:\\logs\\a.asc");
 
-        WorkspaceCoordinator.ShouldRetainUdsOfflineOriginal(document, [live]).Should().BeFalse(
-            "live 报告存在时 UDS 归 live 投影所有，不得同时保留 Original");
+        WorkspaceCoordinator.ShouldRetainUdsOfflineOriginal(document, liveViews, [live])
+            .Should().BeFalse("live 报告存在时 UDS 归 live 投影所有，不得同时保留 Original");
+    }
+
+    [Fact]
+    public void ShouldRetainUdsOfflineOriginal_False_When_Visible_View_Is_Closed()
+    {
+        var document = DocumentWithUdsState(
+            new JsonObject
+            {
+                ["udsOffline"] = new JsonObject { ["filePath"] = "C:\\logs\\a.asc" },
+            });
+
+        WorkspaceCoordinator.ShouldRetainUdsOfflineOriginal(document, [], [])
+            .Should().BeFalse(
+                "_currentDocument 仍列着已关闭的 visible 视图，不能据此把 UDS 引用保留回来");
     }
 }
