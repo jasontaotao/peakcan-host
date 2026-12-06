@@ -135,6 +135,34 @@ internal static class TransmitRequestBuilder
         return new(null, new J1939TransmitSpec(pgn, priority, sa, da, payload, row.TpMode), null);
     }
 
+    /// <summary>
+    /// TP 会话的互斥键：BAM 同 (PGN, SA)、RTS-CTS 同 (SA, DA) 不能同时进行，
+    /// 否则帧会交错。单帧与非法字段返回 null（由 Build 报具体错误）。
+    /// </summary>
+    internal static string? TpKey(TransmitRow row)
+    {
+        if (row.Kind != TransmitRowKind.J1939 || row.TpMode == TpMode.Single) return null;
+        if (!TryParseHexUInt32(row.PgnHex, out var pgn)) return null;
+        if (!TryParseHexByte(row.SourceAddressHex, out var sa)) return null;
+        if (row.TpMode == TpMode.Bam) return $"BAM:{pgn}:{sa}";
+        return TryParseHexByte(row.DestinationAddressHex, out var da) ? $"RTS:{sa}:{da}" : null;
+    }
+
+    /// <summary>同一批行内部（或与已在运行的键）冲突的 TP 行 → 冲突键。</summary>
+    internal static Dictionary<TransmitRow, string> FindDuplicateTpRows(
+        IEnumerable<TransmitRow> rows, IEnumerable<string>? alreadyActive = null)
+    {
+        var seen = new HashSet<string>(alreadyActive ?? [], StringComparer.Ordinal);
+        var duplicates = new Dictionary<TransmitRow, string>();
+        foreach (var row in rows)
+        {
+            var key = TpKey(row);
+            if (key is null) continue;
+            if (!seen.Add(key)) duplicates[row] = key;
+        }
+        return duplicates;
+    }
+
     private static byte[] ParseHex(string text)
     {
         var stripped = (text ?? "").Replace(" ", "").Replace("-", "");
