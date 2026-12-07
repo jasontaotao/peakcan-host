@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.Input;
 using Microsoft.Extensions.Logging;
 using PeakCan.HIL.Core;
@@ -10,7 +11,11 @@ namespace PeakCan.Host.App.ViewModels;
 /// <summary>命名配置的存取：库是唯一真值，内存集合只做展示。</summary>
 public sealed partial class TransmitViewModel
 {
-    [RelayCommand(CanExecute = nameof(CanEditRows))]
+    private bool CanSaveConfig() => CanEditRows() && !string.IsNullOrWhiteSpace(SaveNameText);
+
+    private bool CanUseSelectedConfig() => CanEditRows() && SelectedConfig is not null;
+
+    [RelayCommand(CanExecute = nameof(CanSaveConfig))]
     private void SaveConfig()
     {
         var name = (SaveNameText ?? "").Trim();
@@ -38,7 +43,7 @@ public sealed partial class TransmitViewModel
         }
     }
 
-    [RelayCommand(CanExecute = nameof(CanEditRows))]
+    [RelayCommand(CanExecute = nameof(CanUseSelectedConfig))]
     private void LoadConfig()
     {
         if (SelectedConfig is null) return;
@@ -48,13 +53,17 @@ public sealed partial class TransmitViewModel
         Iterations = SelectedConfig.Iterations;
         Rows.Clear();
         foreach (var saved in SelectedConfig.Rows)
-            Rows.Add(FromSaved(saved));
+        {
+            var row = FromSaved(saved);
+            HydrateDbcRow(row);
+            Rows.Add(row);
+        }
         SelectedRow = Rows.Count > 0 ? Rows[0] : null;
         Status = $"已加载 '{SelectedConfig.Name}'";
         NotifyCommands();
     }
 
-    [RelayCommand(CanExecute = nameof(CanEditRows))]
+    [RelayCommand(CanExecute = nameof(CanUseSelectedConfig))]
     private void DeleteConfig()
     {
         if (SelectedConfig is null) return;
@@ -92,9 +101,41 @@ public sealed partial class TransmitViewModel
         DestinationAddressHex = row.DestinationAddressHex,
         TpMode = (int)row.TpMode,
         PayloadHex = row.PayloadHex,
-        ChannelId = row.Channel?.Handle,
+        ChannelId = row.IsTpRow ? null : row.Channel?.Handle,
         PeriodMs = row.PeriodMs,
     };
+
+    /// <summary>
+    /// 配置里只存了信号名和值；加载后按当前 DBC 补回 Signal 元数据（类型/位宽/范围），
+    /// 否则信号表只剩名字。DBC 里已不存在的名字保留在末尾，发送时会明确报未知信号。
+    /// </summary>
+    private void HydrateDbcRow(TransmitRow row)
+    {
+        if (row.Kind != TransmitRowKind.Dbc || string.IsNullOrWhiteSpace(row.DbcMessageName)) return;
+        var message = AvailableDbcMessages.FirstOrDefault(
+            m => string.Equals(m.Name, row.DbcMessageName, StringComparison.Ordinal));
+        if (message is null) return;
+
+        var saved = row.SignalValues.ToDictionary(s => s.Name, s => s.Value, StringComparer.Ordinal);
+        var values = new ObservableCollection<DbcSignalValue>();
+        foreach (var signal in message.Signals)
+        {
+            values.Add(new DbcSignalValue
+            {
+                Signal = signal,
+                Name = signal.Name,
+                Value = saved.TryGetValue(signal.Name, out var value) ? value : null,
+            });
+        }
+        foreach (var extra in row.SignalValues.Where(
+            s => !message.Signals.Any(ms => string.Equals(ms.Name, s.Name, StringComparison.Ordinal))))
+        {
+            values.Add(extra);
+        }
+
+        row.SignalValues = values;
+        row.DbcMessageId = message.Id;
+    }
 
     private static TransmitRow FromSaved(SavedTransmitRow saved)
     {
@@ -114,7 +155,10 @@ public sealed partial class TransmitViewModel
             DestinationAddressHex = saved.DestinationAddressHex,
             TpMode = (TpMode)saved.TpMode,
             PayloadHex = saved.PayloadHex,
-            Channel = saved.ChannelId is { } id ? new ChannelId(id) : null,
+            // TP 行不持久化通道（旧配置里可能残留），否则加载后 UI 禁用且发送必失败。
+            Channel = (TpMode)saved.TpMode == TpMode.Single && saved.ChannelId is { } id
+                ? new ChannelId(id)
+                : null,
             PeriodMs = saved.PeriodMs,
         };
 

@@ -136,6 +136,11 @@ public sealed partial class TransmitViewModel : ObservableObject, IDisposable, M
 
     partial void OnSelectedRowChanged(TransmitRow? value) => NotifyCommands();
 
+    // 没有选中配置时「加载/删除」不可用；名称为空时「保存」不可用——避免点了没反应。
+    partial void OnSelectedConfigChanged(SavedTransmitConfig? value) => NotifyCommands();
+
+    partial void OnSaveNameTextChanged(string value) => NotifyCommands();
+
     partial void OnIsRunningChanged(bool value) => OnPropertyChanged(nameof(IsBusy));
 
     partial void OnIsCyclicRunningChanged(bool value) => OnPropertyChanged(nameof(IsBusy));

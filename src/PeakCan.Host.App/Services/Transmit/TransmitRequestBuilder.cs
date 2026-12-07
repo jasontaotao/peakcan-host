@@ -17,13 +17,14 @@ internal sealed record TransmitRequest(CanFrame? Frame, J1939TransmitSpec? J1939
 
 internal static class TransmitRequestBuilder
 {
-    public static TransmitRequest Build(TransmitRow row, DbcService dbc, DbcEncodeService encoder)
+    public static TransmitRequest Build(
+        TransmitRow row, DbcService dbc, DbcEncodeService encoder, bool cyclic = false)
     {
         return row.Kind switch
         {
             TransmitRowKind.Raw => BuildRaw(row),
             TransmitRowKind.Dbc => BuildDbc(row, dbc, encoder),
-            TransmitRowKind.J1939 => BuildJ1939(row),
+            TransmitRowKind.J1939 => BuildJ1939(row, cyclic),
             _ => new TransmitRequest(null, null, $"未知行类型：{row.Kind}"),
         };
     }
@@ -84,10 +85,16 @@ internal static class TransmitRequestBuilder
         }
     }
 
-    private static TransmitRequest BuildJ1939(TransmitRow row)
+    private static TransmitRequest BuildJ1939(TransmitRow row, bool cyclic)
     {
         if (!TryParseHexUInt32(row.PgnHex, out var pgn))
             return new(null, null, $"PGN 无效：{row.PgnHex}");
+        // J1939Id.Compose 对超范围 PGN 抛异常；周期 tick 路径没人接就是崩溃，
+        // 所以在构建阶段按行拒绝（spec §4.2：校验失败只写行状态）。
+        if (pgn > 0x3FFFF)
+            return new(null, null, $"PGN 超出 18 位范围（最大 0x3FFFF，当前 0x{pgn:X}）");
+        if (J1939Id.IsPdu1Pgn(pgn) && (pgn & 0xFF) != 0)
+            return new(null, null, $"PDU1 PGN 低 8 位必须为 0（当前 0x{pgn:X}）");
         if (!byte.TryParse(row.Priority, NumberStyles.Integer, CultureInfo.InvariantCulture, out var priority)
             || priority > 7)
             return new(null, null, $"优先级无效：{row.Priority}");
@@ -114,6 +121,11 @@ internal static class TransmitRequestBuilder
         if (row.TpMode == TpMode.RtsCts && da is null)
             return new(null, null, "RTS-CTS 模式必须提供目标地址（DA）");
 
+        // BAM 是广播（TP.CM.BAM 的 PS 固定为广播地址）。带单播 DA 时用户会以为
+        // 只发给某个节点，实际全网都会收到——明确拒绝而不是悄悄忽略 DA。
+        if (row.TpMode == TpMode.Bam && da is not (null or 0xFF))
+            return new(null, null, $"BAM 是广播，目标地址（DA）必须留空或 0xFF（当前 0x{da:X2}）");
+
         if (row.TpMode == TpMode.Single)
         {
             if (payload.Length is < 1 or > 8)
@@ -122,6 +134,9 @@ internal static class TransmitRequestBuilder
                 return new(null, null, "PDU1 PGN 必须提供目标地址（DA）");
             if (!J1939Id.IsPdu1Pgn(pgn) && da is not null)
                 return new(null, null, "PDU2 PGN 不允许目标地址（DA）");
+            // spec §4.2：PDU2 是广播周期报文，单帧周期没有合法目的地址语义。
+            if (cyclic && !J1939Id.IsPdu1Pgn(pgn))
+                return new(null, null, "单帧 + PDU2 不允许周期发送；如需周期请改用 BAM（>8 字节）或 PDU1 PGN");
         }
         else
         {

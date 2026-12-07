@@ -64,6 +64,23 @@ public sealed class TransmitExecutorCyclicTests
     }
 
     [Fact]
+    public async Task Pdu2_Single_Row_Fails_Under_Cyclic_Run()
+    {
+        var timers = new FakeTimerFactory();
+        var exec = TestExecutor.Create(new RecordingSend(), timers);
+        var row = TestExecutor.J1939Row(0xFEF0, 0xF4, 0xFF, TpMode.Single);
+        row.DestinationAddressHex = ""; // PDU2 不带 DA
+        row.PayloadHex = "0011223344556677"; // 单帧 8 字节
+        row.PeriodMs = 10;
+        exec.StartCyclic(row);
+
+        timers.CreatedCyclicTimers[0].Fire();
+
+        row.LastError.Should().Contain("周期", "spec §4.2：单帧 + PDU2 不允许周期发送");
+        await exec.StopAllAndWaitAsync(CancellationToken.None);
+    }
+
+    [Fact]
     public async Task Stale_Generation_Result_Is_Ignored()
     {
         var exec = TestExecutor.Create(new RecordingSend(), new FakeTimerFactory());

@@ -39,6 +39,36 @@ public sealed class TransmitViewTests
     }
 
     [Fact]
+    public void Top_Bar_Labels_Every_Control_And_Never_Stretches_A_Button()
+    {
+        // 用户反馈：顶栏两个无标签的空盒子 + 被拉满整行的「保存当前」按钮。
+        Xaml.Should().Contain("Text=\"配置:\"", "配置下拉必须有自己的标签");
+        Xaml.Should().Contain("Text=\"名称:\"", "保存名称输入框必须有自己的标签");
+        Xaml.Should().Contain("Content=\"加载配置\"");
+        Xaml.Should().Contain("Content=\"保存为配置\"");
+        Xaml.Should().NotContain("DockPanel Grid.Row=\"0\"",
+            "DockPanel 默认 LastChildFill 会把最后一个按钮拉满整行");
+    }
+
+    [Fact]
+    public void Summary_Columns_Are_Type_Aware_And_Read_Only()
+    {
+        Xaml.Should().Contain("Binding=\"{Binding KindLabel}\"");
+        Xaml.Should().Contain("Binding=\"{Binding SummaryId}\"");
+        Xaml.Should().Contain("Binding=\"{Binding SummaryPayload}\"");
+        Xaml.Should().NotContain("Binding=\"{Binding RawId, Converter={StaticResource HexConverter}}\"",
+            "列表的 ID 列不能再固定绑 RawId：J1939 行会显示 0x100 这种假 ID");
+    }
+
+    [Fact]
+    public void Signal_Grid_Has_No_Dead_Add_Row_And_TP_Locks_Row_Channel()
+    {
+        Xaml.Should().NotContain("CanUserAddRows=\"True\"",
+            "信号来自所选消息；新增行留下的空信号永远发不出去，看起来像坏掉的入口");
+        Xaml.Should().Contain("IsTpRow", "spec §4.3：TP 模式必须禁用行通道并提示走活动通道");
+    }
+
+    [Fact]
     public void Does_Not_Contain_Retired_Panels()
     {
         Xaml.Should().NotContain("批量发送");

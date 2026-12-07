@@ -190,7 +190,9 @@ public sealed partial class TransmitExecutor : IDisposable, IAsyncDisposable
         TransmitRequest request;
         try
         {
-            request = TransmitRequestBuilder.Build(row, _dbc, _encoder);
+            // countOnRow 同时是「周期发送」的标记：只有周期 tick 传 true，
+            // 一次性发送即使行上填了周期也按一次性校验。
+            request = TransmitRequestBuilder.Build(row, _dbc, _encoder, cyclic: countOnRow);
         }
         catch (Exception ex)
         {
@@ -209,9 +211,24 @@ public sealed partial class TransmitExecutor : IDisposable, IAsyncDisposable
 
         if (request.J1939 is { } spec)
         {
-            var result = await SendTpAsync(row, spec, ct).ConfigureAwait(false);
-            ReportResult(result.Ok, result.Error);
-            return result.Ok;
+            try
+            {
+                var result = await SendTpAsync(row, spec, ct).ConfigureAwait(false);
+                ReportResult(result.Ok, result.Error);
+                return result.Ok;
+            }
+            catch (OperationCanceledException)
+            {
+                throw; // 停止：由调用方按取消处理，不算行失败
+            }
+            catch (Exception ex)
+            {
+                // TP 层/组 ID 的意外异常必须变成该行失败：周期 tick 是 async void，
+                // 漏出去会打穿进程。
+                _logger.LogError(ex, "Transmit TP send failed");
+                ReportResult(false, $"TP 发送失败：{ex.Message}");
+                return false;
+            }
         }
 
         if (row.Channel is { } channel && !_send.IsChannelAvailable(channel))

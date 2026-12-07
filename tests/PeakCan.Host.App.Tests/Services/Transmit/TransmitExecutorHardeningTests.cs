@@ -1,11 +1,13 @@
 using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using PeakCan.HIL.Core;
+using PeakCan.HIL.Core.Dbc;
 using PeakCan.HIL.Core.J1939;
 using PeakCan.Host.App.Models;
 using PeakCan.Host.App.Services;
 using PeakCan.Host.App.Services.Transmit;
 using PeakCan.Host.App.Tests.Services;
+using PeakCan.Host.Core.J1939;
 
 namespace PeakCan.Host.App.Tests.Services.Transmit;
 
@@ -109,6 +111,28 @@ public sealed class TransmitExecutorHardeningTests
 
         result.FailureCount.Should().Be(1);
         exec.IsRunning.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Tp_Layer_Exception_Fails_The_Row_Instead_Of_Escaping()
+    {
+        // 周期 tick 是 async void：TP 层抛出的意外异常若漏出去会打穿进程。
+        // 必须按行失败上报，和普通发送失败同一条通道。
+        var exec = new TransmitExecutor(
+            new RecordingSend(),
+            new DbcEncodeService(),
+            new DbcService(NullLogger<DbcService>.Instance),
+            new J1939TpLayer(
+                (_, _) => throw new InvalidOperationException("tp boom"),
+                new J1939TpOptions(), null, TimeProvider.System),
+            new FakeTimerFactory(),
+            NullLogger<TransmitExecutor>.Instance);
+        var row = TestExecutor.J1939Row(0x0200, sa: 0xF4, da: 0xFF, TpMode.Bam);
+
+        var result = await exec.SendOnceAsync([row], TransmitRunMode.Concurrent, 0, 1);
+
+        result.FailureCount.Should().Be(1);
+        row.LastError.Should().Contain("TP 发送失败");
     }
 
     [Fact]

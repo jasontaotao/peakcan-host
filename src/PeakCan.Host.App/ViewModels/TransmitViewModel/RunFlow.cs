@@ -103,5 +103,8 @@ public sealed partial class TransmitViewModel
         StopCyclicCommand.NotifyCanExecuteChanged();
         StartSelectedCyclicCommand.NotifyCanExecuteChanged();
         StopSelectedCyclicCommand.NotifyCanExecuteChanged();
+        SaveConfigCommand.NotifyCanExecuteChanged();
+        LoadConfigCommand.NotifyCanExecuteChanged();
+        DeleteConfigCommand.NotifyCanExecuteChanged();
     }
 }

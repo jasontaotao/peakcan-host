@@ -64,6 +64,64 @@ public sealed class TransmitViewModelTests
     }
 
     [Fact]
+    public void Config_Commands_Are_Disabled_Without_A_Selected_Config()
+    {
+        using var h = new Harness();
+        h.Vm.LoadConfigCommand.CanExecute(null).Should().BeFalse(
+            "没选中配置时按钮可点但只会静默无反应");
+        h.Vm.DeleteConfigCommand.CanExecute(null).Should().BeFalse();
+
+        h.Vm.SaveNameText = "cfg";
+        h.Vm.SaveConfigCommand.Execute(null);
+        h.Vm.SelectedConfig = h.Vm.Configs[0];
+
+        h.Vm.LoadConfigCommand.CanExecute(null).Should().BeTrue();
+        h.Vm.DeleteConfigCommand.CanExecute(null).Should().BeTrue();
+    }
+
+    [Fact]
+    public void SaveConfig_Is_Disabled_Until_A_Name_Is_Entered()
+    {
+        using var h = new Harness();
+        h.Vm.SaveConfigCommand.CanExecute(null).Should().BeFalse(
+            "名称为空时按钮可点但只会在状态栏报错，不如直接禁用");
+
+        h.Vm.SaveNameText = "cfg";
+        h.Vm.SaveConfigCommand.CanExecute(null).Should().BeTrue();
+    }
+
+    [Fact]
+    public void Config_RoundTrip_Keeps_Signal_Values_And_Drops_Tp_Channel()
+    {
+        using var h = new Harness();
+        h.Vm.AvailableDbcMessages.Add(EngineStatus());
+
+        var dbcRow = h.Vm.Rows[0];
+        dbcRow.Kind = TransmitRowKind.Dbc;
+        dbcRow.DbcMessageName = "EngineStatus";
+        dbcRow.SignalValues[0].Value = 1234;
+
+        h.Vm.AddRowCommand.Execute(null);
+        var tpRow = h.Vm.Rows[^1];
+        tpRow.Kind = TransmitRowKind.J1939;
+        tpRow.TpMode = PeakCan.HIL.Core.J1939.TpMode.Bam;
+        tpRow.Channel = new ChannelId(5); // 旧配置/手工残留的通道
+
+        h.Vm.SaveNameText = "cfg";
+        h.Vm.SaveConfigCommand.Execute(null);
+        h.Vm.SelectedConfig = h.Vm.Configs[0];
+        h.Vm.LoadConfigCommand.Execute(null);
+
+        var loadedDbc = h.Vm.Rows.Single(r => r.Kind == TransmitRowKind.Dbc);
+        loadedDbc.SignalValues.Single().Value.Should().Be(1234, "信号值必须原样还原");
+        loadedDbc.SignalValues.Single().Signal.Should().NotBeNull(
+            "加载配置后要按 DBC 补回信号元数据，否则类型列和位宽信息全空");
+
+        var loadedTp = h.Vm.Rows.Single(r => r.Kind == TransmitRowKind.J1939);
+        loadedTp.Channel.Should().BeNull("TP 行走活动通道，不允许持久化行通道");
+    }
+
+    [Fact]
     public void Selecting_A_Dbc_Message_Rebuilds_Signal_Rows()
     {
         using var h = new Harness();

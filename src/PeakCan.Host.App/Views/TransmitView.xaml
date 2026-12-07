@@ -21,28 +21,48 @@
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <!-- 默认通道 + 命名配置 -->
-        <DockPanel Grid.Row="0" Margin="0,0,0,6">
-            <Border DockPanel.Dock="Right" Padding="6,2" Background="{StaticResource WarnBg}"
+        <!-- 顶栏：通道默认值 + 配置库。用 WrapPanel 而不是 DockPanel——后者默认
+             LastChildFill 会把最后一个按钮拉满整行；窄窗口这里会自动换行。 -->
+        <Grid Grid.Row="0" Margin="0,0,0,6">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <WrapPanel Grid.Column="0" Orientation="Horizontal">
+                <TextBlock Text="默认通道:" VerticalAlignment="Center" />
+                <ComboBox Width="150" Margin="4,0,0,0"
+                          ItemsSource="{Binding DataContext.ChannelConnections, RelativeSource={RelativeSource AncestorType=Window}}"
+                          DisplayMemberPath="Name" SelectedValuePath="Channel.Id"
+                          IsSynchronizedWithCurrentItem="False"
+                          SelectedValue="{Binding DefaultChannelId, Mode=TwoWay}"
+                          IsEnabled="{Binding IsBusy, Converter={StaticResource InverseBool}}"
+                          ToolTip="新行继承这条通道；留空表示用活动通道" />
+                <Border Width="1" Height="18" Margin="10,0" VerticalAlignment="Center"
+                        Background="{StaticResource Divider}" />
+                <TextBlock Text="配置:" VerticalAlignment="Center" />
+                <ComboBox Width="160" Margin="4,0,0,0" ItemsSource="{Binding Configs}"
+                          IsSynchronizedWithCurrentItem="False"
+                          SelectedItem="{Binding SelectedConfig}" DisplayMemberPath="Name"
+                          ToolTip="已保存的发送配置" />
+                <Button Content="加载配置" Command="{Binding LoadConfigCommand}" Padding="8,2" Margin="4,0,0,0"
+                        ToolTip="用选中配置覆盖当前列表与运行参数" />
+                <Button Content="删除配置" Command="{Binding DeleteConfigCommand}" Padding="8,2" Margin="4,0,0,0" />
+                <Border Width="1" Height="18" Margin="10,0" VerticalAlignment="Center"
+                        Background="{StaticResource Divider}" />
+                <TextBlock Text="名称:" VerticalAlignment="Center" />
+                <TextBox Width="120" Margin="4,0,0,0"
+                         Text="{Binding SaveNameText, UpdateSourceTrigger=PropertyChanged}"
+                         ToolTip="保存为新配置的名称" />
+                <Button Content="保存为配置" Command="{Binding SaveConfigCommand}" Padding="8,2" Margin="4,0,0,0"
+                        ToolTip="把当前列表与运行参数另存为命名配置" />
+            </WrapPanel>
+            <Border Grid.Column="1" Padding="6,2" Margin="8,0,0,0" VerticalAlignment="Center"
+                    Background="{StaticResource WarnBg}"
                     Visibility="{Binding RateLimitRejectedVisibility}"
                     ToolTip="发送被限流丢弃的帧数">
                 <TextBlock Text="{Binding RateLimitRejectedCount, StringFormat=限流拒绝: {0}}" />
             </Border>
-            <TextBlock Text="默认通道:" VerticalAlignment="Center" />
-            <ComboBox Width="140" Margin="4,0,12,0"
-                      ItemsSource="{Binding DataContext.ChannelConnections, RelativeSource={RelativeSource AncestorType=Window}}"
-                      DisplayMemberPath="Name" SelectedValuePath="Channel.Id"
-                      SelectedValue="{Binding DefaultChannelId, Mode=TwoWay}"
-                      IsEnabled="{Binding IsBusy, Converter={StaticResource InverseBool}}"
-                      ToolTip="新行继承这条通道；留空表示用活动通道" />
-            <ComboBox Width="160" ItemsSource="{Binding Configs}"
-                      SelectedItem="{Binding SelectedConfig}" DisplayMemberPath="Name" />
-            <Button Content="加载" Command="{Binding LoadConfigCommand}" Margin="4,0" />
-            <Button Content="删除配置" Command="{Binding DeleteConfigCommand}" Margin="0,0,8,0" />
-            <TextBox Width="120" Text="{Binding SaveNameText, UpdateSourceTrigger=PropertyChanged}"
-                     ToolTip="配置名称" />
-            <Button Content="保存当前" Command="{Binding SaveConfigCommand}" Margin="4,0,0,0" />
-        </DockPanel>
+        </Grid>
 
         <!-- 行编辑 + 运行参数 -->
         <WrapPanel Grid.Row="1" Margin="0,0,0,6">
@@ -55,6 +75,7 @@
             <TextBlock Text="模式:" VerticalAlignment="Center" Margin="0,0,4,0" />
             <ComboBox Width="80" ItemsSource="{x:Static vm:TransmitOptions.RunModes}"
                       DisplayMemberPath="Label" SelectedValuePath="Mode"
+                      IsSynchronizedWithCurrentItem="False"
                       SelectedValue="{Binding RunMode, Mode=TwoWay}" />
             <TextBlock Text="间隔(ms):" VerticalAlignment="Center" Margin="12,0,4,0" />
             <TextBox Width="50" Text="{Binding DelayMs, UpdateSourceTrigger=PropertyChanged}" />
@@ -66,25 +87,19 @@
                   AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False"
                   RowDetailsVisibilityMode="VisibleWhenSelected">
             <DataGrid.Columns>
-                <DataGridTemplateColumn Header="类型" Width="90">
-                    <DataGridTemplateColumn.CellTemplate>
-                        <DataTemplate>
-                            <ComboBox ItemsSource="{x:Static vm:TransmitOptions.Kinds}"
-                                      DisplayMemberPath="Label" SelectedValuePath="Kind"
-                                      SelectedValue="{Binding Kind, Mode=TwoWay}"
-                                      IsEnabled="{Binding DataContext.IsBusy, RelativeSource={RelativeSource AncestorType=DataGrid}, Converter={StaticResource InverseBool}}"
-                                      BorderThickness="0" Background="Transparent" />
-                        </DataTemplate>
-                    </DataGridTemplateColumn.CellTemplate>
-                </DataGridTemplateColumn>
-                <DataGridTextColumn Header="ID / PGN" Width="100" IsReadOnly="True"
-                                    Binding="{Binding RawId, Converter={StaticResource HexConverter}}" />
-                <DataGridTextColumn Header="数据 / 消息" Width="*" Binding="{Binding DataHex}" />
+                <!-- 摘要列只读、按行类型显示；类型切换在行详情里。
+                     单元格里放可编辑 ComboBox 会在行虚拟化/复用时把值显示和源对象脱节。 -->
+                <DataGridTextColumn Header="类型" Width="90" IsReadOnly="True"
+                                    Binding="{Binding KindLabel}" />
+                <DataGridTextColumn Header="ID / PGN" Width="110" IsReadOnly="True"
+                                    Binding="{Binding SummaryId}" />
+                <DataGridTextColumn Header="数据 / 消息" Width="*" IsReadOnly="True"
+                                    Binding="{Binding SummaryPayload}" />
                 <DataGridTextColumn Header="通道" Width="70" IsReadOnly="True" Binding="{Binding Channel.Handle}" />
                 <DataGridTemplateColumn Header="周期(ms)" Width="70">
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
-                            <TextBox Text="{Binding PeriodMs, UpdateSourceTrigger=LostFocus}"
+                            <TextBox Text="{Binding PeriodMs, UpdateSourceTrigger=LostFocus, BindingGroupName=TransmitDetails}"
                                      BorderThickness="0" Background="Transparent"
                                      IsEnabled="{Binding DataContext.IsBusy, RelativeSource={RelativeSource AncestorType=DataGrid}, Converter={StaticResource InverseBool}}" />
                         </DataTemplate>
@@ -99,16 +114,29 @@
                 <DataTemplate>
                     <Border Padding="8" Background="{StaticResource SurfaceSubtle}">
                         <StackPanel>
-                            <!-- 行通道（留空 = 活动通道）；运行中锁定 -->
+                            <!-- 行类型 + 行通道（留空 = 活动通道）；运行中锁定 -->
                             <StackPanel Orientation="Horizontal" Margin="0,0,0,6"
                                         IsEnabled="{Binding DataContext.IsBusy, RelativeSource={RelativeSource AncestorType=UserControl}, Converter={StaticResource InverseBool}}">
+                                <TextBlock Text="类型:" VerticalAlignment="Center" Margin="0,0,4,0" />
+                                <ComboBox Width="110" Margin="0,0,16,0"
+                                          ItemsSource="{x:Static vm:TransmitOptions.Kinds}"
+                                          DisplayMemberPath="Label" SelectedValuePath="Kind"
+                                          IsSynchronizedWithCurrentItem="False"
+                                          SelectedValue="{Binding Kind, Mode=TwoWay, BindingGroupName=TransmitDetails}"
+                                          ToolTip="切换行类型会清掉另一类专属字段" />
                                 <TextBlock Text="通道:" VerticalAlignment="Center" Margin="0,0,4,0" />
                                 <ComboBox Width="150"
                                           ItemsSource="{Binding DataContext.ChannelConnections, RelativeSource={RelativeSource AncestorType=Window}}"
                                           DisplayMemberPath="Name" SelectedValuePath="Channel.Id"
-                                          SelectedValue="{Binding Channel, Mode=TwoWay}" />
+                                          IsSynchronizedWithCurrentItem="False"
+                                          SelectedValue="{Binding Channel, Mode=TwoWay, BindingGroupName=TransmitDetails}"
+                                          IsEnabled="{Binding IsTpRow, Converter={StaticResource InverseBool}}" />
                                 <TextBlock Text="留空 = 活动通道" Margin="8,0,0,0"
                                            VerticalAlignment="Center" Foreground="{StaticResource TextSecondary}" />
+                                <!-- spec §4.3：TP 会话无通道参数，行通道对它没有意义。 -->
+                                <TextBlock Text="TP 发送走活动通道" Margin="8,0,0,0"
+                                           VerticalAlignment="Center" Foreground="{StaticResource WarnText}"
+                                           Visibility="{Binding IsTpRow, Converter={StaticResource BoolToVis}}" />
                             </StackPanel>
 
                             <!-- 原始帧 -->
@@ -117,17 +145,17 @@
                                 <StackPanel Orientation="Horizontal"
                                             IsEnabled="{Binding DataContext.IsBusy, RelativeSource={RelativeSource AncestorType=UserControl}, Converter={StaticResource InverseBool}}">
                                     <TextBlock Text="ID (hex):" Width="80" VerticalAlignment="Center" />
-                                    <TextBox Width="110" Text="{Binding RawId, Converter={StaticResource HexConverter}, UpdateSourceTrigger=LostFocus}" />
-                                    <CheckBox Content="扩展" IsChecked="{Binding IsExtended}" Margin="8,0" />
-                                    <CheckBox Content="FD" IsChecked="{Binding IsFd}" Margin="8,0" />
-                                    <CheckBox Content="RTR" IsChecked="{Binding IsRtr}" Margin="8,0"
+                                    <TextBox Width="110" Text="{Binding RawId, Converter={StaticResource HexConverter}, UpdateSourceTrigger=LostFocus, BindingGroupName=TransmitDetails}" />
+                                    <CheckBox Content="扩展" IsChecked="{Binding IsExtended, BindingGroupName=TransmitDetails}" Margin="8,0" />
+                                    <CheckBox Content="FD" IsChecked="{Binding IsFd, BindingGroupName=TransmitDetails}" Margin="8,0" />
+                                    <CheckBox Content="RTR" IsChecked="{Binding IsRtr, BindingGroupName=TransmitDetails}" Margin="8,0"
                                               IsEnabled="{Binding IsFd, Converter={StaticResource InverseBool}}" />
-                                    <CheckBox Content="BRS" IsChecked="{Binding IsBitRateSwitch}" Margin="8,0" />
-                                    <CheckBox Content="ESI" IsChecked="{Binding IsErrorStateIndicator}" Margin="8,0" />
+                                    <CheckBox Content="BRS" IsChecked="{Binding IsBitRateSwitch, BindingGroupName=TransmitDetails}" Margin="8,0" />
+                                    <CheckBox Content="ESI" IsChecked="{Binding IsErrorStateIndicator, BindingGroupName=TransmitDetails}" Margin="8,0" />
                                 </StackPanel>
                                 <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
                                     <TextBlock Text="数据 (hex):" Width="80" VerticalAlignment="Center" />
-                                    <TextBox MinWidth="260" Text="{Binding DataHex, UpdateSourceTrigger=PropertyChanged}" />
+                                    <TextBox MinWidth="260" Text="{Binding DataHex, UpdateSourceTrigger=PropertyChanged, BindingGroupName=TransmitDetails}" />
                                 </StackPanel>
                             </StackPanel>
 
@@ -139,18 +167,34 @@
                                               ItemsSource="{Binding DataContext.AvailableDbcMessages, RelativeSource={RelativeSource AncestorType=UserControl}}"
                                               DisplayMemberPath="Name"
                                               SelectedValuePath="Name"
-                                              SelectedValue="{Binding DbcMessageName, Mode=TwoWay}"
+                                              IsSynchronizedWithCurrentItem="False"
+                                              SelectedValue="{Binding DbcMessageName, Mode=TwoWay, BindingGroupName=TransmitDetails}"
                                               IsEnabled="{Binding DataContext.IsBusy, RelativeSource={RelativeSource AncestorType=UserControl}, Converter={StaticResource InverseBool}}" />
                                 </StackPanel>
+                                <!-- 信号来自所选消息的完整定义；不给「新增行」——
+                                     手写的信号名无法编码，只会留下永远发不出去的死行。 -->
                                 <DataGrid ItemsSource="{Binding SignalValues}" AutoGenerateColumns="False"
-                                          CanUserAddRows="True" CanUserDeleteRows="True"
-                                          MaxHeight="180" Margin="0,4,0,0">
+                                          CanUserAddRows="False" CanUserDeleteRows="False"
+                                          HorizontalAlignment="Left" MaxHeight="180" Margin="0,4,0,0">
                                     <DataGrid.Columns>
-                                        <DataGridTextColumn Header="信号" Binding="{Binding DisplayName}" Width="*" IsReadOnly="True" />
-                                        <DataGridTextColumn Header="类型" Binding="{Binding ValueType}" Width="70" IsReadOnly="True" />
-                                        <DataGridTextColumn Header="物理值" Binding="{Binding Value}" Width="100" />
+                                        <DataGridTextColumn Header="信号" Binding="{Binding DisplayName}" Width="300" IsReadOnly="True" />
+                                        <DataGridTextColumn Header="类型" Binding="{Binding ValueType}" Width="90" IsReadOnly="True" />
+                                        <DataGridTextColumn Header="物理值" Binding="{Binding Value, BindingGroupName=TransmitDetails}" Width="120" />
                                     </DataGrid.Columns>
                                 </DataGrid>
+                                <TextBlock Text="先选择 DBC 消息，信号会按消息定义自动列出。"
+                                           Margin="0,4,0,0" Foreground="{StaticResource TextSecondary}">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Visibility" Value="Collapsed" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding SignalValues.Count}" Value="0">
+                                                    <Setter Property="Visibility" Value="Visible" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
                                 <TextBlock Text="留空的信号不编码（按 0 发送）。"
                                            Margin="0,4,0,0" Foreground="{StaticResource TextSecondary}" />
                             </StackPanel>
@@ -160,21 +204,22 @@
                                 <StackPanel Orientation="Horizontal"
                                             IsEnabled="{Binding DataContext.IsBusy, RelativeSource={RelativeSource AncestorType=UserControl}, Converter={StaticResource InverseBool}}">
                                     <TextBlock Text="PGN" VerticalAlignment="Center" Margin="0,0,4,0" />
-                                    <TextBox Width="80" Text="{Binding PgnHex}" />
+                                    <TextBox Width="80" Text="{Binding PgnHex, BindingGroupName=TransmitDetails}" />
                                     <TextBlock Text="优先级" VerticalAlignment="Center" Margin="12,0,4,0" />
-                                    <TextBox Width="40" Text="{Binding Priority}" />
+                                    <TextBox Width="40" Text="{Binding Priority, BindingGroupName=TransmitDetails}" />
                                     <TextBlock Text="SA" VerticalAlignment="Center" Margin="12,0,4,0" />
-                                    <TextBox Width="60" Text="{Binding SourceAddressHex}" />
+                                    <TextBox Width="60" Text="{Binding SourceAddressHex, BindingGroupName=TransmitDetails}" />
                                     <TextBlock Text="DA" VerticalAlignment="Center" Margin="12,0,4,0" />
-                                    <TextBox Width="60" Text="{Binding DestinationAddressHex}" />
+                                    <TextBox Width="60" Text="{Binding DestinationAddressHex, BindingGroupName=TransmitDetails}" />
                                     <TextBlock Text="模式" VerticalAlignment="Center" Margin="12,0,4,0" />
                                     <ComboBox Width="100" ItemsSource="{x:Static vm:TransmitOptions.TpModes}"
                                               DisplayMemberPath="Label" SelectedValuePath="Mode"
-                                              SelectedValue="{Binding TpMode, Mode=TwoWay}" />
+                                              IsSynchronizedWithCurrentItem="False"
+                                              SelectedValue="{Binding TpMode, Mode=TwoWay, BindingGroupName=TransmitDetails}" />
                                 </StackPanel>
                                 <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
                                     <TextBlock Text="载荷 (hex)" VerticalAlignment="Center" Margin="0,0,4,0" />
-                                    <TextBox MinWidth="320" Text="{Binding PayloadHex, UpdateSourceTrigger=PropertyChanged}" />
+                                    <TextBox MinWidth="320" Text="{Binding PayloadHex, UpdateSourceTrigger=PropertyChanged, BindingGroupName=TransmitDetails}" />
                                 </StackPanel>
                                 <TextBlock Text="TP（BAM / RTS-CTS）走活动通道；>8 字节必须在 TP 模式下发送。"
                                            Margin="0,4,0,0" Foreground="{StaticResource TextSecondary}" />
