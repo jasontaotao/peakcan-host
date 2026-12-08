@@ -58,7 +58,8 @@ public sealed partial class TraceViewerViewModel
 
         // v3.62.0 MINOR: Progressive fill — create empty source, start background fill.
         // UI thread returns immediately; ChartFillEngine decodes in background.
-        var displayName = source.DisplayName + "." + idHex + "." + sigName;
+        var displayName = BuildChartDisplayName(
+            source.DisplayName, idHex, sigName, messageName);
 
         // Create empty ProgressiveScatterSource for background fill
         var progSource = new ProgressiveScatterSource();
@@ -161,9 +162,14 @@ public sealed partial class TraceViewerViewModel
         // Y 轴初始范围只在首次填充时设置；重挂载保留用户当前缩放。
         // 数据填充完成后 OnCompleted 回调会精确适配。
         // 恢复中的 series 在 PlotReady 之前不得被 AutoScale 改 X（spec §4.5）。
+        // 重排导致容器重建时同样不能 AutoScale：用户当前的缩放被抹掉，
+        // 改回重排前登记的范围（见 WatchFlow.ReorderSeriesToMatchWatchList）。
         if (added && !IsViewportRestorePending(series.EffectiveKey))
         {
-            AutoScaleDataPlottablesOnly(plot);
+            if (TryTakeReorderXAxis(series.EffectiveKey, out var range))
+                plot.Axes.SetLimitsX(range.Min, range.Max);
+            else
+                AutoScaleDataPlottablesOnly(plot);
         }
 
         return added;
@@ -190,6 +196,20 @@ public sealed partial class TraceViewerViewModel
         }
         plot.Axes.AutoScale(dataPlottables);
     }
+
+    /// <summary>
+    /// 曲线标题：<c>源.报文名.信号</c>。
+    /// <para>
+    /// 报文名给人类看，CAN ID 唯一且稳定——报文名缺失（legacy / 手工构造的
+    /// series）时退化成裸 CAN ID，不渲染空占位段。与
+    /// <c>NmDisplayName.Of</c> 同一条约定。
+    /// </para>
+    /// </summary>
+    internal static string BuildChartDisplayName(
+        string sourceName, string idHex, string signalName, string? messageName)
+        => string.IsNullOrEmpty(messageName)
+            ? sourceName + "." + idHex + "." + signalName
+            : sourceName + "." + messageName + "." + signalName;
 
     private static string FormatCanIdHex(uint id)
     {

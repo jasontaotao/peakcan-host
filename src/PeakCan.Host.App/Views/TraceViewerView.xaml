@@ -294,20 +294,74 @@
                                 <RowDefinition Height="*" />
                                 <RowDefinition Height="180" />
                             </Grid.RowDefinitions>
-                            <DataGrid Grid.Row="0" ItemsSource="{Binding WatchedSignals}"
+                            <!-- 拖拽重排 + 右键兜底：拖到视口外/触屏/拖拽被系统打断时
+                                 右键仍能上移下移。行状态挂在 WatchedSignalRow 上，
+                                 不能挂行容器——虚拟化 Recycling 会复用容器。 -->
+                            <DataGrid x:Name="WatchGrid" Grid.Row="0" ItemsSource="{Binding WatchedSignals}"
                                   AutoGenerateColumns="False"
                                   IsReadOnly="True"
+                                  AllowDrop="True"
+                                  CanUserSortColumns="False"
                                   EnableRowVirtualization="True"
                                   EnableColumnVirtualization="True"
                                   VirtualizingPanel.IsVirtualizing="True"
                                   VirtualizingPanel.VirtualizationMode="Recycling"
                                   VirtualizingPanel.ScrollUnit="Pixel"
                                   ScrollViewer.CanContentScroll="True"
+                                  PreviewMouseLeftButtonDown="OnWatchGridPreviewMouseLeftButtonDown"
+                                  MouseMove="OnWatchGridMouseMove"
+                                  DragOver="OnWatchGridDragOver"
+                                  Drop="OnWatchGridDrop"
+                                  ContextMenuOpening="OnWatchGridContextMenuOpening"
 >
+                            <DataGrid.ContextMenu>
+                                <ContextMenu>
+                                    <MenuItem Header="上移" Click="OnWatchRowMoveUpClick" />
+                                    <MenuItem Header="下移" Click="OnWatchRowMoveDownClick" />
+                                </ContextMenu>
+                            </DataGrid.ContextMenu>
                             <DataGrid.Columns>
-                                <DataGridTextColumn Header="CAN ID" Binding="{Binding CanIdHex}" Width="64" />
+                                <!-- 报文名给人类看，CAN ID 唯一且稳定必须保留（与
+                                     NmDisplayName 同一条约定）。placeholder 行的
+                                     MessageName 是提示语，塞进 90px 会被截断，
+                                     由 DisplayName 在信号列完整显示。 -->
+                                <DataGridTemplateColumn Header="报文 / CAN ID" Width="90">
+                                    <DataGridTemplateColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <StackPanel VerticalAlignment="Center">
+                                                <TextBlock Text="{Binding MessageName}"
+                                                           FontWeight="SemiBold"
+                                                           TextTrimming="CharacterEllipsis"
+                                                           ToolTip="{Binding MessageName}">
+                                                    <TextBlock.Style>
+                                                        <Style TargetType="TextBlock">
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding IsPlaceholder}" Value="True">
+                                                                    <Setter Property="Visibility" Value="Collapsed" />
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </TextBlock.Style>
+                                                </TextBlock>
+                                                <TextBlock Text="{Binding CanIdHex}"
+                                                           FontSize="10"
+                                                           Foreground="{StaticResource TextSecondary}">
+                                                    <TextBlock.Style>
+                                                        <Style TargetType="TextBlock">
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding IsPlaceholder}" Value="True">
+                                                                    <Setter Property="Visibility" Value="Collapsed" />
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </TextBlock.Style>
+                                                </TextBlock>
+                                            </StackPanel>
+                                        </DataTemplate>
+                                    </DataGridTemplateColumn.CellTemplate>
+                                </DataGridTemplateColumn>
                                 <DataGridTextColumn Header="信号" Binding="{Binding DisplayName}" Width="*" />
-                                <DataGridTemplateColumn Header="曲线" Width="36">
+                                <DataGridTemplateColumn Header="曲线" Width="32">
                                     <DataGridTemplateColumn.CellTemplate>
                                         <DataTemplate>
                                             <CheckBox IsChecked="{Binding IsPlotted, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
@@ -317,20 +371,20 @@
                                         </DataTemplate>
                                     </DataGridTemplateColumn.CellTemplate>
                                 </DataGridTemplateColumn>
-                                <DataGridTextColumn Header="N" Binding="{Binding FrameCount}" Width="32" />
+                                <DataGridTextColumn Header="N" Binding="{Binding FrameCount}" Width="28" />
                                 <DataGridTextColumn Header="最新值"
                                                     Binding="{Binding GreenAnchorText}"
-                                                    Width="80" />
+                                                    Width="70" />
                                 <!-- v3.50.5 PATCH: enum signals show "—" in Δ
                                      (no subtractable semantics between text labels);
                                      numeric signals keep the F2 diff. The .Text
                                      computed property handles both cases. -->
                                 <DataGridTextColumn Header="Δ"
                                                     Binding="{Binding DeltaText}"
-                                                    Width="50" />
+                                                    Width="40" />
                                 <DataGridTextColumn Header="蓝色"
                                                     Binding="{Binding BlueText}"
-                                                    Width="80" />
+                                                    Width="70" />
                                 <!-- v3.50.4 PATCH: ✕ Remove column. VM has
                                      RemoveFromWatch [RelayCommand] since
                                      v3.15.0 but XAML never bound it. User
@@ -342,7 +396,7 @@
                                      DataContext lookup for the command so
                                      the cell template's row-scoped
                                      DataContext doesn't shadow the VM. -->
-                                <DataGridTemplateColumn Header="" Width="28">
+                                <DataGridTemplateColumn Header="" Width="22">
                                     <DataGridTemplateColumn.CellTemplate>
                                         <DataTemplate>
                                             <Button Padding="2,0"

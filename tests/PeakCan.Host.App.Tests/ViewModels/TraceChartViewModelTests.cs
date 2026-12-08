@@ -414,6 +414,30 @@ public class TraceChartViewModelTests
         }
     }
 
+    /// <summary>
+    /// CSV 表头是用户可见契约：用 series 的 DisplayName（现在是
+    /// <c>源.报文名.信号</c>）。标题格式变了导出必须跟着变，不能各走各的。
+    /// </summary>
+    [Fact]
+    public void ExportToCsv_Header_Uses_SeriesDisplayName()
+    {
+        var sut = new TraceChartViewModel();
+        sut.AddSeries(MakeSeries("0x100.S", (0, 1)) with { DisplayName = "trace1.M_RPM.RPM" });
+
+        var path = Path.Combine(Path.GetTempPath(), $"peakcan-chart-{Guid.NewGuid():N}.csv");
+        try
+        {
+            sut.ExportToCsv(path);
+            var header = File.ReadAllLines(path)[0];
+            header.Should().Be("Time (s),trace1.M_RPM.RPM",
+                "CSV 表头必须与曲线标题同源，标题改了导出跟着改");
+        }
+        finally
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
     // ---------- Task 14: 完成回调不得覆盖恢复管理项的保存 X 视口 ----------
 
     [Fact]

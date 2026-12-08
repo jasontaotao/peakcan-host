@@ -161,6 +161,91 @@ public class TraceViewerViewXamlTests
         return normalized;
     }
 
+    // ===== 监视列表：报文名显示 + 拖拽重排 =====
+
+    private static System.Xml.Linq.XElement WatchGrid(System.Xml.Linq.XDocument doc)
+        => doc.Descendants()
+            .Single(e => e.Name.LocalName == "DataGrid"
+                && (string?)e.Attribute("ItemsSource") == "{Binding WatchedSignals}");
+
+    /// <summary>
+    /// 监视列表第一列必须同时给出报文名（给人读）与 CAN ID（唯一且稳定）。
+    /// 只有 CAN ID 时用户认不出是哪条报文；只有名字时标准/扩展同数值的报文
+    /// 无法区分。
+    /// </summary>
+    [Fact]
+    public void WatchGrid_FirstColumn_Shows_MessageName_And_CanId()
+    {
+        var doc = System.Xml.Linq.XDocument.Load(
+            Path.Combine(FindRepoRoot()!, "src/PeakCan.Host.App/Views/TraceViewerView.xaml"));
+
+        var firstColumn = WatchGrid(doc).Descendants()
+            .Single(e => e.Name.LocalName == "DataGrid.Columns")
+            .Elements().First();
+
+        firstColumn.Name.LocalName.Should().Be("DataGridTemplateColumn",
+            "两行列（报文名 + 小字 CAN ID）需要模板列，文本列只能绑一个字段");
+
+        var bindings = firstColumn.Descendants()
+            .Where(e => e.Name.LocalName == "TextBlock")
+            .Select(e => (string?)e.Attribute("Text"))
+            .ToList();
+
+        bindings.Should().Contain("{Binding MessageName}",
+            "上行必须是报文名——用户看不懂裸 CAN ID");
+        bindings.Should().Contain("{Binding CanIdHex}",
+            "下行保留 CAN ID：标准/扩展同数值的报文只能靠它区分");
+    }
+
+    /// <summary>
+    /// 拖拽重排的可拖放契约：AllowDrop + 4 个事件处理器。
+    /// 行状态必须挂在数据项上（虚拟化 Recycling 会复用容器）。
+    /// </summary>
+    [Fact]
+    public void WatchGrid_Enables_Drag_Reorder()
+    {
+        var doc = System.Xml.Linq.XDocument.Load(
+            Path.Combine(FindRepoRoot()!, "src/PeakCan.Host.App/Views/TraceViewerView.xaml"));
+
+        var grid = WatchGrid(doc);
+
+        ((string?)grid.Attribute("AllowDrop")).Should().Be("True",
+            "不允许 Drop 就没有拖拽重排");
+        ((string?)grid.Attribute("CanUserSortColumns")).Should().Be("False",
+            "列表顺序就是用户意图且要持久化：一旦按列排序，拖拽改的是源顺序，" +
+            "排序视图会立刻重排回去，用户看到「拖了没反应」而保存顺序已变");
+        // x:Name 是命名空间属性，不能按 "x:Name" 字面量取。
+        var xName = grid.Attributes()
+            .FirstOrDefault(a => a.Name.LocalName == "Name"
+                                 && a.Name.NamespaceName.Contains("xaml", StringComparison.Ordinal));
+        ((string?)xName).Should().Be("WatchGrid",
+            "代码后置要用 SelectedItem 取右键目标行，必须有名字");
+        ((string?)grid.Attribute("PreviewMouseLeftButtonDown")).Should().NotBeNullOrEmpty();
+        ((string?)grid.Attribute("MouseMove")).Should().NotBeNullOrEmpty();
+        ((string?)grid.Attribute("DragOver")).Should().NotBeNullOrEmpty();
+        ((string?)grid.Attribute("Drop")).Should().NotBeNullOrEmpty();
+    }
+
+    /// <summary>
+    /// 右键兜底：拖到视口外、触屏/键盘、拖拽被系统打断时仍能上移下移。
+    /// </summary>
+    [Fact]
+    public void WatchGrid_Has_MoveUpDown_ContextMenu()
+    {
+        var doc = System.Xml.Linq.XDocument.Load(
+            Path.Combine(FindRepoRoot()!, "src/PeakCan.Host.App/Views/TraceViewerView.xaml"));
+
+        var menuItems = WatchGrid(doc).Descendants()
+            .Where(e => e.Name.LocalName == "ContextMenu")
+            .SelectMany(cm => cm.Elements())
+            .Where(e => e.Name.LocalName == "MenuItem")
+            .Select(e => (string?)e.Attribute("Header"))
+            .ToList();
+
+        menuItems.Should().Contain("上移");
+        menuItems.Should().Contain("下移");
+    }
+
     private static string? FindRepoRoot()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);

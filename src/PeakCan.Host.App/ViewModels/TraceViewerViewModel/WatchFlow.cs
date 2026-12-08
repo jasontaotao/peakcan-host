@@ -499,4 +499,212 @@ public sealed partial class TraceViewerViewModel
     private static bool SeriesKeyMatches(TraceChartSeries series, WatchedSignalRow row)
         => MessageMatches(series.MessageName, row.MessageName)
            && KeysMatch(series.SignalKey, row.SignalKey);
+
+    // === 监视列表重排（拖拽 / 右键上移下移） ===
+
+    /// <summary>
+    /// 把监视列表的一行移动到目标位置，并让曲线顺序跟着走。
+    /// 拖拽与右键菜单共用这一个入口。
+    /// <para>
+    /// 落点钳制到「最后一个真实行」：placeholder 恒在末尾，拖到它身上等于拖到末尾。
+    /// </para>
+    /// </summary>
+    public void MoveWatchRowTo(int from, int to)
+    {
+        if (from < 0 || from >= WatchedSignals.Count) return;
+        // 提示语行不是真实条目，不可拖也不可作为拖动源。
+        if (WatchedSignals[from].IsPlaceholder) return;
+
+        int lastReal = WatchedSignals.Count - 1;
+        while (lastReal >= 0 && WatchedSignals[lastReal].IsPlaceholder) lastReal--;
+        to = Math.Clamp(to, 0, Math.Max(lastReal, 0));
+        if (to == from) return;
+
+        WatchedSignals.Move(from, to);
+        ReorderSeriesToMatchWatchList();
+    }
+
+    [RelayCommand]
+    public void MoveWatchRowUp(WatchedSignalRow row)
+    {
+        if (row is null || row.IsPlaceholder) return;
+        var index = WatchedSignals.IndexOf(row);
+        if (index <= 0) return;
+        MoveWatchRowTo(index, index - 1);
+    }
+
+    [RelayCommand]
+    public void MoveWatchRowDown(WatchedSignalRow row)
+    {
+        if (row is null || row.IsPlaceholder) return;
+        var index = WatchedSignals.IndexOf(row);
+        if (index < 0) return;
+        MoveWatchRowTo(index, index + 1);
+    }
+
+    /// <summary>
+    /// 按监视列表顺序重排 <see cref="TraceChartViewModel.Series"/>。
+    /// <para>
+    /// 绝不能 Clear + 重加：那会销毁 View 持有的 Plot、注销锚线、丢掉用户的
+    /// 缩放与填充进度。这里只对现有实例做 Move，对象身份不变。
+    /// </para>
+    /// <para>
+    /// 身份一律用 <see cref="ReferenceEquals"/>：<see cref="TraceChartSeries"/>
+    /// 是 positional record，默认值相等，用 <c>IndexOf</c> / <c>HashSet</c>
+    /// 会把字段恰好相同的两条曲线当成同一条。曲线只有几条，线性扫描足够。
+    /// </para>
+    /// <para>
+    /// 目标顺序：按行分组（一行可认领多条曲线，如跨源行），组内保持原有相对
+    /// 顺序；没有任何行认领的曲线（例如源已卸载但尚未清理）稳定留在末尾。
+    /// </para>
+    /// </summary>
+    private void ReorderSeriesToMatchWatchList()
+    {
+        var series = ChartViewModel.Series;
+        if (series.Count == 0) return;
+
+        var before = series.ToList();               // 重排前快照，保住对象引用
+        var savedAxes = CaptureXAxes(before);
+        var claimed = new List<TraceChartSeries>(before.Count);
+        var target = new List<TraceChartSeries>(before.Count);
+
+        foreach (var row in WatchedSignals)
+        {
+            if (row.IsPlaceholder) continue;
+            foreach (var candidate in before)
+            {
+                if (ContainsReference(claimed, candidate)) continue;
+                if (!SeriesClaimsRow(candidate, row)) continue;
+                claimed.Add(candidate);
+                target.Add(candidate);
+            }
+        }
+        foreach (var candidate in before)
+        {
+            if (!ContainsReference(claimed, candidate)) target.Add(candidate);
+        }
+
+        // 逐位对齐：每项最多一次 Move，容器搬运次数最少。
+        for (int i = 0; i < target.Count; i++)
+        {
+            if (i >= series.Count) break;
+            if (ReferenceEquals(series[i], target[i])) continue;
+            var current = IndexOfReference(series, target[i]);
+            if (current < 0) continue;
+            ChartViewModel.MoveSeries(current, i);
+        }
+
+        _reorderAxes = savedAxes;
+        _reorderAxesStampUtc = DateTime.UtcNow;
+    }
+
+    /// <summary>
+    /// 重排用的认领谓词：比 <see cref="SeriesKeyMatches"/> 更严格。
+    /// <para>
+    /// <see cref="SeriesKeyMatches"/> 不看 <see cref="TraceChartSeries.SourceId"/>，
+    /// 且 <see cref="KeysMatch"/> 的 <c>rowKey.StartsWith(seriesKey + ".")</c> 让
+    /// series <c>0x100.Sig</c> 同时匹配行 <c>0x100.Sig.src-1</c> 与 <c>0x100.Sig.src-2</c>。
+    /// 两条固定到不同源的同信号行同时存在时，第一行会把两条 series 全认领，
+    /// 第二行一条都拿不到，重排后图表顺序与列表顺序分叉。
+    /// </para>
+    /// <para>
+    /// 所以固定源行只认领自己源下的 series（历史 series 的 SourceId 为空时放行，
+    /// 保持兼容）；跨源行（<c>SourceId == null</c>）仍认领全部。
+    /// </para>
+    /// <para>
+    /// 不改 <see cref="SeriesKeyMatches"/> 本身：Unplot 与
+    /// <see cref="FindSeriesInsertIndex"/> 共用它，语义已定。
+    /// </para>
+    /// </summary>
+    private static bool SeriesClaimsRow(TraceChartSeries series, WatchedSignalRow row)
+    {
+        if (!SeriesKeyMatches(series, row)) return false;
+        if (row.SourceId is null) return true;
+        if (string.IsNullOrEmpty(series.SourceId)) return true;
+        return string.Equals(series.SourceId, row.SourceId, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// 重排前抓下的各曲线 X 轴范围（键为 <see cref="TraceChartSeries.EffectiveKey"/>），
+    /// 供 <see cref="PopulatePlot"/> 在容器重建时消费。
+    /// <para>
+    /// <c>ObservableCollection.Move</c> 可能让 ItemsControl 回收并重建行容器；
+    /// 新 Plot 走 <c>OnChartPlotLoaded → PopulatePlot → AutoScale</c>，把用户当前的
+    /// 缩放抹掉。这是布局阶段的异步行为，重排当下同步回写没有意义——新 Plot
+    /// 那一刻还不存在，所以只能先登记，等重建真的发生时再消费。
+    /// </para>
+    /// </summary>
+    private Dictionary<string, (double Min, double Max)>? _reorderAxes;
+
+    /// <summary>登记时刻。<see cref="PopulatePlot"/> 只消费新鲜登记，避免几天后
+    /// 浮动窗口触发重建时，把早已过时的轴范围盖回用户当前的缩放。</summary>
+    private DateTime _reorderAxesStampUtc;
+
+    private static readonly TimeSpan ReorderAxesTtl = TimeSpan.FromSeconds(5);
+
+    private Dictionary<string, (double Min, double Max)> CaptureXAxes(
+        List<TraceChartSeries> snapshot)
+    {
+        var saved = new Dictionary<string, (double Min, double Max)>(StringComparer.Ordinal);
+        var resolver = ChartViewModel.PlotResolver;
+        if (resolver is null) return saved;
+
+        foreach (var series in snapshot)
+        {
+            var plot = resolver(series.EffectiveKey);
+            if (plot is null) continue;
+            var min = plot.Axes.Bottom.Min;
+            var max = plot.Axes.Bottom.Max;
+            if (!double.IsFinite(min) || !double.IsFinite(max) || max <= min) continue;
+            saved[series.EffectiveKey] = (min, max);
+        }
+        return saved;
+    }
+
+    /// <summary>
+    /// 取走重排前登记的轴范围（消费即删，每项只恢复一次）。
+    /// 登记已过期或没有该项时返回 false，调用方回退到正常 AutoScale。
+    /// </summary>
+    internal bool TryTakeReorderXAxis(string effectiveKey, out (double Min, double Max) range)
+    {
+        range = default;
+        if (_reorderAxes is null) return false;
+        if (DateTime.UtcNow - _reorderAxesStampUtc > ReorderAxesTtl)
+        {
+            _reorderAxes = null;
+            return false;
+        }
+        if (!_reorderAxes.TryGetValue(effectiveKey, out range)) return false;
+        _reorderAxes.Remove(effectiveKey);
+        // 记录「这条曲线的 X 是重排恢复来的」：填充完成回调紧接着就会跑
+        // （ProgressiveSource 早已完成时是同步立即调用），它会 AutoScale 把
+        // 刚恢复的 X 抹掉。这里留痕，回调据此跳过 X 拟合。
+        _reorderXRestored.Add(effectiveKey);
+        return true;
+    }
+
+    private readonly HashSet<string> _reorderXRestored = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// 取走并清除「该曲线的 X 由重排恢复」标记。填充完成回调据此传
+    /// <c>fitX: false</c>，与恢复管理项走同一条「不动 X」的路径。
+    /// </summary>
+    internal bool ConsumeReorderXRestore(string effectiveKey)
+        => _reorderXRestored.Remove(effectiveKey);
+
+    private static bool ContainsReference(List<TraceChartSeries> list, TraceChartSeries item)
+    {
+        foreach (var candidate in list)
+            if (ReferenceEquals(candidate, item)) return true;
+        return false;
+    }
+
+    private static int IndexOfReference(
+        System.Collections.ObjectModel.ObservableCollection<TraceChartSeries> list,
+        TraceChartSeries item)
+    {
+        for (int i = 0; i < list.Count; i++)
+            if (ReferenceEquals(list[i], item)) return i;
+        return -1;
+    }
 }

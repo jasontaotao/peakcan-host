@@ -32,6 +32,22 @@ public sealed partial class TraceChartViewModel
         RecomputeHeights();
     }
 
+    /// <summary>
+    /// 只移动位置，不重算高度。
+    /// <para>
+    /// <see cref="Compute"/> 只依赖可见条数 / 聚焦 / 折叠与图表区高度，与索引无关，
+    /// 所以重排不需要 <see cref="RecomputeHeights"/>；而它会用 <c>with</c> 给每个
+    /// series 造新 record 实例，白白打破调用方（View 的完成回调登记、锚线）
+    /// 持有的引用。重排只换顺序，必须保持对象身份。
+    /// </para>
+    /// </summary>
+    public void MoveSeries(int from, int to)
+    {
+        if (from == to) return;
+        if (from < 0 || to < 0 || from >= Series.Count || to >= Series.Count) return;
+        Series.Move(from, to);
+    }
+
     public void RemoveSeries(TraceChartSeries s)
     {
         // 按 EffectiveKey（[SourceId.][MessageName|]SignalKey）匹配：多 trace

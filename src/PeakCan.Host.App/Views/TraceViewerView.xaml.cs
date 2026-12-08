@@ -281,6 +281,157 @@ public partial class TraceViewerView : UserControl
         }
     }
 
+    // === 监视列表拖拽重排 + 右键上移/下移 ===
+
+    /// <summary>按下时的光标位置（拖拽起点）。null = 当前没有候选拖拽。</summary>
+    private Point? _watchDragStart;
+
+    /// <summary>按下时命中的行。挂在行对象上而不是行容器上——虚拟化
+    /// <c>Recycling</c> 会复用容器，容器上的状态会串到别的行。</summary>
+    private WatchedSignalRow? _watchDragRow;
+
+    private void OnWatchGridPreviewMouseLeftButtonDown(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        _watchDragStart = null;
+        _watchDragRow = null;
+
+        // 勾选框 / ✕ 按钮是 ButtonBase：在它们上面按下必须是「点击」，
+        // 不能变成拖拽，否则用户勾一下曲线就把行拖走了。
+        if (FindAncestor<System.Windows.Controls.Primitives.ButtonBase>(e.OriginalSource as DependencyObject) is not null)
+            return;
+
+        var row = FindWatchRow(e.OriginalSource as DependencyObject);
+        if (row is null || row.IsPlaceholder) return;
+
+        _watchDragStart = e.GetPosition(WatchGrid);
+        _watchDragRow = row;
+    }
+
+    private void OnWatchGridMouseMove(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        if (_watchDragStart is null || _watchDragRow is null) return;
+        if (e.LeftButton != System.Windows.Input.MouseButtonState.Pressed) return;
+
+        var current = e.GetPosition(WatchGrid);
+        if (Math.Abs(current.X - _watchDragStart.Value.X) < SystemParameters.MinimumHorizontalDragDistance
+            && Math.Abs(current.Y - _watchDragStart.Value.Y) < SystemParameters.MinimumVerticalDragDistance)
+        {
+            return;
+        }
+
+        // DoDragDrop 是阻塞的模态循环：先把状态清掉，避免拖拽期间的
+        // MouseMove 重复进入这里再起一次拖拽。
+        var row = _watchDragRow;
+        _watchDragStart = null;
+        _watchDragRow = null;
+
+        DragDrop.DoDragDrop(WatchGrid, row, DragDropEffects.Move);
+    }
+
+    private void OnWatchGridDragOver(object sender, DragEventArgs e)
+    {
+        e.Effects = e.Data.GetDataPresent(typeof(WatchedSignalRow))
+            ? DragDropEffects.Move
+            : DragDropEffects.None;
+        e.Handled = true;
+    }
+
+    private void OnWatchGridDrop(object sender, DragEventArgs e)
+    {
+        if (DataContext is not TraceViewerViewModel vm) return;
+        if (e.Data.GetData(typeof(WatchedSignalRow)) is not WatchedSignalRow dragged) return;
+
+        var from = vm.WatchedSignals.IndexOf(dragged);
+        if (from < 0) return;
+
+        var target = FindWatchRow(e.OriginalSource as DependencyObject);
+        int to;
+        if (target is not null && !target.IsPlaceholder)
+        {
+            to = vm.WatchedSignals.IndexOf(target);
+        }
+        else
+        {
+            // 没命中真实行：落到空白区/placeholder 视为「移到底部」，
+            // 但向上拖过首行、落进列头或滚动条时必须落到顶部——否则
+            // 用户往上拖一下反而被甩到最底部，与意图相反。
+            to = IsAboveFirstRow(e) ? 0 : vm.WatchedSignals.Count - 1;
+        }
+        if (to < 0) return;
+
+        vm.MoveWatchRowTo(from, to);
+        e.Handled = true;
+    }
+
+    private void OnWatchGridContextMenuOpening(object sender, ContextMenuEventArgs e)
+    {
+        var row = FindWatchRow(e.OriginalSource as DependencyObject);
+        // 提示语行没有可移动的语义，不弹菜单。
+        if (row is null || row.IsPlaceholder)
+        {
+            e.Handled = true;
+            return;
+        }
+        WatchGrid.SelectedItem = row;
+    }
+
+    private void OnWatchRowMoveUpClick(object sender, RoutedEventArgs e) => ApplyWatchRowMove(sender, moveUp: true);
+
+    private void OnWatchRowMoveDownClick(object sender, RoutedEventArgs e) => ApplyWatchRowMove(sender, moveUp: false);
+
+    /// <summary>
+    /// 右键菜单不继承 DataContext，只能经 PlacementTarget 回到 DataGrid 取选中行
+    /// （与 Bench 面板同款写法）。
+    /// </summary>
+    private void ApplyWatchRowMove(object sender, bool moveUp)
+    {
+        if (sender is not MenuItem { Parent: ContextMenu { PlacementTarget: DataGrid grid } }) return;
+        if (grid.SelectedItem is not WatchedSignalRow row) return;
+        if (DataContext is not TraceViewerViewModel vm) return;
+
+        if (moveUp) vm.MoveWatchRowUpCommand.Execute(row);
+        else vm.MoveWatchRowDownCommand.Execute(row);
+    }
+
+    /// <summary>从命中的元素向上找行容器，取回它的数据项。</summary>
+    private WatchedSignalRow? FindWatchRow(DependencyObject? source)
+        => FindAncestor<DataGridRow>(source)?.Item as WatchedSignalRow;
+
+    /// <summary>
+    /// 指针是否落在首个数据行之上（列头带 / 表格上沿）。取不到首行时保守返回
+    /// false —— 宁可落到末尾，也不要把用户往下拖的行莫名送到顶部。
+    /// </summary>
+    private bool IsAboveFirstRow(DragEventArgs e)
+    {
+        var firstRow = FindFirstRow();
+        if (firstRow is null) return false;
+        if (!firstRow.IsVisible) return false;
+        var top = firstRow.TranslatePoint(new Point(0, 0), WatchGrid).Y;
+        return e.GetPosition(WatchGrid).Y < top;
+    }
+
+    private DataGridRow? FindFirstRow()
+    {
+        for (int i = 0; i < WatchGrid.Items.Count; i++)
+        {
+            if (WatchGrid.ItemContainerGenerator.ContainerFromIndex(i) is DataGridRow row)
+                return row;
+        }
+        return null;
+    }
+
+    private static T? FindAncestor<T>(DependencyObject? source) where T : DependencyObject
+    {
+        while (source is not null)
+        {
+            if (source is T match) return match;
+            source = source is Visual or System.Windows.Media.Media3D.Visual3D
+                ? VisualTreeHelper.GetParent(source)
+                : LogicalTreeHelper.GetParent(source);
+        }
+        return null;
+    }
+
     // === v3.50.0 MINOR T3: green-line anchor drag handlers ===
     // v3.62.0: 蓝线左键拖拽 + 空白区域平移
 
@@ -546,7 +697,10 @@ public partial class TraceViewerView : UserControl
                     if (plot.Plot is not null)
                     {
                         // 恢复管理的曲线：保存的 X 视口优先，完成拟合不得 AutoScale 改 X。
-                        var restoreManaged = vm.IsViewportRestoreManaged(series.EffectiveKey);
+                        // 拖拽重排导致容器重建时同理：PopulatePlot 刚把重排前的 X 轴
+                        // 写回去，这里再 AutoScale 就白做了。两条都走「不动 X」分支。
+                        var restoreManaged = vm.IsViewportRestoreManaged(series.EffectiveKey)
+                            || vm.ConsumeReorderXRestore(series.EffectiveKey);
                         ApplyCompletionFit(plot.Plot, yMin, yMax, fitX: !restoreManaged);
                         plot.Refresh();
                     }

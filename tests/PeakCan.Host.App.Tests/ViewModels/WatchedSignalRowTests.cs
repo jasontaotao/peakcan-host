@@ -252,4 +252,41 @@ public class WatchedSignalRowPrecisionTests
         };
         row.DeltaText.Should().Be("0.003", "Δ uses same factor-derived precision as signal: 0.003 not 0.00");
     }
+
+    /// <summary>
+    /// 空列表提示行的提示语存在 MessageName 里（EnsurePlaceholderRow），
+    /// DisplayName 必须把它接出来，否则界面上是空白——两列分别绑
+    /// CanIdHex（显示「—」）与 DisplayName（空串），提示语从来没显示过。
+    /// </summary>
+    [Fact]
+    public void DisplayName_Shows_Placeholder_Hint()
+    {
+        var placeholder = new WatchedSignalRow(
+            canIdHex: "—",
+            messageName: "(no signals in watch list — click + Add to watch…)",
+            signalName: "",
+            unit: "",
+            isPlaceholder: true);
+
+        placeholder.DisplayName.Should().Be(
+            "(no signals in watch list — click + Add to watch…)");
+    }
+
+    [Fact]
+    public void DisplayName_For_Real_Row_Is_SignalName()
+    {
+        var row = new WatchedSignalRow("0x100", "M_RPM", "RPM", "rpm");
+
+        row.DisplayName.Should().Be("RPM",
+            "真实行显示信号名，提示语逻辑不能漏到正常行上");
+    }
+
+    [Fact]
+    public void DisplayName_Prefers_Alias_On_Placeholder_Too()
+    {
+        var placeholder = new WatchedSignalRow(
+            "—", "(hint)", "", "", isPlaceholder: true) { Alias = "别名" };
+
+        placeholder.DisplayName.Should().Be("别名");
+    }
 }

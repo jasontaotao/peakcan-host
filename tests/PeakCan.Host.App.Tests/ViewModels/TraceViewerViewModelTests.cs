@@ -621,6 +621,30 @@ public class TraceViewerViewModelTests
         try { if (File.Exists(libPath)) File.Delete(libPath); } catch { /* best effort */ }
     }
 
+    /// <summary>
+    /// 拖拽重排后的顺序必须原样进 .tmtrace：BuildSnapshot 按集合顺序投影，
+    /// 恢复时按顺序 Add。若哪天改成按 ID 排序/去重，用户排的顺序就白排了。
+    /// </summary>
+    [Fact]
+    public void BuildSnapshot_Persists_Watch_Row_Order()
+    {
+        var library = NewTestLibrary(out var libPath);
+        var vm = NewVm(library);
+
+        vm.WatchedSignals.Add(new WatchedSignalRow("0x300", "M_C", "SigC", ""));
+        vm.WatchedSignals.Add(new WatchedSignalRow("0x100", "M_A", "SigA", ""));
+        vm.WatchedSignals.Add(new WatchedSignalRow("0x200", "M_B", "SigB", ""));
+
+        var dto = vm.BuildSnapshot();
+
+        var savedOrder = dto.WatchedSignals.Select(r => r.SignalName).ToList();
+        savedOrder.Should().ContainInOrder("SigC", "SigA", "SigB");
+        savedOrder.Should().HaveCount(3,
+            "保存顺序必须与界面顺序一致，否则重排结果重启就没了");
+
+        try { if (File.Exists(libPath)) File.Delete(libPath); } catch { /* best effort */ }
+    }
+
     // v3.x (会话状态剥离 Task 3): ApplySnapshotAsync 已删除（功能迁至
     // ITraceSessionService.OpenSessionAsync）。原 ApplySnapshotAsync_RestoresColorAndDisplayName /
     // _V1BundleWithoutColor_FallsBackToPalette 用例由 TraceSessionServiceTests 覆盖
@@ -1322,4 +1346,51 @@ public class TraceViewerViewModelTests
             "会话恢复后必须为已勾选的行补建曲线");
         vm.ChartViewModel.Series[0].SignalKey.Should().Be("0x100.RPM");
     }
+
+    // ===== 曲线标题用报文名，不用裸 CAN ID =====
+
+    /// <summary>
+    /// 曲线标题是用户读的东西：<c>源.报文名.信号</c> 比 <c>源.0x1C0256F4.信号</c>
+    /// 可读。与 <c>NmDisplayName.Of</c> 同一条约定——名字优先，CAN ID 唯一且
+    /// 稳定，保留在监视列表的小字里。
+    /// </summary>
+    [Fact]
+    public void Chart_Series_DisplayName_Uses_Message_Name()
+    {
+        var registry = MakeFakeRegistry();
+        var source = new TraceSource("src-1", "trace1", "C:/fake.asc", Colors.Blue, new LineStyle());
+        registry.Sources.Returns(new List<TraceSource> { source });
+        var service = MakeFakeService();
+        service.LoadedFrames.Returns(new List<ReplayFrame> { Frame(0x100, 1.0, 0x05, 0x00) });
+        registry.GetService("src-1").Returns(service);
+
+        var dbcService = new DbcService(NullLogger<DbcService>.Instance);
+        dbcService.SetCurrentForTests(DocWithRpmSignal());
+
+        var vm = new TraceViewerViewModel(
+            MakeFakeSession(), registry, dbcService, MakeFakeLogger(), MakeFakeSessionLibrary());
+        var row = new WatchedSignalRow("0x100", "M_RPM", "RPM", "rpm");
+        vm.WatchedSignals.Add(row);
+        vm.SetPlotOptIn(row, optIn: true);
+
+        vm.ChartViewModel.Series.Should().ContainSingle();
+        vm.ChartViewModel.Series[0].DisplayName.Should().Be("trace1.M_RPM.RPM",
+            "曲线标题必须显示报文名，用户才认得出这是哪条报文");
+    }
+
+    /// <summary>
+    /// 报文名缺失（legacy / 手工构造的 series）时退化成裸 CAN ID ——
+    /// 与 NmDisplayName 一致，不渲染空占位段。
+    /// </summary>
+    [Fact]
+    public void Chart_DisplayName_Falls_Back_To_CanId_When_MessageName_Empty()
+    {
+        TraceViewerViewModel.BuildChartDisplayName("trace1", "0x100", "RPM", "")
+            .Should().Be("trace1.0x100.RPM",
+                "没有报文名时退化成裸 CAN ID，不渲染空占位段");
+
+        TraceViewerViewModel.BuildChartDisplayName("trace1", "0x100", "RPM", "M_RPM")
+            .Should().Be("trace1.M_RPM.RPM");
+    }
 }
+
