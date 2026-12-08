@@ -6,11 +6,12 @@ Windows 专用 WPF 桌面主机，适配 **PEAK PCAN-USB FD / Pro FD** 与 **ZLG
 通用 CAN 总线监控工具，支持 DBC 解码、统一发送视图（Raw / DBC / J1939）、实时信号视图、
 ASC/BLF 回放、UDS 诊断与 Flash 编程、HIL 测试执行。
 
-> **状态:** v3.72.0。双厂商 CAN 驱动（PEAK + ZLG）、Trace 查看器 + AI 聊天/推理、
+> **状态:** v3.73.0。双厂商 CAN 驱动（PEAK + ZLG）、Trace 查看器 + AI 聊天/推理、
 > UDS 诊断栈 + Flash Pipeline、脚本引擎、HIL 测试执行（单/多通道）、
 > 多通道录制与回放、报告侧 per-channel DBC 解码、**网络管理（NM）分析**、**DBC 字节位图**、
 > **UDS 通讯参数可配置**、**离线日志分析**、**台架面板仪表控件（多线趋势 / 缩放游标 / 配色 / 图形化设值）**、
-> **统一发送视图（Raw / DBC / J1939，行级通道与周期，含 TP 多帧）**。
+> **统一发送视图（Raw / DBC / J1939，行级通道与周期，含 TP 多帧）**、
+> **无界面 MCP 分析服务（19 个工具，含 `sample_signals_at` 定向采样）**。
 > **6296 个单元测试通过、11 跳过**（Core 2498 / Infrastructure 730 / App 2640 / Cli 82 /
 > Mobile.Core 275 / Security 48 / PromptCacheProbe 23，2026-11-26 全量）；
 > NM M1 定向测试 Core 190 / App 225 通过（2026-11-20）；
@@ -40,11 +41,19 @@ ASC/BLF 回放、UDS 诊断与 Flash 编程、HIL 测试执行。
   CAN-ID 过滤器 / 帧级步进 / Ctrl+B 书签 / 命名循环区域。
 - **Trace Viewer AI 聊天 Agent（v3.55.0+）** — 22 个工具（信号搜索、时序分析、异常扫描、
   watch list 管理、信号别名、分组等，含 3 个 NM 工具）。
+- **无界面 MCP 分析服务（v3.73.0）** — 独立的 stdio MCP 服务器 `peakcan-mcp`（`net10.0`，
+  不依赖 WPF / PCAN SDK），向 Claude Code、Codex 等支持 MCP 的 agent 暴露 19 个工具
+  （14 个分析工具 + 5 个会话工具）。分析实现迁至 `PeakCan.Host.Analysis`，桌面与 headless
+  共用同一份代码。新增 `sample_signals_at`：给定信号键与绝对时间戳，返回 **last-at-or-before**
+  保持值、实际帧时间与 age；多 source 必须带 `.SourceId`、多通道必须显式 pin，绝不静默混采。
+  注册方式见 `docs/mcp-usage.md`（仓库不提交 MCP 配置，每台机器自行注册绝对路径）。
 - **网络管理（NM）分析（v3.67.0）** — 从 DBC 的 `MsgType=CANNM` / `NmAsrMessage` / 节点站地址
   读取项目约束；确定性引擎产出 episode、周期/相位、空档归因、唤醒突发、原始字节/位变化与
   共享 ID 抑制；DBC 缺项时通过补全对话框写入 `*.nmprofile.json`，能力门控返回
   `missing_inputs`；NM 面板（时间条 + 事件表 + 导出）与 `get_nm_profile` /
   `get_nm_overview` / `get_nm_events` 三个聊天工具。M1 不做接收端状态机裁决。
+  **多通道 trace**：面板顶部提供显式「通道」选择器（v3.73.0），选中后才分析；
+  单通道 trace 行为不变。不自动选通道、不按 NM 报文推断——跨通道不混算。
 - **NM 唤醒原因时间线 + 静默相位推断（v3.68.0）** — `*.nmreasons.json` 字典由
   `nmprofile.json` 的 `reasons_path` 显式引用，逐帧解码唤醒/保持唤醒原因；时间条新增原因行，
   事件表新增 `reason_change` 行，Markdown/CSV 导出带原因段。静默空档按 NM 超时、发送者归属
