@@ -434,11 +434,11 @@ public class TraceViewModelTests
         => new(id, name, Dlc: 8, Sender: "ECU1", Signals: signals,
                IsMultiplexed: false, MultiplexorSignalIndex: null);
 
-    private static PeakCan.Host.App.Services.DbcService NewDbc(
+    private static PeakCan.Host.Analysis.Dbc.DbcService NewDbc(
         PeakCan.HIL.Core.Dbc.DbcDocument doc)
     {
-        var service = new PeakCan.Host.App.Services.DbcService(
-            Microsoft.Extensions.Logging.Abstractions.NullLogger<PeakCan.Host.App.Services.DbcService>.Instance);
+        var service = new PeakCan.Host.Analysis.Dbc.DbcService(
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<PeakCan.Host.Analysis.Dbc.DbcService>.Instance);
         service.SetCurrentForTests(doc);
         return service;
     }

@@ -345,7 +345,7 @@ public sealed class AppShellDockShellTests
                 ? AppShellViewModelTests.NewAiConversationVm()
                 : null,
             TraceInstanceFactory = new PeakCan.Host.App.Services.Trace.TraceInstanceFactory(
-                new PeakCan.Host.App.Services.DbcService(NullLogger<PeakCan.Host.App.Services.DbcService>.Instance),
+                new PeakCan.Host.Analysis.Dbc.DbcService(NullLogger<PeakCan.Host.Analysis.Dbc.DbcService>.Instance),
                 secOcJoiner: null, hub, shellVm.TraceViewModel),
             // 4e-4：离线报告源生命周期测试需要壳与目录拿到同一个 LogAnalysis。
             UdsLogAnalysis = udsLogAnalysis,
@@ -431,7 +431,7 @@ public sealed class AppShellDockShellTests
             var registry = Substitute.For<ITraceSessionRegistry>();
             registry.Sources.Returns(Array.Empty<TraceSource>());
             var dbc = Substitute.For<DbcService>(NullLogger<DbcService>.Instance);
-            var nm = new NmAnalysisService(registry, session, dbc);
+            var nm = new NmAnalysisService(new PeakCan.Host.App.Services.Trace.SessionSourcesAdapter(registry, session), dbc);
             var toolContext = new TraceChatToolContext(session, registry, dbc, nm);
             TraceViewerViewModel? created = null;
             var shellVm = AppShellViewModelTests.NewVm(traceViewerFactory: () =>
@@ -694,7 +694,7 @@ public sealed class AppShellDockShellTests
             var registry = Substitute.For<ITraceSessionRegistry>();
             var dbc = Substitute.For<DbcService>(NullLogger<DbcService>.Instance);
             var toolContext = new TraceChatToolContext(
-                session, registry, dbc, new NmAnalysisService(registry, session, dbc));
+                session, registry, dbc, new NmAnalysisService(new PeakCan.Host.App.Services.Trace.SessionSourcesAdapter(registry, session), dbc));
             var shell = NewShellWithRealTraceViewer(
                 NewStore(), session: session, registry: registry, dbc: dbc,
                 toolContext: toolContext);

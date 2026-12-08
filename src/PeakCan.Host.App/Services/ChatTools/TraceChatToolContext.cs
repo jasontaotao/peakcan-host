@@ -63,6 +63,9 @@ public sealed class TraceChatToolContext : IChatToolContext, ITraceViewHostAcces
         if (ReferenceEquals(CurrentTraceViewHost, host)) CurrentTraceViewHost = null;
     }
 
+    /// <summary>桌面宿主永远有（或可以打开）TraceViewer 窗口。</summary>
+    public bool IsHeadless => false;
+
     /// <summary>当前宿主是否有 J1939 重组数据（无宿主为 false）。</summary>
     public bool HasJ1939Reassembly => CurrentTraceViewHost?.HasJ1939Reassembly ?? false;
 

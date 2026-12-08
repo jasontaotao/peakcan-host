@@ -32,7 +32,7 @@ public class TraceChatToolContextTests
         registry.Sources.Returns(Array.Empty<TraceSource>());
         var dbc = Substitute.For<DbcService>(
             Microsoft.Extensions.Logging.Abstractions.NullLogger<DbcService>.Instance);
-        var nm = new NmAnalysisService(registry, session, dbc);
+        var nm = new NmAnalysisService(new PeakCan.Host.App.Services.Trace.SessionSourcesAdapter(registry, session), dbc);
         return (new TraceChatToolContext(session, registry, dbc, nm), session, registry, nm);
     }
 

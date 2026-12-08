@@ -31,7 +31,7 @@ public class ChatSettingsFlowTests
         var registry = Substitute.For<ITraceSessionRegistry>();
         registry.Sources.Returns(Array.Empty<TraceSource>());
         var dbcService = Substitute.For<DbcService>(NullLogger<DbcService>.Instance);
-        var nm = new NmAnalysisService(registry, session, dbcService);
+        var nm = new NmAnalysisService(new PeakCan.Host.App.Services.Trace.SessionSourcesAdapter(registry, session), dbcService);
         var ctx = new TraceChatToolContext(session, registry, dbcService, nm);
         return new AiConversationViewModel(
             ctx, ctx, NullLogger<AiConversationViewModel>.Instance,

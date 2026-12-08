@@ -45,7 +45,7 @@ public partial class AppHostBuilder
             return new TransmitViewModel(
                 sp.GetRequiredService<PeakCan.Host.App.Services.Transmit.TransmitExecutor>(),
                 sp.GetRequiredService<PeakCan.Host.App.Services.Transmit.TransmitLibrary>(),
-                sp.GetRequiredService<PeakCan.Host.App.Services.DbcService>(),
+                sp.GetRequiredService<PeakCan.Host.Analysis.Dbc.DbcService>(),
                 sp.GetRequiredService<ILogger<TransmitViewModel>>(),
                 rejectedCountProvider);
         });

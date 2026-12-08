@@ -329,7 +329,7 @@ public class NmPanelFlowTests
     private static PeakCan.Host.App.ViewModels.AiConversationViewModel BuildAiConversation(
         ITraceSessionService session, ITraceSessionRegistry registry, DbcService dbcService)
     {
-        var nm = new PeakCan.Host.App.Services.Nm.NmAnalysisService(registry, session, dbcService);
+        var nm = new PeakCan.Host.Analysis.Nm.NmAnalysisService(new PeakCan.Host.App.Services.Trace.SessionSourcesAdapter(registry, session), dbcService);
         var ctx = new PeakCan.Host.App.Services.ChatTools.TraceChatToolContext(
             session, registry, dbcService, nm);
         return new PeakCan.Host.App.ViewModels.AiConversationViewModel(

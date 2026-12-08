@@ -71,8 +71,8 @@ public class EvidenceLocatorTests
         }
         else
         {
-            var service = new PeakCan.Host.App.Services.DbcService(
-                Microsoft.Extensions.Logging.Abstractions.NullLogger<PeakCan.Host.App.Services.DbcService>.Instance);
+            var service = new PeakCan.Host.Analysis.Dbc.DbcService(
+                Microsoft.Extensions.Logging.Abstractions.NullLogger<PeakCan.Host.Analysis.Dbc.DbcService>.Instance);
             service.SetCurrentForTests(dbc);
             trace = new TraceViewModel(service);
         }

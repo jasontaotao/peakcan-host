@@ -250,7 +250,7 @@ public partial class TraceViewerView : UserControl
         var pickerVm = new DbcTreePickerViewModel(doc);
         var dialog = new DbcTreePickerWindow(pickerVm) { Owner = Window.GetWindow(this) };
         if (dialog.ShowDialog() != true) return;
-        var added = new List<PeakCan.Host.App.ViewModels.WatchedSignalRow>();
+        var added = new List<PeakCan.Host.Analysis.ViewModels.WatchedSignalRow>();
         foreach (var (canId, signalName) in dialog.SelectedSignals)
             added.Add(vm.AddToWatchForPicker(canId, signalName, ""));
         // Finalize after the AddToWatch burst settles: drop the

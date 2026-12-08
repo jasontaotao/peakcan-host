@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\PeakCan.Host.Mcp\PeakCan.Host.Mcp.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio" />
+    <PackageReference Include="FluentAssertions" />
+    <PackageReference Include="NSubstitute" />
+    <PackageReference Include="NetArchTest.Rules" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="..\PeakCan.Host.App.Tests\Fixtures\Can\Logging.asc"
+             Link="Fixtures\Can\Logging.asc" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\PeakCan.Host.App.Tests\Fixtures\Can\gbt27930-charge-hiccup-1.3s.asc"
+             Link="Fixtures\Can\gbt27930-charge-hiccup-1.3s.asc" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\PeakCan.Host.App.Tests\Fixtures\Can\pure_electric_v4.6.dbc"
+             Link="Fixtures\Can\pure_electric_v4.6.dbc" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\PeakCan.Host.Core.Tests\TestData\Nm\nm16.blf"
+             Link="Fixtures\Blf\nm16.blf" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\PeakCan.Host.Core.Tests\TestData\Nm\bms.dbc"
+             Link="Fixtures\Blf\bms.dbc" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

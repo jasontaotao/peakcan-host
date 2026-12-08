@@ -20,7 +20,7 @@ namespace PeakCan.Host.App.Composition;
 /// <para>
 /// 结构镜像 <see cref="J1939TpSinkAdapter"/>（App 层桥接 Core 层，Core 不感知 UI）：订阅/退订随宿主
 /// （<see cref="IHostedService"/>，经 <c>AddHostedService</c> 注册）。只订阅 DI singleton（在线层）；
-/// <see cref="Services.J1939.J1939ReassemblyService"/> 自建的 OfflineMode 临时层不在订阅范围。
+/// <see cref="PeakCan.Host.Analysis.J1939.J1939ReassemblyService"/> 自建的 OfflineMode 临时层不在订阅范围。
 /// </para>
 /// <para>
 /// <b>读线程契约</b>：<see cref="OnSessionEvent"/> 只做锁内缓冲，绝不抛回 <c>ProcessFrame</c>；

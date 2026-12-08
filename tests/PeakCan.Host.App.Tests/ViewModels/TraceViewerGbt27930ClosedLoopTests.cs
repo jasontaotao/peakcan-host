@@ -143,7 +143,7 @@ public class TraceViewerGbt27930ClosedLoopTests
             new TraceSessionLibrary(
                 Path.Combine(Path.GetTempPath(), $"tmtrace-gbt-{Guid.NewGuid():N}.tmtrace"),
                 NullLogger<TraceSessionLibrary>.Instance),
-            j1939Reassembly: new PeakCan.Host.App.Services.J1939.J1939ReassemblyService());
+            j1939Reassembly: new PeakCan.Host.Analysis.J1939.J1939ReassemblyService());
         vm.MasterSourceId = source.SourceId;
         return (vm, source.SourceId);
     }

@@ -246,7 +246,7 @@ public sealed partial class TraceViewerViewModel : ObservableObject, IDisposable
         J1939ReassemblyService? j1939Reassembly = null,
         // NM 分析已抽成单例服务（AI 对话是单例，不能挂在 transient 窗口 VM 上）。
         // 生产 DI 注入同一实例；测试不注入时用本地实例兜底，保证既有构造签名不变。
-        PeakCan.Host.App.Services.Nm.NmAnalysisService? nmAnalysis = null,
+        PeakCan.Host.Analysis.Nm.NmAnalysisService? nmAnalysis = null,
         // 单例 AI 对话 VM（子 spec §5）：TraceViewer 的 AI 页与独立 ai 视图共享同一实例。
         // 生产 DI 注入；测试不注入时窗口侧聊天转发层退化为空（既有测试不依赖它）。
         AiConversationViewModel? aiConversation = null,
@@ -286,8 +286,9 @@ public sealed partial class TraceViewerViewModel : ObservableObject, IDisposable
         _j1939Reassembly = j1939Reassembly ?? new J1939ReassemblyService();
         // NM 分析服务：生产 DI 注入单例（与 TraceChatToolContext 共享同一份缓存与
         // profile 选择）；测试不注入时建本地实例，行为与迁移前一致（每 VM 一份缓存）。
-        _nmAnalysis = nmAnalysis ?? new PeakCan.Host.App.Services.Nm.NmAnalysisService(
-            _registry, _session, _dbcService);
+        _nmAnalysis = nmAnalysis ?? new PeakCan.Host.Analysis.Nm.NmAnalysisService(
+            new PeakCan.Host.App.Services.Trace.SessionSourcesAdapter(_registry, _session),
+            _dbcService);
         // 单例对话 VM：生产 DI 注入同一实例（与 ai 视图共享）；测试不注入 → null，
         // 窗口侧转发层退化为空集合，既有 ChatFlow/ChatSettings 测试走独立构造路径。
         _ai = aiConversation;

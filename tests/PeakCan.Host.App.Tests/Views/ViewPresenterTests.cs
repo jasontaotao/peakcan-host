@@ -158,8 +158,8 @@ public sealed class ViewPresenterTests
             TraceInstanceHub = hub,
             AiConversationViewModel = AppShellViewModelTests.NewAiConversationVm(),
             TraceInstanceFactory = new PeakCan.Host.App.Services.Trace.TraceInstanceFactory(
-                new PeakCan.Host.App.Services.DbcService(
-                    NullLogger<PeakCan.Host.App.Services.DbcService>.Instance),
+                new PeakCan.Host.Analysis.Dbc.DbcService(
+                    NullLogger<PeakCan.Host.Analysis.Dbc.DbcService>.Instance),
                 secOcJoiner: null, hub, vm.TraceViewModel),
         };
     }

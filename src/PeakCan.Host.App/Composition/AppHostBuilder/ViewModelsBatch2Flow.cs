@@ -52,12 +52,12 @@ public partial class AppHostBuilder
             hasher: sp.GetRequiredService<PeakCan.Host.Core.Services.IAscContentHasher>(),
             locator: sp.GetRequiredService<PeakCan.Host.Core.Services.IAscLocator>(),
             builder: sp.GetRequiredService<PeakCan.Host.App.Services.Trace.TraceSessionSnapshotBuilder>(),
-            j1939Reassembly: sp.GetRequiredService<PeakCan.Host.App.Services.J1939.J1939ReassemblyService>(),
+            j1939Reassembly: sp.GetRequiredService<PeakCan.Host.Analysis.J1939.J1939ReassemblyService>(),
             // ---- 4e-1：单例对话 / 工具上下文 / NM 分析 ----
             // 窗口级副作用：AI 页绑定与工具宿主都靠这三个实例，漏传即静默失效。
             aiConversation: sp.GetRequiredService<AiConversationViewModel>(),
             chatToolContext: sp.GetRequiredService<PeakCan.Host.App.Services.ChatTools.TraceChatToolContext>(),
-            nmAnalysis: sp.GetRequiredService<PeakCan.Host.App.Services.Nm.NmAnalysisService>());
+            nmAnalysis: sp.GetRequiredService<PeakCan.Host.Analysis.Nm.NmAnalysisService>());
 
     // Flow E: ViewModels batch 2 (v3.0 MINOR Task 7 + v3.2.0 MINOR + v3.5.0 MINOR + v3.6.0 MINOR + v3.6.4 PATCH + v3.7.0 MINOR + v3.10.0 MINOR + v3.11.0 MINOR + v0.8.0 + v3.0.8 + v1.2.12 PATCH Item 6 + earlier).
     // Extracted from Build() verbatim per W11 D5.
@@ -149,10 +149,14 @@ public partial class AppHostBuilder
         // Task 12 (J1939 L2): offline reassembly service backing the Trace
         // Viewer "J1939 重组" panel. Stateless per-call Reassemble → singleton;
         // resolved into the transient TraceViewerViewModel ctor below.
-        services.AddSingleton<PeakCan.Host.App.Services.J1939.J1939ReassemblyService>();
+        services.AddSingleton<PeakCan.Host.Analysis.J1939.J1939ReassemblyService>();
         // 4e-1：NM 分析抽成单例（AI 对话是单例，不能挂在 transient 窗口 VM 上）。
         // 窗口 VM 与 TraceChatToolContext 共享同一份缓存与 profile 选择。
-        services.AddSingleton<PeakCan.Host.App.Services.Nm.NmAnalysisService>();
+        // NM 分析只依赖 Analysis 层的 ISessionSources；桌面端由 adapter 收敛
+        // registry + session 两个 App 服务。
+        services.AddSingleton<PeakCan.Host.Analysis.Session.ISessionSources,
+                              PeakCan.Host.App.Services.Trace.SessionSourcesAdapter>();
+        services.AddSingleton<PeakCan.Host.Analysis.Nm.NmAnalysisService>();
         // 4e-1：单例工具上下文。对话 VM 用它跑 22 个工具；TraceViewer 窗口把自己
         // 注册成它的宿主（窗口级副作用），关窗后工具降级但集合操作仍可用。
         services.AddSingleton<PeakCan.Host.App.Services.ChatTools.TraceChatToolContext>(sp =>
@@ -160,7 +164,7 @@ public partial class AppHostBuilder
                 sp.GetRequiredService<PeakCan.Host.App.Services.Trace.ITraceSessionService>(),
                 sp.GetRequiredService<PeakCan.Host.App.Services.Trace.ITraceSessionRegistry>(),
                 sp.GetRequiredService<DbcService>(),
-                sp.GetRequiredService<PeakCan.Host.App.Services.Nm.NmAnalysisService>()));
+                sp.GetRequiredService<PeakCan.Host.Analysis.Nm.NmAnalysisService>()));
         // 4e-1：单例对话 VM（TraceViewer 的 AI 页与 ai 视图共享）。
         services.AddSingleton<AiConversationViewModel>(sp =>
         {

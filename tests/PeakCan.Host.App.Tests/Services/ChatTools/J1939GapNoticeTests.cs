@@ -87,6 +87,20 @@ public sealed class J1939GapNoticeTests
         AssertNote(await Overview(ctx), expected: false);
     }
 
+    [Fact]
+    public async Task Overview_In_Headless_Session_Uses_Headless_Wording()
+    {
+        var ctx = Context(TpFrame());
+        ctx.IsHeadless = true;
+
+        var json = await Overview(ctx);
+
+        var note = json["note"]!.GetValue<string>();
+        note.Should().Contain("headless");
+        note.Should().NotContain("打开 TraceViewer",
+            "headless 会话没有窗口，不能让 agent 去执行不存在的操作");
+    }
+
     // ---- search_signal_trace ----
 
     private static async Task<JsonObject> Trace(FakeChatToolContext ctx)

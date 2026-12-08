@@ -79,6 +79,22 @@ public class SearchSignalTraceToolTests
         JsonNode.Parse(result)!["error"]!.GetValue<string>().Should().Be("anchor not set");
     }
 
+    [Theory]
+    [InlineData("green_anchor")]
+    [InlineData("blue_anchor")]
+    public async Task Returns_Headless_Error_For_Anchor_Window_Ref(string windowRef)
+    {
+        var ctx = MakeContextWithFrames();
+        ctx.IsHeadless = true;
+        var tool = new SearchSignalTraceTool(ctx, NullLogger<SearchSignalTraceTool>.Instance);
+        var result = await tool.ExecuteAsync(
+            $$"""{"signal_keys":["0x182.BatteryVoltage"],"t_start":0,"t_end":4,"window_ref":"{{windowRef}}"}""",
+            CancellationToken.None);
+        var json = JsonNode.Parse(result)!.AsObject();
+        json["error"]!.GetValue<string>().Should().Be("headless 会话没有锚点");
+        json["hint"]!.GetValue<string>().Should().Contain("absolute");
+    }
+
     [Fact]
     public async Task Returns_Error_When_No_Dbc()
     {

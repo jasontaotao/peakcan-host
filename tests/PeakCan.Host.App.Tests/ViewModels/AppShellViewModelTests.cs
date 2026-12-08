@@ -68,7 +68,7 @@ public class AppShellViewModelTests
 {
     /// <summary>
     /// Hand-rolled <see cref="DbcService"/> stub. The real
-    /// <see cref="Services.DbcService.LoadAsync"/> reads a file off disk,
+    /// <see cref="PeakCan.Host.Analysis.Dbc.DbcService.LoadAsync"/> reads a file off disk,
     /// which is fine for AppShellViewModelTests because we never call it
     /// — the shell only navigates into the DBC view, it does not load
     /// the file. The stub keeps the test hermetic.
@@ -146,7 +146,7 @@ public class AppShellViewModelTests
         var registry = NSubstitute.Substitute.For<ITraceSessionRegistry>();
         registry.Sources.Returns(Array.Empty<TraceSource>());
         var dbc = NSubstitute.Substitute.For<DbcService>(NullLogger<DbcService>.Instance);
-        var nm = new PeakCan.Host.App.Services.Nm.NmAnalysisService(registry, session, dbc);
+        var nm = new PeakCan.Host.Analysis.Nm.NmAnalysisService(new PeakCan.Host.App.Services.Trace.SessionSourcesAdapter(registry, session), dbc);
         var ctx = new PeakCan.Host.App.Services.ChatTools.TraceChatToolContext(session, registry, dbc, nm);
         return new AiConversationViewModel(ctx, ctx, NullLogger<AiConversationViewModel>.Instance);
     }
