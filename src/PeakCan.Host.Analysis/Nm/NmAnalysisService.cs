@@ -279,10 +279,10 @@ public sealed class NmAnalysisService
     /// </summary>
     public IReadOnlyList<ushort> GetChannels(string? sourceId = null)
     {
-        var resolved = string.IsNullOrEmpty(sourceId) ? _session.MasterSourceId : sourceId;
+        var resolved = string.IsNullOrEmpty(sourceId) ? _sources.MasterSourceId : sourceId;
         if (string.IsNullOrEmpty(resolved)) return Array.Empty<ushort>();
 
-        var service = _registry.GetService(resolved);
+        var service = _sources.GetService(resolved);
         if (service is null) return Array.Empty<ushort>();
 
         return service.LoadedFrames
