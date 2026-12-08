@@ -167,4 +167,117 @@ public sealed class WorkspaceDirtyExitTests
         File.Exists(fixture.Path).Should().BeFalse();
         coordinator.State.Should().Be(WorkspaceOperation.Idle);
     }
+
+    // ---------- 未命名工作区关闭保存：必须先问路径 ----------
+    //
+    // 症状（用户报告）：未命名工作区关窗 → 三向提示点「是」→ 窗口关了，
+    // 什么都没写盘，下次打开一切照旧。
+    // 根因：普通关闭路径直接调 SaveCore，而 SaveCore 在 CurrentPath 为 null 时
+    // 只返回 InvalidPath、不弹另存为对话框（那是启动关闭路径独有的兜底）。
+
+    [Fact]
+    public void Save_Choice_On_Untitled_Asks_For_Path_And_Writes()
+    {
+        var fixture = TestWorkspaceCoordinatorFixture.WithUntitledSession();
+        fixture.Session.CurrentPath.Should().BeNull("夹具前提：未命名会话");
+        var coordinator = fixture.Coordinator.WithClosePrompt(
+            new ScriptedClosePrompt(WorkspaceCloseChoice.Save));
+
+        var asked = 0;
+        var decision = coordinator.HandleClosing(null, new WorkspaceClosingHooks(
+            () => true, () => true, () => { },
+            ChooseSavePath: _ => { asked++; return fixture.Path; }));
+
+        decision.Should().Be(WorkspaceClosingDecision.Exit);
+        asked.Should().Be(1, "未命名工作区点「是」必须先问另存路径，否则 SaveCore 只会失败");
+        File.Exists(fixture.Path).Should().BeTrue("用户点「是」就必须真的写盘");
+        fixture.Session.CurrentPath.Should().Be(fixture.Path, "另存成功后会话身份接管新路径");
+        fixture.Session.IsDirty.Should().BeFalse();
+    }
+
+    [Fact]
+    public void Save_Choice_On_Untitled_Cancelled_Path_Keeps_Window_Open()
+    {
+        var fixture = TestWorkspaceCoordinatorFixture.WithUntitledSession();
+        var coordinator = fixture.Coordinator.WithClosePrompt(
+            new ScriptedClosePrompt(WorkspaceCloseChoice.Save));
+
+        var asked = 0;
+        var decision = coordinator.HandleClosing(null, new WorkspaceClosingHooks(
+            () => true, () => true, () => { },
+            ChooseSavePath: _ => { asked++; return null; }));
+
+        decision.Should().Be(WorkspaceClosingDecision.Stay,
+            "在另存为对话框里取消 = 取消关闭，不能悄悄退出");
+        asked.Should().Be(1, "必须真的弹过路径选择器——不弹就直接 Stay 是假通过");
+        coordinator.State.Should().Be(WorkspaceOperation.Idle);
+        fixture.Session.IsDirty.Should().BeTrue();
+        File.Exists(fixture.Path).Should().BeFalse();
+    }
+
+    [Fact]
+    public void Save_Choice_On_Untitled_Does_Not_Ask_Path_When_Already_Named()
+    {
+        var fixture = TestWorkspaceCoordinatorFixture.WithWritableTarget();
+        fixture.Session.MarkDirty();
+        var coordinator = fixture.Coordinator.WithClosePrompt(
+            new ScriptedClosePrompt(WorkspaceCloseChoice.Save));
+
+        var asked = 0;
+        coordinator.HandleClosing(null, new WorkspaceClosingHooks(
+            () => true, () => true, () => { },
+            ChooseSavePath: _ => { asked++; return null; }))
+            .Should().Be(WorkspaceClosingDecision.Exit);
+
+        asked.Should().Be(0, "已有身份时不得无谓弹另存为对话框");
+        File.Exists(fixture.Path).Should().BeTrue();
+    }
+
+    [Fact]
+    public void Save_Choice_On_Untitled_SaveAs_Failure_Keeps_Window_Open()
+    {
+        var fixture = TestWorkspaceCoordinatorFixture.WithUntitledSession();
+        // 目标被目录占用 → 写盘必失败。
+        Directory.CreateDirectory(fixture.Path);
+        var coordinator = fixture.Coordinator.WithClosePrompt(
+            new ScriptedClosePrompt(WorkspaceCloseChoice.Save));
+
+        WorkspaceSaveResult? reported = null;
+        var asked = 0;
+        var decision = coordinator.HandleClosing(
+            null,
+            new WorkspaceClosingHooks(
+                () => true, () => true, () => { },
+                ChooseSavePath: _ => { asked++; return fixture.Path; }),
+            onSaveFailure: failure => reported = failure);
+
+        decision.Should().Be(WorkspaceClosingDecision.Stay, "保存失败不能关闭窗口");
+        asked.Should().Be(1, "必须先问路径再尝试写盘");
+        reported.Should().NotBeNull("失败必须上报给壳，否则用户看到「点了没反应」");
+        reported!.Ok.Should().BeFalse();
+        // 失败必须来自真实写盘尝试，不能是 SaveCore 的未命名兜底
+        // （那个兜底连磁盘都不碰，正是「点了没反应」的根因）。
+        (reported.Message ?? "").Should().NotContain("尚未命名",
+            "失败必须来自真实写盘尝试，而不是「未命名所以不写」的兜底");
+        coordinator.State.Should().Be(WorkspaceOperation.Idle);
+        fixture.Session.IsDirty.Should().BeTrue();
+    }
+
+    [Fact]
+    public void Save_Choice_On_Untitled_Throwing_Chooser_Cancels_Close()
+    {
+        var fixture = TestWorkspaceCoordinatorFixture.WithUntitledSession();
+        var coordinator = fixture.Coordinator.WithClosePrompt(
+            new ScriptedClosePrompt(WorkspaceCloseChoice.Save));
+
+        var asked = 0;
+        var decision = coordinator.HandleClosing(null, new WorkspaceClosingHooks(
+            () => true, () => true, () => { },
+            ChooseSavePath: _ => { asked++; throw new IOException("dialog boom"); }));
+
+        decision.Should().Be(WorkspaceClosingDecision.Stay);
+        asked.Should().Be(1, "异常路径也必须真的走到了路径选择器");
+        coordinator.State.Should().Be(WorkspaceOperation.Idle, "异常也不得悬挂 attempt");
+        File.Exists(fixture.Path).Should().BeFalse();
+    }
 }

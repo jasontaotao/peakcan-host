@@ -3199,6 +3199,17 @@ public sealed class WorkspaceCoordinatorTests
                 Arg.Any<CancellationToken>())
             .Returns(_ => StagedWithBinding(
                 WorkspaceSourceDomain.TraceViewer, persisted, "runtime-a", "traceviewer"));
+        // 同步 SaveAsCore 与 SaveAsCoreAsync 同口径：有恢复宿主时必须先捕获 live 源
+        // 投影。真实 host 会返回当前已加载的源（WorkspaceRecoveryHost.cs:553）；
+        // Substitute 默认给空列表，会让投影把 resources/bindings 清空——那不是生产
+        // 行为，只是夹具失真。
+        fixture.Host.CaptureLiveSourcesAsync(Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult<IReadOnlyList<WorkspaceLiveSource>>(
+            [
+                new WorkspaceLiveSource(
+                    WorkspaceSourceDomain.TraceViewer, "traceviewer", "runtime-a",
+                    null, fingerprint, 0, "a.asc", null, ascPath, "r1"),
+            ]));
 
         var opened = await fixture.Coordinator.OpenAsync(fixture.WorkspacePath, null);
         opened.Ok.Should().BeTrue(opened.Message);
@@ -3217,6 +3228,60 @@ public sealed class WorkspaceCoordinatorTests
             "a.asc", "SaveAs 必须按新位置重写资源路径");
         reloaded.SessionBindings.Single()!["persistedSourceId"]!.GetValue<string>()
             .Should().Be(persisted);
+    }
+
+    /// <summary>
+    /// 同步 <see cref="WorkspaceCoordinator.SaveAsCore"/> 必须先捕获 live 源投影。
+    /// <para>
+    /// 关闭保存（未命名工作区点「是」→ 选路径）走的正是这条同步路径。同步 SaveAs
+    /// 曾经不捕获投影，而异步版会——于是未命名工作区里刚打开的 trace 源在退出时
+    /// 根本没进文件，下次打开「源没了」。
+    /// </para>
+    /// <para>
+    /// 这条用例让原文档<b>不含任何</b>资源/绑定，只有 host 报告一个 live 源：不捕获
+    /// 就必然写不出 resources[]，能真正区分修复前后。若沿用「原文档已有该资源」的
+    /// 夹具，即使不捕获也会从底座抄一份，测试假绿。
+    /// </para>
+    /// </summary>
+    [Fact]
+    public async Task SaveAsCore_Projects_Live_Sources_Missing_From_Original()
+    {
+        var fixture = NewCoordinatorWithRecovery();
+        var ascPath = Path.Combine(fixture.WorkspaceDirectory, "fresh.asc");
+        File.WriteAllText(ascPath, "payload");
+        var fingerprint = await new Sha256WorkspaceContentHasher().ComputeAsync(ascPath);
+
+        // 无标题工作区：没有可抄的底座，资源只能来自 live 投影。
+        var document = WorkspaceStartupDocuments.OneRawBinding() with
+        {
+            Resources = new JsonArray(),
+            SessionBindings = new JsonArray(),
+        };
+        fixture.Store.Save(document, fixture.WorkspacePath).Ok.Should().BeTrue();
+        fixture.Shell.Views.Add(new WorkspaceLiveView(
+            "traceviewer", "traceviewer", ViewInstanceState.Visible));
+        fixture.Shell.Capture = TraceViewerLayout;
+        fixture.Host.CaptureLiveSourcesAsync(Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult<IReadOnlyList<WorkspaceLiveSource>>(
+            [
+                new WorkspaceLiveSource(
+                    WorkspaceSourceDomain.TraceViewer, "traceviewer", "runtime-new",
+                    null, fingerprint, 0, "fresh.asc", null, ascPath),
+            ]));
+
+        var opened = await fixture.Coordinator.OpenAsync(fixture.WorkspacePath, null);
+        opened.Ok.Should().BeTrue(opened.Message);
+
+        var target = Path.Combine(
+            Directory.CreateTempSubdirectory().FullName, "ws-as-live.pcworkspace.json");
+        var saved = fixture.Coordinator.SaveAsCore(target);
+
+        saved.Ok.Should().BeTrue(saved.Message);
+        var reloaded = new WorkspaceStore(new WorkspaceFileStore()).Load(target).Document!;
+        reloaded.Resources.Should().ContainSingle(
+            "同步 SaveAs 必须捕获 live 源；不捕获则关闭保存会把刚打开的源丢在文件外");
+        reloaded.SessionBindings.Should().ContainSingle(
+            "binding 必须与资源一起写出，否则重开时源无处挂载");
     }
 
     [Fact]

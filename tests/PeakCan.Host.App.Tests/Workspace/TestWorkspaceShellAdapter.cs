@@ -211,6 +211,33 @@ internal sealed class TestWorkspaceCoordinatorFixture
         return new TestWorkspaceCoordinatorFixture(coordinator, session, shell, path, codecs);
     }
 
+    /// <summary>
+    /// 未命名会话（无标题 / 部分切换之后）：<see cref="WorkspaceSession.CurrentPath"/> 为 null
+    /// 且已脏。关闭保存必须先问路径，否则 <c>SaveCore</c> 只会返回 InvalidPath。
+    /// <see cref="Path"/> 是「用户之后会选的另存为目标」，此时文件还不存在。
+    /// </summary>
+    public static TestWorkspaceCoordinatorFixture WithUntitledSession()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        var path = System.IO.Path.Combine(directory.FullName, "untitled.pcworkspace.json");
+        var session = new WorkspaceSession();
+        session.BeginPartialSwitch();   // CurrentPath = null, IsDirty = true
+        var shell = new TestWorkspaceShellAdapter();
+        var codecs = new WorkspaceViewStateCodecRegistry();
+        var store = new WorkspaceStore(new WorkspaceFileStore());
+        var coordinator = new WorkspaceCoordinator(
+            store,
+            new ImmediateLoader(store),
+            new WorkspaceViewRegistry(),
+            codecs,
+            session,
+            shell,
+            new AlwaysSavePrompt(),
+            new RecordingRecent(),
+            NullLogger<WorkspaceCoordinator>.Instance);
+        return new TestWorkspaceCoordinatorFixture(coordinator, session, shell, path, codecs);
+    }
+
     /// <summary>trace 视图配一个 Capture 时推进会话代数的 codec：模拟保存期间用户继续编辑。</summary>
     public static TestWorkspaceCoordinatorFixture WithCodecThatMarksDirty()
     {

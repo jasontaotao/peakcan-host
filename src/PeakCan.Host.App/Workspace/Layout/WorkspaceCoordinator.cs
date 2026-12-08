@@ -220,8 +220,9 @@ public sealed record WorkspaceResetResult(
 /// <summary>
 /// 关闭流程的既有确认与收尾钩子：退出风险确认、脚本草稿刷写、不可取消的
 /// best-effort 最终写入（HIL 状态/窗口几何等由组合根注入）。
-/// <see cref="ChooseSavePath"/> 只在启动关闭保存时真未命名（既无会话路径也无启动路径）
-/// 才被调用；返回 null 表示用户取消。
+/// <see cref="ChooseSavePath"/> 在关闭保存时真未命名（<c>WorkspaceSession.CurrentPath</c>
+/// 为 null：无标题工作区 / 部分切换之后）才被调用，启动关闭与普通关闭两条路径同口径；
+/// 返回 null 表示用户取消。
 /// </summary>
 public sealed record WorkspaceClosingHooks(
     Func<bool> ConfirmExitRisks,
@@ -578,6 +579,47 @@ public sealed class WorkspaceCoordinator
         State = WorkspaceOperation.Saving;
         try
         {
+            // 与 SaveAsCoreAsync 同口径：有恢复宿主时必须先捕获 live 源投影，否则
+            // 刚加载/卸载的 Trace/Replay 源会随这次另存丢失。关闭保存（未命名工作区
+            // 点「是」→ 选路径）走的正是这条同步路径，漏捕获就等于把源丢在文件外。
+            // 基准用 ResourceRebaseBasePath：此时 _session.CurrentPath 可能为 null，
+            // 直接传它会让 CaptureLiveProjectionAsync 提前 return。
+            if (_recoveryHost is not null)
+            {
+                try
+                {
+                    // WPF 关闭发生在 UI 线程；CaptureLiveProjectionAsync 内部全部
+                    // ConfigureAwait(false)，GetResult 不会与 dispatcher 互等。
+                    CaptureLiveProjectionAsync(ResourceRebaseBasePath(newPath), CancellationToken.None)
+                        .GetAwaiter().GetResult();
+                }
+                catch (OperationCanceledException)
+                {
+                    ClearCapturedProjection();
+                    return new WorkspaceSaveAsResult(false, null, "cancelled", [], null);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
+                    or InvalidOperationException or ArgumentException or NotSupportedException)
+                {
+                    _logger.LogWarning(ex, "workspace live projection capture failed during sync save-as");
+                    ClearCapturedProjection();
+                    return new WorkspaceSaveAsResult(
+                        false, WorkspaceSaveError.CaptureFailed, ex.Message, [], null);
+                }
+
+                try
+                {
+                    var result = SaveAsCoreCore(newPath, closingToken);
+                    if (!result.Ok) ClearCapturedProjection();
+                    return result;
+                }
+                catch
+                {
+                    ClearCapturedProjection();
+                    throw;
+                }
+            }
+
             return SaveAsCoreCore(newPath, closingToken);
         }
         finally
@@ -1042,7 +1084,61 @@ public sealed class WorkspaceCoordinator
 
             if (choice == WorkspaceCloseChoice.Save)
             {
-                var saved = SaveCore(attempt.Token);
+                WorkspaceSaveResult saved;
+                // 未命名工作区（无标题 / 部分切换后）没有 CurrentPath，SaveCore 只会
+                // 返回 InvalidPath。这里必须像启动关闭路径那样先问路径，否则用户点
+                // 「是」之后窗口直接关掉、什么都没存，下次打开一切照旧——正是被报告
+                // 的症状。SaveCore 自身不弹对话框，它只负责写盘。
+                if (_session.CurrentPath is null)
+                {
+                    string? chosenPath;
+                    try
+                    {
+                        chosenPath = hooks.ChooseSavePath?.Invoke(owner);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogWarning(ex, "close save-path chooser failed; cancelling close");
+                        EndClosingAttempt(attempt);
+                        return WorkspaceClosingDecision.Stay;
+                    }
+
+                    if (string.IsNullOrWhiteSpace(chosenPath))
+                    {
+                        // 用户在另存为对话框里取消：等同于选择取消关闭。
+                        EndClosingAttempt(attempt);
+                        return WorkspaceClosingDecision.Stay;
+                    }
+
+                    try
+                    {
+                        saved = SaveAsResultAsSave(SaveAsCore(chosenPath, attempt.Token));
+                    }
+                    catch (Exception ex)
+                    {
+                        // 保存管线内部异常（布局解析、事件订阅者抛错等）不得冒泡出
+                        // HandleClosing：attempt 会悬挂在 Closing，此后每次关窗都在
+                        // _closingAttempt 守卫处被静默拒绝，应用进入「关不掉也存不了」
+                        // 的终态。按失败处理并留在窗口内。
+                        _logger.LogError(ex, "workspace close save-as threw; cancelling close");
+                        saved = new WorkspaceSaveResult(
+                            false, WorkspaceSaveError.IoError, ex.Message, []);
+                    }
+                }
+                else
+                {
+                    try
+                    {
+                        saved = SaveCore(attempt.Token);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogError(ex, "workspace close save threw; cancelling close");
+                        saved = new WorkspaceSaveResult(
+                            false, WorkspaceSaveError.IoError, ex.Message, []);
+                    }
+                }
+
                 if (!saved.Ok)
                 {
                     // 保存失败必须让壳拿到结构化结果（状态栏错误码 + store 诊断）；
