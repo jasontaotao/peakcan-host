@@ -29,7 +29,7 @@ public class NmAnalysisServiceTests
         var session = Substitute.For<ITraceSessionService>();
         var dbc = Substitute.For<DbcService>(
             Microsoft.Extensions.Logging.Abstractions.NullLogger<DbcService>.Instance);
-        return (new NmAnalysisService(registry, session, dbc), registry, session);
+        return (new NmAnalysisService(new PeakCan.Host.App.Services.Trace.SessionSourcesAdapter(registry, session), dbc), registry, session);
     }
 
     [Fact]

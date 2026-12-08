@@ -76,3 +76,7 @@ full-trx/
 .claude/worktrees/
 .superpowers/brainstorm/
 .superpowers/reviews/
+
+# MCP client config: each machine registers the server with its own absolute
+# exe path, so this file is per-machine, never committed.
+.mcp.json

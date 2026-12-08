@@ -39,7 +39,7 @@ public class NmHandoffTests
     private static AiConversationViewModel BuildAi(
         ITraceSessionService session, ITraceSessionRegistry registry, DbcService dbc)
     {
-        var nm = new PeakCan.Host.App.Services.Nm.NmAnalysisService(registry, session, dbc);
+        var nm = new PeakCan.Host.Analysis.Nm.NmAnalysisService(new PeakCan.Host.App.Services.Trace.SessionSourcesAdapter(registry, session), dbc);
         var ctx = new TraceChatToolContext(session, registry, dbc, nm);
         return new AiConversationViewModel(ctx, ctx, NullLogger<AiConversationViewModel>.Instance);
     }

@@ -13,6 +13,8 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Web.WebView2.Core;
 using NSubstitute;
 using PeakCan.HIL.Core.Dbc;
+using PeakCan.Host.Analysis.Dbc;
+using PeakCan.Host.Analysis.ViewModels;
 using PeakCan.Host.App.Services;
 using PeakCan.Host.App.Services.Scripting;
 using PeakCan.Host.App.Services.Trace;

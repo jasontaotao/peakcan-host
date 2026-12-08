@@ -43,7 +43,7 @@ public class AiDualHostTests
         var registry = Substitute.For<ITraceSessionRegistry>();
         registry.Sources.Returns(Array.Empty<TraceSource>());
         var dbc = Substitute.For<DbcService>(NullLogger<DbcService>.Instance);
-        var nm = new NmAnalysisService(registry, session, dbc);
+        var nm = new NmAnalysisService(new PeakCan.Host.App.Services.Trace.SessionSourcesAdapter(registry, session), dbc);
         var ctx = new TraceChatToolContext(session, registry, dbc, nm);
         var ai = new AiConversationViewModel(ctx, ctx, NullLogger<AiConversationViewModel>.Instance);
         return new Fixture(ai, ctx, session, registry, dbc);

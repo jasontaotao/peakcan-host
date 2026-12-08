@@ -1,6 +1,7 @@
 using System;
 using System.Globalization;
 using System.Windows.Data;
+using PeakCan.Host.Analysis.ViewModels;
 
 namespace PeakCan.Host.App.Composition.Converters;
 
@@ -14,7 +15,7 @@ namespace PeakCan.Host.App.Composition.Converters;
 [ValueConversion(typeof(double), typeof(string))]
 public sealed class DoubleNanToStringConverter : IValueConverter
 {
-    public const string Placeholder = "—";
+    public const string Placeholder = SignalDisplayConstants.Placeholder;
 
     public object? Convert(object? value, Type targetType, object? parameter, CultureInfo culture)
     {
