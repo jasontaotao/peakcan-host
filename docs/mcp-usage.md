@@ -13,34 +13,47 @@ dotnet build src/PeakCan.Host.Mcp/PeakCan.Host.Mcp.csproj
 - 目标框架 `net10.0`，不依赖 WPF / PCAN SDK。
 - 企业标准 profile（`profiles/base/`、`profiles/oem/`）会随构建复制到输出目录的 `profiles/` 下。
 
-## 2. `.mcp.json` 配置
+## 2. 注册到客户端（每台机器各配一次）
 
-仓库根目录的 `.mcp.json` 是示例配置：
+**仓库不提供 MCP 配置文件**：exe 的绝对路径因机器而异，提交进仓库的配置必然对别人无效。每台机器自己注册一次，配置只存在本机。
 
-```json
-{
-  "mcpServers": {
-    "peakcan": {
-      "command": "${PEAKCAN_MCP_EXE}",
-      "args": []
-    }
-  }
-}
+先用发布产物（比 `bin/Debug` 稳定，重新 build 不会清掉）：
+
+```bash
+dotnet publish src/PeakCan.Host.Mcp/PeakCan.Host.Mcp.csproj -c Release -o artifacts/peakcan-mcp
 ```
+
+产物为 `artifacts/peakcan-mcp/peakcan-mcp.exe`（绝对路径）。
+
+### Claude Code
+
+```bash
+claude mcp add peakcan -- "D:\path\to\peakcan-mcp.exe"
+```
+
+配置写入本机 `~/.claude.json`，不进仓库。
+
+### Codex
+
+编辑 `~/.codex/config.toml`：
+
+```toml
+[mcp_servers.peakcan]
+command = "D:/path/to/peakcan-mcp.exe"
+args = []
+```
+
+Codex 不做 `${VAR}` 展开，必须写绝对路径。
+
+### 其他 MCP 客户端
+
+任何支持 stdio 的客户端，把 command 设为该 exe 的绝对路径、args 留空即可。
 
 要点：
 
-- `PEAKCAN_MCP_EXE` 必须指向**已构建的** `peakcan-mcp.exe`：Debug 产物位于 `src/PeakCan.Host.Mcp/bin/Debug/net10.0/peakcan-mcp.exe`，或使用下面的 publish 产物。Claude Code 会从**环境变量**展开 `${VAR}`；换机器或换仓库目录时只需改这个变量，变量未设置或路径不存在时服务器启动失败。
 - **不得使用 `dotnet run`**：`dotnet run` 会把 build 日志写到 stdout，污染 MCP 协议帧并直接破坏会话。
-- **发布版**：用发布产物指向变量，例如
-
-  ```bash
-  dotnet publish src/PeakCan.Host.Mcp/PeakCan.Host.Mcp.csproj -c Release -o artifacts/peakcan-mcp
-  ```
-
-  然后把 `PEAKCAN_MCP_EXE` 设为 `artifacts/peakcan-mcp/peakcan-mcp.exe`（绝对路径）。
 - 服务器只使用 stdio：stdout 只输出 MCP 协议帧，日志全部写 stderr。
-- 修改 `.mcp.json` 后需要重启客户端（或在 Claude Code 中重新加载项目）才会生效。
+- 注册或修改配置后需要重启客户端才会生效。
 
 ## 3. 用 `/mcp` 检查连接
 
@@ -48,7 +61,7 @@ dotnet build src/PeakCan.Host.Mcp/PeakCan.Host.Mcp.csproj
 
 - `peakcan` 应显示为 connected；
 - 工具列表应有 19 个工具（14 个分析工具 + 5 个会话工具）；
-- 若显示 failed，先确认 `PEAKCAN_MCP_EXE` 环境变量已设置且指向存在的 exe，再手工运行一次该 exe 确认能启动（进程会等待 stdin，Ctrl+C 退出）。
+- 若显示 failed，先确认注册时填的 exe 路径存在（`claude mcp get peakcan` 可查看），再手工运行一次该 exe 确认能启动（进程会等待 stdin，Ctrl+C 退出）。
 
 `initialize` 响应里的 `instructions` 字段会返回推荐调用顺序，客户端通常会自动带给模型。
 

@@ -223,7 +223,8 @@ Rules:
 
 - stdio only；stdout 只允许 MCP 协议帧。
 - 日志关闭或写 stderr；禁止任何 console sink 写 stdout（spike 已验证 `ClearProviders()` 后协议干净）。
-- `.mcp.json` 必须启动**已构建的** exe/dll，不得用 `dotnet run`（build 输出会污染 stdout 并破坏 MCP 帧）。
+- 客户端注册的 command 必须启动**已构建的** exe/dll，不得用 `dotnet run`（build 输出会污染 stdout 并破坏 MCP 帧）。
+  <br>_后续变更：本 spec 原文写的是 `.mcp.json`，但该文件已改为不入库（每台机器自行注册绝对路径）。约束本身不变。_
 
 ### 6.5 生命周期与多 trace
 
@@ -293,7 +294,8 @@ App 增加对 Analysis 的引用；删除已迁文件；新增 `TraceSessionRegi
 - `HeadlessTraceStore`：多源 store（`ISessionSources` + 会话工具所需的 Load/Unload/List）。
 - `HeadlessChatToolContext`、`McpToolAdapter`、`SerialGate`、5 个会话工具、`ServerInstructions`、DBC 匹配覆盖率。
 - `PeakCan.Host.Mcp.csproj` 增加 `profiles/**/*.nmstd.yaml` 的 `Content` 复制（与 App 相同），否则 NM 企标 profile 静默失效。
-- `.mcp.json` 示例指向已构建的 exe/dll（给出 Debug 与 publish 两种路径）。
+- 客户端注册示例指向已构建的 exe/dll（给出 Debug 与 publish 两种路径）。
+  <br>_后续变更：原为 `.mcp.json` 示例，现改为文档中的 `claude mcp add` / `~/.codex/config.toml` 注册示例。_
 - 端到端测试：起进程 → `initialize` → `load_dbc` → `load_trace` → `list_loaded_sources` → `search_signals` → `analyze_timing_sequence` → `reset_session`。
 
 不做：迁 `TraceSessionService` / Registry / TraceSource；改桌面 XAML/ViewModel。
@@ -337,7 +339,8 @@ App 增加对 Analysis 的引用；删除已迁文件；新增 `TraceSessionRegi
 6. 重复 `load_trace` 返回 `duplicate:true` 且 `source_id` 不变。
 7. J1939 fixture 上多帧信号可被 `search_signal_trace` 命中；无 TP 帧的 trace 结果不变。
 8. `search_signal_trace(window_ref="green_anchor")` 返回明确错误，不返回空成功。
-9. `.mcp.json` 指向已构建产物时，端到端进程测试通过；stdout 无日志污染。
+9. 客户端注册指向已构建产物时，端到端进程测试通过；stdout 无日志污染。
+   <br>_后续变更：原为 `.mcp.json`，该文件已不入库；验收语义不变。_
 10. App.Tests 定向集合（ChatTools/、Trace/、Nm/、J1939/、Layout/）全绿；`*.xaml` 的 `git diff` 为空，`TraceViewerViewModel*.cs` 只允许命名空间与 DI 接线的机械改动（类型搬迁的必要后果）。
 11. NetArchTest：Analysis/Mcp 不引用 `System.Windows`、`PresentationFramework`、`PeakCan.Host.Infrastructure`。
 
@@ -382,4 +385,4 @@ App 增加对 Analysis 的引用；删除已迁文件；新增 `TraceSessionRegi
 | 7 | 9 个工具在 headless 无闭环 | 采纳：只暴露 18 个（§5.3） |
 | 8 | MCP 工程不继承 profiles Content | 采纳（§8 批次 2、§9） |
 | 9 | `isError` 判定需区分顶层与嵌套 error | 采纳（§6.2） |
-| 10 | `.mcp.json` 不能用 `dotnet run` | 采纳（§6.4） |
+| 10 | 客户端注册不能用 `dotnet run` | 采纳（§6.4）。原文写 `.mcp.json`，该文件后改为不入库 |

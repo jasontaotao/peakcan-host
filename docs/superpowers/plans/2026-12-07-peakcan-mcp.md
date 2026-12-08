@@ -2106,6 +2106,8 @@ git commit -m "feat(mcp): wire 18 tools, instructions and profiles"
 
 ### Task 16: 端到端测试、`.mcp.json` 与使用文档
 
+> **后续变更（v2 之后）**：`.mcp.json` 已从仓库移除并加入 `.gitignore`。exe 路径因机器而异，提交进仓库的配置对别人无效；改为每台机器用 `claude mcp add` 或 `~/.codex/config.toml` 自行注册绝对路径。现行做法见 `docs/mcp-usage.md` §2。下文保留当时的原始任务描述。
+
 **Files:**
 - Create: `tests/PeakCan.Host.Mcp.Tests/E2E/StdioEndToEndTests.cs`
 - Create: `.mcp.json`（仓库根，示例）
@@ -2313,6 +2315,8 @@ Expected: 全绿。
 
 - [ ] **Step 4: `.mcp.json` 示例**
 
+> **后续变更**：本步骤已被撤销——`.mcp.json` 不再提交进仓库（见上方 Task 16 的变更说明）。保留原文仅作历史记录。
+
 ```json
 {
   "mcpServers": {
@@ -2328,7 +2332,7 @@ Expected: 全绿。
 
 - [ ] **Step 5: 使用文档**
 
-`docs/mcp-usage.md` 覆盖：构建、`.mcp.json` 配置、`/mcp` 检查、典型调用顺序（`load_dbc → load_trace → list_loaded_sources → 分析`）、相对路径与 cwd、多 trace 聚合语义、DBC 覆盖率诊断、限制（无 watch list、无 HIL、无硬件）。
+`docs/mcp-usage.md` 覆盖：构建、客户端注册（原为 `.mcp.json`，现行见该文档 §2）、`/mcp` 检查、典型调用顺序（`load_dbc → load_trace → list_loaded_sources → 分析`）、相对路径与 cwd、多 trace 聚合语义、DBC 覆盖率诊断、限制（无 watch list、无 HIL、无硬件）。
 
 - [ ] **Step 6: 最终定向验证**
 
@@ -2346,6 +2350,8 @@ Expected: 全绿。
 git add -A tests/PeakCan.Host.Mcp.Tests .mcp.json docs/mcp-usage.md
 git commit -m "test(mcp): add end-to-end coverage and usage docs"
 ```
+
+> **后续变更**：`.mcp.json` 已不再入库，本步的 `git add` 中该项不再适用。
 
 ---
 
