@@ -44,4 +44,53 @@ BO_ 2147483904 ExtMsg: 8 ECU
  SG_ Foo : 0|8@1+ (1,0) [0|255] "" ECU
 """).Value!;
     }
+
+    /// <summary>带 VAL_ 值表的 8 位状态信号，用于 enum_label 测试。</summary>
+    public static DbcDocument BuildEnumDbc()
+    {
+        var sig = new Signal("BmsState", 0, 8, ByteOrder.LittleEndian, DbcValueType.Unsigned,
+            1, 0, 0, 255, "", Array.Empty<string>(), ValueTableName: "BmsStateTable");
+        var msg = new Message(BmsCanId, "BMS_Enum", 8, "BMS",
+            new List<Signal> { sig }, false, null);
+        var table = new ValueTable("BmsStateTable", new Dictionary<long, string> { [1] = "On" });
+        return new DbcDocument(
+            "1",
+            Array.Empty<Node>(),
+            new List<Message> { msg },
+            new Dictionary<uint, Message> { [BmsCanId] = msg },
+            new Dictionary<string, ValueTable> { ["BmsStateTable"] = table },
+            "");
+    }
+
+    /// <summary>factor=NaN 的信号，用于 non_finite_value 测试。</summary>
+    public static DbcDocument BuildNanFactorDbc()
+    {
+        var sig = new Signal("NanSignal", 0, 8, ByteOrder.LittleEndian, DbcValueType.Unsigned,
+            double.NaN, 0.0, 0, 0, "", Array.Empty<string>());
+        var msg = new Message(BmsCanId, "BMS_Nan", 8, "BMS",
+            new List<Signal> { sig }, false, null);
+        return new DbcDocument(
+            "1",
+            Array.Empty<Node>(),
+            new List<Message> { msg },
+            new Dictionary<uint, Message> { [BmsCanId] = msg },
+            new Dictionary<string, ValueTable>(),
+            "");
+    }
+
+    /// <summary>65 位信号（SignalDecoder 会抛异常），用于 invalid_signal_definition 测试。</summary>
+    public static DbcDocument BuildWideSignalDbc()
+    {
+        var sig = new Signal("TooWide", 0, 65, ByteOrder.LittleEndian, DbcValueType.Unsigned,
+            1, 0, 0, 0, "", Array.Empty<string>());
+        var msg = new Message(BmsCanId, "BMS_Wide", 8, "BMS",
+            new List<Signal> { sig }, false, null);
+        return new DbcDocument(
+            "1",
+            Array.Empty<Node>(),
+            new List<Message> { msg },
+            new Dictionary<uint, Message> { [BmsCanId] = msg },
+            new Dictionary<string, ValueTable>(),
+            "");
+    }
 }

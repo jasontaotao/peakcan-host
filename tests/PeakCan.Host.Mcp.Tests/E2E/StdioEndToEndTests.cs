@@ -50,11 +50,12 @@ public sealed class StdioEndToEndTests
             clientInfo = new { name = "e2e", version = "1.0" },
         }));
         init["instructions"]!.GetValue<string>().Should().NotBeNullOrWhiteSpace();
+        init["instructions"]!.GetValue<string>().Should().Contain("sample_signals_at");
         await server.NotifyAsync("notifications/initialized");
 
         var tools = Result(await server.RequestAsync("tools/list", new { }))["tools"]!.AsArray();
-        tools.Count.Should().Be(18);
-        tools.Select(t => t!["name"]!.GetValue<string>()).Distinct().Count().Should().Be(18);
+        tools.Count.Should().Be(19);
+        tools.Select(t => t!["name"]!.GetValue<string>()).Distinct().Count().Should().Be(19);
 
         // 未加载 DBC：分析工具必须明确报错，不能返回空数组。
         var beforeDbc = Result(await server.RequestAsync("tools/call", new
@@ -120,6 +121,19 @@ public sealed class StdioEndToEndTests
         // analyze_timing_sequence，窗口取 load_trace 返回的 duration。
         var firstSignalKey = JsonNode.Parse(Text(search))!["results"]!
             .AsArray()[0]!["signal_key"]!.GetValue<string>();
+        var sampleReply = Result(await server.RequestAsync("tools/call", new
+        {
+            name = "sample_signals_at",
+            arguments = new
+            {
+                signal_keys = new[] { firstSignalKey },
+                timestamps = new[] { loaded["duration"]!.GetValue<double>() / 2 },
+            },
+        }));
+        sampleReply["isError"]!.GetValue<bool>().Should().BeFalse();
+        var sampleJson = JsonNode.Parse(Text(sampleReply))!;
+        sampleJson["signals"].Should().BeOfType<JsonArray>();
+        sampleJson["backend_info"]!["source_count"]!.GetValue<int>().Should().Be(1);
         var timing = Result(await server.RequestAsync("tools/call", new
         {
             name = "analyze_timing_sequence",

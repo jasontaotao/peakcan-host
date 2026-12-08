@@ -112,7 +112,12 @@ internal sealed class FakeChatToolContext : IChatToolContext
     }
 
     public List<ReplayFrame> Frames { get; } = new();
-    public IReadOnlyList<ReplayFrame> GetFrames(string sourceId) => Frames;
+
+    /// <summary>多源测试用：按 source 返回不同帧；为空时回退 <see cref="Frames"/>。</summary>
+    public Dictionary<string, List<ReplayFrame>> FramesBySource { get; } = new(StringComparer.Ordinal);
+
+    public IReadOnlyList<ReplayFrame> GetFrames(string sourceId) =>
+        FramesBySource.TryGetValue(sourceId, out var frames) ? frames : Frames;
 
     /// <summary>是否模拟 headless（MCP）宿主；默认 false = 桌面语义。</summary>
     public bool IsHeadless { get; set; }

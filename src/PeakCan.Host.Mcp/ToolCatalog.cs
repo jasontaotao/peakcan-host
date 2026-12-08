@@ -29,6 +29,7 @@ public static class ToolCatalog
             new GetDbcMessageTool(ctx, nf.CreateLogger<GetDbcMessageTool>()),
             new FindRelatedSignalsTool(ctx, nf.CreateLogger<FindRelatedSignalsTool>()),
             new SearchSignalTraceTool(ctx, nf.CreateLogger<SearchSignalTraceTool>()),
+            new SampleSignalsAtTool(ctx, nf.CreateLogger<SampleSignalsAtTool>()),
             new AnalyzeTimingSequenceTool(ctx, nf.CreateLogger<AnalyzeTimingSequenceTool>()),
             new GetTraceInfoWithCoverageTool(getTraceInfo, session),
             new GetDbcInfoTool(ctx, nf.CreateLogger<GetDbcInfoTool>()),
@@ -41,7 +42,7 @@ public static class ToolCatalog
         {
             new DelegateChatTool(
                 "load_trace",
-                "Load an ASC/BLF trace. First load becomes master. Returns source_id, channels, and DBC coverage. Analysis tools aggregate all loaded sources; there is no per-source isolation.",
+                "Load an ASC/BLF trace. First load becomes master. Returns source_id, channels, and DBC coverage. Non-NM analysis tools aggregate all loaded sources; sample_signals_at requires an explicit source per key when multiple are loaded.",
                 """{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}""",
                 (args, ct) => session.LoadTraceAsync(JsonArgs.String(args, "path"), ct)),
             new DelegateChatTool(
@@ -61,7 +62,7 @@ public static class ToolCatalog
                 (_, _) => Task.FromResult(session.ResetSession())),
             new DelegateChatTool(
                 "list_loaded_sources",
-                "List only the currently loaded traces and DBC (not files on disk), including channels and master. Analysis tools aggregate all loaded sources; there is no per-source isolation.",
+                "List only the currently loaded traces and DBC (not files on disk), including channels and master. Non-NM analysis tools aggregate all loaded sources; sample_signals_at requires an explicit source per key when multiple are loaded.",
                 """{"type":"object","properties":{},"additionalProperties":false}""",
                 (_, _) => Task.FromResult(session.ListLoadedSources())),
         };

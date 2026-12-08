@@ -47,7 +47,7 @@ dotnet build src/PeakCan.Host.Mcp/PeakCan.Host.Mcp.csproj
 在 Claude Code 中执行 `/mcp`：
 
 - `peakcan` 应显示为 connected；
-- 工具列表应有 18 个工具（13 个分析工具 + 5 个会话工具）；
+- 工具列表应有 19 个工具（14 个分析工具 + 5 个会话工具）；
 - 若显示 failed，先确认 `PEAKCAN_MCP_EXE` 环境变量已设置且指向存在的 exe，再手工运行一次该 exe 确认能启动（进程会等待 stdin，Ctrl+C 退出）。
 
 `initialize` 响应里的 `instructions` 字段会返回推荐调用顺序，客户端通常会自动带给模型。
@@ -68,7 +68,8 @@ load_dbc(path)
 1. `load_dbc`：加载或替换 DBC。失败返回 `ok:false`，旧 DBC 保留（`previous_retained:true`）。
 2. `load_trace`：加载 ASC/BLF。首个 trace 自动成为 master；重复加载同一路径返回原 `source_id` 且 `duplicate:true`。
 3. `list_loaded_sources`：确认 `source_id`、通道、master 与当前 DBC；上下文被压缩后可用它恢复会话状态。
-4. 分析工具：`channel` / `source_id` 只有 NM 工具（`get_nm_*`）使用；非 NM 分析工具不接受这两个参数，会聚合全部已加载源与全部通道。依赖 DBC 的分析工具在未加载 DBC 时返回明确的 `no DBC loaded` 错误，不是空结果；`get_trace_info` 不需要 DBC，`get_dbc_info` 在无 DBC 时返回零计数。
+4. 分析工具：`channel` / `source_id` 只有 NM 工具（`get_nm_*`）使用；非 NM 分析工具不接受这两个参数，会聚合全部已加载源与全部通道（`sample_signals_at` 例外，见第 5 条）。依赖 DBC 的分析工具在未加载 DBC 时返回明确的 `no DBC loaded` 错误，不是空结果；`get_trace_info` 不需要 DBC，`get_dbc_info` 在无 DBC 时返回零计数。
+5. `sample_signals_at`：按绝对时间戳采样一组信号；先用 `search_signals` 找 key。需要时间窗曲线用 `search_signal_trace`，需要全 trace 统计用 `get_signal_overview`（分工见第 8 节）。
 
 会话工具：`load_dbc`、`load_trace`、`remove_trace`、`reset_session`、`list_loaded_sources`。
 
@@ -83,6 +84,8 @@ load_dbc(path)
 
 - 单个会话可加载多个 trace（上限 10 个）；首个加载的是 master。
 - 非 NM 分析工具（`get_signal_overview`、`anomaly_scan`、`search_signal_trace`、`analyze_timing_sequence`）**聚合全部已加载源和全部通道**，没有按源/通道过滤；帧匹配同时比较 CAN ID 与扩展位。
+- 例外：`sample_signals_at` 不聚合。多 source 时每个 key 必须带 `.SourceId`；单 source 可省略。
+- 多通道：`sample_signals_at` 可用可选 `channels` 平行数组钉住通道；未钉且同 ID 跨通道时该 key 报错，不静默混采。
 - 要针对某个具体信号，用 `signal_key`（携带 source/id 消歧）定位。
 - NM 工具（`get_nm_*`）是唯一接受 `source_id` / `channel` 的分析工具：多源时必须显式传 `source_id`；多通道 trace 必须显式传 `channel`，NM 分析不混合通道。
 - `remove_trace` 删除 master 时，master 回退到剩余源中的第一个；删除后该源的 J1939 重组缓存失效。
@@ -108,10 +111,103 @@ load_dbc(path)
 | `get_trace_info.current_timestamp` | 恒为 `0` | master 源的播放游标 |
 | `get_trace_info.dbc_id_coverage` | MCP 包装层附加：`{ matched_ids, total_ids_in_trace, unmatched_sample[] }`；无 DBC 或 master 源无帧时为 `null`（键仍存在） | 不返回该字段 |
 | `search_signals` / `get_nm_overview` | 与桌面端同一工具实现，顶层字段集合一致 | 同左 |
+| `sample_signals_at` | 仅 MCP 暴露 | 桌面不注册（桌面用 watch list + 锚点） |
 
-## 8. 限制
+## 8. `sample_signals_at` 语义
 
-- **工具面**：只暴露 18 个工具。不提供 watch list、分组、别名、`seek_to`、`get_anchor_info`（headless 下没有读回路径）。
+- 取值为 last-at-or-before：不晚于 t 的最后一帧（保持语义），不插值、不取最近帧。
+- 桌面绿线锚点使用 nearest，同一时刻的采样值可能与桌面锚点不同；这是有意差异。
+- 每样本返回 `t / v / frame_t / age`；`age = t - frame_t`，用于判断信号是否过期；`enum_label` 仅在值表命中时出现。
+- 信号解析失败时该 key 只返回 `{key, error}`；解析成功但不可采样时仍返回完整 key × timestamps 矩阵（每项 `v:null` + `reason`，信号项带 `error`）。
+- `backend_info.source_count` / `composed_frame_count` 描述本次调用实际用到的 source 与 composed 帧数。
+- **工具分工**：`sample_signals_at` = 若干绝对时刻的保持值；`search_signal_trace` = 时间窗内 LTTB 降采样曲线（连续形状）；`get_signal_overview` = 全 trace 统计（min/max、首末、跳变）。要"某几个时刻各信号是多少"用本工具；要看趋势/形状用 `search_signal_trace`；要先用统计定位异常区间用 `get_signal_overview`。
+
+### 8.1 输入与请求示例
+
+`signal_keys` 必填，1..8 个，格式 `0x<HEX_ID>.<SignalName>[.<SourceId>]`（如 `0x182.BatteryVoltage.src1`）；多 source 时每个 key 必须带 `.SourceId`，单 source 可省略。`timestamps` 必填，1..50 个秒值，任意顺序、可重复，响应按请求顺序原样回显。可选数组均与 `signal_keys` 平行、长度可更短、元素可为 `null`：`message_names[i]` 仅在标准帧/扩展帧同数值 ID 歧义时用于消歧；`channels[i]` 为 0..65535，用于钉住同一 source 内跨通道的同 ID 信号。先用 `search_signals` 发现 key。
+
+```json
+{
+  "signal_keys": [
+    "0x182.BatteryVoltage",
+    "0x182.BmsState",
+    "0x182.BmsStatus",
+    "0x999.Nope"
+  ],
+  "message_names": [null, null, null, null],
+  "channels": [1, 1, 9, null],
+  "timestamps": [10.0, 4.5, 4.5]
+}
+```
+
+### 8.2 响应示例
+
+响应顶层为 `signals[]` 与 `backend_info`；下面同时展示成功项、不可采样项（带 `error`，`samples` 每项 `v:null` + `reason`）和解析失败项（只有 `key` / `error`）。
+
+```json
+{
+  "signals": [
+    {
+      "key": "0x182.BatteryVoltage",
+      "source_id": "src1",
+      "unit": "V",
+      "channel": 1,
+      "samples": [
+        { "t": 10.0, "v": 12.0, "frame_t": 8.0, "age": 2.0 },
+        { "t": 4.5, "v": 11.0, "frame_t": 4.0, "age": 0.5 },
+        { "t": 4.5, "v": 11.0, "frame_t": 4.0, "age": 0.5 }
+      ]
+    },
+    {
+      "key": "0x182.BmsState",
+      "source_id": "src1",
+      "unit": "",
+      "channel": 1,
+      "samples": [
+        { "t": 10.0, "v": 0.0, "frame_t": 8.0, "age": 2.0 },
+        { "t": 4.5, "v": 1.0, "frame_t": 4.0, "age": 0.5, "enum_label": "On" },
+        { "t": 4.5, "v": 1.0, "frame_t": 4.0, "age": 0.5, "enum_label": "On" }
+      ]
+    },
+    {
+      "key": "0x182.BmsStatus",
+      "source_id": "src1",
+      "unit": "",
+      "channel": 9,
+      "error": "no frames for this signal on channel 9",
+      "samples": [
+        { "t": 10.0, "v": null, "frame_t": null, "age": null, "reason": "no_frames_for_signal" },
+        { "t": 4.5, "v": null, "frame_t": null, "age": null, "reason": "no_frames_for_signal" },
+        { "t": 4.5, "v": null, "frame_t": null, "age": null, "reason": "no_frames_for_signal" }
+      ]
+    },
+    {
+      "key": "0x999.Nope",
+      "error": "signal not found"
+    }
+  ],
+  "backend_info": {
+    "source_count": 1,
+    "composed_frame_count": 5
+  }
+}
+```
+
+### 8.3 样本形状与原因码
+
+| 场景 | 样本形状 |
+|---|---|
+| 正常 | `{t, v, frame_t, age, [enum_label]}` |
+| `t` 早于该信号首帧 | `{t, v:null, frame_t:null, age:null, reason:"before_first_frame"}` |
+| 命中帧有效载荷不覆盖信号位跨度 | `{t, v:null, frame_t, age, reason:"payload_too_short"}` |
+| 解码结果非有限（NaN/Inf） | `{t, v:null, frame_t, age, reason:"non_finite_value"}` |
+| 信号在该 source（及通道）无帧 | `{t, v:null, frame_t:null, age:null, reason:"no_frames_for_signal"}` |
+| 同 source 多通道同 ID 且未 pin | `{t, v:null, frame_t:null, age:null, reason:"channel_ambiguous"}` |
+| 信号长度 0 或 >64 | `{t, v:null, frame_t:null, age:null, reason:"invalid_signal_definition"}` |
+
+## 9. 限制
+
+- **工具面**：只暴露 19 个工具。不提供 watch list、分组、别名、`seek_to`、`get_anchor_info`（headless 下没有读回路径）。
 - **无 HIL**：不提供 HIL 套件工具、脚本引擎或测试报告能力。
 - **无硬件**：不提供 CAN 收发、ECU 模拟或在线标定；所有分析都基于已加载的离线 trace。
 - **stdio only**：单会话、单客户端；不支持 HTTP 传输或多客户端共享。

@@ -135,4 +135,41 @@ public sealed class ToolFieldContractTests
         json["missing_inputs"]!.AsArray()
             .Should().Contain(m => m!["capability"]!.GetValue<string>() == nameof(NmCapability.IdentifyMessages));
     }
+
+    [Fact]
+    public async Task SampleSignalsAt_Output_HasDocumentedTopLevelKeys()
+    {
+        var (store, ctx, _) = await LoadFixtureSessionAsync();
+        await using var storeGuard = store;
+        using var ctxGuard = ctx;
+
+        var search = new SearchSignalsTool(ctx, NullLogger<SearchSignalsTool>.Instance);
+        var searchJson = JsonNode.Parse(
+            await search.ExecuteAsync("""{"terms":["temp"]}""", default))!;
+        var key = searchJson["results"]!.AsArray()[0]!["signal_key"]!.GetValue<string>();
+
+        var tool = new SampleSignalsAtTool(ctx, NullLogger<SampleSignalsAtTool>.Instance);
+        var raw = await tool.ExecuteAsync(
+            $$"""{"signal_keys":["{{key}}"],"timestamps":[0.5]}""", default);
+        var json = JsonNode.Parse(raw)!.AsObject();
+
+        json.ContainsKey("signals").Should().BeTrue();
+        json["signals"].Should().BeOfType<JsonArray>();
+        json["backend_info"].Should().BeOfType<JsonObject>();
+        json["backend_info"]!["source_count"]!.GetValue<int>().Should().Be(1);
+        json["backend_info"]!["composed_frame_count"]!.GetValue<int>().Should().BeGreaterThan(0);
+
+        // spec §8.2：契约测试必须覆盖样本字段集合；spec §4.5 规定每个样本固定
+        // 携带 t/v/frame_t/age。0.5s 可能早于首帧（before_first_frame），值可为
+        // null，但字段本身必须存在，因此这里只断言键存在、不断言值。
+        var signals = json["signals"]!.AsArray();
+        signals.Should().HaveCount(1);
+        var signal = signals[0]!.AsObject();
+        signal["key"]!.GetValue<string>().Should().Be(key);
+        var samples = signal["samples"]!.AsArray();
+        samples.Should().HaveCount(1);
+        var sample = samples[0]!.AsObject();
+        foreach (var field in new[] { "t", "v", "frame_t", "age" })
+            sample.ContainsKey(field).Should().BeTrue($"样本缺少固定字段 {field}");
+    }
 }

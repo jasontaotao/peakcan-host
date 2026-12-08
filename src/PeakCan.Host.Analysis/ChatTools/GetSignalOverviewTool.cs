@@ -102,17 +102,23 @@ public sealed class GetSignalOverviewTool : ChatToolBase
 
     // === Shared decode + statistics logic (reused by SearchSignalTraceTool) ===
 
+    /// <summary>帧与 DBC 报文的匹配谓词：裸 ID 相等 + 扩展位相等。</summary>
+    internal static bool MatchesSignalFrame(ReplayFrame f, uint messageId)
+    {
+        // canId 是 Message.Id（带 IDE 位），f.Id 是裸 11/29 位 ID。数值和格式
+        // 都要比：否则标准 0x100 与扩展 0x100 会互相取到对方的帧。
+        var isExtended = (messageId & 0x80000000u) != 0;
+        return (f.Id & 0x7FFFFFFFu) == (messageId & 0x7FFFFFFFu)
+            && f.IsExtended == isExtended;
+    }
+
     internal static List<(double T, double V)> DecodeSignalFrames(
         IReadOnlyList<ReplayFrame> frames, uint canId, Signal sig, CancellationToken ct)
     {
         var result = new List<(double T, double V)>();
-        // canId 是 Message.Id（带 IDE 位），f.Id 是裸 11/29 位 ID。数值和格式
-        // 都要比：否则标准 0x100 与扩展 0x100 会互相取到对方的帧。
-        var isExtended = (canId & 0x80000000u) != 0;
-        var rawId = canId & 0x7FFFFFFFu;
         foreach (var f in frames)
         {
-            if ((f.Id & 0x7FFFFFFFu) != rawId || f.IsExtended != isExtended)
+            if (!MatchesSignalFrame(f, canId))
                 continue;
             double v = SignalDecoder.Decode(f.Data, sig);
             result.Add((f.Timestamp, v));
