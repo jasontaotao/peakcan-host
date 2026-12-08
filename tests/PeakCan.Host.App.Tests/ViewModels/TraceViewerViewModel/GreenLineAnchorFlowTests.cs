@@ -1,4 +1,4 @@
-// v3.50.0 MINOR T2: tests for GreenLineAnchorFlow partial — RefreshAtAnchor
+﻿// v3.50.0 MINOR T2: tests for GreenLineAnchorFlow partial — RefreshAtAnchor
 // public API drives both View-owned Plot VerticalLine insert/remove and
 // WatchedSignals.GreenAnchorValue recompute via ITraceSessionRegistry.GetFrames
 // + SignalDecoder.DecodeRaw. 3 tests cover the NaN-clear / value-set /
@@ -15,6 +15,7 @@ using ScottPlot;
 using PeakCan.Host.App.Services;
 using PeakCan.Host.App.Services.Trace;
 using PeakCan.Host.App.ViewModels;
+using PeakCan.Host.App.Views;
 using PeakCan.HIL.Core.Dbc;
 using PeakCan.Host.Core.Replay;
 using Xunit;
@@ -460,5 +461,296 @@ public class GreenLineAnchorFlowTests
         row.GreenAnchorValue.Should().Be(30.0);
         row.BlueLatestValue.Should().Be(30.0);
         row.DeltaValue.Should().Be(0.0, "Delta = BlueLatest - GreenAnchor");
+    }
+
+    // === 换 trace 后锚线唤不回来 ===
+    //
+    // 用户流程：加载 trace1 → 勾信号出图 → 在图上放绿锚线 → 关掉 trace1
+    // （源清空）→ 打开 trace2 → 重新勾信号出图 → 绿锚线唤不起来。
+    //
+    // 两个独立缺陷叠在一起：
+    //   1) 锚线只在 RefreshAtAnchor 里画。新图登记（RegisterPlot）时即使锚点
+    //      仍激活也不会补线 → 新图上永远没有线。
+    //   2) 源清空后锚点时间戳仍留着，IsGreenLineAnchorActive 还是 true，
+    //      于是 View 的「数据区首次建锚点」分支被跳过 → 点也点不出来。
+
+    [Fact]
+    public void RegisterPlot_WhileGreenAnchorActive_PaintsGreenLineOnNewPlot()
+    {
+        var vm = NewVm(out _, out _);
+        SeedChart(vm, ("0x100.SigA", Colors.Red));
+        vm.RefreshAtAnchor(5.2);
+        vm.IsGreenLineAnchorActive.Should().BeTrue();
+
+        // 新图：等价于换 trace 后重新勾一个信号，View 在 OnChartPlotLoaded 里登记。
+        var freshPlot = new Plot();
+        vm.RegisterPlot("src-2.Msg|0x200.SigB", freshPlot);
+
+        var greenLines = freshPlot.GetPlottables()
+            .OfType<ScottPlot.Plottables.VerticalLine>()
+            .Where(vl => vl.LineColor == Colors.Green)
+            .ToList();
+        greenLines.Should().ContainSingle(
+            "锚点是窗口级状态；新图登记时必须立刻补上当前锚线，否则用户看到「锚还在、新图上没线」");
+        greenLines[0].X.Should().Be(5.2);
+    }
+
+    [Fact]
+    public void RegisterPlot_WhileBlueAnchorActive_PaintsBlueLineOnNewPlot()
+    {
+        var vm = NewVm(out _, out _);
+        SeedChart(vm, ("0x100.SigA", Colors.Red));
+        vm.RefreshAtAnchorBlue(7.5);
+
+        var freshPlot = new Plot();
+        vm.RegisterPlot("src-2.Msg|0x200.SigB", freshPlot);
+
+        var blueLines = freshPlot.GetPlottables()
+            .OfType<ScottPlot.Plottables.VerticalLine>()
+            .Where(vl => vl.LineColor == Colors.Blue)
+            .ToList();
+        blueLines.Should().ContainSingle("蓝锚同样必须补到新图上");
+        blueLines[0].X.Should().Be(7.5);
+    }
+
+    [Fact]
+    public void RegisterPlot_NoAnchorActive_AddsNoVerticalLines()
+    {
+        var vm = NewVm(out _, out _);
+        SeedChart(vm, ("0x100.SigA", Colors.Red));
+
+        var freshPlot = new Plot();
+        vm.RegisterPlot("src-2.Msg|0x200.SigB", freshPlot);
+
+        freshPlot.GetPlottables().OfType<ScottPlot.Plottables.VerticalLine>()
+            .Should().BeEmpty("没有锚点时不得凭空画线");
+    }
+
+    [Fact]
+    public void RegisterPlot_CalledTwiceForSameKey_KeepsExactlyOneGreenLine()
+    {
+        // View 的 Loaded 在 AvalonDock Float/DockAll 时会重复触发，RegisterPlot
+        // 因此可能对同一个 key 调多次。补画必须幂等，否则每浮一次就多一条线。
+        var vm = NewVm(out _, out _);
+        SeedChart(vm, ("0x100.SigA", Colors.Red));
+        vm.RefreshAtAnchor(5.2);
+
+        var plot = new Plot();
+        vm.RegisterPlot("src-2.Msg|0x200.SigB", plot);
+        vm.RegisterPlot("src-2.Msg|0x200.SigB", plot);
+
+        plot.GetPlottables().OfType<ScottPlot.Plottables.VerticalLine>()
+            .Where(vl => vl.LineColor == Colors.Green)
+            .Should().ContainSingle("重复登记（AvalonDock 浮窗/停靠会重放 Loaded）不得堆叠锚线");
+    }
+
+    [Fact]
+    public void PopulatePlot_DoesNotLetStaleAnchorStretchXAxis()
+    {
+        // ScottPlot 的 Axes.AutoScale() 会把 VerticalLine 的 X 也算进去（实测：
+        // 数据 0..3 + 锚线 350 → X 变成 -17.5..367.5）。锚点是窗口级状态、跨 trace
+        // 保留，所以换 trace 后旧锚点会把新图 X 轴拉爆、真实数据压成左边一条。
+        // PopulatePlot 的初始适配必须只按数据类 plottable 缩放。
+        var vm = NewVm(out _, out _);
+        SeedChart(vm, ("0x100.SigA", Colors.Red));
+        // 上一个 trace 的锚点还留在 350s。
+        vm.RefreshAtAnchor(350.0);
+
+        var plot = new Plot();
+        var signal = new Signal(
+            Name: "SigB", StartBit: 0, Length: 8,
+            Order: ByteOrder.LittleEndian, ValueType: ValueType.Unsigned,
+            Factor: 1, Offset: 0, Min: 0, Max: 255, Unit: "",
+            Receivers: Array.Empty<string>());
+        var series = new TraceChartSeries(
+            SignalKey: "0x200.SigB",
+            DisplayName: "src-2.0x200.SigB",
+            Unit: "",
+            Color: Colors.Blue,
+            Plot: plot,
+            XValues: new List<double> { 0.0, 1.0, 2.0, 3.0 },
+            YValues: new List<double> { 1.0, 2.0, 3.0, 4.0 },
+            MinValue: 1, MaxValue: 4,
+            IsFocused: false, IsCollapsed: false,
+            SourceId: "src-2",
+            Source: new TraceSource("src-2", "src-2", "/tmp/b.asc", Colors.Blue, new LineStyle()),
+            Signal: signal,
+            MessageName: "Msg",
+            ProgressiveSource: new ProgressiveScatterSource());
+        vm.RegisterPlot(series.EffectiveKey, plot);
+
+        vm.PopulatePlot(plot, series).Should().BeTrue();
+
+        plot.Axes.Bottom.Max.Should().BeLessThan(50,
+            "X 轴适配只能看数据（0..3），不能被 350s 的旧锚线拉到 367");
+    }
+
+    [Fact]
+    public void ApplyCompletionFit_DoesNotLetStaleAnchorStretchXAxis()
+    {
+        // 渐进填充完成时走的是 TraceViewerView.ApplyCompletionFit，不是 PopulatePlot。
+        // 那里若用裸 Axes.AutoScale()，锚线同样参与 → 填充一完成 X 就被拉爆，
+        // PopulatePlot 的修复等于白做（测试绿、实机坏）。
+        var plot = new Plot();
+        plot.Add.Scatter(new double[] { 0, 1, 2, 3 }, new double[] { 1, 2, 3, 4 });
+        plot.Add.VerticalLine(350, 2f, Colors.Green, LinePattern.Solid);
+
+        TraceViewerView.ApplyCompletionFit(plot, 1, 4, fitX: true);
+
+        plot.Axes.Bottom.Max.Should().BeLessThan(50,
+            "填充完成的 X 拟合同样只能看数据，不能把 350s 锚线算进去");
+        plot.Axes.Left.Min.Should().Be(1).And.Subject.As<double>().Should().BeApproximately(1, 1e-9);
+    }
+
+    [Fact]
+    public void SetMaster_ToAnotherLiveSource_ClearsAnchors()
+    {
+        // 多源残留路径：trace1(650s) + trace2(3s) 都在，锚点在 350s，trace1 是 master。
+        // 用户把 master 切到 trace2 后时间轴归属变了，锚点 350s 落在新轴之外——
+        // 线看不见，且 IsGreenLineAnchorActive 仍为 true 让 View 的「数据区建锚点」
+        // 分支被跳过，用户点图也唤不出来（与单源清空同型）。
+        var vm = NewVm(out var registry, out _);
+        var svcA = Substitute.For<ITraceViewerService>();
+        var svcB = Substitute.For<ITraceViewerService>();
+        svcA.TotalDuration.Returns(650.0);
+        svcB.TotalDuration.Returns(3.0);
+        registry.Sources.Returns(new List<TraceSource>
+        {
+            new("src-1", "src-1", "/tmp/a.asc", Colors.Blue, new LineStyle()),
+            new("src-2", "src-2", "/tmp/b.asc", Colors.Orange, new LineStyle()),
+        });
+        registry.GetService("src-1").Returns(svcA);
+        registry.GetService("src-2").Returns(svcB);
+        registry.SourcesChanged += Raise.Event<Action>();
+        vm.MasterSourceId.Should().Be("src-1");
+
+        vm.RefreshAtAnchor(350.0);
+        vm.RefreshAtAnchorBlue(300.0);
+
+        vm.SetMaster("src-2");
+
+        vm.IsGreenLineAnchorActive.Should().BeFalse(
+            "master 换到 3s 的 trace 后，350s 的锚点落在时间轴之外，留着就是不可见的死锚点");
+        vm.IsBlueLineAnchorActive.Should().BeFalse();
+    }
+
+    [Fact]
+    public void OnSourcesChanged_MasterSourceUnloaded_OtherStillLive_ClearsAnchors()
+    {
+        // 同一条多源路径的另一个入口：删掉 master（trace1）而 trace2 还在。
+        var vm = NewVm(out var registry, out _);
+        var svcA = Substitute.For<ITraceViewerService>();
+        var svcB = Substitute.For<ITraceViewerService>();
+        svcA.TotalDuration.Returns(650.0);
+        svcB.TotalDuration.Returns(3.0);
+        registry.Sources.Returns(new List<TraceSource>
+        {
+            new("src-1", "src-1", "/tmp/a.asc", Colors.Blue, new LineStyle()),
+            new("src-2", "src-2", "/tmp/b.asc", Colors.Orange, new LineStyle()),
+        });
+        registry.GetService("src-1").Returns(svcA);
+        registry.GetService("src-2").Returns(svcB);
+        registry.SourcesChanged += Raise.Event<Action>();
+        vm.RefreshAtAnchor(350.0);
+
+        // 卸载 master，trace2 还在 → master 自动升为 trace2（3s 时间轴）。
+        registry.Sources.Returns(new List<TraceSource>
+        {
+            new("src-2", "src-2", "/tmp/b.asc", Colors.Orange, new LineStyle()),
+        });
+        registry.SourcesChanged += Raise.Event<Action>();
+
+        vm.MasterSourceId.Should().Be("src-2");
+        vm.IsGreenLineAnchorActive.Should().BeFalse(
+            "master 换了人、时间轴从 650s 变 3s，旧锚点已无意义");
+    }
+
+    [Fact]
+    public async Task UnregisterPlot_CancelsPendingFill()
+    {
+        // 卸载源时只删 _activePlots 不取消填充：后台仍会把已卸载 trace 的全部帧
+        // 解码完，并持续 Refresh 已脱离的 WpfPlot（大 trace 关源后有可见 CPU 开销）。
+        // 判据必须落在「后台真的停了」而不是「字典项没了」——只查字典的话，
+        // 不调 _fillEngine.Cancel 也能绿。
+        var vm = NewVm(out _, out _);
+        var key = "src-1.Msg|0x100.SigA";
+        vm.RegisterPlot(key, new Plot());
+
+        var gate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        vm.FillEngineForTest.BetweenBatchesForTest = () => gate.Task;
+        // 测试环境没有 Application.Current；不替换 Dispatch 的话 FillLoop 会因
+        // DispatchAsync 抛 NRE 提前死掉——那样「后台停了」与 Cancel 无关，测试假绿。
+        vm.FillEngineForTest.DispatchForTest = a => { a(); return Task.CompletedTask; };
+
+        var frames = Enumerable.Range(0, 8)
+            .Select(i => new ReplayFrame(i * 0.01, 0x100, 8,
+                new byte[] { (byte)i, 0, 0, 0, 0, 0, 0, 0 }, FrameFlags.None))
+            .ToList();
+        var progSource = new ProgressiveScatterSource();
+        vm.FillEngineForTest.BatchSize = 2;
+        vm.StartFillForTest(key, new FillRequest(
+            SignalKey: key,
+            Frames: frames,
+            Signal: new Signal("SigA", 0, 8, ByteOrder.LittleEndian, ValueType.Unsigned,
+                1, 0, 0, 255, "", Array.Empty<string>()),
+            Source: progSource,
+            GapThreshold: 0.01));
+
+        // 让第一批跑完，停在 batch 间的闸门上。
+        await Task.Delay(200);
+        var filledAtUnregister = progSource.Count;
+
+        vm.UnregisterPlot(key);
+        gate.TrySetResult(true);   // 放行闸门：若取消生效，循环不会继续推进
+        await Task.Delay(300);
+
+        vm.TryGetActiveFillRequest(key, out _).Should().BeFalse(
+            "注销 Plot 必须同时取消填充，否则后台继续解码已卸载的 trace");
+        progSource.IsCompleted.Should().BeFalse(
+            "被取消的填充不得标记完成（MarkCompleted 会让 View 认为数据齐全并拟合轴）");
+        progSource.Count.Should().Be(filledAtUnregister,
+            "注销后后台不得再往已脱离的 ProgressiveSource 里追加点");
+    }
+
+    [Fact]
+    public void OnSourcesChanged_LastSourceUnloaded_ClearsBothAnchors()
+    {
+        var vm = NewVm(out var registry, out _);
+        registry.Sources.Returns(new List<TraceSource>
+        {
+            new("src-1", "src-1", "/tmp/a.asc", Colors.Blue, new LineStyle()),
+        });
+        registry.SourcesChanged += Raise.Event<Action>();
+        vm.RefreshAtAnchor(5.2);
+        vm.RefreshAtAnchorBlue(7.5);
+
+        // 关掉 trace1：源清空。
+        registry.Sources.Returns(new List<TraceSource>());
+        registry.SourcesChanged += Raise.Event<Action>();
+
+        vm.IsGreenLineAnchorActive.Should().BeFalse(
+            "锚点时间戳属于 master 的时间轴；最后一个源卸载后它指向一段不存在的 trace。"
+            + "留着会让 View 的「数据区首次建锚点」分支被跳过，用户怎么点都唤不出锚线");
+        vm.IsBlueLineAnchorActive.Should().BeFalse();
+    }
+
+    [Fact]
+    public void OnSourcesChanged_UnloadedSource_UnregistersItsPlots()
+    {
+        var vm = NewVm(out var registry, out _);
+        registry.Sources.Returns(new List<TraceSource>
+        {
+            new("src-1", "src-1", "/tmp/a.asc", Colors.Blue, new LineStyle()),
+        });
+        registry.SourcesChanged += Raise.Event<Action>();
+        vm.RegisterPlot("src-1.Msg|0x100.SigA", new Plot());
+        vm.TryGetPlot("src-1.Msg|0x100.SigA", out _).Should().BeTrue();
+
+        registry.Sources.Returns(new List<TraceSource>());
+        registry.SourcesChanged += Raise.Event<Action>();
+
+        vm.TryGetPlot("src-1.Msg|0x100.SigA", out _).Should().BeFalse(
+            "源卸载后它的 Plot 必须注销：留在 _activePlots 里会被锚线刷新反复触碰，"
+            + "并钉住已关闭窗口的 WpfPlot");
     }
 }

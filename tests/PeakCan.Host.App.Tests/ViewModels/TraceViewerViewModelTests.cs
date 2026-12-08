@@ -1114,5 +1114,212 @@ public class TraceViewerViewModelTests
             "Dispose 后已排队的 dispatcher 分支不得重启 NM 分析");
         vm.NmCtsForTest.Should().BeNull();
     }
-}
 
+    // ===== 换 DBC 后曲线必须重建（用户报告：换 DBC 后 N 有值但图不出现）=====
+
+    /// <summary>
+    /// 用户场景：先加载一份不含目标报文的 DBC → watch 行 N 有值但画不出曲线
+    /// （PlotSignalFromTableRow 查不到报文时静默 return）。换到含该报文的 DBC 后，
+    /// 已勾选的 watch 行必须自动重建曲线，而不是等用户再点一次勾选框。
+    /// </summary>
+    [Fact]
+    public void DbcLoaded_Rebuilds_Series_For_Already_Plotted_Watch_Rows()
+    {
+        var registry = MakeFakeRegistry();
+        var source = new TraceSource(
+            "src-1", "src", "C:/fake.asc", Colors.Blue, new LineStyle());
+        registry.Sources.Returns(new List<TraceSource> { source });
+        var service = MakeFakeService();
+        service.LoadedFrames.Returns(new List<ReplayFrame>
+        {
+            Frame(0x100, 1.0, 0x05, 0x00),
+        });
+        registry.GetService("src-1").Returns(service);
+
+        var dbcService = new DbcService(NullLogger<DbcService>.Instance);
+        // 初始 DBC 不含 0x100 → 画不出曲线。
+        dbcService.SetCurrentForTests(DocWithSignals(
+            id: 0x200, name: "OTHER",
+            signals: new[]
+            {
+                new Signal("Other", 0, 8, ByteOrder.LittleEndian,
+                    ValueType.Unsigned, 1.0, 0.0, 0, 255, "",
+                    System.Array.Empty<string>()),
+            }));
+
+        var vm = new TraceViewerViewModel(
+            MakeFakeSession(), registry, dbcService, MakeFakeLogger(), MakeFakeSessionLibrary());
+
+        // watch 行先加进去（模拟会话恢复/手动添加），此时曲线建不出来。
+        var row = new WatchedSignalRow("0x100", "M_RPM", "RPM", "rpm");
+        vm.WatchedSignals.Add(row);
+        vm.ChartViewModel.Series.Should().BeEmpty("初始 DBC 没有 0x100，建不出曲线");
+
+        // 换到含 0x100 的 DBC —— 应自动重建曲线。
+        dbcService.AdoptForWorkspace(DocWithRpmSignal());
+
+        vm.ChartViewModel.Series.Should().ContainSingle(
+            "换 DBC 后已勾选的 watch 行必须自动重建曲线");
+        vm.ChartViewModel.Series[0].SignalKey.Should().Be("0x100.RPM");
+    }
+
+    /// <summary>
+    /// 换 DBC 后 <see cref="WatchedSignalRow.Signal"/> 必须换成新 DBC 的信号引用。
+    /// <c>_signalByKey</c> 缓存是永久的（ContainsKey 直接 continue），不显式刷新
+    /// 就会一直钉着旧 DBC 的 Signal（或 null），导致锚点解码读到过期定义。
+    /// </summary>
+    [Fact]
+    public void DbcLoaded_Refreshes_Row_Signal_Reference_To_New_Dbc()
+    {
+        var registry = MakeFakeRegistry();
+        var dbcService = new DbcService(NullLogger<DbcService>.Instance);
+        var oldDbc = DocWithSignals(
+            id: 0x100, name: "M_RPM",
+            signals: new[]
+            {
+                new Signal("RPM", 0, 16, ByteOrder.LittleEndian,
+                    ValueType.Unsigned, 1.0, 0.0, 0, 1000, "rpm",
+                    System.Array.Empty<string>()),
+            });
+        dbcService.SetCurrentForTests(oldDbc);
+
+        var vm = new TraceViewerViewModel(
+            MakeFakeSession(), registry, dbcService, MakeFakeLogger(), MakeFakeSessionLibrary());
+
+        var row = new WatchedSignalRow("0x100", "M_RPM", "RPM", "rpm");
+        vm.WatchedSignals.Add(row);
+        var oldSignal = row.Signal;
+        oldSignal.Should().NotBeNull("初次加入时 DBC 已含该报文");
+
+        // 新 DBC 同名信号但单位不同 —— 用来区分是不是真的换成了新引用。
+        dbcService.AdoptForWorkspace(DocWithSignals(
+            id: 0x100, name: "M_RPM",
+            signals: new[]
+            {
+                new Signal("RPM", 0, 16, ByteOrder.LittleEndian,
+                    ValueType.Unsigned, 2.0, 0.0, 0, 2000, "rpm2",
+                    System.Array.Empty<string>()),
+            }));
+
+        row.Signal.Should().NotBeNull();
+        row.Signal!.Unit.Should().Be("rpm2",
+            "换 DBC 后 row.Signal 必须指向新 DBC 的信号，不能钉住旧引用");
+        row.Signal.Factor.Should().Be(2.0);
+    }
+
+    /// <summary>
+    /// 绘图因当前 DBC 缺少报文/信号定义而无法进行时，必须给出用户可见的原因。
+    /// N 列只按 CAN ID 数帧，不需要 DBC 定义；绘图必须有——两条口径不同，
+    /// 静默 return 会让用户看到「勾着、N 有值、没图」却无从判断。
+    /// </summary>
+    [Fact]
+    public void Plot_Signal_Missing_From_Dbc_Reports_Visible_Status()
+    {
+        var registry = MakeFakeRegistry();
+        var dbcService = new DbcService(NullLogger<DbcService>.Instance);
+        // DBC 只含 0x200，watch 的是 0x100 → 查不到报文。
+        dbcService.SetCurrentForTests(DocWithSignals(
+            id: 0x200, name: "OTHER",
+            signals: new[]
+            {
+                new Signal("Other", 0, 8, ByteOrder.LittleEndian,
+                    ValueType.Unsigned, 1.0, 0.0, 0, 255, "",
+                    System.Array.Empty<string>()),
+            }));
+
+        var vm = new TraceViewerViewModel(
+            MakeFakeSession(), registry, dbcService, MakeFakeLogger(), MakeFakeSessionLibrary());
+
+        var row = new WatchedSignalRow("0x100", "M_RPM", "RPM", "rpm");
+        vm.WatchedSignals.Add(row);
+        vm.SetPlotOptIn(row, optIn: true);
+
+        vm.ChartViewModel.Series.Should().BeEmpty("DBC 里没有 0x100，画不出来");
+        vm.StatusMessage.Should().Contain("不在当前 DBC",
+            "画不出来时必须明确告知原因，不能静默失败");
+    }
+
+    /// <summary>
+    /// 换 DBC 且同名信号的定义变了（factor/单位不同）时，已有曲线必须按新定义重建。
+    /// series 是不可变 record，Signal 值在构建时捕获；不重建的话图上永远是旧 factor
+    /// 算出的数值与旧单位。
+    /// </summary>
+    [Fact]
+    public void DbcLoaded_Rebuilds_Existing_Series_When_Signal_Definition_Changes()
+    {
+        var registry = MakeFakeRegistry();
+        var source = new TraceSource("src-1", "src", "C:/fake.asc", Colors.Blue, new LineStyle());
+        registry.Sources.Returns(new List<TraceSource> { source });
+        var service = MakeFakeService();
+        service.LoadedFrames.Returns(new List<ReplayFrame> { Frame(0x100, 1.0, 0x0A, 0x00) });
+        registry.GetService("src-1").Returns(service);
+
+        var dbcService = new DbcService(NullLogger<DbcService>.Instance);
+        dbcService.SetCurrentForTests(DocWithSignals(
+            id: 0x100, name: "M_RPM",
+            signals: new[]
+            {
+                new Signal("RPM", 0, 16, ByteOrder.LittleEndian,
+                    ValueType.Unsigned, 1.0, 0.0, 0, 1000, "rpm",
+                    System.Array.Empty<string>()),
+            }));
+
+        var vm = new TraceViewerViewModel(
+            MakeFakeSession(), registry, dbcService, MakeFakeLogger(), MakeFakeSessionLibrary());
+        var row = new WatchedSignalRow("0x100", "M_RPM", "RPM", "rpm");
+        vm.WatchedSignals.Add(row);
+        vm.SetPlotOptIn(row, optIn: true);
+        vm.ChartViewModel.Series.Should().ContainSingle();
+        vm.ChartViewModel.Series[0].Unit.Should().Be("rpm");
+
+        // 新 DBC：同名信号 factor=0.1、单位改成 V。
+        dbcService.AdoptForWorkspace(DocWithSignals(
+            id: 0x100, name: "M_RPM",
+            signals: new[]
+            {
+                new Signal("RPM", 0, 16, ByteOrder.LittleEndian,
+                    ValueType.Unsigned, 0.1, 0.0, 0, 1000, "V",
+                    System.Array.Empty<string>()),
+            }));
+
+        vm.ChartViewModel.Series.Should().ContainSingle("定义变了要重建，但不能画出两条");
+        vm.ChartViewModel.Series[0].Unit.Should().Be("V",
+            "已有曲线必须换成新 DBC 的信号定义，不能停在旧 factor/单位");
+        vm.ChartViewModel.Series[0].Signal!.Factor.Should().Be(0.1);
+    }
+
+    /// <summary>
+    /// 打开 .tmtrace 会话：DBC 先加载、watch 行后恢复，恢复出的行默认 IsPlotted=true
+    /// 却没有任何绘图调用。必须由 OnSessionRestored 补建，否则就是用户报的
+    /// 「勾着、N≠0、没图」。
+    /// </summary>
+    [Fact]
+    public void SessionRestored_Rebuilds_Series_For_Restored_Watch_Rows()
+    {
+        var registry = MakeFakeRegistry();
+        var source = new TraceSource("src-1", "src", "C:/fake.asc", Colors.Blue, new LineStyle());
+        registry.Sources.Returns(new List<TraceSource> { source });
+        var service = MakeFakeService();
+        service.LoadedFrames.Returns(new List<ReplayFrame> { Frame(0x100, 1.0, 0x0A, 0x00) });
+        registry.GetService("src-1").Returns(service);
+
+        var session = MakeFakeSession();
+        var dbcService = new DbcService(NullLogger<DbcService>.Instance);
+        dbcService.SetCurrentForTests(DocWithRpmSignal());
+
+        var vm = new TraceViewerViewModel(
+            session, registry, dbcService, MakeFakeLogger(), MakeFakeSessionLibrary());
+
+        // 模拟 OpenSessionAsync 的恢复顺序：行直接 Add 进集合（不经 AddToWatch，
+        // 所以既没有 Signal 绑定也没有绘图）。
+        session.WatchedSignals.Add(new WatchedSignalRow("0x100", "M_RPM", "RPM", "rpm"));
+        vm.ChartViewModel.Series.Should().BeEmpty("恢复路径不自动绘图——这正是缺口");
+
+        // 恢复完成事件（TraceSessionService 在行恢复后触发）。
+        session.SessionRestored += Raise.Event<Action>();
+
+        vm.ChartViewModel.Series.Should().ContainSingle(
+            "会话恢复后必须为已勾选的行补建曲线");
+        vm.ChartViewModel.Series[0].SignalKey.Should().Be("0x100.RPM");
+    }
+}

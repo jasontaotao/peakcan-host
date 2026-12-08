@@ -180,6 +180,11 @@ public sealed partial class TraceViewerViewModel
         _masterService = newMaster;
         TotalDuration = _masterService.TotalDuration;
         ChartViewModel.SetTotalDuration(TotalDuration);
+        // 时间轴归属变了：旧锚点属于上一个 master 的时长。多源场景下源并没有清空
+        // （trace1 650s + trace2 3s，锚点 350s），但新轴只有 0..3s，锚线落在视口外
+        // 不可见，而 IsGreenLineAnchorActive 仍为 true 让 View 的「数据区建锚点」
+        // 分支被跳过——用户点图也唤不出来，与单源清空是同一个死交互。
+        ClearAnchorsForMasterChange();
         // Master swap can change which signal rows have data (different
         // frame set); rebuild off-thread to avoid blocking the UI.
         _ = RebuildSignalsAsync();
@@ -192,6 +197,7 @@ public sealed partial class TraceViewerViewModel
     {
         // Master 解析：优先保留当前 MasterSourceId（仍在 Sources 中时），
         // 否则回退 Sources[0]。幂等——OnRegistrySourcesChanged 调用。
+        var previousMasterId = MasterSourceId;
         if (_registry.Sources.Count == 0)
         {
             _masterService = null;
@@ -204,6 +210,11 @@ public sealed partial class TraceViewerViewModel
             s => s.SourceId == MasterSourceId) ?? _registry.Sources[0];
         MasterSourceId = newMaster.SourceId;
         _masterService = _allServices.TryGetValue(newMaster.SourceId, out var svc) ? svc : null;
+        // master 换人（旧 master 被删 / 切到别的源）时时间轴归属变了，旧锚点
+        // 落到新轴之外。源没清空，所以上面 _masterService is null 的分支接不住。
+        if (!string.IsNullOrEmpty(previousMasterId)
+            && !string.Equals(previousMasterId, MasterSourceId, StringComparison.Ordinal))
+            ClearAnchorsForMasterChange();
     }
 
     /// <summary>
@@ -246,6 +257,9 @@ public sealed partial class TraceViewerViewModel
     private void OnRegistrySourcesChanged()
     {
         DetachAllSourcePropertyHandlers();   // v3.4.3 PATCH
+        // 快照卸载前的源：下面 Clear 之后就拿不到它们的 id 了，而源卸载时
+        // 必须按 id 注销它名下的 Plot（否则 _activePlots 钉住已脱离的 WpfPlot）。
+        var previousSourceIds = _allServices.Keys.ToList();
         _allServices.Clear();
         foreach (var src in _registry.Sources)
         {
@@ -265,12 +279,23 @@ public sealed partial class TraceViewerViewModel
                 svc.EndTimestamp = null;
             }
         }
+        // 先注销已卸载源的 Plot，再清锚点：清锚点会遍历 _activePlots 逐个删线，
+        // 反过来的话刚被摸一遍的 Plot 立刻又被注销，纯属白做工。
+        RemovePlotsOfUnloadedSources(previousSourceIds);
         RebindMasterFromRegistry();
         // Task 13 路由决策（stale-DecodeFrames）：源清空（最后一个源卸载）→ master null，
         // 此后 RebuildJ1939Views 若无人调用将永远停在陈旧状态。经现有重建路径触发其
         // 清空分支（L2 行 + 虚拟帧输入），使 DecodeFrames 退化为原始帧序列直至下次加载。
         if (_masterService is null)
+        {
             RebuildJ1939ViewsCommand.Execute(null);
+            // 锚点时间戳属于被卸载 trace 的时间轴，源清空后它指向一段不存在的数据。
+            // 不清掉的话 IsGreenLineAnchorActive 仍为 true，View 的「数据区首次建
+            // 锚点」分支被跳过——用户换 trace 后怎么点都唤不出锚线。
+            // 注意 RebindMasterFromRegistry 里还有一处「master 换人」的同类清理，
+            // 覆盖多源场景；这里的重复调用是幂等的（锚点已 NaN 时是 no-op）。
+            ClearAnchorsForEmptySession();
+        }
         OnPropertyChanged(nameof(Sources));
         OnPropertyChanged(nameof(HasSources));
         LoadedTracePath = Sources.Count > 0 ? Sources[0].Path : "";
@@ -318,6 +343,81 @@ public sealed partial class TraceViewerViewModel
             ChartViewModel.RemoveSeries(orphan);
     }
 
+    /// <summary>
+    /// 注销已卸载源名下的 Plot。_activePlots 的键是
+    /// <c>TraceChartSeries.EffectiveKey</c>，形如 <c>{SourceId}.{MessageName}|{SignalKey}</c>；
+    /// 源不在 registry 里就整条移除。
+    /// <para>
+    /// 不注销的话，卸载后的 WpfPlot 会一直被锚线刷新循环触碰（锚点移动 / 显隐切换
+    /// 都遍历 _activePlots），并且这张 Plot 会被 VM 强引用钉住，直到 VM 自己 Dispose。
+    /// </para>
+    /// </summary>
+    private void RemovePlotsOfUnloadedSources(IReadOnlyList<string> previousSourceIds)
+    {
+        if (previousSourceIds.Count == 0) return;
+        var liveSources = new HashSet<string>(_registry.Sources.Select(s => s.SourceId), StringComparer.Ordinal);
+        foreach (var sourceId in previousSourceIds)
+        {
+            if (liveSources.Contains(sourceId)) continue;
+            var prefix = sourceId + ".";
+            foreach (var key in _activePlots.Keys.Where(
+                         k => k.StartsWith(prefix, StringComparison.Ordinal)).ToList())
+                UnregisterPlot(key);
+        }
+    }
+
+    /// <summary>
+    /// 会话里已没有源时清空两个锚点。锚点时间戳属于被卸载 trace 的时间轴，
+    /// 留着会让 <c>IsGreenLineAnchorActive</c> 恒为 true，从而把 View 的
+    /// 「数据区首次建锚点」分支整段跳过——用户换 trace 后点图也唤不出锚线。
+    /// <para>
+    /// 走 <c>RefreshAtAnchor(double.NaN)</c> 而不是直接置字段：它同时清
+    /// NmSeekStatus、发 INPC、重算行内锚点值并刷新全部图上的锚线。
+    /// </para>
+    /// </summary>
+    private void ClearAnchorsForEmptySession()
+    {
+        if (IsGreenLineAnchorActive) RefreshAtAnchor(double.NaN);
+        if (IsBlueLineAnchorActive) RefreshAtAnchorBlue(double.NaN);
+        // 行里的锚点快照同样属于被卸载的 trace。不清掉的话 Latest 列会继续显示
+        // 上一个 trace 在旧锚点时刻的值，而图上已经没有锚线——数值看起来"有据可依"
+        // 却无从追溯。RecomputeAllLatestAtAnchor 在锚点未激活时直接返回，所以
+        // 上面两次 Refresh 不会替我们清。
+        foreach (var row in WatchedSignals)
+        {
+            if (row.IsPlaceholder) continue;
+            row.GreenAnchorValue = double.NaN;
+            row.BlueLatestValue = double.NaN;
+            row.BlueFrameCount = 0;
+        }
+    }
+
+    /// <summary>
+    /// master 换人（旧 master 卸载、或用户切到别的源）时清空锚点。
+    /// <para>
+    /// 与 <see cref="ClearAnchorsForEmptySession"/> 的判据不同：源没有清空，但
+    /// 时间轴归属变了。旧锚点（如 350s）落在新 master 的时长之外，锚线画在视口外
+    /// 不可见；而 <c>IsGreenLineAnchorActive</c> 仍为 true 会把 View 的
+    /// 「数据区首次建锚点」分支整段跳过——用户点图只平移、唤不出锚线。
+    /// </para>
+    /// <para>
+    /// 行内锚点快照一并清掉：它由旧 master 的帧算出，换了时间轴后无法追溯。
+    /// <c>FrameCount</c> 不在这里清——随后的 <c>RefreshFrameCounts</c> 会按新 master
+    /// 重算，提前清零反而会闪一下 0。
+    /// </para>
+    /// </summary>
+    private void ClearAnchorsForMasterChange()
+    {
+        if (IsGreenLineAnchorActive) RefreshAtAnchor(double.NaN);
+        if (IsBlueLineAnchorActive) RefreshAtAnchorBlue(double.NaN);
+        foreach (var row in WatchedSignals)
+        {
+            if (row.IsPlaceholder) continue;
+            row.GreenAnchorValue = double.NaN;
+            row.BlueLatestValue = double.NaN;
+        }
+    }
+
     // v3.13.2 PATCH F5: rebuild Signals + chart subplots when a DBC is
     // loaded via the DbcView tab. v3.15.0 MINOR: also update
     // LoadedDbcPath so the XAML top bar reflects the currently loaded
@@ -337,18 +437,22 @@ public sealed partial class TraceViewerViewModel
         ((Action)(() =>
         {
             LoadedDbcPath = doc.SourcePath ?? "";
+            // 换 DBC 后旧的 Signal 引用全部作废：_signalByKey 的缓存键是
+            // 「报文名|信号键」，与 DBC 身份无关。不清空的话，DBC 重载后新
+            // Add 的 watch 行会因 ContainsKey 命中而跳过 Signal/Dbc 绑定。
+            _signalByKey.Clear();
+            // 顺序：先把每行的 Dbc + Signal 换到新 DBC，再 RefreshFrameCounts。
+            // 反过来的话，RefreshFrameCounts 的 fallback 解码分支会读到旧
+            // row.Signal（旧 factor/位布局），Latest 列按旧定义算出来。
+            RefreshRowSignalBindings(doc);
             RebuildSignalsCore();
-            // v3.50.5 PATCH: re-bind Dbc on every existing WatchedSignals row
-            // so the .Text computed properties resolve VAL_ table entries
-            // against the newly-loaded DBC. The Dbc setter triggers
-            // PropertyChanged for LatestText/BlueText/DeltaText (INPC fan-out).
-            // Signal references remain cached in _signalByKey (sister of v3.50.0
-            // MINOR); a stale Signal after DBC reload is a known pre-existing
-            // issue out of scope for v3.50.5.
-            foreach (var row in WatchedSignals)
-            {
-                row.Dbc = doc;
-            }
+            // 换 DBC 后曲线必须按新定义重建：
+            //   1. 旧 DBC 缺报文/信号 → 行勾着却没曲线（用户报告的症状）；
+            //   2. 旧 DBC 有定义但 factor/位布局变了 → 曲线数值与单位仍是旧的。
+            // 两种情况都用「series.Signal 是否等于 row.Signal」判定，避免把
+            // 定义没变的曲线无谓地拆掉重画（会丢填充进度与用户缩放）。
+            ReplotWatchRowsWithChangedDefinitions();
+
             // spec §10.1：DBC 信号定义参与 NM 报告（signal_change 事件、NMSts 编码
             // 交叉校验、SignalDecode 能力）。换 DBC 后旧 NM 报告不再成立——
             // 清缓存并重算，否则面板会继续显示上一份 DBC 的信号事件与切段结果。
@@ -359,5 +463,107 @@ public sealed partial class TraceViewerViewModel
             // 否则会把「新 trace + 旧 DBC」的报告留在面板上。
             if (ShouldRerunNmOnDbcLoaded) _ = RunNmAnalysisAsync(null);
         })).RunOnUi();
+    }
+
+    /// <summary>
+    /// 解析 watch 行的 CAN ID（SignalKey 前缀 <c>0x{hex}</c>）。解析失败返回 0，
+    /// 调用方按「查不到报文」处理——不抛异常，保持 UI 线程不被畸形行打挂。
+    /// </summary>
+    private static uint? ParseRowCanId(WatchedSignalRow row)
+    {
+        var dot = row.SignalKey.IndexOf('.');
+        if (dot <= 0) return null;
+        var idHexStr = row.SignalKey.Substring(0, dot);
+        if (!idHexStr.StartsWith("0x", StringComparison.OrdinalIgnoreCase)) return null;
+        return uint.TryParse(idHexStr.AsSpan(2),
+                   System.Globalization.NumberStyles.HexNumber, null, out var id)
+            ? id
+            : null;
+    }
+
+    /// <summary>
+    /// 把每行的 <see cref="WatchedSignalRow.Dbc"/> + <see cref="WatchedSignalRow.Signal"/>
+    /// 重绑到新 DBC。必须在 <see cref="RebuildSignalsCore"/> 之前调用：那里面的
+    /// <c>RefreshFrameCounts</c> 在行没有曲线时用 <c>row.Signal</c> 兜底解码 Latest，
+    /// 先刷新才能拿到新定义。
+    /// <para>
+    /// placeholder 行（SignalKey = "—"）没有可解析的 ID，直接跳过。
+    /// </para>
+    /// </summary>
+    private void RefreshRowSignalBindings(DbcDocument doc)
+    {
+        foreach (var row in WatchedSignals)
+        {
+            row.Dbc = doc;
+            row.Signal = ResolveRowSignal(row);
+        }
+    }
+
+    /// <summary>
+    /// 按当前 DBC 解析 watch 行的 <see cref="WatchedSignalRow.Signal"/>。
+    /// 行里存着报文名：标准/扩展同数值时靠它定位唯一报文。
+    /// placeholder 行（SignalKey = "—"）与畸形键返回 null。
+    /// </summary>
+    private PeakCan.HIL.Core.Dbc.Signal? ResolveRowSignal(WatchedSignalRow row)
+    {
+        var dbc = _dbcService.Current;
+        if (dbc is null || row.IsPlaceholder) return null;
+        if (ParseRowCanId(row) is not { } canId) return null;
+        var lookupId = canId & 0x7FFFFFFFu;
+        var msg = dbc.Messages.FirstOrDefault(m =>
+                      string.Equals(m.Name, row.MessageName, StringComparison.Ordinal)
+                      && (m.Id & 0x7FFFFFFFu) == lookupId)
+                  ?? dbc.Messages.FirstOrDefault(m => (m.Id & 0x7FFFFFFFu) == lookupId);
+        return msg?.Signals.FirstOrDefault(s => s.Name == row.SignalName);
+    }
+
+    /// <summary>
+    /// 换 DBC 后按新定义重建曲线。两种情况都必须处理：
+    /// <list type="number">
+    ///   <item>旧 DBC 缺报文/信号 → 该行勾着却没有 series（用户报告的症状）；</item>
+    ///   <item>旧 DBC 有定义但 factor/位布局/单位变了 → series 里的 Signal 是
+    ///   record，值捕获在构建时，不重建就一直是旧定义算出的 Y 值。</item>
+    /// </list>
+    /// <para>
+    /// 判据是「该行适用的每个 source 上，是否已有一条 Signal 定义与 row.Signal
+    /// 相等的 series」。按 <see cref="TraceChartSeries.BuildEffectiveKey"/> 逐
+    /// source 比对——<see cref="FindChartSeriesForRow"/> 忽略 SourceId，用它当
+    /// 判据会让「source-1 已画、source-2 缺失」的行永远补不出第二条曲线。
+    /// </para>
+    /// <para>
+    /// 移除旧 series 用 <c>ChartViewModel.RemoveSeries</c> 而非
+    /// <see cref="UnplotSignalFromTableRow"/>：后者会 <c>RecordUserRemoved</c>，
+    /// 把这次重建记成「用户主动删除」，污染 viewport 恢复状态。
+    /// </para>
+    /// </summary>
+    private void ReplotWatchRowsWithChangedDefinitions()
+    {
+        foreach (var row in WatchedSignals)
+        {
+            if (row.IsPlaceholder || !row.IsPlotted) continue;
+            if (row.Signal is null) continue;   // 新 DBC 里也没有定义，画不出来（已由 Plot 路径报错）
+
+            foreach (var source in _registry.Sources)
+            {
+                if (row.SourceId is not null && source.SourceId != row.SourceId) continue;
+
+                var key = TraceChartSeries.BuildEffectiveKey(
+                    source.SourceId, row.MessageName, row.CanIdHex + "." + row.SignalName);
+                var existing = ChartViewModel.Series.FirstOrDefault(s => s.EffectiveKey == key);
+
+                if (existing is null)
+                {
+                    // 该 source 上没有曲线 → 补建（PlotSignalFromTableRow 内部按
+                    // EffectiveKey 去重，不会画重复）。
+                    PlotSignalFromTableRow(row);
+                    continue;
+                }
+
+                // 定义变了才重建：没变就保留现有 series，不丢填充进度与用户缩放。
+                if (Equals(existing.Signal, row.Signal)) continue;
+                ChartViewModel.RemoveSeries(existing);
+                PlotSignalFromTableRow(row);
+            }
+        }
     }
 }

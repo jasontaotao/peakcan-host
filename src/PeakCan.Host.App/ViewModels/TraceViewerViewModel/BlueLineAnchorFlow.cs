@@ -84,47 +84,55 @@ public sealed partial class TraceViewerViewModel
     private void UpdateAllBlueLines()
     {
         foreach (var (effectiveKey, plot) in _activePlots)
-        {
-            if (plot is null) continue;
-
-            var existingBlue = plot.GetPlottables()
-                .OfType<VerticalLine>()
-                .FirstOrDefault(vl => vl.LineColor == Colors.Blue);
-            if (existingBlue != null)
-                plot.Remove(existingBlue);
-
-            if (!IsBlueLineAnchorActive) continue;
-
-            var vline = plot.Add.VerticalLine(
-                _blueAnchorTimestampSeconds,
-                _isBlueLineVisible ? BlueLineWidth : 0.01f,
-                Colors.Blue,
-                LinePattern.Solid);
-            vline.IsVisible = _isBlueLineVisible;
-
-            // 标签：值 单位 @ 时刻（顶部，白色背景，偏移 20px 避免被裁切）
-            var row = FindRowForEffectiveKey(effectiveKey);
-            if (row != null && !double.IsNaN(row.BlueLatestValue))
-            {
-                var unit = string.IsNullOrEmpty(row.Unit) ? "" : $" {row.Unit}";
-                vline.LabelText = $"{row.BlueText}{unit} @ {_blueAnchorTimestampSeconds:F3}s";
-            }
-            else
-            {
-                vline.LabelText = $"@ {_blueAnchorTimestampSeconds:F3}s";
-            }
-            vline.LabelOppositeAxis = true;
-            vline.ManualLabelAlignment = Alignment.UpperLeft;
-            vline.LabelOffsetY = 20f;
-            vline.LabelFontSize = 12f;
-            vline.LabelFontColor = Colors.Black;
-            vline.LabelBold = true;
-            vline.LabelBackgroundColor = Colors.White;
-            vline.LabelPadding = 4f;
-        }
+            ApplyBlueLineToPlot(effectiveKey, plot);
 
         foreach (var chart in ChartViewModel.Series)
             chart.RefreshCallback?.Invoke();
+    }
+
+    /// <summary>
+    /// 把蓝锚线画到单个 Plot 上。抽出来的理由同
+    /// <c>GreenLineAnchorFlow.ApplyGreenLineToPlot</c>：<see cref="RegisterPlot"/>
+    /// 登记新图时要补画当前锚线，否则换 trace / 追加信号后的新子图没有锚线。
+    /// </summary>
+    private void ApplyBlueLineToPlot(string effectiveKey, Plot? plot)
+    {
+        if (plot is null) return;
+
+        var existingBlue = plot.GetPlottables()
+            .OfType<VerticalLine>()
+            .FirstOrDefault(vl => vl.LineColor == Colors.Blue);
+        if (existingBlue != null)
+            plot.Remove(existingBlue);
+
+        if (!IsBlueLineAnchorActive) return;
+
+        var vline = plot.Add.VerticalLine(
+            _blueAnchorTimestampSeconds,
+            _isBlueLineVisible ? BlueLineWidth : 0.01f,
+            Colors.Blue,
+            LinePattern.Solid);
+        vline.IsVisible = _isBlueLineVisible;
+
+        // 标签：值 单位 @ 时刻（顶部，白色背景，偏移 20px 避免被裁切）
+        var row = FindRowForEffectiveKey(effectiveKey);
+        if (row != null && !double.IsNaN(row.BlueLatestValue))
+        {
+            var unit = string.IsNullOrEmpty(row.Unit) ? "" : $" {row.Unit}";
+            vline.LabelText = $"{row.BlueText}{unit} @ {_blueAnchorTimestampSeconds:F3}s";
+        }
+        else
+        {
+            vline.LabelText = $"@ {_blueAnchorTimestampSeconds:F3}s";
+        }
+        vline.LabelOppositeAxis = true;
+        vline.ManualLabelAlignment = Alignment.UpperLeft;
+        vline.LabelOffsetY = 20f;
+        vline.LabelFontSize = 12f;
+        vline.LabelFontColor = Colors.Black;
+        vline.LabelBold = true;
+        vline.LabelBackgroundColor = Colors.White;
+        vline.LabelPadding = 4f;
     }
 
     private void RecomputeAllLatestAtBlueAnchor()

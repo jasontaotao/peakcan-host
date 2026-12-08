@@ -1,4 +1,5 @@
 using CommunityToolkit.Mvvm.Input;
+using Microsoft.Extensions.Logging;
 using PeakCan.HIL.Core.Dbc;
 using PeakCan.Host.Core.Services;
 
@@ -315,9 +316,22 @@ public sealed partial class TraceViewerViewModel
                       string.Equals(m.Name, row.MessageName, StringComparison.Ordinal)
                       && (m.Id & 0x7FFFFFFFu) == lookupId)
                   ?? dbc.Messages.FirstOrDefault(m => (m.Id & 0x7FFFFFFFu) == lookupId);
-        if (msg is null) return;
+        if (msg is null)
+        {
+            // 静默 return 会让用户看到「勾着、N 有值、没图」而无从判断：
+            // N 只按 CAN ID 数帧（不需要 DBC 里有这个报文），绘图却必须有
+            // 报文+信号定义。两者口径不同，缺 DBC 定义时必须明确说出来。
+            ReportPlotSkipped(
+                $"信号 {row.CanIdHex}.{row.SignalName} 不在当前 DBC 中，无法绘制曲线");
+            return;
+        }
         var sig = msg.Signals.FirstOrDefault(s => s.Name == row.SignalName);
-        if (sig is null) return;
+        if (sig is null)
+        {
+            ReportPlotSkipped(
+                $"报文 {msg.Name}（{row.CanIdHex}）中找不到信号 {row.SignalName}，无法绘制曲线");
+            return;
+        }
         var isExtended = (msg.Id & 0x80000000u) != 0;
 
         var created = 0;
@@ -384,6 +398,16 @@ public sealed partial class TraceViewerViewModel
             }
             ChartViewModel.SyncXAxis(xMin, xMax);
         }
+    }
+
+    /// <summary>
+    /// 绘图因缺少 DBC 定义而跳过时，把原因写到用户可见的状态栏。
+    /// 不抛异常（绘图在 UI 线程的点击路径上），但绝不静默吞掉。
+    /// </summary>
+    private void ReportPlotSkipped(string reason)
+    {
+        StatusMessage = reason;
+        _logger.LogWarning("Plot skipped: {Reason}", reason);
     }
 
     /// <summary>

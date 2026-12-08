@@ -163,10 +163,32 @@ public sealed partial class TraceViewerViewModel
         // 恢复中的 series 在 PlotReady 之前不得被 AutoScale 改 X（spec §4.5）。
         if (added && !IsViewportRestorePending(series.EffectiveKey))
         {
-            plot.Axes.AutoScale();
+            AutoScaleDataPlottablesOnly(plot);
         }
 
         return added;
+    }
+
+    /// <summary>
+    /// 只按「数据」类 plottable 自动缩放，排除锚线（<see cref="ScottPlot.Plottables.VerticalLine"/>）。
+    /// <para>
+    /// ScottPlot 的 <c>Axes.AutoScale()</c> 会把 VerticalLine 的 X 也算进范围。
+    /// 锚点是窗口级状态，跨 trace 保留；换 trace 后旧锚点（例如 350s）会把新 trace
+    /// 的图 X 轴拉成 0..350s，真实数据被压成左边一条。实测：数据 0..3 + 锚线 350
+    /// → AutoScale 后 X 变成 -17.5..367.5。
+    /// </para>
+    /// </summary>
+    internal static void AutoScaleDataPlottablesOnly(Plot plot)
+    {
+        var dataPlottables = plot.GetPlottables()
+            .Where(p => p is not ScottPlot.Plottables.VerticalLine)
+            .ToList();
+        if (dataPlottables.Count == 0)
+        {
+            plot.Axes.AutoScale();
+            return;
+        }
+        plot.Axes.AutoScale(dataPlottables);
     }
 
     private static string FormatCanIdHex(uint id)

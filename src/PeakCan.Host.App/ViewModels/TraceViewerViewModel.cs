@@ -95,6 +95,12 @@ public sealed partial class TraceViewerViewModel : ObservableObject, IDisposable
     public void RegisterPlot(string signalKey, Plot plot)
     {
         _activePlots[signalKey] = plot;
+        // 锚点是窗口级状态，新子图登记时必须补画当前锚线。只靠 RefreshAtAnchor
+        // 刷新的话，换 trace / 追加信号后新建的 Plot 永远拿不到已有的锚线——
+        // 用户看到「锚还在、新图上没线」，且因为 IsGreenLineAnchorActive 仍为
+        // true，View 的「数据区首次建锚点」分支也被跳过，点也点不出来。
+        ApplyGreenLineToPlot(signalKey, plot);
+        ApplyBlueLineToPlot(signalKey, plot);
     }
 
     /// <summary>v3.62.0 MINOR: unregister when series is removed.</summary>
@@ -102,6 +108,11 @@ public sealed partial class TraceViewerViewModel : ObservableObject, IDisposable
     {
         _activePlots.Remove(signalKey);
         _activeFillRequests.Remove(signalKey);
+        // 必须同时取消后台填充：只删两个字典项的话，FillLoop 仍持有 FillRequest
+        // （frames + ProgressiveSource + 指向 View 的 RefreshCallback），会把已卸载
+        // trace 的全部帧解码完、继续 Refresh 已脱离的 WpfPlot，最后还 MarkCompleted
+        // ——让 View 误以为数据齐全并据此拟合轴。大 trace 关源后有可见 CPU 开销。
+        _fillEngine.Cancel(signalKey);
     }
 
     private ITraceViewerService? _masterService;   // current master source's service (rebound on SourcesChanged)

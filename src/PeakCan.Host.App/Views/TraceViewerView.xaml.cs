@@ -742,7 +742,10 @@ public partial class TraceViewerView : UserControl
     internal static void ApplyCompletionFit(Plot plot, double yMin, double yMax, bool fitX)
     {
         ArgumentNullException.ThrowIfNull(plot);
-        if (fitX) plot.Axes.AutoScale();
+        // 与 PopulatePlot 同一口径：裸 Axes.AutoScale() 会把锚线 VerticalLine 的 X
+        // 也算进范围。锚点跨 trace 保留，填充一完成 X 就被拉到旧锚点处，真实数据
+        // 压成左边一条——PopulatePlot 那侧的修复等于白做。
+        if (fitX) TraceViewerViewModel.AutoScaleDataPlottablesOnly(plot);
         plot.Axes.SetLimitsY(yMin, yMax);
     }
 

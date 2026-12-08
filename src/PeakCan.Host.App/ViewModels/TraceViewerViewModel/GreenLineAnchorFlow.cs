@@ -56,49 +56,61 @@ public sealed partial class TraceViewerViewModel
     private void UpdateAllGreenLines()
     {
         foreach (var (effectiveKey, plot) in _activePlots)
-        {
-            if (plot is null) continue;
-
-            // Idempotent removal: drop any existing green line (by color).
-            var existingGreen = plot.GetPlottables()
-                .OfType<VerticalLine>()
-                .FirstOrDefault(vl => vl.LineColor == Colors.Green);
-            if (existingGreen != null)
-                plot.Remove(existingGreen);
-
-            if (!IsGreenLineAnchorActive) continue;
-
-            // v3.62.0 MINOR: ScottPlot VerticalLine at X = anchor.
-            var vline = plot.Add.VerticalLine(
-                _anchorTimestampSeconds,
-                _isGreenLineVisible ? GreenLineWidth : 0.01f,
-                Colors.Green,
-                LinePattern.Solid);
-
-            // 标签：值 单位 @ 时刻（顶部，白色背景，偏移 20px 避免被裁切）
-            var row = FindRowForEffectiveKey(effectiveKey);
-            if (row != null && !double.IsNaN(row.GreenAnchorValue))
-            {
-                var unit = string.IsNullOrEmpty(row.Unit) ? "" : $" {row.Unit}";
-                vline.LabelText = $"{row.GreenAnchorText}{unit} @ {_anchorTimestampSeconds:F3}s";
-            }
-            else
-            {
-                vline.LabelText = $"@ {_anchorTimestampSeconds:F3}s";
-            }
-            vline.LabelOppositeAxis = true;
-            vline.ManualLabelAlignment = Alignment.UpperLeft;
-            vline.LabelOffsetY = 20f;
-            vline.LabelFontSize = 12f;
-            vline.LabelFontColor = Colors.Black;
-            vline.LabelBold = true;
-            vline.LabelBackgroundColor = Colors.White;
-            vline.LabelPadding = 4f;
-        }
+            ApplyGreenLineToPlot(effectiveKey, plot);
 
         // Trigger refresh on all active series
         foreach (var chart in ChartViewModel.Series)
             chart.RefreshCallback?.Invoke();
+    }
+
+    /// <summary>
+    /// 把绿锚线画到单个 Plot 上（先删同色旧线，保证幂等；锚点未激活时只删不加）。
+    /// <para>
+    /// 抽出来是因为锚线有两个入口：<see cref="UpdateAllGreenLines"/>（锚点移动时
+    /// 刷所有图）和 <see cref="RegisterPlot"/>（新图登记时补画当前锚线）。
+    /// 只有前者时，换 trace 或追加信号产生的新子图永远不会带上已有的锚线——
+    /// 用户看到「锚还在、新图上没线」。
+    /// </para>
+    /// </summary>
+    private void ApplyGreenLineToPlot(string effectiveKey, Plot? plot)
+    {
+        if (plot is null) return;
+
+        // Idempotent removal: drop any existing green line (by color).
+        var existingGreen = plot.GetPlottables()
+            .OfType<VerticalLine>()
+            .FirstOrDefault(vl => vl.LineColor == Colors.Green);
+        if (existingGreen != null)
+            plot.Remove(existingGreen);
+
+        if (!IsGreenLineAnchorActive) return;
+
+        // v3.62.0 MINOR: ScottPlot VerticalLine at X = anchor.
+        var vline = plot.Add.VerticalLine(
+            _anchorTimestampSeconds,
+            _isGreenLineVisible ? GreenLineWidth : 0.01f,
+            Colors.Green,
+            LinePattern.Solid);
+
+        // 标签：值 单位 @ 时刻（顶部，白色背景，偏移 20px 避免被裁切）
+        var row = FindRowForEffectiveKey(effectiveKey);
+        if (row != null && !double.IsNaN(row.GreenAnchorValue))
+        {
+            var unit = string.IsNullOrEmpty(row.Unit) ? "" : $" {row.Unit}";
+            vline.LabelText = $"{row.GreenAnchorText}{unit} @ {_anchorTimestampSeconds:F3}s";
+        }
+        else
+        {
+            vline.LabelText = $"@ {_anchorTimestampSeconds:F3}s";
+        }
+        vline.LabelOppositeAxis = true;
+        vline.ManualLabelAlignment = Alignment.UpperLeft;
+        vline.LabelOffsetY = 20f;
+        vline.LabelFontSize = 12f;
+        vline.LabelFontColor = Colors.Black;
+        vline.LabelBold = true;
+        vline.LabelBackgroundColor = Colors.White;
+        vline.LabelPadding = 4f;
     }
 
     /// <summary>
