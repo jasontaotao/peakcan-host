@@ -169,12 +169,18 @@ public class TraceViewerViewXamlTests
                 && (string?)e.Attribute("ItemsSource") == "{Binding WatchedSignals}");
 
     /// <summary>
-    /// 监视列表第一列必须同时给出报文名（给人读）与 CAN ID（唯一且稳定）。
-    /// 只有 CAN ID 时用户认不出是哪条报文；只有名字时标准/扩展同数值的报文
-    /// 无法区分。
+    /// 监视列表第一列显示报文名（给人读），CAN ID 退到 ToolTip。
+    /// 只有 CAN ID 时用户认不出是哪条报文；但右栏 360px 放不下名字+CAN ID
+    /// 并列，而 CAN ID 只需在区分标准/扩展同数值报文时可见，悬停即可。
+    /// <para>
+    /// 必须是 <c>CellTemplate</c>，不能是 <c>ElementStyle</c> 里的
+    /// <c>Setter Property="ToolTip"</c>：Setter.Value 里的 UIElement 是共享实例
+    /// （<c>x:Shared</c> 默认 True），所有单元格的 ToolTip 抢同一个面板，
+    /// 只有一个能显示。
+    /// </para>
     /// </summary>
     [Fact]
-    public void WatchGrid_FirstColumn_Shows_MessageName_And_CanId()
+    public void WatchGrid_FirstColumn_Shows_MessageName_With_CanId_In_ToolTip()
     {
         var doc = System.Xml.Linq.XDocument.Load(
             Path.Combine(FindRepoRoot()!, "src/PeakCan.Host.App/Views/TraceViewerView.xaml"));
@@ -183,18 +189,47 @@ public class TraceViewerViewXamlTests
             .Single(e => e.Name.LocalName == "DataGrid.Columns")
             .Elements().First();
 
+        ((string?)firstColumn.Attribute("Header")).Should().Be("报文");
         firstColumn.Name.LocalName.Should().Be("DataGridTemplateColumn",
-            "两行列（报文名 + 小字 CAN ID）需要模板列，文本列只能绑一个字段");
+            "ToolTip 里的面板必须每个单元格各自实例化，共享 Setter.Value 只有一行能显示");
+        // 属性元素语法的名字是 "DataGridTemplateColumn.CellTemplate"，不是裸 CellTemplate。
+        firstColumn.Descendants().Should().Contain(
+            e => e.Name.LocalName == "DataGridTemplateColumn.CellTemplate",
+            "每行独立的 ToolTip 内容只能由 CellTemplate 提供");
 
-        var bindings = firstColumn.Descendants()
+        // 列里显示的必须是报文名——用户看不懂裸 CAN ID。
+        firstColumn.Descendants()
             .Where(e => e.Name.LocalName == "TextBlock")
             .Select(e => (string?)e.Attribute("Text"))
-            .ToList();
+            .Should().Contain("{Binding MessageName}",
+                "列里显示报文名——用户看不懂裸 CAN ID");
 
-        bindings.Should().Contain("{Binding MessageName}",
-            "上行必须是报文名——用户看不懂裸 CAN ID");
-        bindings.Should().Contain("{Binding CanIdHex}",
-            "下行保留 CAN ID：标准/扩展同数值的报文只能靠它区分");
+        // CAN ID 必须仍可见（ToolTip），否则标准/扩展同数值的报文无法区分。
+        firstColumn.Descendants()
+            .Where(e => e.Name.LocalName == "TextBlock")
+            .Select(e => (string?)e.Attribute("Text"))
+            .Should().Contain("{Binding CanIdHex}",
+                "CAN ID 唯一且稳定，必须在 ToolTip 里保留");
+
+        // 共享 Setter 是这次修复的根因，出现即回归。
+        firstColumn.Descendants()
+            .Should().NotContain(e => e.Name.LocalName == "ElementStyle"
+                && e.Descendants().Any(d => d.Name.LocalName == "StackPanel"),
+                "UIElement 不得放进共享 Setter.Value（ToolTip 会抢同一实例）");
+    }
+
+    /// <summary>
+    /// 全局行高 22px（App.xaml 的 DataGridRowHeight），两行文字会被裁。
+    /// 视图里也不允许写本地 RowHeight——那会让这张表不跟随「紧凑表格」切换。
+    /// </summary>
+    [Fact]
+    public void WatchGrid_Does_Not_Override_RowHeight()
+    {
+        var doc = System.Xml.Linq.XDocument.Load(
+            Path.Combine(FindRepoRoot()!, "src/PeakCan.Host.App/Views/TraceViewerView.xaml"));
+
+        WatchGrid(doc).Attribute("RowHeight").Should().BeNull(
+            "本地 RowHeight 会覆盖 App.xaml 的动态资源，「紧凑表格」切换时这张表不跟随");
     }
 
     /// <summary>
@@ -221,7 +256,11 @@ public class TraceViewerViewXamlTests
         ((string?)xName).Should().Be("WatchGrid",
             "代码后置要用 SelectedItem 取右键目标行，必须有名字");
         ((string?)grid.Attribute("PreviewMouseLeftButtonDown")).Should().NotBeNullOrEmpty();
-        ((string?)grid.Attribute("MouseMove")).Should().NotBeNullOrEmpty();
+        // 必须是 Preview（隧道）而非冒泡的 MouseMove：DataGridCell/Row 会吃掉
+        // 冒泡的 MouseMove，起拖逻辑永远不触发，表现为「拖不动」。
+        ((string?)grid.Attribute("PreviewMouseMove")).Should().NotBeNullOrEmpty();
+        ((string?)grid.Attribute("MouseMove")).Should().BeNull(
+            "冒泡 MouseMove 会被单元格吃掉，必须用 PreviewMouseMove");
         ((string?)grid.Attribute("DragOver")).Should().NotBeNullOrEmpty();
         ((string?)grid.Attribute("Drop")).Should().NotBeNullOrEmpty();
     }

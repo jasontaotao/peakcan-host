@@ -309,7 +309,7 @@
                                   VirtualizingPanel.ScrollUnit="Pixel"
                                   ScrollViewer.CanContentScroll="True"
                                   PreviewMouseLeftButtonDown="OnWatchGridPreviewMouseLeftButtonDown"
-                                  MouseMove="OnWatchGridMouseMove"
+                                  PreviewMouseMove="OnWatchGridMouseMove"
                                   DragOver="OnWatchGridDragOver"
                                   Drop="OnWatchGridDrop"
                                   ContextMenuOpening="OnWatchGridContextMenuOpening"
@@ -321,46 +321,47 @@
                                 </ContextMenu>
                             </DataGrid.ContextMenu>
                             <DataGrid.Columns>
-                                <!-- 报文名给人类看，CAN ID 唯一且稳定必须保留（与
-                                     NmDisplayName 同一条约定）。placeholder 行的
-                                     MessageName 是提示语，塞进 90px 会被截断，
-                                     由 DisplayName 在信号列完整显示。 -->
-                                <DataGridTemplateColumn Header="报文 / CAN ID" Width="90">
+                                <!-- 报文名给人类看：用户认的是名字，不是 0x183156F4。
+                                     CAN ID 唯一且稳定，必须保留（标准/扩展同数值靠它
+                                     区分），但右栏只有 360px，与名字并列放不下——
+                                     放 ToolTip 里，需要时悬停可见。
+                                     单行而非两行：全局行高 22px（App.xaml 的
+                                     DataGridRowHeight，「紧凑表格」在 18/22 间切换），
+                                     两行文字会被裁；视图里也不许写本地 RowHeight，
+                                     否则这张表不跟随密度切换。
+                                     ToolTip 内容必须放在 CellTemplate 里逐个实例化：
+                                     ElementStyle 的 Setter.Value 是共享实例（x:Shared
+                                     默认 True），所有单元格会抢同一个 StackPanel，
+                                     只有一个能显示。 -->
+                                <DataGridTemplateColumn Header="报文" Width="110">
                                     <DataGridTemplateColumn.CellTemplate>
                                         <DataTemplate>
-                                            <StackPanel VerticalAlignment="Center">
-                                                <TextBlock Text="{Binding MessageName}"
-                                                           FontWeight="SemiBold"
-                                                           TextTrimming="CharacterEllipsis"
-                                                           ToolTip="{Binding MessageName}">
-                                                    <TextBlock.Style>
-                                                        <Style TargetType="TextBlock">
-                                                            <Style.Triggers>
-                                                                <DataTrigger Binding="{Binding IsPlaceholder}" Value="True">
-                                                                    <Setter Property="Visibility" Value="Collapsed" />
-                                                                </DataTrigger>
-                                                            </Style.Triggers>
-                                                        </Style>
-                                                    </TextBlock.Style>
-                                                </TextBlock>
-                                                <TextBlock Text="{Binding CanIdHex}"
-                                                           FontSize="10"
-                                                           Foreground="{StaticResource TextSecondary}">
-                                                    <TextBlock.Style>
-                                                        <Style TargetType="TextBlock">
-                                                            <Style.Triggers>
-                                                                <DataTrigger Binding="{Binding IsPlaceholder}" Value="True">
-                                                                    <Setter Property="Visibility" Value="Collapsed" />
-                                                                </DataTrigger>
-                                                            </Style.Triggers>
-                                                        </Style>
-                                                    </TextBlock.Style>
-                                                </TextBlock>
-                                            </StackPanel>
+                                            <TextBlock Text="{Binding MessageName}"
+                                                       FontWeight="SemiBold"
+                                                       VerticalAlignment="Center"
+                                                       TextTrimming="CharacterEllipsis">
+                                                <TextBlock.Style>
+                                                    <Style TargetType="TextBlock">
+                                                        <Style.Triggers>
+                                                            <!-- 空列表提示行没有报文名，提示语走信号列 -->
+                                                            <DataTrigger Binding="{Binding IsPlaceholder}" Value="True">
+                                                                <Setter Property="Visibility" Value="Collapsed" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </TextBlock.Style>
+                                                <TextBlock.ToolTip>
+                                                    <StackPanel>
+                                                        <TextBlock Text="{Binding MessageName}" FontWeight="SemiBold" />
+                                                        <TextBlock Text="{Binding CanIdHex}"
+                                                                   Foreground="{StaticResource TextSecondary}" />
+                                                    </StackPanel>
+                                                </TextBlock.ToolTip>
+                                            </TextBlock>
                                         </DataTemplate>
                                     </DataGridTemplateColumn.CellTemplate>
                                 </DataGridTemplateColumn>
-                                <DataGridTextColumn Header="信号" Binding="{Binding DisplayName}" Width="*" />
+                                <DataGridTextColumn Header="信号" Binding="{Binding DisplayName}" Width="*" MinWidth="90" />
                                 <DataGridTemplateColumn Header="曲线" Width="32">
                                     <DataGridTemplateColumn.CellTemplate>
                                         <DataTemplate>
@@ -374,7 +375,7 @@
                                 <DataGridTextColumn Header="N" Binding="{Binding FrameCount}" Width="28" />
                                 <DataGridTextColumn Header="最新值"
                                                     Binding="{Binding GreenAnchorText}"
-                                                    Width="70" />
+                                                    Width="68" />
                                 <!-- v3.50.5 PATCH: enum signals show "—" in Δ
                                      (no subtractable semantics between text labels);
                                      numeric signals keep the F2 diff. The .Text
@@ -384,7 +385,7 @@
                                                     Width="40" />
                                 <DataGridTextColumn Header="蓝色"
                                                     Binding="{Binding BlueText}"
-                                                    Width="70" />
+                                                    Width="68" />
                                 <!-- v3.50.4 PATCH: ✕ Remove column. VM has
                                      RemoveFromWatch [RelayCommand] since
                                      v3.15.0 but XAML never bound it. User
