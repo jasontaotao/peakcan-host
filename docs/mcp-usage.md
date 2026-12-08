@@ -17,15 +17,30 @@ dotnet build src/PeakCan.Host.Mcp/PeakCan.Host.Mcp.csproj
 
 **仓库不提供 MCP 配置文件**：exe 的绝对路径因机器而异，提交进仓库的配置必然对别人无效。每台机器自己注册一次，配置只存在本机。
 
-先用发布产物（比 `bin/Debug` 稳定，重新 build 不会清掉）：
+### 2.1 准备产物
+
+推荐发布到固定目录（比 `bin/Debug` 稳定，重新 build 不会清掉）：
 
 ```bash
 dotnet publish src/PeakCan.Host.Mcp/PeakCan.Host.Mcp.csproj -c Release -o artifacts/peakcan-mcp
 ```
 
-产物为 `artifacts/peakcan-mcp/peakcan-mcp.exe`（绝对路径）。
+产物为 `artifacts/peakcan-mcp/peakcan-mcp.exe`。
 
-### Claude Code
+**只有 build 产物（`bin/Debug` / `bin/Release`）也可以**，但有两条限制：
+
+1. **必须整个目录一起用，不能只拷 `peakcan-mcp.exe`。** exe 只是启动壳，真正的程序在同名 `peakcan-mcp.dll` 里，还依赖同目录约 40 个 dll 与 `peakcan-mcp.runtimeconfig.json`。只拷 exe 会报 `The application to execute does not exist: '...\peakcan-mcp.dll'`。
+2. **该目录会被后续 `dotnet build` 覆盖。** 想长期使用或跨机器复制，用 publish 产物。
+
+默认产物**不自带 .NET 运行时**，目标机器需已安装 .NET 10。若目标机器没有运行时，改用自包含发布：
+
+```bash
+dotnet publish src/PeakCan.Host.Mcp/PeakCan.Host.Mcp.csproj -c Release -r win-x64 --self-contained true -o artifacts/peakcan-mcp
+```
+
+体积会增至约 70–80 MB，但不再依赖目标机器的运行时。
+
+### 2.2 Claude Code
 
 ```bash
 claude mcp add peakcan -- "D:\path\to\peakcan-mcp.exe"
@@ -33,7 +48,7 @@ claude mcp add peakcan -- "D:\path\to\peakcan-mcp.exe"
 
 配置写入本机 `~/.claude.json`，不进仓库。
 
-### Codex
+### 2.3 Codex
 
 编辑 `~/.codex/config.toml`：
 
@@ -45,7 +60,7 @@ args = []
 
 Codex 不做 `${VAR}` 展开，必须写绝对路径。
 
-### 其他 MCP 客户端
+### 2.4 其他 MCP 客户端
 
 任何支持 stdio 的客户端，把 command 设为该 exe 的绝对路径、args 留空即可。
 
