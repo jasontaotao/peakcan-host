@@ -147,7 +147,12 @@ public sealed partial class TraceViewerViewModel : ObservableObject, IDisposable
     public string MasterSourceId
     {
         get => _session.MasterSourceId ?? "";
-        set => _session.MasterSourceId = value;
+        set
+        {
+            _session.MasterSourceId = value;
+            // 换 master 后 NM 面板的通道选项/报告归属都要跟着变（面板未打开时是 no-op）。
+            OnNmMasterSourceChanged();
+        }
     }
 
     // v3.4.2 PATCH: comma-separated CAN ID allow-list (decimal or 0x-hex,
@@ -373,7 +378,11 @@ public sealed partial class TraceViewerViewModel : ObservableObject, IDisposable
     private void OnSessionPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName == nameof(ITraceSessionService.MasterSourceId))
+        {
             OnPropertyChanged(nameof(MasterSourceId));
+            // 会话恢复/外部写入也会改 master：不经过 VM setter，必须同样刷新 NM 通道。
+            OnNmMasterSourceChanged();
+        }
         else if (e.PropertyName == nameof(ITraceSessionService.GlobalCanIdFilter))
             OnPropertyChanged(nameof(CanIdFilter));
     }

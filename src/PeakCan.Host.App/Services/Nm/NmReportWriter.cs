@@ -30,6 +30,9 @@ public static class NmReportWriter
         }
         // 数字一律用 InvariantCulture：报告内容不应随系统区域设置变化（同 CA1305）。
         sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"- source: `{r.SourceId}`"));
+        // 按通道分析后，同一 trace 的多份导出必须能从内容上归属到通道。
+        sb.AppendLine(string.Create(CultureInfo.InvariantCulture,
+            $"- channel: {(snapshot.Channel is { } channel ? channel.ToString(CultureInfo.InvariantCulture) : "—")}"));
         sb.AppendLine(string.Create(CultureInfo.InvariantCulture,
             $"- window: {r.Window.Start:F3} – {r.Window.End:F3} ({r.Window.WindowRef})"));
         // 脱敏模式不输出 DBC 路径：路径常含项目/客户名，属于同一敏感面。

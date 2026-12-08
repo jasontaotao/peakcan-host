@@ -274,6 +274,29 @@ public sealed class NmAnalysisService
     }
 
     /// <summary>
+    /// 列出某个 source 的通道（升序）。sourceId 为空时按 master 解析（与
+    /// <see cref="GetSnapshotAsync"/> 同源）；无可用 source 时返回空列表。
+    /// <para>
+    /// 仅供 UI 列出可选项——是否分析、选哪个通道必须由用户显式决定，
+    /// 这里不做任何选择或推导（多通道不混算，见 <see cref="EnsureSingleChannel"/>）。
+    /// </para>
+    /// </summary>
+    public IReadOnlyList<ushort> GetChannels(string? sourceId = null)
+    {
+        var resolved = string.IsNullOrEmpty(sourceId) ? _session.MasterSourceId : sourceId;
+        if (string.IsNullOrEmpty(resolved)) return Array.Empty<ushort>();
+
+        var service = _registry.GetService(resolved);
+        if (service is null) return Array.Empty<ushort>();
+
+        return service.LoadedFrames
+            .Select(f => f.Channel)
+            .Distinct()
+            .OrderBy(c => c)
+            .ToArray();
+    }
+
+    /// <summary>
     /// 多通道 trace 未指定 channel 时无法给出唯一 NM 结论：明确报错并列出可用通道。
     /// 指定了 channel 或只有一个通道时放行。
     /// </summary>

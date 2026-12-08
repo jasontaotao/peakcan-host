@@ -296,6 +296,10 @@ public sealed partial class TraceViewerViewModel
             if (!suppressAxisSync)
                 ChartViewModel.SyncXAxis(0, _masterService?.TotalDuration ?? 0);
         }
+        // 多通道 trace 的通道清单随源加载/卸载变化；面板已打开时只刷新选项，
+        // 不强行重算（避免每次加载 trace 都多跑一次 NM 分析）。面板下次分析前会再刷新。
+        if (_nmPanelContent is not null)
+            RefreshNmChannelChoices();
     }
 
     /// <summary>
@@ -350,7 +354,10 @@ public sealed partial class TraceViewerViewModel
             // 清缓存并重算，否则面板会继续显示上一份 DBC 的信号事件与切段结果。
             // 缓存 key 已含 DBC 信号摘要，但不清缓存就不会触发任何一次查询。
             InvalidateNmCache();
-            if (NmHasReport) _ = RunNmAnalysisAsync(null);
+            // 分析进行中也要重算：会话恢复时新 trace 先于新 DBC 到位，
+            // 在途分析捕获的是旧 DBC；等 DBC 载入后必须以新 DBC 再跑一次，
+            // 否则会把「新 trace + 旧 DBC」的报告留在面板上。
+            if (ShouldRerunNmOnDbcLoaded) _ = RunNmAnalysisAsync(null);
         })).RunOnUi();
     }
 }

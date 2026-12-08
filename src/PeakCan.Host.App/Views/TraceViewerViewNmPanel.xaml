@@ -67,6 +67,27 @@
             </StackPanel>
         </Border>
 
+        <!-- 通道选择器（规范 §8.1）：多通道 trace 必须显式选一个通道，NM 不跨通道混算。
+             单通道/无通道时整块隐藏，保持旧界面。 -->
+        <Border Padding="6" Background="#F2F6FA" BorderBrush="#C7D6E4"
+                BorderThickness="0,0,0,1"
+                Visibility="{Binding NmHasMultipleChannels, Converter={StaticResource BoolToVis}}">
+            <StackPanel>
+                <DockPanel>
+                    <TextBlock DockPanel.Dock="Left" Text="通道" VerticalAlignment="Center"
+                               Margin="0,0,6,0" FontSize="11" Foreground="#445566" />
+                    <ComboBox ItemsSource="{Binding NmChannelChoices}"
+                              SelectedItem="{Binding NmSelectedChannelChoice}"
+                              DisplayMemberPath="Display"
+                              ToolTip="多通道 trace 必须指定一个通道；NM 分析不跨通道混算"
+                              MinWidth="90" />
+                </DockPanel>
+                <TextBlock Text="{Binding NmChannelHint}" TextWrapping="Wrap"
+                           FontSize="10" Foreground="#8A6D00" Margin="0,3,0,0"
+                           Visibility="{Binding NmChannelHint, Converter={StaticResource NonEmptyStringToVis}}" />
+            </StackPanel>
+        </Border>
+
         <!-- Profile bar：分析前不渲染，否则空的摘要 + 空按钮会变成一条无意义的色带。 -->
         <Border Padding="6" Background="#FFF7E6" BorderBrush="#E0C080"
                 BorderThickness="0,0,0,1"

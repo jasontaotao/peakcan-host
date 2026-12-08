@@ -38,6 +38,12 @@ public sealed record NmProfileChoiceVm(
 }
 
 /// <summary>
+/// 通道选择器的一项。多通道 trace 必须由用户显式选中一个通道，
+/// NM 分析一次只针对一个 source/channel（规范 §8.1：跨通道不混算）。
+/// </summary>
+public sealed record NmChannelChoiceVm(ushort Channel, string Display);
+
+/// <summary>
 /// 时间条上一个活动段的视图模型（spec §7.5.2.1）。
 /// <para>
 /// <see cref="Evidence"/> / <see cref="IsWindowTruncated"/> / <see cref="StateBoundaryKnown"/>
@@ -411,6 +417,27 @@ public sealed partial class TraceViewerViewModel : INmPanelNavigator
     [ObservableProperty] private string _nmProfileSelectorHint = "未选择企标：仅做观测，不做企标判定";
     /// <summary>候选列表来源说明（哪一层命中、共几份）。</summary>
     [ObservableProperty] private string _nmProfileCandidatesSummary = "";
+
+    // —— 通道选择器（规范 §8.1：多通道不混算）——
+    /// <summary>trace 中实际存在的通道（升序）；只有多通道时才需要用户选择。</summary>
+    public ObservableCollection<NmChannelChoiceVm> NmChannelChoices { get; } = new();
+    /// <summary>用户选中的通道；null = 未选。单通道时保持 null，沿用既有「不指定」路径。</summary>
+    [ObservableProperty] private NmChannelChoiceVm? _nmSelectedChannelChoice;
+    /// <summary>通道选择器是否显示：只有多通道 trace 才需要用户决策。</summary>
+    [ObservableProperty] private bool _nmHasMultipleChannels;
+    /// <summary>多通道未选时的引导文案；选中后清空。</summary>
+    [ObservableProperty] private string _nmChannelHint = "";
+    /// <summary>重建选项列表时抑制选中回调，避免每次刷新都触发一次重分析。</summary>
+    private bool _nmApplyingChannelChoices;
+    /// <summary>通道选项当前对应的 master source：换源后旧通道号不得沿用。</summary>
+    private string? _nmChannelsSourceId;
+    /// <summary>通道状态是否已初始化（面板打开/分析/导出任一路径触碰过）。</summary>
+    private bool _nmChannelChoicesInitialized;
+    /// <summary>
+    /// 因「多通道未选通道」被拦下的窗口意图。用户选定通道后按同一窗口重算，
+    /// 不能静默换成全 trace（否则「分析当前窗口」变成「分析全部」）。
+    /// </summary>
+    private (double Start, double End)? _nmPendingWindow;
 
     // —— 标定面板（spec §10.2）——
     public ObservableCollection<NmCalibrationRow> NmCalibrationRows { get; } = new();
@@ -1006,6 +1033,29 @@ public sealed partial class TraceViewerViewModel : INmPanelNavigator
         // 关窗后不再启动分析：已排队的 dispatcher/直跑分支都从这里兜底。
         if (_disposed) return;
         NmAnalysisRunCountForTest++;
+        // 规范 §8.1：多通道 trace 必须由用户显式选一个通道，不跨通道混算。
+        // 未选时给可操作引导，不调用服务——正常路径不该走到「分析失败」。
+        RefreshNmChannelChoices();
+        if (NmHasMultipleChannels && NmSelectedChannelChoice is null)
+        {
+            // 只有显式带窗口的请求才更新意图；profile/DBC 等后台重算传 null，
+            // 不得把用户先前「分析当前窗口」的意图清掉。
+            if (window is not null)
+                _nmPendingWindow = window;
+            // 旧报告若属于别的 source / 通道，不能与「请选择通道」引导同屏：
+            // 否则「让 AI 总结」会把旧证据当成当前结果，导出却已拒绝旧快照。
+            if (!IsNmSnapshotApplicable(_lastNmSnapshot, MasterSourceId, selectedChannel: null))
+                ClearNmReport(keepProfileSelection: true);
+            // 作废旧请求：面板进入「等待用户选择」，在途旧结果不得回写。
+            _nmCts?.Cancel();
+            _nmCts = null;
+            NmIsAnalyzing = false;
+            NmCanCancel = false;
+            NmStatus = "";
+            return;
+        }
+        // 本次请求已放行：之前被拦下的窗口意图作废。
+        _nmPendingWindow = null;
         // 旧请求只取消不 Dispose：取消令牌仍可能被在途的 Task.Run 使用。
         _nmCts?.Cancel();
         // spec §9.4：取消与超时都走同一条 partial 路径；用标志区分状态文案。
@@ -1026,6 +1076,7 @@ public sealed partial class TraceViewerViewModel : INmPanelNavigator
         {
             var snapshot = await _chatToolContext!.GetNmSnapshotAsync(new NmToolQuery(
                 TStart: window?.Start, TEnd: window?.End,
+                Channel: NmSelectedChannelChoice?.Channel,
                 WindowRef: window is null ? "full" : "viewport"), ct);
             // 被更新一次分析替换（或窗口已关闭 / profile 已被改动）时丢弃结果，
             // 避免旧报告覆盖新报告。
@@ -1447,6 +1498,82 @@ public sealed partial class TraceViewerViewModel : INmPanelNavigator
             BuildProfileDependencies(snapshot));
 
         NmStatus = ResolveStatus(snapshot, _nmCancelledByUser);
+    }
+
+    /// <summary>
+    /// 刷新通道选择项（规范 §8.1：多通道不混算）。
+    /// <para>
+    /// 只列事实，不做隐式选择：单通道保持「不指定 channel」的既有路径；
+    /// 多通道必须由用户显式选一个，未选时给可操作引导而不是把异常抛到面板。
+    /// </para>
+    /// </summary>
+    private void RefreshNmChannelChoices()
+    {
+        _nmApplyingChannelChoices = true;
+        try
+        {
+            var channels = _nmAnalysis.GetChannels();
+            // 通道选择是对「某一条 trace」的显式输入：换 master 后即使通道号相同
+            // （0/1 很常见）也不能沿用，否则会把 A 的意图静默套到 B 上。
+            var sourceId = MasterSourceId;
+            var sameSource = string.Equals(_nmChannelsSourceId, sourceId, StringComparison.Ordinal);
+            var previous = sameSource ? NmSelectedChannelChoice?.Channel : null;
+
+            NmChannelChoices.Clear();
+            foreach (var channel in channels)
+            {
+                NmChannelChoices.Add(new NmChannelChoiceVm(channel, $"通道 {channel}"));
+            }
+
+            _nmChannelsSourceId = sourceId;
+            _nmChannelChoicesInitialized = true;
+            NmHasMultipleChannels = channels.Count > 1;
+            NmSelectedChannelChoice = NmHasMultipleChannels
+                ? NmChannelChoices.FirstOrDefault(c => c.Channel == previous)
+                : null;
+            NmChannelHint = NmHasMultipleChannels && NmSelectedChannelChoice is null
+                ? $"本 trace 有通道 {string.Join("、", channels)}，请选择要分析的通道"
+                : "";
+        }
+        finally
+        {
+            _nmApplyingChannelChoices = false;
+        }
+    }
+
+    /// <summary>
+    /// master source 变化：刷新通道选项并重算。换源后旧通道号不沿用
+    /// （见 <see cref="RefreshNmChannelChoices"/>）；多通道未选时由
+    /// <see cref="RunNmAnalysisAsync"/> 给出可操作引导。
+    /// </summary>
+    internal void OnNmMasterSourceChanged()
+    {
+        // 面板从未打开/分析过时没有通道状态可维护（测试也据此无需创建 WPF 控件）。
+        if (!_nmChannelChoicesInitialized) return;
+        if (string.Equals(_nmChannelsSourceId, MasterSourceId, StringComparison.Ordinal)) return;
+        RefreshNmChannelChoices();
+        // 会话恢复会先卸载全部源（master=""）再逐个加载：此刻没有可分析的 trace，
+        // 直接起分析只会闪一次「没有已加载的 trace source」并清空报告。
+        // 等新源/新 DBC 到位后的下一次 master 变化或 DbcLoaded 再算。
+        if (string.IsNullOrEmpty(MasterSourceId))
+        {
+            if (_lastNmSnapshot is not null)
+                ClearNmReport(keepProfileSelection: true);
+            return;
+        }
+        _ = RunNmAnalysisAsync(null);
+    }
+
+    /// <summary>用户选定通道后重算；选项重建期间的选中变化不触发。</summary>
+    partial void OnNmSelectedChannelChoiceChanged(NmChannelChoiceVm? value)
+    {
+        if (_nmApplyingChannelChoices) return;
+        if (value is null) return;
+        NmChannelHint = "";
+        // 兑现被「未选通道」拦下的窗口意图（若没有则为全 trace）。
+        var pending = _nmPendingWindow;
+        _nmPendingWindow = null;
+        _ = RunNmAnalysisAsync(pending);
     }
 
     /// <summary>
@@ -1886,7 +2013,12 @@ public sealed partial class TraceViewerViewModel : INmPanelNavigator
     }
 
     [RelayCommand]
-    private Task AnalyzeNmFullAsync() => RunNmAnalysisAsync(null);
+    private Task AnalyzeNmFullAsync()
+    {
+        // 显式「分析全部」覆盖之前被拦下的窗口意图。
+        _nmPendingWindow = null;
+        return RunNmAnalysisAsync(null);
+    }
 
     /// <summary>展开/收起一个规则组（同质规则折叠后逐条查看）。</summary>
     [RelayCommand]
@@ -1901,8 +2033,28 @@ public sealed partial class TraceViewerViewModel : INmPanelNavigator
     {
         var viewports = ChartViewModel.CaptureViewports();
         var vp = viewports.Count > 0 ? viewports[0] : null;
-        return RunNmAnalysisAsync(vp is null ? null : (vp.XMin, vp.XMax));
+        (double Start, double End)? window = vp is null ? null : (vp.XMin, vp.XMax);
+        // 只有显式分析命令记录窗口意图：profile 切换等后台重算不得覆盖它。
+        _nmPendingWindow = window;
+        return RunNmAnalysisAsync(window);
     }
+
+    /// <summary>
+    /// DBC 载入后是否需要重算 NM：有报告（旧 DBC 的结论失效）或分析在途
+    /// （在途分析捕获的是旧 DBC；会话恢复时 trace 先到、DBC 后到就是这条路径）。
+    /// </summary>
+    internal bool ShouldRerunNmOnDbcLoaded => NmHasReport || NmIsAnalyzing;
+
+    /// <summary>
+    /// 面板缓存的报告是否仍适用于当前选择：换了 trace source 或通道后必须重新取快照，
+    /// 不能把旧 source / 旧通道的报告当成当前结果导出或交给 AI。
+    /// </summary>
+    internal static bool IsNmSnapshotApplicable(
+        NmToolSnapshot? snapshot, string masterSourceId, ushort? selectedChannel)
+        => snapshot is not null
+           && (string.IsNullOrEmpty(masterSourceId)
+               || (string.Equals(snapshot.SourceId, masterSourceId, StringComparison.Ordinal)
+                   && snapshot.Channel == selectedChannel));
 
     /// <summary>导出 NM 报告：按用户选择的 Filter/扩展名写 Markdown 或 CSV。</summary>
     [RelayCommand]
@@ -1910,6 +2062,15 @@ public sealed partial class TraceViewerViewModel : INmPanelNavigator
     {
         const string markdownExt = ".md";
         const string csvExt = ".csv";
+        // 导出不经过 RunNmAnalysisAsync：先按当前 master 刷新通道状态，
+        // 否则换源后会用旧源的通道号/可见性判断（可能静默导出空报告）。
+        RefreshNmChannelChoices();
+        // 多通道未选通道时没有可导出的报告：给可操作引导，不弹保存对话框。
+        if (NmHasMultipleChannels && NmSelectedChannelChoice is null)
+        {
+            NmStatus = NmChannelHint;
+            return;
+        }
         var owner = System.Windows.Application.Current?.MainWindow;
         var dlg = new Microsoft.Win32.SaveFileDialog
         {
@@ -1962,15 +2123,14 @@ public sealed partial class TraceViewerViewModel : INmPanelNavigator
             // 导出面板正在显示的那份报告；面板从未成功分析时才现取快照。
             // 不等待 _nmCts：即使面板分析被取消，导出本身仍应完成。
             // partial 报告也会原样进入导出（spec §9.4 保留部分结果）。
+            var selectedChannel = NmSelectedChannelChoice?.Channel;
             var snapshot = _lastNmSnapshot;
-            // 换 trace 后 _lastNmSnapshot 属于旧 source：不能把旧报告导出成新 trace 的结果。
-            if (snapshot is not null && !string.IsNullOrEmpty(MasterSourceId)
-                && !string.Equals(snapshot.SourceId, MasterSourceId, StringComparison.Ordinal))
-            {
+            // 换 trace / 换通道后 _lastNmSnapshot 不再适用：
+            // 不能把旧 source 或旧通道的报告导出成当前选择的结果。
+            if (!IsNmSnapshotApplicable(snapshot, MasterSourceId, selectedChannel))
                 snapshot = null;
-            }
             snapshot ??= await _chatToolContext!.GetNmSnapshotAsync(
-                new NmToolQuery(), CancellationToken.None);
+                new NmToolQuery(Channel: selectedChannel), CancellationToken.None);
             var text = isCsv
                 ? NmReportWriter.WriteCsv(snapshot.Report, redact)
                 : NmReportWriter.WriteMarkdown(snapshot, redact);
@@ -2003,10 +2163,19 @@ public sealed partial class TraceViewerViewModel : INmPanelNavigator
     [RelayCommand]
     private async Task OpenNmWizardAsync()
     {
+        // 补全不经过 RunNmAnalysisAsync：先按当前 master 刷新通道状态，
+        // 避免换源后沿用旧源的可见性/通道号判断。
+        RefreshNmChannelChoices();
+        // 多通道未选通道时无法确定补全针对哪一份报文集合：给可操作引导。
+        if (NmHasMultipleChannels && NmSelectedChannelChoice is null)
+        {
+            NmStatus = NmChannelHint;
+            return;
+        }
         try
         {
             var snapshot = await _chatToolContext!.GetNmSnapshotAsync(
-                new NmToolQuery(), CancellationToken.None);
+                new NmToolQuery(Channel: NmSelectedChannelChoice?.Channel), CancellationToken.None);
             await ShowNmWizardAsync(snapshot);
         }
         catch (Exception ex)

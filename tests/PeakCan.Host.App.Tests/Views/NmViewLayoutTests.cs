@@ -360,6 +360,23 @@ public sealed class NmViewLayoutTests
         texts.Should().Contain("{Binding NmProfileCandidatesSummary}");
     }
 
+    [Fact]
+    public void Panel_HasChannelSelector_BoundToChoicesAndHiddenWhenSingleChannel()
+    {
+        var combo = Panel().Descendants(P + "ComboBox")
+            .Single(c => (string?)c.Attribute("ItemsSource") == "{Binding NmChannelChoices}");
+
+        ((string?)combo.Attribute("SelectedItem")).Should().Be("{Binding NmSelectedChannelChoice}");
+        ((string?)combo.Attribute("DisplayMemberPath")).Should().Be("Display",
+            "候选项是 NmChannelChoiceVm 记录，必须指定显示字段");
+
+        var border = Panel().Descendants(P + "Border")
+            .Single(b => b.Descendants(P + "ComboBox")
+                .Any(c => (string?)c.Attribute("ItemsSource") == "{Binding NmChannelChoices}"));
+        ((string?)border.Attribute("Visibility")).Should().Contain("NmHasMultipleChannels",
+            "单通道 trace 不需要通道选择，整块隐藏");
+    }
+
     /// <summary>
     /// <b>能力 chip 不能平铺成一片</b>：10 个 chip 在 280px 面板下换行成 3-4 行、
     /// 吃掉 60-80px，而其中 8 个是「可用」——它们说的是同一件事，占的却是

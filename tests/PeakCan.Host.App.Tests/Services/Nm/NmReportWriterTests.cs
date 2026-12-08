@@ -74,6 +74,15 @@ public class NmReportWriterTests
         md.Should().NotContain("inference=True): dev [");
     }
 
+    [Fact]
+    public void WriteMarkdown_RecordsChannelForPerChannelAnalysis()
+    {
+        var md = NmReportWriter.WriteMarkdown(Snapshot(Report()) with { Channel = 1 });
+
+        md.Should().Contain("- channel: 1",
+            "同一 trace 按通道分析后，导出文件必须能归属到通道");
+    }
+
     // ==== spec §4.0 / §9.2：Markdown 必须输出条款号与数据体检 ====
 
     private static readonly string[] BurstClauses = { "NM_03", "NM_04", "NM_16" };

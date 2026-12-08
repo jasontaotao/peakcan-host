@@ -122,6 +122,37 @@ public class NmAnalysisServiceTests
         singleAct.Should().NotThrow();
     }
 
+    [Fact]
+    public void GetChannels_ReturnsDistinctChannelsInAscendingOrder()
+    {
+        var (service, registry, _) = Build();
+        var viewer = Substitute.For<ITraceViewerService>();
+        viewer.LoadedFrames.Returns(new[] { Frame(1), Frame(0), Frame(1) });
+        registry.GetService("src").Returns(viewer);
+
+        service.GetChannels("src").Should().Equal((ushort)0, (ushort)1);
+    }
+
+    [Fact]
+    public void GetChannels_NoSource_ReturnsEmpty()
+    {
+        var (service, _, _) = Build();
+
+        service.GetChannels().Should().BeEmpty("没有 source 时列不出通道，也不得猜测");
+    }
+
+    [Fact]
+    public void GetChannels_NoSourceId_FallsBackToMaster()
+    {
+        var (service, registry, session) = Build();
+        session.MasterSourceId.Returns("master");
+        var viewer = Substitute.For<ITraceViewerService>();
+        viewer.LoadedFrames.Returns(new[] { Frame(3) });
+        registry.GetService("master").Returns(viewer);
+
+        service.GetChannels().Should().Equal((ushort)3);
+    }
+
     private static ReplayFrame Frame(ushort channel)
         => new(0, 0x100, 8, Array.Empty<byte>(), PeakCan.HIL.Core.FrameFlags.None, Channel: channel);
 

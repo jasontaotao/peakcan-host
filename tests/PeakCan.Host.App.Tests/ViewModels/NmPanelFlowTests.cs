@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.IO;
 using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -593,6 +594,338 @@ public class NmPanelFlowTests
         vm.NmHasReport.Should().BeTrue();
         // 该 DBC 无任何 NM 属性：面板必须直接说明，而不是“未发现 NM 帧”。
         vm.NmStatus.Should().Be("该 DBC 未包含 NM 配置");
+    }
+
+    [Fact]
+    public async Task RunNmAnalysisAsync_MultiChannelWithoutSelection_ShowsChoicesInsteadOfFailure()
+    {
+        const string dbcText = "VERSION \"\"\n\nBO_ 1280 NM_Message: 8 ECU_A\n";
+        var dbc = DbcParser.Parse(dbcText).Value!;
+        var frames = new[]
+        {
+            new ReplayFrame(0, 0x500, 8, Array.Empty<byte>(), FrameFlags.None, Channel: 0),
+            new ReplayFrame(0.1, 0x500, 8, Array.Empty<byte>(), FrameFlags.None, Channel: 1),
+        };
+        var vm = NewVmWithSource(dbc, frames);
+
+        await vm.RunNmAnalysisAsync(null);
+
+        vm.NmHasMultipleChannels.Should().BeTrue();
+        vm.NmChannelChoices.Select(c => c.Channel).Should().Equal((ushort)0, (ushort)1);
+        vm.NmChannelHint.Should().Contain("请选择", "正常路径要给可操作引导")
+            .And.Contain("0、1");
+        vm.NmStatus.Should().BeEmpty("正常路径不应再显示红色「分析失败」");
+        vm.NmHasReport.Should().BeFalse("未选通道时不得把分析呈现为已就绪");
+        vm.NmIsAnalyzing.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task SelectingChannel_AnalyzesThatChannelAndCarriesItIntoTheReport()
+    {
+        const string dbcText = "VERSION \"\"\n\nBO_ 1280 NM_Message: 8 ECU_A\n";
+        var dbc = DbcParser.Parse(dbcText).Value!;
+        var frames = new[]
+        {
+            new ReplayFrame(0, 0x500, 8, Array.Empty<byte>(), FrameFlags.None, Channel: 0),
+            new ReplayFrame(0.1, 0x500, 8, Array.Empty<byte>(), FrameFlags.None, Channel: 1),
+        };
+        var vm = NewVmWithSource(dbc, frames);
+
+        await vm.RunNmAnalysisAsync(null);
+        var runsBefore = vm.NmAnalysisRunCountForTest;
+        vm.NmSelectedChannelChoice = vm.NmChannelChoices.Single(c => c.Channel == 1);
+        vm.NmAnalysisRunCountForTest.Should().Be(runsBefore + 1,
+            "选择通道必须自动触发重算，而不是等用户再点按钮");
+        await vm.RunNmAnalysisAsync(null);
+
+        vm.NmHasReport.Should().BeTrue();
+        vm.NmChannelHint.Should().BeEmpty("选中后引导文案必须消失");
+        // 报告必须记录所选通道：总结提示词会把它原样交给 AI（防止 AI 换通道重算）。
+        vm.SummarizeNmInAiCommand.CanExecute(null).Should().BeTrue();
+        vm.SummarizeNmInAiCommand.Execute(null);
+        vm.ChatInput.Should().Contain("channel=1");
+    }
+
+    [Fact]
+    public async Task MasterSourceChange_RefreshesChannelChoicesAndDropsOldSelection()
+    {
+        var registry = Substitute.For<ITraceSessionRegistry>();
+        var viewerA = Substitute.For<ITraceViewerService>();
+        viewerA.LoadedFrames.Returns(new[]
+        {
+            new ReplayFrame(0, 0x500, 8, Array.Empty<byte>(), FrameFlags.None, Channel: 0),
+            new ReplayFrame(0.1, 0x500, 8, Array.Empty<byte>(), FrameFlags.None, Channel: 1),
+        });
+        var viewerB = Substitute.For<ITraceViewerService>();
+        viewerB.LoadedFrames.Returns(new[]
+        {
+            // B 也含通道 1：若实现按通道号保留旧选择，这里会错误地保留 1。
+            new ReplayFrame(0, 0x500, 8, Array.Empty<byte>(), FrameFlags.None, Channel: 1),
+            new ReplayFrame(0.1, 0x500, 8, Array.Empty<byte>(), FrameFlags.None, Channel: 2),
+        });
+        registry.Sources.Returns(new List<TraceSource>
+        {
+            new("a", "a", "C:/a.asc", Colors.Blue, new LineStyle()),
+            new("b", "b", "C:/b.asc", Colors.Blue, new LineStyle()),
+        });
+        registry.GetService("a").Returns(viewerA);
+        registry.GetService("b").Returns(viewerB);
+        var vm = NewVmWithRegistry(registry);
+
+        await vm.RunNmAnalysisAsync(null);
+        vm.NmChannelChoices.Select(c => c.Channel).Should().Equal((ushort)0, (ushort)1);
+        vm.NmSelectedChannelChoice = vm.NmChannelChoices.Single(c => c.Channel == 1);
+
+        vm.MasterSourceId = "b";
+
+        vm.NmChannelChoices.Select(c => c.Channel).Should().Equal((ushort)1, (ushort)2);
+        vm.NmSelectedChannelChoice.Should().BeNull(
+            "换源后即使通道号相同也不得沿用另一条 trace 的选择");
+        vm.NmChannelHint.Should().Contain("请选择", "用户需要为新 master 重新确认通道");
+    }
+
+    [Fact]
+    public async Task SessionMasterSourceEvent_RefreshesChannelChoices()
+    {
+        var registry = Substitute.For<ITraceSessionRegistry>();
+        var viewerA = Substitute.For<ITraceViewerService>();
+        viewerA.LoadedFrames.Returns(new[]
+        {
+            new ReplayFrame(0, 0x500, 8, Array.Empty<byte>(), FrameFlags.None, Channel: 0),
+            new ReplayFrame(0.1, 0x500, 8, Array.Empty<byte>(), FrameFlags.None, Channel: 1),
+        });
+        var viewerB = Substitute.For<ITraceViewerService>();
+        viewerB.LoadedFrames.Returns(new[]
+        {
+            new ReplayFrame(0, 0x500, 8, Array.Empty<byte>(), FrameFlags.None, Channel: 1),
+            new ReplayFrame(0.1, 0x500, 8, Array.Empty<byte>(), FrameFlags.None, Channel: 2),
+        });
+        registry.Sources.Returns(new List<TraceSource>
+        {
+            new("a", "a", "C:/a.asc", Colors.Blue, new LineStyle()),
+            new("b", "b", "C:/b.asc", Colors.Blue, new LineStyle()),
+        });
+        registry.GetService("a").Returns(viewerA);
+        registry.GetService("b").Returns(viewerB);
+        var session = Substitute.For<ITraceSessionService>();
+        session.WatchedSignals.Returns(new ObservableCollection<WatchedSignalRow>());
+        session.SignalGroups.Returns(new ObservableCollection<WatchedSignalGroup>());
+        var dbcService = Substitute.For<DbcService>(NullLogger<DbcService>.Instance);
+        var libPath = Path.Combine(Path.GetTempPath(), $"nm-panel-{Guid.NewGuid():N}.tmtrace");
+        var vm = new TraceViewerViewModel(session, registry, dbcService,
+            NullLogger<TraceViewerViewModel>.Instance,
+            new TraceSessionLibrary(libPath, NullLogger<TraceSessionLibrary>.Instance),
+            aiConversation: BuildAiConversation(session, registry, dbcService));
+
+        await vm.RunNmAnalysisAsync(null);
+        vm.NmChannelChoices.Select(c => c.Channel).Should().Equal((ushort)0, (ushort)1);
+
+        // 会话恢复/外部写入不经过 VM setter，只抛 session.PropertyChanged。
+        session.MasterSourceId.Returns("b");
+        session.PropertyChanged += Raise.Event<PropertyChangedEventHandler>(
+            session, new PropertyChangedEventArgs(nameof(ITraceSessionService.MasterSourceId)));
+
+        vm.NmChannelChoices.Select(c => c.Channel).Should().Equal(
+            new ushort[] { 1, 2 }, "handler 必须与 setter 路径一样响应 master 变化");
+        vm.NmSelectedChannelChoice.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task ChannelChoices_ConvergeToSingle_ClearsSelectionAndHint()
+    {
+        var registry = Substitute.For<ITraceSessionRegistry>();
+        var viewer = Substitute.For<ITraceViewerService>();
+        IReadOnlyList<ReplayFrame> current = new[]
+        {
+            new ReplayFrame(0, 0x500, 8, Array.Empty<byte>(), FrameFlags.None, Channel: 0),
+            new ReplayFrame(0.1, 0x500, 8, Array.Empty<byte>(), FrameFlags.None, Channel: 1),
+        };
+        viewer.LoadedFrames.Returns(_ => current);
+        registry.Sources.Returns(new List<TraceSource>
+        {
+            new("src", "t", "C:/t.asc", Colors.Blue, new LineStyle()),
+        });
+        registry.GetService("src").Returns(viewer);
+        var vm = NewVmWithRegistry(registry);
+
+        await vm.RunNmAnalysisAsync(null);
+        vm.NmSelectedChannelChoice = vm.NmChannelChoices.Single(c => c.Channel == 1);
+
+        current = new[]
+        {
+            new ReplayFrame(0, 0x500, 8, Array.Empty<byte>(), FrameFlags.None, Channel: 1),
+        };
+        await vm.RunNmAnalysisAsync(null);
+
+        vm.NmHasMultipleChannels.Should().BeFalse();
+        vm.NmSelectedChannelChoice.Should().BeNull("单通道不再需要显式选择");
+        vm.NmChannelHint.Should().BeEmpty("不再需要引导文案");
+    }
+
+    [Fact]
+    public async Task SelectingChannelAfterBlockedViewportRequest_KeepsTheRequestedWindow()
+    {
+        var frames = new[]
+        {
+            new ReplayFrame(0, 0x500, 8, Array.Empty<byte>(), FrameFlags.None, Channel: 0),
+            new ReplayFrame(0.1, 0x500, 8, Array.Empty<byte>(), FrameFlags.None, Channel: 1),
+        };
+        var vm = NewVmWithSource(null, frames);
+
+        await vm.RunNmAnalysisAsync((2.0, 3.0));
+        vm.NmHasReport.Should().BeFalse("多通道未选时应被拦下");
+        // profile/DBC 等后台重算传 null，不得覆盖用户先前请求的窗口意图。
+        await vm.RunNmAnalysisAsync(null);
+
+        vm.NmSelectedChannelChoice = vm.NmChannelChoices.Single(c => c.Channel == 1);
+        for (var i = 0; i < 200 && !vm.NmHasReport; i++)
+            await Task.Delay(10);
+
+        vm.NmHasReport.Should().BeTrue();
+        vm.SummarizeNmInAiCommand.Execute(null);
+        vm.ChatInput.Should().Contain("2.000s").And.Contain("3.000s");
+        vm.ChatInput.Should().Contain("window_ref=viewport",
+            "用户选通道后必须兑现「分析当前窗口」的意图，而不是改跑全 trace");
+    }
+
+    [Fact]
+    public async Task MasterChangeToUnselectedMultiChannel_ClearsStaleReport()
+    {
+        var registry = Substitute.For<ITraceSessionRegistry>();
+        var viewerA = Substitute.For<ITraceViewerService>();
+        viewerA.LoadedFrames.Returns(new[]
+        {
+            new ReplayFrame(0, 0x500, 8, Array.Empty<byte>(), FrameFlags.None, Channel: 0),
+        });
+        var viewerB = Substitute.For<ITraceViewerService>();
+        viewerB.LoadedFrames.Returns(new[]
+        {
+            new ReplayFrame(0, 0x500, 8, Array.Empty<byte>(), FrameFlags.None, Channel: 0),
+            new ReplayFrame(0.1, 0x500, 8, Array.Empty<byte>(), FrameFlags.None, Channel: 1),
+        });
+        registry.Sources.Returns(new List<TraceSource>
+        {
+            new("a", "a", "C:/a.asc", Colors.Blue, new LineStyle()),
+            new("b", "b", "C:/b.asc", Colors.Blue, new LineStyle()),
+        });
+        registry.GetService("a").Returns(viewerA);
+        registry.GetService("b").Returns(viewerB);
+        var vm = NewVmWithRegistry(registry);
+
+        await vm.RunNmAnalysisAsync(null);
+        vm.NmHasReport.Should().BeTrue("前置条件：单通道源 A 已有报告");
+
+        vm.MasterSourceId = "b";
+
+        vm.NmHasReport.Should().BeFalse("换到未选通道的多通道源后，旧源报告不能与引导同屏");
+        vm.NmChannelHint.Should().Contain("请选择");
+    }
+
+    [Fact]
+    public async Task MasterBecomesEmpty_ClearsReportWithoutFailureFlash()
+    {
+        var registry = Substitute.For<ITraceSessionRegistry>();
+        var viewer = Substitute.For<ITraceViewerService>();
+        viewer.LoadedFrames.Returns(new[]
+        {
+            new ReplayFrame(0, 0x500, 8, Array.Empty<byte>(), FrameFlags.None, Channel: 0),
+        });
+        registry.Sources.Returns(new List<TraceSource>
+        {
+            new("a", "a", "C:/a.asc", Colors.Blue, new LineStyle()),
+        });
+        registry.GetService("a").Returns(viewer);
+        var vm = NewVmWithRegistry(registry);
+
+        await vm.RunNmAnalysisAsync(null);
+        vm.NmHasReport.Should().BeTrue("前置条件：已有报告");
+
+        // 会话恢复会先卸载全部源；此时不应再起分析并闪「分析失败」。
+        vm.MasterSourceId = "";
+
+        vm.NmHasReport.Should().BeFalse("没有源时旧报告不能留在屏上");
+        vm.NmStatus.Should().NotContain("分析失败");
+    }
+
+    [Fact]
+    public void ShouldRerunNmOnDbcLoaded_CoversInFlightAnalysis()
+    {
+        var vm = NewVm();
+        vm.NmHasReport.Should().BeFalse();
+        vm.NmIsAnalyzing = true;
+
+        vm.ShouldRerunNmOnDbcLoaded.Should().BeTrue(
+            "分析在途时捕获的是旧 DBC，DBC 载入后必须再算一次");
+
+        vm.NmIsAnalyzing = false;
+        vm.ShouldRerunNmOnDbcLoaded.Should().BeFalse(
+            "没有报告也不在分析中时，DBC 载入不需要无端重算");
+    }
+
+    [Fact]
+    public async Task DbcLoaded_WhileReportExists_RerunsNmAnalysis()
+    {
+        var registry = Substitute.For<ITraceSessionRegistry>();
+        var viewer = Substitute.For<ITraceViewerService>();
+        viewer.LoadedFrames.Returns(new[]
+        {
+            new ReplayFrame(0, 0x500, 8, Array.Empty<byte>(), FrameFlags.None, Channel: 0),
+        });
+        registry.Sources.Returns(new List<TraceSource>
+        {
+            new("src", "t", "C:/t.asc", Colors.Blue, new LineStyle()),
+        });
+        registry.GetService("src").Returns(viewer);
+        var session = Substitute.For<ITraceSessionService>();
+        session.WatchedSignals.Returns(new ObservableCollection<WatchedSignalRow>());
+        session.SignalGroups.Returns(new ObservableCollection<WatchedSignalGroup>());
+        var dbcService = new DbcService(NullLogger<DbcService>.Instance);
+        var libPath = Path.Combine(Path.GetTempPath(), $"nm-panel-{Guid.NewGuid():N}.tmtrace");
+        var vm = new TraceViewerViewModel(session, registry, dbcService,
+            NullLogger<TraceViewerViewModel>.Instance,
+            new TraceSessionLibrary(libPath, NullLogger<TraceSessionLibrary>.Instance),
+            aiConversation: BuildAiConversation(session, registry, dbcService));
+
+        await vm.RunNmAnalysisAsync(null);
+        var before = vm.NmAnalysisRunCountForTest;
+
+        // 会话恢复/工作区提交的路径：trace 先到、DBC 后到，DBC 载入必须触发以新 DBC 重算。
+        dbcService.AdoptForWorkspace(DbcParser.Parse(
+            "VERSION \"\"\n\nBO_ 1280 NM_Message: 8 ECU_A\n").Value!);
+
+        vm.NmAnalysisRunCountForTest.Should().BeGreaterThan(before,
+            "DBC 载入后旧报告不再成立，必须重算");
+    }
+
+    [Fact]
+    public async Task RunNmAnalysisAsync_SingleChannel_KeepsSelectorHidden()
+    {
+        const string dbcText = "VERSION \"\"\n\nBO_ 1280 NM_Message: 8 ECU_A\n";
+        var dbc = DbcParser.Parse(dbcText).Value!;
+        var vm = NewVmWithSource(dbc, SampleFrames());
+
+        await vm.RunNmAnalysisAsync(null);
+
+        vm.NmHasMultipleChannels.Should().BeFalse("单通道不需要用户决策");
+        vm.NmChannelHint.Should().BeEmpty();
+        vm.NmHasReport.Should().BeTrue();
+    }
+
+    [Fact]
+    public void IsNmSnapshotApplicable_RejectsAnotherChannelOrSource()
+    {
+        var profile = new NmProfile(
+            NmProfileSource.None, Array.Empty<NmMessageDef>(), new NmTimings(),
+            Array.Empty<NmNodeDef>(), Array.Empty<NmConfigConflict>(), Array.Empty<string>(),
+            new NmProvenance());
+        var snapshot = new NmToolSnapshot(
+            "src", 1, null, null, profile, MakeReport(), Array.Empty<ReplayFrame>());
+
+        TraceViewerViewModel.IsNmSnapshotApplicable(snapshot, "src", 1).Should().BeTrue();
+        TraceViewerViewModel.IsNmSnapshotApplicable(snapshot, "src", 0).Should().BeFalse(
+            "切换通道后旧报告不再是当前选择的结果");
+        TraceViewerViewModel.IsNmSnapshotApplicable(snapshot, "other", 1).Should().BeFalse(
+            "换 trace 后旧报告不能冒充新 source 的结果");
     }
 
     [Fact]
