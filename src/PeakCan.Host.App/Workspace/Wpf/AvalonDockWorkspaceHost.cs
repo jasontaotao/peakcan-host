@@ -255,6 +255,9 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
         ArgumentNullException.ThrowIfNull(layout);
         var warnings = new List<string>();
 
+        // 整树替换会丢失活动项；必须在动旧树之前捕获，重建成功后恢复。
+        var activeBefore = ActiveViewInstanceId;
+
         var snapshot = _attachments
             .OrderBy(pair => pair.Key, StringComparer.Ordinal)
             .Select(pair => (pair.Key, pair.Value))
@@ -300,8 +303,54 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
             throw;
         }
 
+        RestoreActiveContent(activeBefore);
         return warnings;
     }
+
+    /// <summary>
+    /// 重建后恢复活动内容（恢复出厂布局的白屏根因修复）。
+    /// <para>
+    /// 优先保持重建前用户正在看的视图（它仍在可见停靠区时）；否则回退到骨架
+    /// 顺序中第一个已物化视图。库在新树上的默认选择是
+    /// <see cref="DockTabs.ActiveIndex"/> 指向的锚点，而默认骨架的该索引由
+    /// <c>DockModel.MoveToTab</c> 指向最后注册、从未物化的空骨架——不恢复活动项，
+    /// 主区域就会显示 null 内容的白板。
+    /// </para>
+    /// </summary>
+    private void RestoreActiveContent(string? activeBefore)
+    {
+        if (activeBefore is not null
+            && _attachments.TryGetValue(activeBefore, out var previous)
+            && IsInVisibleDockArea(previous.Anchorable))
+        {
+            previous.Anchorable.IsActive = true;
+            // 浮动内容还要前置它所在的窗口：只置 IsActive 不会把后台浮动窗提到前台。
+            if (previous.Anchorable.IsFloating
+                && FindFloatingWindow(previous.Anchorable) is { } floatingModel)
+            {
+                _manager.FloatingWindows
+                    .FirstOrDefault(window => ReferenceEquals(window.Model, floatingModel))
+                    ?.Activate();
+            }
+
+            return;
+        }
+
+        foreach (var anchorable in _manager.Layout?.Descendents()
+                     .OfType<LayoutAnchorable>() ?? Enumerable.Empty<LayoutAnchorable>())
+        {
+            if (anchorable.Content is null || !IsInVisibleDockArea(anchorable)) continue;
+            anchorable.IsActive = true;
+            return;
+        }
+    }
+
+    /// <summary>
+    /// 锚点是否在可见停靠区：隐藏锚点的 Parent 是 <see cref="LayoutRoot"/>，
+    /// 可见锚点（含浮动窗内）的 Parent 是窗格。
+    /// </summary>
+    private static bool IsInVisibleDockArea(LayoutAnchorable anchorable)
+        => anchorable.Parent is LayoutAnchorablePane;
 
     /// <summary>
     /// 重建骨架并把快照里的视图挂回；内容挂回后才创建浮动窗口控件。
@@ -630,6 +679,12 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
     {
         anchorable.CanClose = false;
         anchorable.CanHide = false;
+        // 产品裁定：禁止窗口边缘的自动隐藏竖条。AvalonDock 的 auto-hide 会把视图
+        // 收成左侧/右侧一列窄标签，标题被裁成一小截，既不可读也不符合 Hidden
+        // 「从可见区域折叠、经视图菜单唤回」的语义（设计 §5.2/§5.4）。
+        // 隐藏仍走控制器的 SetVisible(false) → Hide()（进 LayoutRoot.Hidden），
+        // 那条路径不受 CanAutoHide 影响。
+        anchorable.CanAutoHide = false;
         anchorable.Closing -= CancelLibraryClose;
         anchorable.Closing += CancelLibraryClose;
     }

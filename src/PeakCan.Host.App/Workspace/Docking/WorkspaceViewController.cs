@@ -306,19 +306,31 @@ public sealed class WorkspaceViewController
     /// 确保实例已挂载。NotCreated/Removed → 创建并 Attach；Hidden → 显示；
     /// Visible → 无操作；Failed → 重试：内容仍被宿主持有时只做清理性关闭，
     /// 已完全脱离时才重建新实例。
+    /// <para>
+    /// Visible/Hidden 快路径必须先向宿主确认附件仍在。停靠树重建（恢复出厂布局、
+    /// 工作区切换）或外部关闭可能已把附件移除而控制器状态来不及同步；只信状态
+    /// 会让 <see cref="Activate"/> 直接打到宿主并抛 "not attached"（生产症状：
+    /// 点击标签无效、面板保持空白）。附件丢失时按 NotCreated 重建实例。
+    /// </para>
     /// </summary>
     public void Materialize(string viewInstanceId)
     {
         var state = StateOf(viewInstanceId);
+        var hostHasAttachment = _host.IsAttached(viewInstanceId);
         switch (state)
         {
-            case ViewInstanceState.Visible:
+            case ViewInstanceState.Visible when hostHasAttachment:
                 return;
-            case ViewInstanceState.Hidden:
+            case ViewInstanceState.Hidden when hostHasAttachment:
                 _host.SetVisible(viewInstanceId, visible: true);
                 SetState(viewInstanceId, ViewInstanceState.Visible);
                 return;
         }
+
+        // 状态仍记着可见/折叠、宿主却已无附件：这是"恢复一个已打开过的视图"，
+        // 不是首次打开。下面按 NotCreated 重建，但不得重新套用 DefaultPlacement
+        // （Floating 视图第一次打开会浮动，愈合时弹窗反而是布局漂移）。
+        var recovering = state is ViewInstanceState.Visible or ViewInstanceState.Hidden;
 
         // 上次失败且内容仍存活：只复用该实例做清理性关闭。
         // 禁止工厂/Attach/激活/占位/直接 Dispose——内容不能在没有宿主的情况下被丢掉。
@@ -371,8 +383,12 @@ public sealed class WorkspaceViewController
             _host.Attach(viewInstanceId, created.View, created.ViewModel);
 
             // §9.2/§9.3：Floating 是「首次打开时浮动」，不是「启动即打开」。
-            if (descriptor.DefaultPlacement == DefaultPlacement.Floating && !alreadyPlaced)
+            // 附件丢失后的愈合同样不是首次打开，保持用户现有布局形态。
+            if (descriptor.DefaultPlacement == DefaultPlacement.Floating
+                && !alreadyPlaced && !recovering)
+            {
                 _host.Detach(viewInstanceId);
+            }
 
             SetState(viewInstanceId, ViewInstanceState.Visible);
             _failures.Remove(viewInstanceId);
@@ -438,6 +454,14 @@ public sealed class WorkspaceViewController
         }
 
         if (StateOf(viewInstanceId) is not ViewInstanceState.Visible) return;
+        if (!_host.IsAttached(viewInstanceId))
+        {
+            // 附件已被宿主丢弃（重建半途/外部关闭）：没有内容可折叠，
+            // 只回正状态；下次唤回走 Materialize 的自愈重建。
+            SetState(viewInstanceId, ViewInstanceState.Hidden);
+            return;
+        }
+
         _host.SetVisible(viewInstanceId, visible: false);
         SetState(viewInstanceId, ViewInstanceState.Hidden);
     }

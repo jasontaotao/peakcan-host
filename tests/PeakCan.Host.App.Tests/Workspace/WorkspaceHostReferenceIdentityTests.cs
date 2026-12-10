@@ -1,6 +1,7 @@
 using System.Threading;
 using System.Windows.Controls;
 using AvalonDock;
+using AvalonDock.Layout;
 using FluentAssertions;
 using PeakCan.Host.App.Tests.Collections;
 using PeakCan.Host.App.Workspace.Docking;
@@ -139,6 +140,59 @@ public sealed class WorkspaceHostReferenceIdentityTests
             host.GetView("trace").Should().BeSameAs(view);
             host.GetViewModel("trace").Should().BeSameAs(vm);
             host.HasAnchorFor("dbc").Should().BeTrue();
+        });
+    }
+
+    [Fact]
+    public void Skeleton_And_Attached_Anchorables_Forbid_AutoHide()
+    {
+        RunSta(() =>
+        {
+            var manager = new DockingManager();
+            var host = new AvalonDockWorkspaceHost(manager);
+            var model = new DockModel();
+            model.AddView("trace", null, DockSide.Center);
+            host.ApplyModel(model);
+
+            var skeleton = manager.Layout!.Descendents()
+                .OfType<LayoutAnchorable>()
+                .Single(a => a.ContentId == "trace");
+            skeleton.CanAutoHide.Should().BeFalse(
+                "骨架锚点不得被用户拖成窗口边缘的自动隐藏竖条");
+
+            // 无骨架 id 的纯 Attach 新建路径同样要装守卫。
+            host.Attach("dbc", new Border(), new object());
+            var attached = manager.Layout!.Descendents()
+                .OfType<LayoutAnchorable>()
+                .Single(a => a.ContentId == "dbc");
+            attached.CanAutoHide.Should().BeFalse(
+                "运行期新建的锚点同样不得开启自动隐藏");
+        });
+    }
+
+    [Fact]
+    public void RebuildLayout_Falls_Back_To_First_Materialized_View_When_Previous_Active_Is_Gone()
+    {
+        RunSta(() =>
+        {
+            var manager = new DockingManager();
+            var host = new AvalonDockWorkspaceHost(manager);
+            var model = new DockModel();
+            model.AddView("trace", null, DockSide.Center);
+            model.MoveToTab("dbc", "trace");
+            host.ApplyModel(model);
+
+            host.Attach("trace", new Border(), new object());
+            host.Attach("dbc", new Border(), new object());
+            host.Activate("dbc");
+
+            // 目标树不含 dbc：重建后它进入隐藏锚点，不能继续当活动视图。
+            var target = new DockModel();
+            target.AddView("trace", null, DockSide.Center);
+            host.RebuildLayout(WorkspaceDockTreeFactory.FromDockModel(target));
+
+            host.ActiveViewInstanceId.Should().Be(
+                "trace", "原活动视图不在目标树时应回退到第一个已物化视图");
         });
     }
 

@@ -11,6 +11,81 @@ namespace PeakCan.Host.App.Tests.Workspace;
 public sealed class WorkspaceViewControllerTests
 {
     [Fact]
+    public void Activate_Heals_Visible_State_When_Host_Attachment_Is_Gone()
+    {
+        var registry = new WorkspaceViewRegistry();
+        registry.Register(new ViewDescriptor(
+            "dbc", "DBC", "main", ViewCapability.ReadOnly,
+            ViewInstancePolicy.Single, DefaultPlacement.Docked,
+            _ => new ViewInstance(new object(), new object())));
+        var host = new InMemoryWorkspaceDockHost();
+        var controller = new WorkspaceViewController(
+            registry, host, _ => ViewClosePolicy.Remove(), _ => { });
+
+        controller.Activate("dbc");
+        controller.StateOf("dbc").Should().Be(ViewInstanceState.Visible);
+        host.IsAttached("dbc").Should().BeTrue();
+
+        // 模拟附件在控制器不知情时丢失（布局重建半途/外部关闭）。
+        // 生产症状：用户点击标签 → "view instance 'dbc' is not attached"，
+        // 面板保持空白，且每次点击都失败。
+        host.Close("dbc").Should().Be(WorkspaceDockCloseResult.Closed);
+        host.IsAttached("dbc").Should().BeFalse();
+
+        var act = () => controller.Activate("dbc");
+
+        act.Should().NotThrow(
+            "状态与宿主失配时控制器必须自愈，不能把过期的 Visible 当真理");
+        controller.StateOf("dbc").Should().Be(ViewInstanceState.Visible);
+        host.IsAttached("dbc").Should().BeTrue("自愈后必须重新挂载附件");
+    }
+
+    [Fact]
+    public void Heal_Does_Not_Reapply_Default_Floating_After_Attachment_Lost()
+    {
+        var registry = new WorkspaceViewRegistry();
+        registry.Register(new ViewDescriptor(
+            "script", "脚本", "main", ViewCapability.Write,
+            ViewInstancePolicy.Single, DefaultPlacement.Floating,
+            _ => new ViewInstance(new object(), new object())));
+        var host = new InMemoryWorkspaceDockHost();
+        var controller = new WorkspaceViewController(
+            registry, host, _ => ViewClosePolicy.Remove(), _ => { });
+
+        controller.Activate("script");
+        host.IsFloating("script").Should().BeTrue("前置：默认 Floating 首次打开会浮动");
+
+        // 附件丢失后点击：视图已经被用户打开过，不得再按默认放置弹回浮动窗。
+        host.Close("script").Should().Be(WorkspaceDockCloseResult.Closed);
+        controller.Activate("script");
+
+        host.IsAttached("script").Should().BeTrue();
+        host.IsFloating("script").Should().BeFalse(
+            "愈合是恢复已打开视图的承载，不是首次打开，不能再套 DefaultPlacement");
+    }
+
+    [Fact]
+    public void SetVisible_False_Does_Not_Throw_When_Attachment_Is_Gone()
+    {
+        var registry = new WorkspaceViewRegistry();
+        registry.Register(new ViewDescriptor(
+            "dbc", "DBC", "main", ViewCapability.ReadOnly,
+            ViewInstancePolicy.Single, DefaultPlacement.Docked,
+            _ => new ViewInstance(new object(), new object())));
+        var host = new InMemoryWorkspaceDockHost();
+        var controller = new WorkspaceViewController(
+            registry, host, _ => ViewClosePolicy.Remove(), _ => { });
+
+        controller.Activate("dbc");
+        host.Close("dbc").Should().Be(WorkspaceDockCloseResult.Closed);
+
+        var act = () => controller.SetVisible("dbc", visible: false);
+
+        act.Should().NotThrow("附件已丢时关闭只应回正控制器状态，不再向宿主下命令");
+        controller.StateOf("dbc").Should().Be(ViewInstanceState.Hidden);
+    }
+
+    [Fact]
     public void Materialize_Does_Not_Refloat_A_Restored_Placed_View()
     {
         // 用户上次把 multiframe 停回主布局并保存；重启恢复后骨架里已有锚点。
