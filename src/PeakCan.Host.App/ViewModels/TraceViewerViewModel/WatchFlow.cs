@@ -178,6 +178,45 @@ public sealed partial class TraceViewerViewModel
     }
 
     /// <summary>
+    /// 报文选择器的整批添加：把整条报文登记为一条「报文接收点」监视行。
+    /// 幂等：同一 (CAN ID, 报文名, 源) 的已存在行直接返回。
+    /// </summary>
+    public WatchedSignalRow AddMessageToWatchForPicker(
+        uint canId, string messageName, string sourceId)
+    {
+        if (_dbcService.Current is null) return null!;
+        var dbc = _dbcService.Current;
+        var maskedId = canId & 0x7FFFFFFFu;
+        var msg = FindMessageForWatch(dbc, canId);
+        if (msg is null) return null!;
+        if (!string.Equals(msg.Name, messageName, StringComparison.Ordinal))
+        {
+            // 选择器按名字回传；ID/格式命中但名字对不上说明 DBC 已换，拒绝静默错配。
+            return null!;
+        }
+
+        string? pinnedSource = string.IsNullOrEmpty(sourceId) ? null : sourceId;
+        var canIdHex = FormatCanIdHex(maskedId);
+        var existing = WatchedSignals.FirstOrDefault(w =>
+            !w.IsPlaceholder
+            && w.IsMessage
+            && w.CanIdHex == canIdHex
+            && w.MessageName == msg.Name
+            && w.SourceId == pinnedSource);
+        if (existing is not null) return existing;
+
+        var row = new WatchedSignalRow(
+            canIdHex: canIdHex,
+            messageName: msg.Name,
+            signalName: WatchedSignalRow.MessageSignalSentinel,
+            unit: "",
+            sourceId: pinnedSource,
+            kind: WatchRowKind.Message);
+        WatchedSignals.Add(row);
+        return row;
+    }
+
+    /// <summary>
     /// v3.16.2 PATCH: finalize a batch of picker additions. Drops
     /// any placeholder, refreshes frame counts, and plots each
     /// added row. Designed to be called once after the picker
@@ -302,6 +341,12 @@ public sealed partial class TraceViewerViewModel
     {
         if (_dbcService.Current is null) return;
         var dbc = _dbcService.Current;
+        // 报文行不走信号解码：每个接收帧一个点，画入独立车道。
+        if (row.IsMessage)
+        {
+            PlotMessageFromTableRow(row, dbc);
+            return;
+        }
         var dot = row.SignalKey.IndexOf('.');
         if (dot <= 0) return;
         var idHexStr = row.SignalKey.Substring(0, dot);
@@ -356,48 +401,111 @@ public sealed partial class TraceViewerViewModel
             if (built is null) continue;  // no frames in this source
             // v3.62.0: insert at watch-list order position so re-plotting
             // a signal restores its original chart position (not bottom).
-            if (baseInsertIndex >= 0)
-            {
-                int idx = baseInsertIndex + sourceIndex;
-                if (idx <= ChartViewModel.Series.Count)
-                    ChartViewModel.InsertSeries(idx, built);
-                else
-                    ChartViewModel.AddSeries(built);
-                sourceIndex++;
-            }
-            else
-            {
-                ChartViewModel.AddSeries(built);
-            }
+            InsertBuiltSeries(built, baseInsertIndex, ref sourceIndex);
             created++;
             firstBuilt ??= built;
         }
         if (created > 0)
+            SynchronizePlottedAxes(firstBuilt!);
+    }
+
+    /// <summary>
+    /// 报文行绘图：每个接收帧一个点；不要求 DBC 信号定义，只要求报文本身
+    /// 存在于当前 DBC（名称/ID 解析标准 vs 扩展）。
+    /// </summary>
+    private void PlotMessageFromTableRow(WatchedSignalRow row, DbcDocument dbc)
+    {
+        var dot = row.SignalKey.IndexOf('.');
+        if (dot <= 0) return;
+        var idHexStr = row.SignalKey.Substring(0, dot);
+        if (!idHexStr.StartsWith("0x", StringComparison.OrdinalIgnoreCase)) return;
+        if (!uint.TryParse(idHexStr.AsSpan(2),
+                           System.Globalization.NumberStyles.HexNumber,
+                           null, out var canId)) return;
+        var lookupId = canId & 0x7FFFFFFFu;
+        var msg = dbc.Messages.FirstOrDefault(m =>
+                      string.Equals(m.Name, row.MessageName, StringComparison.Ordinal)
+                      && (m.Id & 0x7FFFFFFFu) == lookupId)
+                  ?? dbc.Messages.FirstOrDefault(m => (m.Id & 0x7FFFFFFFu) == lookupId);
+        if (msg is null)
         {
-            ChartViewModel.SyncYAxes();
-            // v3.16.5 PATCH BUGFIX (4-agent root-cause): use the new
-            // series' own XValues range, not the master service's
-            // [CurrentTimestamp, TotalDuration]. The previous
-            // CurrentTimestamp-based call overwrote EVERY series' X
-            // axis (the loop in SyncXAxis iterates Series), and
-            // CurrentTimestamp during playback = the live cursor
-            // (e.g. 350s into a 650s trace), which narrowed the X
-            // range to [350, 650] and pushed xs[0]..xs[N-1] frames
-            // with x < 350 outside the viewport — OxyPlot rendered
-            // the line off-canvas and the user saw "no chart".
-            // Mirrors the working PlotSignal path at line 1725.
-            var xMin = firstBuilt!.XValues[0];
-            var xMax = firstBuilt.XValues[^1];
-            // Defensive: if a degenerate series (single point), fall
-            // back to master service's full range so OxyPlot has a
-            // non-zero axis width.
-            if (xMax <= xMin)
-            {
-                xMin = 0;
-                xMax = _masterService?.TotalDuration > 0 ? _masterService.TotalDuration : 1.0;
-            }
-            ChartViewModel.SyncXAxis(xMin, xMax);
+            ReportPlotSkipped(
+                $"报文 {row.MessageName}（{row.CanIdHex}）不在当前 DBC 中，无法绘制接收点");
+            return;
         }
+        var isExtended = (msg.Id & 0x80000000u) != 0;
+
+        int created = 0;
+        TraceChartSeries? firstBuilt = null;
+        int baseInsertIndex = FindSeriesInsertIndex(row);
+        int sourceIndex = 0;
+        foreach (var source in _registry.Sources)
+        {
+            if (row.SourceId is not null && source.SourceId != row.SourceId) continue;
+
+            var seriesKey = TraceChartSeries.BuildEffectiveKey(
+                source.SourceId, msg.Name,
+                row.CanIdHex + "." + WatchedSignalRow.MessageSignalSentinel);
+            if (ChartViewModel.Series.Any(s => s.EffectiveKey == seriesKey)) continue;
+
+            var built = BuildMessageChartSeriesForSource(
+                source, lookupId, row.CanIdHex, isExtended, msg.Name);
+            if (built is null) continue;  // no frames in this source
+            InsertBuiltSeries(built, baseInsertIndex, ref sourceIndex);
+            created++;
+            firstBuilt ??= built;
+        }
+        if (created > 0)
+            SynchronizePlottedAxes(firstBuilt!);
+    }
+
+    /// <summary>按监视列表顺序插入新序列（多源时依次跟随），保持子图顺序稳定。</summary>
+    private void InsertBuiltSeries(
+        TraceChartSeries built, int baseInsertIndex, ref int sourceIndex)
+    {
+        if (baseInsertIndex >= 0)
+        {
+            int idx = baseInsertIndex + sourceIndex;
+            if (idx <= ChartViewModel.Series.Count)
+                ChartViewModel.InsertSeries(idx, built);
+            else
+                ChartViewModel.AddSeries(built);
+            sourceIndex++;
+        }
+        else
+        {
+            ChartViewModel.AddSeries(built);
+        }
+    }
+
+    /// <summary>
+    /// 新序列的共用轴同步：X 用序列自身的帧时间戳范围，Y 走跨源同信号缩放。
+    /// </summary>
+    private void SynchronizePlottedAxes(TraceChartSeries firstBuilt)
+    {
+        ChartViewModel.SyncYAxes();
+        // v3.16.5 PATCH BUGFIX (4-agent root-cause): use the new
+        // series' own XValues range, not the master service's
+        // [CurrentTimestamp, TotalDuration]. The previous
+        // CurrentTimestamp-based call overwrote EVERY series' X
+        // axis (the loop in SyncXAxis iterates Series), and
+        // CurrentTimestamp during playback = the live cursor
+        // (e.g. 350s into a 650s trace), which narrowed the X
+        // range to [350, 650] and pushed xs[0]..xs[N-1] frames
+        // with x < 350 outside the viewport — OxyPlot rendered
+        // the line off-canvas and the user saw "no chart".
+        // Mirrors the working PlotSignal path at line 1725.
+        var xMin = firstBuilt.XValues[0];
+        var xMax = firstBuilt.XValues[^1];
+        // Defensive: if a degenerate series (single point), fall
+        // back to master service's full range so OxyPlot has a
+        // non-zero axis width.
+        if (xMax <= xMin)
+        {
+            xMin = 0;
+            xMax = _masterService?.TotalDuration > 0 ? _masterService.TotalDuration : 1.0;
+        }
+        ChartViewModel.SyncXAxis(xMin, xMax);
     }
 
     /// <summary>

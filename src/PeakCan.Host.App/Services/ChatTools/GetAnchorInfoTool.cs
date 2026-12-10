@@ -53,6 +53,8 @@ public sealed class GetAnchorInfoTool : ChatToolBase
         foreach (var row in _context.WatchedSignals)
         {
             if (row.IsPlaceholder) continue;
+            // 报文行的 key 带 "*" 哨兵、没有信号值；喂给模型只会产生无效引用。
+            if (row.IsMessage) continue;
             // 扩展报文的键带 IDE 位（0x80000100）——同数值 ID 的标准/扩展
             // 报文因此可区分；DBC 不可用或报文已删时退回行内键。
             var msg = SignalKeyResolver.FindMessageForRow(dbc, row.CanIdHex, row.MessageName);

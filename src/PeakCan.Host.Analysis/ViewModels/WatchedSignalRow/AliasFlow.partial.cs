@@ -25,7 +25,9 @@ public sealed partial class WatchedSignalRow
     /// DisplayName（空串），提示语从来没显示出来过。
     /// </para>
     /// </summary>
-    public string DisplayName => Alias ?? (IsPlaceholder ? MessageName : SignalName);
+    public string DisplayName => Alias ?? (IsPlaceholder
+        ? MessageName
+        : IsMessage ? WatchedSignalRow.MessageDisplayName : SignalName);
 
     partial void OnAliasChanged(string? value)
     {

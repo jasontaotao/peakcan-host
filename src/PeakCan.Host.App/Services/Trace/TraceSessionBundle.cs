@@ -269,6 +269,9 @@ public sealed class BundleViewportDto
 /// <summary>v12 Step 7: one persisted watch list row.</summary>
 public sealed class BundleWatchedSignalDto
 {
+    /// <summary>报文行（接收点绘图）的 kind 值；缺省/null = 信号行。</summary>
+    public const string KindMessage = "message";
+
     [JsonPropertyName("canIdHex")]
     public string CanIdHex { get; set; } = "";
 
@@ -286,6 +289,11 @@ public sealed class BundleWatchedSignalDto
 
     [JsonPropertyName("alias")]
     public string? Alias { get; set; }
+
+    /// <summary>行类型：<see cref="KindMessage"/> = 报文接收点行；null = 信号行
+    /// （旧 bundle 没有该字段，反序列化后保持 null，前向兼容）。</summary>
+    [JsonPropertyName("kind")]
+    public string? Kind { get; set; }
 }
 /// <summary>S3-T1 (D2): one persisted XCP watch row — the watched object
 /// name plus its A2L object category (e.g. MEASUREMENT /

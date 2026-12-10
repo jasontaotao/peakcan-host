@@ -17,6 +17,10 @@ public partial class DbcTreePickerWindow : Window
     public IReadOnlyList<(uint CanId, string SignalName)> SelectedSignals { get; private set; }
         = Array.Empty<(uint, string)>();
 
+    /// <summary>勾选的整条报文（跟踪查看器画接收点用）；台架入口恒为空。</summary>
+    public IReadOnlyList<(uint CanId, string MessageName)> SelectedMessages { get; private set; }
+        = Array.Empty<(uint, string)>();
+
     /// <summary>整批添加的角色；面板调用时读取。TraceViewer 不读，行为不变。</summary>
     public BenchCardRole SelectedRole { get; private set; } = BenchCardRole.Ctrl;
 
@@ -25,14 +29,28 @@ public partial class DbcTreePickerWindow : Window
     /// no anchor yet (first click or reset after search filter change).</summary>
     private int _lastSignalIndex = -1;
 
-    public DbcTreePickerWindow(DbcTreePickerViewModel vm) : this()
+    public DbcTreePickerWindow(DbcTreePickerViewModel vm) : this(vm, showRoleSelection: false)
+    {
+    }
+
+    /// <summary>
+    /// <paramref name="showRoleSelection"/> = true 时（台架面板入口）显示「控制 / 监视」
+    /// 单选并换上台架标题。跟踪查看器的 Add-to-watch 流程不消费角色，必须保持折叠——
+    /// 显示一个选了也不生效的选项只会误导用户。
+    /// </summary>
+    public DbcTreePickerWindow(DbcTreePickerViewModel vm, bool showRoleSelection) : this()
     {
         InitializeComponent();
+        RoleSelectionPanel.Visibility = showRoleSelection
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        if (showRoleSelection) Title = "添加信号到台架";
         DataContext = vm;
         // v3.62.0 MINOR: keep each node's IsSelected in sync with the
         // ViewModel's SelectedSignals collection so that batch operations
         // (全选/反选/Shift+Click range) refresh the checkbox visuals.
         vm.SelectedSignals.CollectionChanged += (_, _) => SyncAllNodeSelectionState(vm);
+        vm.SelectedMessages.CollectionChanged += (_, _) => SyncAllNodeSelectionState(vm);
         UpdateSelectedCount();
     }
 
@@ -47,6 +65,14 @@ public partial class DbcTreePickerWindow : Window
             || cb.DataContext is not DbcTreeNode node
             || DataContext is not DbcTreePickerViewModel vm)
             return;
+
+        // 报文节点：整条报文的选择独立于信号，Shift 范围勾选不适用。
+        if (node.IsMessage)
+        {
+            ApplyMessageCheckState(node, isChecked, vm);
+            UpdateSelectedCount();
+            return;
+        }
 
         // v3.62.0 MINOR: Shift+Click range selection. When Shift is held
         // and we have a previous anchor, toggle every visible signal
@@ -97,6 +123,22 @@ public partial class DbcTreePickerWindow : Window
         }
     }
 
+    /// <summary>报文复选框：写入 SelectedMessages（入口未开放报文选择时为空集合）。</summary>
+    private static void ApplyMessageCheckState(
+        DbcTreeNode node, bool isChecked, DbcTreePickerViewModel vm)
+    {
+        if (!node.IsSelectable) return;
+        if (isChecked)
+        {
+            if (!vm.SelectedMessages.Contains(node))
+                vm.SelectedMessages.Add(node);
+        }
+        else
+        {
+            vm.SelectedMessages.Remove(node);
+        }
+    }
+
     /// <summary>v3.62.0 MINOR: flatten the tree into a depth-first ordered
     /// list of visible signal nodes. Used by Shift+Click range selection
     /// and by the "全选可见" / "反选" batch actions. Respects the search
@@ -123,8 +165,29 @@ public partial class DbcTreePickerWindow : Window
     /// /Shift+Click range) refresh the checkbox visuals.</summary>
     private static void SyncAllNodeSelectionState(DbcTreePickerViewModel vm)
     {
-        foreach (var node in GetVisibleSignalNodes(vm))
-            node.IsSelected = vm.SelectedSignals.Contains(node);
+        foreach (var node in GetVisibleNodes(vm))
+        {
+            node.IsSelected = node.IsMessage
+                ? vm.SelectedMessages.Contains(node)
+                : vm.SelectedSignals.Contains(node);
+        }
+    }
+
+    /// <summary>扁平化所有可见节点（信号 + 报文），供选择状态同步使用。</summary>
+    private static List<DbcTreeNode> GetVisibleNodes(DbcTreePickerViewModel vm)
+    {
+        var result = new List<DbcTreeNode>();
+        foreach (var root in vm.Roots)
+            CollectVisibleNodes(root, result);
+        return result;
+    }
+
+    private static void CollectVisibleNodes(DbcTreeNode node, List<DbcTreeNode> result)
+    {
+        if (!node.IsVisible) return;
+        result.Add(node);
+        foreach (var child in node.Children)
+            CollectVisibleNodes(child, result);
     }
 
     /// <summary>v3.62.0 MINOR: "全选可见" button — select every signal that
@@ -167,15 +230,22 @@ public partial class DbcTreePickerWindow : Window
 
     private void UpdateSelectedCount()
     {
-        if (DataContext is DbcTreePickerViewModel vm)
-            SelectedCountText.Text = $"{vm.SelectedSignals.Count} signal(s) selected";
+        if (DataContext is not DbcTreePickerViewModel vm) return;
+        var signals = vm.SelectedSignals.Count;
+        var messages = vm.SelectedMessages.Count;
+        SelectedCountText.Text = messages == 0
+            ? $"{signals} signal(s) selected"
+            : $"{signals} signal(s) + {messages} message(s) selected";
     }
 
     private void OnOkClick(object sender, RoutedEventArgs e)
     {
         SelectedRole = MonRoleRadio.IsChecked == true ? BenchCardRole.Mon : BenchCardRole.Ctrl;
         if (DataContext is DbcTreePickerViewModel vm)
+        {
             SelectedSignals = vm.GetSelectedTuples();
+            SelectedMessages = vm.GetSelectedMessages();
+        }
         DialogResult = true;
         Close();
     }

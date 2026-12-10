@@ -29,6 +29,17 @@ public sealed partial class WatchedSignalRow : ObservableObject
     /// round-trip. Generated once at construction.</summary>
     public string WatchId { get; }
 
+    /// <summary>报文行的 SignalName 哨兵：DBC 信号名不允许 "*"，不会撞名。</summary>
+    public const string MessageSignalSentinel = "*";
+
+    /// <summary>报文行在监视列表「信号」列的显示文案。</summary>
+    public const string MessageDisplayName = "整条报文";
+
+    /// <summary>行类型；报文行只画接收点，不参与信号解码。</summary>
+    public WatchRowKind Kind { get; init; } = WatchRowKind.Signal;
+
+    public bool IsMessage => Kind == WatchRowKind.Message;
+
     public string CanIdHex { get; init; }
     public string MessageName { get; init; }
     public string SignalName { get; init; }
@@ -72,7 +83,8 @@ public sealed partial class WatchedSignalRow : ObservableObject
         bool isPlotted = true,
         int frameCount = 0,
         double latestValue = double.NaN,
-        bool isPlaceholder = false)
+        bool isPlaceholder = false,
+        WatchRowKind kind = WatchRowKind.Signal)
     {
         WatchId = Guid.NewGuid().ToString("N");
         CanIdHex = canIdHex;
@@ -84,6 +96,7 @@ public sealed partial class WatchedSignalRow : ObservableObject
         _frameCount = frameCount;
         _latestValue = latestValue;
         _isPlaceholder = isPlaceholder;
+        Kind = kind;
     }
 
     /// <summary>v3.15.0 MINOR: lookup key for chart-side operations.

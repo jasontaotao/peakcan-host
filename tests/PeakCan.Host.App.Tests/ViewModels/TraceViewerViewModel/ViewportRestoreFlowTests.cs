@@ -56,6 +56,54 @@ public class ViewportRestoreFlowTests
     }
 
     [Fact]
+    public void Restore_Message_Lane_Rebuilds_Series_And_Applies_Viewport()
+    {
+        // 报文行的保存键带哨兵信号名 "*"（DBC 里不可能有同名信号）。
+        // 恢复路径必须识别它并重建接收点序列，否则会永久 Pending 并抑制轴同步。
+        var (vm, _, _) = ViewportFixture.New(
+            ("src:a", "runtime-a", "EngineData", "0x100", "RPM"));
+        var plot = new ScottPlot.Plot();
+        vm.ChartViewModel.PlotResolver = _ => plot;
+        var saved = ViewportFixture.State(
+            ("src:a", "EngineData", "0x100", "*", 1, 2, false, false));
+
+        var report = vm.RestoreViewports(saved, ViewportFixture.Context(("src:a", "runtime-a")));
+
+        report.Rebuilt.Should().Be(1);
+        var series = vm.ChartViewModel.Series.Should().ContainSingle().Subject;
+        series.IsMessage.Should().BeTrue("保存键里的 * 表示报文接收点车道");
+        vm.IsViewportRestoreActive.Should().BeTrue("PlotReady 之前仍是 Built");
+
+        vm.NotifyPlotReady(series.EffectiveKey);
+
+        plot.Axes.Bottom.Min.Should().Be(1);
+        plot.Axes.Bottom.Max.Should().Be(2);
+        vm.IsViewportRestoreActive.Should().BeFalse("报文行恢复不得永久卡在 Pending");
+    }
+
+    [Fact]
+    public void Capture_Message_Lane_Uses_Sentinel_Signal_Name()
+    {
+        var (vm, _, _) = ViewportFixture.New(
+            ("src:a", "runtime-a", "EngineData", "0x100", "RPM"));
+        var messageRow = vm.AddMessageToWatchForPicker(0x100, "EngineData", "runtime-a");
+        messageRow.Should().NotBeNull();
+        vm.FinalizePickerAdds(new[] { messageRow });
+        vm.ChartViewModel.Series.Should().ContainSingle();
+
+        var captured = vm.CaptureViewportSeries(
+            ViewportFixture.Context(("src:a", "runtime-a")));
+
+        captured.Should().ContainSingle();
+        var key = captured[0].Key;
+        key.Should().NotBeNull();
+        key!.SignalName.Should().Be(
+            PeakCan.Host.Analysis.ViewModels.WatchedSignalRow.MessageSignalSentinel,
+            "恢复侧靠这个哨兵识别报文车道");
+        key.PersistedSourceId.Should().Be("src:a");
+    }
+
+    [Fact]
     public void Restore_Unknown_Source_Keeps_Original_And_Warns()
     {
         var (vm, _, _) = ViewportFixture.New();

@@ -61,6 +61,14 @@ public sealed class ChartFillEngine : IDisposable
 
     private async Task FillLoop(string signalKey, FillRequest request, CancellationToken ct)
     {
+        // 合法请求必须二选一：信号行提供 Signal，报文接收点行提供 ConstantValue。
+        if (request.ConstantValue is null && request.Signal is null)
+        {
+            request.Source.MarkCompleted();
+            OnCompleted?.Invoke(signalKey);
+            return;
+        }
+
         int totalFrames = request.Frames.Count;
         int filled = 0;
 
@@ -71,7 +79,8 @@ public sealed class ChartFillEngine : IDisposable
 
             foreach (var frame in batch)
             {
-                double value = SignalDecoder.Decode(frame.Data, request.Signal);
+                double value = request.ConstantValue
+                    ?? SignalDecoder.Decode(frame.Data, request.Signal!);
                 var current = new Coordinates(frame.Timestamp, value);
 
                 // Gap detection 已移除：CAN 信号帧间隔因总线负载波动而临时
@@ -129,12 +138,17 @@ public sealed class ChartFillEngine : IDisposable
 public sealed record FillTask(Task Task, CancellationTokenSource CancellationToken);
 
 /// <summary>Progressive fill request.</summary>
+/// <param name="ConstantValue">
+/// 非 null = 报文接收点模式：不作信号解码，每个帧都填 (timestamp, 该常量)。
+/// 与 <see cref="Signal"/> 二选一；两者都为 null 的请求不产生任何点。
+/// </param>
 public sealed record FillRequest(
     string SignalKey,
     IReadOnlyList<ReplayFrame> Frames,
-    Signal Signal,
+    Signal? Signal,
     ProgressiveScatterSource Source,
-    double GapThreshold)
+    double GapThreshold,
+    double? ConstantValue = null)
 {
     /// <summary>Callback to trigger UI refresh. Mutable — wired by View after construction.</summary>
     public Action RefreshCallback { get; set; } = () => { };

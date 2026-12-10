@@ -651,6 +651,56 @@ public sealed class TraceSessionServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task BuildSnapshot_Persists_Message_Watch_Kind()
+    {
+        var registry = Substitute.For<ITraceSessionRegistry>();
+        registry.Sources.Returns(new List<TraceSource>());
+        var (library, _) = NewLibrary();
+        var sut = MakeService(registry, library);
+        sut.WatchedSignals.Add(new WatchedSignalRow(
+            "0x100", "MsgA", "*", "", kind: WatchRowKind.Message));
+        sut.WatchedSignals.Add(new WatchedSignalRow("0x200", "MsgB", "SigB", "v"));
+
+        var dto = sut.BuildSnapshot();
+
+        dto.WatchedSignals.Should().HaveCount(2);
+        dto.WatchedSignals[0].Kind.Should().Be("message", "报文行必须可随会话保存");
+        dto.WatchedSignals[1].Kind.Should().BeNull("信号行沿用旧格式，不写冗余字段");
+    }
+
+    [Fact]
+    public async Task OpenSessionAsync_Restores_Message_Watch_Kind()
+    {
+        var realPath = NewTempFile("traceA.asc");
+        File.WriteAllText(realPath, "frames");
+        var (library, bundlePath) = NewLibrary();
+        var registry = Substitute.For<ITraceSessionRegistry>();
+        registry.Sources.Returns(new List<TraceSource>());
+        registry.LoadAsync(realPath).Returns(MakeSource("s1", "traceA", realPath));
+        library.Save(new TraceSessionBundleDto
+        {
+            Version = 1,
+            Schema = "tmtrace/v1",
+            Sources = new List<BundleSourceDto>
+            {
+                new() { SourceId = "old1", DisplayName = "traceA", Path = realPath },
+            },
+            Playback = null,
+            WatchedSignals = new List<BundleWatchedSignalDto>
+            {
+                new() { CanIdHex = "0x100", MessageName = "MsgA", SignalName = "*", Kind = "message" },
+            },
+        });
+        var sut = MakeService(registry, library);
+
+        await sut.OpenSessionAsync(bundlePath);
+
+        var row = sut.WatchedSignals.Should().ContainSingle().Subject;
+        row.Kind.Should().Be(WatchRowKind.Message);
+        row.DisplayName.Should().Be("整条报文", "恢复后的报文行仍以接收点语义显示");
+    }
+
+    [Fact]
     public async Task BuildSnapshot_IncludesOnlyNonPlaceholderWatchedRows()
     {
         // arrange

@@ -59,6 +59,7 @@ public static class TraceBundleReferenceMigration
                 Unit = row.Unit,
                 SourceId = row.SourceId is null ? null : MigrateId(row.SourceId, nullWhenMissing: false),
                 Alias = row.Alias,
+                Kind = row.Kind,
             });
         }
 

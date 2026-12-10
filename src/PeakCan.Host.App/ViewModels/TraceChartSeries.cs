@@ -34,7 +34,9 @@ public sealed record TraceChartSeries(
     // 2026-11-27：标准 0x100 与扩展 0x100 的 SignalKey 都是 "0x100.X"，光靠 key
     // 分不出格式。记录报文名，重新解析（PlotSignal）时用名称定位 DBC 报文，
     // 再按它的 IDE 位过滤帧。
-    string MessageName = "")
+    string MessageName = "",
+    // 报文接收点序列：X=每帧时间戳，Y=固定车道；不持有 Signal，不参与解码。
+    bool IsMessage = false)
 {
     // v3.62.0 MINOR: callback set by the View code-behind when the WpfPlot
     // control is materialized. The VM calls RefreshCallback?.Invoke() to

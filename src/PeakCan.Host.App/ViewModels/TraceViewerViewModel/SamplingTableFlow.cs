@@ -81,6 +81,8 @@ public sealed partial class TraceViewerViewModel
         foreach (var watch in WatchedSignals)
         {
             if (watch.IsPlaceholder) continue;
+            // 报文行不是信号：没有可采样的信号值，进表只会显示与报文无关的伪值。
+            if (watch.IsMessage) continue;
             var value = SampleByteFirst(frames, idx);
             rows.Add(new SamplingTableRow(
                 CanIdHex: watch.CanIdHex,

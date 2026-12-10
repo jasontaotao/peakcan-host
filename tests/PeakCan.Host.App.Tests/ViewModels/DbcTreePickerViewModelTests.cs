@@ -81,14 +81,59 @@ public class DbcTreePickerViewModelTests
     }
 
     [Fact]
-    public void ToggleSelection_IgnoresMessageNodes()
+    public void ToggleSelection_MessageNode_TogglesMessageSelection()
     {
         var vm = new DbcTreePickerViewModel(DocWithTwoMessages());
         var msgNode = vm.Roots[0];  // message node, not signal
 
         vm.ToggleSelection(msgNode);
-        vm.SelectedSignals.Should().BeEmpty(
-            "v3.16.0 MINOR: only signal nodes are selectable, not message headers");
+
+        vm.SelectedMessages.Should().ContainSingle().Which.Should().BeSameAs(msgNode);
+        vm.SelectedSignals.Should().BeEmpty("报文选择不得混入信号选择");
+        vm.GetSelectedMessages().Should().ContainSingle().Which.Should().Be((0x100u, "M_RPM"));
+
+        vm.ToggleSelection(msgNode);
+        vm.SelectedMessages.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void ToggleSelection_IgnoresMessageNodes_When_MessageSelection_Disabled()
+    {
+        // 台架面板入口关闭报文选择：它只消费信号，报文勾选会是选了也不生效的陷阱。
+        var vm = new DbcTreePickerViewModel(
+            DocWithTwoMessages(), allowMessageSelection: false);
+        var msgNode = vm.Roots[0];
+
+        msgNode.IsSelectable.Should().BeFalse("台架入口不提供报文复选框");
+        vm.ToggleSelection(msgNode);
+
+        vm.SelectedMessages.Should().BeEmpty();
+        vm.SelectedSignals.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void MessageNodes_Are_Selectable_In_Watch_Mode_Only()
+    {
+        var watch = new DbcTreePickerViewModel(DocWithTwoMessages());
+        watch.Roots[0].IsSelectable.Should().BeTrue();
+        watch.Roots[0].Children[0].IsSelectable.Should().BeTrue("信号节点始终可选");
+
+        var bench = new DbcTreePickerViewModel(DocWithTwoMessages(), allowMessageSelection: false);
+        bench.Roots[0].IsSelectable.Should().BeFalse();
+        bench.Roots[0].Children[0].IsSelectable.Should().BeTrue();
+    }
+
+    [Fact]
+    public void GetSelectedTuples_ExcludesMessageSelections()
+    {
+        var vm = new DbcTreePickerViewModel(DocWithTwoMessages());
+        vm.ToggleSelection(vm.Roots[0]);             // message
+        vm.ToggleSelection(vm.Roots[0].Children[0]); // signal
+
+        vm.GetSelectedTuples().Should().ContainSingle()
+            .Which.Should().Be((0x100u, "RPM"));
+        vm.GetSelectedMessages().Should().ContainSingle()
+            .Which.Should().Be((0x100u, "M_RPM"));
     }
 
     [Fact]

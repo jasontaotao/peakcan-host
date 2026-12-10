@@ -36,8 +36,10 @@
                     HorizontalAlignment="Right" Margin="0,4,0,0">
             <TextBlock x:Name="SelectedCountText" VerticalAlignment="Center"
                        Margin="0,0,16,0" Foreground="{StaticResource TextSecondary}" />
-            <!-- 台架面板整批添加的角色（spec §5.4）。TraceViewer 不读，行为不变。 -->
-            <StackPanel Orientation="Horizontal" Margin="8,0,16,0" VerticalAlignment="Center">
+            <!-- 台架面板整批添加的角色（spec §5.4）。只有台架入口显示；
+                 跟踪查看器不读角色，由 code-behind 折叠，避免展示无效选项。 -->
+            <StackPanel x:Name="RoleSelectionPanel" Orientation="Horizontal"
+                        Margin="8,0,16,0" VerticalAlignment="Center">
                 <RadioButton x:Name="CtrlRoleRadio" Content="控制" IsChecked="True"
                              GroupName="PickerRole" Margin="0,0,8,0" VerticalAlignment="Center" />
                 <RadioButton x:Name="MonRoleRadio" Content="监视"
@@ -70,8 +72,10 @@
                              toggles selection via the code-behind OnSignalCheckClick
                              (the binding-based IsChecked is unreliable on WPF
                              DataTemplate with this TreeView style). -->
+                        <!-- IsSelectable：信号节点恒真；报文节点只有跟踪查看器入口
+                             可选（勾整条报文 = 图上画接收点），台架入口隐藏。 -->
                         <CheckBox x:Name="SignalCheck"
-                                  Visibility="{Binding IsSignal, Converter={StaticResource BoolToVis}}"
+                                  Visibility="{Binding IsSelectable, Converter={StaticResource BoolToVis}}"
                                   IsChecked="{Binding IsSelected, Mode=OneWay}"
                                   Click="OnSignalCheckClick" />
                         <TextBlock Text="{Binding MessageName}" FontWeight="SemiBold"

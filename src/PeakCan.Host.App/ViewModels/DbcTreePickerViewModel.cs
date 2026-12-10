@@ -23,6 +23,11 @@ public sealed class DbcTreeNode : INotifyPropertyChanged
     public string? Unit { get; }
     public bool IsMessage => SignalName is null;
     public bool IsSignal => SignalName is not null;
+
+    /// <summary>是否显示复选框。信号恒为 true；报文节点取决于入口
+    /// （跟踪查看器可选择整条报文，台架面板只消费信号）。</summary>
+    public bool IsSelectable { get; }
+
     public ObservableCollection<DbcTreeNode> Children { get; } = new();
 
     /// <summary>v3.62.0 MINOR: selection state bound to the TreeView
@@ -42,12 +47,15 @@ public sealed class DbcTreeNode : INotifyPropertyChanged
         }
     }
 
-    public DbcTreeNode(uint? canId, string? messageName, string? signalName = null, string? unit = null)
+    public DbcTreeNode(
+        uint? canId, string? messageName, string? signalName = null,
+        string? unit = null, bool isSelectable = true)
     {
         CanId = canId;
         MessageName = messageName;
         SignalName = signalName;
         Unit = unit;
+        IsSelectable = isSelectable;
         _isVisible = true;
     }
 
@@ -94,6 +102,7 @@ public sealed class DbcTreeNode : INotifyPropertyChanged
 public sealed partial class DbcTreePickerViewModel : ObservableObject
 {
     private readonly DbcDocument? _doc;
+    private readonly bool _allowMessageSelection;
 
     /// <summary>Hierarchical tree of message → signal nodes.</summary>
     public ObservableCollection<DbcTreeNode> Roots { get; } = new();
@@ -106,6 +115,10 @@ public sealed partial class DbcTreePickerViewModel : ObservableObject
     /// window reads this on OK click.</summary>
     public ObservableCollection<DbcTreeNode> SelectedSignals { get; } = new();
 
+    /// <summary>用户勾选的整条报文（报文节点）。跟踪查看器用它在图上画
+    /// 接收点；台架面板入口禁用报文选择，集合恒为空。</summary>
+    public ObservableCollection<DbcTreeNode> SelectedMessages { get; } = new();
+
     /// <summary>
     /// 整批添加的角色；默认「控制」。TraceViewer 调用点不读它，
     /// 因此旧路径的行为与改动前完全一致（spec §5.4）。
@@ -113,9 +126,10 @@ public sealed partial class DbcTreePickerViewModel : ObservableObject
     [ObservableProperty]
     private BenchCardRole _selectedRole = BenchCardRole.Ctrl;
 
-    public DbcTreePickerViewModel(DbcDocument? doc)
+    public DbcTreePickerViewModel(DbcDocument? doc, bool allowMessageSelection = true)
     {
         _doc = doc;
+        _allowMessageSelection = allowMessageSelection;
         BuildTree();
     }
 
@@ -128,7 +142,8 @@ public sealed partial class DbcTreePickerViewModel : ObservableObject
             // 保留 Message.Id 的 IDE 位：标准 0x100 与扩展 0x80000100 的低位
             // 相同，剥掉格式后下游 AddToWatch 只能二选一（会选错报文）。
             var canId = msg.Id;
-            var msgNode = new DbcTreeNode(canId, msg.Name);
+            var msgNode = new DbcTreeNode(
+                canId, msg.Name, isSelectable: _allowMessageSelection);
             foreach (var sig in msg.Signals)
             {
                 var sigNode = new DbcTreeNode(canId, msg.Name, sig.Name, sig.Unit);
@@ -165,11 +180,19 @@ public sealed partial class DbcTreePickerViewModel : ObservableObject
         return node.IsVisible;
     }
 
-    /// <summary>v3.16.0 MINOR: toggle a signal's selection. Called by
-    /// the checkbox column in the picker TreeView.</summary>
+    /// <summary>v3.16.0 MINOR: toggle a node's selection. Signals land in
+    /// <see cref="SelectedSignals"/>; message headers in
+    /// <see cref="SelectedMessages"/> when this picker instance allows
+    /// message selection (跟踪查看器入口)。</summary>
     public void ToggleSelection(DbcTreeNode node)
     {
-        if (!node.IsSignal) return;  // only signals are selectable
+        if (node.IsMessage)
+        {
+            if (!_allowMessageSelection) return;
+            if (!SelectedMessages.Remove(node))
+                SelectedMessages.Add(node);
+            return;
+        }
         if (!SelectedSignals.Remove(node))
             SelectedSignals.Add(node);
     }
@@ -184,6 +207,19 @@ public sealed partial class DbcTreePickerViewModel : ObservableObject
         foreach (var node in SelectedSignals)
         {
             if (node.CanId is { } id && node.SignalName is { } name)
+                list.Add((id, name));
+        }
+        return list;
+    }
+
+    /// <summary>报文选择整批返回 (Message.Id, MessageName)。Id 保留 IDE 位，
+    /// 下游据此区分标准/扩展同数值报文。</summary>
+    public IReadOnlyList<(uint CanId, string MessageName)> GetSelectedMessages()
+    {
+        var list = new List<(uint, string)>();
+        foreach (var node in SelectedMessages)
+        {
+            if (node.CanId is { } id && node.MessageName is { } name)
                 list.Add((id, name));
         }
         return list;

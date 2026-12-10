@@ -157,6 +157,7 @@ public sealed partial class TraceSessionService : ObservableObject, ITraceSessio
             {
                 CanIdHex = r.CanIdHex, MessageName = r.MessageName, SignalName = r.SignalName,
                 Unit = r.Unit, SourceId = r.SourceId, Alias = r.Alias,
+                Kind = r.IsMessage ? BundleWatchedSignalDto.KindMessage : null,
             }).ToList();
         dto.Groups = SignalGroups
             .Select(g => new BundleGroupDto
@@ -169,6 +170,12 @@ public sealed partial class TraceSessionService : ObservableObject, ITraceSessio
             .ToList();
         return dto;
     }
+
+    /// <summary>bundle 的 kind 字段 → 行类型。null/未知值按信号行处理（旧格式兼容）。</summary>
+    private static WatchRowKind ParseWatchRowKind(string? kind)
+        => string.Equals(kind, BundleWatchedSignalDto.KindMessage, StringComparison.OrdinalIgnoreCase)
+            ? WatchRowKind.Message
+            : WatchRowKind.Signal;
 
     /// <inheritdoc />
     public async Task<IReadOnlyList<string>> OpenSessionAsync(string path)
@@ -267,7 +274,8 @@ public sealed partial class TraceSessionService : ObservableObject, ITraceSessio
             foreach (var w in dto.WatchedSignals)
             {
                 var row = new WatchedSignalRow(
-                    w.CanIdHex, w.MessageName, w.SignalName, w.Unit, w.SourceId);
+                    w.CanIdHex, w.MessageName, w.SignalName, w.Unit, w.SourceId,
+                    kind: ParseWatchRowKind(w.Kind));
                 if (!string.IsNullOrEmpty(w.Alias))
                     row.Alias = w.Alias;
                 WatchedSignals.Add(row);
@@ -378,7 +386,8 @@ public sealed partial class TraceSessionService : ObservableObject, ITraceSessio
             foreach (var w in migrated.WatchedSignals)
             {
                 var row = new WatchedSignalRow(
-                    w.CanIdHex, w.MessageName, w.SignalName, w.Unit, w.SourceId)
+                    w.CanIdHex, w.MessageName, w.SignalName, w.Unit, w.SourceId,
+                    kind: ParseWatchRowKind(w.Kind))
                 { Alias = w.Alias };
                 staging.WatchedSignals.Add(row);
             }

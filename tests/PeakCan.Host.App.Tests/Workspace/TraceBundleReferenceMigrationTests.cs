@@ -46,6 +46,28 @@ public sealed class TraceBundleReferenceMigrationTests
     }
 
     [Fact]
+    public void Migrate_Preserves_Message_Watch_Kind()
+    {
+        var dto = new TraceSessionBundleDto
+        {
+            WatchedSignals =
+            [
+                new BundleWatchedSignalDto
+                {
+                    CanIdHex = "0x100", MessageName = "MsgA", SignalName = "*",
+                    Kind = "message", SourceId = null,
+                },
+            ],
+        };
+
+        var result = TraceBundleReferenceMigration.Migrate(
+            dto, new Dictionary<string, string>(StringComparer.Ordinal));
+
+        result.WatchedSignals.Single().Kind.Should()
+            .Be("message", "迁移重建 DTO 时不得丢掉报文行身份");
+    }
+
+    [Fact]
     public void Keeps_Unmapped_Watch_SourceId_And_Warns_On_Missing_Map()
     {
         var dto = new TraceSessionBundleDto

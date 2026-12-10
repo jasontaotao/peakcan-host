@@ -69,6 +69,28 @@ public class GetAnchorInfoToolTests
     }
 
     [Fact]
+    public async Task Skips_Message_Watch_Rows()
+    {
+        // 报文行（SignalName="*"）没有信号值语义，不能进 AI 上下文的 signals 数组。
+        var ctx = new FakeChatToolContext
+        {
+            AnchorTimestampSeconds = 12.0,
+            BlueAnchorTimestampSeconds = 14.0,
+        };
+        ctx.WatchedSignals.Add(new WatchedSignalRow(
+            "0x182", "BMS_Status", "*", "", kind: WatchRowKind.Message));
+        ctx.WatchedSignals.Add(new WatchedSignalRow("0x183", "OtherMsg", "Sig", ""));
+
+        var tool = new GetAnchorInfoTool(ctx, NullLogger<GetAnchorInfoTool>.Instance);
+        var result = await tool.ExecuteAsync("{}", CancellationToken.None);
+
+        var json = JsonNode.Parse(result)!.AsObject();
+        json["signal_count"]!.GetValue<int>().Should().Be(1);
+        json["signals"]!.AsArray().Single()!["key"]!.GetValue<string>()
+            .Should().Be("0x183.Sig");
+    }
+
+    [Fact]
     public async Task Returns_Null_Ts_When_Anchor_Not_Set()
     {
         var ctx = new FakeChatToolContext(); // both anchors NaN by default

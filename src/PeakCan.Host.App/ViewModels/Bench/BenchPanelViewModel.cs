@@ -675,8 +675,10 @@ public sealed partial class BenchPanelViewModel : ObservableObject
             return;
         }
 
-        var pickerVm = new DbcTreePickerViewModel(doc);
-        var dialog = new DbcTreePickerWindow(pickerVm);
+        // 台架面板只消费信号（控制卡 / 监视卡），不提供整条报文选项。
+        var pickerVm = new DbcTreePickerViewModel(doc, allowMessageSelection: false);
+        // 台架入口显示「控制 / 监视」单选；跟踪查看器入口保持折叠。
+        var dialog = new DbcTreePickerWindow(pickerVm, showRoleSelection: true);
         if (OwnerProvider?.Invoke() is { } owner) dialog.Owner = owner;
         if (dialog.ShowDialog() != true) return;
 

@@ -125,8 +125,7 @@ public sealed partial class TraceViewerViewModel
             // 先按报文名（标准/扩展同数值时唯一可靠），再按裸 ID 数值回退——
             // 与 PlotSignalFromTableRow 的现有两段式查找同口径。
             var msg = ResolveMessageForSavedKey(dbc, key, lookupId);
-            var sig = msg?.Signals.FirstOrDefault(s => s.Name == key.SignalName);
-            if (msg is null || sig is null)
+            if (msg is null)
             {
                 warnings.Add($"ViewportSignalMissing:{key.CanIdHex}.{key.SignalName}");
                 session.States[key.StableKey] = TraceSeriesRestoreState.Pending;
@@ -138,6 +137,35 @@ public sealed partial class TraceViewerViewModel
             // 扩展帧画到标准报文信号上，或让同数值的扩展报文恢复失败。
             var isExtended = (msg.Id & 0x80000000u) != 0;
             var buildLookupId = msg.Id & 0x7FFFFFFFu;
+
+            // 报文接收点车道：保存键的信号名是哨兵 "*"。不解析信号定义，
+            // 直接重建整条报文的接收点序列；否则永远解析不到信号 → 永久 Pending，
+            // 恢复期抑制全局轴同步并残留孤儿序列。
+            if (string.Equals(
+                    key.SignalName, WatchedSignalRow.MessageSignalSentinel,
+                    StringComparison.Ordinal))
+            {
+                var builtLane = BuildMessageChartSeriesForSource(
+                    source, buildLookupId, key.CanIdHex, isExtended, msg.Name);
+                if (builtLane is null)
+                {
+                    warnings.Add($"ViewportZeroFrame:{key.CanIdHex}.{key.SignalName}");
+                    session.States[key.StableKey] = TraceSeriesRestoreState.Pending;
+                    continue;
+                }
+                RegisterRestoredSeries(key, builtLane, state, session);
+                rebuilt++;
+                continue;
+            }
+
+            var sig = msg.Signals.FirstOrDefault(s => s.Name == key.SignalName);
+            if (sig is null)
+            {
+                warnings.Add($"ViewportSignalMissing:{key.CanIdHex}.{key.SignalName}");
+                session.States[key.StableKey] = TraceSeriesRestoreState.Pending;
+                continue;
+            }
+
             var built = BuildOneChartSeriesForSource(
                 source, sig, buildLookupId, key.CanIdHex, key.SignalName, isExtended, msg.Name);
             if (built is null)
@@ -147,15 +175,7 @@ public sealed partial class TraceViewerViewModel
                 continue;
             }
 
-            if (!ChartViewModel.Series.Any(s => s.EffectiveKey == built.EffectiveKey))
-                ChartViewModel.AddSeries(built);
-
-            session.SavedToEffective[key.StableKey] = built.EffectiveKey;
-            var viewport = state.Viewports.FirstOrDefault(
-                v => v.Key.StableKey == key.StableKey);
-            if (viewport is not null)
-                session.Viewports[key.StableKey] = viewport;
-            session.States[key.StableKey] = TraceSeriesRestoreState.Built;
+            RegisterRestoredSeries(key, built, state, session);
             rebuilt++;
         }
 
@@ -304,6 +324,21 @@ public sealed partial class TraceViewerViewModel
         }
 
         return items;
+    }
+
+    /// <summary>把重建出的序列登记进恢复会话：建 series、记映射、挂待应用视口。</summary>
+    private void RegisterRestoredSeries(
+        TraceViewerPlottedSeriesKey key, TraceChartSeries built,
+        TraceViewerViewportState state, ViewportRestoreSession session)
+    {
+        if (!ChartViewModel.Series.Any(s => s.EffectiveKey == built.EffectiveKey))
+            ChartViewModel.AddSeries(built);
+
+        session.SavedToEffective[key.StableKey] = built.EffectiveKey;
+        var viewport = state.Viewports.FirstOrDefault(v => v.Key.StableKey == key.StableKey);
+        if (viewport is not null)
+            session.Viewports[key.StableKey] = viewport;
+        session.States[key.StableKey] = TraceSeriesRestoreState.Built;
     }
 
     /// <summary>内部同步抑制探针：恢复会话仍有未 Applied 的项（Pending/Built/PlotReady）。</summary>

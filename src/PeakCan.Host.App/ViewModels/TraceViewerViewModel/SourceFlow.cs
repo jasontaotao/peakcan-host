@@ -541,6 +541,12 @@ public sealed partial class TraceViewerViewModel
         foreach (var row in WatchedSignals)
         {
             if (row.IsPlaceholder || !row.IsPlotted) continue;
+            // 报文行不依赖信号定义：补建缺失的接收点序列（已存在的按 EffectiveKey 跳过）。
+            if (row.IsMessage)
+            {
+                PlotSignalFromTableRow(row);
+                continue;
+            }
             if (row.Signal is null) continue;   // 新 DBC 里也没有定义，画不出来（已由 Plot 路径报错）
 
             foreach (var source in _registry.Sources)

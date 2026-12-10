@@ -1,6 +1,7 @@
 using System.Globalization;
 using Microsoft.Extensions.Logging;
 using ScottPlot;
+using PeakCan.Host.Analysis.ViewModels;
 using PeakCan.Host.App.Services.Trace;
 using PeakCan.HIL.Core.Analysis;
 using PeakCan.HIL.Core.Dbc;
@@ -11,6 +12,9 @@ namespace PeakCan.Host.App.ViewModels;
 
 public sealed partial class TraceViewerViewModel
 {
+    /// <summary>报文接收点的固定车道值；子图纵轴固定为 ±1 并隐藏刻度。</summary>
+    private const double MessageLaneY = 0.0;
+
     /// <summary>
     /// v3.14.3 PATCH: build one chart subplot for one (source, signal)
     /// pair — the shared body for <see cref="PlotSignal(TraceChartSeries)"/>
@@ -106,6 +110,63 @@ public sealed partial class TraceViewerViewModel
     }
 
     /// <summary>
+    /// 报文接收点序列：每个帧一个点（X=时间戳，Y=固定车道），不做信号解码。
+    /// 与信号序列一样走后台渐进填充，大 trace 不阻塞 UI。
+    /// </summary>
+    private TraceChartSeries? BuildMessageChartSeriesForSource(
+        TraceSource source, uint lookupId, string idHex, bool isExtended, string messageName)
+    {
+        var globalAllowed = CanIdListParser.Parse(CanIdFilter).AllowList;
+        var perSourceAllowed = CanIdListParser.Parse(source.CanIdFilter).AllowList;
+        var effective = perSourceAllowed ?? globalAllowed;
+
+        var frames = DecodeFrames
+            .Where(f => (f.Id & 0x7FFFFFFFu) == lookupId && f.IsExtended == isExtended
+                        && (effective is null || effective.Contains(f.Id)))
+            .OrderBy(f => f.Timestamp)
+            .ToList();
+        if (frames.Count == 0) return null;
+
+        var progSource = new ProgressiveScatterSource();
+        var xValues = frames.Select(f => f.Timestamp).ToArray();
+        var displayName = string.IsNullOrEmpty(messageName)
+            ? source.DisplayName + "." + idHex
+            : source.DisplayName + "." + messageName;
+
+        var seriesKey = TraceChartSeries.BuildEffectiveKey(
+            source.SourceId, messageName,
+            idHex + "." + WatchedSignalRow.MessageSignalSentinel);
+        var fillRequest = new FillRequest(
+            SignalKey: seriesKey,
+            Frames: frames,
+            Signal: null,
+            Source: progSource,
+            GapThreshold: ChartFillEngine.CalculateGapThreshold(frames),
+            ConstantValue: MessageLaneY);
+        _activeFillRequests[seriesKey] = fillRequest;
+        _fillEngine.Start(seriesKey, fillRequest);
+
+        return new TraceChartSeries(
+            SignalKey: idHex + "." + WatchedSignalRow.MessageSignalSentinel,
+            DisplayName: displayName,
+            Unit: "",
+            Color: new Color(source.Color.R, source.Color.G, source.Color.B, source.Color.A),
+            Plot: null,  // View creates and owns the Plot
+            XValues: xValues,
+            YValues: Array.Empty<double>(),
+            MinValue: double.NaN,
+            MaxValue: double.NaN,
+            IsFocused: false,
+            IsCollapsed: false,
+            SourceId: source.SourceId,
+            Source: source,
+            Signal: null,
+            ProgressiveSource: progSource,
+            MessageName: messageName,
+            IsMessage: true);
+    }
+
+    /// <summary>
     /// v3.62.0 MINOR: Populate a Plot with chart data (Scatter + axes + LabelFormatter).
     /// Called by View code-behind to populate the WpfPlot's internal Plot.
     /// <para>
@@ -123,7 +184,9 @@ public sealed partial class TraceViewerViewModel
     {
         ArgumentNullException.ThrowIfNull(plot);
         ArgumentNullException.ThrowIfNull(series);
-        if (series.Signal is null || series.Source is null) return false;
+        // 信号序列必须有 Signal；报文接收点序列（IsMessage）故意没有 Signal。
+        if (series.Source is null) return false;
+        if (series.Signal is null && !series.IsMessage) return false;
         if (series.ProgressiveSource is null)
         {
             // 没有数据源就无法绘图；记录出来，避免图表空白却无人知道原因。
@@ -142,8 +205,9 @@ public sealed partial class TraceViewerViewModel
         var added = existing is null;
         var scatter = existing ?? plot.Add.Scatter(series.ProgressiveSource);
         scatter.LineColor = series.Color;
-        scatter.LineWidth = 1.5f;
-        scatter.MarkerSize = 6f;
+        // 报文行只画接收点：线宽 0，点保留；信号行维持连线 + 圆点。
+        scatter.LineWidth = series.IsMessage ? 0 : 1.5f;
+        scatter.MarkerSize = series.IsMessage ? 5f : 6f;
         scatter.MarkerShape = MarkerShape.FilledCircle;
         scatter.MarkerColor = series.Color;
 
@@ -164,12 +228,34 @@ public sealed partial class TraceViewerViewModel
         // 恢复中的 series 在 PlotReady 之前不得被 AutoScale 改 X（spec §4.5）。
         // 重排导致容器重建时同样不能 AutoScale：用户当前的缩放被抹掉，
         // 改回重排前登记的范围（见 WatchFlow.ReorderSeriesToMatchWatchList）。
+        var restoredX = false;
         if (added && !IsViewportRestorePending(series.EffectiveKey))
         {
             if (TryTakeReorderXAxis(series.EffectiveKey, out var range))
+            {
                 plot.Axes.SetLimitsX(range.Min, range.Max);
+                restoredX = true;
+            }
             else
+            {
                 AutoScaleDataPlottablesOnly(plot);
+            }
+        }
+
+        if (series.IsMessage)
+        {
+            // 报文车道没有数值语义：固定 Y 并隐藏纵轴刻度，避免全 0 点集
+            // 被自动缩放压成一条贴边线。
+            plot.Axes.SetLimitsY(MessageLaneY - 1, MessageLaneY + 1);
+            plot.Axes.Left.TickGenerator = new ScottPlot.TickGenerators.EmptyTickGenerator();
+            // 渐进填充完成前 Scatter 还没有点，AutoScale 拿不到 X 范围：
+            // 直接用序列自带的帧时间戳设定初始视口。
+            if (added && !restoredX && series.XValues.Count > 0)
+            {
+                var xMin = series.XValues[0];
+                var xMax = series.XValues[^1];
+                if (xMax > xMin) plot.Axes.SetLimitsX(xMin, xMax);
+            }
         }
 
         return added;
