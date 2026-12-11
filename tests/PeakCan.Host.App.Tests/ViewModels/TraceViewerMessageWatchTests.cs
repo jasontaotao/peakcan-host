@@ -5,6 +5,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 using ScottPlot;
+using SkiaSharp;
 using PeakCan.Host.Analysis.ViewModels;
 using PeakCan.Host.App.Services;
 using PeakCan.Host.App.Services.Trace;
@@ -168,6 +169,31 @@ public class TraceViewerMessageWatchTests
             .BeOfType<ScottPlot.TickGenerators.NumericAutomatic>().Subject;
         tickGen.IntegerTicksOnly.Should().BeTrue(
             "累计帧数刻度必须是整数，不能出现 0.5/1.5");
+    }
+
+    /// <summary>
+    /// ScottPlot 默认字体不含中文字形，中文轴标签会渲染成「□□□□」。
+    /// 标签设置后必须换成能覆盖标签字符集的系统字体。
+    /// </summary>
+    [Fact]
+    public async Task PopulatePlot_Message_AxisLabel_Font_Supports_Chinese()
+    {
+        var (vm, _) = NewVmWithFrames(Frame(0x100, 0.0), Frame(0x100, 0.1));
+        await vm.RebuildSignalsAsync();
+        var row = vm.AddMessageToWatchForPicker(0x100, "M_RPM", "");
+        vm.FinalizePickerAdds(new[] { row });
+        var series = vm.ChartViewModel.Series.Should().ContainSingle().Subject;
+
+        var plot = new Plot();
+        vm.PopulatePlot(plot, series).Should().BeTrue();
+
+        var fontName = plot.Axes.Left.Label.FontName;
+        // 不用 ScottPlot.Fonts.GetTypeface：它返回静态缓存里的共享实例，
+        // 测试用 using 释放会把缓存对象弄脏；这里按同一个字体族名创建自有实例。
+        using var typeface = SKTypeface.FromFamilyName(fontName);
+        using var font = new SKFont(typeface);
+        font.ContainsGlyphs("累计帧数").Should().BeTrue(
+            $"Y 轴标签「累计帧数」必须用含中文字形的字体渲染，当前字体 {fontName} 缺字形会显示成方框");
     }
 
     [Fact]

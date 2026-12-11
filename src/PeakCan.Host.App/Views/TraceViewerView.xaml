@@ -126,6 +126,13 @@
                     <TextBlock Text="同步 X" />
                 </StackPanel>
             </ToggleButton>
+            <!-- 离线原始帧表：左栏图表下方，只读主时钟源，不含 J1939 重组虚拟帧。
+                 不放右栏 TabControl——Chat/NM 的页签索引 2/3 是硬契约。 -->
+            <ToggleButton IsChecked="{Binding IsRawFramesExpanded, Mode=TwoWay}"
+                          Padding="6,2" Margin="4,0,0,0"
+                          ToolTip="原始帧表：仅主时钟源，不含 J1939 重组虚拟帧">
+                <TextBlock Text="原始帧" />
+            </ToggleButton>
                     </StackPanel>
 
         <!-- v3.2.0 MINOR: per-source legend strip. Each entry shows a colored
@@ -225,8 +232,16 @@
                 <ColumnDefinition Width="360" MinWidth="280" />
             </Grid.ColumnDefinitions>
 
-            <!-- Left: chart subplots (per-signal PlotViews) -->
-            <ScrollViewer x:Name="ChartScroll" Grid.Column="0" VerticalScrollBarVisibility="Auto"
+            <!-- Left: chart subplots (per-signal PlotViews) + raw frame panel below.
+                 Raw frame panel stays in column 0: right TabControl's tab indexes 2/3
+                 are a hard contract for Chat/NM auto-jump. -->
+            <Grid Grid.Column="0">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="*" MinHeight="140" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+
+                <ScrollViewer x:Name="ChartScroll" Grid.Row="0" VerticalScrollBarVisibility="Auto"
                           Loaded="OnChartScrollLoaded" SizeChanged="OnChartScrollSizeChanged">
                 <ItemsControl ItemsSource="{Binding ChartViewModel.Series}">
                     <ItemsControl.ItemTemplate>
@@ -268,7 +283,190 @@
                         </DataTemplate>
                     </ItemsControl.ItemTemplate>
                 </ItemsControl>
-            </ScrollViewer>
+                </ScrollViewer>
+
+                <!-- 原始帧表：可折叠面板，固定高度，内部左右为帧表 / 每 ID 统计。 -->
+                <Expander x:Name="RawFrameExpander" Grid.Row="1"
+                          IsExpanded="{Binding IsRawFramesExpanded, Mode=TwoWay}"
+                          Background="{StaticResource SurfaceSubtle}"
+                          BorderBrush="{StaticResource BorderSubtle}" BorderThickness="0,1,0,0">
+                    <Expander.Header>
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="原始帧" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            <TextBlock Text="{Binding RawFrameSourceLabel}"
+                                       Foreground="{StaticResource TextSecondary}"
+                                       Margin="8,0,0,0" VerticalAlignment="Center" />
+                            <TextBlock Text="{Binding RawFrameCountText}"
+                                       Foreground="{StaticResource TextSecondary}"
+                                       Margin="8,0,0,0" VerticalAlignment="Center" />
+                            <TextBlock Text="{Binding RawFrameHint}"
+                                       Foreground="{StaticResource TextSecondary}"
+                                       Margin="12,0,0,0" VerticalAlignment="Center"
+                                       TextTrimming="CharacterEllipsis" MaxWidth="420" />
+                            <TextBlock Text="扫描中…"
+                                       Visibility="{Binding IsRawFrameScanning, Converter={StaticResource BoolToVis}}"
+                                       Foreground="{StaticResource Accent}" Margin="8,0,0,0" />
+                        </StackPanel>
+                    </Expander.Header>
+                    <Border Height="300">
+                        <DockPanel>
+                            <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="4,4,4,2">
+                                <TextBlock Text="ID 过滤" VerticalAlignment="Center" />
+                                <TextBox Text="{Binding RawFrameFilterText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                         Width="200" Margin="4,0" Padding="2,0"
+                                         ToolTip="逗号/空格分隔：0x123、十进制、pgn:F004。ID 与 PGN 为「或」；无效标记标红忽略。" />
+                                <TextBlock Text="起(s)" VerticalAlignment="Center" />
+                                <TextBox Text="{Binding RawFrameStartText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                         Width="56" Margin="4,0" Padding="2,0" />
+                                <TextBlock Text="止(s)" VerticalAlignment="Center" />
+                                <TextBox Text="{Binding RawFrameEndText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                         Width="56" Margin="4,0" Padding="2,0" />
+                                <TextBlock Text="通道" VerticalAlignment="Center" Margin="8,0,0,0" />
+                                <ComboBox ItemsSource="{Binding RawFrameChannels}"
+                                          SelectedItem="{Binding RawFrameChannelFilter, Mode=TwoWay}"
+                                          Width="76" Margin="4,0" />
+                                <Button Content="清除" Command="{Binding ClearRawFrameFilterCommand}"
+                                        Padding="6,2" Margin="4,0,0,0" />
+                                <Separator Margin="6,0" />
+                                <Button Content="上一页" Command="{Binding PreviousRawFramePageCommand}"
+                                        Padding="6,2" Margin="0,0,4,0" />
+                                <TextBlock VerticalAlignment="Center">
+                                    <Run Text="第 " />
+                                    <Run Text="{Binding RawFramePageNumber, Mode=OneWay}" />
+                                    <Run Text=" / " />
+                                    <Run Text="{Binding RawFramePageCount, Mode=OneWay}" />
+                                    <Run Text=" 页" />
+                                </TextBlock>
+                                <Button Content="下一页" Command="{Binding NextRawFramePageCommand}"
+                                        Padding="6,2" Margin="4,0,0,0" />
+                                <TextBox Text="{Binding RawFramePageJumpText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                         Width="44" Margin="8,0,0,0" Padding="2,0"
+                                         ToolTip="输入页码后点「跳转」" />
+                                <Button Content="跳转" Command="{Binding JumpRawFramePageCommand}"
+                                        Padding="6,2" Margin="4,0,0,0" />
+                            </StackPanel>
+
+                            <!-- DockPanel 给 WrapPanel 有限宽度：水平 StackPanel 会按无限宽
+                                 测量，缺失报文会排成一行且超出面板的条目不可见。 -->
+                            <DockPanel DockPanel.Dock="Bottom" Margin="4,2">
+                                <TextBlock DockPanel.Dock="Left" Text="DBC 有、日志无："
+                                           Foreground="{StaticResource TextSecondary}"
+                                           VerticalAlignment="Top" />
+                                <ScrollViewer MaxHeight="44" VerticalScrollBarVisibility="Auto"
+                                              HorizontalScrollBarVisibility="Disabled">
+                                    <ItemsControl ItemsSource="{Binding RawFrameMissingMessages}">
+                                        <ItemsControl.ItemsPanel>
+                                            <ItemsPanelTemplate>
+                                                <WrapPanel />
+                                            </ItemsPanelTemplate>
+                                        </ItemsControl.ItemsPanel>
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <TextBlock Text="{Binding}" Margin="0,0,8,0"
+                                                           Foreground="{StaticResource TextSecondary}" />
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </ScrollViewer>
+                            </DockPanel>
+
+                            <Grid Margin="4,0,4,4">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="2*" MinWidth="240" />
+                                    <ColumnDefinition Width="5" />
+                                    <ColumnDefinition Width="3*" MinWidth="320" />
+                                </Grid.ColumnDefinitions>
+                                <!-- 完整解码详情：解码串可长达几十个信号，单行单元格放不下。
+                                     选中行时展开全宽详情，超长内容在详情内部滚动；不常驻占高，
+                                     也不改全局 22px 行高。 -->
+                                <DataGrid Grid.Column="0" ItemsSource="{Binding RawFrameRows}"
+                                          RowDetailsVisibilityMode="VisibleWhenSelected"
+                                          AutoGenerateColumns="False" IsReadOnly="True"
+                                          CanUserAddRows="False" CanUserSortColumns="False"
+                                          EnableRowVirtualization="True"
+                                          VirtualizingPanel.IsVirtualizing="True"
+                                          VirtualizingPanel.VirtualizationMode="Recycling">
+                                    <DataGrid.RowDetailsTemplate>
+                                        <DataTemplate>
+                                            <!-- DataGrid 内部横向 ScrollViewer 会以无限宽度测量行，
+                                                 必须把详情钉到可见视口宽度，TextWrapping 才会真正换行。
+                                                 最近的 ScrollViewer 祖先就是 DataGrid 的内部滚动宿主。 -->
+                                            <Border Padding="8,4" Background="{StaticResource SurfaceSubtle}"
+                                                    Width="{Binding ViewportWidth, RelativeSource={RelativeSource AncestorType=ScrollViewer}}"
+                                                    BorderBrush="{StaticResource BorderSubtle}" BorderThickness="0,1,0,1">
+                                                <ScrollViewer MaxHeight="120" VerticalScrollBarVisibility="Auto"
+                                                              HorizontalScrollBarVisibility="Disabled">
+                                                    <StackPanel>
+                                                        <!-- 帧要素 + 完整数据 hex：长 FD 帧的数据列同样会被裁。 -->
+                                                        <TextBlock Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap">
+                                                            <Run Text="时间 " /><Run Text="{Binding TimeText}" />
+                                                            <Run Text="  通道 " /><Run Text="{Binding ChannelText}" />
+                                                            <Run Text="  ID " /><Run Text="{Binding IdText}" />
+                                                            <Run Text="  " /><Run Text="{Binding FormatText}" />
+                                                            <Run Text="  " /><Run Text="{Binding DirectionText}" />
+                                                            <Run Text="  DLC " /><Run Text="{Binding DlcText}" />
+                                                        </TextBlock>
+                                                        <TextBlock TextWrapping="Wrap" Margin="0,2,0,0">
+                                                            <Run Text="数据  " /><Run Text="{Binding DataHex}" />
+                                                        </TextBlock>
+                                                        <TextBlock Text="{Binding MessageName}" FontWeight="SemiBold"
+                                                                   Margin="0,2,0,0" />
+                                                        <TextBlock Text="{Binding DecodedText}" TextWrapping="Wrap"
+                                                                   Margin="0,2,0,0" />
+                                                    </StackPanel>
+                                                </ScrollViewer>
+                                            </Border>
+                                        </DataTemplate>
+                                    </DataGrid.RowDetailsTemplate>
+                                    <DataGrid.Columns>
+                                        <DataGridTextColumn Header="时间(s)" Binding="{Binding TimeText}" Width="86" />
+                                        <DataGridTextColumn Header="通道" Binding="{Binding ChannelText}" Width="52" />
+                                        <DataGridTextColumn Header="ID" Binding="{Binding IdText}" Width="96" />
+                                        <DataGridTextColumn Header="格式" Binding="{Binding FormatText}" Width="46" />
+                                        <DataGridTextColumn Header="方向" Binding="{Binding DirectionText}" Width="46" />
+                                        <DataGridTextColumn Header="DLC" Binding="{Binding DlcText}" Width="40" />
+                                        <DataGridTextColumn Header="数据" Binding="{Binding DataHex}" Width="*" MinWidth="110" />
+                                        <DataGridTextColumn Header="标记" Binding="{Binding FlagsText}" Width="46" />
+                                        <DataGridTextColumn Header="报文" Binding="{Binding MessageName}" Width="110" />
+                                        <!-- 长解码内容单行省略，悬停 ToolTip 看全文（全局行高 22px 不放宽）。 -->
+                                        <DataGridTemplateColumn Header="解码" Width="*" MinWidth="160">
+                                            <DataGridTemplateColumn.CellTemplate>
+                                                <DataTemplate>
+                                                    <TextBlock Text="{Binding DecodedText}"
+                                                               TextTrimming="CharacterEllipsis"
+                                                               ToolTip="{Binding DecodedText}"
+                                                               VerticalAlignment="Center" />
+                                                </DataTemplate>
+                                            </DataGridTemplateColumn.CellTemplate>
+                                        </DataGridTemplateColumn>
+                                    </DataGrid.Columns>
+                                </DataGrid>
+                                <GridSplitter Grid.Column="1" Width="5" HorizontalAlignment="Stretch"
+                                              Background="{StaticResource BorderSubtle}" />
+                                <DataGrid Grid.Column="2" ItemsSource="{Binding RawFrameStats}"
+                                          AutoGenerateColumns="False" IsReadOnly="True"
+                                          CanUserAddRows="False" CanUserSortColumns="False"
+                                          EnableRowVirtualization="True"
+                                          MouseDoubleClick="OnRawFrameStatsGridMouseDoubleClick">
+                                    <DataGrid.Columns>
+                                        <DataGridTextColumn Header="ID" Binding="{Binding IdText}" Width="96" />
+                                        <DataGridTextColumn Header="格式" Binding="{Binding FormatText}" Width="44" />
+                                        <DataGridTextColumn Header="帧数" Binding="{Binding FrameCount}" Width="56" />
+                                        <DataGridTextColumn Header="占比" Binding="{Binding PercentText}" Width="58" />
+                                        <DataGridTextColumn Header="首–末(s)" Binding="{Binding SpanText}" Width="126" />
+                                        <DataGridTextColumn Header="周期 min/avg/max(ms)" Binding="{Binding PeriodText}" Width="150" />
+                                        <DataGridTextColumn Header="报文" Binding="{Binding MessageName}" Width="110" />
+                                        <DataGridTextColumn Header="标称" Binding="{Binding NominalText}" Width="66" />
+                                        <DataGridTextColumn Header="偏差" Binding="{Binding DeviationText}" Width="78" />
+                                        <DataGridCheckBoxColumn Header="疑似缺帧" Binding="{Binding SuspectedMissing}" Width="64" />
+                                        <DataGridCheckBoxColumn Header="DLC" Binding="{Binding DlcMismatch}" Width="44" />
+                                    </DataGrid.Columns>
+                                </DataGrid>
+                            </Grid>
+                        </DockPanel>
+                    </Border>
+                </Expander>
+            </Grid>
 
             <GridSplitter Grid.Column="1" Width="5" HorizontalAlignment="Stretch" Background="{StaticResource BorderSubtle}" />
 
@@ -422,12 +620,46 @@
                             <DataGrid ItemsSource="{Binding ReassembledMessages}"
                                       AutoGenerateColumns="False" IsReadOnly="True"
                                       HeadersVisibility="Column" GridLinesVisibility="Horizontal"
+                                      RowDetailsVisibilityMode="VisibleWhenSelected"
                                       SelectedItem="{Binding SelectedReassembled, Mode=TwoWay}">
                                 <DataGrid.InputBindings>
                                     <MouseBinding MouseAction="LeftDoubleClick"
                                                   Command="{Binding SeekToReassembledCommand}"
                                                   CommandParameter="{Binding SelectedReassembled}" />
                                 </DataGrid.InputBindings>
+                                <DataGrid.RowDetailsTemplate>
+                                    <DataTemplate>
+                                        <!-- 与原始帧行详情同一个 WPF 陷阱：DataGrid 内部横向
+                                             ScrollViewer 以无限宽度测量行，只写 Wrap 不会换行。
+                                             详情根 Border 必须钉到内部 ScrollViewer 的
+                                             ViewportWidth，Wrap 才会按可见宽度折行。 -->
+                                        <Border Padding="8,4" Background="{StaticResource SurfaceSubtle}"
+                                                Width="{Binding ViewportWidth, RelativeSource={RelativeSource AncestorType=ScrollViewer}}"
+                                                BorderBrush="{StaticResource BorderSubtle}"
+                                                BorderThickness="0,1,0,1">
+                                            <ScrollViewer MaxHeight="120" VerticalScrollBarVisibility="Auto"
+                                                          HorizontalScrollBarVisibility="Disabled">
+                                                <StackPanel>
+                                                    <TextBlock Foreground="{StaticResource TextSecondary}"
+                                                               TextWrapping="Wrap">
+                                                        <Run Text="报文 " /><Run Text="{Binding MessageName, Mode=OneWay}" />
+                                                        <Run Text="  PGN " /><Run Text="{Binding Message.Pgn, Mode=OneWay, StringFormat=0x{0:X4}}" />
+                                                        <Run Text="  状态 " /><Run Text="{Binding Status, Mode=OneWay}" />
+                                                        <Run Text="  长度 " /><Run Text="{Binding Message.Payload.Length, Mode=OneWay}" />
+                                                    </TextBlock>
+                                                    <TextBlock TextWrapping="Wrap" Margin="0,2,0,0">
+                                                        <Run Text="数据  " Foreground="{StaticResource TextSecondary}" />
+                                                        <Run Text="{Binding DataHex, Mode=OneWay}" />
+                                                    </TextBlock>
+                                                    <!-- 只有 Complete 且长度覆盖 DBC 定义时才解码；
+                                                         截断/丢包会显示「未解码」原因。 -->
+                                                    <TextBlock Text="{Binding DecodedText}" TextWrapping="Wrap"
+                                                               Margin="0,2,0,0" />
+                                                </StackPanel>
+                                            </ScrollViewer>
+                                        </Border>
+                                    </DataTemplate>
+                                </DataGrid.RowDetailsTemplate>
                                 <DataGrid.Columns>
                                     <!-- 完成时刻 → 顶层 TimestampSec：诊断行（Message=null）也显示事件时刻。
                                          SA/PGN/模式/长度 走 Message.*：null 行空白即可（WPF 对 null 路径静默留空）。 -->

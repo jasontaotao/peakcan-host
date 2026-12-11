@@ -246,6 +246,9 @@ public sealed partial class TraceViewerViewModel
             // 初始上界直接取 N——渐进填充期间 y=2..k 的点也必须落在视口内；
             // 完成后由完成回调按实际值收紧（TraceViewerView.TryComputeCompletionYRange）。
             plot.Axes.Left.Label.Text = "累计帧数";
+            // ScottPlot 默认字体（Segoe UI）不含中文字形，中文标签会渲染成「□□□□」。
+            // 按标签字符集自选系统字体，避免轴标题变方框。
+            plot.Axes.Left.Label.SetBestFont();
             plot.Axes.Left.TickGenerator = new ScottPlot.TickGenerators.NumericAutomatic
             {
                 IntegerTicksOnly = true,

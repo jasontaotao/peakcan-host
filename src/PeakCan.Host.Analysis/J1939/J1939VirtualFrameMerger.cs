@@ -35,16 +35,42 @@ public static class J1939VirtualFrameMerger
         // 不变式：仅 Complete 行被调用（上方 Where 过滤），Complete 必有消息。
         // Evicted/Superseded 诊断行（Message=null）不产虚拟帧，永不至此。
         var msg = m.Message ?? throw new InvalidOperationException("Complete 状态的重组行必须有 Message");
-        var id = J1939Id.IsPdu1Pgn(msg.Pgn)
-            ? J1939Id.Compose(msg.Priority, msg.Pgn, msg.Sa, msg.Da)
-            : J1939Id.Compose(msg.Priority, msg.Pgn, msg.Sa);
         return new ReplayFrame(
             Timestamp: msg.CompletedTimestampSec,
-            Id: id,
+            Id: ComposeVirtualFrameId(msg),
             Dlc: (byte)Math.Min(msg.Payload.Length, 0xFF),   // 解码以 Data.Length 为准，Dlc 仅显示
             Data: msg.Payload,
             Flags: FrameFlags.None,
             IsExtended: true);
+    }
+
+    /// <summary>
+    /// 重组消息对应的 29 位虚拟帧 ID（与 <see cref="ToVirtualFrame"/> 同源）。
+    /// 与 Complete 过滤无关：Truncated/PacketLoss 也会用来匹配 DBC 报文名。
+    /// </summary>
+    public static uint ComposeVirtualFrameId(J1939Message msg)
+    {
+        ArgumentNullException.ThrowIfNull(msg);
+        return J1939Id.IsPdu1Pgn(msg.Pgn)
+            ? J1939Id.Compose(msg.Priority, msg.Pgn, msg.Sa, msg.Da)
+            : J1939Id.Compose(msg.Priority, msg.Pgn, msg.Sa);
+    }
+
+    /// <summary>
+    /// 按当前 DBC 找到重组会话对应的报文定义（Complete/Truncated/PacketLoss 均适用；
+    /// 诊断行无消息时返回 null）。与虚拟帧解码路径共用同一套三级回退匹配。
+    /// </summary>
+    public static Message? FindMessageForReassembled(
+        DbcDocument? dbc, ReassembledJ1939Message record)
+    {
+        if (record.Message is null) return null;
+        var match = FindMessage(dbc, ComposeVirtualFrameId(record.Message));
+        if (match is null) return null;
+        // 第 3 级回退只比较 PF 段（忽略 R/EDP/DP），可能命中不同 PGN 的报文。
+        // 「该报文已收到」的判定必须 PGN 相同，不能把别的报文记成已见/已识别。
+        return new J1939Id(match.Id & J1939Id.Raw29Mask).Pgn == record.Message.Pgn
+            ? match
+            : null;
     }
 
     /// <summary>

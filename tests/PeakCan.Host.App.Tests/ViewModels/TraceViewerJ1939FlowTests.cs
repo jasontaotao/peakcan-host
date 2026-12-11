@@ -42,6 +42,21 @@ public class TraceViewerJ1939FlowTests
         return frames;
     }
 
+    /// <summary>BAM 会话丢第 <paramref name="dropSeq"/> 包：序号跳变 → PacketLoss。</summary>
+    private static List<ReplayFrame> BuildBamFramesWithGap(byte dropSeq)
+    {
+        var frames = new List<ReplayFrame> { CmBam(1.0) };
+        for (byte i = 1; i <= 7; i++)
+        {
+            int take = Math.Min(7, 49 - (i - 1) * 7);
+            var chunk = new byte[take];
+            for (int j = 0; j < take; j++) chunk[j] = (byte)(i * 7 + j);
+            if (i == dropSeq) continue;
+            frames.Add(Dt(i, 1.0 + i * 0.01, chunk));
+        }
+        return frames;
+    }
+
     [Fact]
     public void RebuildJ1939Views_Populates_ReassembledMessages_And_DecodeFrames()
     {
@@ -55,6 +70,131 @@ public class TraceViewerJ1939FlowTests
 
         vm.ReassembledMessages.Should().ContainSingle().Which.Status.Should().Be(ReassemblyStatus.Complete);
         vm.DecodeFrames.Should().HaveCount(frames.Count + 1);  // 原始 8 帧 + 1 虚拟帧
+    }
+
+    [Fact]
+    public void Reassembled_Row_Exposes_PayloadHex_And_Decoded_Signals()
+    {
+        var master = Substitute.For<ITraceViewerService>();
+        master.LoadedFrames.Returns(BuildBamFrames());
+        var dbc = new DbcService(Substitute.For<ILogger<DbcService>>());
+        dbc.SetCurrentForTests(DocWithBrm());
+        var vm = TraceViewerViewModelFactory.Create(master, dbcService: dbc);
+        vm.RebuildJ1939ViewsCommand.Execute(null);
+
+        var row = vm.ReassembledMessages.Should().ContainSingle().Subject;
+        row.MessageName.Should().Be("BRM", "重组报文必须按 DBC 定义识别出报文名");
+        row.DataHex.Should().StartWith("07 08 09 0A",
+            "完整 49 字节载荷必须全部以十六进制展示，不能只给长度");
+        row.DecodedText.Should().Be("SOC=7",
+            "完整重组载荷必须按 DBC 信号定义解码，而不是只显示长度/状态");
+    }
+
+    [Fact]
+    public void Reassembled_Row_Does_Not_Decode_Incomplete_Payload()
+    {
+        // 只收到前两包，flush 判 Truncated，缺失区域按 0xFF 填充。
+        // 若照常解码，首字节仍是真实值 7，会让人误以为整条报文可信。
+        var master = Substitute.For<ITraceViewerService>();
+        master.LoadedFrames.Returns(BuildBamFrames().Take(4).ToList());
+        var dbc = new DbcService(Substitute.For<ILogger<DbcService>>());
+        dbc.SetCurrentForTests(DocWithBrm());
+        var vm = TraceViewerViewModelFactory.Create(master, dbcService: dbc);
+        vm.RebuildJ1939ViewsCommand.Execute(null);
+
+        var row = vm.ReassembledMessages.Should().ContainSingle().Subject;
+        row.Status.Should().Be(ReassemblyStatus.Truncated);
+        row.DataHex.Should().NotBeEmpty("不完整载荷仍应展示，但必须带状态提示");
+        row.DecodedText.Should().Contain("未解码");
+        row.DecodedText.Should().NotContain("SOC=7",
+            "缺失包按 0xFF 填充，继续解码会把占位值伪装成真实信号值");
+    }
+
+    [Fact]
+    public void Reassembled_Row_Does_Not_Decode_PacketLoss_Payload()
+    {
+        var master = Substitute.For<ITraceViewerService>();
+        master.LoadedFrames.Returns(BuildBamFramesWithGap(3));
+        var dbc = new DbcService(Substitute.For<ILogger<DbcService>>());
+        dbc.SetCurrentForTests(DocWithBrm());
+        var vm = TraceViewerViewModelFactory.Create(master, dbcService: dbc);
+        vm.RebuildJ1939ViewsCommand.Execute(null);
+
+        var row = vm.ReassembledMessages.Should().ContainSingle().Subject;
+        row.Status.Should().Be(ReassemblyStatus.PacketLoss);
+        row.DataHex.Should().NotBeEmpty();
+        row.DecodedText.Should().Contain("缺失包");
+        row.DecodedText.Should().NotContain("SOC=7",
+            "序号跳变区的 0xFF 占位不能被解码成真实信号");
+    }
+
+    [Fact]
+    public void Reassembled_Row_Refuses_Decode_When_Payload_Shorter_Than_Dbc()
+    {
+        var payload = Enumerable.Range(1, 14).Select(i => (byte)i).ToArray();
+        var cmId = J1939Id.Compose(6, 0x00EC00, 0xF4, 0xFF);
+        var dtId = J1939Id.Compose(6, 0x00EB00, 0xF4, 0xFF);
+        var frames = new List<ReplayFrame>
+        {
+            new(1.0, cmId, 8, TpCmMessage.Bam(14, 2, 0x000200).Encode(), FrameFlags.None, true),
+            new(1.01, dtId, 8, new TpDtMessage(1, payload.Take(7).ToArray()).Encode(), FrameFlags.None, true),
+            new(1.02, dtId, 8, new TpDtMessage(2, payload.Skip(7).ToArray()).Encode(), FrameFlags.None, true),
+        };
+        var master = Substitute.For<ITraceViewerService>();
+        master.LoadedFrames.Returns(frames);
+        var dbc = new DbcService(Substitute.For<ILogger<DbcService>>());
+        dbc.SetCurrentForTests(DocWithBrm());
+        var vm = TraceViewerViewModelFactory.Create(master, dbcService: dbc);
+        vm.RebuildJ1939ViewsCommand.Execute(null);
+
+        var row = vm.ReassembledMessages.Should().ContainSingle().Subject;
+        row.Status.Should().Be(ReassemblyStatus.Complete);
+        row.DecodedText.Should().Contain("DLC 不足");
+        row.DecodedText.Should().NotContain("SOC=",
+            "DBC 需要 49 字节而实际只重组到 14 字节，越界信号不能按 0 补齐造值");
+    }
+
+    [Fact]
+    public void Reassembled_Row_Refreshes_Decode_When_Dbc_Loads()
+    {
+        var master = Substitute.For<ITraceViewerService>();
+        master.LoadedFrames.Returns(BuildBamFrames());
+        var dbc = new DbcService(Substitute.For<ILogger<DbcService>>());
+        var vm = TraceViewerViewModelFactory.Create(master, dbcService: dbc);
+        vm.RebuildJ1939ViewsCommand.Execute(null);
+
+        var row = vm.ReassembledMessages.Should().ContainSingle().Subject;
+        row.MessageName.Should().BeEmpty("未加载 DBC 时不能伪造报文名");
+        row.DecodedText.Should().BeEmpty();
+        row.DataHex.Should().StartWith("07 08 09 0A",
+            "载荷 hex 不依赖 DBC，未载入 DBC 也必须展示完整数据");
+
+        dbc.AdoptForWorkspace(DocWithBrm());
+
+        var refreshed = vm.ReassembledMessages.Should().ContainSingle().Subject;
+        refreshed.MessageName.Should().Be("BRM");
+        refreshed.DecodedText.Should().Be("SOC=7",
+            "换 DBC 后必须按新定义重算重组行的解码内容");
+    }
+
+    [Fact]
+    public void Reassembled_Row_Keeps_Selection_When_Dbc_Loads()
+    {
+        var master = Substitute.For<ITraceViewerService>();
+        master.LoadedFrames.Returns(BuildBamFrames());
+        var dbc = new DbcService(Substitute.For<ILogger<DbcService>>());
+        var vm = TraceViewerViewModelFactory.Create(master, dbcService: dbc);
+        vm.RebuildJ1939ViewsCommand.Execute(null);
+        var selected = vm.ReassembledMessages.Should().ContainSingle().Subject;
+        vm.SelectedReassembled = selected;
+
+        dbc.AdoptForWorkspace(DocWithBrm());
+
+        // 集合被清空重建后，选中行要按分析层记录引用回找：用户正在看详情时
+        // 载入 DBC，不能把详情面板突然收起。
+        vm.SelectedReassembled.Should().NotBeNull();
+        vm.SelectedReassembled!.Source.Should().BeSameAs(selected.Source);
+        vm.SelectedReassembled.MessageName.Should().Be("BRM");
     }
 
     [Fact]

@@ -2,6 +2,7 @@ using System.Collections.Specialized;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Input;
 using System.Windows.Media;
 using Microsoft.Win32;
 using PeakCan.Host.App.Services.Trace;
@@ -45,6 +46,14 @@ public partial class TraceViewerView : UserControl
     public TraceViewerView(TraceViewerViewModel vm) : this()
     {
         DataContext = vm;
+    }
+
+    /// <summary>双击统计行 → 用该 ID 作为原始帧表的过滤条件。</summary>
+    private void OnRawFrameStatsGridMouseDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is not DataGrid { SelectedItem: RawFrameStatRow row }) return;
+        if (DataContext is TraceViewerViewModel vm)
+            vm.FilterByRawFrameStatCommand.Execute(row);
     }
 
     private void OnDataContextChanged(object sender, DependencyPropertyChangedEventArgs e)

@@ -180,6 +180,7 @@ public sealed partial class TraceViewerViewModel
         _masterService = newMaster;
         TotalDuration = _masterService.TotalDuration;
         ChartViewModel.SetTotalDuration(TotalDuration);
+        ScheduleRawFrameRefresh(immediate: true);
         // 时间轴归属变了：旧锚点属于上一个 master 的时长。多源场景下源并没有清空
         // （trace1 650s + trace2 3s，锚点 350s），但新轴只有 0..3s，锚线落在视口外
         // 不可见，而 IsGreenLineAnchorActive 仍为 true 让 View 的「数据区建锚点」
@@ -231,6 +232,7 @@ public sealed partial class TraceViewerViewModel
         _masterService = desired;
         TotalDuration = _masterService?.TotalDuration ?? 0.0;
         ChartViewModel.SetTotalDuration(TotalDuration);
+        ScheduleRawFrameRefresh(immediate: true);
     }
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Failed to load trace: {Path}")]
@@ -325,6 +327,8 @@ public sealed partial class TraceViewerViewModel
         // 不强行重算（避免每次加载 trace 都多跑一次 NM 分析）。面板下次分析前会再刷新。
         if (_nmPanelContent is not null)
             RefreshNmChannelChoices();
+        // 源集合/主时钟变化后原始帧表必须换数据域（面板收起时是 no-op）。
+        ScheduleRawFrameRefresh(immediate: true);
     }
 
     /// <summary>
@@ -462,6 +466,10 @@ public sealed partial class TraceViewerViewModel
             // 在途分析捕获的是旧 DBC；等 DBC 载入后必须以新 DBC 再跑一次，
             // 否则会把「新 trace + 旧 DBC」的报告留在面板上。
             if (ShouldRerunNmOnDbcLoaded) _ = RunNmAnalysisAsync(null);
+            // J1939 重组行的报文名/解码同样依赖 DBC，按新定义重建展示行。
+            RebuildReassembledRows();
+            // 换 DBC 后报文名/解码/DLC/周期列全部失效，原始帧表按新定义重扫。
+            ScheduleRawFrameRefresh(immediate: true);
         })).RunOnUi();
     }
 

@@ -279,12 +279,20 @@ public sealed partial class DbcDecodeBackgroundService : BackgroundService, IFra
     /// Trace Decoded column reads consistently across locales.
     /// </summary>
     internal static string FormatDecoded(Message msg, CanFrame frame)
+        => FormatDecoded(msg, frame.Data.Span);
+
+    /// <summary>
+    /// 解码共享入口：离线原始帧表（ReplayFrame）与在线 Trace（CanFrame）走同一份
+    /// 格式化逻辑，避免两套口径。调用方负责先判断数据长度是否足够——短数据交给
+    /// SignalDecoder 会按 0 补齐并造出假值。
+    /// </summary>
+    internal static string FormatDecoded(Message msg, ReadOnlySpan<byte> data)
     {
         if (msg.Signals.Count == 0) return string.Empty;
         var parts = new List<string>(msg.Signals.Count);
         foreach (var signal in msg.Signals)
         {
-            var value = SignalDecoder.Decode(frame.Data.Span, signal);
+            var value = SignalDecoder.Decode(data, signal);
             // G format keeps doubles compact (no trailing zeros); InvariantCulture
             // prevents de-DE locale from emitting "0,42" with a comma.
             parts.Add($"{signal.Name}={value.ToString("G", System.Globalization.CultureInfo.InvariantCulture)}");

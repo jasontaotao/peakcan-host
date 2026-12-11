@@ -96,6 +96,32 @@ public class J1939VirtualFrameMergerTests
     }
 
     [Fact]
+    public void FindMessageForReassembled_Returns_Null_For_Diagnostic_Row()
+    {
+        var dbc = MakeDbc(0x980256F4u);
+        var record = new ReassembledJ1939Message(
+            1.0, null, ReassemblyStatus.Evicted, "session table full");
+        J1939VirtualFrameMerger.FindMessageForReassembled(dbc, record)
+            .Should().BeNull("被驱逐/取代的诊断行没有消息，不能匹配任何报文定义");
+    }
+
+    [Fact]
+    public void FindMessageForReassembled_Requires_Same_Pgn_Not_Just_Same_Pf()
+    {
+        // 级别③只比较 PF 段（0x00FF0000），DP 位不同的报文也会命中。此处 DBC ID
+        // 0x990256F4 含 DP=1（PGN 0x010200），而重组消息 PGN 0x000200——「已收到」
+        // 判定必须拒绝这种跨 PGN 的宽匹配，否则会把别的报文误记为已见。
+        var dbc = MakeDbc(0x990256F4u);
+        var virtualId = J1939Id.Compose(6, 0x000200, 0xF4, 0xFF);
+        J1939VirtualFrameMerger.FindMessage(dbc, virtualId)
+            .Should().NotBeNull("前置条件：三级回退的 PF 段匹配确实会命中");
+        var record = new ReassembledJ1939Message(
+            1.07, Msg(0x000200, 0xF4, 0xFF), ReassemblyStatus.Complete);
+        J1939VirtualFrameMerger.FindMessageForReassembled(dbc, record)
+            .Should().BeNull("PGN 不同（DP 位不同）的报文不能被当成同一条");
+    }
+
+    [Fact]
     public void FindMessage_Returns_Null_On_No_Match()
     {
         var dbc = MakeDbc(0x000200F4u);

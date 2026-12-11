@@ -1,8 +1,12 @@
 using System.Collections.ObjectModel;
+using System.Globalization;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using PeakCan.Host.Analysis.J1939;
 using PeakCan.Host.Core.Replay;
+using PeakCan.Host.App.Services;
 using PeakCan.Host.App.Services.J1939;
+using PeakCan.HIL.Core.Dbc;
 
 namespace PeakCan.Host.App.ViewModels;
 
@@ -14,6 +18,13 @@ public sealed partial class TraceViewerViewModel
     private IReadOnlyList<ReplayFrame>? _decodeFrames;
 
     /// <summary>
+    /// 最近一次重组的原始记录。展示行会按当前 DBC 从这里重建；原始帧表的
+    /// 「缺失报文」判定也用它把多帧报文计入已见（见 RawFrameFlow）。
+    /// </summary>
+    private IReadOnlyList<ReassembledJ1939Message> _j1939Records =
+        Array.Empty<ReassembledJ1939Message>();
+
+    /// <summary>
     /// 重组产出的虚拟帧（<see cref="J1939VirtualFrameMerger.ToVirtualFrames"/>）。
     /// watch 值刷新（RefreshFrameCounts）并入此列表，否则多帧报文（BRM/BCP 等）在
     /// 原始帧里只有 TP.CM/TP.DT、完整载荷仅存在于虚拟帧，watch 行 FrameCount 恒 0。
@@ -22,11 +33,11 @@ public sealed partial class TraceViewerViewModel
     private IReadOnlyList<ReplayFrame> _j1939VirtualFrames = Array.Empty<ReplayFrame>();
 
     /// <summary>L2 重组消息行（完成时间升序）。</summary>
-    public ObservableCollection<ReassembledJ1939Message> ReassembledMessages { get; } = new();
+    public ObservableCollection<ReassembledMessageRow> ReassembledMessages { get; } = new();
 
     /// <summary>双击 Seek 的目标行（DataGrid SelectedItem TwoWay 绑定 + CommandParameter 数据源）。</summary>
     [ObservableProperty]
-    private ReassembledJ1939Message? _selectedReassembled;
+    private ReassembledMessageRow? _selectedReassembled;
 
     /// <summary>
     /// 信号解码路径的帧序列：原始帧 ∪ 完整重组的虚拟帧（按 Timestamp 稳定归并，同刻原始帧在前）。
@@ -44,35 +55,97 @@ public sealed partial class TraceViewerViewModel
     {
         if (_masterService is null)
         {
+            _j1939Records = Array.Empty<ReassembledJ1939Message>();
             ReassembledMessages.Clear();
             _decodeFrames = null;   // DecodeFrames 退化为原始帧序列（此处 master null → 空序列）
             _j1939VirtualFrames = Array.Empty<ReplayFrame>();
+            // 缺失报文清单依赖重组结果：记录清空后要让原始帧表重算。
+            ScheduleRawFrameRefresh();
             return;
         }
 
         var raw = _masterService.LoadedFrames;
         var messages = _j1939Reassembly.Reassemble(raw);
 
-        ReassembledMessages.Clear();
-        foreach (var m in messages)
-            ReassembledMessages.Add(m);
+        _j1939Records = messages;
+        RebuildReassembledRows();
 
         // L3 解码帧序列（spec §9.3）：原始 ∪ 完整重组虚拟帧，同刻原始帧在前；
         // Task 13 注入点经 DecodeFrames 供给解码路径（SamplingTableFlow / ChartSeriesFlow）。
         _j1939VirtualFrames = J1939VirtualFrameMerger.ToVirtualFrames(messages);
         _decodeFrames = J1939VirtualFrameMerger.Merge(raw, messages);
+        // 重组结果参与原始帧表的「缺失报文」判定：重算一次，消除多帧报文误报。
+        // 走防抖调度：加载路径上的 SourcesChanged 可能已经排了一轮扫描。
+        ScheduleRawFrameRefresh();
+    }
+
+    /// <summary>按当前 DBC 重建展示行（载荷 hex 不变，解码名/内容随 DBC 重算）。</summary>
+    private void RebuildReassembledRows()
+    {
+        var dbc = _dbcService.Current;
+        // 先记下当前展开行：清空集合会让 DataGrid 的 TwoWay 选中项失效。
+        var selectedSource = SelectedReassembled?.Source;
+        ReassembledMessages.Clear();
+        foreach (var record in _j1939Records)
+            ReassembledMessages.Add(BuildReassembledRow(record, dbc));
+        // 载入/切换 DBC 时按分析层记录引用回找，保持用户的展开详情不突然收起。
+        if (selectedSource is not null)
+            SelectedReassembled = ReassembledMessages.FirstOrDefault(
+                row => ReferenceEquals(row.Source, selectedSource));
+    }
+
+    private static ReassembledMessageRow BuildReassembledRow(
+        ReassembledJ1939Message record, DbcDocument? dbc)
+    {
+        var message = record.Message;
+        var dataHex = message is null
+            ? string.Empty
+            : TraceViewModel.FormatHexWithSpaces(message.Payload);
+        var definition = J1939VirtualFrameMerger.FindMessageForReassembled(dbc, record);
+        // 未载入 DBC 时留空，不伪造「未定义」；载入了但找不到定义才明确标「未定义」。
+        var messageName = definition?.Name
+            ?? (dbc is null || message is null ? string.Empty : "未定义");
+        var decoded = FormatReassembledDecoded(record, definition, message?.Payload);
+        return new ReassembledMessageRow(record, messageName, dataHex, decoded);
+    }
+
+    /// <summary>
+    /// 完整载荷按 DBC 解码。<para>
+    /// 只有 Complete 且载荷覆盖 DBC 定义长度时才解码：截断/丢包载荷含 0xFF 占位，
+    /// 长度不足时 SignalDecoder 会按 0 补齐——这两种情况必须明确「未解码」，
+    /// 不能把占位值当成真实信号值。
+    /// </para>
+    /// </summary>
+    private static string FormatReassembledDecoded(
+        ReassembledJ1939Message record, Message? definition, byte[]? payload)
+    {
+        if (definition is null) return string.Empty;
+        return record.Status switch
+        {
+            ReassemblyStatus.PacketLoss =>
+                "缺失包（缺失字节按 0xFF 填充）· 未解码",
+            ReassemblyStatus.Truncated =>
+                "录制截断（缺失字节按 0xFF 填充）· 未解码",
+            ReassemblyStatus.Complete => payload is null
+                ? string.Empty
+                : payload.Length < definition.Dlc
+                    ? string.Create(CultureInfo.InvariantCulture,
+                        $"DLC 不足（重组 {payload.Length} < DBC {definition.Dlc}）· 未解码")
+                    : DbcDecodeBackgroundService.FormatDecoded(definition, payload.AsSpan()),
+            _ => string.Empty,
+        };
     }
 
     /// <summary>双击重组行 → 跳转 TP.CM 帧（复用 IChatToolContext.Seek 同路径的 _masterService.Seek）。</summary>
     [RelayCommand]
-    private void SeekToReassembled(ReassembledJ1939Message? message)
+    private void SeekToReassembled(ReassembledMessageRow? row)
     {
         // Message 可为 null（Evicted/Superseded 诊断行无消息可跳转）。
-        if (message is null || message.Message is null || _masterService is null)
+        if (row?.Message is null || _masterService is null)
             return;
         // 本地副本：字段的可空流态不跨 lambda 边界。RunOnUi（DispatcherExtensions 同款三路径）：
         // 无 Application（单测）或已在 UI 线程 → 内联执行；生产 worker → Dispatcher.Invoke 同步 marshal。
         var master = _masterService;
-        ((Action)(() => master.Seek(message.Message.FirstFrameTimestampSec))).RunOnUi();
+        ((Action)(() => master.Seek(row.Message.FirstFrameTimestampSec))).RunOnUi();
     }
 }

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
@@ -121,7 +122,8 @@ public class TraceViewerViewXamlTests
         // 结构守卫：上面两条字符串断言只证明「至少有一处」正确、且不含裸的
         // AncestorType=Window；`AncestorType={x:Type Window}` / 带引号的标记扩展写法
         // 都能绕过。这里解析 XAML，逐一规范化所有 RelativeSource 祖先绑定：
-        // 必须恰好 4 处，且每一处都限定为 local:TraceViewerView。
+        // 4 处原有绑定限定为 local:TraceViewerView，另允许 2 处环绕 ScrollViewer
+        // （原始帧 / J1939 重组行详情的 ViewportWidth 约束，见两个 RowDetails 布局回归）。
         var ancestorTypes = doc.Descendants()
             .SelectMany(e => e.Attributes())
             .Select(a => a.Value)
@@ -130,9 +132,16 @@ public class TraceViewerViewXamlTests
                 .Select(m => NormalizeAncestorType(m.Groups["value"].Value)))
             .ToList();
 
-        ancestorTypes.Should().HaveCount(4,
-            "4 处祖先绑定必须全部限定为 local:TraceViewerView；数量变化说明新增/删除绑定时漏了同步本守卫");
-        ancestorTypes.Should().OnlyContain(t => t == "local:TraceViewerView",
+        // 例外：两个行详情把宽度钉到 DataGrid 内部 ScrollViewer 的
+        // ViewportWidth（否则 RowDetails 按无限宽度测量，TextWrapping 不生效）。
+        // 那里必须用 ancestor ScrollViewer，且只能有这两处。
+        ancestorTypes.Should().HaveCount(6,
+            "祖先绑定数量变化说明新增/删除绑定时漏了同步本守卫");
+        ancestorTypes.Count(t => t == "local:TraceViewerView").Should().Be(4,
+            "4 处原有祖先绑定必须仍是 local:TraceViewerView");
+        ancestorTypes.Count(t => t == "ScrollViewer").Should().Be(2,
+            "只有原始帧与 J1939 重组行详情的宽度约束可以指向 DataGrid 内部 ScrollViewer");
+        ancestorTypes.Should().OnlyContain(t => t == "local:TraceViewerView" || t == "ScrollViewer",
             "UserControl 宿主里任何 RelativeSource 祖先绑定限定到 Window/其他类型都会静默失绑");
     }
 
@@ -283,6 +292,168 @@ public class TraceViewerViewXamlTests
 
         menuItems.Should().Contain("上移");
         menuItems.Should().Contain("下移");
+    }
+
+    /// <summary>
+    /// 原始帧面板属于左栏图表区（图表下方），不能塞进右栏 TabControl——
+    /// Chat/NM 页签索引 2/3 是硬契约，插页签会让自动跳转点错页。
+    /// </summary>
+    [Fact]
+    public void RawFramePanel_IsLeftDocked_WithFilterAndPagingControls()
+    {
+        var doc = System.Xml.Linq.XDocument.Load(
+            Path.Combine(FindRepoRoot()!, "src/PeakCan.Host.App/Views/TraceViewerView.xaml"));
+
+        var statsGrid = doc.Descendants().Single(e =>
+            e.Name.LocalName == "DataGrid"
+            && (string?)e.Attribute("ItemsSource") == "{Binding RawFrameStats}");
+        statsGrid.Ancestors().Should().NotContain(a => a.Name.LocalName == "TabControl",
+            "原始帧面板必须在左栏，不能进右栏 TabControl（页签索引契约）");
+
+        var framesGrid = doc.Descendants().Single(e =>
+            e.Name.LocalName == "DataGrid"
+            && (string?)e.Attribute("ItemsSource") == "{Binding RawFrameRows}");
+        framesGrid.Ancestors().Should().NotContain(a => a.Name.LocalName == "TabControl");
+
+        var expander = doc.Descendants().Single(e =>
+            e.Name.LocalName == "Expander"
+            && (string?)e.Attribute("IsExpanded") == "{Binding IsRawFramesExpanded, Mode=TwoWay}");
+        framesGrid.Ancestors().Should().Contain(expander, "帧表必须在原始帧面板内");
+        statsGrid.Ancestors().Should().Contain(expander, "统计表必须在原始帧面板内");
+
+        var filterBox = doc.Descendants().Single(e =>
+            e.Name.LocalName == "TextBox"
+            && (string?)e.Attribute("Text")
+                == "{Binding RawFrameFilterText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}");
+        filterBox.Ancestors().Should().Contain(expander, "ID 过滤框必须在原始帧面板内");
+
+        doc.Descendants().Should().Contain(e =>
+            (string?)e.Attribute("Command") == "{Binding NextRawFramePageCommand}");
+        doc.Descendants().Should().Contain(e =>
+            (string?)e.Attribute("Command") == "{Binding PreviousRawFramePageCommand}");
+        doc.Descendants().Should().Contain(e =>
+            (string?)e.Attribute("Command") == "{Binding JumpRawFramePageCommand}");
+        doc.Descendants().Should().Contain(e =>
+            (string?)e.Attribute("IsChecked") == "{Binding IsRawFramesExpanded, Mode=TwoWay}");
+
+        var channelCombo = doc.Descendants().Single(e =>
+            e.Name.LocalName == "ComboBox"
+            && (string?)e.Attribute("ItemsSource") == "{Binding RawFrameChannels}");
+        ((string?)channelCombo.Attribute("SelectedItem"))
+            .Should().Be("{Binding RawFrameChannelFilter, Mode=TwoWay}");
+
+        // 解码列必须是模板列 + ToolTip：长解码内容单行显示，悬停看全文。
+        var decodedColumn = framesGrid.Descendants()
+            .Single(e => e.Name.LocalName == "DataGridTemplateColumn"
+                         && (string?)e.Attribute("Header") == "解码");
+        decodedColumn.Descendants().Should().Contain(e =>
+            e.Name.LocalName == "TextBlock"
+            && (string?)e.Attribute("ToolTip") == "{Binding DecodedText}");
+    }
+
+    /// <summary>
+    /// 一个报文的解码串包含几十个信号，单行单元格无论行高多高都放不下。
+    /// 选中行时在行下方展开全宽详情：完整解码换行显示，超高时在详情内部
+    /// 滚动；不常驻占高，也不改全局 22px 行高。
+    /// </summary>
+    [Fact]
+    public void RawFrameGrid_Shows_Full_Decoded_Text_In_RowDetails()
+    {
+        var doc = System.Xml.Linq.XDocument.Load(
+            Path.Combine(FindRepoRoot()!, "src/PeakCan.Host.App/Views/TraceViewerView.xaml"));
+
+        var framesGrid = doc.Descendants().Single(e =>
+            e.Name.LocalName == "DataGrid"
+            && (string?)e.Attribute("ItemsSource") == "{Binding RawFrameRows}");
+
+        ((string?)framesGrid.Attribute("RowDetailsVisibilityMode")).Should().Be("VisibleWhenSelected",
+            "详情只随选中行展开；常驻会长期吃掉帧表高度");
+
+        var details = framesGrid.Descendants()
+            .Single(e => e.Name.LocalName == "DataGrid.RowDetailsTemplate");
+
+        var scroll = details.Descendants().Single(e => e.Name.LocalName == "ScrollViewer");
+        var maxHeight = (string?)scroll.Attribute("MaxHeight");
+        double.TryParse(maxHeight, NumberStyles.Float, CultureInfo.InvariantCulture, out var maxHeightPx)
+            .Should().BeTrue($"详情高度必须是具体数值，当前为 <{maxHeight}>");
+        maxHeightPx.Should().BeGreaterThan(0).And.BeLessThanOrEqualTo(200,
+            "详情高度必须有上限（约 120px），超长解码在详情内部滚动而不是撑破面板");
+        ((string?)scroll.Attribute("HorizontalScrollBarVisibility")).Should().Be("Disabled",
+            "解码按可用宽度换行，不应出现横向滚动条");
+
+        var decoded = details.Descendants().Single(e =>
+            e.Name.LocalName == "TextBlock"
+            && (string?)e.Attribute("Text") == "{Binding DecodedText}");
+        decoded.Ancestors().Should().Contain(scroll,
+            "解码文本必须留在限高滚动容器内，否则高度上限管不到它");
+        ((string?)decoded.Attribute("TextWrapping")).Should().Be("Wrap",
+            "完整解码必须换行显示，不能再次被裁成一行");
+
+        // DataGrid 内部 ScrollViewer 在横向可滚动时按无限宽度测量行：只写 Wrap
+        // 不会真的换行（实测 ActualHeight 仍是单行 15px）。详情根元素必须绑定
+        // 内部 ScrollViewer 的 ViewportWidth，把可用宽度钉成有限值。
+        // 真实布局回归见 RawFrameRowDetailsLayoutTests。
+        details.Descendants()
+            .Where(e => e.Name.LocalName == "Border"
+                && ((string?)e.Attribute("Width")) is string width
+                && width.Contains("ViewportWidth", StringComparison.Ordinal)
+                && width.Contains("AncestorType=ScrollViewer", StringComparison.Ordinal))
+            .Should().NotBeEmpty(
+                "详情必须绑定 DataGrid 内部 ScrollViewer 的 ViewportWidth，否则 TextWrapping 拿到无限宽度");
+    }
+
+    /// <summary>
+    /// J1939 重组行也需要展示完整载荷与解码：右栏只有 ~360px，单行放不下，
+    /// 选中行后展开全宽详情，完整 hex 与信号解码换行显示、限高滚动。
+    /// </summary>
+    [Fact]
+    public void J1939Grid_Shows_Payload_And_Decoded_Signals_In_RowDetails()
+    {
+        var doc = System.Xml.Linq.XDocument.Load(
+            Path.Combine(FindRepoRoot()!, "src/PeakCan.Host.App/Views/TraceViewerView.xaml"));
+        var grid = doc.Descendants().Single(e =>
+            e.Name.LocalName == "DataGrid"
+            && (string?)e.Attribute("ItemsSource") == "{Binding ReassembledMessages}");
+        ((string?)grid.Attribute("RowDetailsVisibilityMode")).Should().Be("VisibleWhenSelected",
+            "详情只随选中行展开，常驻会长期吃掉右栏高度");
+        var details = grid.Descendants()
+            .Single(e => e.Name.LocalName == "DataGrid.RowDetailsTemplate");
+        var scroll = details.Descendants().Single(e => e.Name.LocalName == "ScrollViewer");
+        var maxHeight = (string?)scroll.Attribute("MaxHeight");
+        double.TryParse(maxHeight, NumberStyles.Float, CultureInfo.InvariantCulture,
+                out var maxHeightPx)
+            .Should().BeTrue($"详情高度必须是具体数值，当前为 <{maxHeight}>");
+        maxHeightPx.Should().BeGreaterThan(0).And.BeLessThanOrEqualTo(200,
+            "详情高度必须有上限，超长解码在详情内部滚动而不是撑破面板");
+        ((string?)scroll.Attribute("HorizontalScrollBarVisibility")).Should().Be("Disabled",
+            "载荷与解码按可用宽度换行，不应出现横向滚动条");
+
+        var payloadRun = details.Descendants().Single(e =>
+            e.Name.LocalName == "Run"
+            && ((string?)e.Attribute("Text"))?.Contains("DataHex", StringComparison.Ordinal) == true);
+        payloadRun.Ancestors().Should().Contain(scroll,
+            "完整载荷必须留在限高滚动容器内");
+        ((string?)payloadRun.Parent!.Attribute("TextWrapping")).Should().Be("Wrap",
+            "完整载荷所在 TextBlock 必须换行显示");
+
+        var decoded = details.Descendants().Single(e =>
+            e.Name.LocalName == "TextBlock"
+            && (string?)e.Attribute("Text") == "{Binding DecodedText}");
+        decoded.Ancestors().Should().Contain(scroll,
+            "完整解码必须留在限高滚动容器内");
+        ((string?)decoded.Attribute("TextWrapping")).Should().Be("Wrap",
+            "完整解码必须换行显示");
+
+        // 与原始帧行详情相同的无限宽度陷阱：Grid 内部横向 ScrollViewer 以无限宽度
+        // 测量行，Wrap 不生效；根 Border 必须绑定内部 ScrollViewer 的 ViewportWidth。
+        // 真实布局回归见 J1939RowDetailsLayoutTests。
+        details.Descendants()
+            .Where(e => e.Name.LocalName == "Border"
+                && ((string?)e.Attribute("Width")) is string width
+                && width.Contains("ViewportWidth", StringComparison.Ordinal)
+                && width.Contains("AncestorType=ScrollViewer", StringComparison.Ordinal))
+            .Should().NotBeEmpty(
+                "详情必须绑定 DataGrid 内部 ScrollViewer 的 ViewportWidth，否则 TextWrapping 拿到无限宽度");
     }
 
     private static string? FindRepoRoot()
