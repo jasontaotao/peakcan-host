@@ -28,7 +28,7 @@ v2 新增的定向采样原语：给一组信号键和一组绝对时间戳，�
 仓库**不提供** MCP 配置文件——exe 路径因机器而异，提交进仓库对别人无效。每台机器自行注册：
 
 ```bash
-claude mcp add peakcan -- "D:\path\to\peakcan-mcp.exe"
+claude mcp add -s user peakcan -- "D:\path\to\peakcan-mcp.exe"
 ```
 
 Codex 改 `~/.codex/config.toml`。详见 `docs/mcp-usage.md`。

@@ -1,0 +1,492 @@
+{
+  "instructions": "PeakCan trace analysis server.\n\nUsage order:\n1. load_dbc(path)            - absolute path; replaces any previously loaded DBC\n2. load_trace(path)          - absolute path; first trace becomes master\n3. list_loaded_sources()     - confirm source_id, channels, DBC path and counts\n4. Analysis tools: NM tools take source_id / channel; sample_signals_at takes one source per key; other non-NM tools aggregate all sources.\n\nRules:\n- Paths must be absolute; load_trace responses include the resolved path and cwd.\n- NM tools (get_nm_*) take an explicit channel when the trace has more than one; NM analysis never mixes channels.\n- Non-NM analysis tools aggregate every loaded source and channel, except sample_signals_at: with multiple sources each key must carry a .\u003Csource_id\u003E suffix, and a multi-channel source needs channels to pin one.\n- Multiple sources: NM tools require an explicit source_id.\n- reset_session() clears everything.",
+  "tools": [
+    {
+      "name": "analyze_timing_sequence",
+      "description": "Analyze event ordering in a time window. Pass signal_keys explicitly; there is no watch list in headless mode.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "signal_keys": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^0x[0-9A-Fa-f]\u002B\\.[A-Za-z0-9_]\u002B(\\.[A-Za-z0-9_-]\u002B)?$"
+            },
+            "minItems": 1,
+            "maxItems": 8,
+            "description": "Signal keys in format CAN_ID_HEX.SignalName[.SourceId]. SourceId is optional. Use search_signals or anomaly_scan to discover keys."
+          },
+          "t_start": {
+            "type": "number",
+            "description": "Window start time in seconds."
+          },
+          "t_end": {
+            "type": "number",
+            "description": "Window end time in seconds."
+          },
+          "detect_types": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "sharp_drop",
+                "sharp_rise",
+                "step_change",
+                "jitter_start",
+                "jitter_stop",
+                "value_appeared",
+                "value_disappeared",
+                "flatline"
+              ]
+            },
+            "description": "Optional filter: only detect specific event types. Omit to detect all."
+          },
+          "message_names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Optional, parallel to signal_keys. Required when the same numeric CAN ID exists in both standard and extended form; pass the DBC message name of the intended message. Entries may be null."
+          }
+        },
+        "required": [
+          "signal_keys",
+          "t_start",
+          "t_end"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "anomaly_scan",
+      "description": "Scan a time window for signals that behave differently from the rest of the trace. Compares per-signal statistics (mean, min, max, transition count) in the window against the baseline outside it. Returns ranked anomalies. Use when the user highlights a suspicious time region but doesn\u0027t know which signals to investigate.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "t_start": {
+            "type": "number",
+            "description": "Window start time in seconds."
+          },
+          "t_end": {
+            "type": "number",
+            "description": "Window end time in seconds."
+          },
+          "max_results": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50,
+            "default": 20,
+            "description": "Max anomalous signals to return. Default 20."
+          }
+        },
+        "required": [
+          "t_start",
+          "t_end"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "find_related_signals",
+      "description": "Find related signals in the same CAN message by CAN ID or signal name. Reads DBC definitions only - does not scan trace data.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "target": {
+            "type": "string",
+            "description": "CAN ID (0x-hex like 0x182 or decimal) OR a signal name; returns every signal in the same message"
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "get_dbc_info",
+      "description": "Get a summary of the currently loaded DBC file: number of messages, total signals, and ECU/node list. Returns empty counts when no DBC is loaded.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "get_dbc_message",
+      "description": "Look up a CAN message\u0027s DBC definition by CAN ID: name, dlc, and signal list.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "can_id_nhex": {
+            "type": "string",
+            "description": "CAN ID in 0x-hex, e.g. 0x182"
+          }
+        },
+        "required": [
+          "can_id_nhex"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "get_dbc_signal",
+      "description": "Look up a single signal\u0027s DBC definition: start bit, length, scale (factor), offset, min, max, unit, and enum value table.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "signal": {
+            "type": "string",
+            "description": "Signal name"
+          }
+        },
+        "required": [
+          "signal"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "get_nm_events",
+      "description": "Paginated NM events from the cached report (default 50, max 200 rows). Filter by episode_index, subject (node name or CAN ID) and types (comma-separated). Pass the same t_start/t_end/window_ref used by get_nm_overview to drill into that exact report. Does not rescan frames.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "source_id": {
+            "type": "string"
+          },
+          "channel": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 65535
+          },
+          "episode_index": {
+            "type": "integer"
+          },
+          "subject": {
+            "type": "string",
+            "description": "sender/node name or CAN ID hex"
+          },
+          "types": {
+            "type": "string",
+            "description": "comma-separated event types"
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "page_size": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200
+          },
+          "t_start": {
+            "type": "number"
+          },
+          "t_end": {
+            "type": "number"
+          },
+          "window_ref": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "get_nm_overview",
+      "description": "Deterministic NM overview for a trace/window: episodes, per-message frame counts/cycle/first-last seen, top findings, capabilities, missing inputs, unknowns and assumptions. Use this instead of anomaly_scan for NM behaviour.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "source_id": {
+            "type": "string"
+          },
+          "channel": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 65535
+          },
+          "t_start": {
+            "type": "number"
+          },
+          "t_end": {
+            "type": "number"
+          },
+          "window_ref": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "get_nm_profile",
+      "description": "Get the network-management (NM) configuration derived from the loaded DBC plus user supplements: NM messages, timings, nodes, conflicts, which capabilities are available, and what inputs are missing. Call this FIRST for any NM/sleep/wakeup/dropout question.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "source_id": {
+            "type": "string"
+          },
+          "channel": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 65535
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "get_signal_overview",
+      "description": "Get lifecycle statistics for signals over the entire trace. Returns min/max with timestamps, trend, transition count, and detected events. Use BEFORE search_signal_trace to identify WHERE to zoom in.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "signal_keys": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^0x[0-9A-Fa-f]\u002B\\.[A-Za-z0-9_]\u002B(\\.[A-Za-z0-9_-]\u002B)?$"
+            },
+            "minItems": 1,
+            "maxItems": 8,
+            "description": "Signal keys in format CAN_ID_HEX.SignalName[.SourceId]. SourceId is optional (for multi-source traces, use the key returned by get_anchor_info or search_signals). Use search_signals to discover keys."
+          },
+          "message_names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Optional, parallel to signal_keys. Required when the same numeric CAN ID exists in both standard and extended form (e.g. standard 0x100 and extended 0x80000100): pass the DBC message name of the intended message. Entries may be null for keys that need no disambiguation."
+          }
+        },
+        "required": [
+          "signal_keys"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "get_trace_info",
+      "description": "Trace session metadata. current_timestamp is always 0 in headless mode; use list_loaded_sources for channels.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "list_loaded_sources",
+      "description": "List only the currently loaded traces and DBC (not files on disk), including channels and master. Non-NM analysis tools aggregate all loaded sources; sample_signals_at requires an explicit source per key when multiple are loaded.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "load_dbc",
+      "description": "Load or replace the DBC. Reports ok:false when parsing fails; the previous DBC is retained.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "load_trace",
+      "description": "Load an ASC/BLF trace. First load becomes master. Returns source_id, channels, and DBC coverage. Non-NM analysis tools aggregate all loaded sources; sample_signals_at requires an explicit source per key when multiple are loaded.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "remove_trace",
+      "description": "Unload a trace source by source_id. Falls back to the first remaining source when the master is removed.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "source_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_id"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "reset_session",
+      "description": "Clear all loaded traces, the DBC and analysis caches.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "sample_signals_at",
+      "description": "Sample signal values at absolute timestamps. For each signal, returns the last frame at or before each timestamp (sample-and-hold; no interpolation and no nearest-frame lookup). Each sample reports the source frame time and age so stale or missing data is visible. Requires a loaded DBC and trace. When multiple sources are loaded every key must carry a .\u003Csource_id\u003E suffix; for multi-channel sources pass the optional channels array to pin a channel.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "signal_keys": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^0x[0-9A-Fa-f]\u002B\\.[A-Za-z0-9_]\u002B(\\.[A-Za-z0-9_-]\u002B)?$"
+            },
+            "minItems": 1,
+            "maxItems": 8,
+            "description": "Signal keys in format CAN_ID_HEX.SignalName[.SourceId]. Use search_signals to discover keys."
+          },
+          "message_names": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "description": "Optional, parallel to signal_keys. Required when the same numeric CAN ID exists in both standard and extended form; entries may be null."
+          },
+          "channels": {
+            "type": "array",
+            "items": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0,
+              "maximum": 65535
+            },
+            "description": "Optional, parallel to signal_keys. Pins the CAN channel for a key; entries may be null. If omitted and the matched frames span multiple channels, that key returns an error."
+          },
+          "timestamps": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 1,
+            "maxItems": 50,
+            "description": "Absolute timestamps in seconds. Any order; duplicates allowed; echoed in request order."
+          }
+        },
+        "required": [
+          "signal_keys",
+          "timestamps"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "search_signal_trace",
+      "description": "Search signal values over a time window. window_ref MUST be \u0027absolute\u0027 in headless mode; green_anchor/blue_anchor are not available.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "signal_keys": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^0x[0-9A-Fa-f]\u002B\\.[A-Za-z0-9_]\u002B(\\.[A-Za-z0-9_-]\u002B)?$"
+            },
+            "minItems": 1,
+            "maxItems": 8,
+            "description": "Signal keys in format CAN_ID_HEX.SignalName[.SourceId]. SourceId is optional (for multi-source traces, use the key returned by get_anchor_info or search_signals). Use search_signals to discover keys."
+          },
+          "t_start": {
+            "type": "number",
+            "description": "Window start time in seconds."
+          },
+          "t_end": {
+            "type": "number",
+            "description": "Window end time in seconds."
+          },
+          "window_ref": {
+            "type": "string",
+            "enum": [
+              "absolute",
+              "green_anchor",
+              "blue_anchor"
+            ],
+            "default": "absolute",
+            "description": "Reference mode."
+          },
+          "max_points": {
+            "type": "integer",
+            "minimum": 10,
+            "maximum": 1000,
+            "default": 200,
+            "description": "Target sample count per signal."
+          },
+          "message_names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Optional, parallel to signal_keys. Required when the same numeric CAN ID exists in both standard and extended form; pass the DBC message name of the intended message. Entries may be null."
+          }
+        },
+        "required": [
+          "signal_keys"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "search_signals",
+      "description": "Search DBC signals and messages by keywords across name, comment, and enum values. Returns ranked results with full signal metadata. Use when the user wants to discover signals by intent (e.g. \u0027fault\u0027, \u0027temperature\u0027, \u0027voltage\u0027) without knowing exact signal names.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "terms": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "minItems": 1,
+            "description": "Multiple search terms. The AI should expand user intent into synonyms (e.g. \u0027\u6545\u969C\u0027 -\u003E [\u0027fault\u0027,\u0027error\u0027,\u0027warn\u0027,\u0027err\u0027,\u0027flt\u0027,\u0027fail\u0027,\u0027\u4FDD\u62A4\u0027,\u0027\u5F02\u5E38\u0027,\u0027\u5931\u6548\u0027])."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50,
+            "default": 10,
+            "description": "Max results to return. Default 10."
+          },
+          "search_comments": {
+            "type": "boolean",
+            "default": true,
+            "description": "Also search Signal.Comment and Message.Comment. Recommended for intent-based discovery."
+          }
+        },
+        "required": [
+          "terms"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ]
+}

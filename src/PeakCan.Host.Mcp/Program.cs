@@ -30,7 +30,14 @@ var gate = new SerialGate();
 builder.Services
     .AddMcpServer(options =>
     {
-        options.ServerInfo = new Implementation { Name = "peakcan-mcp", Version = "1.0.0" };
+        // Version follows the assembly version (src/Directory.Build.props) so
+        // MCP clients see the same version as the shipped package.
+        var assemblyVersion = typeof(ToolCatalog).Assembly.GetName().Version;
+        options.ServerInfo = new Implementation
+        {
+            Name = "peakcan-mcp",
+            Version = assemblyVersion is null ? "0.0.0" : assemblyVersion.ToString(3),
+        };
         options.ServerInstructions = Instructions.Text;
     })
     .WithStdioServerTransport()

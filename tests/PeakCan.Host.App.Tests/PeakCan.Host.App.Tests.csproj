@@ -21,7 +21,9 @@
   <ItemGroup>
     <PackageReference Include="coverlet.collector" />
     <PackageReference Include="FluentAssertions" />
-    <PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" />
+    <!-- 对账测试引用了 MCP 工程；它经 ModelContextProtocol 2.4.1 要求
+         Hosting.Abstractions >= 10.0.14，这里用 VersionOverride 只抬高测试图。 -->
+    <PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" VersionOverride="10.0.14" />
     <!-- Task 9: J1939TpSinkAdapterTests needs FakeTimeProvider for the
          offline J1939TpLayer ctor (same package Core.Tests uses). -->
     <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
@@ -53,6 +55,9 @@
     <ProjectReference Include="..\..\src\PeakCan.Host.App\PeakCan.Host.App.csproj" />
     <ProjectReference Include="..\..\src\PeakCan.Host.Core\PeakCan.Host.Core.csproj" />
     <ProjectReference Include="..\..\src/PeakCan.Host.Infrastructure\PeakCan.Host.Infrastructure.csproj" />
+    <!-- 桌面/MCP 工具清单对账测试需要直接读出 MCP 的 ToolCatalog。
+         MCP 是 AnyCPU，x86 测试宿主可以正常加载。 -->
+    <ProjectReference Include="..\..\src\PeakCan.Host.Mcp\PeakCan.Host.Mcp.csproj" />
   </ItemGroup>
 
   <!-- S3-T3 (T3 评审 MEDIUM-2): 真机 A2L 冒烟夹具，照 Cli.Tests.csproj 先例

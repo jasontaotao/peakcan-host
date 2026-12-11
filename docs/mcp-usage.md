@@ -17,6 +17,18 @@ dotnet build src/PeakCan.Host.Mcp/PeakCan.Host.Mcp.csproj
 
 **仓库不提供 MCP 配置文件**：exe 的绝对路径因机器而异，提交进仓库的配置必然对别人无效。每台机器自己注册一次，配置只存在本机。
 
+### 2.0 从发布包安装（另一台电脑）
+
+如果拿到的是 `PeakCan-Host-<版本>` 发布包，MCP 已经编译在 `mcp\` 子目录里，不需要再装 SDK：
+
+1. 整个目录复制到目标机（**不能只拷 `mcp\peakcan-mcp.exe`**）。
+2. 双击 `mcp\register-mcp.cmd`，它会用绝对路径执行
+   `claude mcp add -s user peakcan -- "<...>\mcp\peakcan-mcp.exe"`。
+3. 重启 Claude Code，执行 `/mcp` 检查。
+
+发布包由 `scripts\publish-release.cmd` 生成；脚本在出包前会跑 MCP 测试，
+并用 `PEAKCAN_MCP_E2E_EXE` 把 E2E / 分发冒烟测试指向打包后的 `mcp\`。
+
 ### 2.1 准备产物
 
 推荐发布到固定目录（比 `bin/Debug` 稳定，重新 build 不会清掉）：
@@ -43,8 +55,12 @@ dotnet publish src/PeakCan.Host.Mcp/PeakCan.Host.Mcp.csproj -c Release -r win-x6
 ### 2.2 Claude Code
 
 ```bash
-claude mcp add peakcan -- "D:\path\to\peakcan-mcp.exe"
+claude mcp add -s user peakcan -- "D:\path\to\peakcan-mcp.exe"
 ```
+
+`-s user` 把服务器注册到当前用户（所有项目可见）；漏掉 `-s` 时默认是
+`local` 作用域，只在当前目录的 Claude Code 会话里生效。发布包里的
+`mcp\register-mcp.cmd` 已封装同一命令。
 
 配置写入本机 `~/.claude.json`，不进仓库。
 

@@ -33,6 +33,12 @@
 *.py text eol=lf
 *.sh text eol=lf
 
+# Windows batch files must keep CRLF in the working tree: cmd.exe misparses
+# LF-only labels / parenthesized blocks, and the release package ships
+# register-mcp.cmd as-is.
+*.cmd text eol=crlf
+*.bat text eol=crlf
+
 # Binary files (explicit, just to be safe)
 *.png binary
 *.jpg binary

@@ -193,6 +193,28 @@ artifacts/win-x86/PeakCan.Host.exe
 > （`BadImageFormatException`，ZLG 通道会静默为空）。`PeakCan.Host.App.csproj` 的
 > `VerifyZlgPublishRid` 目标会在 publish 时直接报错，避免再发出坏包。
 
+## 发布给另一台机器（App + MCP）
+
+```powershell
+.\scripts\publish-release.cmd
+```
+
+产物在 `artifacts/release/PeakCan-Host-<版本>/`：根目录是 App（win-x86，单文件），
+`mcp\` 是 MCP 服务器（win-x64 自包含，含 `profiles\` 和 `register-mcp.cmd`），
+根目录还有一页 `README.md`。默认同时生成同名 zip。
+
+把整个目录（或 zip）拷到目标机后：
+
+1. 双击 `mcp\register-mcp.cmd`，把 MCP 注册到当前用户的 Claude Code（`-s user`）。
+2. 重启 Claude Code，`/mcp` 应显示 `peakcan` 为 connected、19 个工具。
+3. 在对话里按 `load_dbc → load_trace → 分析工具` 的顺序调用。
+
+脚本会先把 `PEAKCAN_MCP_E2E_EXE` 指向打包后的 `mcp\`，跑完 MCP 测试
+（含“整目录复制到临时目录后仍能启动”的可重定位冒烟测试、用桩 `claude.cmd`
+实跑一遍注册脚本）和桌面/MCP 工具清单对账，全部通过才出包；测试失败时
+目录会改名为 `.incomplete`，避免误把未验证的产物发出去。
+`-SkipTests` / `-NoZip` 可用于本地快速迭代。目标机不需要安装 .NET。
+
 ## 测试
 
 ```bash

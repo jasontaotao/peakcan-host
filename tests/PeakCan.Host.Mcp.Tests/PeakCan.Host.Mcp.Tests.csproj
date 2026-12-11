@@ -33,6 +33,9 @@
              Link="Fixtures\Blf\nm16.blf" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\PeakCan.Host.Core.Tests\TestData\Nm\bms.dbc"
              Link="Fixtures\Blf\bms.dbc" CopyToOutputDirectory="PreserveNewest" />
+    <!-- 用通配符而不是具体文件名：快照由测试自身生成（PEAKCAN_MCP_UPDATE_SNAPSHOT=1），
+         首次检出时文件可能还不存在，具体文件名会让 copy 任务报错。 -->
+    <Content Include="Fixtures\Contract\*.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

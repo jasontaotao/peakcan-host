@@ -8,27 +8,7 @@ public sealed class StdioEndToEndTests
 {
     private static readonly string[] TempTerms = ["temp"];
 
-    private static string FindExe()
-    {
-        var root = new DirectoryInfo(AppContext.BaseDirectory);
-        while (root is not null && !File.Exists(Path.Combine(root.FullName, "PeakCan.Host.slnx")))
-            root = root.Parent;
-        root.Should().NotBeNull("repo root must be locatable from the test bin directory");
-
-        var bin = Path.Combine(root!.FullName, "src", "PeakCan.Host.Mcp", "bin");
-        Directory.Exists(bin).Should().BeTrue(
-            $"build the MCP project before running E2E tests (missing {bin})");
-
-        // 可能有 Debug / Release / publish 多份产物；取最新构建的那份，
-        // 避免测试跑到上一次构建的旧 exe。
-        var exe = Directory
-            .GetFiles(bin, "peakcan-mcp.exe", SearchOption.AllDirectories)
-            .OrderByDescending(File.GetLastWriteTimeUtc)
-            .FirstOrDefault();
-        exe.Should().NotBeNull(
-            $"build the MCP project before running E2E tests (no peakcan-mcp.exe under {bin})");
-        return exe!;
-    }
+    private static string FindExe() => McpExeLocator.Find();
 
     private static string Fixture(string name) =>
         Path.GetFullPath(Path.Combine("Fixtures", "Can", name));
@@ -51,11 +31,24 @@ public sealed class StdioEndToEndTests
         }));
         init["instructions"]!.GetValue<string>().Should().NotBeNullOrWhiteSpace();
         init["instructions"]!.GetValue<string>().Should().Contain("sample_signals_at");
+        init["serverInfo"]!["version"]!.GetValue<string>().Should().Be(
+            typeof(PeakCan.Host.Mcp.ToolCatalog).Assembly.GetName().Version!.ToString(3),
+            "serverInfo.version 必须跟随程序集版本，不能硬编码");
         await server.NotifyAsync("notifications/initialized");
 
         var tools = Result(await server.RequestAsync("tools/list", new { }))["tools"]!.AsArray();
         tools.Count.Should().Be(19);
         tools.Select(t => t!["name"]!.GetValue<string>()).Distinct().Count().Should().Be(19);
+
+        // 未知工具必须给出可执行的下一步，而不是空结果或协议错误。
+        var unknownTool = Result(await server.RequestAsync("tools/call", new
+        {
+            name = "no_such_tool",
+            arguments = new { },
+        }));
+        unknownTool["isError"]!.GetValue<bool>().Should().BeTrue();
+        Text(unknownTool).Should().Contain("unknown tool: no_such_tool");
+        Text(unknownTool).Should().Contain("tools/list");
 
         // 未加载 DBC：分析工具必须明确报错，不能返回空数组。
         var beforeDbc = Result(await server.RequestAsync("tools/call", new
