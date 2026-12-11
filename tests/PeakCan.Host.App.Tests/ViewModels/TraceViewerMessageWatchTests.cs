@@ -17,8 +17,8 @@ using FrameFlags = PeakCan.HIL.Core.FrameFlags;
 namespace PeakCan.Host.App.Tests.ViewModels;
 
 /// <summary>
-/// 报文接收点绘图：把整条 DBC 报文加入监视列表时，图表子图只画该报文的
-/// 接收点（X=每帧时间戳，Y=固定车道），不依赖任何信号定义。
+/// 报文接收点绘图：把整条 DBC 报文加入监视列表时，图表子图按帧时间戳画
+/// 接收点（X=每帧时间戳，Y=累计接收帧数）并与信号车道同款连线，不依赖信号定义。
 /// </summary>
 public class TraceViewerMessageWatchTests
 {
@@ -140,13 +140,16 @@ public class TraceViewerMessageWatchTests
     }
 
     [Fact]
-    public async Task PopulatePlot_Message_Series_Draws_Markers_Without_Line()
+    public async Task PopulatePlot_Message_Series_Connects_Points_Like_Signal_Lanes()
     {
         var (vm, _) = NewVmWithFrames(Frame(0x100, 0.0), Frame(0x100, 0.1));
         await vm.RebuildSignalsAsync();
         var row = vm.AddMessageToWatchForPicker(0x100, "M_RPM", "");
         vm.FinalizePickerAdds(new[] { row });
         var series = vm.ChartViewModel.Series.Should().ContainSingle().Subject;
+        // 预置一个点：让 AutoScale 得到的 Y 范围不是 0..1，初始应覆盖全帧数的
+        // 断言才不会因时序假绿。
+        series.ProgressiveSource!.AddPoint(0.05, 0.5);
 
         var plot = new Plot();
         vm.PopulatePlot(plot, series).Should().BeTrue();
@@ -154,15 +157,21 @@ public class TraceViewerMessageWatchTests
         var scatter = plot.GetPlottables()
             .OfType<ScottPlot.Plottables.Scatter>()
             .Should().ContainSingle().Subject;
-        scatter.LineWidth.Should().Be(0, "接收点之间不能连线");
-        scatter.MarkerSize.Should().BeGreaterThan(0, "每个接收帧必须可见");
-        plot.Axes.Left.TickGenerator.Should()
-            .BeOfType<ScottPlot.TickGenerators.EmptyTickGenerator>(
-                "报文车道没有数值语义，纵轴刻度必须隐藏");
+        scatter.LineWidth.Should().Be(1.5f, "报文车道与信号车道同款细线连接");
+        scatter.MarkerSize.Should().Be(6f, "与信号车道同款接收点标记");
+        plot.Axes.Left.Label.Text.Should().Be("累计帧数", "报文车道 Y 值就是累计接收帧数");
+        plot.Axes.GetLimits().Bottom.Should().Be(0, "累计帧数轴必须从 0 起步");
+        // 初始上界取已知帧总数（2 帧）：渐进填充期间 y=2 的点也可见，
+        // 不能等到完成回调才放开视口。
+        plot.Axes.GetLimits().Top.Should().Be(2, "初始范围必须覆盖已知帧总数");
+        var tickGen = plot.Axes.Left.TickGenerator.Should()
+            .BeOfType<ScottPlot.TickGenerators.NumericAutomatic>().Subject;
+        tickGen.IntegerTicksOnly.Should().BeTrue(
+            "累计帧数刻度必须是整数，不能出现 0.5/1.5");
     }
 
     [Fact]
-    public async Task FillEngine_Message_Mode_Emits_Timestamp_Points_At_Constant_Lane()
+    public async Task FillEngine_Cumulative_Mode_Counts_Frames_Across_Batches()
     {
         var frames = new[]
         {
@@ -183,14 +192,15 @@ public class TraceViewerMessageWatchTests
             Signal: null,
             Source: source,
             GapThreshold: 100.0,
-            ConstantValue: 0.0);
+            CumulativeCount: true);
 
         engine.Start("k", request);
         await done.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         var points = source.GetScatterPoints();
         points.Select(p => p.X).Should().Equal(ExpectedTimestamps);
-        points.Select(p => p.Y).Should().OnlyContain(y => y == 0.0);
+        // 批大小 2：第三帧必须接着上一批的计数，而不是每批从 1 重来。
+        points.Select(p => p.Y).Should().Equal(1.0, 2.0, 3.0);
     }
 
     [Fact]

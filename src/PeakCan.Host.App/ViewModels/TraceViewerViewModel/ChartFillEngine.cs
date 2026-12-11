@@ -61,8 +61,8 @@ public sealed class ChartFillEngine : IDisposable
 
     private async Task FillLoop(string signalKey, FillRequest request, CancellationToken ct)
     {
-        // 合法请求必须二选一：信号行提供 Signal，报文接收点行提供 ConstantValue。
-        if (request.ConstantValue is null && request.Signal is null)
+        // 合法请求必须二选一：信号行提供 Signal，报文累计计数行置 CumulativeCount。
+        if (!request.CumulativeCount && request.Signal is null)
         {
             request.Source.MarkCompleted();
             OnCompleted?.Invoke(signalKey);
@@ -77,10 +77,13 @@ public sealed class ChartFillEngine : IDisposable
             var batch = request.Frames.Skip(filled).Take(BatchSize).ToList();
             var coords = new List<Coordinates>(batch.Count + 2);
 
-            foreach (var frame in batch)
+            for (int i = 0; i < batch.Count; i++)
             {
-                double value = request.ConstantValue
-                    ?? SignalDecoder.Decode(frame.Data, request.Signal!);
+                var frame = batch[i];
+                // 报文累计模式：Y = 该报文自加载以来的第几帧（跨批续号）。
+                double value = request.CumulativeCount
+                    ? filled + i + 1
+                    : SignalDecoder.Decode(frame.Data, request.Signal!);
                 var current = new Coordinates(frame.Timestamp, value);
 
                 // Gap detection 已移除：CAN 信号帧间隔因总线负载波动而临时
@@ -138,9 +141,9 @@ public sealed class ChartFillEngine : IDisposable
 public sealed record FillTask(Task Task, CancellationTokenSource CancellationToken);
 
 /// <summary>Progressive fill request.</summary>
-/// <param name="ConstantValue">
-/// 非 null = 报文接收点模式：不作信号解码，每个帧都填 (timestamp, 该常量)。
-/// 与 <see cref="Signal"/> 二选一；两者都为 null 的请求不产生任何点。
+/// <param name="CumulativeCount">
+/// true = 报文累计计数模式：不作信号解码，每个帧的 Y 填「它自加载以来的第几帧」
+/// （1 起，跨批续号）。与 <see cref="Signal"/> 二选一；两者都不提供时不产生任何点。
 /// </param>
 public sealed record FillRequest(
     string SignalKey,
@@ -148,7 +151,7 @@ public sealed record FillRequest(
     Signal? Signal,
     ProgressiveScatterSource Source,
     double GapThreshold,
-    double? ConstantValue = null)
+    bool CumulativeCount = false)
 {
     /// <summary>Callback to trigger UI refresh. Mutable — wired by View after construction.</summary>
     public Action RefreshCallback { get; set; } = () => { };

@@ -12,6 +12,9 @@ namespace PeakCan.Host.App.Tests.Views;
 /// </summary>
 public class TraceViewerViewCompletionGuardTests
 {
+    /// <summary>CA1861：报文车道测试序列的帧时间戳。</summary>
+    private static readonly double[] TwoTimestamps = { 0.0, 1.0 };
+
     [Theory]
     [InlineData(true, false, true)]   // 首次新增 Scatter：必须挂接
     [InlineData(true, true, true)]    // 新增且已登记：仍然挂接（以新增为准）
@@ -29,6 +32,63 @@ public class TraceViewerViewCompletionGuardTests
         // 连续两次 Loaded：第二次 addedScatter=false、handler 已登记 → 不重复挂接。
         TraceViewerView.ShouldAttachCompletion(addedScatter: false, alreadyTracked: true)
             .Should().BeFalse();
+    }
+
+    [Fact]
+    public void Message_Lane_Fit_Range_Starts_At_Zero()
+    {
+        // 双击 / [Fit] 走 TryGetYFitRange，与完成回调同口径：累计帧数轴 0 起步。
+        var source = new ProgressiveScatterSource();
+        source.AddPoint(0.0, 1.0);
+        source.AddPoint(1.0, 100.0);
+        var series = new TraceChartSeries(
+            SignalKey: "0x100.*",
+            DisplayName: "traceA.M_RPM",
+            Unit: "",
+            Color: Colors.Blue,
+            Plot: null,
+            XValues: TwoTimestamps,
+            YValues: System.Array.Empty<double>(),
+            MinValue: double.NaN,
+            MaxValue: double.NaN,
+            IsFocused: false,
+            IsCollapsed: false,
+            ProgressiveSource: source,
+            IsMessage: true);
+
+        var ok = TraceViewerView.TryGetYFitRange(series, out var yMin, out var yMax);
+
+        ok.Should().BeTrue();
+        yMin.Should().Be(0.0, "Fit 不得把累计帧数轴拉到负值");
+        yMax.Should().Be(100.0);
+    }
+
+    [Fact]
+    public void Message_Lane_Completion_Range_Starts_At_Zero_Without_Negative_Padding()
+    {
+        // 报文车道 Y=累计帧数：10% padding 会把下限拉到负数（如 -9），
+        // 对计数轴没有意义，必须钳到 0。
+        var series = new TraceChartSeries(
+            SignalKey: "0x100.*",
+            DisplayName: "traceA.M_RPM",
+            Unit: "",
+            Color: Colors.Blue,
+            Plot: null,
+            XValues: TwoTimestamps,
+            YValues: System.Array.Empty<double>(),
+            MinValue: double.NaN,
+            MaxValue: double.NaN,
+            IsFocused: false,
+            IsCollapsed: false,
+            IsMessage: true);
+
+        var ok = TraceViewerView.TryComputeCompletionYRange(
+            series, actualMin: 1.0, actualMax: 100.0,
+            out var yMin, out var yMax);
+
+        ok.Should().BeTrue();
+        yMin.Should().Be(0.0);
+        yMax.Should().Be(100.0);
     }
 
     [Fact]

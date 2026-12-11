@@ -12,9 +12,6 @@ namespace PeakCan.Host.App.ViewModels;
 
 public sealed partial class TraceViewerViewModel
 {
-    /// <summary>报文接收点的固定车道值；子图纵轴固定为 ±1 并隐藏刻度。</summary>
-    private const double MessageLaneY = 0.0;
-
     /// <summary>
     /// v3.14.3 PATCH: build one chart subplot for one (source, signal)
     /// pair — the shared body for <see cref="PlotSignal(TraceChartSeries)"/>
@@ -110,8 +107,8 @@ public sealed partial class TraceViewerViewModel
     }
 
     /// <summary>
-    /// 报文接收点序列：每个帧一个点（X=时间戳，Y=固定车道），不做信号解码。
-    /// 与信号序列一样走后台渐进填充，大 trace 不阻塞 UI。
+    /// 报文接收点序列：每个帧一个点（X=时间戳，Y=累计接收帧数），不做信号解码。
+    /// 曲线单调上升：斜率=发送频率，平台=停发。与信号序列一样走后台渐进填充。
     /// </summary>
     private TraceChartSeries? BuildMessageChartSeriesForSource(
         TraceSource source, uint lookupId, string idHex, bool isExtended, string messageName)
@@ -142,7 +139,7 @@ public sealed partial class TraceViewerViewModel
             Signal: null,
             Source: progSource,
             GapThreshold: ChartFillEngine.CalculateGapThreshold(frames),
-            ConstantValue: MessageLaneY);
+            CumulativeCount: true);
         _activeFillRequests[seriesKey] = fillRequest;
         _fillEngine.Start(seriesKey, fillRequest);
 
@@ -205,9 +202,10 @@ public sealed partial class TraceViewerViewModel
         var added = existing is null;
         var scatter = existing ?? plot.Add.Scatter(series.ProgressiveSource);
         scatter.LineColor = series.Color;
-        // 报文行只画接收点：线宽 0，点保留；信号行维持连线 + 圆点。
-        scatter.LineWidth = series.IsMessage ? 0 : 1.5f;
-        scatter.MarkerSize = series.IsMessage ? 5f : 6f;
+        // 报文车道与信号车道同款样式（细线连接 + 圆点）；报文行只把
+        // 纵轴固定为累计帧数轴，画法保持一致。
+        scatter.LineWidth = 1.5f;
+        scatter.MarkerSize = 6f;
         scatter.MarkerShape = MarkerShape.FilledCircle;
         scatter.MarkerColor = series.Color;
 
@@ -244,12 +242,17 @@ public sealed partial class TraceViewerViewModel
 
         if (series.IsMessage)
         {
-            // 报文车道没有数值语义：固定 Y 并隐藏纵轴刻度，避免全 0 点集
-            // 被自动缩放压成一条贴边线。
-            plot.Axes.SetLimitsY(MessageLaneY - 1, MessageLaneY + 1);
-            plot.Axes.Left.TickGenerator = new ScottPlot.TickGenerators.EmptyTickGenerator();
-            // 渐进填充完成前 Scatter 还没有点，AutoScale 拿不到 X 范围：
-            // 直接用序列自带的帧时间戳设定初始视口。
+            // 报文车道 Y = 累计接收帧数：0 起步、整数刻度。序列自带已知帧总数，
+            // 初始上界直接取 N——渐进填充期间 y=2..k 的点也必须落在视口内；
+            // 完成后由完成回调按实际值收紧（TraceViewerView.TryComputeCompletionYRange）。
+            plot.Axes.Left.Label.Text = "累计帧数";
+            plot.Axes.Left.TickGenerator = new ScottPlot.TickGenerators.NumericAutomatic
+            {
+                IntegerTicksOnly = true,
+            };
+            if (added)
+                plot.Axes.SetLimitsY(0, Math.Max(1, series.XValues.Count));
+            // 渐进填充完成前 AutoScale 拿不到 X 范围：用帧时间戳设定初始视口。
             if (added && !restoredX && series.XValues.Count > 0)
             {
                 var xMin = series.XValues[0];

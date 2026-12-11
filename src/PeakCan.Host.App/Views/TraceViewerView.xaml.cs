@@ -666,31 +666,10 @@ public partial class TraceViewerView : UserControl
             Action<ProgressiveScatterSource> handler = source =>
             {
                 var (actualMin, actualMax) = source.GetActualYRange();
-                double yMin, yMax;
-
-                if (actualMax - actualMin > 1e-9)
+                if (!TryComputeCompletionYRange(series, actualMin, actualMax,
+                        out var yMin, out var yMax))
                 {
-                    // 实际数据有效 → 用实际数据范围 + padding
-                    var range = actualMax - actualMin;
-                    var pad = range * 0.1;  // 10% padding
-                    yMin = actualMin - pad;
-                    yMax = actualMax + pad;
-                }
-                else
-                {
-                    // 实际数据无效（全 NaN 或单点） → fallback 到 DBC 范围
-                    var sig = series.Signal;
-                    if (sig is not null && sig.Min < sig.Max)
-                    {
-                        var range = sig.Max - sig.Min;
-                        var pad = range * 0.05;
-                        yMin = sig.Min - pad;
-                        yMax = sig.Max + pad;
-                    }
-                    else
-                    {
-                        return;  // 无有效范围
-                    }
+                    return;  // 无有效范围
                 }
 
                 // v3.62.0: 切回 UI 线程操作 UI 元素。已排队回调必须自带 _disposed 守卫：
@@ -885,6 +864,50 @@ public partial class TraceViewerView : UserControl
         => addedScatter || !alreadyTracked;
 
     /// <summary>
+    /// 填充完成后的 Y 范围判定（纯逻辑，可单测）。
+    /// 报文车道 Y=累计接收帧数：恒从 0 起步，不套 10% padding（否则轴出现负数）。
+    /// 信号车道沿用实际数据范围 + padding；无有效数据时回落到 DBC 量程。
+    /// </summary>
+    internal static bool TryComputeCompletionYRange(
+        TraceChartSeries series, double actualMin, double actualMax,
+        out double yMin, out double yMax)
+    {
+        ArgumentNullException.ThrowIfNull(series);
+
+        if (series.IsMessage)
+        {
+            yMin = 0;
+            yMax = Math.Max(actualMax, 1);
+            return true;
+        }
+
+        if (actualMax - actualMin > 1e-9)
+        {
+            // 实际数据有效 → 用实际数据范围 + padding
+            var range = actualMax - actualMin;
+            var pad = range * 0.1;  // 10% padding
+            yMin = actualMin - pad;
+            yMax = actualMax + pad;
+            return true;
+        }
+
+        // 实际数据无效（全 NaN 或单点） → fallback 到 DBC 范围
+        var sig = series.Signal;
+        if (sig is not null && sig.Min < sig.Max)
+        {
+            var range = sig.Max - sig.Min;
+            var pad = range * 0.05;
+            yMin = sig.Min - pad;
+            yMax = sig.Max + pad;
+            return true;
+        }
+
+        yMin = 0;
+        yMax = 0;
+        return false;
+    }
+
+    /// <summary>
     /// Task 6 修复：首次填充完成时同时拟合 X 与 Y。
     /// <para>
     /// 初始 <c>PopulatePlot</c> 可能只看到前缀点，X 会锁在前缀范围；完成回调只设 Y
@@ -977,7 +1000,11 @@ public partial class TraceViewerView : UserControl
         series.RefreshCallback?.Invoke();
     }
 
-    private static bool TryGetYFitRange(TraceChartSeries series, out double yMin, out double yMax)
+    /// <summary>
+    /// 双击 / [Fit] 的 Y 范围：与完成回调同口径——报文车道恒 0 起步；
+    /// 信号车道用实际数据范围 + padding（无数据时回落 DBC 量程）。
+    /// </summary>
+    internal static bool TryGetYFitRange(TraceChartSeries series, out double yMin, out double yMax)
     {
         yMin = double.NaN;
         yMax = double.NaN;
@@ -985,13 +1012,7 @@ public partial class TraceViewerView : UserControl
         if (series.ProgressiveSource is not null)
         {
             var (min, max) = series.ProgressiveSource.GetActualYRange();
-            if (max - min > 1e-9)
-            {
-                var pad = (max - min) * 0.1;
-                yMin = min - pad;
-                yMax = max + pad;
-                return true;
-            }
+            return TryComputeCompletionYRange(series, min, max, out yMin, out yMax);
         }
 
         var sig = series.Signal;
