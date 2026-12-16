@@ -520,6 +520,8 @@ public static class HeadlessHostBuilder
         builder.Services.AddSingleton<PeakCan.Host.Core.HIL.StepExecutor.IStepExecutor, ECUResetStepExecutor>();
         builder.Services.AddSingleton<PeakCan.Host.Core.HIL.StepExecutor.IStepExecutor, CommunicationControlStepExecutor>();
         builder.Services.AddSingleton<PeakCan.Host.Core.HIL.StepExecutor.IStepExecutor, IOControlStepExecutor>();
+        // Phase 3 (2026-12-16): UDS 诊断模糊测试 executor
+        builder.Services.AddSingleton<PeakCan.Host.Core.HIL.StepExecutor.IStepExecutor, UdsFuzzStepExecutor>();
 
         // Task B 第二步（spec 2026-08-27 §Q1）：resolver 默认分支——非多通道模式（或通道未配
         // UDS ID）时 per-channel 字典为空，恒回落默认栈。TryAdd 避免覆盖多通道分支已注册的

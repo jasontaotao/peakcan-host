@@ -296,6 +296,10 @@ internal sealed class DataFlowScanner
                 if (io.OutputVar is not null) state.Definite.Add(io.OutputVar);
                 CheckWriterShadowsParam(io.OutputVar, "IOControlStep.OutputVar", path, step.Label, state, issues);
                 break;
+            case UdsFuzzStep uf:
+                if (uf.OutputVar is not null) state.Definite.Add(uf.OutputVar);
+                CheckWriterShadowsParam(uf.OutputVar, "UdsFuzzStep.OutputVar", path, step.Label, state, issues);
+                break;
             // 其他叶步骤（SendFrame/AssertSignal/...）无变量 writer，显式跳过
         }
     }

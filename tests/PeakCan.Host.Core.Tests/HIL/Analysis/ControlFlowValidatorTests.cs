@@ -380,6 +380,21 @@ public class ControlFlowValidatorTests
     }
 
     [Fact]
+    public void UdsFuzzOutputVar_SameNameAsSuiteParam_ReportsCritical_8()
+    {
+        // Arrange: suite 参数 fuzzOut + UdsFuzz(OutputVar="fuzzOut")
+        var suite = BuildSuite(
+            NumberParams(("fuzzOut", 0)), null,
+            TestCaseStep.Create(new UdsFuzzStep(0x22, new byte[] { 0xF1, 0x90 }, UdsFuzzStrategy.BitFlip, 4, 1, "fuzzOut")));
+
+        var issues = _registry.Validate(suite);
+
+        issues.Should().Contain(
+            i => i.RuleId == "⑧" && i.Severity == ValidationSeverity.Critical,
+            "UdsFuzzStep.OutputVar 'fuzzOut' shadows suite parameter 'fuzzOut'");
+    }
+
+    [Fact]
     public void WriterInsideIfBody_SameNameAsParam_ReportsCritical_8()
     {
         // Arrange: If body 内 ReadDid(OutputVar="x") 与 suite 参数 x 同名 — body 遍历同样检查
