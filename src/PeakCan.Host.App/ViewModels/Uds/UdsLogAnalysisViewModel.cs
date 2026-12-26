@@ -88,6 +88,7 @@ public sealed partial class UdsLogAnalysisViewModel : ObservableObject, IUdsOffl
         _dids = dids ?? throw new ArgumentNullException(nameof(dids));
         _routines = routines ?? throw new ArgumentNullException(nameof(routines));
         _odxImport = odxImport ?? throw new ArgumentNullException(nameof(odxImport));
+        Evidence = new UdsEvidenceReviewViewModel(_dialogs, _loader, _analyzer, SnapshotDiagnostics, EngineVersion());
 
         if (settings is not null)
         {
@@ -164,7 +165,7 @@ public sealed partial class UdsLogAnalysisViewModel : ObservableObject, IUdsOffl
         get
         {
             var file = string.IsNullOrWhiteSpace(FilePath) ? "未选择文件" : Path.GetFileName(FilePath);
-            var channel = string.IsNullOrWhiteSpace(ChannelText) ? "未选择通道" : ChannelText;
+            var channel = string.IsNullOrWhiteSpace(ChannelText) ? "未选择通道" : $"日志通道 {ChannelText}";
             return $"UDS 日志 · 离线只读 · {file} · {channel}";
         }
     }
@@ -192,10 +193,10 @@ public sealed partial class UdsLogAnalysisViewModel : ObservableObject, IUdsOffl
     [ObservableProperty] private string _channelText = "";
     [ObservableProperty] private bool _isExtended;
     [ObservableProperty] private string _status = "未选择文件";
-    [ObservableProperty] private bool _isBusy;
+    [ObservableProperty, NotifyCanExecuteChangedFor(nameof(PinEvidenceCommand))] private bool _isBusy;
     [ObservableProperty] private bool _isPartial;
-    [ObservableProperty] private UdsOfflineReport? _report;
-    [ObservableProperty] private UdsOfflineTransaction? _selectedTransaction;
+    [ObservableProperty, NotifyCanExecuteChangedFor(nameof(PinEvidenceCommand))] private UdsOfflineReport? _report;
+    [ObservableProperty, NotifyCanExecuteChangedFor(nameof(PinEvidenceCommand))] private UdsOfflineTransaction? _selectedTransaction;
     [ObservableProperty] private string _filterText = "";
 
     /// <summary>本次定位失败原因（帧级/行级）；空串表示上次成功或还没定位过。</summary>
@@ -1153,6 +1154,20 @@ public sealed partial class UdsLogAnalysisViewModel : ObservableObject, IUdsOffl
         }
     }
 
+    public UdsEvidenceReviewViewModel Evidence { get; }
+
+    private bool CanPinEvidence() =>
+        !IsBusy && Report is { IsPartial: false } report && SelectedTransaction is { Index: > 0 } tx &&
+        tx.Index <= report.Transactions.Count && ReferenceEquals(report.Transactions[tx.Index - 1], tx);
+
+    [RelayCommand(CanExecute = nameof(CanPinEvidence))]
+    private Task PinEvidenceAsync()
+    {
+        if (!CanPinEvidence()) return Task.CompletedTask;
+        var report = Report!;
+        return Evidence.PreviewAsync(report, SelectedTransaction!, SourceRevisionProvider?.Invoke(report.SourceId));
+    }
+
     public async Task ExportAsync()
     {
         if (Report is null)
@@ -1190,6 +1205,7 @@ public sealed partial class UdsLogAnalysisViewModel : ObservableObject, IUdsOffl
     /// </summary>
     public void StopForWindowClose()
     {
+        Evidence.Close();
         _analysisGeneration++;   // 让在途任务的完成回调全部作废
         _cts?.Cancel();
         _cts?.Dispose();

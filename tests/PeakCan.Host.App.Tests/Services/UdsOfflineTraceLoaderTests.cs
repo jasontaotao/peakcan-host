@@ -85,7 +85,7 @@ public sealed class UdsOfflineTraceLoaderTests
     /// 一个 CAN_MESSAGE 对象。填充字节会命中 parser 的「读 4 字节、回退 3 字节」
     /// 扫描，因此可以区分「整文件哈希」与「解析器读到的字节流哈希」。
     /// </summary>
-    private static byte[] MinimalBlf()
+    internal static byte[] MinimalBlf(byte[]? data = null)
     {
         using var ms = new MemoryStream();
         using var writer = new BinaryWriter(ms, Encoding.ASCII, leaveOpen: true);
@@ -105,7 +105,7 @@ public sealed class UdsOfflineTraceLoaderTests
         writer.Write((byte)0);                // flags
         writer.Write((byte)8);                // dlc
         writer.Write((uint)0x7E0);            // frame id
-        writer.Write(new byte[8]);            // data
+        writer.Write(data ?? new byte[8]);    // data
         writer.Flush();
         return ms.ToArray();
     }

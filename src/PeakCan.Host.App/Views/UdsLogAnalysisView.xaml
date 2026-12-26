@@ -3,6 +3,7 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             xmlns:views="clr-namespace:PeakCan.Host.App.Views"
              xmlns:conv="clr-namespace:PeakCan.Host.App.Composition.Converters"
              xmlns:vm="clr-namespace:PeakCan.Host.App.ViewModels.Uds"
              mc:Ignorable="d"
@@ -53,16 +54,29 @@
         </Style>
     </UserControl.Resources>
 
+    <Grid>
     <DockPanel Margin="8">
-        <!-- 离线只读视图头部：来源类型 + 文件名 + 通道；顶部栏只负责设备/全局任务。 -->
-        <TextBlock DockPanel.Dock="Top"
-                   Text="{Binding OfflineHeaderText}"
-                   FontWeight="SemiBold"
-                   Margin="0,0,0,6"
-                   AutomationProperties.Name="UDS 日志数据来源"/>
-        <!-- ═══ 工具栏：一行放完。地址/筛选原本各占一整行，把表格挤到窗口下半部。 ═══ -->
-        <DockPanel DockPanel.Dock="Top">
-            <StackPanel Orientation="Horizontal" DockPanel.Dock="Left">
+        <DockPanel.Style>
+            <Style TargetType="DockPanel">
+                <Style.Triggers>
+                    <DataTrigger Binding="{Binding Evidence.IsOpen}" Value="True">
+                        <Setter Property="Visibility" Value="Collapsed"/>
+                    </DataTrigger>
+                </Style.Triggers>
+            </Style>
+        </DockPanel.Style>
+        <DockPanel DockPanel.Dock="Top" Margin="0,0,0,6">
+            <Button DockPanel.Dock="Right" Content="打开证据…" Command="{Binding Evidence.OpenCommand}"
+                    Padding="8,3" MinHeight="28" Margin="6,0,0,0" ToolTip="打开 .pcevidence 文件并核对原日志"/>
+            <Button x:Name="PinButton" DockPanel.Dock="Right" Content="固定证据…" Command="{Binding PinEvidenceCommand}"
+                    Padding="8,3" MinHeight="28" Margin="6,0,0,0" ToolTipService.ShowOnDisabled="True"
+                    ToolTip="从完整报告中选一笔事务，预览同通道前后各 2 秒的原始帧"/>
+            <TextBlock Text="{Binding OfflineHeaderText}" ToolTip="{Binding OfflineHeaderText}"
+                       FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                       AutomationProperties.Name="UDS 日志数据来源"/>
+        </DockPanel>
+        <!-- 窄窗允许操作换行，避免日志状态和右侧按钮被挤出可视区。 -->
+        <WrapPanel DockPanel.Dock="Top" VerticalAlignment="Center">
                 <Button Content="打开 ASC/BLF" Command="{Binding OpenLogCommand}" Padding="6,2" AutomationProperties.Name="打开 ASC 或 BLF 日志" />
                 <!-- 离线页的 ODX 入口：旧窗口在日志分析页保留了它（只影响下一次分析）。 -->
                 <Button Content="加载 ODX…" Command="{Binding LoadOdxCommand}" Padding="6,2" Margin="8,0,0,0" AutomationProperties.Name="加载 ODX" />
@@ -75,10 +89,9 @@
                         Command="{Binding ToggleDetailsOrientationCommand}"
                         Padding="6,2" Margin="8,0,0,0"
                         AutomationProperties.Name="切换事务详情方向"/>
-            </StackPanel>
-            <TextBlock Text="{Binding Status}" Margin="12,0,0,0" VerticalAlignment="Center"
-                       TextTrimming="CharacterEllipsis"/>
-        </DockPanel>
+            <TextBlock Text="{Binding Status}" ToolTip="{Binding Status}" Margin="8,0,0,0"
+                       VerticalAlignment="Center" MaxWidth="360" TextTrimming="CharacterEllipsis"/>
+        </WrapPanel>
 
         <!-- 地址 + 筛选：低频参数默认折叠，展开后压成一行。 -->
         <Expander DockPanel.Dock="Top" Header="地址与筛选（低频参数）"
@@ -295,7 +308,8 @@
             <DataGrid x:Name="TransactionGrid"
                       ItemsSource="{Binding VisibleTransactions}"
                       SelectedItem="{Binding SelectedTransaction}"
-                      AutoGenerateColumns="False" IsReadOnly="True"
+                      AutoGenerateColumns="False" IsReadOnly="True" HeadersVisibility="Column"
+                      SizeChanged="OnTransactionGridSizeChanged"
                       EnableRowVirtualization="True"
                       EnableColumnVirtualization="True"
                       VirtualizingPanel.IsVirtualizing="True"
@@ -312,17 +326,24 @@
                     <DataGridTextColumn Header="#" Binding="{Binding Index}" Width="40"/>
                     <DataGridTextColumn Header="时间(s)" Binding="{Binding FirstTimestamp, StringFormat=F3}" Width="64"/>
                     <DataGridTextColumn Header="服务" Binding="{Binding Interpretation.ServiceDisplay}"
-                                        Width="*" MinWidth="90"/>
+                                        Width="*" MinWidth="84">
+                        <DataGridTextColumn.ElementStyle>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+                                <Setter Property="ToolTip" Value="{Binding Interpretation.ServiceDisplay}"/>
+                            </Style>
+                        </DataGridTextColumn.ElementStyle>
+                    </DataGridTextColumn>
                     <DataGridTextColumn Header="对象" Binding="{Binding TargetDisplay}" Width="74"/>
                     <DataGridTextColumn Header="结果" Binding="{Binding FinalKindDisplay}" Width="72"/>
-                    <DataGridTextColumn Header="pending" Binding="{Binding PendingCount}" Width="52"/>
-                    <DataGridTextColumn Header="NRC" Binding="{Binding FinalNrc, StringFormat=0x{0:X2}}" Width="44"/>
+                    <DataGridTextColumn x:Name="PendingColumn" Header="pending" Binding="{Binding PendingCount}" Width="52"/>
+                    <DataGridTextColumn x:Name="NrcColumn" Header="NRC" Binding="{Binding FinalNrc, StringFormat=0x{0:X2}}" Width="44"/>
                     <!-- NRC 含义：光有 hex 用户不知道 0x33 和 0x22 的区别 -->
-                    <DataGridTextColumn Header="NRC 含义" Binding="{Binding NrcName}" Width="118"/>
-                    <DataGridTextColumn Header="首次(ms)" Binding="{Binding FirstResponseMs, StringFormat=F3}" Width="64"/>
+                    <DataGridTextColumn x:Name="NrcNameColumn" Header="NRC 含义" Binding="{Binding NrcName}" Width="118"/>
+                    <DataGridTextColumn x:Name="FirstResponseColumn" Header="首次(ms)" Binding="{Binding FirstResponseMs, StringFormat=F3}" Width="64"/>
                     <DataGridTextColumn Header="总(ms)" Binding="{Binding TotalMs, StringFormat=F3}" Width="60"/>
                     <!-- 三个布尔标记合成一列短码 + ToolTip：省宽度且不丢信息 -->
-                    <DataGridTextColumn Header="标记" Binding="{Binding FlagsDisplay}" Width="64">
+                    <DataGridTextColumn x:Name="FlagsColumn" Header="标记" Binding="{Binding FlagsDisplay}" Width="64">
                         <DataGridTextColumn.ElementStyle>
                             <Style TargetType="TextBlock">
                                 <Setter Property="ToolTip" Value="{Binding FlagsTooltip}"/>
@@ -330,7 +351,7 @@
                         </DataGridTextColumn.ElementStyle>
                     </DataGridTextColumn>
                     <!-- 未知服务 ≠ 异常（服务表不全），但必须能一眼分辨，否则会被当成失败 -->
-                    <DataGridTextColumn Header="未知服务" Binding="{Binding Interpretation.IsUnknownService}" Width="50"/>
+                    <DataGridTextColumn x:Name="UnknownColumn" Header="未知服务" Binding="{Binding Interpretation.IsUnknownService}" Width="50"/>
                 </DataGrid.Columns>
             </DataGrid>
 
@@ -602,4 +623,7 @@
             </TabControl>
         </Grid>
     </DockPanel>
+    <views:UdsEvidenceReviewView x:Name="EvidencePanel" DataContext="{Binding Evidence}"
+                                 Visibility="{Binding IsOpen, Converter={StaticResource BoolToVis}}"/>
+    </Grid>
 </UserControl>

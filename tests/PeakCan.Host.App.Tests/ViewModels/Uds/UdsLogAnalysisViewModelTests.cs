@@ -16,7 +16,7 @@ using Xunit;
 
 namespace PeakCan.Host.App.Tests.ViewModels.Uds;
 
-public sealed class UdsLogAnalysisViewModelTests
+public sealed partial class UdsLogAnalysisViewModelTests
 {
     private static ReplayFrame Frame(uint id, params byte[] data)
         => new(Timestamp: 0, Id: id, Dlc: (byte)data.Length, Data: data,
@@ -29,14 +29,14 @@ public sealed class UdsLogAnalysisViewModelTests
         Frame(0x123, 0xAA),
     };
 
-    private static UdsLogAnalysisViewModel Vm(
+    internal static UdsLogAnalysisViewModel Vm(
         IUdsOfflineTraceLoader loader, PeakCan.Host.App.ViewModels.AiConversationViewModel? ai = null,
         IUdsExportPrompt? exportPrompt = null, OdxImportViewModel? odxImport = null,
         PeakCan.Host.App.Services.Uds.UdsTransportSettingsStore? settings = null,
-        string? channel = "1")
+        string? channel = "1", IFileDialogService? dialogs = null)
     {
         var vm = new UdsLogAnalysisViewModel(loader, new UdsOfflineAnalyzer(),
-            ai ?? AppShellViewModelTests.NewAiConversationVm(), new FakeDialogs(),
+            ai ?? AppShellViewModelTests.NewAiConversationVm(), dialogs ?? new FakeDialogs(),
             exportPrompt ?? new FakeExportPrompt(UdsExportChoice.Cancel),
             new DidDatabase(userJsonPath: null), new RoutineDatabase(userJsonPath: null),
             odxImport ?? new OdxImportViewModel(

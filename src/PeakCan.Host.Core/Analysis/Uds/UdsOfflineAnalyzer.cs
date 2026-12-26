@@ -19,7 +19,7 @@ public sealed class UdsOfflineAnalyzer
         ArgumentNullException.ThrowIfNull(request.Diagnostics);
 
         var stages = new List<string>();
-        var ordered = StableOrder(request.Frames);
+        var ordered = OrderForEvidence(request.Frames);
         var logStart = ordered.Length == 0 ? 0 : ordered[0].Timestamp;
         var logEnd = ordered.Length == 0 ? 0 : ordered[^1].Timestamp;
 
@@ -224,10 +224,12 @@ public sealed class UdsOfflineAnalyzer
     /// <summary>
     /// 稳定排序：按时间戳升序，同一时间戳保留原始顺序。证据序号 = 排序后位置。
     /// </summary>
-    private static ReplayFrame[] StableOrder(IReadOnlyList<ReplayFrame> frames)
-        => frames.Select((f, i) => (f, i))
-                 .OrderBy(x => x.f.Timestamp)
-                 .ThenBy(x => x.i)
-                 .Select(x => x.f)
-                 .ToArray();
+    public static ReplayFrame[] OrderForEvidence(IReadOnlyList<ReplayFrame> frames)
+    {
+        // 复核时还要按相同序号展示背景帧。已排好序的数组可直接供分析和复核共用。
+        for (var i = 1; i < frames.Count; i++)
+            if (frames[i - 1].Timestamp.CompareTo(frames[i].Timestamp) > 0)
+                return frames.OrderBy(frame => frame.Timestamp).ToArray();
+        return frames as ReplayFrame[] ?? frames.ToArray();
+    }
 }

@@ -1,0 +1,98 @@
+<UserControl x:Class="PeakCan.Host.App.Views.UdsEvidenceReviewView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:conv="clr-namespace:PeakCan.Host.App.Composition.Converters">
+    <UserControl.Resources>
+        <conv:BooleanToVisibilityConverter x:Key="BoolToVis"/>
+        <conv:NullToVisibilityConverter x:Key="WhenPresent"/>
+        <Style x:Key="Secondary" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{StaticResource TextSecondary}"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+        </Style>
+    </UserControl.Resources>
+    <DockPanel Margin="10,8" LastChildFill="True">
+        <DockPanel DockPanel.Dock="Top" Margin="0,0,0,6">
+            <Button DockPanel.Dock="Left" Command="{Binding CloseCommand}" Content="{Binding BackText}"
+                    Padding="10,4" MinHeight="28" Margin="0,0,14,0"
+                    ToolTip="关闭当前证据并返回原事务列表，未保存的备注会丢失"/>
+            <Button DockPanel.Dock="Right" Command="{Binding LocateCommand}" Content="选择原日志…"
+                    MinHeight="28" Padding="10,4" Visibility="{Binding Pin, Converter={StaticResource WhenPresent}}"/>
+            <TextBlock Text="{Binding Title}" FontWeight="SemiBold" FontSize="15" VerticalAlignment="Center"
+                       TextTrimming="CharacterEllipsis"/>
+        </DockPanel>
+
+        <StackPanel DockPanel.Dock="Top" Visibility="{Binding Pin, Converter={StaticResource WhenPresent}}">
+            <TextBlock Text="{Binding SourceText}" FontWeight="SemiBold" TextWrapping="Wrap"/>
+            <TextBlock Text="{Binding IntervalText}" Margin="0,2,0,0" TextWrapping="Wrap"/>
+            <TextBlock Text="{Binding Pin.Fingerprint}" ToolTip="{Binding Pin.Fingerprint}" FontFamily="Consolas"
+                       Foreground="{StaticResource TextSecondary}" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
+        </StackPanel>
+
+        <Border DockPanel.Dock="Bottom" BorderBrush="{StaticResource Divider}" BorderThickness="0,1,0,0"
+                Padding="0,6,0,0" Margin="0,6,0,0" Visibility="{Binding Pin, Converter={StaticResource WhenPresent}}">
+            <StackPanel>
+                <DockPanel>
+                    <Button DockPanel.Dock="Right" Command="{Binding SaveCommand}" Content="保存证据…"
+                            Style="{DynamicResource PrimaryAction}" Visibility="{Binding IsDraft, Converter={StaticResource BoolToVis}}"
+                            Margin="10,0,0,0" Padding="12,4" VerticalAlignment="Center" MinHeight="30"/>
+                    <Label DockPanel.Dock="Left" Content="备注" Target="{Binding ElementName=NoteBox}" VerticalAlignment="Center"/>
+                    <TextBox x:Name="NoteBox" Text="{Binding Note, UpdateSourceTrigger=PropertyChanged}"
+                             IsReadOnly="{Binding IsReadOnly}" MinHeight="30" MaxHeight="68" Padding="5,3"
+                             MaxLength="512" AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"
+                             AutomationProperties.Name="证据备注" ToolTip="最多可填写 512 个字符"/>
+                </DockPanel>
+                <TextBlock Text="{Binding PrivacyHint}" Style="{StaticResource Secondary}" Margin="0,4,0,0"/>
+            </StackPanel>
+        </Border>
+
+        <StackPanel DockPanel.Dock="Top" Margin="0,6">
+            <ProgressBar IsIndeterminate="True" Height="3" Margin="0,0,0,4"
+                         Visibility="{Binding IsBusy, Converter={StaticResource BoolToVis}}"/>
+            <DockPanel>
+                <CheckBox DockPanel.Dock="Right" Content="只看事务帧" IsChecked="{Binding OnlyRelated}"
+                          Margin="10,0,0,0" VerticalAlignment="Center"
+                          Visibility="{Binding HasWindow, Converter={StaticResource BoolToVis}}"/>
+                <TextBlock Text="{Binding Status}" TextWrapping="Wrap" FontWeight="SemiBold"
+                           AutomationProperties.LiveSetting="Polite"/>
+            </DockPanel>
+            <TextBlock Text="{Binding Limits}" Style="{StaticResource Secondary}" Margin="0,3,0,0"
+                       Visibility="{Binding HasWindow, Converter={StaticResource BoolToVis}}"/>
+        </StackPanel>
+
+        <DataGrid x:Name="Frames" ItemsSource="{Binding Rows, NotifyOnTargetUpdated=True}" TargetUpdated="OnRowsUpdated"
+                  AutomationProperties.Name="同通道原始帧" AutoGenerateColumns="False" IsReadOnly="True"
+                  CanUserSortColumns="False" HeadersVisibility="Column" SelectionUnit="FullRow"
+                  EnableRowVirtualization="True" EnableColumnVirtualization="True" VirtualizingPanel.VirtualizationMode="Recycling"
+                  Visibility="{Binding HasWindow, Converter={StaticResource BoolToVis}}">
+            <DataGrid.Columns>
+                <DataGridTextColumn Header="帧序号" Binding="{Binding Index}" Width="76"/>
+                <DataGridTextColumn Header="时间 (s)" Binding="{Binding Frame.Timestamp, StringFormat=F6}" Width="112"/>
+                <DataGridTextColumn Header="归属" Binding="{Binding Role}" Width="74">
+                    <DataGridTextColumn.ElementStyle>
+                        <Style TargetType="TextBlock">
+                            <Setter Property="FontWeight" Value="SemiBold"/>
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding Role}" Value="背景">
+                                    <Setter Property="FontWeight" Value="Normal"/>
+                                    <Setter Property="Foreground" Value="{StaticResource TextSecondary}"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </DataGridTextColumn.ElementStyle>
+                </DataGridTextColumn>
+                <DataGridTextColumn Header="方向" Binding="{Binding Direction}" Width="48"/>
+                <DataGridTextColumn Header="CAN ID" Binding="{Binding Identifier}" Width="126"/>
+                <DataGridTextColumn Header="DLC" Binding="{Binding Frame.Dlc}" Width="44"/>
+                <DataGridTextColumn Header="原始数据 (HEX)" Binding="{Binding Hex}" Width="*" MinWidth="200">
+                    <DataGridTextColumn.ElementStyle>
+                        <Style TargetType="TextBlock">
+                            <Setter Property="FontFamily" Value="Consolas"/>
+                            <Setter Property="ToolTip" Value="{Binding Hex}"/>
+                            <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+                        </Style>
+                    </DataGridTextColumn.ElementStyle>
+                </DataGridTextColumn>
+            </DataGrid.Columns>
+        </DataGrid>
+    </DockPanel>
+</UserControl>

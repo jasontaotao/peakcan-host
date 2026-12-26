@@ -130,6 +130,14 @@ public partial class UdsLogAnalysisView : UserControl
         }
     }
 
+    private void OnTransactionGridSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        // 按表格可用宽度收起辅助列，关键字段与总耗时始终保留；完整信息仍可在详情中查看。
+        var visibility = e.NewSize.Width >= 822 ? Visibility.Visible : Visibility.Collapsed;
+        PendingColumn.Visibility = NrcColumn.Visibility = NrcNameColumn.Visibility =
+            FirstResponseColumn.Visibility = FlagsColumn.Visibility = UnknownColumn.Visibility = visibility;
+    }
+
     private void RevealTransaction(UdsOfflineTransaction transaction)
     {
         // VM 只在滚动成功后提交 SelectedTransaction（先滚动后提交）；
