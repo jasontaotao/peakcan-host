@@ -406,7 +406,10 @@ public partial class AppShell
         if (result.Ok)
         {
             vm.StatusMessage = WithWarnings(successMessage, result.Warnings.Count);
-            vm.SetWorkspaceRestoreDetails(successMessage, result.Warnings);
+            if (result.Warnings.Any(warning => !string.IsNullOrWhiteSpace(warning)))
+                vm.SetWorkspaceRestoreDetails(successMessage, result.Warnings);
+            else
+                vm.SetWorkspaceRestoreDetails(null, null);
             return;
         }
 
@@ -428,6 +431,10 @@ public partial class AppShell
         }
 
         vm.StatusMessage = DescribeSaveFailure(result.Error, result.Message);
+        if (result.Message == "cancelled")
+            vm.SetWorkspaceRestoreDetails(null, null);
+        else
+            vm.SetWorkspaceRestoreDetails(vm.StatusMessage, result.Warnings);
     }
 
     private void ApplySaveAsResult(WorkspaceSaveAsResult result)
@@ -437,11 +444,18 @@ public partial class AppShell
         if (result.Ok)
         {
             vm.StatusMessage = WithWarnings("工作区已另存为", result.Warnings.Count);
-            vm.SetWorkspaceRestoreDetails("工作区已另存为", result.Warnings);
+            if (result.Warnings.Any(warning => !string.IsNullOrWhiteSpace(warning)))
+                vm.SetWorkspaceRestoreDetails("工作区已另存为", result.Warnings);
+            else
+                vm.SetWorkspaceRestoreDetails(null, null);
             return;
         }
 
         vm.StatusMessage = DescribeSaveFailure(result.Error, result.Message);
+        if (result.Message == "cancelled")
+            vm.SetWorkspaceRestoreDetails(null, null);
+        else
+            vm.SetWorkspaceRestoreDetails(vm.StatusMessage, result.Warnings);
     }
 
     private void ApplyResetResult(WorkspaceResetResult result, string successMessage)
@@ -451,7 +465,10 @@ public partial class AppShell
         if (result.Ok)
         {
             vm.StatusMessage = WithWarnings(successMessage, result.Warnings.Count);
-            vm.SetWorkspaceRestoreDetails(successMessage, result.Warnings);
+            if (result.Warnings.Any(warning => !string.IsNullOrWhiteSpace(warning)))
+                vm.SetWorkspaceRestoreDetails(successMessage, result.Warnings);
+            else
+                vm.SetWorkspaceRestoreDetails(null, null);
             return;
         }
 

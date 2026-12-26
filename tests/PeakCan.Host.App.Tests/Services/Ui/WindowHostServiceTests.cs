@@ -54,8 +54,6 @@ public sealed class WindowHostServiceTests : IDisposable
     {
         if (Thread.CurrentThread.GetApartmentState() == ApartmentState.STA)
         {
-            // 套件顺序泄漏：前序 WPF 测试类创建的 Application 会让 IsAlive 走
-            // 严格分支，把本类新建的 Window 误判为死窗口。回到 Application-less。
             LeakedApplicationReset.CleanupLeakedApplication();
             body();
             return;

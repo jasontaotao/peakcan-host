@@ -476,6 +476,20 @@ public class AppShellViewModelTests
     }
 
     [Fact]
+    public void Workspace_Restore_Details_Can_Be_Cleared_After_A_Clean_Success()
+    {
+        var vm = NewVm();
+
+        vm.SetWorkspaceRestoreDetails("工作区仅部分恢复", ["浮动视图已跳过"]);
+        vm.HasWorkspaceRestoreDetails.Should().BeTrue();
+
+        vm.SetWorkspaceRestoreDetails(null, null);
+
+        vm.HasWorkspaceRestoreDetails.Should().BeFalse();
+        vm.WorkspaceRestoreDetails.Should().BeEmpty();
+    }
+
+    [Fact]
     public void Default_ChannelList_Points_To_Device_Settings()
     {
         var vm = NewVm();

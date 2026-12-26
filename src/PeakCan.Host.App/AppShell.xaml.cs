@@ -1060,7 +1060,7 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
         ActivateMainView(viewTypeId);
     }
 
-    /// <summary>视图标题栏关闭入口：按类型关闭策略执行，失败写状态栏、不静默。</summary>
+    /// <summary>浮动窗标题栏关闭入口：按类型关闭策略执行，失败写状态栏、不静默。</summary>
     private void OnFloatingCloseRequested(string viewInstanceId)
     {
         // 主窗退出时 owned 浮动窗会被级联关闭，不能再弹一次关闭确认。
@@ -1075,14 +1075,14 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
                 if (DataContext is AppShellViewModel shellVm
                     && _viewController.FailureReasonOf(viewInstanceId) is { } reason)
                 {
-                    shellVm.StatusMessage = $"关闭视图失败：{reason}";
+                    shellVm.StatusMessage = $"关闭浮动视图失败：{reason}";
                 }
                 return;
             }
         }
         catch (Exception ex) when (DataContext is AppShellViewModel shell)
         {
-            shell.StatusMessage = $"关闭视图失败：{ex.Message}";
+            shell.StatusMessage = $"关闭浮动视图失败：{ex.Message}";
             // 失败路径到此为止：不能继续跑成功路径的镜像同步。
             return;
         }
@@ -1113,14 +1113,22 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
 
         try
         {
+            var changed = false;
             if (ResolveDockHeader(sender) is { } anchorable)
             {
                 if (floating && !anchorable.IsFloating)
+                {
                     DockHost.Detach(id);
+                    changed = true;
+                }
                 else if (!floating && anchorable.IsFloating)
+                {
                     DockHost.Reattach(id);
+                    changed = true;
+                }
             }
-            WorkspaceCoordinator?.MarkLayoutDirty();
+            if (changed)
+                WorkspaceCoordinator?.MarkLayoutDirty();
         }
         catch (Exception ex)
         {

@@ -572,7 +572,8 @@ public sealed class EntryBaselineReconciliationTests
         // 工具菜单新增 cmd:OpenLogDirectory（97 → 98）。
         // 统一发送：新增 view:multiframe 退役迁移记录（98 → 99）。
         // Phase 0：补齐导出数据、三个工作区预设命令与录制停止按钮映射，99 → 104。
-        baseline.Should().HaveCount(104, "入口基线是 104 条机器可读记录（§9.4），增删必须同步改这里");
+        // P0/P1 窗口体验：增加窗口上下文菜单、窗口关闭、命令面板菜单与 Ctrl+K，104 → 110。
+        baseline.Should().HaveCount(110, "入口基线是 110 条机器可读记录（§9.4），增删必须同步改这里");
         baseline.Should().Contain(e => e.MigrationStatus == "migrated",
             "必须至少有一条已迁入记录，否则 migrated 相关断言全部空转");
     }
@@ -585,7 +586,7 @@ public sealed class EntryBaselineReconciliationTests
         var baseline = EntryBaselineStore.Load(EntryMapJson);
 
         var newEntries = baseline.Where(e => e.MigrationStatus == "new").ToList();
-        newEntries.Should().HaveCount(10);
+        newEntries.Should().HaveCount(15);
         foreach (var entry in newEntries)
         {
             entry.EntryKind.Should().Be("menu");

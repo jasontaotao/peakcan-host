@@ -169,6 +169,26 @@ public sealed class AppShellDockShellTests
     }
 
     [Fact]
+    public void Dock_Header_Context_Menu_Exposes_Lifecycle_Actions()
+    {
+        var xaml = File.ReadAllText(
+            Path.Combine(FindRepoRoot(), "src", "PeakCan.Host.App", "AppShell.xaml"));
+
+        xaml.Should().Contain("Click=\"OnDockHeaderFloat\"");
+        xaml.Should().Contain("Click=\"OnDockHeaderDock\"");
+        xaml.Should().Contain("Click=\"OnDockHeaderClose\"");
+    }
+
+    [Fact]
+    public void Workspace_Restore_Details_Button_Uses_Button_Compatible_Style()
+    {
+        var button = Shell().Descendants(P + "Button")
+            .Single(item => (string?)item.Attribute("Content") == "恢复详情");
+
+        ((string?)button.Attribute("Style")).Should().Be("{DynamicResource ToolAction}");
+    }
+
+    [Fact]
     public void Dock_Tab_Header_Template_Sources_Dirty_From_The_Anchorable_Itself()
     {
         // 评审 HIGH-1：GenericTheme 的标签条用 AnchorableHeaderTemplate

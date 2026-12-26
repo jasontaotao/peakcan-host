@@ -398,7 +398,7 @@
                            Foreground="{StaticResource GridHeading}" />
                 <Border DockPanel.Dock="Left" Style="{DynamicResource ToolDivider}" />
                 <Button DockPanel.Dock="Left" Content="恢复详情" Command="{Binding ShowWorkspaceRestoreDetailsCommand}"
-                        Style="{DynamicResource PanelToggle}" Margin="0,0,10,0"
+                        Style="{DynamicResource ToolAction}" Margin="0,0,10,0"
                         Visibility="{Binding HasWorkspaceRestoreDetails, Converter={StaticResource BoolToVis}}"
                         ToolTip="查看工作区恢复警告和诊断信息"
                         AutomationProperties.Name="查看工作区恢复详情" />
