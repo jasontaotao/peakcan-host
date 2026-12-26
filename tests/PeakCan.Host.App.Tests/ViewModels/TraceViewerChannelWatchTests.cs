@@ -61,8 +61,32 @@ public class TraceViewerChannelWatchTests
         => new(Timestamp: timestamp, Id: id, Dlc: 2, Data: new[] { lo, hi },
                Flags: FrameFlags.None, Channel: channel);
 
+    private static DbcDocument DocWithDualFormatRpm()
+    {
+        Message Build(uint id, string name)
+        {
+            var sig = new Signal(Name: "RPM", StartBit: 0, Length: 16,
+                Order: ByteOrder.LittleEndian, ValueType: ValueType.Unsigned,
+                Factor: 1.0, Offset: 0.0, Min: 0, Max: 1000, Unit: "rpm",
+                Receivers: Array.Empty<string>());
+            return new Message(Id: id, Name: name, Dlc: 8, Sender: "ECU",
+                Signals: new[] { sig }, IsMultiplexed: false, MultiplexorSignalIndex: null);
+        }
+        var std = Build(0x100, "StdRPM");
+        var ext = Build(0x80000100, "ExtRPM");
+        return new DbcDocument(
+            Version: "", Nodes: Array.Empty<Node>(),
+            Messages: new[] { std, ext },
+            MessagesById: new Dictionary<uint, Message> { [std.Id] = std, [ext.Id] = ext },
+            ValueTables: new Dictionary<string, ValueTable>());
+    }
+
     private static (TraceViewerViewModel Vm, ITraceViewerService Svc, TraceSource Source)
         NewVmWithFrames(params ReplayFrame[] frames)
+        => NewVmWithDocument(DocWithRpm(), frames);
+
+    private static (TraceViewerViewModel Vm, ITraceViewerService Svc, TraceSource Source)
+        NewVmWithDocument(DbcDocument doc, params ReplayFrame[] frames)
     {
         var registry = MakeFakeRegistry();
         var svc = Substitute.For<ITraceViewerService>();
@@ -74,7 +98,7 @@ public class TraceViewerChannelWatchTests
         svc.LoadedFrames.Returns(frames);
 
         var dbc = new DbcService(Substitute.For<ILogger<DbcService>>());
-        dbc.SetCurrentForTests(DocWithRpm());
+        dbc.SetCurrentForTests(doc);
         var vm = new TraceViewerViewModel(
             MakeFakeSession(), registry, dbc, Substitute.For<ILogger<TraceViewerViewModel>>(),
             MakeFakeSessionLibrary());
@@ -84,6 +108,38 @@ public class TraceViewerChannelWatchTests
             return Task.CompletedTask;
         };
         return (vm, svc, source);
+    }
+
+    [Fact]
+    public async Task Picker_Add_Row_Carries_Message_Frame_Format()
+    {
+        var (vm, _, _) = NewVmWithDocument(DocWithDualFormatRpm());
+        await vm.RebuildSignalsAsync();
+
+        var extRows = vm.AddToWatchForPickerAll(0x80000100u, "RPM", "");
+        var stdRows = vm.AddToWatchForPickerAll(0x100u, "RPM", "");
+
+        extRows.Should().ContainSingle();
+        extRows[0].IsExtended.Should().BeTrue("扩展报文行必须带格式身份");
+        extRows[0].MessageName.Should().Be("ExtRPM");
+        stdRows.Should().ContainSingle();
+        stdRows[0].IsExtended.Should().BeFalse();
+        stdRows[0].MessageName.Should().Be("StdRPM");
+    }
+
+    [Fact]
+    public async Task Picker_Add_Reuses_Legacy_Row_Without_Creating_Duplicate_Series()
+    {
+        var (vm, _, _) = NewVmWithDocument(DocWithDualFormatRpm());
+        await vm.RebuildSignalsAsync();
+        var legacy = new WatchedSignalRow("0x100", "ExtRPM", "RPM", "");
+        vm.WatchedSignals.Add(legacy);
+
+        var rows = vm.AddToWatchForPickerAll(0x80000100u, "RPM", "");
+
+        rows.Should().ContainSingle().Which.Should().BeSameAs(
+            legacy, "旧格式未知行与新行同一信号时不得产生重复无曲线行");
+        vm.WatchedSignals.Count(w => !w.IsPlaceholder).Should().Be(1);
     }
 
     [Fact]

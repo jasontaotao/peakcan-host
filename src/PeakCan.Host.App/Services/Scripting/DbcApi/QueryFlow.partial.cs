@@ -49,7 +49,7 @@ public sealed partial class DbcApi
             var physicalValue = SignalDecoder.Decode(frame.Data.Span, signal);
             var rawValue = (physicalValue - signal.Offset) / signal.Factor;
 
-            var key = new SignalRowKey(channel, message.Name, signal.Name);
+            var key = new SignalRowKey(channel, message.Name, signal.Name, frame.Id.IsExtended);
             _signalValues[key] = new SignalSnapshot(
                 physicalValue, rawValue, signal.Unit, DateTimeOffset.UtcNow,
                 channel, Interlocked.Increment(ref _sequence));
@@ -94,9 +94,16 @@ public sealed partial class DbcApi
         var text = Convert.ToString(channel, CultureInfo.InvariantCulture);
         if (string.IsNullOrEmpty(text) || !_channelLabels.TryParse(text, out var channelId))
             return null;
-        return _signalValues.TryGetValue(new SignalRowKey(channelId, messageName, signalName), out var exact)
-            ? BuildSignalResult(exact)
-            : null;
+        SignalSnapshot? exact = null;
+        foreach (var kv in _signalValues)
+        {
+            if (kv.Key.Channel != channelId
+                || kv.Key.Message != messageName
+                || kv.Key.Signal != signalName)
+                continue;
+            if (exact is null || kv.Value.Sequence > exact.Sequence) exact = kv.Value;
+        }
+        return exact is { } exactSnapshot ? BuildSignalResult(exactSnapshot) : null;
     }
 
     private object BuildSignalResult(SignalSnapshot snapshot) => new

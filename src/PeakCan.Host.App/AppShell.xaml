@@ -65,10 +65,12 @@
                 <!-- 脚本的四个动作排在一起：新建 / 保存（按当前页分流）/ 另存为 / 会话保存。
                      菜单文字必须与 Ctrl+S 的真实行为一致：脚本页时保存的是脚本。 -->
                 <MenuItem Header="新建脚本(_N)..." Command="{Binding NewScriptCommand}" InputGestureText="Ctrl+N" />
-                <MenuItem Header="保存(_S)..." Command="{Binding SaveCurrentCommand}" InputGestureText="Ctrl+S" />
+                <MenuItem Header="{Binding SaveMenuHeader}" Command="{Binding SaveCurrentCommand}" InputGestureText="Ctrl+S" />
                 <MenuItem Header="另存为脚本(_A)..." Command="{Binding SaveScriptAsCommand}" InputGestureText="Ctrl+Shift+S" />
                 <!-- 脚本页激活时 Ctrl+S 存的是脚本，会话保存需要一个不依赖当前页的入口。 -->
                 <MenuItem Header="保存会话(_E)..." Command="{Binding SaveSessionCommand}" />
+                <MenuItem Header="保存工作区(_W)..." Command="{Binding SaveWorkspaceCommand}" />
+                <MenuItem Header="导出数据(_D)..." Command="{Binding ExportCurrentDataCommand}" />
                 <MenuItem Header="最近打开(_R)" ItemsSource="{Binding RecentSessionEntries}">
                     <MenuItem.ItemTemplate>
                         <DataTemplate>
@@ -87,6 +89,11 @@
                  明确不绑 KeyBinding：Ctrl+N/S/Shift+S 仍归脚本与会话语义。 -->
             <MenuItem Header="工作区(_K)">
                 <MenuItem Header="新建工作区(_N)" Command="{Binding NewWorkspaceCommand}" />
+                <MenuItem Header="按预设新建">
+                    <MenuItem Header="实时联调" Command="{Binding NewRealtimeDebugWorkspaceCommand}" />
+                    <MenuItem Header="离线复盘" Command="{Binding NewOfflineReviewWorkspaceCommand}" />
+                    <MenuItem Header="测试回归" Command="{Binding NewTestRegressionWorkspaceCommand}" />
+                </MenuItem>
                 <MenuItem Header="打开工作区(_O)..." Command="{Binding OpenWorkspaceCommand}" />
                 <MenuItem Header="保存工作区(_S)" Command="{Binding SaveWorkspaceCommand}" />
                 <MenuItem Header="工作区另存为(_A)..." Command="{Binding SaveWorkspaceAsCommand}" />
@@ -110,7 +117,7 @@
                 <!-- 视图实例操作与复合入口不属于单个目录项，归在工作区菜单。 -->
                 <MenuItem Header="新建追踪(_T)" Command="{Binding AddTraceInstanceCommand}" />
                 <MenuItem Header="移除追踪(_E)" Command="{Binding RemoveActiveTraceInstanceCommand}" />
-                <MenuItem Header="关闭当前视图(_W)" Command="{Binding CloseActiveViewCommand}" />
+                <MenuItem Header="{Binding CloseViewMenuHeader}" Command="{Binding CloseActiveViewCommand}" />
                 <Separator />
                 <MenuItem Header="打开诊断组合（会话 + DID + DTC）" Command="{Binding ShowUdsCommand}" />
                 <MenuItem Header="打开信号组合（数据 + 曲线）" Command="{Binding ShowSignalsCommand}" />
@@ -189,7 +196,7 @@
                 <Separator />
                 <TextBlock Text="{Binding ChannelList}" VerticalAlignment="Center" Margin="4,0" />
                 <Separator />
-                <Button Content="连接" Command="{Binding ConnectCommand}" Padding="6,2">
+                <Button Content="连接" Command="{Binding ConnectCommand}" Padding="6,2" AutomationProperties.Name="连接设备">
                     <Button.Style>
                         <Style TargetType="Button">
                             <Setter Property="Background" Value="{StaticResource Accent}" />
@@ -224,23 +231,27 @@
                         </Style>
                     </Button.Style>
                 </Button>
-                <Button Content="断开" Command="{Binding DisconnectCommand}" Padding="6,2" />
+                <Button Content="断开" Command="{Binding DisconnectCommand}" Padding="6,2" AutomationProperties.Name="断开设备" />
                 <Separator />
                 <!-- 总 spec §6.4 / 子 spec §11.8：全局开始/停止 + 协调器状态文字。 -->
-                <Button Content="▶ 开始" Command="{Binding StartMeasurementCommand}" Padding="6,2"
+                <Button Content="▶ 开始" Command="{Binding StartMeasurementCommand}" Padding="8,4" MinHeight="28"
                         AutomationProperties.Name="开始采集"
                         ToolTip="按当前配置开始 CAN / XCP 采集与已武装的记录" />
-                <Button Content="■ 停止" Command="{Binding StopMeasurementCommand}" Padding="6,2"
+                <Button Content="■ 停止" Command="{Binding StopMeasurementCommand}" Padding="8,4" MinHeight="28"
                         AutomationProperties.Name="停止采集"
                         ToolTip="停止全部在跑的采集任务（会先列出清单让你确认）" />
                 <TextBlock Text="{Binding MeasurementStatusText}" VerticalAlignment="Center"
                            Margin="6,0" FontWeight="SemiBold" />
                 <Separator />
+                <TextBlock Text="{Binding ActiveSourceText}" VerticalAlignment="Center"
+                           Margin="6,0" FontWeight="SemiBold"
+                           AutomationProperties.Name="主数据源" />
+                <Separator />
                 <!-- 6b：OneWay 镜像 + 命令。IsRecordingPanelOpen 只反映控制器状态，
                      setter 不得反向触发显示/隐藏，否则属性与控制器会互相递归。 -->
                 <ToggleButton IsChecked="{Binding IsRecordingPanelOpen, Mode=OneWay}"
                               Command="{Binding ToggleRecordingPanelCommand}"
-                              Padding="6,2"
+                              Padding="8,4" MinHeight="28"
                               ToolTip="显示/隐藏录制视图 (Ctrl+R)"
                               AutomationProperties.Name="录制">
                     <StackPanel Orientation="Horizontal">
@@ -249,8 +260,30 @@
                         <TextBlock Text="录制" />
                     </StackPanel>
                 </ToggleButton>
+                <TextBlock Text="{Binding RecordingPanel.RecordingStateText}"
+                           VerticalAlignment="Center" Margin="6,0"
+                           FontWeight="SemiBold"
+                           AutomationProperties.Name="录制状态" />
+                <TextBlock Text="{Binding RecordingPanel.FrameCount, StringFormat='{}{0} 帧'}"
+                           VerticalAlignment="Center" Margin="0,0,6,0" />
+                <Button Content="停止录制"
+                        Command="{Binding RecordingPanel.StopCommand}"
+                        IsEnabled="{Binding RecordingPanel.IsRecording}"
+                        Padding="8,4" MinHeight="28"
+                        AutomationProperties.Name="停止录制" />
                 <Separator />
-                <TextBlock Text="{Binding ConnectionState}" VerticalAlignment="Center" Margin="4,0" Foreground="{StaticResource Ok}" FontWeight="SemiBold" />
+                <TextBlock Text="{Binding ConnectionState}" VerticalAlignment="Center" Margin="4,0" FontWeight="SemiBold">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock">
+                            <Setter Property="Foreground" Value="{StaticResource TextSecondary}" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsConnected}" Value="True">
+                                    <Setter Property="Foreground" Value="{StaticResource Ok}" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
                 <!-- 缺口 3（2026-09-17）：SecOC 启用状态（未启用灰 / 就绪绿 / 配置错误红）。 -->
                 <TextBlock Text="{Binding SecOcStatusText}" VerticalAlignment="Center" Margin="4,0"
                            Foreground="{Binding SecOcStatusBrush}"

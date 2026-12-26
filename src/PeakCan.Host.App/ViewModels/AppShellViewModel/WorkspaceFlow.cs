@@ -18,7 +18,9 @@ public enum WorkspaceCommandKind
 /// VM 发给壳的工作区命令意图。<see cref="Path"/> 来自文件对话框或最近列表；
 /// 命令层不写盘、不改身份——是否成功只由协调器结果决定。
 /// </summary>
-public sealed record WorkspaceCommandRequest(WorkspaceCommandKind Kind, string? Path = null);
+public sealed record WorkspaceCommandRequest(
+    WorkspaceCommandKind Kind, string? Path = null,
+    PeakCan.Host.App.Workspace.Wpf.WorkspaceLayoutPreset? Preset = null);
 
 /// <summary>
 /// 工作区切换前的运行时停止入口（Task 14）。集中调用各面板 VM 的公开停止方法；
@@ -61,12 +63,28 @@ public sealed partial class AppShellViewModel
     {
         WorkspacePath = path;
         OnPropertyChanged(nameof(HasWorkspacePath));
+        OnPropertyChanged(nameof(SaveMenuHeader));
     }
 
     // ---- 工作区菜单命令（Task 15）：全部只发意图，不直接执行 IO ----
 
     [RelayCommand]
     private void NewWorkspace() => Request(new(WorkspaceCommandKind.New));
+
+    [RelayCommand]
+    private void NewRealtimeDebugWorkspace()
+        => Request(new(WorkspaceCommandKind.New,
+            Preset: PeakCan.Host.App.Workspace.Wpf.WorkspaceLayoutPreset.RealtimeDebug));
+
+    [RelayCommand]
+    private void NewOfflineReviewWorkspace()
+        => Request(new(WorkspaceCommandKind.New,
+            Preset: PeakCan.Host.App.Workspace.Wpf.WorkspaceLayoutPreset.OfflineReview));
+
+    [RelayCommand]
+    private void NewTestRegressionWorkspace()
+        => Request(new(WorkspaceCommandKind.New,
+            Preset: PeakCan.Host.App.Workspace.Wpf.WorkspaceLayoutPreset.TestRegression));
 
     [RelayCommand]
     private void OpenWorkspace()

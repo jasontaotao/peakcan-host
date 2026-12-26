@@ -238,7 +238,8 @@ public sealed class TraceViewLayoutTests
 
         // 空态一：一帧都没有 —— 只能靠连接通道，没有可在本页执行的逆操作。
         var noData = panels.Single(p => ((string?)p.Attribute("Title"))?.Contains("还没有收到帧") == true);
-        noData.Attribute("ActionCommand").Should().BeNull();
+        ((string?)noData.Attribute("ActionCommand")).Should().Contain("OpenConnectionSettingsCommand",
+            "空态直接给设备设置入口");
         ((string?)noData.Attribute("Description"))!.Should().Contain("连接");
 
         // 空态二：有帧但被过滤条件全部排除 —— 必须给"清除过滤"这条出路。

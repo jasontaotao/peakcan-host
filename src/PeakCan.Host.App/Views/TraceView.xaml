@@ -29,12 +29,12 @@
              批量输入仍在「高级过滤」里（默认折叠）。 -->
         <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="4,4,4,4">
             <Button Content="清空帧" Command="{Binding ClearCommand}" Padding="8,2" Margin="0,0,4,0"
-                    ToolTip="清空已采集的帧 (Ctrl+L)" />
+                    ToolTip="清空已采集的帧 (Ctrl+L)" AutomationProperties.Name="清空帧" />
             <Button Content="导出 CSV" Command="{Binding ExportCsvCommand}" Padding="8,2" Margin="0,0,4,0"
-                    ToolTip="导出当前可见行 (Ctrl+E)" />
-            <Button Content="导出全部" Command="{Binding ExportAllCsvCommand}" Padding="8,2" Margin="0,0,12,0" />
-            <CheckBox Content="暂停" IsChecked="{Binding IsPaused}" VerticalAlignment="Center" Margin="0,0,12,0"
-                      ToolTip="暂停 / 继续采集 (Ctrl+P)" />
+                    ToolTip="导出当前可见行 (Ctrl+E)" AutomationProperties.Name="导出可见帧 CSV" />
+            <Button Content="导出全部" Command="{Binding ExportAllCsvCommand}" Padding="8,2" Margin="0,0,12,0" AutomationProperties.Name="导出全部帧 CSV" />
+            <CheckBox Content="暂停显示" IsChecked="{Binding IsPaused}" VerticalAlignment="Center" Margin="0,0,12,0"
+                      ToolTip="暂停显示：跳过的新行不回填，采集计数与录制继续 (Ctrl+P)"  AutomationProperties.Name="暂停显示" />
             <CheckBox Content="仅错误帧" IsChecked="{Binding ShowErrorsOnly}" VerticalAlignment="Center" Margin="0,0,12,0" />
             <Button Content="清除过滤" Command="{Binding ClearFiltersCommand}" Padding="8,2" Margin="0,0,4,0" />
             <!-- P0-2：清除行右键/条件构建器产生的 ID 排除（不影响其他过滤条件）。 -->
@@ -43,7 +43,7 @@
             <!-- 4e-3：把选中帧构造为证据快照交给 AI；不自动发送。 -->
             <Button Content="在 AI 中分析" Command="{Binding AnalyzeSelectedFrameInAiCommand}"
                     Padding="8,2" Margin="12,0,0,0"
-                    ToolTip="把选中帧交给 AI 分析（先选一行）" />
+                    ToolTip="把选中帧交给 AI 分析（先选一行）" AutomationProperties.Name="在 AI 中分析选中帧" />
         </StackPanel>
 
         <!-- 高级过滤：批量粘贴 ID / PGN 的熟练路径，默认折叠。
@@ -453,6 +453,8 @@
                  所以只给说明不给按钮（连接动作在顶部工具栏）。 -->
             <controls:EmptyStatePanel Title="还没有收到帧"
                                       Description="连接通道后，总线上的报文会实时出现在这里。"
+                                      ActionText="打开连接设置…"
+                                      ActionCommand="{Binding DataContext.OpenConnectionSettingsCommand, RelativeSource={RelativeSource AncestorType=Window}}"
                                       AutomationProperties.Name="空态：还没有收到帧">
                 <controls:EmptyStatePanel.Style>
                     <Style TargetType="controls:EmptyStatePanel">

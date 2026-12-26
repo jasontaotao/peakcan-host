@@ -38,6 +38,7 @@ public sealed partial class ReplayViewModel
             {
                 _startTimestamp = value;
                 OnPropertyChanged();
+                RevokeOutputForPlanChange("时间范围已变化，输出授权已解除");
             }
             _service.StartTimestamp = value;
             RangeFilterError = null;
@@ -64,6 +65,7 @@ public sealed partial class ReplayViewModel
             {
                 _endTimestamp = value;
                 OnPropertyChanged();
+                RevokeOutputForPlanChange("时间范围已变化，输出授权已解除");
             }
             _service.EndTimestamp = value;
             RangeFilterError = null;

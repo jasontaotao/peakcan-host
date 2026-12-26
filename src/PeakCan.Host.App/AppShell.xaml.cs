@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -1328,13 +1329,46 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
         SyncRecordingPanelOpenFromController();
 
         // 7：页面快捷键分派要覆盖右栏/浮动视图；顶部数据来源仍只由主区域更新。
-        shell.SetActivePageView(instanceId);
+        var title = ResolveViewTitleFor(instanceId);
+        var typeId = string.IsNullOrEmpty(instanceId) ? null : _viewController?.ResolveTypeId(instanceId);
+        shell.SetActivePageView(instanceId, title, typeId);
 
         // 右栏：忽略（保留上一个主区域来源），不清空。
         if (instanceId is not null && _viewController?.IsRightPanelView(instanceId) == true) return;
 
         var dataSource = instanceId is null ? null : _viewController?.ResolveDataSource(instanceId);
-        shell.SetActiveViewInstance(instanceId, dataSource);
+        shell.SetActiveViewInstance(instanceId, dataSource, title, ResolveViewDetailFor(instanceId));
+    }
+
+    private string? ResolveViewTitleFor(string? instanceId)
+    {
+        if (string.IsNullOrEmpty(instanceId)) return null;
+        var typeId = _viewController?.ResolveTypeId(instanceId);
+        if (typeId is not null && _viewRegistry is not null
+            && _viewRegistry.TryGet(typeId, out var descriptor) && descriptor is not null)
+            return descriptor.Title;
+        return instanceId;
+    }
+
+    private string? ResolveViewDetailFor(string? instanceId)
+    {
+        if (string.IsNullOrEmpty(instanceId) || DockHost?.GetViewModel(instanceId) is not { } vm)
+            return null;
+        switch (vm)
+        {
+            case UdsLogAnalysisViewModel uds:
+            {
+                var file = string.IsNullOrWhiteSpace(uds.FilePath) ? "未选择文件" : Path.GetFileName(uds.FilePath);
+                var channel = string.IsNullOrWhiteSpace(uds.ChannelText) ? "未选择通道" : uds.ChannelText;
+                return $"{file} · {channel}";
+            }
+            case ReplayViewModel replay:
+                return string.IsNullOrWhiteSpace(replay.LoadedFilePath)
+                    ? null
+                    : Path.GetFileName(replay.LoadedFilePath);
+            default:
+                return null;
+        }
     }
 
     /// <summary>
@@ -1843,7 +1877,7 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
     {
         if (DataContext is not AppShellViewModel shell) return;
         if (_viewController is null) return;
-        if (shell.ActiveViewInstanceId is not { Length: > 0 } instanceId) return;
+        if (shell.FocusedViewInstanceId is not { Length: > 0 } instanceId) return;
 
         bool closed;
         try

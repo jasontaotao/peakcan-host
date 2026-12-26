@@ -59,6 +59,7 @@ public sealed partial class ReplayViewModel
     [RelayCommand(CanExecute = nameof(CanAddLoopRegion))]
     private void AddLoopRegion()
     {
+        RevokeOutputForPlanChange("循环区间已变化");
         var start = _service.StartTimestamp ?? 0.0;
         var end = _service.EndTimestamp ?? start + 1.0;
         if (end <= start) end = start + 1.0;
@@ -86,6 +87,7 @@ public sealed partial class ReplayViewModel
     [RelayCommand(CanExecute = nameof(CanClearLoopRegions))]
     private void ClearLoopRegions()
     {
+        RevokeOutputForPlanChange("循环区间已变化");
         LoopRegions.Clear();
         // v3.9.0 MINOR P1: clearing the regions also clears the
         // service-side active region so playback no longer rewinds.

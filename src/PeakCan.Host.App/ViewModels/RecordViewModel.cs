@@ -54,6 +54,12 @@ public sealed partial class RecordViewModel : ObservableObject, IHostedService, 
     [ObservableProperty]
     private string _status = "";
 
+    private bool _hasRecorded;
+
+    /// <summary>录制状态可见文本：待录 / 录制中 / 已停止。</summary>
+    public string RecordingStateText
+        => IsRecording ? "录制中" : _hasRecorded ? "已停止" : "待录";
+
     public event EventHandler<string>? TraceToEnvironmentRequested;
 
     public RecordViewModel(RecordService record, ILogger<RecordViewModel> logger)
@@ -119,7 +125,9 @@ public sealed partial class RecordViewModel : ObservableObject, IHostedService, 
     internal void PollNow()
     {
         IsRecording = _record.IsRecording;
+        if (IsRecording) _hasRecorded = true;
         FrameCount = _record.FrameCount;
+        OnPropertyChanged(nameof(RecordingStateText));
         OnPropertyChanged(nameof(CanEditRecordingSettings));
         OpenTraceToEnvironmentCommand.NotifyCanExecuteChanged();
         BrowseCommand.NotifyCanExecuteChanged();
@@ -215,7 +223,9 @@ public sealed partial class RecordViewModel : ObservableObject, IHostedService, 
     private void SyncServiceState()
     {
         IsRecording = _record.IsRecording;
+        if (IsRecording) _hasRecorded = true;
         FrameCount = _record.FrameCount;
+        OnPropertyChanged(nameof(RecordingStateText));
         OnPropertyChanged(nameof(CanEditRecordingSettings));
         OpenTraceToEnvironmentCommand.NotifyCanExecuteChanged();
         BrowseCommand.NotifyCanExecuteChanged();

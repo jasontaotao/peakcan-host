@@ -33,6 +33,12 @@ public sealed partial class TransmitViewModel : ObservableObject, IDisposable, M
     [ObservableProperty] private bool _isRunning;
     [ObservableProperty] private bool _isCyclicRunning;
     [ObservableProperty] private long _rateLimitRejectedCount;
+    [ObservableProperty] private bool _isEditorMaximized;
+
+    public string EditorMaximizeLabel => IsEditorMaximized ? "还原布局" : "编辑区占满";
+
+    partial void OnIsEditorMaximizedChanged(bool value)
+        => OnPropertyChanged(nameof(EditorMaximizeLabel));
 
     public bool IsBusy => IsRunning || IsCyclicRunning;
 
@@ -134,7 +140,12 @@ public sealed partial class TransmitViewModel : ObservableObject, IDisposable, M
         row.SetDbcMessage(message);
     }
 
-    partial void OnSelectedRowChanged(TransmitRow? value) => NotifyCommands();
+    partial void OnSelectedRowChanged(TransmitRow? value)
+    {
+        // 没选中行时详情面板隐藏，若仍停在“编辑区占满”用户会看不到还原入口。
+        if (value is null && IsEditorMaximized) IsEditorMaximized = false;
+        NotifyCommands();
+    }
 
     // 没有选中配置时「加载/删除」不可用；名称为空时「保存」不可用——避免点了没反应。
     partial void OnSelectedConfigChanged(SavedTransmitConfig? value) => NotifyCommands();

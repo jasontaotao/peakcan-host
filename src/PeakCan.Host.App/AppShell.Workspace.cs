@@ -348,8 +348,8 @@ public partial class AppShell
             {
                 case WorkspaceCommandKind.New:
                     ApplyOpenResult(
-                        await coordinator.NewAsync(this).ConfigureAwait(true),
-                        "已新建工作区");
+                        await coordinator.NewAsync(this, request.Preset).ConfigureAwait(true),
+                        request.Preset is null ? "已新建工作区" : "已按预设新建工作区");
                     break;
                 case WorkspaceCommandKind.Open:
                 case WorkspaceCommandKind.OpenRecent:

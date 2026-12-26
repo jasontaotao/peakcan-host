@@ -68,6 +68,28 @@ public class StopReportTests
     }
 
     [Fact]
+    public void Counts_Still_Running_And_Kept_Connection_Separately()
+    {
+        var report = new StopReport(
+        [
+            new StopOutcome("ok", "ok", StopStatus.Stopped, null),
+            new StopOutcome("script", "脚本", StopStatus.PartiallyStopped, "仍在收尾", StillRunning: true),
+            new StopOutcome("can", "CAN 采集", StopStatus.PartiallyStopped, "硬件仍连接", KeptConnection: true),
+            new StopOutcome("flash", "刷写", StopStatus.Failed, "中止失败"),
+        ]);
+
+        report.StoppedCount.Should().Be(1);
+        report.StillRunningCount.Should().Be(1);
+        report.KeptConnectionCount.Should().Be(1);
+        report.FailedCount.Should().Be(1);
+        report.HasKeptConnection.Should().BeTrue();
+        report.Summary.Should().Contain("已停止 1 项");
+        report.Summary.Should().Contain("仍在运行");
+        report.Summary.Should().Contain("保留连接");
+        report.Summary.Should().Contain("失败 1 项");
+    }
+
+    [Fact]
     public void All_Three_States_Are_Reported()
     {
         var report = new StopReport(

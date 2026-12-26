@@ -324,7 +324,7 @@ public sealed class EvidenceLocator : IDisposable
         var signalName = string.IsNullOrEmpty(evidence.SignalName)
             ? message.Signals[0].Name
             : evidence.SignalName;
-        var rowKey = new SignalRowKey(channel, message.Name, signalName);
+        var rowKey = new SignalRowKey(channel, message.Name, signalName, evidence.FrameIsExtended);
 
         // 抑制放在 context 的 Publish 出口：写 VM 选中会触发 SignalSelectionPublisher
         // → context.Publish，不抑制就是 A→B→A。

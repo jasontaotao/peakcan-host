@@ -630,6 +630,10 @@ public sealed partial class AppShellViewModel : ObservableObject, IConnectSettin
         // 脚本页的未保存圆点。接线只此一处：TabSpec 不认识 VM，ScriptViewModel
         // 也不认识 TabSpec——两边各自可测，桥由 shell 负责。
         _scriptViewModel.PropertyChanged += OnScriptViewModelPropertyChanged;
+        // 文档路径/通道变化要刷新动态保存菜单标题与顶部主数据源文本。
+        _replayViewModel.PropertyChanged += OnReplayViewModelPropertyChanged;
+        if (_udsViewModel.LogAnalysis is { } logAnalysis)
+            logAnalysis.PropertyChanged += OnUdsLogAnalysisPropertyChanged;
 
         // 3b：全局测量协调器接线（Task 10）。放在构造末尾——命令与状态文字
         // 依赖前面所有字段就位；null 时命令保持置灰（见 MeasurementFlow.cs）。
@@ -639,9 +643,30 @@ public sealed partial class AppShellViewModel : ObservableObject, IConnectSettin
     private void OnScriptViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         // 只关心脏状态；编辑器每敲一个字都会发 ScriptText，不必跟着写 TabSpec。
+        if (e.PropertyName == nameof(ScriptViewModel.CurrentFilePath))
+        {
+            OnPropertyChanged(nameof(SaveMenuHeader));
+            return;
+        }
         if (e.PropertyName != nameof(ScriptViewModel.HasUnsavedChanges)) return;
         if (ScriptTabIndex >= MainTabs.Count) return;
         MainTabs[ScriptTabIndex].IsDirty = _scriptViewModel.HasUnsavedChanges;
+    }
+
+    private void OnReplayViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName != nameof(ReplayViewModel.LoadedFilePath)) return;
+        OnPropertyChanged(nameof(SaveMenuHeader));
+        if (string.Equals(ActiveViewInstanceId, "replay", StringComparison.Ordinal))
+            OnPropertyChanged(nameof(ActiveSourceText));
+    }
+
+    private void OnUdsLogAnalysisPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is not (nameof(PeakCan.Host.App.ViewModels.Uds.UdsLogAnalysisViewModel.FilePath)
+            or nameof(PeakCan.Host.App.ViewModels.Uds.UdsLogAnalysisViewModel.ChannelText))) return;
+        if (string.Equals(ActiveViewInstanceId, "uds.logAnalysis", StringComparison.Ordinal))
+            OnPropertyChanged(nameof(ActiveSourceText));
     }
 
     /// <summary>The window-lifecycle host backing the ShowUds /

@@ -90,6 +90,23 @@ public sealed class AppShellMenuLayoutTests
     }
 
     [Fact]
+    public void File_Menu_Separates_SaveWorkspace_And_ExportData()
+    {
+        var file = LoadAppShellXaml()
+            .Descendants(P + "MenuItem")
+            .Single(m => (string?)m.Attribute("Header") == "文件(_F)");
+
+        var commands = file.Descendants(P + "MenuItem")
+            .Select(m => (string?)m.Attribute("Command") ?? "")
+            .ToList();
+        commands.Should().Contain("{Binding SaveWorkspaceCommand}");
+        commands.Should().Contain("{Binding ExportCurrentDataCommand}");
+        file.Descendants(P + "MenuItem")
+            .Any(m => (string?)m.Attribute("Header") == "{Binding SaveMenuHeader}")
+            .Should().BeTrue("保存菜单项应动态显示当前目标名");
+    }
+
+    [Fact]
     public void View_Menu_Binding_Paths_Resolve_On_The_Types_They_Bind()
     {
         // WPF 绑定失败是静默的：属性改名或路径拼错时菜单会变空/点击无效而没有任何异常。

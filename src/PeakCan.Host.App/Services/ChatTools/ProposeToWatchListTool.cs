@@ -55,7 +55,7 @@ public sealed class ProposeToWatchListTool : ChatToolBase
 
         var toAdd = new List<WatchedSignalRow>();
         // 同一次调用内的判重集合：模型可能重复传同一个键，或同时用裸键/合并键。
-        var pending = new List<(uint Id, string Msg, string Sig, string? Src, ChannelId? Channel)>();
+        var pending = new List<(uint Id, string Msg, string Sig, string? Src, ChannelId? Channel, bool IsExtended)>();
         var skipped = new JsonArray();
 
         foreach (var keyRef in refs)
@@ -68,6 +68,7 @@ public sealed class ProposeToWatchListTool : ChatToolBase
 
             var canIdHex = SignalKeyResolver.FormatBareId(msg.Id);
             var numericId = msg.Id & 0x7FFFFFFFu;
+            var isExtended = SignalKeyResolver.IsExtended(msg.Id);
             var channels = FindChannelsForMessage(_context, msg.Id, sourceId);
             IReadOnlyList<ChannelId?> targets = channels.Count == 0
                 ? new ChannelId?[] { null }
@@ -76,15 +77,16 @@ public sealed class ProposeToWatchListTool : ChatToolBase
             var addedAny = false;
             foreach (var target in targets)
             {
-                if (pending.Any(p => SameRow(p, numericId, msg.Name, sig.Name, sourceId, target))
+                if (pending.Any(p => SameRow(p, numericId, msg.Name, sig.Name, sourceId, target, isExtended))
                     || _context.WatchedSignals.Any(r =>
-                        RowMatches(r, numericId, msg.Name, sig.Name, sourceId, target)))
+                        RowMatches(r, numericId, msg.Name, sig.Name, sourceId, target, isExtended)))
                 {
                     continue;
                 }
-                pending.Add((numericId, msg.Name, sig.Name, sourceId, target));
+                pending.Add((numericId, msg.Name, sig.Name, sourceId, target, isExtended));
                 toAdd.Add(new WatchedSignalRow(
-                    canIdHex, msg.Name, sig.Name, sig.Unit, sourceId, channelId: target));
+                    canIdHex, msg.Name, sig.Name, sig.Unit, sourceId, channelId: target,
+                    isExtended: isExtended));
                 addedAny = true;
             }
             if (!addedAny)
@@ -115,13 +117,15 @@ public sealed class ProposeToWatchListTool : ChatToolBase
     };
 
     private static bool SameRow(
-        (uint Id, string Msg, string Sig, string? Src, ChannelId? Channel) p,
-        uint id, string messageName, string signalName, string? sourceId, ChannelId? channel)
+        (uint Id, string Msg, string Sig, string? Src, ChannelId? Channel, bool IsExtended) p,
+        uint id, string messageName, string signalName, string? sourceId, ChannelId? channel,
+        bool isExtended)
         => p.Id == id
            && string.Equals(p.Msg, messageName, StringComparison.Ordinal)
            && string.Equals(p.Sig, signalName, StringComparison.Ordinal)
            && string.Equals(p.Src, sourceId, StringComparison.Ordinal)
-           && p.Channel == channel;
+           && p.Channel == channel
+           && p.IsExtended == isExtended;
 
     /// <summary>
     /// 判重按数值 ID 比较：行的 <c>CanIdHex</c> 由 UI 路径（X3 补零）或
@@ -129,13 +133,16 @@ public sealed class ProposeToWatchListTool : ChatToolBase
     /// </summary>
     private static bool RowMatches(
         WatchedSignalRow row, uint numericId, string messageName, string signalName,
-        string? sourceId, ChannelId? channel)
+        string? sourceId, ChannelId? channel, bool isExtended)
     {
         if (row.IsPlaceholder) return false;
         if (!string.Equals(row.MessageName, messageName, StringComparison.Ordinal)) return false;
         if (!string.Equals(row.SignalName, signalName, StringComparison.Ordinal)) return false;
         if (!string.Equals(row.SourceId, sourceId, StringComparison.Ordinal)) return false;
         if (row.Channel != channel) return false;
+        // 旧行格式未知（null）仍按兼容行处理，避免旧会话重加同一信号产生重复行；
+        // 已知格式不同则必须视为两行（标准/扩展同数值 ID）。
+        if (row.IsExtended is { } known && known != isExtended) return false;
         return FindRelatedSignalsTool.TryParseCanId(row.CanIdHex, out var rowId)
                && (rowId & 0x7FFFFFFFu) == numericId;
     }

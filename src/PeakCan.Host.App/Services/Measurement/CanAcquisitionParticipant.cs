@@ -57,7 +57,7 @@ internal sealed class CanAcquisitionParticipant : IMeasurementParticipant
         _router.CloseAcquisition();
         return Task.FromResult(residual
             ? new StopOutcome(ParticipantId, DisplayName, StopStatus.PartiallyStopped,
-                "应用采集已停止，硬件仍连接并接收")
+                "应用采集已停止，硬件仍连接并接收", KeptConnection: true)
             : new StopOutcome(ParticipantId, DisplayName, StopStatus.Stopped, null));
     }
 

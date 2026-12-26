@@ -16,7 +16,13 @@ public enum StopStatus
 /// <param name="DisplayName">给用户看的名字。</param>
 /// <param name="Status">三态。</param>
 /// <param name="Detail">残余说明或失败原因；无则 null。</param>
-public sealed record StopOutcome(string ParticipantId, string DisplayName, StopStatus Status, string? Detail);
+public sealed record StopOutcome(
+    string ParticipantId,
+    string DisplayName,
+    StopStatus Status,
+    string? Detail,
+    bool StillRunning = false,
+    bool KeptConnection = false);
 
 /// <summary>单个参与者的启动结果。</summary>
 public sealed record StartOutcome(string ParticipantId, string DisplayName, bool Succeeded, string? Detail);

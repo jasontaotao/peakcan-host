@@ -54,24 +54,36 @@
     </UserControl.Resources>
 
     <DockPanel Margin="8">
+        <!-- 离线只读视图头部：来源类型 + 文件名 + 通道；顶部栏只负责设备/全局任务。 -->
+        <TextBlock DockPanel.Dock="Top"
+                   Text="{Binding OfflineHeaderText}"
+                   FontWeight="SemiBold"
+                   Margin="0,0,0,6"
+                   AutomationProperties.Name="UDS 日志数据来源"/>
         <!-- ═══ 工具栏：一行放完。地址/筛选原本各占一整行，把表格挤到窗口下半部。 ═══ -->
         <DockPanel DockPanel.Dock="Top">
             <StackPanel Orientation="Horizontal" DockPanel.Dock="Left">
-                <Button Content="打开 ASC/BLF" Command="{Binding OpenLogCommand}" Padding="6,2"/>
+                <Button Content="打开 ASC/BLF" Command="{Binding OpenLogCommand}" Padding="6,2" AutomationProperties.Name="打开 ASC 或 BLF 日志" />
                 <!-- 离线页的 ODX 入口：旧窗口在日志分析页保留了它（只影响下一次分析）。 -->
-                <Button Content="加载 ODX…" Command="{Binding LoadOdxCommand}" Padding="6,2" Margin="8,0,0,0"/>
-                <Button Content="重新分析" Command="{Binding AnalyzeCommand}" Padding="6,2" Margin="8,0,0,0"/>
-                <Button Content="取消" Command="{Binding CancelCommand}" Padding="6,2" Margin="8,0,0,0"/>
-                <Button Content="导出报告" Command="{Binding ExportCommand}" Padding="6,2" Margin="8,0,0,0"/>
+                <Button Content="加载 ODX…" Command="{Binding LoadOdxCommand}" Padding="6,2" Margin="8,0,0,0" AutomationProperties.Name="加载 ODX" />
+                <Button Content="重新分析" Command="{Binding AnalyzeCommand}" Padding="6,2" Margin="8,0,0,0" AutomationProperties.Name="重新分析" />
+                <Button Content="取消" Command="{Binding CancelCommand}" Padding="6,2" Margin="8,0,0,0" AutomationProperties.Name="取消分析" />
+                <Button Content="导出报告" Command="{Binding ExportCommand}" Padding="6,2" Margin="8,0,0,0" AutomationProperties.Name="导出报告" />
                 <Button Content="在 AI 中解读选中事务" Command="{Binding InterpretSelectedCommand}"
-                        Padding="6,2" Margin="8,0,0,0"/>
+                        Padding="6,2" Margin="8,0,0,0" AutomationProperties.Name="在 AI 中解读选中事务" />
+                <Button Content="{Binding DetailsOrientationAction}"
+                        Command="{Binding ToggleDetailsOrientationCommand}"
+                        Padding="6,2" Margin="8,0,0,0"
+                        AutomationProperties.Name="切换事务详情方向"/>
             </StackPanel>
             <TextBlock Text="{Binding Status}" Margin="12,0,0,0" VerticalAlignment="Center"
                        TextTrimming="CharacterEllipsis"/>
         </DockPanel>
 
-        <!-- 地址 + 筛选：压成一行。地址改了要重新分析，所以和分析按钮同区。 -->
-        <DockPanel DockPanel.Dock="Top" Margin="0,6,0,0">
+        <!-- 地址 + 筛选：低频参数默认折叠，展开后压成一行。 -->
+        <Expander DockPanel.Dock="Top" Header="地址与筛选（低频参数）"
+                  IsExpanded="False" Margin="0,6,0,0">
+        <DockPanel Margin="0,4,0,0">
             <StackPanel Orientation="Horizontal" DockPanel.Dock="Left">
                 <TextBlock Text="通道" VerticalAlignment="Center"/>
                 <!-- 可编辑下拉：选项来自加载后统计到的实际通道，也允许手动输入。 -->
@@ -128,6 +140,7 @@
                            Foreground="{StaticResource TextSecondary}"/>
             </StackPanel>
         </DockPanel>
+        </Expander>
 
         <!-- 零事务且通道明显选错：点名数据实际所在的通道，并给一键切换。
              不自动改用户输入——切错总线比不切更难发现。 -->
@@ -263,7 +276,12 @@
              左：事务表。右：选中事务详情 / 报告统计两个 Tab。
              改前右栏是一根长滚动条，报告统计和事务详情混在一起——
              点一条事务要滚过 5 个无关区块才看得到详情。 -->
-        <Grid Margin="0,6,0,0">
+        <Grid x:Name="MainDetailGrid" Margin="0,6,0,0">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="0"/>
+                <RowDefinition Height="0"/>
+            </Grid.RowDefinitions>
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" MinWidth="320"/>
                 <ColumnDefinition Width="Auto"/>
@@ -316,14 +334,15 @@
                 </DataGrid.Columns>
             </DataGrid>
 
-            <GridSplitter Grid.Column="1" Width="5" HorizontalAlignment="Center"
+            <GridSplitter x:Name="DetailSplitter" Grid.Column="1" Grid.RowSpan="3"
+                          Width="5" HorizontalAlignment="Center"
                           VerticalAlignment="Stretch" ResizeBehavior="PreviousAndNext"
                           Background="{StaticResource Divider}"
                           ShowsPreview="True"/>
 
             <!-- 右栏：两个 Tab，各自独立滚动。
                  不再套外层 ScrollViewer——那会让 DataGrid 失去虚拟化。 -->
-            <TabControl Grid.Column="2" Margin="4,0,0,0" BorderThickness="1"
+            <TabControl x:Name="DetailsTabs" Grid.Column="2" Grid.RowSpan="3" Margin="4,0,0,0" BorderThickness="1"
                         BorderBrush="{StaticResource Border}">
                 <TabItem Header="选中事务">
                     <Grid>

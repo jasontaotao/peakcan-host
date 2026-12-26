@@ -161,6 +161,10 @@ public sealed class GlobalMeasurementCoordinator
                     outcomes.Add(new StopOutcome(p.ParticipantId, p.DisplayName, StopStatus.Failed, ex.Message));
                 }
             }
+
+            // §6.3：已在途写入按领域规则完成后，再更新最终状态。
+            if (_writeGate is not null)
+                await _writeGate.WaitForInFlightAsync(ct).ConfigureAwait(true);
         }
         catch (OperationCanceledException)
         {

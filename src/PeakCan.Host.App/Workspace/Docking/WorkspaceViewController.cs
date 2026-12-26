@@ -189,21 +189,16 @@ public sealed class WorkspaceViewController
     /// </summary>
     public ViewDataSource? ResolveDataSource(string instanceId)
     {
-        // 未知视图占位没有数据来源：顶部必须显示「—」，不得当成实时。
+        // 未知视图占位没有数据来源：顶部必须显示「未选择」，不得当成实时。
         if (_workspaceOnly.ContainsKey(instanceId)) return ViewDataSource.Unknown;
 
         var typeId = ResolveTypeId(instanceId);
         if (typeId is null) return null;
 
-        // 本批规则刻意最小：只有 replay 是回放，traceviewer 是离线只读，其余一律实时。
-        // 数据来源由视图类型决定，不由运行时状态决定——所以这里没有事件、
-        // 没有 IViewDataSourceProvider。造一个没人触发的事件等于给 3a-2 造假扩展点。
         return typeId switch
         {
             "replay" => ViewDataSource.Replay,
-            // 离线 ASC/BLF 分析，零总线写；顶部必须显示「离线只读」，
-            // 不能沿用「除 replay 外一律实时」的规则。
-            "traceviewer" => ViewDataSource.OfflineReadOnly,
+            "traceviewer" or "uds.logAnalysis" => ViewDataSource.OfflineReadOnly,
             _ => ViewDataSource.Realtime,
         };
     }

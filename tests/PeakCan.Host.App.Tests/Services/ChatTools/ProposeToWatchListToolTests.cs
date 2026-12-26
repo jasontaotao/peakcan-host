@@ -61,7 +61,7 @@ public class ProposeToWatchListToolTests
     public async Task Skips_Already_Watched()
     {
         var ctx = new FakeChatToolContext { CurrentDbc = ChatToolTestDbc.BuildBmsStatusDbc() };
-        ctx.WatchedSignals.Add(new("0x182", "BMS_Status", "BmsFaultState", "", null));
+        ctx.WatchedSignals.Add(new("0x182", "BMS_Status", "BmsFaultState", "", null, isExtended: false));
         var tool = new ProposeToWatchListTool(ctx, NullLogger<ProposeToWatchListTool>.Instance);
 
         var result = await tool.ExecuteAsync(
@@ -170,7 +170,7 @@ public class ProposeToWatchListDualFormatTests
     public async Task Same_Format_Already_Watched_Is_Still_Duplicate()
     {
         var ctx = new FakeChatToolContext { CurrentDbc = ChatToolTestDbc.BuildDualFormatDbc() };
-        ctx.WatchedSignals.Add(new("0x100", "ExtMsg", "Foo", "", null));
+        ctx.WatchedSignals.Add(new("0x100", "ExtMsg", "Foo", "", null, isExtended: true));
         var tool = new ProposeToWatchListTool(ctx, NullLogger<ProposeToWatchListTool>.Instance);
 
         var result = await tool.ExecuteAsync(
@@ -238,6 +238,19 @@ public class ProposeToWatchListDedupeTests
     }
 
     [Fact]
+    public async Task Added_Row_Carries_Resolved_Message_Format()
+    {
+        var ctx = new FakeChatToolContext { CurrentDbc = ChatToolTestDbc.BuildDualFormatDbc() };
+        var tool = new ProposeToWatchListTool(ctx, NullLogger<ProposeToWatchListTool>.Instance);
+
+        await tool.ExecuteAsync("""{"signal_keys":["0x80000100.Foo"]}""", CancellationToken.None);
+
+        ctx.AddedRows.Should().ContainSingle();
+        ctx.AddedRows[0].MessageName.Should().Be("ExtMsg");
+        ctx.AddedRows[0].IsExtended.Should().BeTrue("工具创建的监视行也必须带帧格式身份");
+    }
+
+    [Fact]
     public async Task Padded_CanIdHex_Row_Is_Recognized_As_Duplicate()
     {
         // UI 路径（FormatCanIdHex 的 X3）把报文 0x10 写成 "0x010"；
@@ -248,7 +261,7 @@ BO_ 16 LowMsg: 8 ECU
  SG_ Foo : 0|8@1+ (1,0) [0|255] "" ECU
 """).Value!;
         var ctx = new FakeChatToolContext { CurrentDbc = doc };
-        ctx.WatchedSignals.Add(new("0x010", "LowMsg", "Foo", "", null));
+        ctx.WatchedSignals.Add(new("0x010", "LowMsg", "Foo", "", null, isExtended: false));
         var tool = new ProposeToWatchListTool(ctx, NullLogger<ProposeToWatchListTool>.Instance);
 
         var result = await tool.ExecuteAsync(

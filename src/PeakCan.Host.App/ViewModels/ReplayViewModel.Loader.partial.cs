@@ -87,6 +87,7 @@ public sealed partial class ReplayViewModel
     {
         try
         {
+            RevokeOutputForPlanChange("加载新文件，输出授权已解除");
             ErrorMessage = null;
             // v3.51.0 MINOR T4 (UI 接入): filter 现在同时列出 .asc + .blf。
             // 后端 ReplayService.LoadAsync 在 T3 已分派 .blf → BlfParser / .asc → AscParser,
@@ -159,6 +160,7 @@ public sealed partial class ReplayViewModel
     public async Task<IReadOnlyList<string>> OpenSessionAsync(string? path)
     {
         if (string.IsNullOrEmpty(path)) return Array.Empty<string>();
+        RevokeOutputForPlanChange("加载回放会话，输出授权已解除");
         var dto = await Task.Run(() => _library.Load(path)).ConfigureAwait(true);
         if (dto is null) return Array.Empty<string>();
 

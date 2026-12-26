@@ -160,6 +160,7 @@ public sealed partial class TraceSessionService : ObservableObject, ITraceSessio
                 Unit = r.Unit, SourceId = r.SourceId, Alias = r.Alias,
                 Kind = r.IsMessage ? BundleWatchedSignalDto.KindMessage : null,
                 Channel = r.Channel?.Handle,
+                IsExtended = r.IsExtended,
             }).ToList();
         dto.Groups = SignalGroups
             .Select(g => new BundleGroupDto
@@ -278,7 +279,8 @@ public sealed partial class TraceSessionService : ObservableObject, ITraceSessio
                 var row = new WatchedSignalRow(
                     w.CanIdHex, w.MessageName, w.SignalName, w.Unit, w.SourceId,
                     kind: ParseWatchRowKind(w.Kind),
-                    channelId: w.Channel is { } h ? new ChannelId((ushort)h) : (ChannelId?)null);
+                    channelId: w.Channel is { } h ? new ChannelId((ushort)h) : (ChannelId?)null,
+                    isExtended: w.IsExtended);
                 if (!string.IsNullOrEmpty(w.Alias))
                     row.Alias = w.Alias;
                 WatchedSignals.Add(row);
@@ -391,7 +393,8 @@ public sealed partial class TraceSessionService : ObservableObject, ITraceSessio
                 var row = new WatchedSignalRow(
                     w.CanIdHex, w.MessageName, w.SignalName, w.Unit, w.SourceId,
                     kind: ParseWatchRowKind(w.Kind),
-                    channelId: w.Channel is { } h ? new ChannelId((ushort)h) : (ChannelId?)null)
+                    channelId: w.Channel is { } h ? new ChannelId((ushort)h) : (ChannelId?)null,
+                    isExtended: w.IsExtended)
                 { Alias = w.Alias };
                 staging.WatchedSignals.Add(row);
             }

@@ -310,14 +310,25 @@ public sealed partial class TraceViewModel
     [ObservableProperty]
     private string _locateFailureText = "";
 
+    /// <summary>暂停显示期间被跳过、且不会回填的行数。</summary>
+    [ObservableProperty]
+    private long _pausedSkippedCount;
+
+    partial void OnIsPausedChanged(bool value) => UpdateStatusText();
+
     private void UpdateStatusText()
     {
         // 排除集合是隐藏状态：在状态栏显式给出数量，避免"行莫名消失"不可解释。
         var excludedSuffix = _excludedIds.Count == 0
             ? ""
             : $"｜已排除 {_excludedIds.Count} 个 ID";
+        var pauseSuffix = IsPaused
+            ? $"｜暂停显示中：已跳过 {PausedSkippedCount} 帧（不回填，采集计数与录制继续）"
+            : PausedSkippedCount > 0
+                ? $"｜暂停显示期间跳过 {PausedSkippedCount} 帧（不回填）"
+                : "";
         StatusText =
-            $"显示 {EntriesView.Count} / 共 {Entries.Count}（上限 {MaxRows}）｜总收 {TotalFrameCount}{excludedSuffix}";
+            $"显示 {EntriesView.Count} / 共 {Entries.Count}（上限 {MaxRows}）｜总收 {TotalFrameCount}{excludedSuffix}{pauseSuffix}";
 
         // 空态判据走同一汇合点（每次入列/过滤/清空都会经过这里）。
         NotifyEmptyStateChanged();

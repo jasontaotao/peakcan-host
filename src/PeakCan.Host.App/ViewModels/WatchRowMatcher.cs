@@ -80,9 +80,10 @@ internal static class WatchRowMatcher
         return new WatchRowMatch(null, names);
     }
 
-    /// <summary>true/false = DBC 确认的格式；null = 查不到（DBC 未加载或报文已删）。</summary>
+    /// <summary>true/false = 行或 DBC 确认的格式；null = 查不到（旧行且 DBC 未加载/报文已删）。</summary>
     private static bool? IsExtendedRow(DbcDocument? dbc, WatchedSignalRow row)
     {
+        if (row.IsExtended is { } known) return known;
         var msg = SignalKeyResolver.FindMessageForRow(dbc, row.CanIdHex, row.MessageName);
         return msg is null ? null : SignalKeyResolver.IsExtended(msg.Id);
     }

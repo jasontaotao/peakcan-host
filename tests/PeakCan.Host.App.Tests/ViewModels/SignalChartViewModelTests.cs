@@ -382,8 +382,8 @@ public class SignalChartViewModelTests
     public void Two_Channels_Same_Signal_Are_Independent_Series()
     {
         var vm = new SignalChartViewModel();
-        var a = new SignalRowKey(new ChannelId(0x51), "M1", "Speed");
-        var b = new SignalRowKey(new ChannelId(0x52), "M1", "Speed");
+        var a = new SignalRowKey(new ChannelId(0x51), "M1", "Speed", false);
+        var b = new SignalRowKey(new ChannelId(0x52), "M1", "Speed", false);
 
         vm.AddSignal(a, "Speed (USB1)");
         vm.AddSignal(b, "Speed (USB2)");
@@ -401,8 +401,8 @@ public class SignalChartViewModelTests
     public void ExportToCsv_Writes_One_Column_Per_Channel_Series()
     {
         var vm = new SignalChartViewModel();
-        var a = new SignalRowKey(new ChannelId(0x51), "M1", "Speed");
-        var b = new SignalRowKey(new ChannelId(0x52), "M1", "Speed");
+        var a = new SignalRowKey(new ChannelId(0x51), "M1", "Speed", false);
+        var b = new SignalRowKey(new ChannelId(0x52), "M1", "Speed", false);
         vm.AddSignal(a, "Speed (USB1)");
         vm.AddSignal(b, "Speed (USB2)");
         vm.AppendSample(a, 16, 1_000_000UL);

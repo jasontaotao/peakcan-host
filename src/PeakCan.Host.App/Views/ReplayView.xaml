@@ -76,11 +76,11 @@
         <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="0,0,0,10">
             <Button Content="打开…" Command="{Binding OpenCommand}" Margin="0,0,5,0"
                     IsEnabled="{Binding IsNotLoaded}"
-                    ToolTip="加载 CAN 追踪文件 (.asc 或 .blf)"/>
+                    ToolTip="加载 CAN 追踪文件 (.asc 或 .blf)" AutomationProperties.Name="打开回放文件" />
             <Button Content="保存会话…" Command="{Binding SaveCommand}" Padding="6,2" Margin="0,0,5,0"
-                    IsEnabled="{Binding IsLoaded}"/>
+                    IsEnabled="{Binding IsLoaded}" AutomationProperties.Name="保存回放会话" />
             <Button Content="打开会话…" Command="{Binding OpenSessionCommand}" Padding="6,2" Margin="0,0,5,0"
-                    IsEnabled="{Binding IsNotLoaded}"/>
+                    IsEnabled="{Binding IsNotLoaded}" AutomationProperties.Name="打开回放会话" />
             <Button Content="最近打开" Click="OnOpenRecentClick" Padding="6,2" Margin="0,0,5,0"
                     IsEnabled="{Binding IsNotLoaded}"/>
             <TextBlock Text="{Binding LoadedFilePath}" VerticalAlignment="Center" Margin="5,0,10,0"/>
@@ -88,11 +88,11 @@
 
         <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,0,0,10">
             <Button Content="播放" Command="{Binding PlayCommand}" Margin="0,0,5,0"
-                    IsEnabled="{Binding IsLoaded}"/>
+                    IsEnabled="{Binding IsLoaded}" AutomationProperties.Name="播放回放" />
             <Button Content="暂停" Command="{Binding PauseCommand}" Margin="0,0,5,0"
-                    IsEnabled="{Binding IsLoaded}"/>
+                    IsEnabled="{Binding IsLoaded}" AutomationProperties.Name="暂停回放" />
             <Button Content="停止" Command="{Binding StopCommand}" Margin="0,0,5,0"
-                    IsEnabled="{Binding IsLoaded}"/>
+                    IsEnabled="{Binding IsLoaded}" AutomationProperties.Name="停止回放" />
             <!-- v3.8.0 MINOR chunk 9: frame-step buttons. v3.8.1 PATCH:
                  IsEnabled bound to <Cmd>.CanExecute (CommunityToolkit.Mvvm
                  source-generated bool property on IRelayCommand) so the
@@ -103,11 +103,11 @@
             <Button Content="|◀" Command="{Binding PrevFrameCommand}" Margin="0,0,5,0"
                     ToolTip="上一帧 (Ctrl+←)"
                     IsEnabled="{Binding PrevFrameCommand.CanExecute, Mode=OneWay}"
-                    Padding="6,2"/>
+                    Padding="6,2" AutomationProperties.Name="上一帧" />
             <Button Command="{Binding NextFrameCommand}" Margin="0,0,5,0"
                     ToolTip="下一帧 (Ctrl+→)"
                     IsEnabled="{Binding NextFrameCommand.CanExecute, Mode=OneWay}"
-                    Padding="6,2">
+                    Padding="6,2" AutomationProperties.Name="下一帧">
                 <StackPanel Orientation="Horizontal">
                     <TextBlock Text="{x:Static icons:FluentIconGlyphs.Play}"
                                FontFamily="Segoe Fluent Icons" Margin="0,0,3,0" />
@@ -118,19 +118,34 @@
             <Button Content="+ Bookmark" Command="{Binding AddBookmarkCommand}" Margin="0,0,5,0"
                     ToolTip="在当前位置加书签 (Ctrl+B)"
                     IsEnabled="{Binding AddBookmarkCommand.CanExecute, Mode=OneWay}"
-                    Padding="6,2"/>
+                    Padding="6,2" AutomationProperties.Name="添加书签" />
             <Button Content="+ Loop region" Command="{Binding AddLoopRegionCommand}" Margin="0,0,5,0"
                     ToolTip="用当前起止边界加循环区间"
                     IsEnabled="{Binding AddLoopRegionCommand.CanExecute, Mode=OneWay}"
-                    Padding="6,2"/>
+                    Padding="6,2" AutomationProperties.Name="添加循环区间" />
             <Button Content="清除区间" Command="{Binding ClearLoopRegionsCommand}" Margin="0,0,5,0"
                     IsEnabled="{Binding ClearLoopRegionsCommand.CanExecute, Mode=OneWay}"
-                    Padding="6,2"/>
+                    Padding="6,2" AutomationProperties.Name="清除循环区间" />
             <TextBlock Text="{Binding CurrentTimestamp, StringFormat='{}{0:F2} s'}"
                        VerticalAlignment="Center" Margin="10,0,5,0"/>
             <TextBlock Text="/" VerticalAlignment="Center" Margin="0,0,5,0"/>
             <TextBlock Text="{Binding TotalDuration, StringFormat='{}{0:F2} s'}"
                        VerticalAlignment="Center"/>
+            <Separator Margin="8,0,8,0"/>
+            <TextBlock Text="{Binding OutputModeText}"
+                       VerticalAlignment="Center"
+                       FontWeight="SemiBold"
+                       AutomationProperties.Name="回放输出模式"/>
+            <Button Content="输出到总线…"
+                    Command="{Binding OpenOutputSetupCommand}"
+                    Margin="6,0,0,0"
+                    IsEnabled="{Binding IsLoaded}"
+                    AutomationProperties.Name="输出到总线…"/>
+            <Button Content="仅预览"
+                    Command="{Binding CancelBusOutputCommand}"
+                    Margin="6,0,0,0"
+                    IsEnabled="{Binding IsBusOutputActive}"
+                    AutomationProperties.Name="切回仅预览"/>
         </StackPanel>
 
         <Grid Grid.Row="2" Margin="0,0,0,10">
@@ -269,10 +284,76 @@
                        TextWrapping="Wrap"/>
         </StackPanel>
 
-        <TextBlock Grid.Row="5"
-                   Text="{Binding ErrorMessage}"
-                   Foreground="{StaticResource Error}"
-                   Visibility="{Binding ErrorMessage, Converter={StaticResource NullToVisibilityConverter}}"/>
+        <StackPanel Grid.Row="5">
+            <TextBlock Text="{Binding ErrorMessage}"
+                       Foreground="{StaticResource Error}"
+                       Visibility="{Binding ErrorMessage, Converter={StaticResource NullToVisibilityConverter}}"
+                       TextWrapping="Wrap"/>
+
+            <Border Margin="0,8,0,0"
+                    Padding="8"
+                    BorderBrush="{StaticResource BorderSubtle}"
+                    BorderThickness="1"
+                    CornerRadius="3">
+                <Border.Style>
+                    <Style TargetType="Border">
+                        <Setter Property="Visibility" Value="Collapsed"/>
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding IsOutputPanelOpen}" Value="True">
+                                <Setter Property="Visibility" Value="Visible"/>
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </Border.Style>
+                <StackPanel>
+                    <TextBlock Text="输出到总线 — 源通道到目标通道映射"
+                               FontWeight="Bold"
+                               Margin="0,0,0,4"/>
+                    <TextBlock Text="{Binding OutputSummaryText}"
+                               Margin="0,0,0,4"/>
+                    <ItemsControl ItemsSource="{Binding OutputMappingRows}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Grid Margin="0,2">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="160"/>
+                                        <ColumnDefinition Width="80"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0"
+                                               Text="{Binding SourceLabel}"
+                                               VerticalAlignment="Center"/>
+                                    <TextBlock Grid.Column="1"
+                                               Text="{Binding FrameCount, StringFormat={}{0} 帧}"
+                                               VerticalAlignment="Center"/>
+                                    <ComboBox Grid.Column="2"
+                                              ItemsSource="{Binding DataContext.OutputTargets, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                              DisplayMemberPath="DisplayName"
+                                              SelectedItem="{Binding Target, Mode=TwoWay}"
+                                              MinWidth="180"/>
+                                </Grid>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <TextBlock Text="{Binding OutputValidationMessage}"
+                               Foreground="{StaticResource Error}"
+                               Margin="0,4,0,0"
+                               TextWrapping="Wrap"/>
+                    <TextBlock Text="{Binding OutputErrorMessage}"
+                               Foreground="{StaticResource Error}"
+                               Margin="0,2,0,0"
+                               TextWrapping="Wrap"/>
+                    <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                        <Button Content="确认输出映射"
+                                Command="{Binding ConfirmBusOutputCommand}"
+                                IsEnabled="{Binding CanConfirmBusOutput}"/>
+                        <Button Content="取消"
+                                Command="{Binding CancelBusOutputCommand}"
+                                Margin="8,0,0,0"/>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+        </StackPanel>
 
         <!-- v3.8.0 MINOR chunk 9: Bookmarks + Loop Regions panels.
              Single row at the bottom; two ListBoxes side-by-side.

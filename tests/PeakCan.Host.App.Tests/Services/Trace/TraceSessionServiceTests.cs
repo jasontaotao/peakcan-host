@@ -756,6 +756,62 @@ public sealed class TraceSessionServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task BuildSnapshot_Persists_Watch_FrameFormat()
+    {
+        var registry = Substitute.For<ITraceSessionRegistry>();
+        registry.Sources.Returns(new List<TraceSource>());
+        var (library, _) = NewLibrary();
+        var sut = MakeService(registry, library);
+        sut.WatchedSignals.Add(new WatchedSignalRow(
+            "0x100", "ExtMsg", "SigA", "", "s1", isExtended: true));
+        sut.WatchedSignals.Add(new WatchedSignalRow(
+            "0x100", "LegacyMsg", "SigA", "", "s1"));
+
+        var dto = sut.BuildSnapshot();
+
+        dto.WatchedSignals.Should().HaveCount(2);
+        dto.WatchedSignals[0].IsExtended.Should().BeTrue("帧格式必须随会话保存");
+        dto.WatchedSignals[1].IsExtended.Should().BeNull("旧未知格式不得伪造成标准或扩展");
+    }
+
+    [Fact]
+    public async Task OpenSessionAsync_Restores_Watch_FrameFormat_And_Old_Bundle_Null()
+    {
+        var realPath = NewTempFile("traceA.asc");
+        File.WriteAllText(realPath, "frames");
+        var (library, bundlePath) = NewLibrary();
+        var registry = Substitute.For<ITraceSessionRegistry>();
+        registry.Sources.Returns(new List<TraceSource>());
+        registry.LoadAsync(realPath).Returns(MakeSource("s1", "traceA", realPath));
+
+        library.Save(new TraceSessionBundleDto
+        {
+            Version = 1,
+            Schema = "tmtrace/v1",
+            Sources = new List<BundleSourceDto>
+            {
+                new() { SourceId = "old1", DisplayName = "traceA", Path = realPath },
+            },
+            WatchedSignals = new List<BundleWatchedSignalDto>
+            {
+                new()
+                {
+                    CanIdHex = "0x100", MessageName = "ExtMsg", SignalName = "SigA",
+                    IsExtended = true,
+                },
+                new() { CanIdHex = "0x100", MessageName = "LegacyMsg", SignalName = "SigA" },
+            },
+        });
+        var sut = MakeService(registry, library);
+
+        await sut.OpenSessionAsync(bundlePath);
+
+        sut.WatchedSignals.Should().HaveCount(2);
+        sut.WatchedSignals[0].IsExtended.Should().BeTrue();
+        sut.WatchedSignals[1].IsExtended.Should().BeNull("旧 bundle 缺格式字段 → 未知格式");
+    }
+
+    [Fact]
     public async Task OpenSessionAsync_Restores_Watch_Channel_And_Old_Bundle_Null()
     {
         var realPath = NewTempFile("traceA.asc");

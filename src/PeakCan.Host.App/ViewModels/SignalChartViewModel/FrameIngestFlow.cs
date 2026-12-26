@@ -22,7 +22,11 @@ public sealed partial class SignalChartViewModel
     /// <param name="timestampMicroseconds">
     /// Frame timestamp in microseconds (monotonic).
     /// </param>
-    public void AppendSample(SignalRowKey signalKey, double physicalValue, ulong timestampMicroseconds)
+    public void AppendSample(
+        SignalRowKey signalKey,
+        double physicalValue,
+        ulong timestampMicroseconds,
+        SignalSampleFrame? frame = null)
     {
         if (!_seriesByKey.ContainsKey(signalKey)) return;
 
@@ -30,7 +34,58 @@ public sealed partial class SignalChartViewModel
         var relativeSeconds = (double)(timestampMicroseconds - _t0.Value) / 1_000_000.0;
 
         // Overwrite: only the latest value per signal survives between ticks.
-        _pendingPoints[signalKey] = (relativeSeconds, physicalValue);
+        _pendingPoints[signalKey] = (relativeSeconds, physicalValue, frame);
+    }
+
+    /// <summary>按 series 与 X 坐标找最近带来源帧身份的样本。</summary>
+    public bool TryGetNearestFrame(SignalRowKey key, double x, out SignalSampleFrame frame)
+    {
+        if (_seriesByKey.TryGetValue(key, out var series)
+            && _framesByKey.TryGetValue(key, out var frames))
+        {
+            var bestIndex = -1;
+            var bestDistance = double.MaxValue;
+            for (var i = 0; i < series.Points.Count && i < frames.Count; i++)
+            {
+                if (frames[i] is null) continue;
+                var distance = Math.Abs(series.Points[i].X - x);
+                if (distance >= bestDistance) continue;
+                bestDistance = distance;
+                bestIndex = i;
+            }
+            if (bestIndex >= 0 && frames[bestIndex] is { } found)
+            {
+                frame = found;
+                return true;
+            }
+        }
+        frame = null!;
+        return false;
+    }
+
+    /// <summary>在所有已绘曲线中找 X 最近的带来源帧身份样本。</summary>
+    public bool TryGetNearestFrame(double x, out SignalRowKey key, out SignalSampleFrame frame)
+    {
+        var found = false;
+        var bestDistance = double.MaxValue;
+        key = default;
+        frame = null!;
+        foreach (var (candidate, series) in _seriesByKey)
+        {
+            if (!_framesByKey.TryGetValue(candidate, out var frames)) continue;
+            var limit = Math.Min(series.Points.Count, frames.Count);
+            for (var i = 0; i < limit; i++)
+            {
+                if (frames[i] is not { } candidateFrame) continue;
+                var distance = Math.Abs(series.Points[i].X - x);
+                if (distance >= bestDistance) continue;
+                bestDistance = distance;
+                key = candidate;
+                frame = candidateFrame;
+                found = true;
+            }
+        }
+        return found;
     }
 
     /// <summary>
@@ -45,20 +100,30 @@ public sealed partial class SignalChartViewModel
         if (_pendingPoints.Count == 0) return;
 
         // Snapshot and clear the buffer.
-        var snapshot = new List<(SignalRowKey key, double x, double y)>(_pendingPoints.Count);
-        foreach (var (key, (x, y)) in _pendingPoints)
-            snapshot.Add((key, x, y));
+        var snapshot = new List<(SignalRowKey key, double x, double y, SignalSampleFrame? frame)>(_pendingPoints.Count);
+        foreach (var (key, (x, y, frame)) in _pendingPoints)
+            snapshot.Add((key, x, y, frame));
         _pendingPoints.Clear();
 
-        foreach (var (key, x, y) in snapshot)
+        foreach (var (key, x, y, frame) in snapshot)
         {
             if (!_seriesByKey.TryGetValue(key, out var series)) continue;
 
             series.Points.Add(new DataPoint(x, y));
+            if (!_framesByKey.TryGetValue(key, out var frames))
+            {
+                frames = new List<SignalSampleFrame?>(series.Points.Count);
+                _framesByKey[key] = frames;
+            }
+            while (frames.Count < series.Points.Count - 1) frames.Add(null);
+            frames.Add(frame);
 
             // Trim oldest points if over cap.
             while (series.Points.Count > MaxPointsPerSeries)
+            {
                 series.Points.RemoveAt(0);
+                if (frames.Count > 0) frames.RemoveAt(0);
+            }
         }
 
         // Auto-scroll X axis to the rolling window.

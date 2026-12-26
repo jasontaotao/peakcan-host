@@ -85,8 +85,8 @@ public sealed class SignalEntry : INotifyPropertyChanged
     /// <summary>来源帧的通道；行身份的一部分（init-only）。</summary>
     public ChannelId Channel { get; init; }
 
-    /// <summary>行身份：通道 + 报文 + 信号。</summary>
-    public SignalRowKey Key => new(Channel, Message, Signal);
+    /// <summary>行身份：通道 + 报文 + 信号 + 帧格式（known standard/extended）。</summary>
+    public SignalRowKey Key => new(Channel, Message, Signal, FrameIsExtended);
 
     /// <summary>通道显示标签（连接名优先，回退 ch{Handle}）；由 DrainPending 在 UI 线程解析。</summary>
     public string ChannelLabel

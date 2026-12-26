@@ -3,6 +3,7 @@ using PeakCan.Host.App.Services.Measurement;
 using PeakCan.Host.App.Tests.Services.Measurement;
 using PeakCan.Host.App.ViewModels;
 using PeakCan.Host.App.Workspace.Context;
+using PeakCan.Host.Infrastructure.Channel;
 using Xunit;
 
 // FakeParticipant 在 PeakCan.Host.App.Tests.Services.Measurement 命名空间，
@@ -41,6 +42,42 @@ public class AppShellViewModelMeasurementTests
         vm.SetActiveViewInstance(null, null);
         vm.MeasurementStatusText.Should().Contain("—",
             "取不到活动视图时显示「—」，不得默认成「实时」");
+    }
+
+    [Fact]
+    public void ActiveSourceText_ShowsNotSelectedWhenNoSource()
+    {
+        var vm = AppShellViewModelTests.NewVm();
+        vm.SetActiveViewInstance(null, null);
+
+        vm.ActiveSourceText.Should().Be("未选择");
+    }
+
+    [Fact]
+    public void ActiveSourceText_IncludesTitleKindAndDetail()
+    {
+        var vm = AppShellViewModelTests.NewVm();
+        vm.SetActiveViewInstance(
+            "uds.logAnalysis", ViewDataSource.OfflineReadOnly, "日志分析", "run.asc · 2");
+
+        vm.ActiveSourceText.Should().Contain("日志分析");
+        vm.ActiveSourceText.Should().Contain("离线只读");
+        vm.ActiveSourceText.Should().Contain("run.asc");
+        vm.ActiveSourceText.Should().Contain("2");
+        vm.MeasurementStatusText.Should().Contain("离线只读");
+    }
+
+    [Fact]
+    public void RightPanelFocus_DoesNotChangeMainSource_ButUpdatesCloseTarget()
+    {
+        var vm = AppShellViewModelTests.NewVm();
+        vm.SetActiveViewInstance("trace", ViewDataSource.Realtime, "追踪", null);
+        vm.SetActivePageView("send", "发送");
+
+        vm.ActiveSourceText.Should().Contain("追踪");
+        vm.FocusedViewInstanceId.Should().Be("send");
+        vm.CloseViewMenuHeader.Should().Contain("发送");
+        vm.CloseViewMenuHeader.Should().NotContain("追踪");
     }
 
     [Fact]
@@ -83,6 +120,20 @@ public class AppShellViewModelMeasurementTests
         raised.Should().Contain(nameof(AppShellViewModel.MeasurementStatusText),
             "参与者增删必须刷新顶部文案，不能只在宏观状态变化时才刷");
         vm.MeasurementStatusText.Should().Contain("周期发送");
+    }
+
+    [Fact]
+    public async Task AcquisitionStop_ShowsAppStoppedHardwareConnected()
+    {
+        var router = new ChannelRouter();
+        var p = new CanAcquisitionParticipant(router);
+        var coordinator = new GlobalMeasurementCoordinator([p], null, null);
+        var vm = AppShellViewModelTests.NewVm(measurementCoordinator: coordinator);
+
+        await vm.StopMeasurementCommand.ExecuteAsync(null);
+
+        vm.MeasurementStatusText.Should().Contain("采集已停，设备仍连接");
+        vm.StatusMessage.Should().Contain("保留连接");
     }
 
     [Fact]

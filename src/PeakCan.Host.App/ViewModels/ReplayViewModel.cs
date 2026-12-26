@@ -5,6 +5,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using PeakCan.Host.App.Services;
 using PeakCan.Host.App.Services.Trace;
 using PeakCan.HIL.Core;
 using PeakCan.Host.Core.Replay;
@@ -77,6 +78,7 @@ public sealed partial class ReplayViewModel : ObservableObject, IDisposable
     // captured value when the VM is constructed outside a SynchronizationContext
     // (e.g. test fixtures); in that path we fall back to direct set.
     private readonly SynchronizationContext? _syncContext;
+    private readonly ReplayOutputSession? _outputSession;
 
     // v3.18.1 PATCH (BLF playback UI freeze fix): throttle the per-frame
     // UI marshal. High-frame-rate BLF (742 frames/s) made OnFrameEmitted
@@ -205,7 +207,8 @@ public sealed partial class ReplayViewModel : ObservableObject, IDisposable
         TraceSessionLibrary library,
         RecentSessionsService recentSessions,
         ILogger<ReplayViewModel>? logger = null,
-        TraceSessionSnapshotBuilder? builder = null)
+        TraceSessionSnapshotBuilder? builder = null,
+        ReplayOutputSession? outputSession = null)
     {
         _service = service ?? throw new ArgumentNullException(nameof(service));
         _fileDialog = fileDialog ?? throw new ArgumentNullException(nameof(fileDialog));
@@ -214,6 +217,7 @@ public sealed partial class ReplayViewModel : ObservableObject, IDisposable
         _library = library ?? throw new ArgumentNullException(nameof(library));
         _recentSessions = recentSessions ?? throw new ArgumentNullException(nameof(recentSessions));
         _logger = logger ?? NullLogger<ReplayViewModel>.Instance;
+        _outputSession = outputSession;
         // v3.11.0 MINOR T2 (H7): default to a builder wrapping the same
         // hasher so existing test ctor calls (no builder arg) keep
         // compiling. Production DI wires a singleton builder; the
@@ -226,6 +230,7 @@ public sealed partial class ReplayViewModel : ObservableObject, IDisposable
         // surface via StatusMessage. 三个事件统一由 AttachServiceEvents
         // 订阅——Task 6 staging swap 用同一个方法保证只订阅一次。
         AttachServiceEvents(_service);
+        AttachOutputSession();
         // v1.5.0 MINOR Task 5: seed Loop from the service so the CheckBox
         // reflects the current state at startup (and after a future
         // LoadAsync that may reset it).
@@ -343,6 +348,7 @@ public sealed partial class ReplayViewModel : ObservableObject, IDisposable
     internal void CommitStaged(ReplayStaging staging)
     {
         ArgumentNullException.ThrowIfNull(staging);
+        RevokeOutputForPlanChange("工作区恢复，输出授权已解除");
         _service.Stop();
         DetachServiceEvents(_service);
         _service = staging.Service;

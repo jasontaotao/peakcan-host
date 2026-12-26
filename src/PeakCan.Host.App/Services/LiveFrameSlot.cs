@@ -23,6 +23,9 @@ public sealed class LiveFrameSlot
     private LiveFramePayload? _latest;
     private long _sequence;
     private readonly ConcurrentDictionary<uint, ChannelId> _lastChannel = new();
+    private long _epoch;
+
+    public long Epoch => Interlocked.Read(ref _epoch);
 
     private static long Pack(ChannelId channel, uint messageId)
         => ((long)messageId << 16) | channel.Handle;
@@ -56,19 +59,18 @@ public sealed class LiveFrameSlot
     /// 目标时才拷贝载荷。不匹配则直接返回，不分配。
     /// </summary>
     public void Publish(ChannelId channel, uint messageId, ReadOnlySpan<byte> data)
+        => Publish(channel, messageId, data, Epoch);
+
+    public void Publish(ChannelId channel, uint messageId, ReadOnlySpan<byte> data, long epoch)
     {
-        if (!_lastChannel.TryGetValue(messageId, out var last) || last != channel)
-            _lastChannel[messageId] = channel;
-
         var key = Pack(channel, messageId);
-        if (key != Volatile.Read(ref _targetKey)) return;
-
-        var copy = data.ToArray();
         lock (_gate)
         {
-            // 拷贝期间目标可能被切走，锁内再确认一次。
+            if (epoch != _epoch) return;
+            if (!_lastChannel.TryGetValue(messageId, out var last) || last != channel)
+                _lastChannel[messageId] = channel;
             if (key != _targetKey) return;
-            _latest = new LiveFramePayload(copy, ++_sequence, channel);
+            _latest = new LiveFramePayload(data.ToArray(), ++_sequence, channel);
         }
     }
 
@@ -104,6 +106,18 @@ public sealed class LiveFrameSlot
             _targetKey = NoTarget;
         }
         _lastChannel.Clear();
+    }
+
+    /// <summary>连接轮次变化：清缓存并推进 epoch，拒绝上一轮已入队的旧载荷发布。</summary>
+    public long ClearAndAdvanceEpoch()
+    {
+        lock (_gate)
+        {
+            _latest = null;
+            _targetKey = NoTarget;
+            _lastChannel.Clear();
+            return Interlocked.Increment(ref _epoch);
+        }
     }
 }
 

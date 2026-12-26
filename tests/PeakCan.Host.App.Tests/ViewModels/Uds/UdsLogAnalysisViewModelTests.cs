@@ -858,6 +858,23 @@ public sealed class UdsLogAnalysisViewModelTests
             "离线页随时可以导入 ODX——它不依赖连接");
     }
 
+    [Fact]
+    public void ToggleDetailsOrientation_FlipsBetweenSideBySideAndVertical()
+    {
+        var vm = Vm(new FakeLoader(Array.Empty<ReplayFrame>()));
+
+        vm.IsDetailsVertical.Should().BeFalse("默认保持并排布局");
+        vm.DetailsOrientationAction.Should().Contain("上下");
+
+        vm.ToggleDetailsOrientationCommand.Execute(null);
+
+        vm.IsDetailsVertical.Should().BeTrue();
+        vm.DetailsOrientationAction.Should().Contain("并排");
+
+        vm.ToggleDetailsOrientationCommand.Execute(null);
+        vm.IsDetailsVertical.Should().BeFalse();
+    }
+
     private sealed class FakeDialogs : IFileDialogService
     {
         public string? ShowOpenDialog(string filter) => null;

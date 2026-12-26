@@ -226,6 +226,7 @@ public sealed partial class AppShellViewModel
     /// </summary>
     private void NotifyConnectionStateChanged()
     {
+        if (!IsConnected) _lastStopReport = null;
         OnPropertyChanged(nameof(IsConnected));
         OnPropertyChanged(nameof(IsDisconnected));
         ConnectCommand.NotifyCanExecuteChanged();

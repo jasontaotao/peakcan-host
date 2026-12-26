@@ -233,4 +233,25 @@ public sealed class TraceBundleReferenceMigrationTests
         result.WatchedSignals.Single().Channel.Should().Be(0x51,
             "迁移重建 DTO 时不得丢掉通道");
     }
+
+    [Fact]
+    public void Migrate_Preserves_Watch_FrameFormat()
+    {
+        var dto = new TraceSessionBundleDto
+        {
+            WatchedSignals =
+            [
+                new BundleWatchedSignalDto
+                {
+                    CanIdHex = "0x100", SignalName = "RPM", IsExtended = true,
+                },
+            ],
+        };
+
+        var result = TraceBundleReferenceMigration.Migrate(
+            dto, new Dictionary<string, string>(StringComparer.Ordinal));
+
+        result.WatchedSignals.Single().IsExtended.Should().BeTrue(
+            "迁移重建 DTO 时不得丢掉帧格式身份");
+    }
 }

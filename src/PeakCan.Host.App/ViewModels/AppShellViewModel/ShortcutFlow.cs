@@ -1,3 +1,4 @@
+using System.IO;
 using System.Windows.Input;
 using CommunityToolkit.Mvvm.Input;
 
@@ -35,7 +36,9 @@ public sealed partial class AppShellViewModel
 {
     // 主区域索引常量统一放在 AppShellViewModel.cs（ViewSwitchFlow 与本文件共用）。
 
-    private bool IsReplayTabActive => SelectedMainTabIndex == ReplayTabIndex;
+    private bool IsReplayTabActive => _activePageViewReported
+        ? string.Equals(ActivePageViewInstanceId, "replay", StringComparison.Ordinal)
+        : SelectedMainTabIndex == ReplayTabIndex;
 
     // 7：页面快捷键按活动页实例 ID 分派。壳一旦上报过（包括上报 null），
     // 就不再回退索引——否则关闭全部视图后旧脚本索引会重新生效。
@@ -182,16 +185,101 @@ public sealed partial class AppShellViewModel
     // KeyBinding 收不到，必须在页面 keydown 里 postMessage（见 ScriptEditorHtml）。
     // ====================================================================
 
-    /// <summary>Ctrl+S：脚本页存脚本，其它页存会话（与文件菜单「保存」同一入口）。</summary>
+    /// <summary>文件菜单动态保存目标名：脚本/回放/追踪会话或工作区。</summary>
+    public string SaveMenuHeader
+    {
+        get
+        {
+            if (IsScriptTabActive)
+            {
+                var scriptPath = _scriptViewModel.CurrentFilePath;
+                return string.IsNullOrEmpty(scriptPath)
+                    ? "保存脚本(_S)"
+                    : $"保存「{Path.GetFileName(scriptPath)}」(_S)";
+            }
+            var type = FocusedViewTypeId;
+            if (string.Equals(type, "replay", StringComparison.Ordinal))
+            {
+                var replayPath = _replayViewModel.LoadedFilePath;
+                return string.IsNullOrEmpty(replayPath)
+                    ? "保存回放会话(_S)"
+                    : $"保存「{Path.GetFileName(replayPath)}」(_S)";
+            }
+            if (string.Equals(type, "traceviewer", StringComparison.Ordinal))
+                return "保存追踪会话(_S)";
+            return HasWorkspacePath && WorkspacePath is { Length: > 0 }
+                ? $"保存「{Path.GetFileName(WorkspacePath)}」(_S)"
+                : "保存工作区(_S)";
+        }
+    }
+
+    /// <summary>Ctrl+S：按焦点视图保存当前文档；纯观察页保存工作区。</summary>
     [RelayCommand]
-    private void SaveCurrent()
+    private async Task SaveCurrentAsync()
     {
         if (IsScriptTabActive)
         {
             _scriptViewModel.SaveCommand.Execute(null);
             return;
         }
-        SaveSessionCommand.Execute(null);
+
+        var type = FocusedViewTypeId;
+        if (string.Equals(type, "replay", StringComparison.Ordinal))
+        {
+            _replayViewModel.SaveCommand.Execute(null);
+            return;
+        }
+
+        if (string.Equals(type, "traceviewer", StringComparison.Ordinal))
+        {
+            if (TraceViewer is null || !TraceViewerUsable)
+            {
+                StatusMessage = "追踪查看器未打开，无法保存会话。";
+                return;
+            }
+            SaveSessionCommand.Execute(null);
+            return;
+        }
+
+        if (_activePageViewReported && string.IsNullOrEmpty(ActivePageViewInstanceId))
+        {
+            StatusMessage = "当前没有可保存的对象。";
+            return;
+        }
+
+        if (!HasWorkspacePath)
+        {
+            await _messageBoxPrompt.ShowInformationAsync(
+                "保存工作区",
+                "当前页面没有可保存的文档，将保存工作区。",
+                System.Windows.Application.Current?.MainWindow).ConfigureAwait(true);
+        }
+        SaveWorkspaceCommand.Execute(null);
+    }
+
+    /// <summary>导出当前视图数据（保持与保存手势分离）。</summary>
+    [RelayCommand]
+    private void ExportCurrentData()
+    {
+        switch (FocusedViewTypeId)
+        {
+            case "trace":
+                if (ActiveTrace is { } trace)
+                    trace.ExportCsvCommand.Execute(null);
+                else
+                    StatusMessage = "当前没有聚焦的追踪视图可导出。";
+                break;
+            case "uds.logAnalysis" when _udsViewModel.LogAnalysis is { } logAnalysis:
+                logAnalysis.ExportCommand.Execute(null);
+                break;
+            case "signal.data":
+            case "signal.graphics":
+                _signalViewModel.ExportChartCsvCommand.Execute(null);
+                break;
+            default:
+                StatusMessage = "当前视图没有可导出的数据。";
+                break;
+        }
     }
 
     /// <summary>Ctrl+Shift+S：脚本另存为。非脚本页只提示，不静默无反应。</summary>

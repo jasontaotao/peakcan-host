@@ -83,14 +83,15 @@ internal sealed class MeasurementParticipant : IMeasurementParticipant
         {
             return new StopOutcome(
                 ParticipantId, DisplayName, StopStatus.PartiallyStopped,
-                "任务仍在收尾，已发取消请求");
+                "任务仍在收尾，已发取消请求", StillRunning: true);
         }
 
         return new StopOutcome(
             ParticipantId,
             DisplayName,
             HasResidualAfterStop ? StopStatus.PartiallyStopped : StopStatus.Stopped,
-            HasResidualAfterStop ? "硬件仍连接，仍在接收" : null);
+            HasResidualAfterStop ? "硬件仍连接，仍在接收" : null,
+            KeptConnection: HasResidualAfterStop);
     }
 
     public Task<StartOutcome?> StartAsync(CancellationToken ct)

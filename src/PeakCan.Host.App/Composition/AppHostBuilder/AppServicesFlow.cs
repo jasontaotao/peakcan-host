@@ -170,21 +170,14 @@ public partial class AppHostBuilder
                 // §6.3：Stop 执行期间关闭它，拒绝新的写请求。
                 sp.GetRequiredService<PeakCan.Host.App.Services.Measurement.WriteGate>());
         });
-        // v1.4.0 MINOR Replay: ReplayFrameSinkAdapter wraps SendService so
-        // replay frames traverse the same outbound path as the SendView
-        // (the adapter's XML doc explains why SendService and not
-        // ChannelRouter — ChannelRouter is receive-only fan-out).
-        // v1.6.5 PATCH Item 1: REPLAY IS EXEMPT from rate-limit —
-        // timeline-driven playback must honor ASC timestamps; gating
-        // it would scramble the timeline. Inject CoreSendService (raw)
-        // instead of letting DI auto-resolve SendService (which would
-        // be the RateLimitedSendService decorator).
-        // Register the concrete type first so the IReplayFrameSink factory
-        // and any direct IReplayService consumer share the same instance.
-        services.AddSingleton<ReplayFrameSinkAdapter>(sp =>
-            new ReplayFrameSinkAdapter(sp.GetRequiredService<CoreSendService>()));
-        services.AddSingleton<IReplayFrameSink>(sp =>
-            sp.GetRequiredService<ReplayFrameSinkAdapter>());
+        // 预览路径默认无硬件副作用：回放帧只进预览 sink，不触达 SendService。
+        // 显式总线输出由 ReplayOutputSession 经 CoreSendService 串行派发
+        // （CoreSendService 绕过限流以保持回放时间戳节奏）。
+        services.AddSingleton<IReplayFrameSink, PreviewReplayFrameSink>();
+        services.AddSingleton<ReplayOutputSession>(sp =>
+            new ReplayOutputSession(
+                sp.GetRequiredService<CoreSendService>(),
+                sp.GetRequiredService<PeakCan.Host.App.Services.IConnectedChannelsSource>()));
         // D3-R1: clock abstraction for replay — WallClockReplayClock uses
         // real DateTime.UtcNow + Timer + Task.Delay. Tests inject a fake.
         services.AddSingleton<IReplayClock, WallClockReplayClock>();

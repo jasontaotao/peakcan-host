@@ -9,4 +9,5 @@ namespace PeakCan.Host.App.ViewModels;
 public readonly record struct SignalRowKey(
     ChannelId Channel,
     string Message,
-    string Signal);
+    string Signal,
+    bool? IsExtended = null);

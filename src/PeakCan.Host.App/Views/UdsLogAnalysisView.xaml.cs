@@ -17,6 +17,7 @@ namespace PeakCan.Host.App.Views;
 public partial class UdsLogAnalysisView : UserControl
 {
     private UdsLogAnalysisViewModel? _viewModel;
+    private double _sideBySideDetailWidth = 340;
 
     public UdsLogAnalysisView()
     {
@@ -35,12 +36,98 @@ public partial class UdsLogAnalysisView : UserControl
         if (ReferenceEquals(_viewModel, viewModel)) return;
 
         if (_viewModel is not null)
+        {
             _viewModel.LocateRequested -= RevealTransaction;
+            _viewModel.PropertyChanged -= OnViewModelPropertyChanged;
+        }
 
         _viewModel = viewModel;
 
         if (_viewModel is not null)
+        {
             _viewModel.LocateRequested += RevealTransaction;
+            _viewModel.PropertyChanged += OnViewModelPropertyChanged;
+            ApplyDetailsOrientation(_viewModel.IsDetailsVertical);
+        }
+    }
+
+    private void OnViewModelPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(UdsLogAnalysisViewModel.IsDetailsVertical))
+            ApplyDetailsOrientation(_viewModel?.IsDetailsVertical == true);
+    }
+
+    /// <summary>切换“右侧并排”与“上下排列”两种事务详情布局（纯视图行为）。</summary>
+    private void ApplyDetailsOrientation(bool vertical)
+    {
+        if (MainDetailGrid is null) return;
+        var columns = MainDetailGrid.ColumnDefinitions;
+        var rows = MainDetailGrid.RowDefinitions;
+        if (vertical)
+        {
+            if (columns[2].ActualWidth >= 240)
+                _sideBySideDetailWidth = Math.Clamp(columns[2].ActualWidth, 240, 1000);
+            columns[0].MinWidth = 0;
+            columns[1].Width = new GridLength(0);
+            columns[2].MinWidth = 0;
+            columns[2].MaxWidth = double.PositiveInfinity;
+            columns[2].Width = new GridLength(0);
+            rows[1].Height = new GridLength(5);
+            rows[2].Height = new GridLength(260);
+
+            Grid.SetRow(TransactionGrid, 0);
+            Grid.SetColumn(TransactionGrid, 0);
+            Grid.SetRowSpan(TransactionGrid, 1);
+            Grid.SetColumnSpan(TransactionGrid, 3);
+
+            Grid.SetRow(DetailSplitter, 1);
+            Grid.SetColumn(DetailSplitter, 0);
+            Grid.SetRowSpan(DetailSplitter, 1);
+            Grid.SetColumnSpan(DetailSplitter, 3);
+            DetailSplitter.Width = double.NaN;
+            DetailSplitter.Height = 5;
+            DetailSplitter.HorizontalAlignment = HorizontalAlignment.Stretch;
+            DetailSplitter.VerticalAlignment = VerticalAlignment.Center;
+
+            Grid.SetRow(DetailsTabs, 2);
+            Grid.SetColumn(DetailsTabs, 0);
+            Grid.SetRowSpan(DetailsTabs, 1);
+            Grid.SetColumnSpan(DetailsTabs, 3);
+            DetailsTabs.Margin = new Thickness(0, 4, 0, 0);
+        }
+        else
+        {
+            // 重新挂载/切回并排时保留用户拖拽后的宽度；零宽说明刚从上下布局切回。
+            if (columns[2].ActualWidth >= 240)
+                _sideBySideDetailWidth = Math.Clamp(columns[2].ActualWidth, 240, 1000);
+            columns[0].MinWidth = 320;
+            columns[1].Width = GridLength.Auto;
+            columns[2].MinWidth = 240;
+            columns[2].MaxWidth = 1000;
+            columns[2].Width = new GridLength(_sideBySideDetailWidth);
+            rows[1].Height = new GridLength(0);
+            rows[2].Height = new GridLength(0);
+
+            Grid.SetRow(TransactionGrid, 0);
+            Grid.SetColumn(TransactionGrid, 0);
+            Grid.SetRowSpan(TransactionGrid, 3);
+            Grid.SetColumnSpan(TransactionGrid, 1);
+
+            Grid.SetRow(DetailSplitter, 0);
+            Grid.SetColumn(DetailSplitter, 1);
+            Grid.SetRowSpan(DetailSplitter, 3);
+            Grid.SetColumnSpan(DetailSplitter, 1);
+            DetailSplitter.Width = 5;
+            DetailSplitter.Height = double.NaN;
+            DetailSplitter.HorizontalAlignment = HorizontalAlignment.Center;
+            DetailSplitter.VerticalAlignment = VerticalAlignment.Stretch;
+
+            Grid.SetRow(DetailsTabs, 0);
+            Grid.SetColumn(DetailsTabs, 2);
+            Grid.SetRowSpan(DetailsTabs, 3);
+            Grid.SetColumnSpan(DetailsTabs, 1);
+            DetailsTabs.Margin = new Thickness(4, 0, 0, 0);
+        }
     }
 
     private void RevealTransaction(UdsOfflineTransaction transaction)

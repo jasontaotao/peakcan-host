@@ -6,33 +6,60 @@
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
              mc:Ignorable="d">
-    <StackPanel Margin="8" Orientation="Vertical">
-        <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
-            <TextBlock Text="输出:" Width="80" VerticalAlignment="Center" />
+    <DockPanel Margin="8">
+        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,8">
+            <TextBlock Text="录制设置" FontWeight="SemiBold" VerticalAlignment="Center" />
+            <TextBlock Text="{Binding RecordingStateText}"
+                       FontWeight="SemiBold"
+                       Margin="12,0,0,0"
+                       VerticalAlignment="Center"
+                       AutomationProperties.Name="录制状态" />
+        </StackPanel>
+
+        <!-- 输出路径使用弹性列：窄栏时路径收缩，浏览按钮固定宽度。 -->
+        <Grid DockPanel.Dock="Top" Margin="0,0,0,6">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" MinWidth="80" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBlock Grid.Column="0" Text="输出:" Width="52" VerticalAlignment="Center" />
             <!-- 6b：录制中路径不可编辑；CanExecute 另挡 Browse/Start。 -->
-            <TextBox Text="{Binding OutputPath}" Width="400"
+            <TextBox Grid.Column="1"
+                     Text="{Binding OutputPath}"
                      IsEnabled="{Binding CanEditRecordingSettings, Mode=OneWay}" />
-            <Button Content="浏览..." Command="{Binding BrowseCommand}" Margin="8,0,0,0" />
-        </StackPanel>
-        <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
-            <TextBlock Text="格式:" Width="80" VerticalAlignment="Center" />
-            <CheckBox Content="ASC (Vector)" IsChecked="True" IsEnabled="False" VerticalAlignment="Center"
+            <Button Grid.Column="2"
+                    Content="浏览..."
+                    Command="{Binding BrowseCommand}"
+                    Width="72"
+                    Margin="8,0,0,0" AutomationProperties.Name="浏览录制路径" />
+        </Grid>
+
+        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,6">
+            <TextBlock Text="格式:" VerticalAlignment="Center" />
+            <CheckBox Content="ASC (Vector)" IsChecked="True" IsEnabled="False" Margin="8,0,0,0"
+                      VerticalAlignment="Center"
                       ToolTip="CSV support deferred to v1.3.0" />
-            <!-- v1.2.11 PATCH: CSV is the default; ASC toggle ships in v1.3.0 -->
         </StackPanel>
-        <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
-            <Button Content="开始" Command="{Binding StartCommand}" Width="80" />
-            <Button Content="停止" Command="{Binding StopCommand}" Width="80" Margin="8,0,0,0" />
-            <Button Content="转为环境..." Command="{Binding OpenTraceToEnvironmentCommand}" Width="92" Margin="12,0,0,0" />
-            <TextBlock Text="{Binding Status}" Margin="12,0,0,0" VerticalAlignment="Center" Foreground="{StaticResource Ok}" />
-            <TextBlock VerticalAlignment="Center" Margin="16,0,0,0">
-                <Run Text="帧数: " />
-                <Run Text="{Binding FrameCount, Mode=OneWay}" />
-            </TextBlock>
-            <!-- 总 spec §6.2：武装是会话级显式 opt-in，随全局 Start 自动开录。 -->
-            <CheckBox Content="下次全局开始采集时自动开录" IsChecked="{Binding IsArmed}"
-                      VerticalAlignment="Center" Margin="12,0,0,0"
-                      ToolTip="仅本次会话有效，重启后不保留（总 spec §6.2）" />
-        </StackPanel>
-    </StackPanel>
+
+        <!-- 自动开录独占一行，避免窄栏与路径/浏览互相挤压。 -->
+        <CheckBox DockPanel.Dock="Top"
+                  Content="下次全局开始采集时自动开录"
+                  IsChecked="{Binding IsArmed}"
+                  Margin="0,0,0,8"
+                  ToolTip="仅本次会话有效，重启后不保留（总 spec §6.2）"  AutomationProperties.Name="自动开录" />
+
+        <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+            <Button Content="开始" Command="{Binding StartCommand}" Width="80" Margin="0,0,8,4" AutomationProperties.Name="开始录制" />
+            <Button Content="停止" Command="{Binding StopCommand}" Width="80" Margin="0,0,8,4" AutomationProperties.Name="停止录制" />
+            <Button Content="转为环境..." Command="{Binding OpenTraceToEnvironmentCommand}"
+                    MinWidth="92" Margin="0,0,12,4" AutomationProperties.Name="转为 HIL 环境" />
+            <TextBlock Text="帧数:" VerticalAlignment="Center" Margin="0,0,4,4" />
+            <TextBlock Text="{Binding FrameCount, Mode=OneWay}" VerticalAlignment="Center" Margin="0,0,12,4" />
+        </WrapPanel>
+
+        <TextBlock Text="{Binding Status}"
+                   Foreground="{StaticResource TextSecondary}"
+                   TextWrapping="Wrap" />
+    </DockPanel>
 </UserControl>

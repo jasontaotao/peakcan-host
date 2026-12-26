@@ -156,8 +156,8 @@ public sealed partial class AppShellViewModel
     /// <summary>VM 请求关闭当前活动视图。壳订阅并执行 TryClose（VM 不认识控制器）。</summary>
     internal event Action? CloseActiveViewRequested;
 
-    /// <summary>没有活动视图时无从关闭。</summary>
-    private bool CanCloseActiveView() => !string.IsNullOrEmpty(ActiveViewInstanceId);
+    /// <summary>没有聚焦/活动视图时无从关闭。</summary>
+    private bool CanCloseActiveView() => !string.IsNullOrEmpty(FocusedViewInstanceId);
 
     [RelayCommand(CanExecute = nameof(CanCloseActiveView))]
     private void CloseActiveView() => CloseActiveViewRequested?.Invoke();

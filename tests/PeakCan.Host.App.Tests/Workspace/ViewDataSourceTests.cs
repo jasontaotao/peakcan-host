@@ -113,6 +113,22 @@ public class ViewDataSourceTests
     }
 
     [Fact]
+    public void UdsLogAnalysis_ResolvesOfflineReadOnly()
+    {
+        var registry = new WorkspaceViewRegistry();
+        registry.Register(new ViewDescriptor(
+            "uds.logAnalysis", "日志分析", "main",
+            ViewCapability.Offline | ViewCapability.ReadOnly,
+            ViewInstancePolicy.Single, DefaultPlacement.Docked,
+            _ => new ViewInstance(new object(), new object())));
+        var c = new WorkspaceViewController(
+            registry, new InMemoryWorkspaceDockHost(), _ => ViewClosePolicy.Hide(), domainStop: () => { });
+
+        c.ResolveDataSource("uds.logAnalysis").Should().Be(ViewDataSource.OfflineReadOnly,
+            "Offline|ReadOnly 视图不得默认成实时");
+    }
+
+    [Fact]
     public void Only_TraceViewer_Returns_OfflineReadOnly()
     {
         // 第 8 批：traceviewer 是唯一返回 OfflineReadOnly 的视图；

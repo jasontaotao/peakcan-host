@@ -38,9 +38,13 @@ public sealed partial class DbcDecodeBackgroundService : BackgroundService, IFra
     private readonly SignalViewModel _signalVm;
     private readonly Trace.TraceInstanceHub _hub;
     private readonly LiveFrameSlot _liveSlot;
+    private readonly IConnectedChannelsSource? _connectedChannels;
+    private long _lastEpoch;
     private readonly ILogger<DbcDecodeBackgroundService> _logger;
-    private readonly Channel<CanFrame> _queue = Channel.CreateBounded<CanFrame>(
+    private readonly Channel<QueuedFrame> _queue = Channel.CreateBounded<QueuedFrame>(
         new BoundedChannelOptions(DecodeQueueCapacity) { FullMode = BoundedChannelFullMode.DropOldest });
+
+    private readonly record struct QueuedFrame(CanFrame Frame, long Epoch);
 
     /// <summary>待回填解码文本的硬上限：UI 严重落后时丢弃新结果，不再占内存。</summary>
     private const int MaxPendingDecodedWrites = 20_000;
@@ -86,13 +90,18 @@ public sealed partial class DbcDecodeBackgroundService : BackgroundService, IFra
         SignalViewModel signalVm,
         Trace.TraceInstanceHub hub,
         LiveFrameSlot liveSlot,
-        ILogger<DbcDecodeBackgroundService> logger)
+        ILogger<DbcDecodeBackgroundService> logger,
+        IConnectedChannelsSource? connectedChannels = null)
     {
         _dbc = dbc ?? throw new ArgumentNullException(nameof(dbc));
         _signalVm = signalVm ?? throw new ArgumentNullException(nameof(signalVm));
         _hub = hub ?? throw new ArgumentNullException(nameof(hub));
         _liveSlot = liveSlot ?? throw new ArgumentNullException(nameof(liveSlot));
+        _connectedChannels = connectedChannels;
+        _lastEpoch = connectedChannels?.Epoch ?? 0;
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        if (_connectedChannels is not null)
+            _connectedChannels.Changed += OnConnectedChannelsChanged;
 
         // 导出前先把缓冲里的解码结果落地，否则 CSV 的 Decoded 列会缺最近
         // 一个 33ms 窗口。2c：pending 按 TraceEntry 引用全局存放、与实例无关，
@@ -110,11 +119,12 @@ public sealed partial class DbcDecodeBackgroundService : BackgroundService, IFra
         SignalViewModel signalVm,
         TraceViewModel traceVm,
         LiveFrameSlot liveSlot,
-        ILogger<DbcDecodeBackgroundService> logger)
+        ILogger<DbcDecodeBackgroundService> logger,
+        IConnectedChannelsSource? connectedChannels = null)
         : this(dbc, signalVm,
                Trace.TraceInstanceHub.ForSingle(
                    traceVm ?? throw new ArgumentNullException(nameof(traceVm))),
-               liveSlot, logger)
+               liveSlot, logger, connectedChannels)
     {
     }
 
@@ -123,7 +133,27 @@ public sealed partial class DbcDecodeBackgroundService : BackgroundService, IFra
     /// channel. If the worker is behind, the oldest frame is silently
     /// dropped (consistent with TraceService's policy).
     /// </summary>
-    public void OnFrame(CanFrame frame) => _queue.Writer.TryWrite(frame);
+    public void OnFrame(CanFrame frame)
+        => _queue.Writer.TryWrite(new QueuedFrame(frame, _connectedChannels?.Epoch ?? _liveSlot.Epoch));
+
+    private void OnConnectedChannelsChanged()
+    {
+        if (_connectedChannels is null) return;
+        var epoch = _connectedChannels.Epoch;
+        if (epoch == _lastEpoch) return;
+        _lastEpoch = epoch;
+        // 连接代际真正变化（断开/目标切换）：清上一轮旧值并推进 slot epoch；
+        // 队列里上一轮帧由 epoch 比较丢弃。
+        _signalVm.Reset();
+        _liveSlot.ClearAndAdvanceEpoch();
+    }
+
+    public override void Dispose()
+    {
+        if (_connectedChannels is not null)
+            _connectedChannels.Changed -= OnConnectedChannelsChanged;
+        base.Dispose();
+    }
 
     /// <summary>Sink-isolation hook — logs via ILogger. Debug.WriteLine stripped in Release builds; ILogger is not.</summary>
     public void OnError(Exception ex)
@@ -151,8 +181,11 @@ public sealed partial class DbcDecodeBackgroundService : BackgroundService, IFra
         {
             while (await _queue.Reader.WaitToReadAsync(stoppingToken))
             {
-                while (_queue.Reader.TryRead(out var frame))
+                while (_queue.Reader.TryRead(out var queued))
                 {
+                    if (_connectedChannels is not null && queued.Epoch != _connectedChannels.Epoch)
+                        continue;
+                    var frame = queued.Frame;
                     var doc = _dbc.Current;
                     if (doc is null) continue;
                     // PEAK's CanId.Raw carries the pure 11/29-bit
@@ -183,10 +216,12 @@ public sealed partial class DbcDecodeBackgroundService : BackgroundService, IFra
                     if (!found && lookupId != frame.Id.Raw && UsesBareExtendedKeys(doc))
                         found = doc.MessagesById.TryGetValue(frame.Id.Raw, out msg);
                     if (!found || msg is null) continue;
+                    if (_connectedChannels is not null && queued.Epoch != _connectedChannels.Epoch)
+                        continue;
                     _signalVm.ApplyFrame(frame, msg);
 
                     // 二期：只缓存当前选中消息的原始载荷（单槽，非选中消息零拷贝）。
-                    _liveSlot.Publish(frame.Channel, msg.Id, frame.Data.Span);
+                    _liveSlot.Publish(frame.Channel, msg.Id, frame.Data.Span, queued.Epoch);
 
                     // v1.2.11 PATCH Item 2 fan-out: if a TraceEntry is
                     // awaiting DBC decode for this frame, fill its Decoded

@@ -32,6 +32,19 @@ public sealed class UdsLogAnalysisViewLayoutTests
     private static XDocument LoadXaml(params string[] relative)
         => XDocument.Load(RepoFile(relative));
 
+    [Fact]
+    public void Details_orientation_toggle_button_is_bound()
+    {
+        var doc = LoadXaml("src", "PeakCan.Host.App", "Views", "UdsLogAnalysisView.xaml");
+
+        var commands = doc.Descendants(P + "Button")
+            .Select(b => (string?)b.Attribute("Command"))
+            .ToList();
+        commands.Should().Contain(
+            c => c != null && c.Contains("ToggleDetailsOrientationCommand", System.StringComparison.Ordinal),
+            "事务详情必须提供并排/上下切换入口");
+    }
+
     /// <summary>
     /// 筛选框必须自带可见说明。
     /// <para>

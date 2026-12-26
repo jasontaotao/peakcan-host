@@ -1,3 +1,4 @@
+using System.IO;
 using CommunityToolkit.Mvvm.Input;
 using PeakCan.Host.App.Services.Measurement;
 using PeakCan.Host.App.Workspace.Context;
@@ -12,6 +13,91 @@ public sealed partial class AppShellViewModel
 {
     /// <summary>全局测量协调器；null = 未注入（测试构造点或不支持采集的环境）。</summary>
     private GlobalMeasurementCoordinator? _measurement;
+    private StopReport? _lastStopReport;
+    private string? _focusedViewTitle;
+    private string? _focusedViewTypeId;
+
+    /// <summary>焦点视图类型；未上报时按旧索引兜底（仅回放）。</summary>
+    public string? FocusedViewTypeId
+    {
+        get
+        {
+            if (_activePageViewReported)
+                return _focusedViewTypeId ?? ActivePageViewInstanceId;
+            return SelectedMainTabIndex == ReplayTabIndex ? "replay" : null;
+        }
+    }
+    private string? _activeViewTitle;
+    private string? _activeViewDetail;
+
+    /// <summary>主区域当前视图标题；无来源时为空。</summary>
+    public string? ActiveViewTitle
+    {
+        get => _activeViewTitle;
+        private set
+        {
+            if (string.Equals(_activeViewTitle, value, StringComparison.Ordinal)) return;
+            _activeViewTitle = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(ActiveSourceText));
+        }
+    }
+
+    /// <summary>主数据源展示：视图标题 · 数据来源 · 文件名/通道，无来源显示「未选择」。</summary>
+    public string ActiveSourceText
+    {
+        get
+        {
+            if (ActiveViewInstanceId is null || ActiveDataSource is null)
+                return "未选择";
+            var parts = new List<string>();
+            if (!string.IsNullOrWhiteSpace(ActiveViewTitle)) parts.Add(ActiveViewTitle!);
+            parts.Add(DescribeDataSource(ActiveDataSource));
+            var detail = ResolveCurrentActiveDetail();
+            if (!string.IsNullOrWhiteSpace(detail)) parts.Add(detail!);
+            return string.Join(" · ", parts);
+        }
+    }
+
+    /// <summary>
+    /// 回放/UDS 日志这类文档视图的详情直接取当前 VM 状态，文件或通道变化后
+    /// 顶部主数据源文本立即刷新；其余视图沿用激活时传入的静态详情。
+    /// </summary>
+    private string? ResolveCurrentActiveDetail()
+    {
+        if (string.Equals(ActiveViewInstanceId, "replay", StringComparison.Ordinal))
+        {
+            var path = _replayViewModel.LoadedFilePath;
+            return string.IsNullOrWhiteSpace(path) ? null : Path.GetFileName(path);
+        }
+        if (string.Equals(ActiveViewInstanceId, "uds.logAnalysis", StringComparison.Ordinal))
+        {
+            var log = _udsViewModel.LogAnalysis;
+            if (log is null) return _activeViewDetail;
+            var file = string.IsNullOrWhiteSpace(log.FilePath) ? "未选择文件" : Path.GetFileName(log.FilePath);
+            var channel = string.IsNullOrWhiteSpace(log.ChannelText) ? "未选择通道" : log.ChannelText;
+            return $"{file} · {channel}";
+        }
+        return _activeViewDetail;
+    }
+
+    private static string DescribeDataSource(ViewDataSource? source)
+        => source switch
+        {
+            ViewDataSource.Realtime => "实时",
+            ViewDataSource.Replay => "回放",
+            ViewDataSource.OfflineReadOnly => "离线只读",
+            _ => "未选择",
+        };
+
+    /// <summary>最后聚焦/激活的页面实例（覆盖主/右/浮动）；未上报时回退主区域。</summary>
+    public string? FocusedViewInstanceId
+        => _activePageViewReported ? ActivePageViewInstanceId : ActiveViewInstanceId;
+
+    public string CloseViewMenuHeader
+        => string.IsNullOrWhiteSpace(_focusedViewTitle)
+            ? "关闭当前视图(_W)"
+            : $"关闭「{_focusedViewTitle}」(_W)";
 
     /// <summary>
     /// 当前活动主视图的数据来源（3a-1）。取不到时为 null——
@@ -45,6 +131,12 @@ public sealed partial class AppShellViewModel
 
                 var active = _measurement.ActiveParticipantNames;
                 if (active.Count > 0) parts.Add(string.Join("、", active));
+
+                if (_lastStopReport is { HasKeptConnection: true }
+                    && _measurement.State is MeasurementState.Stopped or MeasurementState.Faulted)
+                {
+                    parts.Add("采集已停，设备仍连接");
+                }
 
                 // 总 spec §6.2 原文：全局 Start 只在没有任何可用连接或采集配置时禁用，
                 // 并显示「当前无在线采集源」。只置灰不说原因，用户不知道为什么按不动。
@@ -81,12 +173,20 @@ public sealed partial class AppShellViewModel
     /// 该实例的数据来源。<b>由调用方解析后传入</b>——<c>WorkspaceViewController</c> 属于
     /// <c>AppShell</c>（窗口），不在本 VM 的依赖里；VM 不得反向引用工作台宿主。
     /// </param>
-    public void SetActiveViewInstance(string? instanceId, ViewDataSource? dataSource)
+    public void SetActiveViewInstance(
+        string? instanceId, ViewDataSource? dataSource,
+        string? title = null, string? detail = null)
     {
         ActiveViewInstanceId = instanceId;
         ActiveDataSource = dataSource;
+        ActiveViewTitle = title;
+        _activeViewDetail = detail;
         OnPropertyChanged(nameof(ActiveDataSource));
         OnPropertyChanged(nameof(ActiveViewInstanceId));
+        OnPropertyChanged(nameof(ActiveSourceText));
+        OnPropertyChanged(nameof(FocusedViewInstanceId));
+        OnPropertyChanged(nameof(FocusedViewTypeId));
+        OnPropertyChanged(nameof(SaveMenuHeader));
         OnPropertyChanged(nameof(MeasurementStatusText));
         // 活动视图变了，「关闭当前视图」的可用性跟着变。
         CloseActiveViewCommand.NotifyCanExecuteChanged();
@@ -97,11 +197,18 @@ public sealed partial class AppShellViewModel
     /// 与 <see cref="ActiveViewInstanceId"/> 分开：后者是顶部数据来源/关闭目标，
     /// 右栏激活时不得改变主区域来源。
     /// </summary>
-    public void SetActivePageView(string? instanceId)
+    public void SetActivePageView(string? instanceId, string? title = null, string? viewTypeId = null)
     {
         ActivePageViewInstanceId = instanceId;
         _activePageViewReported = true;
+        _focusedViewTitle = title;
+        _focusedViewTypeId = viewTypeId ?? instanceId;
         OnPropertyChanged(nameof(ActivePageViewInstanceId));
+        OnPropertyChanged(nameof(FocusedViewInstanceId));
+        OnPropertyChanged(nameof(FocusedViewTypeId));
+        OnPropertyChanged(nameof(CloseViewMenuHeader));
+        OnPropertyChanged(nameof(SaveMenuHeader));
+        CloseActiveViewCommand.NotifyCanExecuteChanged();
     }
 
     /// <summary>当前活动页实例 ID；null = 无活动页。</summary>
@@ -123,6 +230,7 @@ public sealed partial class AppShellViewModel
     private async Task StartMeasurementAsync()
     {
         if (_measurement is null) return;
+        _lastStopReport = null;
         var report = await _measurement.StartAsync(CancellationToken.None);
         StatusMessage = report.Summary;
         RefreshMeasurementCommandState();
@@ -142,6 +250,7 @@ public sealed partial class AppShellViewModel
         // Application.Current 访问点即可（本类已有同款用法：ApplyWindowLayout 等处）。
         var report = await _measurement.StopAsync(
             System.Windows.Application.Current?.MainWindow, CancellationToken.None);
+        _lastStopReport = report;
         StatusMessage = report.Summary;
         RefreshMeasurementCommandState();
     }

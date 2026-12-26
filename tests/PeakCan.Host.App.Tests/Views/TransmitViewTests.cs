@@ -26,6 +26,15 @@ public sealed class TransmitViewTests
     }
 
     [Fact]
+    public void Edit_details_live_in_expandable_bottom_panel()
+    {
+        Xaml.Should().Contain("编辑详情");
+        Xaml.Should().Contain("ToggleEditorMaximizedCommand");
+        Xaml.Should().NotContain("RowDetailsTemplate",
+            "行内详情在窄栏会被八列挤爆，编辑详情改放可展开下区");
+    }
+
+    [Fact]
     public void Channel_Bindings_Match_ChannelId_And_Structure_Locks_While_Busy()
     {
         // 默认通道用 ChannelId（SelectedValuePath=Channel.Id 的类型），不是 ushort。

@@ -60,6 +60,7 @@ public sealed partial class SignalChartViewModel
         _displayNames.Remove(signalKey);
         _pendingPoints.Remove(signalKey);
         _colorIndex.Remove(signalKey);
+        _framesByKey.Remove(signalKey);
 
         if (_seriesByKey.Count == 0)
         {
@@ -81,6 +82,7 @@ public sealed partial class SignalChartViewModel
         _displayNames.Clear();
         _colorIndex.Clear();
         _pendingPoints.Clear();
+        _framesByKey.Clear();
         _t0 = null;
         _nextColorSlot = 0;
         PlotModel.InvalidatePlot(false);

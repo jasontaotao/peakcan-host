@@ -11,4 +11,5 @@ public readonly record struct WatchedSignalKey(
     string? SourceId,
     ChannelId? Channel,
     string CanIdHex,
-    string SignalName);
+    string SignalName,
+    bool? IsExtended = null);

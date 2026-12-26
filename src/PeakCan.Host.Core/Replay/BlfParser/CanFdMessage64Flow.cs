@@ -20,6 +20,10 @@ public static partial class BlfParser
             throw new ReplayFormatException(
                 $"CanFdMessage64 frame too small: {frameData.Length} < {totalSize}");
         }
+        // vblf CanFdMessage64 layout starts with BBBB: channel, dlc,
+        // valid_data_bytes, tx_count. Preserve the source channel so replay
+        // output mapping does not collapse it to channel 0.
+        ushort channel = frameData[0];
         // For v3.51.0 MVP, extract just frame_id from offset 16 (4th I field).
         uint frameId = BinaryPrimitives.ReadUInt32LittleEndian(frameData.Slice(16));
         // BLF bit 31 = extended-format marker (see CanMessageFlow). Mask to bare ID.
@@ -29,6 +33,6 @@ public static partial class BlfParser
         var rawId = frameId & idMask;
         // DLC and data are at complex offsets in this struct; for v3.51.0 MVP
         // use empty data + dlc=0. Future v3.52.0 can fully extract.
-        return new ReplayFrame(timestamp / BlfFormat.TimestampScale, rawId, 0, Array.Empty<byte>(), FrameFlags.Fd, isExtended);
+        return new ReplayFrame(timestamp / BlfFormat.TimestampScale, rawId, 0, Array.Empty<byte>(), FrameFlags.Fd, isExtended, channel);
     }
 }

@@ -9,7 +9,7 @@ internal static class TestSignalKeys
     public const ushort DefaultChannel = 0x51;
 
     public static SignalRowKey Key(string message, string signal, ushort channel = DefaultChannel)
-        => new(new ChannelId(channel), message, signal);
+        => new(new ChannelId(channel), message, signal, IsExtended: false);
 
     public static WatchedSignalKey Watched(
         string? sourceId, string canIdHex, string signalName, ushort? channel = null)

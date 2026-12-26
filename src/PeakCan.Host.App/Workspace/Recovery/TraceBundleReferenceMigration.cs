@@ -61,6 +61,7 @@ public static class TraceBundleReferenceMigration
                 Alias = row.Alias,
                 Kind = row.Kind,
                 Channel = row.Channel,
+                IsExtended = row.IsExtended,
             });
         }
 

@@ -41,6 +41,30 @@ public static class WorkspaceDockLayoutBuilder
     public static WorkspaceDockTree BuildWorkspaceTree(WorkspaceViewRegistry registry)
         => WorkspaceDockTreeFactory.FromDockModel(Build(registry));
 
+    public static IReadOnlyList<string> PresetViewIds(WorkspaceLayoutPreset preset)
+        => preset switch
+        {
+            WorkspaceLayoutPreset.RealtimeDebug =>
+                new[] { "trace", "dbc", "send", "signal.data", "signal.graphics", "stats", "record" },
+            WorkspaceLayoutPreset.OfflineReview =>
+                new[] { "traceviewer", "replay", "uds.logAnalysis", "dbc", "signal.data", "signal.graphics", "stats" },
+            WorkspaceLayoutPreset.TestRegression =>
+                new[] { "hil", "trace", "uds.logAnalysis", "send", "stats", "record" },
+            _ => Array.Empty<string>(),
+        };
+
+    public static DockModel Build(WorkspaceViewRegistry registry, WorkspaceLayoutPreset preset)
+    {
+        ArgumentNullException.ThrowIfNull(registry);
+        var model = new DockModel();
+        foreach (var viewTypeId in PresetViewIds(preset))
+        {
+            if (!registry.TryGet(viewTypeId, out var descriptor) || descriptor is null) continue;
+            PlaceDocked(model, registry, descriptor);
+        }
+        return model;
+    }
+
     public static IReadOnlyList<string> FlattenIds(DockNode? node) => node switch
     {
         null => Array.Empty<string>(),

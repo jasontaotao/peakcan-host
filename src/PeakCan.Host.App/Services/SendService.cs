@@ -110,6 +110,84 @@ public partial class SendService
         => Volatile.Read(ref _channels)?.ContainsKey(channelId) == true;
 
     /// <summary>
+    /// Structured strict write used by replay output and other callers that
+    /// need to distinguish failure causes without parsing error text.
+    /// </summary>
+    public virtual ValueTask<StrictSendResult> TryWriteStrictAsync(
+        CanFrame frame, ChannelId channelId, CancellationToken ct = default)
+    {
+        if (_writeGate is { AllowsWrite: false })
+        {
+            return ValueTask.FromResult(StrictSendResult.Fail(
+                SendFailureKind.StopRejected,
+                ErrorCode.InvalidState,
+                "全局停止执行中，新的写请求被拒绝"));
+        }
+
+        var map = Volatile.Read(ref _channels);
+        if (map is null || map.Count == 0)
+        {
+            return ValueTask.FromResult(StrictSendResult.Fail(
+                SendFailureKind.NotConnected,
+                ErrorCode.InvalidState,
+                "通道不可用：未连接任何通道"));
+        }
+
+        if (!map.TryGetValue(channelId, out var ch))
+        {
+            return ValueTask.FromResult(StrictSendResult.Fail(
+                SendFailureKind.ChannelUnavailable,
+                ErrorCode.InvalidState,
+                $"通道不可用：{channelId}"));
+        }
+
+        if (!TryBeginAdmittedWrite(out var ticket))
+        {
+            return ValueTask.FromResult(StrictSendResult.Fail(
+                SendFailureKind.StopRejected,
+                ErrorCode.InvalidState,
+                "全局停止执行中，新的写请求被拒绝"));
+        }
+
+        return WriteTrackedAsync(ch, frame, ticket, ct);
+    }
+
+    private bool TryBeginAdmittedWrite(out Measurement.WriteGate.WriteTicket ticket)
+    {
+        if (_writeGate is null)
+        {
+            ticket = default;
+            return true;
+        }
+        return _writeGate.TryBeginWrite(out ticket);
+    }
+
+    private async ValueTask<StrictSendResult> WriteTrackedAsync(
+        ICanChannel ch, CanFrame frame,
+        Measurement.WriteGate.WriteTicket ticket, CancellationToken ct)
+    {
+        using (ticket)
+        {
+            var result = await ch.WriteAsync(frame, ct).ConfigureAwait(false);
+            return StrictSendResult.FromWriteResult(result);
+        }
+    }
+
+    private async ValueTask<Result<Unit>> WriteResultTrackedAsync(
+        ICanChannel ch, CanFrame frame,
+        Measurement.WriteGate.WriteTicket ticket, CancellationToken ct)
+    {
+        using (ticket)
+        {
+            return await ch.WriteAsync(frame, ct).ConfigureAwait(false);
+        }
+    }
+
+    public virtual async ValueTask<Result<Unit>> SendAsyncStrict(
+        CanFrame frame, ChannelId channelId, CancellationToken ct = default)
+        => (await TryWriteStrictAsync(frame, channelId, ct).ConfigureAwait(false)).Result;
+
+    /// <summary>
     /// Transmit on an explicitly named channel with <b>no fallback</b>: if the
     /// snapshot is missing the id (or is null), the call fails instead of
     /// falling back to <see cref="ActiveChannel"/>. Callers that promised the
@@ -117,21 +195,6 @@ public partial class SendService
     /// <see cref="SendAsync(CanFrame, ChannelId, CancellationToken)"/> keeps
     /// its best-effort fallback for the six old senders.
     /// </summary>
-    public virtual ValueTask<Result<Unit>> SendAsyncStrict(CanFrame frame, ChannelId channelId, CancellationToken ct = default)
-    {
-        if (_writeGate is { AllowsWrite: false })
-        {
-            return ValueTask.FromResult(Result<Unit>.Fail(
-                ErrorCode.InvalidState, "全局停止执行中，新的写请求被拒绝"));
-        }
-
-        var map = Volatile.Read(ref _channels);
-        if (map is not null && map.TryGetValue(channelId, out var ch))
-            return ch.WriteAsync(frame, ct);
-
-        return ValueTask.FromResult(Result<Unit>.Fail(
-            ErrorCode.InvalidState, $"通道不可用：{channelId}"));
-    }
 
     /// <summary>
     /// Transmit <paramref name="frame"/> on the <see cref="ActiveChannel"/>.
@@ -154,9 +217,14 @@ public partial class SendService
         // non-null value after ActiveChannel is set to null from another
         // thread (e.g. during DisconnectAsync).
         var ch = ActiveChannel;
-        return ch is null
-            ? ValueTask.FromResult(Result<Unit>.Fail(ErrorCode.InvalidState, "No active channel"))
-            : ch.WriteAsync(frame, ct);
+        if (ch is null)
+            return ValueTask.FromResult(Result<Unit>.Fail(ErrorCode.InvalidState, "No active channel"));
+        if (!TryBeginAdmittedWrite(out var ticket))
+        {
+            return ValueTask.FromResult(Result<Unit>.Fail(
+                ErrorCode.InvalidState, "全局停止执行中，新的写请求被拒绝"));
+        }
+        return WriteResultTrackedAsync(ch, frame, ticket, ct);
     }
 
     /// <summary>
@@ -178,7 +246,14 @@ public partial class SendService
 
         var map = Volatile.Read(ref _channels);
         if (map is not null && map.TryGetValue(channelId, out var ch))
-            return ch.WriteAsync(frame, ct);
+        {
+            if (!TryBeginAdmittedWrite(out var ticket))
+            {
+                return ValueTask.FromResult(Result<Unit>.Fail(
+                    ErrorCode.InvalidState, "全局停止执行中，新的写请求被拒绝"));
+            }
+            return WriteResultTrackedAsync(ch, frame, ticket, ct);
+        }
         // 未找到（无快照或 id 不在）→ 回落 ActiveChannel（尽力式，不硬失败）
         return SendAsync(frame, ct);
     }

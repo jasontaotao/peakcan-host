@@ -15,6 +15,7 @@ public sealed partial class ReplayViewModel
     /// </summary>
     partial void OnLoopChanged(bool value)
     {
+        RevokeOutputForPlanChange("循环设置已变化，输出授权已解除");
         if (_service.Loop != value)
         {
             _service.Loop = value;
@@ -42,6 +43,7 @@ public sealed partial class ReplayViewModel
     /// </summary>
     partial void OnCanIdFilterTextChanged(string value)
     {
+        RevokeOutputForPlanChange("过滤条件已变化，输出授权已解除");
         var result = CanIdListParser.Parse(value);
         _service.CanIdFilter = result.AllowList;
         CanIdFilterError = result.HasInvalidTokens

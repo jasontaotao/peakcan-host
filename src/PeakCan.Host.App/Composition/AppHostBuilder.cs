@@ -170,7 +170,8 @@ public partial class AppHostBuilder
                 // 2c：解码结果分发给全部实例（§3.2 第 2 条），不再只填一个 VM。
                 sp.GetRequiredService<PeakCan.Host.App.Services.Trace.TraceInstanceHub>(),
                 sp.GetRequiredService<LiveFrameSlot>(),
-                sp.GetRequiredService<ILogger<DbcDecodeBackgroundService>>()));
+                sp.GetRequiredService<ILogger<DbcDecodeBackgroundService>>(),
+                sp.GetRequiredService<PeakCan.Host.App.Services.IConnectedChannelsSource>()));
         builder.Services.AddHostedService(sp => sp.GetRequiredService<DbcDecodeBackgroundService>());
 
         // M2.4b（spec §5-D6.7）：SecOC 旁路 verdict 表单例（App 侧 SecOC 通道

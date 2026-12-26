@@ -73,7 +73,8 @@ public sealed class SignalDataViewLayoutTests
         var noData = panels.Single(p =>
             ((string?)p.Attribute("Title"))?.Contains("还没有解码出信号") == true);
 
-        noData.Attribute("ActionCommand").Should().BeNull("没有前置条件可自动满足，不放按钮");
+        ((string?)noData.Attribute("ActionCommand")).Should().Contain("OpenConnectionSettingsCommand",
+            "空态直接给设备设置入口，而不是让用户找不到下一步");
         ((string?)noData.Attribute("Description")).Should().Contain("DBC");
         ((string?)noData.Attribute("Description")).Should().Contain("通道");
 

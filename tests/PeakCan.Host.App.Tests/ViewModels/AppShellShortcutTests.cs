@@ -1,8 +1,11 @@
+using System.IO;
 using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 using PeakCan.HIL.Core;
+using PeakCan.Host.App.Services;
 using PeakCan.Host.App.Services.Scripting;
+using PeakCan.Host.App.Services.Uds;
 using PeakCan.Host.App.Tests.Collections;
 using PeakCan.Host.App.ViewModels;
 using Xunit;
@@ -189,6 +192,18 @@ public class AppShellShortcutTests
     }
 
     [Fact]
+    public void ReplayThenLogAnalysis_CtrlB_DoesNotActOnBackgroundReplay()
+    {
+        var vm = AppShellViewModelTests.NewVm();
+        vm.SelectedMainTabIndex = AppShellViewModel.ReplayTabIndex;
+        vm.ReplayViewModel.IsLoaded = true;
+        vm.SetActivePageView("uds.logAnalysis", "日志分析");
+
+        vm.ReplayAddBookmarkCommand.CanExecute(null).Should().BeFalse(
+            "焦点在日志分析时不得操作后台回放书签");
+    }
+
+    [Fact]
     public void Recording_Panel_Shortcut_Requests_A_Toggle_From_The_Shell()
     {
         var vm = AppShellViewModelTests.NewVm();
@@ -324,22 +339,123 @@ public class AppShellShortcutTests
     }
 
     [Fact]
-    public void CtrlS_Saves_The_Session_When_Another_Tab_Is_Active()
+    public async Task CtrlS_OnTraceObservationPage_PromptsWorkspaceAndSavesWorkspace()
     {
-        var (vm, scriptDialog, shellDialog) = NewVmWithScriptDialog();
-        vm.SelectedMainTabIndex = AppShellViewModel.TraceTabIndex;
+        var shellDialog = Substitute.For<IFileDialogService>();
+        var prompt = Substitute.For<PeakCan.Host.App.Services.Trace.IMessageBoxPrompt>();
+        prompt.ShowInformationAsync(
+                Arg.Any<string>(), Arg.Any<string>(), Arg.Any<System.Windows.Window?>())
+            .Returns(System.Windows.MessageBoxResult.OK);
+        var (_, script, scriptDialog, _) = NewVmWithScript();
+        var vm2 = AppShellViewModelTests.NewVm(scriptVm: script,
+            shellDialogs: shellDialog, prompt: prompt);
+        vm2.SelectedMainTabIndex = AppShellViewModel.TraceTabIndex;
 
-        vm.SaveCurrentCommand.Execute(null);
+        await vm2.SaveCurrentCommand.ExecuteAsync(null);
 
-        // 只断言"没弹脚本框"是不够的：把 else 分支删成空方法，Ctrl+S 在追踪页
-        // 会变成毫无反应，而那种写法仍然能通过"没弹脚本框"的断言。
         scriptDialog.DidNotReceiveWithAnyArgs()
             .ShowSaveDialog(default!, default, default);
+        await prompt.Received(1).ShowInformationAsync(
+            "保存工作区",
+            Arg.Is<string>(msg => msg.Contains("没有可保存的文档")),
+            Arg.Any<System.Windows.Window?>());
         shellDialog.Received(1).ShowSaveDialog(
-            Arg.Is<string>(f => f.Contains("tmtrace")),
+            Arg.Is<string>(f => f.Contains("pcworkspace")),
             Arg.Any<string?>(),
             Arg.Any<string?>());
     }
+
+    [Fact]
+    public void CtrlS_OnFocusedTraceViewerWithoutOpenView_ReportsReason()
+    {
+        var (vm, scriptDialog, shellDialog) = NewVmWithScriptDialog();
+        vm.SetActivePageView("traceviewer", "追踪查看器", "traceviewer");
+
+        vm.SaveCurrentCommand.Execute(null);
+
+        scriptDialog.DidNotReceiveWithAnyArgs()
+            .ShowSaveDialog(default!, default, default);
+        shellDialog.DidNotReceiveWithAnyArgs()
+            .ShowSaveDialog(default!, default, default);
+        vm.StatusMessage.Should().Contain("追踪查看器");
+    }
+
+    [Fact]
+    public void SaveMenuHeader_ShowsActualTarget()
+    {
+        var (vm, _, _, _) = NewVmWithScript();
+        vm.SelectedMainTabIndex = AppShellViewModel.TraceTabIndex;
+        vm.SetWorkspacePath("/tmp/bench.pcworkspace.json");
+
+        vm.SaveMenuHeader.Should().Contain("bench.pcworkspace.json");
+
+        vm.SetActivePageView("replay", "回放", "replay");
+        vm.SaveMenuHeader.Should().Contain("回放");
+    }
+
+    [Fact]
+    public async Task SaveMenuHeader_Refreshes_When_Focused_Document_Path_Changes()
+    {
+        var (vm, script, scriptDialog, _) = NewVmWithScript();
+        var scriptPath = Path.Combine(Path.GetTempPath(), $"save-menu-{Guid.NewGuid():N}.js");
+        try
+        {
+            scriptDialog.ShowSaveDialog(Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<string?>())
+                .Returns(scriptPath);
+            vm.SelectedMainTabIndex = AppShellViewModel.ScriptTabIndex;
+            await script.SaveAsCommand.ExecuteAsync(null);
+            script.CurrentFilePath.Should().Be(scriptPath);
+
+            vm.SaveMenuHeader.Should().Contain(
+                Path.GetFileName(scriptPath), "脚本绑定路径后菜单应立即显示实际文件名");
+
+            vm.SetActivePageView("replay", "回放", "replay");
+            vm.ReplayViewModel.LoadedFilePath = Path.Combine(Path.GetTempPath(), "replay-run.asc");
+            vm.SaveMenuHeader.Should().Contain(
+                "replay-run.asc", "回放加载文件后菜单应立即显示实际文件名");
+        }
+        finally
+        {
+            if (File.Exists(scriptPath)) File.Delete(scriptPath);
+        }
+    }
+
+    [Fact]
+    public void ActiveSourceText_Refreshes_When_Active_Replay_Or_Uds_Document_Changes()
+    {
+        var logAnalysis = NewLogAnalysisForTests();
+        var udsVm = AppShellViewModelTests.NewUdsVmForTests(logAnalysis);
+        var vm = AppShellViewModelTests.NewVm(udsVm: udsVm);
+        var raised = new List<string?>();
+        vm.PropertyChanged += (_, e) => raised.Add(e.PropertyName);
+
+        vm.SetActiveViewInstance("replay", PeakCan.Host.App.Workspace.Context.ViewDataSource.Replay, "回放", null);
+        vm.ReplayViewModel.LoadedFilePath = Path.Combine(Path.GetTempPath(), "first-run.asc");
+        vm.ActiveSourceText.Should().Contain("first-run.asc");
+        raised.Should().Contain(nameof(AppShellViewModel.ActiveSourceText));
+
+        vm.SetActiveViewInstance(
+            "uds.logAnalysis",
+            PeakCan.Host.App.Workspace.Context.ViewDataSource.OfflineReadOnly,
+            "日志分析",
+            null);
+        logAnalysis.FilePath = Path.Combine(Path.GetTempPath(), "run-18.asc");
+        logAnalysis.ChannelText = "2";
+        vm.ActiveSourceText.Should().Contain("run-18.asc").And.Contain("2");
+        vm.ActiveSourceText.Should().Contain("离线只读");
+    }
+
+    private static PeakCan.Host.App.ViewModels.Uds.UdsLogAnalysisViewModel NewLogAnalysisForTests()
+        => new(
+            Substitute.For<IUdsOfflineTraceLoader>(),
+            new PeakCan.Host.Core.Analysis.Uds.UdsOfflineAnalyzer(),
+            AppShellViewModelTests.NewAiConversationVm(),
+            Substitute.For<IFileDialogService>(),
+            Substitute.For<IUdsExportPrompt>(),
+            new PeakCan.Host.Core.Uds.Database.DidDatabase(userJsonPath: null),
+            new PeakCan.Host.Core.Uds.Database.RoutineDatabase(userJsonPath: null),
+            new PeakCan.Host.App.ViewModels.Uds.OdxImportViewModel(
+                Substitute.For<IOdxImportService>()));
 
     [Fact]
     public void CtrlShiftS_Outside_The_Script_Tab_Only_Explains_Itself()

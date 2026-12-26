@@ -88,6 +88,8 @@
                  文案同时兼容"还没做准备"和"都准备好了只是还没来帧"，避免已完成前置步骤的用户把它当报错。 -->
             <controls:EmptyStatePanel Title="还没有解码出信号"
                                       Description="加载 DBC、连接通道并收到匹配报文后，信号值会自动出现在这里。"
+                                      ActionText="打开连接设置…"
+                                      ActionCommand="{Binding DataContext.OpenConnectionSettingsCommand, RelativeSource={RelativeSource AncestorType=Window}}"
                                       AutomationProperties.Name="空态：还没有解码出信号">
                 <controls:EmptyStatePanel.Style>
                     <Style TargetType="controls:EmptyStatePanel">

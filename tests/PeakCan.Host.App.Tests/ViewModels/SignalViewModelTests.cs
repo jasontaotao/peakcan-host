@@ -1222,7 +1222,7 @@ public class SignalViewModelTests
         vm.ApplyFrame(FrameOn(0x51, 0x100, 0x10), msg); DrainPending_ForTest(vm);
         vm.ApplyFrame(FrameOn(0x52, 0x100, 0x20), msg); DrainPending_ForTest(vm);
 
-        var key52 = new SignalRowKey(new ChannelId(0x52), "M1", "Speed");
+        var key52 = new SignalRowKey(new ChannelId(0x52), "M1", "Speed", false);
         vm.SelectSignalByKey(key52).Should().BeTrue();
         vm.SelectedSignalKey.Should().Be(key52);
         vm.FindByKey(key52)!.Physical.Should().Be("32");

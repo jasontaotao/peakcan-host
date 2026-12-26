@@ -1944,7 +1944,10 @@ public sealed class WorkspaceCoordinator
     /// 新建无标题工作区：确认 → 停止 → 拆除当前视图 → 恢复目录默认布局。
     /// 成功进入未命名干净状态；拆除/恢复失败保持未命名脏状态。不得删除任何资源文件。
     /// </summary>
-    public async Task<WorkspaceOpenResult> NewAsync(Window? owner, CancellationToken ct = default)
+    public async Task<WorkspaceOpenResult> NewAsync(
+        Window? owner,
+        PeakCan.Host.App.Workspace.Wpf.WorkspaceLayoutPreset? preset = null,
+        CancellationToken ct = default)
     {
         if (State != WorkspaceOperation.Idle)
             return BusyOpen();
@@ -2003,7 +2006,7 @@ public sealed class WorkspaceCoordinator
             List<string> warnings = [];
             try
             {
-                defaultDocument = BuildDefaultDocument();
+                defaultDocument = BuildDefaultDocument(preset);
                 partial = RestoreDocument(defaultDocument, token, out warnings);
             }
             catch (Exception ex)
@@ -3197,17 +3200,25 @@ public sealed class WorkspaceCoordinator
         return candidates;
     }
 
-    /// <summary>新增工作区的默认文档：目录中 docked 条目 visible，floating/hidden 条目 hidden。</summary>
-    private WorkspaceDocument BuildDefaultDocument()
+    /// <summary>新增工作区的默认文档：目录中 docked 条目 visible，floating/hidden 条目 hidden；预设按显式集合可见。</summary>
+    private WorkspaceDocument BuildDefaultDocument(
+        PeakCan.Host.App.Workspace.Wpf.WorkspaceLayoutPreset? preset = null)
     {
-        var model = WorkspaceDockLayoutBuilder.Build(_registry);
+        var model = preset is { } selected
+            ? WorkspaceDockLayoutBuilder.Build(_registry, selected)
+            : WorkspaceDockLayoutBuilder.Build(_registry);
+        var visibleIds = new HashSet<string>(
+            WorkspaceDockLayoutBuilder.FlattenIds(model.Root), StringComparer.Ordinal);
         var views = new List<WorkspaceViewEntry>();
         foreach (var descriptor in _registry.MenuItems())
         {
+            var visible = preset is null
+                ? descriptor.DefaultPlacement == DefaultPlacement.Docked
+                : visibleIds.Contains(descriptor.ViewTypeId);
             views.Add(new WorkspaceViewEntry(
                 descriptor.ViewTypeId,
                 descriptor.ViewTypeId,
-                descriptor.DefaultPlacement == DefaultPlacement.Docked
+                visible
                     ? WorkspaceLifecycle.Visible
                     : WorkspaceLifecycle.Hidden,
                 new JsonObject(),

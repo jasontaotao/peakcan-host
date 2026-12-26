@@ -189,6 +189,30 @@ public class BlfParserTests
     }
 
     [Fact]
+    public async Task BlfParser_CanFdMessage64_PreservesSourceChannel()
+    {
+        var ms = new MemoryStream();
+        WriteFileHeader(ms);
+        WriteObject(ms, BlfFormat.ObjTypeCanFdMessage64, BlfFormat.CanFdMessage64DataSize + BlfFormat.CanFdMessage64ExtSize, w =>
+        {
+            w.Write((byte)0x33);      // channel (vblf CanFdMessage64 channel byte)
+            w.Write((byte)0);        // dlc
+            w.Write((byte)0);        // valid_data_bytes
+            w.Write((byte)0);        // tx_count
+            w.Write((uint)0x123);    // frame_id
+            for (int i = 0; i < 48; i++) w.Write((byte)0); // rest of 56-byte base
+            w.Write((uint)0);        // ext
+            w.Write((uint)0);
+        });
+        ms.Position = 0;
+
+        var frames = await BlfParser.ParseAsync(ms, DefaultOptions());
+        frames.Should().ContainSingle();
+        frames[0].Channel.Should().Be((ushort)0x33,
+            "CanFdMessage64 必须保留 BLF 记录的源通道，而非默认 0");
+    }
+
+    [Fact]
     public async Task BlfParser_BadMagic_Throws()
     {
         var ms = new MemoryStream();

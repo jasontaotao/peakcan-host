@@ -121,7 +121,7 @@ public class EvidenceLocatorTests
         rig.Trace.SelectedEntry = Entry(0x100, 0x52, 1_000_000UL);
 
         rig.Signal.SelectedSignalKey.Should().Be(
-            new SignalRowKey(new ChannelId(0x52), "M1", "Speed"),
+            new SignalRowKey(new ChannelId(0x52), "M1", "Speed", false),
             "反向定位必须选中证据通道对应的那一行");
     }
 

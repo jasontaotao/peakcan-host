@@ -134,6 +134,17 @@ internal sealed partial class RateLimitedSendService : SendService
     public override bool IsChannelAvailable(ChannelId channelId)
         => _inner.IsChannelAvailable(channelId);
 
+    public override ValueTask<StrictSendResult> TryWriteStrictAsync(
+        CanFrame frame, ChannelId channelId, CancellationToken ct = default)
+    {
+        if (!TryAcquireToken(frame))
+            return ValueTask.FromResult(StrictSendResult.Fail(
+                SendFailureKind.WriteFailed,
+                ErrorCode.HardwareBusy,
+                $"rate limit ({_maxFramesPerSecond} fps); frame 0x{frame.Id.Raw:X} rejected"));
+        return _inner.TryWriteStrictAsync(frame, channelId, ct);
+    }
+
     public override ValueTask<Result<Unit>> SendAsyncStrict(
         CanFrame frame, ChannelId channelId, CancellationToken ct = default)
     {

@@ -60,8 +60,11 @@ public sealed partial class WatchedSignalRow : ObservableObject
     [ObservableProperty]
     private string _channelHint = "";
 
+    /// <summary>帧格式；null = 旧 .tmtrace/未知格式，不得与已知标准/扩展互相匹配。</summary>
+    public bool? IsExtended { get; init; }
+
     /// <summary>判重/行匹配用的强类型身份。</summary>
-    public WatchedSignalKey Key => new(SourceId, Channel, CanIdHex, SignalName);
+    public WatchedSignalKey Key => new(SourceId, Channel, CanIdHex, SignalName, IsExtended);
 
     /// <summary>True when the chart series has been added to
     /// ChartViewModel.Series; false after the user unchecks Plot.
@@ -99,7 +102,8 @@ public sealed partial class WatchedSignalRow : ObservableObject
         double latestValue = double.NaN,
         bool isPlaceholder = false,
         WatchRowKind kind = WatchRowKind.Signal,
-        ChannelId? channelId = null)
+        ChannelId? channelId = null,
+        bool? isExtended = null)
     {
         WatchId = Guid.NewGuid().ToString("N");
         CanIdHex = canIdHex;
@@ -113,6 +117,7 @@ public sealed partial class WatchedSignalRow : ObservableObject
         _isPlaceholder = isPlaceholder;
         Kind = kind;
         Channel = channelId;
+        IsExtended = isExtended;
     }
 
     /// <summary>v3.15.0 MINOR: lookup key for chart-side operations.

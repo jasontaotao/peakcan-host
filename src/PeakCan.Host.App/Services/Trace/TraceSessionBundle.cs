@@ -298,6 +298,10 @@ public sealed class BundleWatchedSignalDto
     /// <summary>通道句柄（0..65535）；旧 bundle 无该字段 → 反序列化为 null（跨通道聚合）。</summary>
     [JsonPropertyName("channel")]
     public int? Channel { get; set; }
+
+    /// <summary>帧格式：true = 扩展帧，false = 标准帧；旧 bundle 无该字段 → null（未知格式）。</summary>
+    [JsonPropertyName("isExtended")]
+    public bool? IsExtended { get; set; }
 }
 /// <summary>S3-T1 (D2): one persisted XCP watch row — the watched object
 /// name plus its A2L object category (e.g. MEASUREMENT /

@@ -7,8 +7,18 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using OxyPlot;
 using OxyPlot.Axes;
 using OxyPlot.Series;
+using PeakCan.HIL.Core;
 
 namespace PeakCan.Host.App.ViewModels;
+
+/// <summary>实时曲线样本对应的来源帧身份，用于从曲线点返回原始帧。</summary>
+public sealed record SignalSampleFrame(
+    ChannelId Channel,
+    uint FrameIdRaw,
+    bool FrameIsExtended,
+    ulong TimestampMicroseconds,
+    string Message,
+    string Signal);
 
 /// <summary>
 /// Backing view model for the real-time signal chart embedded in the
@@ -81,6 +91,8 @@ public sealed partial class SignalChartViewModel : ObservableObject
     private readonly Dictionary<SignalRowKey, LineSeries> _seriesByKey = new();
     private readonly Dictionary<SignalRowKey, string> _displayNames = new();
     private readonly Dictionary<SignalRowKey, int> _colorIndex = new();
+    // 与 LineSeries.Points 平行：每个点对应的来源帧身份（旧样本可为 null）。
+    private readonly Dictionary<SignalRowKey, List<SignalSampleFrame?>> _framesByKey = new();
     private int _nextColorSlot;
 
     /// <summary>
@@ -132,9 +144,9 @@ public sealed partial class SignalChartViewModel : ObservableObject
     }
 
 
-    // Buffer for (x, y) pairs — latest per signal per tick. Coalesced:
+    // Buffer for (x, y, frame) triples — latest per signal per tick. Coalesced:
     // between two render ticks only the last value per signal survives.
-    private readonly Dictionary<SignalRowKey, (double x, double y)> _pendingPoints = new();
+    private readonly Dictionary<SignalRowKey, (double x, double y, SignalSampleFrame? Frame)> _pendingPoints = new();
 
 
     // === Flow A methods moved to SignalChartViewModel/SeriesManagementFlow.cs (W21 Task 1) ===

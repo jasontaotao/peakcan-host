@@ -29,6 +29,26 @@ public sealed class SignalSelectionPublisher : IDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(viewInstanceId);
         _viewInstanceId = viewInstanceId;
         _vm.PropertyChanged += OnVmPropertyChanged;
+        _vm.ChartFrameLocateRequested += OnChartFrameLocateRequested;
+    }
+
+    private void OnChartFrameLocateRequested(SignalSampleFrame frame)
+    {
+        if (IsDisposed) return;
+        _context.ClearLocateFailure();
+        var evidence = new EvidenceRef(
+            _sourceId.Current,
+            frame.Channel.Handle,
+            frame.TimestampMicroseconds,
+            _viewInstanceId,
+            FrameIdRaw: frame.FrameIdRaw,
+            FrameIsExtended: frame.FrameIsExtended,
+            MessageName: frame.Message,
+            SignalName: frame.Signal,
+            Origin: EvidenceOrigin.Signal);
+        _context.PublishSignalEvidence(evidence);
+        if (ReferenceEquals(_context.SelectedEvidence, evidence))
+            _lastPublished = evidence;
     }
 
     private void OnVmPropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -80,5 +100,6 @@ public sealed class SignalSelectionPublisher : IDisposable
         if (IsDisposed) return;
         IsDisposed = true;
         _vm.PropertyChanged -= OnVmPropertyChanged;
+        _vm.ChartFrameLocateRequested -= OnChartFrameLocateRequested;
     }
 }

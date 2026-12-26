@@ -96,6 +96,7 @@ public sealed partial class TraceViewerViewModel
         if (msg is null) return;
         var sig = msg.Signals.FirstOrDefault(s => s.Name == signalName);
         if (sig is null) return;
+        var isExtended = (msg.Id & 0x80000000u) != 0;
 
         // Treat empty string as "all sources" (cross-source watch).
         string? pinnedSource = string.IsNullOrEmpty(sourceId) ? null : sourceId;
@@ -108,7 +109,8 @@ public sealed partial class TraceViewerViewModel
             && w.MessageName == msg.Name
             && w.SignalName == signalName
             && w.SourceId == pinnedSource
-            && w.Channel is null);
+            && w.Channel is null
+            && (w.IsExtended is null || w.IsExtended == isExtended));
         if (existing is not null) return;
 
         var row = new WatchedSignalRow(
@@ -116,7 +118,8 @@ public sealed partial class TraceViewerViewModel
             messageName: msg.Name,
             signalName: signalName,
             unit: sig.Unit,
-            sourceId: pinnedSource);
+            sourceId: pinnedSource,
+            isExtended: isExtended);
         // v3.16.2 PATCH: back to the original single-call semantics —
         // Add + RefreshFrameCounts + Plot + remove placeholder all in
         // one pass. Safe when called once (tests, programmatic) — the
@@ -154,6 +157,7 @@ public sealed partial class TraceViewerViewModel
         if (msg is null) return Array.Empty<WatchedSignalRow>();
         var sig = msg.Signals.FirstOrDefault(s => s.Name == signalName);
         if (sig is null) return Array.Empty<WatchedSignalRow>();
+        var isExtended = (msg.Id & 0x80000000u) != 0;
 
         string? pinnedSource = string.IsNullOrEmpty(sourceId) ? null : sourceId;
         var canIdHex = FormatCanIdHex(maskedId);
@@ -179,7 +183,8 @@ public sealed partial class TraceViewerViewModel
                 && w.MessageName == msg.Name
                 && w.SignalName == signalName
                 && w.SourceId == pinnedSource
-                && w.Channel == target);
+                && w.Channel == target
+                && (w.IsExtended is null || w.IsExtended == isExtended));
             if (existing is not null)
             {
                 rows.Add(existing);
@@ -187,7 +192,8 @@ public sealed partial class TraceViewerViewModel
             }
             var row = new WatchedSignalRow(
                 canIdHex: canIdHex, messageName: msg.Name, signalName: signalName,
-                unit: sig.Unit, sourceId: pinnedSource, channelId: target);
+                unit: sig.Unit, sourceId: pinnedSource, channelId: target,
+                isExtended: isExtended);
             WatchedSignals.Add(row);
             rows.Add(row);
         }
@@ -213,6 +219,7 @@ public sealed partial class TraceViewerViewModel
 
         string? pinnedSource = string.IsNullOrEmpty(sourceId) ? null : sourceId;
         var canIdHex = FormatCanIdHex(maskedId);
+        var isExtended = (msg.Id & 0x80000000u) != 0;
         var channels = FindChannelsForMessage(msg.Id, pinnedSource);
         IReadOnlyList<ChannelId?> targets = channels.Count == 0
             ? new ChannelId?[] { null }
@@ -226,7 +233,8 @@ public sealed partial class TraceViewerViewModel
                 && w.CanIdHex == canIdHex
                 && w.MessageName == msg.Name
                 && w.SourceId == pinnedSource
-                && w.Channel == target);
+                && w.Channel == target
+                && (w.IsExtended is null || w.IsExtended == isExtended));
             if (existing is not null)
             {
                 rows.Add(existing);
@@ -235,7 +243,8 @@ public sealed partial class TraceViewerViewModel
             var row = new WatchedSignalRow(
                 canIdHex: canIdHex, messageName: msg.Name,
                 signalName: WatchedSignalRow.MessageSignalSentinel, unit: "",
-                sourceId: pinnedSource, kind: WatchRowKind.Message, channelId: target);
+                sourceId: pinnedSource, kind: WatchRowKind.Message, channelId: target,
+                isExtended: isExtended);
             WatchedSignals.Add(row);
             rows.Add(row);
         }
@@ -410,8 +419,11 @@ public sealed partial class TraceViewerViewModel
         // 再按该报文的 IDE 位过滤帧（SignalKey 只有裸 hex，分不出格式）。
         var msg = dbc.Messages.FirstOrDefault(m =>
                       string.Equals(m.Name, row.MessageName, StringComparison.Ordinal)
-                      && (m.Id & 0x7FFFFFFFu) == lookupId)
-                  ?? dbc.Messages.FirstOrDefault(m => (m.Id & 0x7FFFFFFFu) == lookupId);
+                      && (m.Id & 0x7FFFFFFFu) == lookupId
+                      && (row.IsExtended is null || ((m.Id & 0x80000000u) != 0) == row.IsExtended.Value))
+                  ?? dbc.Messages.FirstOrDefault(m =>
+                      (m.Id & 0x7FFFFFFFu) == lookupId
+                      && (row.IsExtended is null || ((m.Id & 0x80000000u) != 0) == row.IsExtended.Value));
         if (msg is null)
         {
             // 静默 return 会让用户看到「勾着、N 有值、没图」而无从判断：
@@ -428,7 +440,7 @@ public sealed partial class TraceViewerViewModel
                 $"报文 {msg.Name}（{row.CanIdHex}）中找不到信号 {row.SignalName}，无法绘制曲线");
             return;
         }
-        var isExtended = (msg.Id & 0x80000000u) != 0;
+        var isExtended = row.IsExtended ?? ((msg.Id & 0x80000000u) != 0);
 
         var created = 0;
         TraceChartSeries? firstBuilt = null;
@@ -476,15 +488,18 @@ public sealed partial class TraceViewerViewModel
         var lookupId = canId & 0x7FFFFFFFu;
         var msg = dbc.Messages.FirstOrDefault(m =>
                       string.Equals(m.Name, row.MessageName, StringComparison.Ordinal)
-                      && (m.Id & 0x7FFFFFFFu) == lookupId)
-                  ?? dbc.Messages.FirstOrDefault(m => (m.Id & 0x7FFFFFFFu) == lookupId);
+                      && (m.Id & 0x7FFFFFFFu) == lookupId
+                      && (row.IsExtended is null || ((m.Id & 0x80000000u) != 0) == row.IsExtended.Value))
+                  ?? dbc.Messages.FirstOrDefault(m =>
+                      (m.Id & 0x7FFFFFFFu) == lookupId
+                      && (row.IsExtended is null || ((m.Id & 0x80000000u) != 0) == row.IsExtended.Value));
         if (msg is null)
         {
             ReportPlotSkipped(
                 $"报文 {row.MessageName}（{row.CanIdHex}）不在当前 DBC 中，无法绘制接收点");
             return;
         }
-        var isExtended = (msg.Id & 0x80000000u) != 0;
+        var isExtended = row.IsExtended ?? ((msg.Id & 0x80000000u) != 0);
 
         int created = 0;
         TraceChartSeries? firstBuilt = null;

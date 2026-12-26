@@ -91,6 +91,20 @@ public sealed partial class SignalViewModel
         return false;
     }
 
+    /// <summary>图表曲线点定位请求（携带精确来源帧身份，交由发布者写入证据）。</summary>
+    public event Action<SignalSampleFrame>? ChartFrameLocateRequested;
+
+    /// <summary>从图表 X 坐标最近的带帧样本返回源帧；无样本/无帧身份返回 false。</summary>
+    public bool RequestLocateChartPoint(double relativeX)
+    {
+        if (_chartVm is null
+            || !_chartVm.TryGetNearestFrame(relativeX, out var key, out var frame))
+            return false;
+        SelectedSignalKey = key;
+        ChartFrameLocateRequested?.Invoke(frame);
+        return true;
+    }
+
     public bool ExistsInLatest(SignalRowKey key)
     {
         foreach (var e in Latest)

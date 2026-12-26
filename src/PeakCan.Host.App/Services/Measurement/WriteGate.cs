@@ -2,72 +2,134 @@ namespace PeakCan.Host.App.Services.Measurement;
 
 /// <summary>
 /// 全局写闸门（总 spec §6.3 / §2.3）。
-/// <para>
-/// §6.3 原文：「禁止新的写请求；已经在途的单次写入按领域规则完成或安全中止，并显示结果。」
-/// 全局 Stop 执行期间闸门关闭，所有写入入口据此拒绝新的写请求。
-/// </para>
-/// <para>
-/// <b>为什么需要 <see cref="Suspend"/>：</b>关闭闸门后，各领域的安全停止流程
-/// （刷写中止、UDS 收尾、TesterPresent 停循环）本身还要写总线。若不给它们豁免，
-/// 停止流程会被自己的闸门锁死——那不是「安全中止」，是把总线卡死。
-/// 豁免窗口只对停止流程开放，用户侧的新写请求在窗口内同样被拒绝。
-/// </para>
-/// <para>
-/// <b>线程模型：</b>Stop 在 UI 线程执行，但周期发送的 tick 在定时器线程上写总线，
-/// 脚本可能在后台线程调用 CanApi。因此状态用 <see cref="Volatile"/> 读写，
-/// 豁免计数用 <see cref="Interlocked"/>，不得用普通字段。
-/// </para>
 /// </summary>
 public sealed class WriteGate
 {
+    private readonly object _lock = new();
+    private readonly AsyncLocal<CleanupLease?> _cleanupLease = new();
+    private readonly List<TaskCompletionSource> _drainWaiters = new();
     private volatile bool _closed;
-    private int _suspendCount;
+    private int _inFlightWrites;
 
-    /// <summary>闸门是否关闭（关闭 ≠ 拒绝一切：见 <see cref="AllowsWrite"/>）。</summary>
     public bool IsClosed => _closed;
 
     /// <summary>
-    /// 当前是否允许写。<b>调用方必须用这个判断</b>，不能只看 <see cref="IsClosed"/>——
-    /// 安全停止流程在闸门关闭时仍可写。
+    /// 当前异步调用流是否允许写。闸门关闭时，只有携带活跃 cleanup lease 的
+    /// 停止流程调用流可以写；普通并发发送流一律拒绝。
     /// </summary>
-    public bool AllowsWrite => !_closed || Volatile.Read(ref _suspendCount) > 0;
+    public bool AllowsWrite => !_closed || _cleanupLease.Value is { IsActive: true };
 
-    /// <summary>关闭闸门：此后新写请求被拒绝。幂等。</summary>
-    public void Close() => _closed = true;
+    public int InFlightWriteCount => Volatile.Read(ref _inFlightWrites);
 
-    /// <summary>打开闸门：恢复正常写。幂等。</summary>
-    public void Open() => _closed = false;
-
-    /// <summary>
-    /// 开一个豁免窗口，供安全停止流程写总线。可重入；<see cref="IDisposable.Dispose"/>
-    /// 释放一层。多次 Dispose 同一个 lease 不会把计数减成负数。
-    /// </summary>
-    public IDisposable Suspend()
+    public void Close()
     {
-        Interlocked.Increment(ref _suspendCount);
-        return new SuspendLease(this);
-    }
-
-    private void Release()
-    {
-        // 只在计数 > 0 时递减：多释放一次不得把计数推成负数，
-        // 否则一次多余的 Dispose 会让闸门永久失效。
-        while (true)
+        lock (_lock)
         {
-            var current = Volatile.Read(ref _suspendCount);
-            if (current == 0) return;
-            if (Interlocked.CompareExchange(ref _suspendCount, current - 1, current) == current) return;
+            _closed = true;
         }
     }
 
-    private sealed class SuspendLease(WriteGate gate) : IDisposable
+    public void Open()
     {
-        private int _disposed;
+        lock (_lock)
+        {
+            _closed = false;
+        }
+    }
+
+    /// <summary>
+    /// 开启一个仅对当前异步调用流可见的 cleanup 豁免作用域。
+    /// </summary>
+    public IDisposable Suspend()
+    {
+        var lease = new CleanupLease(this, _cleanupLease.Value);
+        _cleanupLease.Value = lease;
+        return lease;
+    }
+
+    /// <summary>
+    /// 准入一次实际写入并登记 in-flight。返回的 ticket 释放时标记完成。
+    /// </summary>
+    public bool TryBeginWrite(out WriteTicket ticket)
+    {
+        lock (_lock)
+        {
+            if (!AllowsWrite)
+            {
+                ticket = default;
+                return false;
+            }
+            Interlocked.Increment(ref _inFlightWrites);
+            ticket = new WriteTicket(this);
+            return true;
+        }
+    }
+
+    private void CompleteWrite()
+    {
+        List<TaskCompletionSource>? toComplete = null;
+        lock (_lock)
+        {
+            if (Interlocked.Decrement(ref _inFlightWrites) == 0 && _drainWaiters.Count > 0)
+            {
+                toComplete = new List<TaskCompletionSource>(_drainWaiters);
+                _drainWaiters.Clear();
+            }
+        }
+        if (toComplete is null) return;
+        foreach (var waiter in toComplete)
+            waiter.TrySetResult();
+    }
+
+    /// <summary>
+    /// 等待所有已准入写入完成；取消时抛出 <see cref="OperationCanceledException"/>。
+    /// </summary>
+    public async Task WaitForInFlightAsync(CancellationToken ct = default)
+    {
+        while (Volatile.Read(ref _inFlightWrites) > 0)
+        {
+            var waiter = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            lock (_lock)
+            {
+                if (Volatile.Read(ref _inFlightWrites) == 0) return;
+                _drainWaiters.Add(waiter);
+            }
+            using var registration = ct.Register(
+                static state => ((TaskCompletionSource)state!).TrySetCanceled(),
+                waiter);
+            await waiter.Task.ConfigureAwait(false);
+        }
+    }
+
+    public readonly struct WriteTicket : IDisposable
+    {
+        private readonly WriteGate? _gate;
+
+        internal WriteTicket(WriteGate gate) => _gate = gate;
+
+        public void Dispose() => _gate?.CompleteWrite();
+    }
+
+    private sealed class CleanupLease : IDisposable
+    {
+        private readonly WriteGate _gate;
+        private readonly CleanupLease? _previous;
+        private volatile bool _active = true;
+
+        public CleanupLease(WriteGate gate, CleanupLease? previous)
+        {
+            _gate = gate;
+            _previous = previous;
+        }
+
+        public bool IsActive => _active;
 
         public void Dispose()
         {
-            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-            gate.Release();
+            if (!_active) return;
+            _active = false;
+            if (ReferenceEquals(_gate._cleanupLease.Value, this))
+                _gate._cleanupLease.Value = _previous;
         }
     }
 }

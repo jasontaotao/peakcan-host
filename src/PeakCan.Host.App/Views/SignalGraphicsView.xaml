@@ -58,7 +58,9 @@
         <!-- OxyPlot signal chart + 自身空态（§4.2.1 新增，不是迁移）。
              Data 视图未打开时 HasChartedSignals 仍可用——它只依赖共享 VM 的 chart VM。 -->
         <Grid>
-            <oxy:PlotView Model="{Binding ChartModel}"
+            <oxy:PlotView x:Name="Plot"
+                          Model="{Binding ChartModel}"
+                          MouseDoubleClick="OnPlotDoubleClick"
                           Visibility="{Binding HasChart, Converter={StaticResource BoolToVisConverter}}" />
 
             <!-- 空态一：有绘图能力但还没勾选信号（最常见）。

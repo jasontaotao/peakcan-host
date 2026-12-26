@@ -80,4 +80,8 @@ public sealed partial class TransmitViewModel
         Rows.Clear();
         SelectedRow = null;
     }
+
+    /// <summary>一键把下方编辑详情切到主区/还原为“列表 + 下方详情”。</summary>
+    [RelayCommand]
+    private void ToggleEditorMaximized() => IsEditorMaximized = !IsEditorMaximized;
 }

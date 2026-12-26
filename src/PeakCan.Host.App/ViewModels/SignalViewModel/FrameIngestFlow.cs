@@ -51,7 +51,8 @@ public sealed partial class SignalViewModel
         get { lock (_pendingLock) return _pendingChartSamples.Count; }
     }
 
-    private readonly record struct PendingChartSample(double Physical, ulong TimestampMicroseconds);
+    private readonly record struct PendingChartSample(
+        double Physical, ulong TimestampMicroseconds, SignalSampleFrame? Frame);
 
     /// <summary>
     /// Test-visible counter for <see cref="DrainPending"/> invocations.
@@ -162,15 +163,18 @@ public sealed partial class SignalViewModel
         // pure (stateless) so we build the list on the calling thread;
         // the chart buffer mutation is then marshalled to the UI thread
         // alongside the Latest upsert.
-        List<(SignalRowKey Key, double Physical, ulong TimestampMicroseconds)>? chartSamples = null;
+        List<(SignalRowKey Key, double Physical, ulong TimestampMicroseconds, SignalSampleFrame? Frame)>? chartSamples = null;
         if (_chartVm is not null)
         {
-            chartSamples = new List<(SignalRowKey Key, double Physical, ulong TimestampMicroseconds)>(pending.Count);
+            chartSamples = new List<(SignalRowKey Key, double Physical, ulong TimestampMicroseconds, SignalSampleFrame? Frame)>(pending.Count);
             foreach (var entry in pending)
             {
                 if (double.TryParse(entry.Physical, CultureInfo.InvariantCulture, out var phys))
                 {
-                    chartSamples.Add((entry.Key, phys, frame.Timestamp.TotalMicroseconds));
+                    chartSamples.Add((entry.Key, phys, frame.Timestamp.TotalMicroseconds,
+                        new SignalSampleFrame(
+                            channel, frameIdRaw, frameIsExtended, timestampMicros,
+                            entry.Message, entry.Signal)));
                 }
             }
         }
@@ -193,7 +197,7 @@ public sealed partial class SignalViewModel
             {
                 foreach (var sample in samples)
                     _pendingChartSamples[sample.Key] =
-                        new PendingChartSample(sample.Physical, sample.TimestampMicroseconds);
+                        new PendingChartSample(sample.Physical, sample.TimestampMicroseconds, sample.Frame);
             }
         }
     }
@@ -232,7 +236,7 @@ public sealed partial class SignalViewModel
         DrainCount++;
 
         SignalEntry[] entries;
-        List<(SignalRowKey Key, double Physical, ulong TimestampMicroseconds)>? samples = null;
+        List<(SignalRowKey Key, double Physical, ulong TimestampMicroseconds, SignalSampleFrame? Frame)>? samples = null;
         lock (_pendingLock)
         {
             if (_pendingEntries.Count == 0 && _pendingChartSamples.Count == 0)
@@ -246,10 +250,10 @@ public sealed partial class SignalViewModel
 
                 if (_pendingChartSamples.Count > 0)
                 {
-                    samples = new List<(SignalRowKey Key, double Physical, ulong TimestampMicroseconds)>(
+                    samples = new List<(SignalRowKey Key, double Physical, ulong TimestampMicroseconds, SignalSampleFrame? Frame)>(
                         _pendingChartSamples.Count);
                     foreach (var (key, sample) in _pendingChartSamples)
-                        samples.Add((key, sample.Physical, sample.TimestampMicroseconds));
+                        samples.Add((key, sample.Physical, sample.TimestampMicroseconds, sample.Frame));
                     _pendingChartSamples.Clear();
 
                     // 字典枚举序是"首次插入序"，而每个值带的是"最后一次出现"的
@@ -274,8 +278,8 @@ public sealed partial class SignalViewModel
 
         if (_chartVm is not null && samples is not null)
         {
-            foreach (var (key, physical, timestamp) in samples)
-                _chartVm.AppendSample(key, physical, timestamp);
+            foreach (var (key, physical, timestamp, frame) in samples)
+                _chartVm.AppendSample(key, physical, timestamp, frame);
         }
     }
 

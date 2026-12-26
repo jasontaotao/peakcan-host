@@ -11,19 +11,31 @@
     <UserControl.Resources>
         <!-- RTR 与 FD 互斥：FD 勾上时禁用 RTR。 -->
         <conv:InverseBooleanConverter x:Key="InverseBool" />
+        <conv:NullToVisibilityConverter x:Key="NullToVisibilityConverter" />
     </UserControl.Resources>
-    <Grid Margin="8">
+    <Grid x:Name="LayoutGrid" Margin="8">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
         <!-- 顶栏：通道默认值 + 配置库。用 WrapPanel 而不是 DockPanel——后者默认
              LastChildFill 会把最后一个按钮拉满整行；窄窗口这里会自动换行。 -->
-        <Grid Grid.Row="0" Margin="0,0,0,6">
+        <Grid x:Name="TopConfigPanel" Grid.Row="0" Margin="0,0,0,6">
+            <Grid.Style>
+                <Style TargetType="Grid">
+                    <Setter Property="Visibility" Value="Visible" />
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding IsEditorMaximized}" Value="True">
+                            <Setter Property="Visibility" Value="Collapsed" />
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </Grid.Style>
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
@@ -45,8 +57,8 @@
                           SelectedItem="{Binding SelectedConfig}" DisplayMemberPath="Name"
                           ToolTip="已保存的发送配置" />
                 <Button Content="加载配置" Command="{Binding LoadConfigCommand}" Padding="8,2" Margin="4,0,0,0"
-                        ToolTip="用选中配置覆盖当前列表与运行参数" />
-                <Button Content="删除配置" Command="{Binding DeleteConfigCommand}" Padding="8,2" Margin="4,0,0,0" />
+                        ToolTip="用选中配置覆盖当前列表与运行参数" AutomationProperties.Name="加载发送配置" />
+                <Button Content="删除配置" Command="{Binding DeleteConfigCommand}" Padding="8,2" Margin="4,0,0,0" AutomationProperties.Name="删除发送配置" />
                 <Border Width="1" Height="18" Margin="10,0" VerticalAlignment="Center"
                         Background="{StaticResource Divider}" />
                 <TextBlock Text="名称:" VerticalAlignment="Center" />
@@ -54,7 +66,7 @@
                          Text="{Binding SaveNameText, UpdateSourceTrigger=PropertyChanged}"
                          ToolTip="保存为新配置的名称" />
                 <Button Content="保存为配置" Command="{Binding SaveConfigCommand}" Padding="8,2" Margin="4,0,0,0"
-                        ToolTip="把当前列表与运行参数另存为命名配置" />
+                        ToolTip="把当前列表与运行参数另存为命名配置" AutomationProperties.Name="保存为发送配置" />
             </WrapPanel>
             <Border Grid.Column="1" Padding="6,2" Margin="8,0,0,0" VerticalAlignment="Center"
                     Background="{StaticResource WarnBg}"
@@ -65,13 +77,23 @@
         </Grid>
 
         <!-- 行编辑 + 运行参数 -->
-        <WrapPanel Grid.Row="1" Margin="0,0,0,6">
-            <Button Content="+ 行" Command="{Binding AddRowCommand}" Margin="0,0,4,0" />
-            <Button Content="删除行" Command="{Binding RemoveRowCommand}" Margin="0,0,4,0" />
-            <Button Content="复制行" Command="{Binding DuplicateRowCommand}" Margin="0,0,4,0" />
-            <Button Content="▲" Command="{Binding MoveUpCommand}" Margin="0,0,4,0" />
-            <Button Content="▼" Command="{Binding MoveDownCommand}" Margin="0,0,4,0" />
-            <Button Content="清空" Command="{Binding ClearRowsCommand}" Margin="0,0,16,0" />
+        <WrapPanel x:Name="RowOpsPanel" Grid.Row="1" Margin="0,0,0,6">
+            <WrapPanel.Style>
+                <Style TargetType="WrapPanel">
+                    <Setter Property="Visibility" Value="Visible" />
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding IsEditorMaximized}" Value="True">
+                            <Setter Property="Visibility" Value="Collapsed" />
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </WrapPanel.Style>
+            <Button Content="+ 行" Command="{Binding AddRowCommand}" Margin="0,0,4,0" AutomationProperties.Name="添加发送行" />
+            <Button Content="删除行" Command="{Binding RemoveRowCommand}" Margin="0,0,4,0" AutomationProperties.Name="删除发送行" />
+            <Button Content="复制行" Command="{Binding DuplicateRowCommand}" Margin="0,0,4,0" AutomationProperties.Name="复制发送行" />
+            <Button Content="▲" Command="{Binding MoveUpCommand}" Margin="0,0,4,0" AutomationProperties.Name="上移发送行" />
+            <Button Content="▼" Command="{Binding MoveDownCommand}" Margin="0,0,4,0" AutomationProperties.Name="下移发送行" />
+            <Button Content="清空" Command="{Binding ClearRowsCommand}" Margin="0,0,16,0" AutomationProperties.Name="清空发送列表" />
             <TextBlock Text="模式:" VerticalAlignment="Center" Margin="0,0,4,0" />
             <ComboBox Width="80" ItemsSource="{x:Static vm:TransmitOptions.RunModes}"
                       DisplayMemberPath="Label" SelectedValuePath="Mode"
@@ -83,9 +105,18 @@
             <TextBox Width="50" Text="{Binding Iterations, UpdateSourceTrigger=PropertyChanged}" />
         </WrapPanel>
 
-        <DataGrid Grid.Row="2" ItemsSource="{Binding Rows}" SelectedItem="{Binding SelectedRow}"
-                  AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False"
-                  RowDetailsVisibilityMode="VisibleWhenSelected">
+        <DataGrid x:Name="TransmitGrid" Grid.Row="2" ItemsSource="{Binding Rows}" SelectedItem="{Binding SelectedRow}"
+                  AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False">
+            <DataGrid.Style>
+                <Style TargetType="DataGrid">
+                    <Setter Property="Visibility" Value="Visible" />
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding IsEditorMaximized}" Value="True">
+                            <Setter Property="Visibility" Value="Collapsed" />
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </DataGrid.Style>
             <DataGrid.Columns>
                 <!-- 摘要列只读、按行类型显示；类型切换在行详情里。
                      单元格里放可编辑 ComboBox 会在行虚拟化/复用时把值显示和源对象脱节。 -->
@@ -110,9 +141,22 @@
                 <DataGridTextColumn Header="状态" Width="180" Binding="{Binding LastError}" IsReadOnly="True" />
             </DataGrid.Columns>
 
-            <DataGrid.RowDetailsTemplate>
-                <DataTemplate>
-                    <Border Padding="8" Background="{StaticResource SurfaceSubtle}">
+
+        </DataGrid>
+
+        <Expander x:Name="DetailExpander" Grid.Row="3" Header="编辑详情" IsExpanded="True" Margin="0,6,0,0"
+                  Visibility="{Binding SelectedRow, Converter={StaticResource NullToVisibilityConverter}}">
+            <DockPanel>
+                <DockPanel DockPanel.Dock="Top" Margin="0,0,0,6">
+                    <Button DockPanel.Dock="Right" Content="{Binding EditorMaximizeLabel}"
+                            Command="{Binding ToggleEditorMaximizedCommand}" Padding="6,1"
+                            AutomationProperties.Name="{Binding EditorMaximizeLabel}" />
+                    <TextBlock Text="编辑当前选中的发送行" VerticalAlignment="Center"
+                               Foreground="{StaticResource TextSecondary}" />
+                </DockPanel>
+                <ScrollViewer x:Name="DetailScroll" VerticalScrollBarVisibility="Auto"
+                              HorizontalScrollBarVisibility="Auto" MaxHeight="280">
+                    <Border DataContext="{Binding SelectedRow}" Padding="8" Background="{StaticResource SurfaceSubtle}">
                         <StackPanel>
                             <!-- 行类型 + 行通道（留空 = 活动通道）；运行中锁定 -->
                             <StackPanel Orientation="Horizontal" Margin="0,0,0,6"
@@ -226,12 +270,14 @@
                             </StackPanel>
                         </StackPanel>
                     </Border>
-                </DataTemplate>
-            </DataGrid.RowDetailsTemplate>
-        </DataGrid>
+                </ScrollViewer>
+            </DockPanel>
+        </Expander>
 
         <controls:EmptyStatePanel Grid.Row="2" Title="发送列表是空的"
-                                  Description="点上面的「+ 行」添加一帧。">
+                                  Description="点上面的「+ 行」添加一帧，或先检查连接设置。"
+                                  ActionText="打开连接设置…"
+                                  ActionCommand="{Binding DataContext.OpenConnectionSettingsCommand, RelativeSource={RelativeSource AncestorType=Window}}">
             <controls:EmptyStatePanel.Style>
                 <Style TargetType="controls:EmptyStatePanel">
                     <Setter Property="Visibility" Value="Collapsed" />
@@ -244,16 +290,16 @@
             </controls:EmptyStatePanel.Style>
         </controls:EmptyStatePanel>
 
-        <WrapPanel Grid.Row="3" Margin="0,8,0,0">
-            <Button Content="发送选中" Command="{Binding SendSelectedCommand}" Margin="0,0,8,0" />
-            <Button Content="发送全部" Command="{Binding SendAllCommand}" Margin="0,0,16,0" />
-            <Button Content="开始周期" Command="{Binding StartCyclicCommand}" Margin="0,0,8,0" />
-            <Button Content="停止周期" Command="{Binding StopCyclicCommand}" Margin="0,0,16,0" />
-            <Button Content="开始选中周期" Command="{Binding StartSelectedCyclicCommand}" Margin="0,0,8,0" />
-            <Button Content="停止选中周期" Command="{Binding StopSelectedCyclicCommand}" />
+        <WrapPanel Grid.Row="4" Margin="0,8,0,0">
+            <Button Content="发送选中" Command="{Binding SendSelectedCommand}" Margin="0,0,8,0" AutomationProperties.Name="发送选中行" />
+            <Button Content="发送全部" Command="{Binding SendAllCommand}" Margin="0,0,16,0" AutomationProperties.Name="发送全部行" />
+            <Button Content="开始周期" Command="{Binding StartCyclicCommand}" Margin="0,0,8,0" AutomationProperties.Name="开始周期发送" />
+            <Button Content="停止周期" Command="{Binding StopCyclicCommand}" Margin="0,0,16,0" AutomationProperties.Name="停止周期发送" />
+            <Button Content="开始选中周期" Command="{Binding StartSelectedCyclicCommand}" Margin="0,0,8,0" AutomationProperties.Name="开始选中行周期发送" />
+            <Button Content="停止选中周期" Command="{Binding StopSelectedCyclicCommand}" AutomationProperties.Name="停止选中行周期发送" />
         </WrapPanel>
 
-        <TextBlock Grid.Row="4" Text="{Binding Status}" Margin="0,6,0,0"
+        <TextBlock Grid.Row="5" Text="{Binding Status}" Margin="0,6,0,0"
                    Foreground="{StaticResource TextSecondary}" />
     </Grid>
 </UserControl>

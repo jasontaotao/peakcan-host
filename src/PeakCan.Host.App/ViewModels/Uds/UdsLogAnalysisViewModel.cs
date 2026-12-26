@@ -141,6 +141,31 @@ public sealed partial class UdsLogAnalysisViewModel : ObservableObject, IUdsOffl
 
     [ObservableProperty] private string? _filePath;
     [ObservableProperty] private string _requestIdText = "7E0";
+
+    /// <summary>事务详情方向：false = 右侧并排（默认），true = 表格下方上下排列。</summary>
+    [ObservableProperty] private bool _isDetailsVertical;
+
+    public string DetailsOrientationAction => IsDetailsVertical ? "详情改为并排" : "详情改为上下";
+
+    partial void OnIsDetailsVerticalChanged(bool value)
+        => OnPropertyChanged(nameof(DetailsOrientationAction));
+
+    [RelayCommand]
+    private void ToggleDetailsOrientation() => IsDetailsVertical = !IsDetailsVertical;
+
+    public string OfflineHeaderText
+    {
+        get
+        {
+            var file = string.IsNullOrWhiteSpace(FilePath) ? "未选择文件" : Path.GetFileName(FilePath);
+            var channel = string.IsNullOrWhiteSpace(ChannelText) ? "未选择通道" : ChannelText;
+            return $"UDS 日志 · 离线只读 · {file} · {channel}";
+        }
+    }
+
+    partial void OnFilePathChanged(string? value) => OnPropertyChanged(nameof(OfflineHeaderText));
+
+    partial void OnChannelTextChanged(string value) => OnPropertyChanged(nameof(OfflineHeaderText));
     [ObservableProperty] private string _responseIdText = "7E8";
     /// <summary>
     /// 功能寻址（广播）CAN ID，如 <c>7DF</c>。留空 = 这份日志不按功能寻址解析。

@@ -19,10 +19,21 @@ public sealed record StopReport(IReadOnlyList<StopOutcome> Outcomes)
 
     public bool IsEmpty => Outcomes.Count == 0;
 
+    public int StoppedCount => Outcomes.Count(o => o.Status == StopStatus.Stopped);
+
+    public int StillRunningCount => Outcomes.Count(o => o.StillRunning);
+
+    public int KeptConnectionCount => Outcomes.Count(o => o.KeptConnection);
+
+    public int FailedCount => Outcomes.Count(o => o.Status == StopStatus.Failed);
+
+    public bool HasKeptConnection => KeptConnectionCount > 0;
+
     /// <summary>
     /// 给用户看的汇总文字。规则（§11.6）：
     /// 全部 Stopped → 「已停止 N 项」；有 PartiallyStopped → 明说 M 项部分停止 + 残余；
     /// 有 Failed → 单列失败项与原因。<b>不得</b>把后两类混进「已停止」。
+    /// 停止成功、仍在运行、保留连接、失败四类分别计数。
     /// </summary>
     public string Summary
     {
@@ -32,20 +43,33 @@ public sealed record StopReport(IReadOnlyList<StopOutcome> Outcomes)
 
             if (IsEmpty) return "没有需要停止的任务";
 
-            var stopped = Outcomes.Count(o => o.Status == StopStatus.Stopped);
-            var partial = Outcomes.Where(o => o.Status == StopStatus.PartiallyStopped).ToArray();
+            var stopped = Outcomes.Where(o => o.Status == StopStatus.Stopped).ToArray();
+            var stillRunning = Outcomes.Where(o => o.StillRunning).ToArray();
+            var keptConnection = Outcomes.Where(o => o.KeptConnection).ToArray();
+            var genericPartial = Outcomes.Where(o =>
+                o.Status == StopStatus.PartiallyStopped && !o.StillRunning && !o.KeptConnection).ToArray();
             var failed = Outcomes.Where(o => o.Status == StopStatus.Failed).ToArray();
 
             var parts = new List<string>();
-            if (stopped > 0) parts.Add($"已停止 {stopped} 项");
-            // M2：「其中」必须有先行词。只有前面出现过「已停止 N 项」时才能用「其中」；
-            // 否则（最常见的情况：CAN 采集是部分停止、没有完全停止的项）
-            // 用户读到「其中 1 项部分停止」会问「其中什么」。
-            if (partial.Length > 0)
+            if (stopped.Length > 0) parts.Add($"已停止 {stopped.Length} 项");
+            if (stillRunning.Length > 0)
             {
-                var prefix = stopped > 0 ? "其中 " : "共 ";
-                parts.Add($"{prefix}{partial.Length} 项部分停止（" +
-                          string.Join("；", partial.Select(o => $"{o.DisplayName}：{o.Detail}")) + "）");
+                var prefix = stopped.Length > 0 ? "其中 " : "共 ";
+                parts.Add($"{prefix}{stillRunning.Length} 项部分停止（仍在运行：" +
+                          string.Join("；", stillRunning.Select(o => $"{o.DisplayName}：{o.Detail}")) + "）");
+            }
+            if (keptConnection.Length > 0)
+            {
+                var prefix = stopped.Length > 0 || stillRunning.Length > 0 ? "其中 " : "共 ";
+                parts.Add($"{prefix}{keptConnection.Length} 项部分停止（保留连接：" +
+                          string.Join("；", keptConnection.Select(o => $"{o.DisplayName}：{o.Detail}")) + "）");
+            }
+            if (genericPartial.Length > 0)
+            {
+                var prefix = stopped.Length > 0 || stillRunning.Length > 0 || keptConnection.Length > 0
+                    ? "其中 " : "共 ";
+                parts.Add($"{prefix}{genericPartial.Length} 项部分停止（" +
+                          string.Join("；", genericPartial.Select(o => $"{o.DisplayName}：{o.Detail}")) + "）");
             }
             if (failed.Length > 0)
             {

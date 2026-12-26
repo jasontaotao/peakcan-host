@@ -15,6 +15,9 @@ public interface IConnectedChannelsSource
     /// <summary>最近一次发布的已连接通道快照（未发布过 = 空列表）。</summary>
     IReadOnlyList<HilViewModel.ConnectedChannel> Current { get; }
 
+    /// <summary>连接快照变化 epoch；每次发布递增，用于隔离上一轮连接的队列帧/旧值。</summary>
+    long Epoch { get; }
+
     /// <summary>快照替换后触发，HilViewModel 刷新可用通道与命令状态。</summary>
     event Action? Changed;
 
@@ -27,17 +30,47 @@ public sealed class ConnectedChannelsSource : IConnectedChannelsSource
 {
     private volatile IReadOnlyList<HilViewModel.ConnectedChannel> _current =
         Array.Empty<HilViewModel.ConnectedChannel>();
+    private long _epoch;
 
     /// <inheritdoc/>
     public IReadOnlyList<HilViewModel.ConnectedChannel> Current => _current;
 
     /// <inheritdoc/>
+    public long Epoch => Interlocked.Read(ref _epoch);
+
+    /// <inheritdoc/>
     public event Action? Changed;
 
-    /// <summary>发布新快照（整体替换，读方拿原子快照）。线程安全：volatile 引用替换。</summary>
+    /// <summary>
+    /// 发布新快照（整体替换，读方拿原子快照）。epoch 仅在“已连接集合”发生变化
+    /// （断开/目标切换）时递增；首次连接建立不再把刚收到的帧作废。
+    /// </summary>
     public void Publish(IReadOnlyList<HilViewModel.ConnectedChannel> snapshot)
     {
-        _current = snapshot ?? throw new ArgumentNullException(nameof(snapshot));
+        ArgumentNullException.ThrowIfNull(snapshot);
+        var previous = _current;
+        var oldEmpty = previous.Count == 0;
+        var newEmpty = snapshot.Count == 0;
+        var changed = !SnapshotEquals(previous, snapshot);
+        if (!oldEmpty && (newEmpty || changed))
+            Interlocked.Increment(ref _epoch);
+        _current = snapshot;
         Changed?.Invoke();
+    }
+
+    private static bool SnapshotEquals(
+        IReadOnlyList<HilViewModel.ConnectedChannel> left,
+        IReadOnlyList<HilViewModel.ConnectedChannel> right)
+    {
+        if (left.Count != right.Count) return false;
+        for (var i = 0; i < left.Count; i++)
+        {
+            if (left[i].Handle != right[i].Handle
+                || !string.Equals(left[i].Name, right[i].Name, StringComparison.Ordinal)
+                || left[i].BaudRate != right[i].BaudRate
+                || left[i].Fd != right[i].Fd)
+                return false;
+        }
+        return true;
     }
 }

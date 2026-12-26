@@ -48,6 +48,7 @@ public sealed partial class ReplayViewModel
     /// </summary>
     private void OnFrameEmitted(ReplayFrame frame)
     {
+        _outputSession?.OnFrameEmitted(frame);
         _latestFrameTimestamp = frame.Timestamp;
         if (_syncContext is not null)
         {
@@ -177,6 +178,7 @@ public sealed partial class ReplayViewModel
     public void Dispose()
     {
         DetachServiceEvents(_service);
+        DetachOutputSession();
         // v3.14.0 MINOR A3: cancel the RecentSessionsService.PropertyChanged
         // subscription. Matches the += in the ctor (promoted from lambda).
         _recentSessions.PropertyChanged -= OnRecentSessionsPropertyChanged;
