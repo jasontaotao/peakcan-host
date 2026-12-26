@@ -79,7 +79,7 @@ public sealed partial class SignalChartViewModel
         // Write rows.
         foreach (var x in allX)
         {
-            sb.Append(x.ToString("F3", CultureInfo.InvariantCulture));
+            sb.Append(x.ToString("F6", CultureInfo.InvariantCulture));
             foreach (var (key, _) in signals)
             {
                 sb.Append(',');

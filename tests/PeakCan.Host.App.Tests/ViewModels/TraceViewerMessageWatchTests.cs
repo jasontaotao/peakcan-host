@@ -160,6 +160,8 @@ public class TraceViewerMessageWatchTests
             .Should().ContainSingle().Subject;
         scatter.LineWidth.Should().Be(1.5f, "报文车道与信号车道同款细线连接");
         scatter.MarkerSize.Should().Be(6f, "与信号车道同款接收点标记");
+        scatter.MarkerShape.Should().Be(ScottPlot.MarkerShape.FilledCircle);
+        scatter.MarkerStyle.IsVisible.Should().BeTrue();
         plot.Axes.Left.Label.Text.Should().Be("累计帧数", "报文车道 Y 值就是累计接收帧数");
         plot.Axes.GetLimits().Bottom.Should().Be(0, "累计帧数轴必须从 0 起步");
         // 初始上界取已知帧总数（2 帧）：渐进填充期间 y=2 的点也可见，

@@ -492,10 +492,8 @@ public class SignalViewModelTests
     }
 
     [Fact]
-    public void ApplyFrame_Bounds_Pending_Chart_Samples_By_Signal_Key()
+    public void ApplyFrame_Coalesces_Equal_Timestamps_To_Last_Value()
     {
-        // 图表侧 AppendSample 本身按信号覆盖，但 ApplyFrame 每帧都为全部信号
-        // 构建样本列表并留着，消费落后时同样无界。缓冲阶段就应按信号合并。
         var chartVm = new SignalChartViewModel();
         chartVm.AddSignal(K("M1", "Speed"), "Speed");
         using var vm = new SignalViewModel(chartVm);
@@ -504,14 +502,40 @@ public class SignalViewModelTests
 
         for (var i = 0; i < 100; i++) vm.ApplyFrame(MakeFrame(0x100, (byte)i), msg);
 
-        vm.PendingChartSampleCount.Should().Be(1,
-            "同一信号 100 帧只应留下 1 个待送图表的样本");
-
         DrainPending_ForTest(vm);
         chartVm.DrainBufferForTest();
         var series = (OxyPlot.Series.LineSeries)chartVm.PlotModel.Series[0];
         series.Points.Should().ContainSingle();
         series.Points[^1].Y.Should().Be(99, "图表样本也必须保留最后一帧");
+    }
+
+    [Fact]
+    public void ApplyFrame_Keeps_Extrema_And_Frame_Identity_Without_Draining_Table()
+    {
+        var chart = new SignalChartViewModel();
+        var key = K("M1", "Speed");
+        chart.AddSignal(key, "Speed");
+        using var vm = new SignalViewModel(chart);
+        vm.Dispose(); // 测试中显式刷新，确保 8 000 帧落在一次刷新中。
+        var msg = Msg(0x100, "M1", Sig("Speed", factor: 0.0001), Sig("NotPlotted"));
+        for (ulong i = 0; i < 8_000; i++)
+        {
+            byte value = i switch { 125 => 250, 500 => 1, _ => 50 };
+            vm.ApplyFrame(FrameAt(0x100, 1_000_000 + i * 125, value), msg);
+        }
+
+        chart.DrainBufferForTest();
+        var series = (OxyPlot.Series.LineSeries)chart.PlotModel.Series.Single();
+        series.Points.Select(p => p.X).Should().Equal(0, 0.015625, 0.0625, 0.999875);
+        series.Points[1].Y.Should().BeApproximately(0.025, 1e-10);
+        series.Points[2].Y.Should().BeApproximately(0.0001, 1e-10, "绘图不应使用表格三位小数的舍入值");
+        chart.TryGetNearestFrame(key, 0.015625, out var peak).Should().BeTrue();
+        peak.TimestampMicroseconds.Should().Be(1_015_625);
+        peak.FrameIdRaw.Should().Be(0x100);
+        vm.DrainPendingForTest();
+        chart.DrainBufferForTest();
+        series.Points.Should().HaveCount(4, "表格刷新不能重复提交曲线样本");
+        vm.Latest.Single(e => e.Signal == "Speed").Physical.Should().Be("0.005");
     }
 
     [Fact]
@@ -569,9 +593,9 @@ public class SignalViewModelTests
             .SelectMany(s => s.Points)
             .ToList();
         allPoints.Should().NotBeEmpty();
-        double[] expectedX = [0.0, 0.01];
+        double[] expectedX = [0.0, 0.01, 0.02];
         allPoints.Select(p => p.X).Should().BeEquivalentTo(expectedX,
-            "Rpm 在 1.010s、Speed 在 1.020s，相对最早样本应落在 0 / 0.01");
+            "首值、末值和其他信号共用最早样本的时间原点");
     }
 
     [Fact]
@@ -592,13 +616,6 @@ public class SignalViewModelTests
     [Fact]
     public void ApplyFrame_Chart_Samples_Still_Forward_To_ChartVm()
     {
-        // The chart VM relies on every decoded signal reaching it; the
-        // v1.2.3 PATCH-2 batching must not drop chart samples. The
-        // contract is: the user adds a signal to the chart
-        // (<c>AddSignal</c>), then the drain tick appends one sample
-        // per frame; the LineSeries.Points count grows by one per
-        // drain (matching the pre-PATCH-2 contract — see
-        // SignalChartViewModelTests.AppendSample_*_Drains_To_Points).
         var chartVm = new SignalChartViewModel();
         chartVm.AddSignal(K("M1", "Speed"), "Speed");
         var vm = new SignalViewModel(chartVm);
@@ -609,8 +626,7 @@ public class SignalViewModelTests
         chartVm.DrainBufferForTest();
 
         var series = (OxyPlot.Series.LineSeries)chartVm.PlotModel.Series[0];
-        series.Points.Should().HaveCount(1,
-            "the PATCH-2 drain tick must hand the sample to the chart VM exactly as the pre-PATCH-2 RunOnUiPost did");
+        series.Points.Should().HaveCount(1);
     }
 
     // --- v1.2.3 test helpers ---

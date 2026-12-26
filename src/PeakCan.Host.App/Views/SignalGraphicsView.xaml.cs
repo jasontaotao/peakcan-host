@@ -1,8 +1,6 @@
-using System.Linq;
 using System.Windows.Controls;
 using System.Windows.Input;
 using OxyPlot;
-using OxyPlot.Axes;
 using PeakCan.Host.App.ViewModels;
 
 namespace PeakCan.Host.App.Views;
@@ -16,18 +14,16 @@ public partial class SignalGraphicsView : UserControl
     public SignalGraphicsView()
     {
         InitializeComponent();
+        Plot.IsVisibleChanged += (_, _) =>
+        {
+            if (Plot.IsVisible) Plot.InvalidatePlot(true);
+        };
     }
 
     private void OnPlotDoubleClick(object sender, MouseButtonEventArgs e)
     {
-        if (DataContext is not SignalViewModel vm || Plot.Model is not { } model) return;
-        var area = model.PlotArea;
-        if (area.Width <= 0 || area.Height <= 0) return;
-        var xAxis = model.Axes.FirstOrDefault(a => a.Position == AxisPosition.Bottom);
-        var yAxis = model.Axes.FirstOrDefault(a => a.Position == AxisPosition.Left);
-        if (xAxis is null || yAxis is null) return;
+        if (DataContext is not SignalViewModel vm || Plot.Model is null) return;
         var pos = e.GetPosition(Plot);
-        var x = xAxis.InverseTransform(pos.X, pos.Y, yAxis).X;
-        vm.RequestLocateChartPoint(x);
+        if (vm.RequestLocateChartMarker(new ScreenPoint(pos.X, pos.Y))) e.Handled = true;
     }
 }

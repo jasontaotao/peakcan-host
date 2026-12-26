@@ -100,6 +100,18 @@ public sealed partial class SignalViewModel
         if (_chartVm is null
             || !_chartVm.TryGetNearestFrame(relativeX, out var key, out var frame))
             return false;
+        return LocateChartFrame(key, frame);
+    }
+
+    internal bool RequestLocateChartMarker(OxyPlot.ScreenPoint cursor)
+    {
+        if (_chartVm is null || !_chartVm.TryGetMarkerFrame(cursor, out var key, out var frame))
+            return false;
+        return LocateChartFrame(key, frame);
+    }
+
+    private bool LocateChartFrame(SignalRowKey key, SignalSampleFrame frame)
+    {
         SelectedSignalKey = key;
         ChartFrameLocateRequested?.Invoke(frame);
         return true;
@@ -153,7 +165,6 @@ public sealed partial class SignalViewModel
         lock (_pendingLock)
         {
             _pendingEntries.Clear();
-            _pendingChartSamples.Clear();
         }
         Latest.Clear();
         // 表格绑的是 FilteredSignals 而不是 Latest：只清 Latest 会把上一份 DBC

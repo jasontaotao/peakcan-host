@@ -17,7 +17,7 @@ public sealed partial class SignalViewModel
     //   - ApplyFrame -> _chartVm (DI field, main)
     //   - OnDrainTick -> DrainPending (intra-flow)
     //   - DrainPending -> ApplyEntries (Flow B)
-    //   - DrainPending -> _chartVm.AppendSample (DI, main)
+    //   - ApplyFrame -> _chartVm.AppendDecodedSamples (DI, main)
 
     // v1.2.3 PATCH-2: ApplyFrame itself was the real dispatcher
     // saturator. Pre-PATCH-2 the SDK worker thread did
@@ -36,7 +36,6 @@ public sealed partial class SignalViewModel
     // 信号种类数。旧实现每帧追加一份完整快照，UI 消费落后时无界增长（数据量
     // 大时内存持续上涨的主因之一）。
     private readonly Dictionary<SignalRowKey, SignalEntry> _pendingEntries = new();
-    private readonly Dictionary<SignalRowKey, PendingChartSample> _pendingChartSamples = new();
     private readonly System.Threading.Timer _drainTimer;
 
     /// <summary>待应用缓冲里的条目数（测试接缝：验证按信号合并后的有界性）。</summary>
@@ -44,15 +43,6 @@ public sealed partial class SignalViewModel
     {
         get { lock (_pendingLock) return _pendingEntries.Count; }
     }
-
-    /// <summary>待应用缓冲里的图表样本数（测试接缝：验证按信号合并后的有界性）。</summary>
-    internal int PendingChartSampleCount
-    {
-        get { lock (_pendingLock) return _pendingChartSamples.Count; }
-    }
-
-    private readonly record struct PendingChartSample(
-        double Physical, ulong TimestampMicroseconds, SignalSampleFrame? Frame);
 
     /// <summary>
     /// Test-visible counter for <see cref="DrainPending"/> invocations.
@@ -82,7 +72,7 @@ public sealed partial class SignalViewModel
     public void ApplyFrame(CanFrame frame, Message msg)
     {
         var span = frame.Data.Span;
-        var pending = new List<SignalEntry>(msg.Signals.Count);
+        var pending = new List<(SignalEntry Entry, double Value)>(msg.Signals.Count);
 
         // 2b：帧身份随每一行一起落地，Signal→Trace 定位靠它找到来源帧。
         // 在方法入口取一次，两处 new SignalEntry 共用。
@@ -109,7 +99,7 @@ public sealed partial class SignalViewModel
             var muxRawBits = SignalDecoder.DecodeRaw(span, muxSig);
             muxValue = (ushort)muxRawBits;
             var muxPhysical = SignalDecoder.Decode(span, muxSig);
-            pending.Add(new SignalEntry
+            pending.Add((new SignalEntry
             {
                 Message = msg.Name,
                 Signal = muxSig.Name,
@@ -126,7 +116,7 @@ public sealed partial class SignalViewModel
                 TimestampMicroseconds = timestampMicros,
                 FrameIdRaw = frameIdRaw,
                 FrameIsExtended = frameIsExtended,
-            });
+            }, muxPhysical));
         }
 
         foreach (var sig in msg.Signals)
@@ -143,7 +133,7 @@ public sealed partial class SignalViewModel
 
             var rawBits = SignalDecoder.DecodeRaw(span, sig);
             var physical = SignalDecoder.Decode(span, sig);
-            pending.Add(new SignalEntry
+            pending.Add((new SignalEntry
             {
                 Message = msg.Name,
                 Signal = sig.Name,
@@ -155,50 +145,16 @@ public sealed partial class SignalViewModel
                 TimestampMicroseconds = timestampMicros,
                 FrameIdRaw = frameIdRaw,
                 FrameIsExtended = frameIsExtended,
-            });
+            }, physical));
         }
         if (pending.Count == 0) return;
 
-        // Collect chart samples for selected signals. The decode is
-        // pure (stateless) so we build the list on the calling thread;
-        // the chart buffer mutation is then marshalled to the UI thread
-        // alongside the Latest upsert.
-        List<(SignalRowKey Key, double Physical, ulong TimestampMicroseconds, SignalSampleFrame? Frame)>? chartSamples = null;
-        if (_chartVm is not null)
-        {
-            chartSamples = new List<(SignalRowKey Key, double Physical, ulong TimestampMicroseconds, SignalSampleFrame? Frame)>(pending.Count);
-            foreach (var entry in pending)
-            {
-                if (double.TryParse(entry.Physical, CultureInfo.InvariantCulture, out var phys))
-                {
-                    chartSamples.Add((entry.Key, phys, frame.Timestamp.TotalMicroseconds,
-                        new SignalSampleFrame(
-                            channel, frameIdRaw, frameIsExtended, timestampMicros,
-                            entry.Message, entry.Signal)));
-                }
-            }
-        }
-
-        var samples = chartSamples;
-
-        // v1.2.3 PATCH-2: buffer the decoded entries + chart samples for the
-        // next drain tick. No RunOnUiPost here — the worker thread is done
-        // with this frame and the UI picks the batch up on the ~30 Hz timer.
-        //
-        // 按 (Channel, Message, Signal) / 图表信号键覆盖合并：实时值表和图表都只消费
-        // 每个信号的最新值，中间帧没有观察者。合并后缓冲大小只跟信号种类数
-        // 有关，不随帧率或运行时长增长。
+        // 表格只显示末值。曲线直接接收未舍入的物理值，单独保留刷新间隔内的峰谷。
         lock (_pendingLock)
         {
-            foreach (var entry in pending)
+            foreach (var (entry, _) in pending)
                 _pendingEntries[entry.Key] = entry;
-
-            if (samples is not null)
-            {
-                foreach (var sample in samples)
-                    _pendingChartSamples[sample.Key] =
-                        new PendingChartSample(sample.Physical, sample.TimestampMicroseconds, sample.Frame);
-            }
+            _chartVm?.AppendDecodedSamples(pending);
         }
     }
 
@@ -226,7 +182,7 @@ public sealed partial class SignalViewModel
 
     /// <summary>
     /// Flush every coalesced value queued since the last tick onto the
-    /// UI thread's <see cref="Latest"/> and the chart VM. Always runs
+    /// UI thread's <see cref="Latest"/>. Always runs
     /// on the UI thread (the timer fires there, and the test entry
     /// <c>DrainPendingForTest</c> is invoked by the test thread
     /// which xunit is using as the UI thread surrogate).
@@ -236,35 +192,10 @@ public sealed partial class SignalViewModel
         DrainCount++;
 
         SignalEntry[] entries;
-        List<(SignalRowKey Key, double Physical, ulong TimestampMicroseconds, SignalSampleFrame? Frame)>? samples = null;
         lock (_pendingLock)
         {
-            if (_pendingEntries.Count == 0 && _pendingChartSamples.Count == 0)
-            {
-                entries = Array.Empty<SignalEntry>();
-            }
-            else
-            {
-                entries = _pendingEntries.Values.ToArray();
-                _pendingEntries.Clear();
-
-                if (_pendingChartSamples.Count > 0)
-                {
-                    samples = new List<(SignalRowKey Key, double Physical, ulong TimestampMicroseconds, SignalSampleFrame? Frame)>(
-                        _pendingChartSamples.Count);
-                    foreach (var (key, sample) in _pendingChartSamples)
-                        samples.Add((key, sample.Physical, sample.TimestampMicroseconds, sample.Frame));
-                    _pendingChartSamples.Clear();
-
-                    // 字典枚举序是"首次插入序"，而每个值带的是"最后一次出现"的
-                    // 时间戳，两者不再同序。必须按时间升序交给图表：AppendSample
-                    // 用 ulong 相减求相对时间，样本早于 _t0 会下溢成 1.8e13 秒，
-                    // 把图表 X 轴撑爆。
-                    samples.Sort(static (a, b) =>
-                        a.TimestampMicroseconds.CompareTo(b.TimestampMicroseconds));
-
-                }
-            }
+            entries = _pendingEntries.Count == 0 ? [] : _pendingEntries.Values.ToArray();
+            _pendingEntries.Clear();
         }
 
         if (entries.Length > 0)
@@ -276,11 +207,6 @@ public sealed partial class SignalViewModel
         }
         RefreshLatestChannelLabels();
 
-        if (_chartVm is not null && samples is not null)
-        {
-            foreach (var (key, physical, timestamp, frame) in samples)
-                _chartVm.AppendSample(key, physical, timestamp, frame);
-        }
     }
 
     /// <summary>连接名变化/断开后刷新所有已有行的通道标签（下一次 drain 生效）。</summary>

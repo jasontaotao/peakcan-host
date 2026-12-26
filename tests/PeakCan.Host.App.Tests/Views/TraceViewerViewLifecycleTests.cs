@@ -48,7 +48,7 @@ public sealed class TraceViewerViewLifecycleTests
     }
 
     /// <summary>构造真实 VM；TraceViewerViewModel 是 sealed，不能用 NSubstitute 替身。</summary>
-    private static TraceViewerViewModel NewVm()
+    internal static TraceViewerViewModel NewVm()
     {
         var session = Substitute.For<ITraceSessionService>();
         session.WatchedSignals.Returns(new ObservableCollection<WatchedSignalRow>());

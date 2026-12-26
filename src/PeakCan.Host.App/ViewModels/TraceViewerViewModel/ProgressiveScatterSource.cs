@@ -13,6 +13,8 @@ public sealed class ProgressiveScatterSource : IScatterSource
 {
     private readonly List<Coordinates> _points = new();
     private readonly object _lock = new();
+    private double _minY = double.PositiveInfinity;
+    private double _maxY = double.NegativeInfinity;
 
     /// <summary>渲染窗口结束点（不包含）。递增此值以显示更多点。
     /// 使用 Volatile 保证跨线程可见性（后台线程写 → UI 线程读）。</summary>
@@ -37,12 +39,25 @@ public sealed class ProgressiveScatterSource : IScatterSource
 
     public void AddPoint(double x, double y)
     {
-        lock (_lock) _points.Add(new Coordinates(x, y));
+        lock (_lock) Append(new Coordinates(x, y));
     }
 
     public void AddPoints(IReadOnlyList<Coordinates> points)
     {
-        lock (_lock) _points.AddRange(points);
+        lock (_lock)
+        {
+            _points.EnsureCapacity(_points.Count + points.Count);
+            for (var i = 0; i < points.Count; i++) Append(points[i]);
+        }
+    }
+
+    // 填充时累计量程，切换分图、叠图或重新适配时无需遍历整条曲线。
+    private void Append(Coordinates point)
+    {
+        _points.Add(point);
+        if (!double.IsFinite(point.Y)) return;
+        _minY = Math.Min(_minY, point.Y);
+        _maxY = Math.Max(_maxY, point.Y);
     }
 
     /// <summary>标记填充完成，缓存完整列表副本以消除后续 GC 压力</summary>
@@ -62,12 +77,7 @@ public sealed class ProgressiveScatterSource : IScatterSource
     /// <summary>获取实际数据 Y 范围（排除 NaN 断点）</summary>
     public (double Min, double Max) GetActualYRange()
     {
-        lock (_lock)
-        {
-            var validY = _points.Where(p => !double.IsNaN(p.Y)).Select(p => p.Y).ToList();
-            if (validY.Count == 0) return (0, 1);
-            return (validY.Min(), validY.Max());
-        }
+        lock (_lock) return _minY <= _maxY ? (_minY, _maxY) : (0, 1);
     }
 
     /// <summary>
@@ -110,11 +120,8 @@ public sealed class ProgressiveScatterSource : IScatterSource
 
     public CoordinateRange GetLimitsY()
     {
-        lock (_lock)
-        {
-            if (_points.Count == 0) return new CoordinateRange(0, 1);
-            return new CoordinateRange(_points.Min(p => p.Y), _points.Max(p => p.Y));
-        }
+        var (min, max) = GetActualYRange();
+        return new CoordinateRange(min, max);
     }
 
     public AxisLimits GetLimits() => new(GetLimitsX().Min, GetLimitsX().Max, GetLimitsY().Min, GetLimitsY().Max);

@@ -171,6 +171,16 @@ public sealed partial class TraceViewerViewModel
             Channel: channel);
     }
 
+    /// <summary>信号和报文沿用同款细线与实心圆点，分图、叠图只区分曲线颜色。</summary>
+    internal static void ConfigureWaveform(ScottPlot.Plottables.Scatter scatter, Color color)
+    {
+        scatter.LineColor = color;
+        scatter.LineWidth = 1.5f;
+        scatter.MarkerSize = 6f;
+        scatter.MarkerShape = MarkerShape.FilledCircle;
+        scatter.MarkerColor = color;
+    }
+
     /// <summary>
     /// v3.62.0 MINOR: Populate a Plot with chart data (Scatter + axes + LabelFormatter).
     /// Called by View code-behind to populate the WpfPlot's internal Plot.
@@ -209,13 +219,7 @@ public sealed partial class TraceViewerViewModel
 
         var added = existing is null;
         var scatter = existing ?? plot.Add.Scatter(series.ProgressiveSource);
-        scatter.LineColor = series.Color;
-        // 报文车道与信号车道同款样式（细线连接 + 圆点）；报文行只把
-        // 纵轴固定为累计帧数轴，画法保持一致。
-        scatter.LineWidth = 1.5f;
-        scatter.MarkerSize = 6f;
-        scatter.MarkerShape = MarkerShape.FilledCircle;
-        scatter.MarkerColor = series.Color;
+        ConfigureWaveform(scatter, series.Color);
 
         // X-axis LabelFormatter (wall-clock or elapsed)
         var tickGen = plot.Axes.Bottom.TickGenerator;

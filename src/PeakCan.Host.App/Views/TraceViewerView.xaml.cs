@@ -39,6 +39,7 @@ public partial class TraceViewerView : UserControl
     public TraceViewerView()
     {
         InitializeComponent();
+        InitializeOverlay();
         DataContextChanged += OnDataContextChanged;
         Unloaded += OnUnloaded;
     }
@@ -69,7 +70,9 @@ public partial class TraceViewerView : UserControl
         if (_vm is null) return;
 
         _vm.ChartViewModel.Series.CollectionChanged += OnChartSeriesCollectionChanged;
+        _vm.PropertyChanged += OnOverlayAnchorChanged;
         _vm.Disposed += OnVmDisposed;
+        QueueOverlayUpdate();
     }
 
     private void OnVmDisposed(object? sender, EventArgs e) => CleanupAfterDispose();
@@ -85,6 +88,8 @@ public partial class TraceViewerView : UserControl
     private void DetachVm()
     {
         if (_vm is null) return;
+        ClearOverlay();
+        _vm.PropertyChanged -= OnOverlayAnchorChanged;
         _vm.ChartViewModel.Series.CollectionChanged -= OnChartSeriesCollectionChanged;
         _vm.Disposed -= OnVmDisposed;
         _vm = null;
@@ -157,6 +162,7 @@ public partial class TraceViewerView : UserControl
     {
         SeriesChangedInvocationCountForTest++;
         ApplySeriesCollectionChange(_completedHandlers, e);
+        OnOverlaySeriesChanged(e);
     }
 
     /// <summary>测试接缝：触发指定曲线的完成回调，不依赖真实渐进填充完成。</summary>
@@ -590,7 +596,7 @@ public partial class TraceViewerView : UserControl
         }
 
         // 非拖拽 → cursor 反馈 + hover tooltip
-        if (sender is WpfPlot pv && pv.DataContext is TraceChartSeries s && DataContext is TraceViewerViewModel vm)
+        if (sender is WpfPlot pv && DataContext is TraceViewerViewModel vm)
         {
             var pos = e.GetPosition(pv);
             double dpiScale = GetDpiScale(pv);
@@ -617,7 +623,7 @@ public partial class TraceViewerView : UserControl
             }
             pv.Cursor = nearLine ? System.Windows.Input.Cursors.SizeWE : System.Windows.Input.Cursors.Arrow;
 
-            ShowTrackerTooltip(pv, s);
+            ShowTrackerTooltip(pv, pixel);
         }
     }
 
@@ -652,7 +658,7 @@ public partial class TraceViewerView : UserControl
         // 回调必须自带守卫，避免触碰已移除视图与 WpfPlot。
         series.RefreshCallback = () =>
         {
-            if (!_disposed) plot.Refresh();
+            if (!_disposed && OverlayToggle.IsChecked != true) plot.Refresh();
         };
 
         // Wire the progressive fill callback so background decode triggers UI updates
@@ -660,7 +666,7 @@ public partial class TraceViewerView : UserControl
         {
             fillRequest.RefreshCallback = () =>
             {
-                if (!_disposed) plot.Refresh();
+                if (!_disposed && OverlayToggle.IsChecked != true) plot.Refresh();
             };
         }
 
@@ -693,7 +699,7 @@ public partial class TraceViewerView : UserControl
                         var restoreManaged = vm.IsViewportRestoreManaged(series.EffectiveKey)
                             || vm.ConsumeReorderXRestore(series.EffectiveKey);
                         ApplyCompletionFit(plot.Plot, yMin, yMax, fitX: !restoreManaged);
-                        plot.Refresh();
+                        if (OverlayToggle.IsChecked != true) plot.Refresh();
                     }
                 });
             };
@@ -706,7 +712,7 @@ public partial class TraceViewerView : UserControl
                 handler(series.ProgressiveSource);
         }
 
-        plot.Refresh();
+        if (OverlayToggle.IsChecked != true) plot.Refresh();
     }
 
     /// <summary>Inverse-transform the cursor X to a timestamp, then SNAP to the
@@ -717,8 +723,7 @@ public partial class TraceViewerView : UserControl
     {
         timestampSeconds = double.NaN;
         if (sender is not WpfPlot pv) return false;
-        if (pv.DataContext is not TraceChartSeries series) return false;
-        if (DataContext is not TraceViewerViewModel vm) return false;
+        if (DataContext is not TraceViewerViewModel) return false;
 
         var plot = pv.Plot;
         if (plot is null) return false;
@@ -731,7 +736,14 @@ public partial class TraceViewerView : UserControl
         var coordinates = plot.GetCoordinates(posPixel);
         if (double.IsNaN(coordinates.X) || double.IsInfinity(coordinates.X)) return false;
 
-        // Fix #2: Snap to nearest actual sample point via binary search
+        // 点击圆点时和悬停提示选中同一个样本，点击空白处仍按最近时间吸附。
+        if (PickMarker(pv, posPixel) is { } picked)
+        {
+            timestampSeconds = picked.Sample.X;
+            return true;
+        }
+        if (pv == OverlayPlot) return TryGetOverlayAnchor(coordinates.X, out timestampSeconds);
+        if (pv.DataContext is not TraceChartSeries series) return false;
         var idx = BinarySearchNearest(series.XValues, coordinates.X);
         if (idx < 0) return false;
         timestampSeconds = series.XValues[idx];
@@ -779,32 +791,22 @@ public partial class TraceViewerView : UserControl
         }
     }
 
-    /// <summary>v3.62.0 MINOR: Tracker tooltip on mouse hover (non-drag).
-    /// Finds the nearest data point on the Scatter and displays signal name + time + value.
-    /// Called from the existing OnPlotViewMouseMove handler.</summary>
-    private void ShowTrackerTooltip(WpfPlot pv, TraceChartSeries series)
+    private (TraceChartSeries Series, Coordinates Sample)? PickMarker(WpfPlot pv, Pixel pixel) =>
+        pv == OverlayPlot ? _overlay?.HitTest(pixel)
+            : pv.DataContext is TraceChartSeries row ? TraceOverlay.HitTest(pv.Plot, row, pixel) : null;
+
+    /// <summary>悬停读数吸附到真实圆点，线段中间不生成插值。</summary>
+    private void ShowTrackerTooltip(WpfPlot pv, Pixel pixel)
     {
         var plot = pv.Plot;
-        if (plot is null || series.ProgressiveSource?.IsCompleted != true || plot.LastRender.DataRect.HasArea)
+        if (plot is null || !plot.LastRender.DataRect.HasArea || !IsInsideDataArea(pv, pixel))
         {
             HideTrackerTooltip();
             return;
         }
 
-        var pos = System.Windows.Input.Mouse.GetPosition(pv);
-        double dpiScale = GetDpiScale(pv);
-        var pixel = new ScottPlot.Pixel((float)(pos.X * dpiScale), (float)(pos.Y * dpiScale));
-        var coordinates = plot.GetCoordinates(pixel);
-
-        var scatter = plot.GetPlottables().OfType<ScottPlot.Plottables.Scatter>().FirstOrDefault();
-        if (scatter is null)
-        {
-            HideTrackerTooltip();
-            return;
-        }
-
-        var hit = scatter.GetNearest(coordinates, plot.LastRender, 15);
-        if (!hit.IsReal)
+        var picked = PickMarker(pv, pixel);
+        if (!picked.HasValue)
         {
             HideTrackerTooltip();
             return;
@@ -813,11 +815,12 @@ public partial class TraceViewerView : UserControl
         EnsureTooltipPopup();
         if (_tooltipPopup is null || _tooltipName is null || _tooltipTime is null || _tooltipValue is null) return;
 
+        var (series, hit) = picked.Value;
         var tooltip = TraceTooltipContent.Format(
             series.DisplayName,
-            hit.Coordinates.X,
+            hit.X,
             series.Source?.WallClockOrigin,
-            hit.Coordinates.Y,
+            hit.Y,
             series.Unit);
         _tooltipName.Text = tooltip.DisplayName;
         _tooltipTime.Text = tooltip.Time;
@@ -825,8 +828,9 @@ public partial class TraceViewerView : UserControl
 
         _tooltipPopup.PlacementTarget = pv;
         _tooltipPopup.Placement = PlacementMode.RelativePoint;
-        _tooltipPopup.HorizontalOffset = 12;
-        _tooltipPopup.VerticalOffset = 16;
+        var pos = Mouse.GetPosition(pv);
+        _tooltipPopup.HorizontalOffset = pos.X + 12;
+        _tooltipPopup.VerticalOffset = pos.Y + 16;
         _tooltipPopup.IsOpen = true;
     }
 
@@ -839,9 +843,9 @@ public partial class TraceViewerView : UserControl
     {
         if (_tooltipPopup is not null) return;
 
-        _tooltipName = new TextBlock { FontWeight = FontWeights.SemiBold };
-        _tooltipTime = new TextBlock { Opacity = 0.9 };
-        _tooltipValue = new TextBlock { Opacity = 0.95 };
+        _tooltipName = new TextBlock { FontWeight = FontWeights.SemiBold, Foreground = Brushes.White };
+        _tooltipTime = new TextBlock { Opacity = 0.9, Foreground = Brushes.White };
+        _tooltipValue = new TextBlock { Opacity = 0.95, Foreground = Brushes.White };
         var stack = new StackPanel { Margin = new Thickness(8, 6, 8, 6) };
         stack.Children.Add(_tooltipName);
         stack.Children.Add(_tooltipTime);

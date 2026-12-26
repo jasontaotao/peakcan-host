@@ -1,11 +1,9 @@
-using System.Globalization;
-using System.IO;
-using System.Text;
 using System.Windows;
 using System.Windows.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using OxyPlot;
 using OxyPlot.Axes;
+using OxyPlot.Legends;
 using OxyPlot.Series;
 using PeakCan.HIL.Core;
 
@@ -23,15 +21,11 @@ public sealed record SignalSampleFrame(
 /// <summary>
 /// Backing view model for the real-time signal chart embedded in the
 /// Signal tab. Manages per-signal <see cref="LineSeries"/> instances,
-/// buffers incoming decoded samples, and drains them to OxyPlot at
-/// 30 Hz via a <see cref="DispatcherTimer"/>.
+/// buffers incoming decoded samples, and drains them at 30 Hz via
+/// a <see cref="DispatcherTimer"/>. Redraw rate depends on series count.
 /// <para>
-/// <b>Performance:</b> at ~8 kfps the SDK thread pushes one sample per
-/// decoded signal per frame. The buffer stores only the latest value
-/// per signal between two render ticks (coalescing). At 30 Hz the
-/// timer drains the buffer and appends one point per signal to each
-/// <see cref="LineSeries"/> — OxyPlot redraws once per tick, not once
-/// per frame.
+/// 每条勾选的信号保留首尾和最多两次跳变，变化更频繁时保留首尾和峰谷。
+/// 采集线程只写入固定大小的缓冲，UI 定时取走快照，单次最多重绘一次。
 /// </para>
 /// <para>
 /// <b>Time axis:</b> the first sample defines <c>t = 0</c>. All
@@ -40,9 +34,8 @@ public sealed record SignalSampleFrame(
 /// window.
 /// </para>
 /// <para>
-/// <b>Threading:</b> all public methods run on the WPF UI thread
-/// (callers marshal via <see cref="DispatcherExtensions.RunOnUiPost"/>).
-/// The <see cref="DispatcherTimer"/> tick also fires on the UI thread.
+/// <b>Threading:</b> sample ingestion is thread-safe. Series management,
+/// frame navigation and the <see cref="DispatcherTimer"/> run on the UI thread.
 /// In test contexts (no <c>Application</c>) the timer is not started;
 /// tests call <see cref="DrainBufferForTest"/> directly.
 /// </para>
@@ -90,7 +83,6 @@ public sealed partial class SignalChartViewModel : ObservableObject
     // Per-signal bookkeeping. Key = (Channel, Message, Signal).
     private readonly Dictionary<SignalRowKey, LineSeries> _seriesByKey = new();
     private readonly Dictionary<SignalRowKey, string> _displayNames = new();
-    private readonly Dictionary<SignalRowKey, int> _colorIndex = new();
     // 与 LineSeries.Points 平行：每个点对应的来源帧身份（旧样本可为 null）。
     private readonly Dictionary<SignalRowKey, List<SignalSampleFrame?>> _framesByKey = new();
     private int _nextColorSlot;
@@ -103,6 +95,7 @@ public sealed partial class SignalChartViewModel : ObservableObject
     private ulong? _t0;
 
     private DispatcherTimer? _renderTimer;
+    private readonly LinearAxis _timeAxis;
 
     /// <summary>OxyPlot model bound to the chart in SignalGraphicsView.xaml.</summary>
     public PlotModel PlotModel { get; }
@@ -120,33 +113,42 @@ public sealed partial class SignalChartViewModel : ObservableObject
     {
         PlotModel = new PlotModel
         {
-            Title = "Signal chart (30 s rolling window)",
-            TitleFontSize = 12,
+            DefaultFont = "Microsoft YaHei UI",
             PlotAreaBorderColor = OxyColor.FromRgb(0xCC, 0xCC, 0xCC),
         };
+        PlotModel.Legends.Add(new Legend
+        {
+            LegendPlacement = LegendPlacement.Outside,
+            LegendPosition = LegendPosition.TopLeft,
+            LegendOrientation = LegendOrientation.Horizontal,
+            LegendFontSize = 12,
+        });
 
         // X axis: relative seconds from first sample.
-        PlotModel.Axes.Add(new LinearAxis
+        var gridColor = OxyColor.FromArgb(45, 0x65, 0x77, 0x90);
+        _timeAxis = new LinearAxis
         {
             Position = AxisPosition.Bottom,
             Minimum = 0,
             Maximum = WindowSeconds,
             MajorStep = 5,
-            Title = "Time (s)",
-        });
+            Title = "相对时间 (s)",
+            MajorGridlineStyle = LineStyle.Solid,
+            MajorGridlineColor = gridColor,
+        };
+        PlotModel.Axes.Add(_timeAxis);
 
         // Y axis: auto-range per signal value.
         PlotModel.Axes.Add(new LinearAxis
         {
             Position = AxisPosition.Left,
-            Title = "Value",
+            Title = "物理值",
+            MinimumPadding = 0.06,
+            MaximumPadding = 0.06,
+            MajorGridlineStyle = LineStyle.Solid,
+            MajorGridlineColor = gridColor,
         });
     }
-
-
-    // Buffer for (x, y, frame) triples — latest per signal per tick. Coalesced:
-    // between two render ticks only the last value per signal survives.
-    private readonly Dictionary<SignalRowKey, (double x, double y, SignalSampleFrame? Frame)> _pendingPoints = new();
 
 
     // === Flow A methods moved to SignalChartViewModel/SeriesManagementFlow.cs (W21 Task 1) ===

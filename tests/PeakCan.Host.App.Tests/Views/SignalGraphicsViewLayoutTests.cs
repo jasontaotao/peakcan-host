@@ -27,7 +27,7 @@ public sealed class SignalGraphicsViewLayoutTests
     public void Graphics_View_Hosts_The_Plot()
     {
         var plot = LoadXaml().Descendants()
-            .SingleOrDefault(e => e.Name.LocalName == "PlotView");
+            .SingleOrDefault(e => e.Name.LocalName == "SignalPlotView");
 
         plot.Should().NotBeNull("OxyPlot 归 Graphics 视图");
         ((string?)plot!.Attribute("Model")).Should().Contain("ChartModel");
@@ -144,7 +144,7 @@ public sealed class SignalGraphicsViewLayoutTests
         ((string?)toolbar!.Attribute("Visibility")).Should().Contain("HasChart",
             "未注入 chart VM 时工具条必须隐藏");
 
-        var plot = doc.Descendants().Single(e => e.Name.LocalName == "PlotView");
+        var plot = doc.Descendants().Single(e => e.Name.LocalName == "SignalPlotView");
         ((string?)plot.Attribute("Visibility")).Should().Contain("HasChart",
             "无 ChartModel 时曲线区必须隐藏");
     }

@@ -48,7 +48,7 @@ public class SignalChartViewModelTests
         vm.AddSignal(K("M1", "Speed"), "Speed");
 
         vm.PlotModel.Series.Should().HaveCount(1);
-        vm.PlotModel.Series[0].Should().BeOfType<LineSeries>();
+        vm.PlotModel.Series[0].Should().BeAssignableTo<LineSeries>();
         ((LineSeries)vm.PlotModel.Series[0]).Title.Should().Be("Speed");
     }
 
@@ -184,10 +184,107 @@ public class SignalChartViewModelTests
         vm.DrainBufferForTest();
 
         var series = (LineSeries)vm.PlotModel.Series[0];
-        // Coalescing: only the latest value survives between ticks.
-        series.Points.Should().HaveCount(1);
-        series.Points[0].X.Should().Be(1.0, "relative to t0=1s");
-        series.Points[0].Y.Should().Be(20.0, "latest value wins");
+        series.Points.Should().HaveCount(2);
+        series.Points[0].X.Should().Be(0.0);
+        series.Points[1].X.Should().Be(1.0, "relative to t0=1s");
+        series.Points[1].Y.Should().Be(20.0);
+    }
+
+    [Fact]
+    public void Chart_Keeps_Filled_Circles_For_Single_And_Multiple_Samples()
+    {
+        var vm = new SignalChartViewModel();
+        var key = K("M1", "Speed");
+        vm.AddSignal(key, "Speed");
+        var series = (LineSeries)vm.PlotModel.Series.Single();
+        vm.PlotModel.Legends.Should().ContainSingle();
+        vm.AppendSample(key, 5, 0);
+        vm.DrainBufferForTest();
+        series.MarkerType.Should().Be(MarkerType.Circle);
+        vm.AppendSample(key, 5, 1_000_000);
+        vm.AppendSample(key, 9, 2_000_000);
+        vm.AppendSample(key, 9, 3_000_000);
+        vm.DrainBufferForTest();
+        series.MarkerType.Should().Be(MarkerType.Circle);
+        series.MarkerSize.Should().Be(3);
+        series.MarkerFill.Should().Be(series.Color);
+        series.StrokeThickness.Should().Be(1.5);
+        series.InterpolationAlgorithm.Should().BeNull();
+        series.Decimator.Should().BeNull();
+        series.Points.Should().Equal(new DataPoint(0, 5), new DataPoint(1, 5),
+            new DataPoint(2, 9), new DataPoint(3, 9));
+    }
+
+    [Theory]
+    [InlineData(1, 1)]
+    [InlineData(2, 1)]
+    [InlineData(4, 2)]
+    [InlineData(9, 3)]
+    public void Redraw_Is_Bounded_And_Flushes_Final_Batch_When_Idle(int count, int interval)
+    {
+        var vm = new SignalChartViewModel();
+        for (int i = 0; i < count; i++) vm.AddSignal(K("M1", $"S{i}"), $"S{i}");
+        vm.ShouldRedraw(true, false).Should().BeFalse();
+        vm.ShouldRedraw(false, true).Should().BeFalse();
+        for (int i = 0; i < 12; i++)
+            vm.ShouldRedraw(true, true).Should().Be(i % interval == 0);
+        vm.ShouldRedraw(false, true).Should().Be(interval > 1, "末批必须在冷却结束后补画一次");
+        for (int i = 0; i < 5; i++)
+            vm.ShouldRedraw(false, true).Should().BeFalse();
+        vm.Reset();
+    }
+
+    [Fact]
+    public void Slow_Render_Delays_Only_Redraw_And_Flushes_Last_Batch()
+    {
+        var vm = new SignalChartViewModel();
+        vm.AddSignal(K("M1", "Speed"), "Speed");
+        vm.ShouldRedraw(true, true, 70).Should().BeTrue();
+        vm.ShouldRedraw(true, true, 70).Should().BeFalse();
+        for (var i = 0; i < 4; i++) vm.ShouldRedraw(false, true).Should().BeFalse();
+        vm.ShouldRedraw(false, true, 2).Should().BeTrue();
+        vm.ShouldRedraw(true, true, 2).Should().BeTrue();
+        vm.ShouldRedraw(false, true).Should().BeFalse();
+    }
+
+    [Fact]
+    public void Chart_Uses_Earliest_Time_Across_Signals_And_Ignores_Late_Frames()
+    {
+        var vm = new SignalChartViewModel();
+        var a = K("M1", "Speed");
+        var b = K("M2", "Rpm");
+        vm.AddSignal(a, "Speed");
+        vm.AddSignal(b, "Rpm");
+        vm.AppendSample(a, 5, 36_000_000);
+        vm.AppendSample(b, 1, 1_000_000);
+        vm.DrainBufferForTest();
+        vm.AppendSample(a, 9, 999_999);
+        vm.AppendSample(b, 2, 2_000_000);
+        vm.DrainBufferForTest();
+        ((LineSeries)vm.PlotModel.Series[0]).Points.Should().ContainSingle().Which.X.Should().Be(35);
+        ((LineSeries)vm.PlotModel.Series[1]).Points.Select(p => p.X).Should().Equal(0, 1);
+        vm.PlotModel.Axes[0].Minimum.Should().Be(5);
+        vm.PlotModel.Axes[0].Maximum.Should().Be(35);
+    }
+
+    [Fact]
+    public void Chart_Preserves_Trough_Then_Peak_And_Discards_Pending_On_Deselect()
+    {
+        var vm = new SignalChartViewModel();
+        var key = K("M1", "Speed");
+        vm.AddSignal(key, "Speed");
+        vm.AppendSample(key, 100, 1);
+        vm.RemoveSignal(key);
+        vm.AddSignal(key, "Speed");
+        vm.AppendSample(key, 4, 10);
+        vm.AppendSample(key, 1, 11);
+        vm.AppendSample(key, 3, 12);
+        vm.AppendSample(key, 8, 13);
+        vm.AppendSample(key, 2, 14);
+        vm.DrainBufferForTest();
+        var series = (LineSeries)vm.PlotModel.Series.Single();
+        series.Points.Select(p => p.Y).Should().Equal(4, 1, 8, 2);
+        series.Points[0].X.Should().Be(0);
     }
 
     [Fact]

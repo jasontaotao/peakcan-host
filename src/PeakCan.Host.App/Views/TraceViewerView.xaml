@@ -241,7 +241,46 @@
                     <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
 
-                <ScrollViewer x:Name="ChartScroll" Grid.Row="0" VerticalScrollBarVisibility="Auto"
+                <DockPanel Grid.Row="0">
+                    <WrapPanel DockPanel.Dock="Top" Margin="6,3">
+                        <ToggleButton x:Name="OverlayToggle" Content="叠加曲线" Padding="8,2"
+                                      ToolTip="把已绘制的曲线放在同一时间轴上。再次点击返回分图。"
+                                      Checked="OnOverlayModeChanged" Unchecked="OnOverlayModeChanged" />
+                        <StackPanel Orientation="Horizontal"
+                                    Visibility="{Binding IsChecked, ElementName=OverlayToggle, Converter={StaticResource BoolToVis}}">
+                            <CheckBox x:Name="IndependentRanges" Content="独立量程" VerticalAlignment="Center"
+                                      Margin="12,0" Click="OnOverlayScaleChanged"
+                                      ToolTip="各曲线按自身最小值到最大值显示为 0–100%，恒定值居中。悬停查看实际数值。" />
+                            <Button Content="适应全图" Padding="6,2" Click="OnFitOverlayClick" />
+                            <TextBlock x:Name="OverlayStatus" Margin="8,0" VerticalAlignment="Center"
+                                       Foreground="{StaticResource TextSecondary}" />
+                        </StackPanel>
+                    </WrapPanel>
+                    <Grid>
+                        <DockPanel x:Name="OverlayPanel" Visibility="Collapsed">
+                            <ScrollViewer DockPanel.Dock="Top" MaxHeight="80" VerticalScrollBarVisibility="Auto">
+                                <ItemsControl x:Name="OverlayLegend" Margin="8,0">
+                                    <ItemsControl.ItemsPanel>
+                                        <ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate>
+                                    </ItemsControl.ItemsPanel>
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <StackPanel Orientation="Horizontal" Margin="0,2,16,2" ToolTip="{Binding Label}">
+                                                <Rectangle Height="3" Width="18" Fill="{Binding Stroke}" Margin="0,0,5,0" />
+                                                <TextBlock Text="{Binding Label}" MaxWidth="360" TextTrimming="CharacterEllipsis" />
+                                            </StackPanel>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </ScrollViewer>
+                            <wpfPlot:WpfPlot x:Name="OverlayPlot" Background="Transparent"
+                                             PreviewMouseLeftButtonDown="OnPlotViewMouseDown"
+                                             PreviewMouseLeftButtonUp="OnPlotViewMouseUp"
+                                             PreviewMouseMove="OnPlotViewMouseMove"
+                                             PreviewMouseRightButtonDown="OnPlotViewRightButtonDown"
+                                             MouseLeave="OnPlotViewMouseLeave" />
+                        </DockPanel>
+                <ScrollViewer x:Name="ChartScroll" VerticalScrollBarVisibility="Auto"
                           Loaded="OnChartScrollLoaded" SizeChanged="OnChartScrollSizeChanged">
                 <ItemsControl ItemsSource="{Binding ChartViewModel.Series}">
                     <ItemsControl.ItemTemplate>
@@ -284,6 +323,8 @@
                     </ItemsControl.ItemTemplate>
                 </ItemsControl>
                 </ScrollViewer>
+                    </Grid>
+                </DockPanel>
 
                 <!-- 原始帧表：可折叠面板，固定高度，内部左右为帧表 / 每 ID 统计。 -->
                 <Expander x:Name="RawFrameExpander" Grid.Row="1"

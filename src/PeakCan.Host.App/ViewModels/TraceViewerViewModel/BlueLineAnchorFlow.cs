@@ -45,6 +45,7 @@ public sealed partial class TraceViewerViewModel
     public void SetBlueLinesVisible(bool visible)
     {
         _isBlueLineVisible = visible;
+        OnPropertyChanged(nameof(IsBlueLineVisible));
         foreach (var (signalKey, plot) in _activePlots)
         {
             if (plot is null) continue;
@@ -65,6 +66,7 @@ public sealed partial class TraceViewerViewModel
     public void SetGreenLinesVisible(bool visible)
     {
         _isGreenLineVisible = visible;
+        OnPropertyChanged(nameof(IsGreenLineVisible));
         foreach (var (signalKey, plot) in _activePlots)
         {
             if (plot is null) continue;
@@ -148,7 +150,7 @@ public sealed partial class TraceViewerViewModel
             : _registry.GetFrames(masterSource.SourceId);
         // J1939 重组虚拟帧并入取值帧源：多帧报文（BRM/BCP）完整载荷仅存在于虚拟帧，
         // 不并入则多帧信号锚线值恒 NaN（与 RefreshFrameCounts 同款 L3 并入，见 SignalFlow）。
-        // OrderBy 保持升序：FilterFramesByCanId → BinarySearchNearest 二分要求输入有序
+        // OrderBy 保持升序：FilterFramesByCanId → BinarySearchNearestFrame 二分要求输入有序
         // （review F1——同一 maskedId 原始帧 + 虚拟帧混拼时无序会命中错误下标）。
         var frames = allFrames is null || allFrames.Count == 0
             ? _j1939VirtualFrames
@@ -163,8 +165,8 @@ public sealed partial class TraceViewerViewModel
             var filteredFrames = FilterFramesByCanId(frames, row, _dbcService.Current);
             if (filteredFrames.Count == 0) continue;
 
-            // Fix #2: SNAP to nearest sample point
-            int frameIdx = BinarySearchNearest(filteredFrames, _blueAnchorTimestampSeconds);
+            // 两条锚线都吸附到最近的真实圆点。
+            int frameIdx = BinarySearchNearestFrame(filteredFrames, _blueAnchorTimestampSeconds);
             if (frameIdx < 0)
             {
                 row.BlueLatestValue = double.NaN;
@@ -175,20 +177,5 @@ public sealed partial class TraceViewerViewModel
                 filteredFrames[frameIdx].Data.AsSpan(), row.Signal);
             row.BlueFrameCount = frameIdx + 1;
         }
-    }
-
-    /// <summary>Binary search for the nearest frame index (closest timestamp).</summary>
-    private static int BinarySearchNearest(IReadOnlyList<global::PeakCan.Host.Core.Replay.ReplayFrame> frames, double target)
-    {
-        if (frames.Count == 0) return -1;
-        if (frames.Count == 1) return 0;
-        int lo = 0, hi = frames.Count - 1;
-        while (lo < hi - 1)
-        {
-            int mid = lo + (hi - lo) / 2;
-            if (frames[mid].Timestamp <= target) lo = mid;
-            else hi = mid;
-        }
-        return Math.Abs(frames[lo].Timestamp - target) <= Math.Abs(frames[hi].Timestamp - target) ? lo : hi;
     }
 }
