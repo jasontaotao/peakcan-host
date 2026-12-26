@@ -151,6 +151,40 @@ public sealed class FlashSourceConsistencyTests
     }
 
     [Fact]
+    public void ReloadFirmwareCommand_Rejects_Raw_Address_Overflow()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"flashreload_overflow_{Guid.NewGuid():N}.bin");
+        File.WriteAllBytes(path, [1, 2]);
+        try
+        {
+            var vm = new FlashPanelViewModel(
+                new NoopFactory(),
+                NullLogger<FlashPanelViewModel>.Instance)
+            {
+                CurrentProfile = FlashProfile.CreateDefault(),
+            };
+            var parsed = FirmwareFileParser.ParseRawBinary(path);
+            var original = parsed with
+            {
+                Segments = new[] { parsed.Segments[0] with { StartAddress = uint.MaxValue - 1 } },
+            };
+            vm.CurrentProfile.FirmwareFiles.Add(original);
+            vm.SelectedFirmwareFile = original;
+
+            File.WriteAllBytes(path, [1, 2, 3, 4]);
+            vm.ReloadFirmwareFileCommand.Execute(null);
+
+            vm.Status.Should().Be(FlashStatus.Failed);
+            vm.StatusMessage.Should().Contain("地址");
+            vm.CurrentProfile.FirmwareFiles.Should().ContainSingle().Which.Should().BeSameAs(original);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
     public void CheckConfiguration_Reports_Changed_Profile_Source()
     {
         var path = Path.Combine(Path.GetTempPath(), $"flashpreflight_{Guid.NewGuid():N}.bin");
