@@ -92,6 +92,9 @@ public class TraceViewerChannelWatchTests
         var svc = Substitute.For<ITraceViewerService>();
         svc.TotalDuration.Returns(60.0);
         var source = new TraceSource("a", "traceA", "C:/a.asc", Colors.Blue, new LineStyle());
+        // 本组验证显式共用同一份 RPM 库时的跨通道拆行和聚合行为。
+        source.ChannelDbcs.SetChannels(frames.Select(f => f.Channel));
+        foreach (var handle in source.ChannelDbcs.Snapshot.Keys) source.ChannelDbcs.ShareDefault(handle);
         registry.Sources.Returns(new List<TraceSource> { source });
         registry.GetService("a").Returns(svc);
         registry.GetFrames("a").Returns(frames);

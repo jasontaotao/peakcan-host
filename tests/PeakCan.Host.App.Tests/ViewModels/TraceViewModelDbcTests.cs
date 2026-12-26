@@ -67,6 +67,39 @@ public class TraceViewModelDbcTests
         vm.EntriesView.GetItemAt(0).Should().Be(vm.Entries[0]);
     }
 
+    [Fact]
+    public void NamedFilter_MatchesBoundChannelAndFrameFormat_AndUpdatesAfterRebinding()
+    {
+        var dbc = new DbcService(NullLogger<DbcService>.Instance);
+        dbc.SetCurrentForTests(Doc(ExtendedMsg(0x100, "Drive")));
+        dbc.LiveChannels.SetChannels([0x51, 0x52]);
+        dbc.LiveChannels.ShareDefault(0x51);
+        dbc.LiveChannels.Bind(0x52, Doc(ExtendedMsg(0x100, "Brake")));
+        var vm = new TraceViewModel(dbc);
+        vm.AppendBatchCore([
+            new CanFrame(new CanId(0x100, FrameFormat.Extended), new byte[1], FrameFlags.None,
+                new ChannelId(0x51), Timestamp.FromMicroseconds(1)),
+            new CanFrame(new CanId(0x100, FrameFormat.Extended), new byte[1], FrameFlags.None,
+                new ChannelId(0x52), Timestamp.FromMicroseconds(2)),
+            new CanFrame(new CanId(0x100, FrameFormat.Standard), new byte[1], FrameFlags.None,
+                new ChannelId(0x52), Timestamp.FromMicroseconds(3)),
+        ]);
+
+        vm.DbcMessageNames.Should().BeEquivalentTo("Drive", "Brake");
+        vm.DbcMessageName = "brake";
+        vm.FilterErrorText.Should().BeNull();
+        vm.EntriesView.Count.Should().Be(1);
+        vm.EntriesView.GetItemAt(0).Should().Be(vm.Entries[1]);
+        dbc.LiveChannels.Unbind(0x52);
+        vm.EntriesView.Count.Should().Be(0, "已解绑的消息名不能继续套用旧的 ID 规则");
+        vm.DbcMessageNames.Should().NotContain("Brake");
+        vm.DbcMessageName = "Drive";
+        vm.EntriesView.Count.Should().Be(1);
+        vm.EntriesView.GetItemAt(0).Should().Be(vm.Entries[0]);
+        vm.IdListText = "0x100";
+        vm.EntriesView.Count.Should().Be(3, "手动 ID 列表仍然与消息名按并集过滤");
+    }
+
     // —— DbcMessageNames 投影 ——
 
     [Fact]

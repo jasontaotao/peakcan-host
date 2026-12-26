@@ -347,7 +347,7 @@ public sealed partial class TraceViewerViewModel
         var source = _registry.Sources.FirstOrDefault(s => s.SourceId == series.SourceId);
         if (source is null) return;
 
-        var dbc = _dbcService.Current;
+        var dbc = WatchDbc(series.SourceId, series.Channel);
         if (dbc is null) return;
         var sig = series.Signal;
         if (sig is null) return;

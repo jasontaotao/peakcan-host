@@ -9,7 +9,10 @@ namespace PeakCan.Host.App.Workspace.Recovery;
 public sealed record WorkspaceLiveSource(
     WorkspaceSourceDomain Domain, string ViewInstance, string RuntimeSourceId,
     string? BundleSourceId, string? Fingerprint, int Index, string? DisplayName,
-    string? SignalKey, string? Path, string? ResourceId = null);
+    string? SignalKey, string? Path, string? ResourceId = null)
+{
+    public IReadOnlyList<Services.Trace.TraceChannelDbc>? ChannelDbcs { get; init; }
+}
 
 /// <summary>
 /// 分配结果。<see cref="RuntimeSourceIds"/> 的键是

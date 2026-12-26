@@ -97,7 +97,18 @@ public sealed class LiveFrameSlot
     public bool TryGetLastChannel(uint messageId, out ChannelId channel)
         => _lastChannel.TryGetValue(messageId, out channel);
 
-    /// <summary>丢弃缓存与目标；DBC 重载时调用，避免旧文档的帧点亮新文档同 ID 消息。</summary>
+    /// <summary>移除该通道的载荷和最近接收记录，保留其他通道的实时预览。</summary>
+    public void ClearChannel(ushort channel)
+    {
+        lock (_gate)
+        {
+            if (_latest?.Channel.Handle == channel) _latest = null;
+            foreach (var item in _lastChannel)
+                if (item.Value.Handle == channel) _lastChannel.TryRemove(item.Key, out _);
+        }
+    }
+
+    /// <summary>丢弃缓存与目标，避免旧文档的帧点亮新文档同 ID 消息。</summary>
     public void Clear()
     {
         lock (_gate)

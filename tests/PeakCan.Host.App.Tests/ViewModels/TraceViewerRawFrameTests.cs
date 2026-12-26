@@ -288,6 +288,66 @@ public class TraceViewerRawFrameTests
     }
 
     [Fact]
+    public async Task ChannelDbc_SameId_SeparatesRawFramesStatsWatchesAndSource()
+    {
+        var first = Doc(Msg(0x100, "BusA", 1, 10, Sig()));
+        var other = Doc(Msg(0x100, "BusB", 1, 20, Sig(factor: 2)));
+        var (vm, a, _) = NewVm(
+            [Frame(0x100, 0, new byte[] { 16 }, channel: 0x51), Frame(0x100, 0.1, new byte[] { 16 }, channel: 0x52)],
+            [Frame(0x100, 0, new byte[] { 16 }, channel: 0x52)], first);
+        using var model = vm;
+        await RefreshAsync(vm);
+        vm.RawFrameRows.Should().OnlyContain(row => row.MessageName == "未绑定" && row.DecodedText == "");
+        a.ChannelDbcs.ShareDefault(0x51);
+        a.ChannelDbcs.Bind(0x52, other);
+        await RefreshAsync(vm);
+        vm.RawFrameRows.Select(row => row.MessageName).Should().Equal("BusA", "BusB");
+        vm.RawFrameRows[0].DecodedText.Should().Contain("16");
+        vm.RawFrameRows[1].DecodedText.Should().Contain("32");
+        vm.RawFrameStats.Select(row => row.NominalText).Should().Equal("10 ms", "20 ms");
+        vm.FillEngineForTest.DispatchForTest = action => { action(); return Task.CompletedTask; };
+        var filled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var rebound = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var completed = 0;
+        vm.FillEngineForTest.OnCompleted += _ =>
+        {
+            if (Interlocked.Increment(ref completed) == 2) filled.TrySetResult();
+            else if (Volatile.Read(ref completed) == 3) rebound.TrySetResult();
+        };
+        var rows = vm.AddToWatchForPickerAll(0x100, "S", "a");
+        vm.FinalizePickerAdds(rows);
+        await filled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        rows.Single(r => r.Channel!.Value.Handle == 0x52).LatestValue.Should().Be(32);
+        vm.RefreshAtAnchor(0.2);
+        rows.Single(r => r.Channel!.Value.Handle == 0x52).GreenAnchorValue.Should().Be(32);
+        var firstRow = rows.Single(r => r.Channel!.Value.Handle == 0x51);
+        var secondRow = rows.Single(r => r.Channel!.Value.Handle == 0x52);
+        var firstSeries = vm.ChartViewModel.Series.Single(s => s.Channel!.Value.Handle == 0x51);
+        firstSeries.ProgressiveSource!.GetScatterPoints().Single().Y.Should().Be(16);
+        var secondSeries = vm.ChartViewModel.Series.Single(s => s.Channel!.Value.Handle == 0x52);
+        secondSeries.ProgressiveSource!.GetScatterPoints().Single().Y.Should().Be(32);
+        a.ChannelDbcs.Bind(0x52, Doc(Msg(0x100, "BusB", 1, 20, Sig(factor: 3, unit: "km/h"))));
+        await rebound.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        secondRow.LatestValue.Should().Be(48);
+        secondRow.Unit.Should().Be("km/h");
+        vm.ChartViewModel.Series.Single(s => s.Channel!.Value.Handle == 0x52)
+            .ProgressiveSource!.GetScatterPoints().Single().Y.Should().Be(48);
+        vm.ChartViewModel.Series.Should().Contain(firstSeries);
+        a.ChannelDbcs.Bind(0x52, first);
+        secondRow.Signal.Should().BeNull("报文已变更，旧行不能静默改用同 ID 的另一条报文");
+        double.IsNaN(secondRow.LatestValue).Should().BeTrue();
+        a.ChannelDbcs.Unbind(0x52);
+        secondRow.Signal.Should().BeNull();
+        vm.TryGetActiveFillRequest(secondSeries.EffectiveKey, out _).Should().BeFalse();
+        double.IsNaN(secondRow.LatestValue).Should().BeTrue();
+        vm.ChartViewModel.Series.Should().ContainSingle().Which.Should().BeSameAs(firstSeries);
+        firstRow.LatestValue.Should().Be(16);
+        vm.SetMaster("b");
+        await RefreshAsync(vm);
+        vm.RawFrameRows.Should().ContainSingle().Which.MessageName.Should().Be("BusA");
+    }
+
+    [Fact]
     public async Task Stats_InterleavedChannels_KeepTheirOwnPeriodAndDrillDown()
     {
         var (vm, _, _) = NewVm(new[]

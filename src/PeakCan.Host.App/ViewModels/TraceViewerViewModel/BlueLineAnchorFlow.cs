@@ -149,7 +149,7 @@ public sealed partial class TraceViewerViewModel
             if (row.Signal is null) continue;
 
             // Fix #3: Filter frames by CAN ID before decoding
-            var filteredFrames = FilterFramesByCanId(frames, row, _dbcService.Current);
+            var filteredFrames = FilterFramesByCanId(frames, row, row.Dbc);
             if (filteredFrames.Count == 0)
             {
                 row.BlueLatestValue = double.NaN;

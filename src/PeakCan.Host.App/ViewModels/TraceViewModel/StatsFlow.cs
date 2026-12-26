@@ -31,7 +31,6 @@ public sealed partial class TraceViewModel
 
     private void RefreshStats()
     {
-        var doc = _dbcService?.Current;
         var stats = GetMessageIdStats(topN: 20);
 
         // ① ID 集合与顺序都没变 → 只原地更新数值，不碰集合（零集合通知）。
@@ -53,6 +52,7 @@ public sealed partial class TraceViewModel
         {
             // MessagesById 的键带 IDE 位；统计行自己带格式，不能再靠
             // "先合并键再裸键"猜——标准/扩展同数值时会把名字标到另一条报文上。
+            var doc = _dbcService?.ResolveLive(s.ChannelHandle);
             var lookupId = s.IsExtended ? s.RawId | 0x8000_0000u : s.RawId;
             var dbcName = doc?.MessagesById.TryGetValue(lookupId, out var m) == true
                 ? m.Name

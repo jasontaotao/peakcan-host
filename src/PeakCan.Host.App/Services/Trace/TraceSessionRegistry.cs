@@ -130,6 +130,7 @@ public sealed class TraceSessionRegistry : ITraceSessionRegistry
         // （registry 是单例），重复代数会让两份不同内容的 trace 撞同一个 key。
         var loadVersion = Interlocked.Increment(ref _loadCounter);
         var meta = new TraceSource(sourceId, displayName, path, color, stroke, loadVersion);
+        meta.ChannelDbcs.SetChannels(service.LoadedFrames.Select(f => f.Channel));
         PublishedSource? published;
         try
         {

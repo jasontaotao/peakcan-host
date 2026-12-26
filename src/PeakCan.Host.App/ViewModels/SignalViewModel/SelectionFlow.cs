@@ -179,6 +179,23 @@ public sealed partial class SignalViewModel
         ClearSelectionOnReset();
     }
 
+    internal void ResetChannel(ushort handle)
+    {
+        lock (_pendingLock)
+        {
+            foreach (var key in _pendingEntries.Keys.Where(k => k.Channel.Handle == handle).ToArray())
+                _pendingEntries.Remove(key);
+        }
+        foreach (var row in Latest.Where(r => r.Channel.Handle == handle).ToArray())
+        {
+            _chartVm?.RemoveSignal(row.Key);
+            FilteredSignals.Remove(row);
+            Latest.Remove(row);
+        }
+        if (SelectedSignalKey?.Channel.Handle == handle) ClearSelectionOnReset();
+        NotifyEmptyStateChanged();
+    }
+
     /// <summary>
     /// Called when a signal's IsSelected checkbox changes in the view.
     /// Adds or removes the signal from the chart.

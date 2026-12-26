@@ -151,6 +151,7 @@ public sealed partial class TraceViewerViewModel
                 StrokeStyle = src.StrokeStyle?.ToString() ?? "",
                 CanIdFilter = src.CanIdFilter ?? "",
                 ContentHash = hash,
+                ChannelDbcs = TraceChannelDbcs.Capture(src, _dbcService),
             });
         }
         dto.Playback = new BundlePlaybackDto
@@ -197,22 +198,21 @@ public sealed partial class TraceViewerViewModel
     private void OnSessionRestored()
     {
         RebindMasterServiceIfChanged();
+        SyncChannelDbcPicker();
         // Task 12 review fix (Important): OpenSessionAsync loads traces via
         // _registry.LoadAsync directly (TraceSessionService.cs:173), bypassing
         // AddTraceAsync — without this the L2 panel stays silently empty after
         // File ▸ Open Session. Event-driven (never runs during construction),
         // so the ctor-time ReassembledMessages contract is unaffected.
         RebuildJ1939ViewsCommand.Execute(null);
-        if (_dbcService.Current is not null)
+        if (HasAnyDbc)
         {
             // 恢复出来的行默认 IsPlotted=true，但 OpenSessionAsync 只 Add 不绘图。
             // DBC 在行恢复之前就已加载（TraceSessionService.cs:235 早于 :264），
             // 所以 OnDbcLoaded 的补建跑在「即将被清掉的旧行」上，对新行无效。
             // 这里必须自己补一次，否则用户打开会话后看到的就是
             // 「勾着、N≠0、没图」——正是被报告的症状。
-            foreach (var row in WatchedSignals)
-                if (row.Signal is null)
-                    row.Signal = ResolveRowSignal(row);
+            RefreshRowSignalBindings();
             ReplotWatchRowsWithChangedDefinitions();
             RefreshFrameCounts();
         }

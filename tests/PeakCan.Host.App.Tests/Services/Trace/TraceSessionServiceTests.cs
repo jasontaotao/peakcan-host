@@ -740,6 +740,62 @@ public sealed class TraceSessionServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task ChannelDbcs_Roundtrip_RemapWatch_AndRejectReplacedFileDuringStaging()
+    {
+        var asc = NewTempFile("two.asc");
+        await File.WriteAllTextAsync(asc, "frames");
+        var (library, bundlePath) = NewLibrary();
+        const string body = "VERSION \"\"\nNS_ :\nBS_ :\nBU_: ECU1\nBO_ 256 ";
+        var shared = new DbcService(NullLogger<DbcService>.Instance);
+        var other = new DbcService(NullLogger<DbcService>.Instance);
+        var pathA = NewTempFile("one.dbc");
+        var pathB = NewTempFile("two.dbc");
+        await File.WriteAllTextAsync(pathA, body + "A: 8 ECU1\n");
+        await File.WriteAllTextAsync(pathB, body + "B: 8 ECU1\n");
+        await shared.LoadAsync(pathA);
+        await other.LoadAsync(pathB);
+        var source = MakeSource("recorded", "two", asc);
+        source.ChannelDbcs.SetChannels([0, 1, 2]);
+        source.ChannelDbcs.ShareDefault(0);
+        source.ChannelDbcs.Bind(1, other.Current!, other.ContentHash);
+        var initial = Substitute.For<ITraceSessionRegistry>();
+        initial.Sources.Returns(new[] { source });
+        var writer = MakeService(initial, library, shared);
+        writer.WatchedSignals.Add(new WatchedSignalRow(
+            "0x100", "B", "S", "", "recorded", channelId: new ChannelId(1)));
+        library.Save(writer.BuildSnapshot());
+
+        var svc = Substitute.For<ITraceViewerService>();
+        svc.LoadedFrames.Returns(new ReplayFrame[]
+        {
+            new(0, 256, 1, [16], FrameFlags.None, false, Channel: 0),
+            new(1, 256, 1, [16], FrameFlags.None, false, Channel: 1),
+            new(2, 256, 1, [16], FrameFlags.None, false, Channel: 2),
+        });
+        var registry = new SimulatedRegistry(_ => svc);
+        var current = new DbcService(NullLogger<DbcService>.Instance);
+        var reader = MakeService(registry, library, current);
+        (await reader.OpenSessionAsync(bundlePath)).Should().BeEmpty();
+        var restored = registry.Sources.Single();
+        var bindings = restored.ChannelDbcs;
+        bindings[0].Shared.Should().BeTrue();
+        bindings[0].Resolve(current.Current)!.SourcePath.Should().Be(pathA);
+        bindings[1].Document!.SourcePath.Should().Be(pathB);
+        bindings[1].Hash.Should().Be(other.ContentHash);
+        bindings[2].Resolve(current.Current).Should().BeNull();
+        reader.WatchedSignals.Single().SourceId.Should().Be(restored.SourceId);
+
+        await File.WriteAllTextAsync(pathB, body + "Changed: 8 ECU1\n");
+        using var staged = await reader.StageSessionAsync(bundlePath);
+        var next = staged.Registry.Sources.Single().ChannelDbcs;
+        next[0].Resolve(staged.Dbc.Current)!.SourcePath.Should().Be(pathA);
+        next[1].Resolve(staged.Dbc.Current).Should().BeNull();
+        next[1].Hash.Should().Be(other.ContentHash);
+        staged.Warnings.Should().Contain(w => w.Contains(pathB, StringComparison.Ordinal));
+        bindings[1].Document.Should().NotBeNull("隔离恢复不能改动当前会话");
+    }
+
+    [Fact]
     public async Task BuildSnapshot_Persists_Watch_Channel()
     {
         var registry = Substitute.For<ITraceSessionRegistry>();

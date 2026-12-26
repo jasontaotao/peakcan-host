@@ -23,6 +23,9 @@ public sealed record TraceFilterSpec
     /// <summary>ID allow-list；null=不过滤。值为裸 ID（不含 IDE 位）。</summary>
     public IReadOnlySet<uint>? IdAllowList { get; init; }
 
+    /// <summary>按消息名选中的通道与 DBC ID（含 IDE 位），与用户手填的 ID 列表取并集。</summary>
+    internal IReadOnlySet<(ushort Channel, uint MessageId)>? NamedMessages { get; init; }
+
     /// <summary>J1939 PGN 列表；null=不过滤。值为 18-bit PGN（≤0x3FFFF）。仅扩展帧可匹配。</summary>
     public IReadOnlySet<uint>? PgnList { get; init; }
 
@@ -56,7 +59,7 @@ public sealed record TraceFilterSpec
 
     /// <summary>全部条件为 null/false。</summary>
     public bool IsEmpty =>
-        IdAllowList is null
+        IdAllowList is null && NamedMessages is null
         && PgnList is null
         && Sa is null
         && Da is null
@@ -81,9 +84,13 @@ public sealed record TraceFilterSpec
 
     private bool MatchesCore(TraceEntry entry)
     {
-        // 1. IdAllowList（无掩码，见类注释）。
-        if (IdAllowList is not null && !IdAllowList.Contains(entry.Id.Raw))
-            return false;
+        // 手填 ID 继续匹配裸值，消息名必须连通道与帧格式一起命中。
+        if (IdAllowList is not null || NamedMessages is not null)
+        {
+            uint key = entry.Id.IsExtended ? entry.Id.Raw | 0x8000_0000u : entry.Id.Raw;
+            if (IdAllowList?.Contains(entry.Id.Raw) != true &&
+                NamedMessages?.Contains((entry.Channel.Handle, key)) != true) return false;
+        }
 
         // 2-4. J1939 条件（PGN/SA/DA）仅扩展帧可匹配。
         if (PgnList is not null || Sa is not null || Da is not null)

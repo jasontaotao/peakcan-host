@@ -81,8 +81,7 @@ public sealed partial class TraceViewerViewModel
 
     private IReadOnlyList<ReplayFrame> _rawFrames = Array.Empty<ReplayFrame>();
     private List<int> _rawFilteredIndexes = new();
-    private IReadOnlyDictionary<(uint Id, bool IsExtended), Message>? _rawDbcMap;
-    private bool _rawHasDbc;
+    private IReadOnlyDictionary<ushort, RawChannelDbc> _rawDbcs = new Dictionary<ushort, RawChannelDbc>();
     private CancellationTokenSource? _rawFrameDebounceCts;
     private CancellationTokenSource? _rawFrameScanCts;
     private int _rawFrameGeneration;
@@ -125,6 +124,7 @@ public sealed partial class TraceViewerViewModel
         var frames = master.LoadedFrames;
         var source = _registry.Sources.FirstOrDefault(s => s.SourceId == MasterSourceId);
         var dbc = _dbcService.Current;
+        var bindings = source?.ChannelDbcs.Snapshot;
         var filter = RawFrameFilterParser.Parse(RawFrameFilterText);
         var window = RawFrameWindowParser.Parse(RawFrameStartText, RawFrameEndText);
         var channel = ParseRawFrameChannel(RawFrameChannelFilter);
@@ -144,7 +144,7 @@ public sealed partial class TraceViewerViewModel
         {
             data = await Task.Run(
                     () => ScanRawFrames(
-                        frames, filter, window, channel, dbc, j1939Records, token), token)
+                        frames, filter, window, channel, dbc, bindings, j1939Records, token), token)
                 .ConfigureAwait(true);
         }
         catch (OperationCanceledException)
@@ -171,8 +171,7 @@ public sealed partial class TraceViewerViewModel
     {
         _rawFrames = frames;
         _rawFilteredIndexes = data.FilteredIndexes;
-        _rawDbcMap = data.DbcMap;
-        _rawHasDbc = data.HasDbc;
+        _rawDbcs = data.Dbcs;
         var channelOptions = new List<string> { "全部" };
         channelOptions.AddRange(data.Channels);
         // ComboBox 在 ItemsSource 替换时会把不存在的 SelectedItem 同步写回 null。
@@ -344,8 +343,7 @@ public sealed partial class TraceViewerViewModel
     {
         _rawFrames = Array.Empty<ReplayFrame>();
         _rawFilteredIndexes = new List<int>();
-        _rawDbcMap = null;
-        _rawHasDbc = false;
+        _rawDbcs = new Dictionary<ushort, RawChannelDbc>();
         RawFrameRows = new ObservableCollection<RawFrameRow>();
         RawFrameStats = new ObservableCollection<RawFrameStatRow>();
         RawFrameMissingMessages = new ObservableCollection<string>();
@@ -365,8 +363,8 @@ public sealed partial class TraceViewerViewModel
         for (var i = begin; i < end; i++)
         {
             var frame = frames[filteredIndexes[i]];
-            rows.Add(BuildRawFrameRow(
-                frame, FindRawFrameMessage(_rawDbcMap, frame), _rawHasDbc));
+            var dbc = _rawDbcs[frame.Channel];
+            rows.Add(BuildRawFrameRow(frame, dbc.Find(frame.Id, frame.IsExtended), dbc.UnknownName));
         }
         return rows;
     }
@@ -394,7 +392,7 @@ public sealed partial class TraceViewerViewModel
     }
 
     private static RawFrameRow BuildRawFrameRow(
-        ReplayFrame frame, Message? message, bool hasDbc)
+        ReplayFrame frame, Message? message, string unknownName)
         => new(
             TimeText: TraceTimeFormatter.Format(frame.Timestamp, null),
             ChannelText: FormatRawFrameChannel(frame.Channel),
@@ -410,7 +408,7 @@ public sealed partial class TraceViewerViewModel
             // 与在线 Trace 的 Data 列同口径：字节间单空格。
             DataHex: TraceViewModel.FormatHexWithSpaces(frame.Data),
             FlagsText: FormatRawFrameFlags(frame.Flags),
-            MessageName: message?.Name ?? (hasDbc ? "未定义" : ""),
+            MessageName: message?.Name ?? unknownName,
             DecodedText: DecodeRawFrame(frame, message),
             DlcMismatch: message is not null && IsRawFrameDlcMismatch(frame, message));
 
@@ -442,24 +440,10 @@ public sealed partial class TraceViewerViewModel
         return !frame.Flags.HasFlag(FrameFlags.Fd) && frame.Data.Length != message.Dlc;
     }
 
-    private static Message? FindRawFrameMessage(
-        IReadOnlyDictionary<(uint Id, bool IsExtended), Message>? dbcMap, ReplayFrame frame)
-        => dbcMap is not null
-           && dbcMap.TryGetValue((frame.Id, frame.IsExtended), out var message)
-            ? message
-            : null;
-
-    private static Dictionary<(uint Id, bool IsExtended), Message>? BuildRawFrameDbcMap(
-        DbcDocument? dbc)
+    private sealed record RawChannelDbc(DbcDocument? Document, string UnknownName)
     {
-        if (dbc is null) return null;
-        var map = new Dictionary<(uint Id, bool IsExtended), Message>(dbc.Messages.Count);
-        foreach (var message in dbc.Messages)
-        {
-            // MessagesById 的键带 bit31（IDE 位）；帧 Id 是裸值 + IsExtended。
-            map[(message.Id & 0x7FFF_FFFFu, (message.Id & 0x8000_0000u) != 0)] = message;
-        }
-        return map;
+        public Message? Find(uint id, bool extended)
+            => Document?.MessagesById.GetValueOrDefault(extended ? id | 0x8000_0000u : id);
     }
 
     private static List<string> BuildRawFrameMissingMessages(
@@ -524,19 +508,20 @@ public sealed partial class TraceViewerViewModel
     private static RawFrameScanData ScanRawFrames(
         IReadOnlyList<ReplayFrame> frames, RawFrameFilter filter,
         RawFrameWindow window, ushort? channel, DbcDocument? dbc,
+        IReadOnlyDictionary<ushort, PeakCan.Host.Analysis.Dbc.ChannelDbcBinding>? bindings,
         IReadOnlyList<ReassembledJ1939Message> j1939Records, CancellationToken token)
     {
         var filteredIndexes = new List<int>();
         var distinctIds = new HashSet<(uint Id, bool IsExtended)>();
-        var seenKeys = new HashSet<(uint Id, bool IsExtended)>();
-        var channels = new HashSet<ushort>();
+        var seenByChannel = new Dictionary<ushort, HashSet<(uint Id, bool IsExtended)>>();
         for (var i = 0; i < frames.Count; i++)
         {
             if ((i & 0x3FFF) == 0) token.ThrowIfCancellationRequested();
             var frame = frames[i];
             // 缺失清单与通道选项按整个文件：被过滤掉的帧也要计入。
-            seenKeys.Add((frame.Id, frame.IsExtended));
-            channels.Add(frame.Channel);
+            if (!seenByChannel.TryGetValue(frame.Channel, out var seen))
+                seenByChannel[frame.Channel] = seen = new();
+            seen.Add((frame.Id, frame.IsExtended));
             if (!filter.Matches(frame.Id, frame.IsExtended)
                 || !window.Matches(frame.Timestamp)
                 || (channel.HasValue && frame.Channel != channel.Value))
@@ -545,22 +530,31 @@ public sealed partial class TraceViewerViewModel
             distinctIds.Add((frame.Id, frame.IsExtended));
         }
 
-        var dbcMap = BuildRawFrameDbcMap(dbc);
-        var hasDbc = dbc is not null;
-        var stats = BuildRawFrameStats(frames, filteredIndexes, dbcMap, hasDbc, token);
+        var dbcs = new Dictionary<ushort, RawChannelDbc>();
+        var missing = new List<string>();
+        foreach (var (handle, seen) in seenByChannel.OrderBy(pair => pair.Key))
+        {
+            var binding = bindings?.GetValueOrDefault(handle);
+            var doc = binding is null ? dbc : binding.Resolve(dbc);
+            var unknown = doc is not null ? "未定义" : binding is { Shared: false } ? "未绑定" : "";
+            dbcs[handle] = new RawChannelDbc(doc, unknown);
+            var prefix = seenByChannel.Count > 1 ? FormatRawFrameChannel(handle) + " · " : "";
+            var records = j1939Records.Where(record => record.Channel == handle).ToList();
+            missing.AddRange(BuildRawFrameMissingMessages(doc, seen, records).Select(name => prefix + name));
+        }
+        var stats = BuildRawFrameStats(frames, filteredIndexes, dbcs, token);
         return new RawFrameScanData(
             FilteredIndexes: filteredIndexes,
             DistinctIdCount: distinctIds.Count,
-            Channels: channels.OrderBy(c => c).Select(FormatRawFrameChannel).ToList(),
-            DbcMap: dbcMap,
-            HasDbc: hasDbc,
+            Channels: dbcs.Keys.Select(FormatRawFrameChannel).ToList(),
+            Dbcs: dbcs,
             Stats: stats,
-            MissingMessages: BuildRawFrameMissingMessages(dbc, seenKeys, j1939Records));
+            MissingMessages: missing);
     }
 
     private static List<RawFrameStatRow> BuildRawFrameStats(
         IReadOnlyList<ReplayFrame> frames, List<int> filteredIndexes,
-        IReadOnlyDictionary<(uint Id, bool IsExtended), Message>? dbcMap, bool hasDbc,
+        IReadOnlyDictionary<ushort, RawChannelDbc> dbcs,
         CancellationToken token)
     {
         var accumulators = new Dictionary<(ushort Channel, uint Id, bool IsExtended), StatAccumulator>();
@@ -576,7 +570,7 @@ public sealed partial class TraceViewerViewModel
             }
 
             accumulator.AddTimestamp(frame.Timestamp);
-            var message = FindRawFrameMessage(dbcMap, frame);
+            var message = dbcs[frame.Channel].Find(frame.Id, frame.IsExtended);
             if (message is not null && IsRawFrameDlcMismatch(frame, message))
                 accumulator.HasDlcMismatch = true;
         }
@@ -600,11 +594,8 @@ public sealed partial class TraceViewerViewModel
         foreach (var accumulator in accumulators.Values
                      .OrderBy(a => a.Id).ThenBy(a => a.IsExtended).ThenBy(a => a.Channel))
         {
-            var message = dbcMap is not null
-                          && dbcMap.TryGetValue(
-                              (accumulator.Id, accumulator.IsExtended), out var found)
-                ? found
-                : null;
+            var dbc = dbcs[accumulator.Channel];
+            var message = dbc.Find(accumulator.Id, accumulator.IsExtended);
             var nominal = message?.GenMsgCycleTimeMs;
             if (nominal == 0) nominal = null;
 
@@ -648,7 +639,7 @@ public sealed partial class TraceViewerViewModel
                 SpanText: string.Create(CultureInfo.InvariantCulture,
                     $"{accumulator.FirstTimestamp:F4} – {accumulator.LastTimestamp:F4}"),
                 PeriodText: periodText,
-                MessageName: message?.Name ?? (hasDbc ? "未定义" : ""),
+                MessageName: message?.Name ?? dbc.UnknownName,
                 NominalText: nominalText,
                 DeviationText: deviationText,
                 SuspectedMissing: suspectedMissing,
@@ -662,8 +653,7 @@ public sealed partial class TraceViewerViewModel
         List<int> FilteredIndexes,
         int DistinctIdCount,
         List<string> Channels,
-        IReadOnlyDictionary<(uint Id, bool IsExtended), Message>? DbcMap,
-        bool HasDbc,
+        IReadOnlyDictionary<ushort, RawChannelDbc> Dbcs,
         List<RawFrameStatRow> Stats,
         List<string> MissingMessages);
 

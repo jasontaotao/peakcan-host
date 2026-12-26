@@ -87,8 +87,12 @@ public sealed partial class TraceViewerViewModel
     /// </summary>
     public void AddToWatch(uint canId, string signalName, string sourceId)
     {
-        if (_dbcService.Current is null) return;
-        var dbc = _dbcService.Current;
+        if (HasIndividualBindings)
+        {
+            FinalizePickerAdds(AddToWatchForPickerAll(canId, signalName, sourceId));
+            return;
+        }
+        if (_dbcService.Current is not { } dbc) return;
 
         // Lookup the message + signal in the DBC.
         var maskedId = canId & 0x7FFFFFFFu;
@@ -150,8 +154,10 @@ public sealed partial class TraceViewerViewModel
     public IReadOnlyList<WatchedSignalRow> AddToWatchForPickerAll(
         uint canId, string signalName, string sourceId, ChannelId? channel = null)
     {
-        if (_dbcService.Current is null) return Array.Empty<WatchedSignalRow>();
-        var dbc = _dbcService.Current;
+        if (HasIndividualBindings && (string.IsNullOrEmpty(sourceId) || channel is null))
+            return WatchTargets(sourceId, channel)
+                .SelectMany(target => AddToWatchForPickerAll(canId, signalName, target.SourceId, target.Channel)).ToList();
+        if (WatchDbc(sourceId, channel) is not { } dbc) return Array.Empty<WatchedSignalRow>();
         var maskedId = canId & 0x7FFFFFFFu;
         var msg = FindMessageForWatch(dbc, canId);
         if (msg is null) return Array.Empty<WatchedSignalRow>();
@@ -207,10 +213,12 @@ public sealed partial class TraceViewerViewModel
     }
 
     public IReadOnlyList<WatchedSignalRow> AddMessageToWatchForPickerAll(
-        uint canId, string messageName, string sourceId)
+        uint canId, string messageName, string sourceId, ChannelId? channel = null)
     {
-        if (_dbcService.Current is null) return Array.Empty<WatchedSignalRow>();
-        var dbc = _dbcService.Current;
+        if (HasIndividualBindings && (string.IsNullOrEmpty(sourceId) || channel is null))
+            return WatchTargets(sourceId, channel)
+                .SelectMany(target => AddMessageToWatchForPickerAll(canId, messageName, target.SourceId, target.Channel)).ToList();
+        if (WatchDbc(sourceId, channel) is not { } dbc) return Array.Empty<WatchedSignalRow>();
         var maskedId = canId & 0x7FFFFFFFu;
         var msg = FindMessageForWatch(dbc, canId);
         if (msg is null) return Array.Empty<WatchedSignalRow>();
@@ -220,7 +228,9 @@ public sealed partial class TraceViewerViewModel
         string? pinnedSource = string.IsNullOrEmpty(sourceId) ? null : sourceId;
         var canIdHex = FormatCanIdHex(maskedId);
         var isExtended = (msg.Id & 0x80000000u) != 0;
-        var channels = FindChannelsForMessage(msg.Id, pinnedSource);
+        var channels = channel is { } selected
+            ? new List<ChannelId> { selected }
+            : FindChannelsForMessage(msg.Id, pinnedSource);
         IReadOnlyList<ChannelId?> targets = channels.Count == 0
             ? new ChannelId?[] { null }
             : channels.Select(c => (ChannelId?)c).ToArray();
@@ -371,13 +381,13 @@ public sealed partial class TraceViewerViewModel
     {
         // Don't add a duplicate placeholder.
         if (WatchedSignals.Any(w => w.IsPlaceholder)) return;
-        var dbc = _dbcService.Current;
+        var hasDbc = HasAnyDbc;
         var asc = _registry.Sources.Count;
         string msg;
-        if (dbc is null && asc == 0)
+        if (!hasDbc && asc == 0)
             msg = "(no DBC and no .asc loaded — open DBC tab + File ▸ Add trace…)";
-        else if (dbc is null)
-            msg = "(no DBC loaded — open DBC from DBC tab to enable watch list)";
+        else if (!hasDbc)
+            msg = "(请为当前来源的通道绑定 DBC，再添加监视信号)";
         else if (asc == 0)
             msg = "(no .asc loaded — File ▸ Add trace… to populate)";
         else
@@ -399,8 +409,7 @@ public sealed partial class TraceViewerViewModel
     /// </summary>
     private void PlotSignalFromTableRow(WatchedSignalRow row)
     {
-        if (_dbcService.Current is null) return;
-        var dbc = _dbcService.Current;
+        if (WatchDbc(row.SourceId, row.Channel) is not { } dbc) return;
         // 报文行不走信号解码：每个接收帧一个点，画入独立车道。
         if (row.IsMessage)
         {
@@ -415,15 +424,7 @@ public sealed partial class TraceViewerViewModel
                            System.Globalization.NumberStyles.HexNumber,
                            null, out var canId)) return;
         var lookupId = canId & 0x7FFFFFFFu;
-        // 行里存着报文名：标准/扩展同数值时靠它定位唯一的报文，
-        // 再按该报文的 IDE 位过滤帧（SignalKey 只有裸 hex，分不出格式）。
-        var msg = dbc.Messages.FirstOrDefault(m =>
-                      string.Equals(m.Name, row.MessageName, StringComparison.Ordinal)
-                      && (m.Id & 0x7FFFFFFFu) == lookupId
-                      && (row.IsExtended is null || ((m.Id & 0x80000000u) != 0) == row.IsExtended.Value))
-                  ?? dbc.Messages.FirstOrDefault(m =>
-                      (m.Id & 0x7FFFFFFFu) == lookupId
-                      && (row.IsExtended is null || ((m.Id & 0x80000000u) != 0) == row.IsExtended.Value));
+        var msg = ResolveWatchedMessage(dbc, row, lookupId);
         if (msg is null)
         {
             // 静默 return 会让用户看到「勾着、N 有值、没图」而无从判断：
@@ -486,13 +487,7 @@ public sealed partial class TraceViewerViewModel
                            System.Globalization.NumberStyles.HexNumber,
                            null, out var canId)) return;
         var lookupId = canId & 0x7FFFFFFFu;
-        var msg = dbc.Messages.FirstOrDefault(m =>
-                      string.Equals(m.Name, row.MessageName, StringComparison.Ordinal)
-                      && (m.Id & 0x7FFFFFFFu) == lookupId
-                      && (row.IsExtended is null || ((m.Id & 0x80000000u) != 0) == row.IsExtended.Value))
-                  ?? dbc.Messages.FirstOrDefault(m =>
-                      (m.Id & 0x7FFFFFFFu) == lookupId
-                      && (row.IsExtended is null || ((m.Id & 0x80000000u) != 0) == row.IsExtended.Value));
+        var msg = ResolveWatchedMessage(dbc, row, lookupId);
         if (msg is null)
         {
             ReportPlotSkipped(

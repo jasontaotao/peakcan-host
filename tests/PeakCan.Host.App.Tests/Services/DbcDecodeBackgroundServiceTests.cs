@@ -64,6 +64,43 @@ public class DbcDecodeBackgroundServiceTests
     }
 
     [Fact]
+    public async Task LiveBinding_SameId_UsesSelectedChannel_AndInvalidatesOnlyThatChannel()
+    {
+        var dbc = new DbcService(NullLogger<DbcService>.Instance);
+        var doc = DocWithOneSignal();
+        dbc.SetCurrentForTests(doc);
+        var original = doc.Messages[0];
+        var msg = original with { Signals = new[] { original.Signals[0] with { Factor = 2 } } };
+        var other = doc with { Messages = new[] { msg }, MessagesById = new Dictionary<uint, Message> { [msg.Id] = msg } };
+        var channels = new ConnectedChannelsSource();
+        channels.Publish([new(0x51, BaudRate.Can1Mbps, false), new(0x52, BaudRate.Can1Mbps, false)]);
+        var signals = new SignalViewModel();
+        var trace = new TraceViewModel(dbc);
+        using var worker = new DbcDecodeBackgroundService(dbc, signals, trace, new LiveFrameSlot(),
+            NullLogger<DbcDecodeBackgroundService>.Instance, channels);
+        var frame = new CanFrame(new CanId(0x100, FrameFormat.Standard), new byte[] { 16 },
+            FrameFlags.None, new ChannelId(0x51), Timestamp.FromMicroseconds(1));
+        worker.OnFrame(frame);
+        dbc.LiveChannels.ShareDefault(0x51);
+        dbc.LiveChannels.Bind(0x52, other);
+        worker.OnFrame(frame with { Channel = new ChannelId(0x52) });
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(5);
+            while (signals.Latest.Count < 1 && DateTime.UtcNow < deadline) await Task.Delay(15);
+            signals.Latest.Should().ContainSingle("绑定之前的帧不能被新 DBC 解码").Which.Physical.Should().Be("32");
+            worker.OnFrame(frame);
+            while (signals.Latest.Count < 2 && DateTime.UtcNow < deadline) await Task.Delay(15);
+            signals.Latest.Single(r => r.Channel.Handle == 0x51).Physical.Should().Be("16");
+            dbc.LiveChannels.Unbind(0x52);
+            signals.Latest.Should().ContainSingle().Which.Channel.Handle.Should().Be(0x51);
+            trace.TryResolveMessage(0x100, false, out _, out _, 0x52).Should().BeFalse();
+        }
+        finally { await worker.StopAsync(CancellationToken.None); }
+    }
+
+    [Fact]
     public async Task OnFrame_With_Matching_Dbc_Decodes_Eventually()
     {
         var dbc = new DbcService(NullLogger<DbcService>.Instance);

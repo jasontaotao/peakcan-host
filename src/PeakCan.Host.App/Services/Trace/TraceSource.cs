@@ -21,6 +21,7 @@ namespace PeakCan.Host.App.Services.Trace;
 public sealed class TraceSource : INotifyPropertyChanged
 {
     public string SourceId { get; }
+    public PeakCan.Host.Analysis.Dbc.ChannelDbcBindings ChannelDbcs { get; } = new();
     public string Path { get; }
     public LineStyle StrokeStyle { get; }
 
@@ -120,6 +121,7 @@ public sealed class TraceSource : INotifyPropertyChanged
         Color = color;
         StrokeStyle = strokeStyle;
         LoadVersion = loadVersion;
+        ChannelDbcs.Changed += _ => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ChannelDbcs)));
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;

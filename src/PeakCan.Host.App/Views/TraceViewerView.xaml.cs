@@ -267,10 +267,10 @@ public partial class TraceViewerView : UserControl
         if (dialog.ShowDialog() != true) return;
         var added = new List<PeakCan.Host.Analysis.ViewModels.WatchedSignalRow>();
         foreach (var (canId, signalName) in dialog.SelectedSignals)
-            added.AddRange(vm.AddToWatchForPickerAll(canId, signalName, ""));
+            added.AddRange(vm.AddToWatchForPickerAll(canId, signalName, vm.PickerSourceId, vm.PickerChannel));
         // 整条报文：每个接收帧一个点，画在独立车道（无信号定义也能加）。
         foreach (var (canId, messageName) in dialog.SelectedMessages)
-            added.AddRange(vm.AddMessageToWatchForPickerAll(canId, messageName, ""));
+            added.AddRange(vm.AddMessageToWatchForPickerAll(canId, messageName, vm.PickerSourceId, vm.PickerChannel));
         // Finalize after the AddToWatch burst settles: drop the
         // placeholder (if any), refresh frame counts, plot. One pass.
         vm.FinalizePickerAdds(added);

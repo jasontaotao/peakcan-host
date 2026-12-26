@@ -41,7 +41,8 @@ public static class J1939VirtualFrameMerger
             Dlc: (byte)Math.Min(msg.Payload.Length, 0xFF),   // 解码以 Data.Length 为准，Dlc 仅显示
             Data: msg.Payload,
             Flags: FrameFlags.None,
-            IsExtended: true);
+            IsExtended: true,
+            Channel: m.Channel);
     }
 
     /// <summary>

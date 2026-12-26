@@ -1438,7 +1438,13 @@ public sealed class WorkspaceStagingTests : IDisposable
         var liveRegistry = new TraceSessionRegistry(
             Substitute.For<ITracePalette>(), NullLoggerFactory.Instance);
         var (service, library, _) = MakeService(liveRegistry);
-        await liveRegistry.LoadAsync(asc);
+        var live = await liveRegistry.LoadAsync(asc);
+        var channel = live.ChannelDbcs.Snapshot.Keys.Min();
+        var dbcPath = Path.Combine(_dir, "raw-e2e.dbc");
+        await File.WriteAllTextAsync(dbcPath, "VERSION \"\"\nNS_ :\nBS_ :\nBU_: ECU1\nBO_ 256 ChDbc: 8 ECU1\n");
+        var dbc = new DbcService(NullLogger<DbcService>.Instance);
+        await dbc.LoadAsync(dbcPath);
+        live.ChannelDbcs.Bind(channel, dbc.Current!, dbc.ContentHash);
         var hasher = new Sha256WorkspaceContentHasher();
         var host = new WorkspaceRecoveryHost(service, MakeReplay(), library, hasher);
         var captured = await host.CaptureLiveSourcesAsync(CancellationToken.None);
@@ -1499,6 +1505,10 @@ public sealed class WorkspaceStagingTests : IDisposable
         var restored = freshService.Sources[0];
         restored.Path.Should().Be(Path.GetFullPath(asc));
         restored.DisplayName.Should().Be("raw-e2e");
+        var binding = restored.ChannelDbcs[channel];
+        binding.Shared.Should().BeFalse();
+        binding.Document!.SourcePath.Should().Be(dbcPath);
+        binding.Hash.Should().Be(dbc.ContentHash);
         freshService.MasterSourceId.Should().Be(
             restored.SourceId, "raw 恢复以首个成功加载源为 master");
         freshService.WatchedSignals.Should().BeEmpty("raw 恢复没有 bundle watch 数据");

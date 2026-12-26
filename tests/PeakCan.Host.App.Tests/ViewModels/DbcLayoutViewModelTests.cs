@@ -44,7 +44,7 @@ public class DbcLayoutViewModelTests
             "", new List<Node>(), messages,
             new Dictionary<uint, Message>(),
             new Dictionary<string, ValueTable>());
-        svc.GetType().GetEvent(nameof(DbcService.DbcLoaded))!.RaiseMethod(svc, doc);
+        svc.AdoptForWorkspace(doc);
     }
 
     private static readonly ChannelId DefaultChannel = new(0x51);
@@ -576,11 +576,36 @@ public class DbcLayoutViewModelTests
     }
 
     [Fact]
+    public void Unbound_Live_Channel_Cannot_Light_Cells_From_The_Default_Document()
+    {
+        var slot = new LiveFrameSlot();
+        var channels = NewChannels((0x51, "USB1"), (0x52, "USB2"));
+        using var vm = NewVm(out var svc, slot, channels);
+        RaiseLoaded(svc, SimpleMessage());
+        vm.SelectedMessage = vm.Messages.Single();
+        vm.LiveChannelHint.Should().Contain("未绑定");
+        slot.Publish(DefaultChannel, 0x100, new byte[] { 5 });
+        vm.RefreshLiveLayoutForTest();
+        vm.VisibleSignals.Single().LiveValue.Should().Be("—");
+
+        vm.ChannelDbc.ShareCommand.Execute(null);
+        vm.StopLiveTimerForTest();
+        slot.Publish(DefaultChannel, 0x100, new byte[] { 5 });
+        vm.RefreshLiveLayoutForTest();
+        vm.VisibleSignals.Single().LiveValue.Should().Be("5");
+
+        vm.ChannelDbc.UnbindCommand.Execute(null);
+        vm.VisibleSignals.Single().LiveValue.Should().Be("—");
+    }
+
+    [Fact]
     public void Live_Channel_Defaults_To_Last_Channel_That_Received_Message()
     {
         var slot = new LiveFrameSlot();
         var channels = NewChannels((0x51, "USB1"), (0x52, "USB2"));
         using var vm = NewVm(out var svc, slot, channels);
+        svc.LiveChannels.ShareDefault(0x51);
+        svc.LiveChannels.ShareDefault(0x52);
         RaiseLoaded(svc, SimpleMessage());
         slot.Publish(new ChannelId(0x52), 0x100, new byte[] { 0x05 });
 
@@ -596,6 +621,8 @@ public class DbcLayoutViewModelTests
         var slot = new LiveFrameSlot();
         var channels = NewChannels((0x51, "USB1"), (0x52, "USB2"));
         using var vm = NewVm(out var svc, slot, channels);
+        svc.LiveChannels.ShareDefault(0x51);
+        svc.LiveChannels.ShareDefault(0x52);
         RaiseLoaded(svc, SimpleMessage());
         vm.SelectedMessage = vm.Messages.Single();
         vm.StopLiveTimerForTest();
@@ -617,6 +644,8 @@ public class DbcLayoutViewModelTests
         var slot = new LiveFrameSlot();
         var channels = NewChannels((0x51, "USB1"), (0x52, "USB2"));
         using var vm = NewVm(out var svc, slot, channels);
+        svc.LiveChannels.ShareDefault(0x51);
+        svc.LiveChannels.ShareDefault(0x52);
         RaiseLoaded(svc, SimpleMessage());
         vm.SelectedMessage = vm.Messages.Single();
         vm.StopLiveTimerForTest();

@@ -144,7 +144,7 @@ public sealed partial class TraceViewerViewModel
             if (row.Signal is null) continue;
 
             // Fix #3: Filter frames by CAN ID before decoding
-            var filteredFrames = FilterFramesByCanId(frames, row, _dbcService.Current);
+            var filteredFrames = FilterFramesByCanId(frames, row, row.Dbc);
             if (filteredFrames.Count == 0)
             {
                 row.GreenAnchorValue = double.NaN;
@@ -185,11 +185,11 @@ public sealed partial class TraceViewerViewModel
             return frames.ToList();
         var maskedId = canId & 0x7FFFFFFFu;
 
-        bool? isExtended = null;
+        bool? isExtended = row.IsExtended;
         var msg = dbc?.Messages.FirstOrDefault(m =>
             string.Equals(m.Name, row.MessageName, StringComparison.Ordinal)
             && (m.Id & 0x7FFFFFFFu) == maskedId);
-        if (msg is not null) isExtended = (msg.Id & 0x80000000u) != 0;
+        if (isExtended is null && msg is not null) isExtended = (msg.Id & 0x80000000u) != 0;
 
         return frames
             .Where(f => (f.Id & 0x7FFFFFFFu) == maskedId

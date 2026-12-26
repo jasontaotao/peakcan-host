@@ -16,6 +16,7 @@ public sealed partial class TraceViewModel
     {
         _dbcService = dbc;
         dbc.DbcLoaded += OnDbcLoaded;
+        dbc.LiveChannels.Changed += OnChannelDbcChanged;
         RefreshDbcMessageNames();
     }
 
@@ -31,6 +32,18 @@ public sealed partial class TraceViewModel
         // 那样「退订」与「不退订」观察结果相同，测试就成了空转。
         // 保留引用也更正确——VM 仍可用 TryResolveMessage 做一次性查询。
         _dbcService.DbcLoaded -= OnDbcLoaded;
+        _dbcService.LiveChannels.Changed -= OnChannelDbcChanged;
+    }
+
+    private void OnChannelDbcChanged(ushort? channel)
+    {
+        if (channel is { } changed)
+            foreach (var entry in Entries.Where(e => e.Channel.Handle == changed))
+                entry.Decoded = "";
+        RefreshDbcMessageNames();
+        if (!string.IsNullOrWhiteSpace(DbcMessageName)) TryRebuildSpec();
+        StatsRows.Clear();
+        if (StatsExpanded) RefreshStats();
     }
 
     /// <summary>
@@ -47,10 +60,11 @@ public sealed partial class TraceViewModel
     /// </summary>
     /// <param name="failureReason">失败原因；成功时为 null。</param>
     public bool TryResolveMessage(
-        uint frameIdRaw, bool isExtended, out Message message, out string? failureReason)
+        uint frameIdRaw, bool isExtended, out Message message, out string? failureReason,
+        ushort? channel = null)
     {
         message = null!;
-        var doc = _dbcService?.Current;
+        var doc = channel is { } handle ? _dbcService?.ResolveLive(handle) : _dbcService?.Current;
         if (doc is null)
         {
             failureReason = "未加载 DBC，无法把帧映射到信号";
@@ -69,16 +83,26 @@ public sealed partial class TraceViewModel
         return true;
     }
 
-    /// <summary>
-    /// DBC 消息名下拉投影（<c>_dbcService.Current?.Messages</c> 名称列表）。
-    /// </summary>
+    private IEnumerable<(ushort Handle, Message Message)> BoundMessages()
+    {
+        if (_dbcService is null) yield break;
+        var shared = _dbcService.Current;
+        foreach (var (handle, binding) in _dbcService.LiveChannels.Snapshot.OrderBy(p => p.Key))
+            if (binding.Resolve(shared) is { } doc)
+                foreach (var message in doc.Messages)
+                    yield return (handle, message);
+    }
+
     private void RefreshDbcMessageNames()
     {
+        if (_dbcService is null) return;
+        var names = _dbcService.LiveChannels.Snapshot.IsEmpty
+            ? _dbcService.Current?.Messages.Select(m => m.Name) ?? []
+            : BoundMessages().Select(pair => pair.Message.Name);
+        var next = names.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        if (DbcMessageNames.SequenceEqual(next)) return;
         DbcMessageNames.Clear();
-        var doc = _dbcService?.Current;
-        if (doc is null) return;
-        foreach (var m in doc.Messages)
-            DbcMessageNames.Add(m.Name);
+        foreach (var name in next) DbcMessageNames.Add(name);
     }
 
     /// <summary>

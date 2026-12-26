@@ -75,7 +75,7 @@ public sealed partial class TraceViewModel
         // 快照里如实留空，AI 仍能看到帧坐标与原始字节。
         string? messageName = null;
         if (TryResolveMessage(entry.Id.Raw,
-                entry.Id.Format == FrameFormat.Extended, out var message, out _))
+                entry.Id.Format == FrameFormat.Extended, out var message, out _, entry.Channel.Handle))
             messageName = message.Name;
 
         var selected = new TraceSelected(
@@ -93,7 +93,7 @@ public sealed partial class TraceViewModel
             channelHandle: entry.Channel.Handle,
             range: new TimeRange(entry.Timestamp.TotalMicroseconds, entry.Timestamp.TotalMicroseconds),
             selected,
-            resources: _dbcService?.Current is { } dbc
+            resources: _dbcService?.ResolveLive(entry.Channel.Handle) is { } dbc
                 ? new[] { new ResourceRef("dbc", dbc.SourcePath, null) }
                 : Array.Empty<ResourceRef>(),
             anchor: new EvidenceRef(

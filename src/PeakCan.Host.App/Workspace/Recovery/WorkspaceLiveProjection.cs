@@ -126,6 +126,8 @@ internal static class WorkspaceLiveProjection
             // Key 只由 domain + persisted id 组成，with 后不变，overlay 键与原始条目对齐。
             var updated = binding with { ResourceId = resourceId };
             var json = updated.ToJson();
+            if (source.Domain == WorkspaceSourceDomain.TraceViewer && source.ChannelDbcs is { } bindingsByChannel)
+                json["channelDbcs"] = System.Text.Json.JsonSerializer.SerializeToNode(bindingsByChannel);
             bindings.Add(json);
             overlay[updated.Key] = json.DeepClone();
         }

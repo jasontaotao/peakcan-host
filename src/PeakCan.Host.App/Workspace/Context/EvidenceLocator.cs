@@ -337,9 +337,9 @@ public sealed class EvidenceLocator : IDisposable
 
         // Trace 侧只给了帧坐标，要靠 DBC 把 CanId 映射成消息名。
         // 失败是**帧级**，不是源级——不能写 unresolved（那会让同源的其它帧一起失效）。
-        // DBC 解析与实例无关（同一个 DBC），但失败文案要写到目标实例。
+        // 同一 ID 在不同网络中可能指向不同报文。
         if (!trace.TryResolveMessage(evidence.FrameIdRaw ?? 0, evidence.FrameIsExtended ?? false,
-                                     out var message, out var dbcFailure))
+                                     out var message, out var dbcFailure, evidence.ChannelHandle))
         {
             // TryResolveMessage 契约：返回 false 时 failureReason 必非 null。
             // 用 ?? 兜底而不是 !，避免契约被破坏时抛 NullReferenceException 掩盖真因。

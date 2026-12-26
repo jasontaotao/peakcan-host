@@ -44,7 +44,8 @@ public sealed partial class WatchedSignalRow : ObservableObject
     public string CanIdHex { get; init; }
     public string MessageName { get; init; }
     public string SignalName { get; init; }
-    public string Unit { get; init; }
+    private readonly string _savedUnit = "";
+    public string Unit { get => Signal?.Unit ?? _savedUnit; init => _savedUnit = value; }
 
     /// <summary>Null = "all sources" (cross-source watch). Non-null =
     /// pinned to one specific loaded source.</summary>

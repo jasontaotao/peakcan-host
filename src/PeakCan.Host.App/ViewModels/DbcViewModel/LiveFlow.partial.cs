@@ -78,6 +78,8 @@ public sealed partial class DbcViewModel
             }
         }
 
+        _svc.LiveChannels.SetChannels(LiveChannelChoices.Select(c => c.Channel.Handle));
+        ChannelDbc.SetSource(_svc.LiveChannels, "实时解码", h => _channelLabels.Resolve(new ChannelId(h)));
         LiveChannelHint = LiveChannelChoices.Count == 0 ? "无已连接通道" : "";
 
         if (SelectedLiveChannel is { } current
@@ -127,6 +129,10 @@ public sealed partial class DbcViewModel
     public void Dispose()
     {
         _liveDisposed = true;
+        if (_connectedChannels is not null) _connectedChannels.Changed -= OnConnectedChannelsChanged;
+        _svc.LiveChannels.Changed -= OnLiveBindingsChanged;
+        _svc.DbcLoaded -= OnLoaded;
+        _svc.LoadFailed -= OnLoadFailed;
         _liveTicking = false;
         _liveTimer?.Dispose();
         GC.SuppressFinalize(this);
@@ -182,6 +188,15 @@ public sealed partial class DbcViewModel
             finally { _suppressLiveChannelSync = false; }
         }
 
+        if (!ReferenceEquals(_svc.ResolveLive(choice.Channel.Handle), _displayedDocument))
+        {
+            LiveChannelHint = "此通道未绑定当前库，请切换上方解码通道";
+            _liveSlot.ClearTarget();
+            ClearLiveProjection();
+            StopLiveTimer();
+            return;
+        }
+        LiveChannelHint = "";
         _liveSlot.SetTarget(choice.Channel, message.Id);
 
         if (!_liveVisible)
@@ -222,6 +237,7 @@ public sealed partial class DbcViewModel
         {
             if (SelectedMessage?.RawMessage is not { } message
                 || SelectedLiveChannel is not { } liveChannel
+                || !ReferenceEquals(_svc.ResolveLive(liveChannel.Channel.Handle), _displayedDocument)
                 || _liveSlot is null
                 || !_liveSlot.TryRead(liveChannel.Channel, message.Id, out var frame))
             {

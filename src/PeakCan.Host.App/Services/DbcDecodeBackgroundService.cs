@@ -44,7 +44,8 @@ public sealed partial class DbcDecodeBackgroundService : BackgroundService, IFra
     private readonly Channel<QueuedFrame> _queue = Channel.CreateBounded<QueuedFrame>(
         new BoundedChannelOptions(DecodeQueueCapacity) { FullMode = BoundedChannelFullMode.DropOldest });
 
-    private readonly record struct QueuedFrame(CanFrame Frame, long Epoch);
+    private readonly record struct QueuedFrame(CanFrame Frame, long Epoch, DbcDocument? Document);
+    private readonly object _decodeGate = new();
 
     /// <summary>待回填解码文本的硬上限：UI 严重落后时丢弃新结果，不再占内存。</summary>
     private const int MaxPendingDecodedWrites = 20_000;
@@ -53,7 +54,7 @@ public sealed partial class DbcDecodeBackgroundService : BackgroundService, IFra
     // 每帧一次 Dispatcher.InvokeAsync：8 kfps 就是 8 000 次/秒投递，Dispatcher
     // 队列无界积压 → 内存持续上涨。v1.2.3 在 SignalViewModel 修过同类问题，
     // trace 回填这条支路当时漏了。
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<TraceEntry, string> _pendingDecoded = new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<TraceEntry, (string Text, DbcDocument? Document)> _pendingDecoded = new();
     private long _droppedDecodedWrites;
 
     /// <summary>测试接缝：关闭自动 UI flush，让测试手动驱动 drain。</summary>
@@ -83,7 +84,8 @@ public sealed partial class DbcDecodeBackgroundService : BackgroundService, IFra
     internal void DrainPendingDecodedForTest() => FlushPendingDecoded();
 
     /// <summary>测试接缝：直接入队一条回填结果（验证有界性）。</summary>
-    internal void EnqueueDecodedForTest(TraceEntry entry, string decoded) => EnqueueDecoded(entry, decoded);
+    internal void EnqueueDecodedForTest(TraceEntry entry, string decoded)
+        => EnqueueDecoded(entry, decoded, _dbc.ResolveLive(entry.Channel.Handle));
 
     public DbcDecodeBackgroundService(
         DbcService dbc,
@@ -100,8 +102,13 @@ public sealed partial class DbcDecodeBackgroundService : BackgroundService, IFra
         _connectedChannels = connectedChannels;
         _lastEpoch = connectedChannels?.Epoch ?? 0;
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        _signalVm.SetDbcService(dbc);
         if (_connectedChannels is not null)
+        {
             _connectedChannels.Changed += OnConnectedChannelsChanged;
+            _dbc.LiveChannels.SetChannels(_connectedChannels.Current.Select(c => c.Handle));
+        }
+        _dbc.LiveChannels.Changed += OnLiveDbcChanged;
 
         // 导出前先把缓冲里的解码结果落地，否则 CSV 的 Decoded 列会缺最近
         // 一个 33ms 窗口。2c：pending 按 TraceEntry 引用全局存放、与实例无关，
@@ -134,12 +141,24 @@ public sealed partial class DbcDecodeBackgroundService : BackgroundService, IFra
     /// dropped (consistent with TraceService's policy).
     /// </summary>
     public void OnFrame(CanFrame frame)
-        => _queue.Writer.TryWrite(new QueuedFrame(frame, _connectedChannels?.Epoch ?? _liveSlot.Epoch));
+        => _queue.Writer.TryWrite(new QueuedFrame(frame, _connectedChannels?.Epoch ?? _liveSlot.Epoch,
+            _dbc.ResolveLive(frame.Channel.Handle)));
+
+    private void OnLiveDbcChanged(ushort? channel)
+    {
+        if (channel is not { } id) return;
+        lock (_decodeGate)
+        {
+            _signalVm.ResetChannel(id);
+            _liveSlot.ClearChannel(id);
+        }
+    }
 
     private void OnConnectedChannelsChanged()
     {
         if (_connectedChannels is null) return;
         var epoch = _connectedChannels.Epoch;
+        _dbc.LiveChannels.SetChannels(_connectedChannels.Current.Select(c => c.Handle), reset: epoch != _lastEpoch);
         if (epoch == _lastEpoch) return;
         _lastEpoch = epoch;
         // 连接代际真正变化（断开/目标切换）：清上一轮旧值并推进 slot epoch；
@@ -150,6 +169,7 @@ public sealed partial class DbcDecodeBackgroundService : BackgroundService, IFra
 
     public override void Dispose()
     {
+        _dbc.LiveChannels.Changed -= OnLiveDbcChanged;
         if (_connectedChannels is not null)
             _connectedChannels.Changed -= OnConnectedChannelsChanged;
         base.Dispose();
@@ -186,8 +206,8 @@ public sealed partial class DbcDecodeBackgroundService : BackgroundService, IFra
                     if (_connectedChannels is not null && queued.Epoch != _connectedChannels.Epoch)
                         continue;
                     var frame = queued.Frame;
-                    var doc = _dbc.Current;
-                    if (doc is null) continue;
+                    var doc = queued.Document;
+                    if (doc is null || !ReferenceEquals(doc, _dbc.ResolveLive(frame.Channel.Handle))) continue;
                     // PEAK's CanId.Raw carries the pure 11/29-bit
                     // identifier (bit 31 = 0, enforced by CanId ctor
                     // validation), while DbcDocument.MessagesById is keyed
@@ -216,12 +236,14 @@ public sealed partial class DbcDecodeBackgroundService : BackgroundService, IFra
                     if (!found && lookupId != frame.Id.Raw && UsesBareExtendedKeys(doc))
                         found = doc.MessagesById.TryGetValue(frame.Id.Raw, out msg);
                     if (!found || msg is null) continue;
-                    if (_connectedChannels is not null && queued.Epoch != _connectedChannels.Epoch)
-                        continue;
-                    _signalVm.ApplyFrame(frame, msg);
-
-                    // 二期：只缓存当前选中消息的原始载荷（单槽，非选中消息零拷贝）。
-                    _liveSlot.Publish(frame.Channel, msg.Id, frame.Data.Span, queued.Epoch);
+                    // 换库与旧帧写入互斥，避免重置表格后又收到上一份定义的结果。
+                    lock (_decodeGate)
+                    {
+                        if ((_connectedChannels is not null && queued.Epoch != _connectedChannels.Epoch)
+                            || !ReferenceEquals(doc, _dbc.ResolveLive(frame.Channel.Handle))) continue;
+                        _signalVm.ApplyFrame(frame, msg);
+                        _liveSlot.Publish(frame.Channel, msg.Id, frame.Data.Span, queued.Epoch);
+                    }
 
                     // v1.2.11 PATCH Item 2 fan-out: if a TraceEntry is
                     // awaiting DBC decode for this frame, fill its Decoded
@@ -240,7 +262,7 @@ public sealed partial class DbcDecodeBackgroundService : BackgroundService, IFra
                     // worker 只入队；UI 侧 33ms 定时批量写回并触发 INPC。
                     // 此前是每帧一次 RunOnUiPost（8 kfps → 8 000 次/秒），
                     // Dispatcher 队列无界积压，内存和响应一起恶化。
-                    _hub.CompletePendingForAll(pendingKey, entry => EnqueueDecoded(entry, decoded));
+                    _hub.CompletePendingForAll(pendingKey, entry => EnqueueDecoded(entry, decoded, doc));
                 }
             }
         }
@@ -276,7 +298,7 @@ public sealed partial class DbcDecodeBackgroundService : BackgroundService, IFra
     /// worker 线程调用：只入队，不碰 UI、不碰行属性。已经离开表格的行不再
     /// 保留引用；缓冲达到上限时丢弃新结果（计数可见），保证内存有界。
     /// </summary>
-    private void EnqueueDecoded(TraceEntry entry, string decoded)
+    private void EnqueueDecoded(TraceEntry entry, string decoded, DbcDocument? document)
     {
         if (entry.IsEvicted) return;
 
@@ -288,7 +310,7 @@ public sealed partial class DbcDecodeBackgroundService : BackgroundService, IFra
             return;
         }
 
-        _pendingDecoded[entry] = decoded;
+        _pendingDecoded[entry] = (decoded, document);
     }
 
     /// <summary>
@@ -304,7 +326,8 @@ public sealed partial class DbcDecodeBackgroundService : BackgroundService, IFra
         {
             if (!_pendingDecoded.TryRemove(pair.Key, out var decoded)) continue;
             if (pair.Key.IsEvicted) continue;
-            pair.Key.Decoded = decoded;
+            if (ReferenceEquals(decoded.Document, _dbc.ResolveLive(pair.Key.Channel.Handle)))
+                pair.Key.Decoded = decoded.Text;
         }
     }
 

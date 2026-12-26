@@ -178,6 +178,7 @@ public sealed partial class TraceViewerViewModel
         if (!_allServices.TryGetValue(sourceId, out var newMaster)) return;
         MasterSourceId = sourceId;
         _masterService = newMaster;
+        SyncChannelDbcPicker();
         TotalDuration = _masterService.TotalDuration;
         ChartViewModel.SetTotalDuration(TotalDuration);
         ScheduleRawFrameRefresh(immediate: true);
@@ -267,6 +268,8 @@ public sealed partial class TraceViewerViewModel
             var svc = _registry.GetService(src.SourceId);
             if (svc is null) continue;
             _allServices[src.SourceId] = svc;
+            if (src.ChannelDbcs.Snapshot.IsEmpty && svc.LoadedFrames is { Count: > 0 } frames)
+                src.ChannelDbcs.SetChannels(frames.Select(f => f.Channel));
             // v3.4.3 PATCH: subscribe to per-source filter changes (manual
             // INPC on TraceSource.CanIdFilter). Detach happens first above;
             // re-attaching here is safe even if the registry contains the
@@ -284,6 +287,7 @@ public sealed partial class TraceViewerViewModel
         // 反过来的话刚被摸一遍的 Plot 立刻又被注销，纯属白做工。
         RemovePlotsOfUnloadedSources(previousSourceIds);
         RebindMasterFromRegistry();
+        SyncChannelDbcPicker();
         // 会话替换可以保留同一来源 ID，但底层文件和服务已经改变。
         if (_masterService is null || (previousMaster is not null && !ReferenceEquals(previousMaster, _masterService)))
             RebuildJ1939ViewsCommand.Execute(null);
@@ -305,12 +309,10 @@ public sealed partial class TraceViewerViewModel
         // user opt-ins (rows they previously checked in the signal
         // table). Orphan chart series (sources unloaded) are removed
         // below by RemoveOrphanChartSeries().
-        // v3.14.3 PATCH: do NOT call RebuildSignalsCore (which clears
-        // Signals). Use RefreshFrameCounts instead — it updates per-row
-        // FrameCount + LatestValue in place without rebuilding the row
-        // catalog. The DBC has not changed here; only data sources.
-        if (_dbcService.Current is not null)
+        // 新增来源可能把原来可共用的关注行变成多种不同定义，先清除失效曲线。
+        if (HasAnyDbc || HasIndividualBindings)
         {
+            RefreshRowSignalBindings();
             RefreshFrameCounts();
             // spec §4.6：恢复会话期间不删 orphan；已 Applied 的保存轴也不得被
             // SourcesChanged 重置成默认范围（Deferred 解除抑制，R24b）。
@@ -439,14 +441,8 @@ public sealed partial class TraceViewerViewModel
         ((Action)(() =>
         {
             LoadedDbcPath = doc.SourcePath ?? "";
-            // 换 DBC 后旧的 Signal 引用全部作废：_signalByKey 的缓存键是
-            // 「报文名|信号键」，与 DBC 身份无关。不清空的话，DBC 重载后新
-            // Add 的 watch 行会因 ContainsKey 命中而跳过 Signal/Dbc 绑定。
-            _signalByKey.Clear();
-            // 顺序：先把每行的 Dbc + Signal 换到新 DBC，再 RefreshFrameCounts。
-            // 反过来的话，RefreshFrameCounts 的 fallback 解码分支会读到旧
-            // row.Signal（旧 factor/位布局），Latest 列按旧定义算出来。
-            RefreshRowSignalBindings(doc);
+            ChannelDbc.Refresh();
+            RefreshRowSignalBindings();
             RebuildSignalsCore();
             // 换 DBC 后曲线必须按新定义重建：
             //   1. 旧 DBC 缺报文/信号 → 行勾着却没曲线（用户报告的症状）；
@@ -496,11 +492,23 @@ public sealed partial class TraceViewerViewModel
     /// placeholder 行（SignalKey = "—"）没有可解析的 ID，直接跳过。
     /// </para>
     /// </summary>
-    private void RefreshRowSignalBindings(DbcDocument doc)
+    private void RefreshRowSignalBindings()
     {
         foreach (var row in WatchedSignals)
         {
-            row.Dbc = doc;
+            if (row.IsPlaceholder) continue;
+            var dbc = WatchDbc(row.SourceId, row.Channel);
+            if (!ReferenceEquals(row.Dbc, dbc))
+            {
+                row.LatestValue = row.BlueLatestValue = row.GreenAnchorValue = double.NaN;
+                foreach (var series in ChartViewModel.Series.Where(s =>
+                    (row.SourceId is null || s.SourceId == row.SourceId) && SeriesKeyMatches(s, row)).ToList())
+                {
+                    UnregisterPlot(series.EffectiveKey);
+                    ChartViewModel.RemoveSeries(series);
+                }
+            }
+            row.Dbc = dbc;
             row.Signal = ResolveRowSignal(row);
         }
     }
@@ -512,14 +520,11 @@ public sealed partial class TraceViewerViewModel
     /// </summary>
     private PeakCan.HIL.Core.Dbc.Signal? ResolveRowSignal(WatchedSignalRow row)
     {
-        var dbc = _dbcService.Current;
+        var dbc = row.Dbc;
         if (dbc is null || row.IsPlaceholder) return null;
         if (ParseRowCanId(row) is not { } canId) return null;
         var lookupId = canId & 0x7FFFFFFFu;
-        var msg = dbc.Messages.FirstOrDefault(m =>
-                      string.Equals(m.Name, row.MessageName, StringComparison.Ordinal)
-                      && (m.Id & 0x7FFFFFFFu) == lookupId)
-                  ?? dbc.Messages.FirstOrDefault(m => (m.Id & 0x7FFFFFFFu) == lookupId);
+        var msg = ResolveWatchedMessage(dbc, row, lookupId);
         return msg?.Signals.FirstOrDefault(s => s.Name == row.SignalName);
     }
 

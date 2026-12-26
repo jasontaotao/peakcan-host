@@ -85,9 +85,11 @@ public partial class DbcService
                 // which DBC is currently loaded. SetCurrentForTests leaves
                 // SourcePath empty by design — tests that need a path can
                 // stamp it manually.
-                Current = r.Value! with { SourcePath = path };
-                LogLoadSucceeded(_logger, path, Current!.Messages.Count);
-                DbcLoaded?.Invoke(Current);
+                var document = r.Value! with { SourcePath = path };
+                var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes));
+                Volatile.Write(ref _current, new LoadedDbc(document, hash));
+                LogLoadSucceeded(_logger, path, document.Messages.Count);
+                DbcLoaded?.Invoke(document);
             }
             else
             {

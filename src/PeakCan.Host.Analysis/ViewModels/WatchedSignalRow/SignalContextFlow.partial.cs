@@ -44,6 +44,7 @@ public sealed partial class WatchedSignalRow
                 _decimalDigits = value is null
                     ? 0
                     : SignalFormatter.ResolveDecimalDigits(value.Factor);
+                OnPropertyChanged(nameof(Unit));
                 OnPropertyChanged(nameof(LatestText));
                 OnPropertyChanged(nameof(BlueText));
                 OnPropertyChanged(nameof(DeltaText));

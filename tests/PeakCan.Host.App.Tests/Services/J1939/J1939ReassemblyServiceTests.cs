@@ -59,6 +59,19 @@ public class J1939ReassemblyServiceTests
     }
 
     [Fact]
+    public void IdenticalBamSessions_KeepSeparateChannelsAndPayloads()
+    {
+        var a = BamFrames(Payload, 0x000200, 0xF4).Select(f => f with { Channel = 0x51 });
+        var other = Payload.Select(b => (byte)(b ^ 0xFF)).ToArray();
+        var b = BamFrames(other, 0x000200, 0xF4).Select(f => f with { Channel = 0x52 });
+        var records = Service.Reassemble(a.Concat(b).ToList());
+        records.Should().HaveCount(2);
+        var frames = J1939VirtualFrameMerger.ToVirtualFrames(records);
+        frames.Single(f => f.Channel == 0x51).Data.Should().Equal(Payload);
+        frames.Single(f => f.Channel == 0x52).Data.Should().Equal(other);
+    }
+
+    [Fact]
     public void Complete_Bam_Produces_Single_Row()
     {
         var result = Service.Reassemble(BamFrames(Payload, 0x000200, 0xF4));

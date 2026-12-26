@@ -188,10 +188,10 @@ public sealed partial class SignalViewModel : ObservableObject, IHostedService, 
     /// (e.g. "On") or null if no value table is attached or the
     /// value is not in the table.
     /// </summary>
-    private string? ResolveValueTableName(Signal signal, double rawValue)
+    private string? ResolveValueTableName(Signal signal, double rawValue, ushort channel)
     {
         if (signal.ValueTableName is not { } tableName) return null;
-        if (_dbc?.Current?.ValueTables is not { } tables) return null;
+        if (_dbc?.ResolveLive(channel)?.ValueTables is not { } tables) return null;
         if (!tables.TryGetValue(tableName, out var table)) return null;
         return table.Entries.TryGetValue((long)rawValue, out var name) ? name : null;
     }

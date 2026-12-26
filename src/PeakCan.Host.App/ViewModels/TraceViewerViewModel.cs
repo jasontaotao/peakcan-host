@@ -239,7 +239,31 @@ public sealed partial class TraceViewerViewModel : ObservableObject, IDisposable
     /// <c>DbcTreePickerWindow</c> to walk, or null if no DBC is
     /// loaded (in which case the picker would be empty anyway).
     /// </summary>
-    public DbcDocument? GetDbcForPicker() => _dbcService.Current;
+    public DbcDocument? GetDbcForPicker()
+    {
+        var doc = HasIndividualBindings ? ChannelDbc.Document : _dbcService.Current;
+        if (doc is null)
+            StatusMessage = HasIndividualBindings ? "请先为当前来源的通道绑定 DBC" : "请先打开默认 DBC 或为通道单独绑定 DBC";
+        return doc;
+    }
+
+    public ChannelDbcPickerViewModel ChannelDbc { get; }
+    public string PickerSourceId => HasIndividualBindings ? MasterSourceId : "";
+    public ChannelId? PickerChannel => HasIndividualBindings && ChannelDbc.Selected is { } c
+        ? new ChannelId(c.Handle) : null;
+
+    public string SelectedMaster
+    {
+        get => MasterSourceId;
+        set { if (!string.IsNullOrEmpty(value)) SetMaster(value); }
+    }
+
+    private void SyncChannelDbcPicker()
+    {
+        var source = Sources.FirstOrDefault(s => s.SourceId == MasterSourceId);
+        ChannelDbc.SetSource(source?.ChannelDbcs, $"解码 · {source?.DisplayName}");
+        OnPropertyChanged(nameof(SelectedMaster));
+    }
 
     public TraceViewerViewModel(
         ITraceSessionService session,
@@ -275,6 +299,7 @@ public sealed partial class TraceViewerViewModel : ObservableObject, IDisposable
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _sessionLibrary = sessionLibrary ?? throw new ArgumentNullException(nameof(sessionLibrary));
         _fileDialog = fileDialog;
+        ChannelDbc = new ChannelDbcPickerViewModel(_dbcService, fileDialog ?? new WpfFileDialogService());
         // v3.6.4 PATCH: defaults to a no-op hasher + locator so the
         // legacy ctor signature (without these args) keeps compiling
         // and the existing test suite is undisturbed. Tests that DO
@@ -352,32 +377,14 @@ public sealed partial class TraceViewerViewModel : ObservableObject, IDisposable
         _session.SessionRestored += OnSessionRestored;
     }
 
-    private readonly Dictionary<string, PeakCan.HIL.Core.Dbc.Signal?> _signalByKey = new(StringComparer.Ordinal);
-
     private void OnWatchedSignalsCollectionChangedForSignalCache(object? sender, NotifyCollectionChangedEventArgs e)
     {
-        if (e.NewItems is null) return;
-        var dbc = _dbcService.Current;
-        if (dbc is null) return;
+        if (e.NewItems is null || (!HasAnyDbc && !HasIndividualBindings)) return;
         foreach (WatchedSignalRow row in e.NewItems)
         {
-            // 键带 MessageName：标准/扩展同数值且同名信号是两条不同定义，
-            // 只按 SignalKey 去重会让第二行复用第一行的 Signal。
-            var key = $"{row.MessageName}|{row.SignalKey}";
-            // 缓存只省 DBC 查询；每条行都必须绑定 Signal/Dbc（同信号多通道行共享定义）。
-            if (!_signalByKey.TryGetValue(key, out var sig))
-            {
-                // Inline message lookup by (id + name) — DbcDocument has no
-                // FindSignal helper, so walk Messages once per add.
-                var msg = dbc.MessagesById.Values.FirstOrDefault(m => m.Name == row.MessageName);
-                sig = msg?.Signals.FirstOrDefault(s => s.Name == row.SignalName);
-                _signalByKey[key] = sig;
-            }
-            // v3.50.5 PATCH: bind Signal + Dbc on the row so the
-            // .Text computed properties can resolve VAL_ table entries.
-            // Dbc setter triggers PropertyChanged for LatestText/BlueText/DeltaText.
-            row.Signal = sig;
-            row.Dbc = dbc;
+            if (row.IsPlaceholder) continue;
+            row.Dbc = WatchDbc(row.SourceId, row.Channel);
+            row.Signal = ResolveRowSignal(row);
         }
     }
 

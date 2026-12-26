@@ -114,8 +114,9 @@ public sealed partial class TraceViewModel
     /// </summary>
     private void TryRebuildSpec()
     {
+        var scoped = !string.IsNullOrWhiteSpace(DbcMessageName) && _dbcService?.LiveChannels.Snapshot.IsEmpty == false;
         var (spec, error) = TraceFilterParser.TryParse(
-            IdListText, PgnText, SaText, DaText, DbcMessageName,
+            IdListText, PgnText, SaText, DaText, scoped ? null : DbcMessageName,
             _dbcService?.Current, PayloadOffsetText, PayloadMaskHex, PayloadValueHex);
         if (error is not null)
         {
@@ -127,15 +128,19 @@ public sealed partial class TraceViewModel
 
         // 文本字段由 parser 解析；Channel/ErrorsOnly/Exclude 是独立 VM 属性（spec §9
         // "并入 spec"），在此 merge 进最终 spec。
+        var named = scoped ? BoundMessages()
+            .Where(pair => string.Equals(pair.Message.Name, DbcMessageName, StringComparison.OrdinalIgnoreCase))
+            .Select(pair => (pair.Handle, pair.Message.Id)).ToHashSet() : null;
         _activeSpec = (spec ?? TraceFilterSpec.Empty) with
         {
+            NamedMessages = named,
             Channel = ChannelFilter,
             ErrorsOnly = ShowErrorsOnly,
             Exclude = ExcludeMatch,
             // 复制一份：spec 语义不可变，集合可能被后续右键继续追加。
             ExcludedIds = _excludedIds.Count == 0 ? null : _excludedIds.ToHashSet(),
         };
-        FilterErrorText = null;
+        FilterErrorText = named is { Count: 0 } ? $"当前通道没有绑定消息 '{DbcMessageName}'" : null;
         ApplyActiveSpec();
     }
 

@@ -46,6 +46,8 @@ namespace PeakCan.Host.App.ViewModels;
 public sealed partial class DbcViewModel : ObservableObject, IHostedService, IDisposable
 {
     private readonly DbcService _svc;
+    public ChannelDbcPickerViewModel ChannelDbc { get; }
+    private DbcDocument? _displayedDocument;
     private readonly SignalViewModel _signals;
     private readonly IProjectResources? _resources;
     private readonly ILogger<DbcViewModel> _logger;
@@ -155,6 +157,9 @@ public sealed partial class DbcViewModel : ObservableObject, IHostedService, IDi
                 _ => OnLiveTick(), state: null, Timeout.Infinite, Timeout.Infinite);
         }
 
+        ChannelDbc = new ChannelDbcPickerViewModel(_svc, _fileDialog);
+        ChannelDbc.SelectionChanged += ShowChannelDocument;
+        _svc.LiveChannels.Changed += OnLiveBindingsChanged;
         RebuildLiveChannelChoices();
     }
 

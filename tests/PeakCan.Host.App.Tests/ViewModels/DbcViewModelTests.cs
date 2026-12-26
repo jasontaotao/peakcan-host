@@ -169,6 +169,41 @@ public class DbcViewModelTests
     }
 
     [Fact]
+    public async Task ChannelPicker_OnlyMutatesSelectedChannel_AndPreservesLastValidBinding()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"peakcan-test-{Guid.NewGuid():N}.dbc");
+        try
+        {
+            await File.WriteAllTextAsync(path, "VERSION \"\"\nNS_ :\nBS_ :\nBU_: ECU1\nBO_ 256 Msg: 8 ECU1\n");
+            var service = new DbcService(NullLogger<DbcService>.Instance);
+            var dialog = new FakeFileDialogService { NextResult = path };
+            service.LiveChannels.SetChannels([0x51, 0x52]);
+            var picker = new ChannelDbcPickerViewModel(service, dialog);
+            picker.SetSource(service.LiveChannels, "实时");
+            picker.UnboundHint.Should().Contain("2/2");
+            picker.ShareCommand.Execute(null);
+            picker.Selected = picker.Choices[1];
+            await picker.BindCommand.ExecuteAsync(null);
+            var loaded = service.ResolveLive(0x52);
+            picker.UnboundHint.Should().Contain("1/2");
+            loaded!.SourcePath.Should().Be(path);
+            service.LiveChannels[0x52].Hash.Should().HaveLength(64);
+            service.Current.Should().BeNull();
+            dialog.NextResult = path + ".missing";
+            await picker.BindCommand.ExecuteAsync(null);
+            picker.Error.Should().NotBeEmpty();
+            service.ResolveLive(0x52).Should().BeSameAs(loaded);
+            picker.UnbindCommand.Execute(null);
+            service.ResolveLive(0x52).Should().BeNull();
+            service.LiveChannels[0x51].Shared.Should().BeTrue();
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
     public async Task OpenAsync_With_FakeDialog_Loads_File()
     {
         // v0.7.0: end-to-end OpenCommand coverage via fake dialog.

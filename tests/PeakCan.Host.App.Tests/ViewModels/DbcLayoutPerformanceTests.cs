@@ -47,7 +47,7 @@ public class DbcLayoutPerformanceTests
             "", new List<Node>(), new List<Message> { message },
             new Dictionary<uint, Message>(),
             new Dictionary<string, ValueTable>());
-        svc.GetType().GetEvent(nameof(DbcService.DbcLoaded))!.RaiseMethod(svc, doc);
+        svc.AdoptForWorkspace(doc);
         return vm;
     }
 

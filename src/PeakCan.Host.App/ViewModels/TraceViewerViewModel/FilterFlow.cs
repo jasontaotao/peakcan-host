@@ -32,8 +32,13 @@ public sealed partial class TraceViewerViewModel
     // the per-row FrameCount + LatestValue columns are refreshed.
     private void OnAnySourcePropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (e.PropertyName == nameof(TraceSource.ChannelDbcs) && sender is TraceSource source)
+        {
+            OnSourceDbcChanged(source);
+            return;
+        }
         if (e.PropertyName != nameof(TraceSource.CanIdFilter)) return;
-        if (_dbcService.Current is null) return;
+        if (!HasAnyDbc) return;
         RefreshFrameCounts();
         RemoveOrphanChartSeries();
         ChartViewModel.SyncYAxes();

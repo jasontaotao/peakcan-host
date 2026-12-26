@@ -33,7 +33,7 @@ public sealed partial class TraceViewerViewModel
         var placeholders = WatchedSignals.Where(w => w.IsPlaceholder).ToList();
         foreach (var ph in placeholders)
             WatchedSignals.Remove(ph);
-        if (_dbcService.Current is not null)
+        if (HasAnyDbc)
         {
             RefreshFrameCounts();
         }
@@ -54,8 +54,6 @@ public sealed partial class TraceViewerViewModel
     /// </summary>
     private void RefreshFrameCounts()
     {
-        if (_dbcService.Current is null) return;
-        var dbc = _dbcService.Current;
         if (WatchedSignals.All(w => w.IsPlaceholder)) return;
         var allowed = CanIdListParser.Parse(CanIdFilter).AllowList;
         var byId = BucketFramesByCanId(allowed);
@@ -64,6 +62,13 @@ public sealed partial class TraceViewerViewModel
         {
             // Skip the placeholder row (no real canId to decode).
             if (row.IsPlaceholder) continue;
+            if (WatchDbc(row.SourceId, row.Channel) is not { } dbc)
+            {
+                row.FrameCount = 0;
+                row.LatestValue = double.NaN;
+                row.ChannelHint = "未绑定或存在多个 DBC，请按来源和通道加入监视";
+                continue;
+            }
 
             var dot = row.SignalKey.IndexOf('.');
             if (dot <= 0) continue;
@@ -73,13 +78,15 @@ public sealed partial class TraceViewerViewModel
                                System.Globalization.NumberStyles.HexNumber,
                                null, out var canId)) continue;
             var lookupId = canId & 0x7FFFFFFFu;
-            // SignalKey 只存裸 hex，格式靠行里的报文名定位；找不到名字时
-            // 退化到"数值相同的第一条"（旧行为）。
-            var rowMsg = dbc.Messages.FirstOrDefault(m =>
-                             string.Equals(m.Name, row.MessageName, StringComparison.Ordinal)
-                             && (m.Id & 0x7FFFFFFFu) == lookupId)
-                         ?? dbc.Messages.FirstOrDefault(m => (m.Id & 0x7FFFFFFFu) == lookupId);
-            var isExtended = rowMsg is not null && (rowMsg.Id & 0x80000000u) != 0;
+            var rowMsg = ResolveWatchedMessage(dbc, row, lookupId);
+            if (rowMsg is null && (row.Channel is not null || HasIndividualBindings))
+            {
+                row.ChannelHint = "当前 DBC 找不到原报文，请重新添加监视";
+                row.FrameCount = 0;
+                row.LatestValue = double.NaN;
+                continue;
+            }
+            var isExtended = row.IsExtended ?? (rowMsg is not null && (rowMsg.Id & 0x80000000u) != 0);
 
             // 在分桶时保留来源。不同文件可以有完全相同的帧，按值反查会误认来源。
             int count = 0;

@@ -65,13 +65,17 @@ public partial class DbcService
     /// <see cref="Volatile.Read{T}"/> / <see cref="Volatile.Write{T}"/>
     /// to ensure cross-thread visibility without locks.
     /// </remarks>
-    private DbcDocument? _current;
+    private LoadedDbc? _current;
+    internal sealed record LoadedDbc(DbcDocument Document, string? Hash);
+    internal LoadedDbc? Loaded => Volatile.Read(ref _current);
 
-    public DbcDocument? Current
-    {
-        get => Volatile.Read(ref _current);
-        private set => Volatile.Write(ref _current, value);
-    }
+    /// <summary>只用于实时接收。离线来源各自持有绑定，发送仍使用显式选择的定义。</summary>
+    public ChannelDbcBindings LiveChannels { get; } = new();
+    public string? ContentHash => Loaded?.Hash;
+
+    public DbcDocument? ResolveLive(ushort channel) => LiveChannels[channel].Resolve(Current);
+
+    public DbcDocument? Current => Loaded?.Document;
 
     /// <summary>Raised after a successful parse; carries the new document.</summary>
     public event Action<DbcDocument>? DbcLoaded;
@@ -115,20 +119,20 @@ public partial class DbcService
     /// through <see cref="LoadAsync"/>. Not part of the production API —
     /// visible to <c>PeakCan.Host.App.Tests</c> via <c>InternalsVisibleTo</c>.
     /// </summary>
-    internal void SetCurrentForTests(DbcDocument doc) => Current = doc;
+    internal void SetCurrentForTests(DbcDocument doc) => Volatile.Write(ref _current, new(doc, null));
 
     /// <summary>Isolated clone for staged loading; shares options/logger only, not Current.</summary>
     internal DbcService CreateStagingClone() => new(_logger, _options);
 
     /// <summary>Commit a staged document without loading. Fires DbcLoaded for UI refresh.</summary>
-    internal void AdoptForWorkspace(DbcDocument? document)
+    internal void AdoptForWorkspace(DbcDocument? document, string? hash = null)
     {
-        Current = document;
+        Volatile.Write(ref _current, document is null ? null : new LoadedDbc(document, hash));
         if (document is not null) DbcLoaded?.Invoke(document);
     }
 
     /// <summary>清空当前 DBC（headless reset_session 用）。</summary>
-    public void Clear() => Current = null;
+    public void Clear() => Volatile.Write(ref _current, null);
 
 
     [LoggerMessage(Level = LogLevel.Information, Message = "DBC loaded from {Path} ({Count} messages)")]

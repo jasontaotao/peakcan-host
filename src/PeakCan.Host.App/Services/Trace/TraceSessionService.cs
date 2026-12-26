@@ -64,6 +64,9 @@ public sealed partial class TraceSessionService : ObservableObject, ITraceSessio
     /// <inheritdoc />
     public IReadOnlyList<TraceSource> Sources => _registry.Sources;
 
+    public List<TraceChannelDbc>? CaptureChannelDbcs(TraceSource source)
+        => TraceChannelDbcs.Capture(source, _dbcService);
+
     /// <summary>
     /// Task 6 (工作区 staged 恢复): 隔离 staging registry 的工厂。null 时回退
     /// 到 live registry 的 <see cref="ITraceSessionRegistry.CreateStagingRegistry"/>。
@@ -143,6 +146,7 @@ public sealed partial class TraceSessionService : ObservableObject, ITraceSessio
                 StrokeStyle = src.StrokeStyle.ToString()!,
                 CanIdFilter = src.CanIdFilter ?? "",
                 ContentHash = hash,
+                ChannelDbcs = CaptureChannelDbcs(src),
             });
         }
         dto.Playback = new BundlePlaybackDto
@@ -198,8 +202,8 @@ public sealed partial class TraceSessionService : ObservableObject, ITraceSessio
         // 会话整体换源：旧的 bundle 映射不再有效（runtime id 不复用）。
         _runtimeToBundleSourceId.Clear();
 
-        // sourceId → DisplayName 映射，用于 load 后重新盖印 DisplayName / 反查 master。
-        var nameBySourceId = dto.Sources.ToDictionary(s => s.SourceId, s => s.DisplayName, StringComparer.Ordinal);
+        var runtimeByBundleId = new Dictionary<string, string>(StringComparer.Ordinal);
+        var loadedSources = new List<(TraceSource Source, BundleSourceDto Saved)>();
 
         foreach (var bs in dto.Sources)
         {
@@ -218,6 +222,8 @@ public sealed partial class TraceSessionService : ObservableObject, ITraceSessio
             {
                 var loaded = await _registry.LoadAsync(loadPath).ConfigureAwait(true);
                 _runtimeToBundleSourceId[loaded.SourceId] = bs.SourceId;
+                runtimeByBundleId[bs.SourceId] = loaded.SourceId;
+                loadedSources.Add((loaded, bs));
                 // v3.6.0 MINOR T1.B: 从 bundle 恢复 per-source 过滤器 / DisplayName / 颜色。
                 loaded.CanIdFilter = bs.CanIdFilter;
                 if (!string.IsNullOrEmpty(bs.DisplayName) &&
@@ -251,49 +257,31 @@ public sealed partial class TraceSessionService : ObservableObject, ITraceSessio
             }
         }
 
-        GlobalCanIdFilter = dto.GlobalCanIdFilter ?? "";
-        // 打开的空 bundle（无 sources 或全部 load 失败）→ 清空 master，避免旧
-        // MasterSourceId 残留，被 BuildSnapshot 写进 auto-save bundle
-        // （独立 review I-4）。
-        if (_registry.Sources.Count == 0)
-        {
-            MasterSourceId = null;
-        }
-        // bundle 里的 SourceId 是录制时的 id；load 后 SourceId 变化，按 DisplayName 反查新 id。
-        else if (dto.Playback is { } pb && !string.IsNullOrEmpty(pb.MasterSourceId))
-        {
-            var newMaster = _registry.Sources.FirstOrDefault(s =>
-                string.Equals(s.DisplayName, nameBySourceId.GetValueOrDefault(pb.MasterSourceId, ""), StringComparison.Ordinal));
-            if (newMaster is not null) MasterSourceId = newMaster.SourceId;
-        }
+        foreach (var (source, saved) in loadedSources)
+            await TraceChannelDbcs.RestoreAsync(_registry, source, saved.ChannelDbcs, _dbcService,
+                missing, CancellationToken.None).ConfigureAwait(true);
 
-        // v3.x (会话状态剥离 Task 3, ledger Minor #2): 恢复 watch 列表 + 分组。
-        // 原本在 VM.ApplySnapshotAsync (SessionFlow.cs:323-344) 恢复；本 task 删掉
-        // ApplySnapshotAsync 后移到此处——service 是这两个集合的 owner，否则会话打开后
-        // watch list/groups 静默丢失。anchor 重算 (RefreshAtAnchor) 是窗口级，留在 VM。
+        // 同名日志不能按显示名反查。主时钟、关注行和分组复用工作区的来源迁移规则。
+        var migrated = TraceBundleReferenceMigration.Migrate(dto, runtimeByBundleId);
+        GlobalCanIdFilter = dto.GlobalCanIdFilter ?? "";
+        MasterSourceId = migrated.MasterSourceId ?? (_registry.Sources.Count == 0 ? null : _registry.Sources[0].SourceId);
         WatchedSignals.Clear();
-        if (dto.WatchedSignals is not null)
+        foreach (var w in migrated.WatchedSignals)
         {
-            foreach (var w in dto.WatchedSignals)
-            {
-                var row = new WatchedSignalRow(
-                    w.CanIdHex, w.MessageName, w.SignalName, w.Unit, w.SourceId,
-                    kind: ParseWatchRowKind(w.Kind),
-                    channelId: w.Channel is { } h ? new ChannelId((ushort)h) : (ChannelId?)null,
-                    isExtended: w.IsExtended);
-                if (!string.IsNullOrEmpty(w.Alias))
-                    row.Alias = w.Alias;
-                WatchedSignals.Add(row);
-            }
+            var row = new WatchedSignalRow(
+                w.CanIdHex, w.MessageName, w.SignalName, w.Unit, w.SourceId,
+                kind: ParseWatchRowKind(w.Kind),
+                channelId: w.Channel is { } h ? new ChannelId((ushort)h) : (ChannelId?)null,
+                isExtended: w.IsExtended);
+            if (!string.IsNullOrEmpty(w.Alias))
+                row.Alias = w.Alias;
+            WatchedSignals.Add(row);
         }
         SignalGroups.Clear();
-        if (dto.Groups is not null)
+        foreach (var g in migrated.Groups)
         {
-            foreach (var g in dto.Groups)
-            {
-                SignalGroups.Add(new WatchedSignalGroup(
-                    g.Id, g.Name, g.Notes, g.SignalKeys));
-            }
+            SignalGroups.Add(new WatchedSignalGroup(
+                g.Id, g.Name, g.Notes, g.SignalKeys));
         }
         // S3-T1 (D2): 恢复 XCP 关注集。旧 bundle 无 xcpWatch 键 → 反序列化为
         // 空列表 → 集合清空（空集不报错，前向兼容）。
@@ -382,6 +370,16 @@ public sealed partial class TraceSessionService : ObservableObject, ITraceSessio
                     staging.Warnings.Add($"BundleDbcLoadFailed:{dto.DbcPath}");
                     LogBundleDbcLoadFailedInline(_logger, dto.DbcPath, ex);
                 }
+            }
+
+            foreach (var saved in dto.Sources)
+            {
+                if (saved.ChannelDbcs is null ||
+                    !staging.BundleToRuntimeSourceIds.TryGetValue(saved.SourceId, out var runtimeId)) continue;
+                var source = staging.Registry.Sources.FirstOrDefault(s => s.SourceId == runtimeId);
+                if (source is not null)
+                    await TraceChannelDbcs.RestoreAsync(staging.Registry, source, saved.ChannelDbcs,
+                        staging.Dbc, staging.Warnings, ct).ConfigureAwait(true);
             }
 
             var migrated = TraceBundleReferenceMigration.Migrate(
@@ -501,7 +499,7 @@ public sealed partial class TraceSessionService : ObservableObject, ITraceSessio
         var oldWatched = WatchedSignals.ToList();
         var oldGroups = SignalGroups.ToList();
         var oldXcp = XcpWatchedObjects.ToList();
-        var oldDbc = _dbcService.Current;
+        var oldDbc = _dbcService.Loaded;
         var oldBundleMap = new Dictionary<string, string>(
             _runtimeToBundleSourceId, StringComparer.Ordinal);
 
@@ -515,7 +513,7 @@ public sealed partial class TraceSessionService : ObservableObject, ITraceSessio
         try
         {
             old = _registry.ReplaceAll(entries, staging.ResourceIdByRuntimeSourceId);
-            _dbcService.AdoptForWorkspace(staging.Dbc.Current);
+            _dbcService.AdoptForWorkspace(staging.Dbc.Current, staging.Dbc.ContentHash);
             AfterCommitSourcesForTest?.Invoke();   // 故障注入点：swap 后、状态提交前
 
             MasterSourceId = staging.MigratedMasterSourceId;
@@ -538,7 +536,7 @@ public sealed partial class TraceSessionService : ObservableObject, ITraceSessio
                 // 回滚：把 live registry 换回旧条目并恢复旧会话状态；本次换入的
                 // 新条目从 live 摘除后立即释放，绝不与旧集合混用。
                 var newEntries = _registry.ReplaceAll(oldEntries);
-                _dbcService.AdoptForWorkspace(oldDbc);
+                _dbcService.AdoptForWorkspace(oldDbc?.Document, oldDbc?.Hash);
                 MasterSourceId = oldMaster;
                 GlobalCanIdFilter = oldFilter;
                 ResetCollection(WatchedSignals, oldWatched);

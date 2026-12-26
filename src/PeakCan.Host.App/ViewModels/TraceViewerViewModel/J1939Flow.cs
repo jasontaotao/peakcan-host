@@ -103,12 +103,13 @@ public sealed partial class TraceViewerViewModel
     /// <summary>按当前 DBC 重建展示行（载荷 hex 不变，解码名/内容随 DBC 重算）。</summary>
     private void RebuildReassembledRows()
     {
-        var dbc = _dbcService.Current;
+        var source = Sources.FirstOrDefault(s => s.SourceId == MasterSourceId);
         // 先记下当前展开行：清空集合会让 DataGrid 的 TwoWay 选中项失效。
         var selectedSource = SelectedReassembled?.Source;
         ReassembledMessages.Clear();
         foreach (var record in _j1939Records)
-            ReassembledMessages.Add(BuildReassembledRow(record, dbc));
+            ReassembledMessages.Add(BuildReassembledRow(record,
+                source is null ? _dbcService.Current : source.ChannelDbcs[record.Channel].Resolve(_dbcService.Current)));
         // 载入/切换 DBC 时按分析层记录引用回找，保持用户的展开详情不突然收起。
         if (selectedSource is not null)
             SelectedReassembled = ReassembledMessages.FirstOrDefault(

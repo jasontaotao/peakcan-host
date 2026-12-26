@@ -138,33 +138,68 @@ public sealed partial class DbcViewModel
             // 资源台账登记放到 UI 线程：Changed 订阅者可能在 UI 线程上，且
             // LoadedPath fallback 与界面加载并发读写。
             RegisterDocumentResource(doc);
-            // 重载换文档：单槽里的旧帧不能点亮新文档同 ID 消息
-            //（为将来“重载后按 Id+Name 恢复选中”留的正确性保障）。
-            _liveSlot?.Clear();
-            // 重载换文档：旧选中行的位图必须立即失效，不能指向旧消息。
-            SelectedMessage = null;
-            Messages.Clear();
-            _allMessages.Clear();
-            FilteredMessages.Clear();
-            foreach (var m in doc.Messages)
+            // 重载默认库时独立通道继续接收，旧缓存只对共用该库的通道失效。
+            var channels = _svc.LiveChannels.Snapshot;
+            if (channels.Values.Any(b => !b.Shared))
             {
-                var vm = DbcMessageViewModel.From(m);
-                Messages.Add(vm);
-                _allMessages.Add(vm);
+                foreach (var (handle, binding) in channels)
+                {
+                    if (!binding.Shared) continue;
+                    _liveSlot?.ClearChannel(handle);
+                    _signals.ResetChannel(handle);
+                }
             }
-            ApplyFilter();
-            // Task 16: clear the decoded-signal table so stale entries
-            // from a previous parse do not linger against a new DBC load.
-            _signals.Reset();
-            // v0.6.0: wire DBC service for value-table lookups.
+            else
+            {
+                _liveSlot?.Clear();
+                _signals.Reset();
+            }
             _signals.SetDbcService(_svc);
-            TotalMessages = doc.Messages.Count;
-            TotalSignals = doc.Messages.Sum(m => m.Signals.Count);
-            var fileName = string.IsNullOrEmpty(LoadedPath) ? "(memory)" : Path.GetFileName(LoadedPath);
-            Status = $"已加载 {TotalMessages} 条消息、{TotalSignals} 个信号：{fileName}";
+            ChannelDbc.Refresh();
+            ShowDocument(ChannelDbc.Document ?? doc);
             // 成功即撤销错误条：留着会让用户以为还坏着。
             LoadError = null;
         })).RunOnUi();
+    }
+
+    private void OnLiveBindingsChanged(ushort? channel)
+    {
+        if (channel is null || channel == ChannelDbc.Selected?.Handle)
+            ChannelDbc.Refresh();
+    }
+
+    private void ShowChannelDocument()
+    {
+        if (_liveDisposed) return;
+        ShowDocument(ChannelDbc.Document ?? _svc.Current);
+        if (ChannelDbc.Selected is { } target
+            && (SelectedMessage is not null || _svc.LiveChannels.Snapshot.Values.Any(b => !b.Shared)))
+            SelectedLiveChannel = LiveChannelChoices.FirstOrDefault(c => c.Channel.Handle == target.Handle);
+        SyncLive();
+    }
+
+    private void ShowDocument(DbcDocument? doc)
+    {
+        if (ReferenceEquals(doc, _displayedDocument)) return;
+        _displayedDocument = doc;
+        SelectedMessage = null;
+        Messages.Clear();
+        _allMessages.Clear();
+        FilteredMessages.Clear();
+        if (doc is not null)
+        {
+            foreach (var message in doc.Messages)
+            {
+                var vm = DbcMessageViewModel.From(message);
+                Messages.Add(vm);
+                _allMessages.Add(vm);
+            }
+        }
+        ApplyFilter();
+        TotalMessages = Messages.Count;
+        TotalSignals = doc?.Messages.Sum(m => m.Signals.Count) ?? 0;
+        var file = Path.GetFileName(doc?.SourcePath ?? LoadedPath);
+        Status = doc is null ? "未加载 DBC" : $"已加载 {TotalMessages} 条消息、{TotalSignals} 个信号 · {file}";
     }
 
     /// <summary>

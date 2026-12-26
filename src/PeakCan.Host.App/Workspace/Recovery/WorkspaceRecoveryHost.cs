@@ -518,6 +518,9 @@ public sealed class WorkspaceRecoveryHost : IWorkspaceRecoveryHost
                         && bindingRuntime.TryGetValue(binding.Key, out var runtimeSourceId))
                     {
                         resourceIdByRuntimeSource[runtimeSourceId] = resourceId;
+                        if (binding.Raw["channelDbcs"] is { } channelDbcs)
+                            await TraceChannelDbcs.RestoreWorkspaceAsync(traceStaging, runtimeSourceId,
+                                channelDbcs, warnings, ct).ConfigureAwait(true);
                     }
                 }
 
@@ -677,7 +680,10 @@ public sealed class WorkspaceRecoveryHost : IWorkspaceRecoveryHost
                 WorkspaceSourceDomain.TraceViewer, "traceviewer",
                 source.SourceId, _trace.GetBundleSourceId(source.SourceId), fingerprint,
                 index++, source.DisplayName, null, source.Path,
-                _traceResourceIdByRuntimeSource.GetValueOrDefault(source.SourceId)));
+                _traceResourceIdByRuntimeSource.GetValueOrDefault(source.SourceId))
+            {
+                ChannelDbcs = _trace.CaptureChannelDbcs(source),
+            });
         }
         if (_replay.LoadedFilePath is { } replayPath)
         {

@@ -59,6 +59,9 @@ public interface ITraceSessionService : INotifyPropertyChanged
     /// <summary>当前 live registry 的源集合（staging 期间不变）。</summary>
     IReadOnlyList<TraceSource> Sources { get; }
 
+    /// <summary>快照使用当前默认库的文件版本，供工作区保存原始日志的通道绑定。</summary>
+    List<TraceChannelDbc>? CaptureChannelDbcs(TraceSource source) => null;
+
     /// <summary>
     /// 把 <paramref name="path"/> 的 bundle 加载到一个隔离的 staging registry /
     /// DBC 克隆中，并把 bundle 内部 source id 迁移为运行时 id。失败源记入

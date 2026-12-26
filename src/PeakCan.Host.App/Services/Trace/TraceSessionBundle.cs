@@ -107,6 +107,10 @@ public sealed class BundleSourceDto
     [JsonPropertyName("contentHash")]
     public string ContentHash { get; set; } = "";
 
+    [JsonPropertyName("channelDbcs")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<TraceChannelDbc>? ChannelDbcs { get; set; }
+
     /// <summary>Convenience: deserialize the four channel bytes into an
     /// <see cref="OxyColor"/> at consumption time.</summary>
     [JsonIgnore]

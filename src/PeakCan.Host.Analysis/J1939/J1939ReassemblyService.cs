@@ -37,7 +37,10 @@ public sealed record ReassembledJ1939Message(
     double TimestampSec,
     J1939Message? Message,
     ReassemblyStatus Status,
-    string? Detail = null);
+    string? Detail = null)
+{
+    public ushort Channel { get; init; }
+}
 
 /// <summary>
 /// Trace Viewer L2 重组消息视图（spec §9.2）。无 UI 依赖，可单测。
@@ -72,6 +75,17 @@ public sealed partial class J1939ReassemblyService
     /// </para>
     /// </summary>
     public IReadOnlyList<ReassembledJ1939Message> Reassemble(IReadOnlyList<ReplayFrame> frames)
+    {
+        if (frames.Count == 0) return Array.Empty<ReassembledJ1939Message>();
+        // 同一 SA、DA 可以出现在不同物理网络。各通道独立维护 TP 会话，最后按时间合并。
+        if (frames.All(f => f.Channel == frames[0].Channel))
+            return ReassembleChannel(frames, frames[0].Channel);
+        return frames.GroupBy(f => f.Channel)
+            .SelectMany(group => ReassembleChannel(group, group.Key))
+            .OrderBy(record => record.TimestampSec).ToList();
+    }
+
+    private IReadOnlyList<ReassembledJ1939Message> ReassembleChannel(IEnumerable<ReplayFrame> frames, ushort channel)
     {
         var results = new List<ReassembledJ1939Message>();
         var dropped = new List<J1939SessionEvent>();
@@ -130,7 +144,7 @@ public sealed partial class J1939ReassemblyService
             results.Add(new ReassembledJ1939Message(evt.TimestampSec, null, status.Value, evt.Detail));
         }
 
-        var sorted = results.OrderBy(r => r.TimestampSec).ToList();
+        var sorted = results.OrderBy(r => r.TimestampSec).Select(r => r with { Channel = channel }).ToList();
         LogSummary(_logger, sorted.Count,
             sorted.Count(r => r.Status == ReassemblyStatus.Complete),
             sorted.Count(r => r.Status == ReassemblyStatus.Truncated),
@@ -151,7 +165,7 @@ public sealed partial class J1939ReassemblyService
             new CanId(frame.Id, format),
             frame.Data,
             frame.Flags,
-            ChannelId.None,
+            new ChannelId(frame.Channel),
             new Timestamp(totalUs));
     }
 

@@ -108,7 +108,7 @@ public sealed partial class TraceViewerViewModel
             }
 
             var source = _registry.Sources.FirstOrDefault(s => s.SourceId == runtimeSourceId);
-            if (source is null || _dbcService.Current is not { } dbc)
+            if (source is null || WatchDbc(runtimeSourceId, key.Channel) is not { } dbc)
             {
                 warnings.Add($"ViewportSourceMissing:{runtimeSourceId}");
                 session.States[key.StableKey] = TraceSeriesRestoreState.Pending;
