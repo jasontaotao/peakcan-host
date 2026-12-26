@@ -140,6 +140,12 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
     public bool HasPreflightIssues => PreflightIssues.Count > 0;
     public bool HasFirmwareFiles => CurrentProfile.FirmwareFiles.Count > 0;
     public bool HasFlashDriver => CurrentProfile.FlashDriver is not null;
+    public bool IsSelectedRawBinary => SelectedFirmwareFile?.Format == FirmwareFormat.RawBinary
+                                       && SelectedFirmwareFile.Segments.Count == 1;
+    public bool HasRawBinaryAddressError => !string.IsNullOrWhiteSpace(RawBinaryAddressErrorText);
+    public bool IsSelectedRawBinaryDriver => FlashDriverInventory?.IsRawBinary == true
+                                             && FlashDriverInventory.SourceDriver.Segments.Count == 1;
+    public bool HasRawBinaryDriverAddressError => !string.IsNullOrWhiteSpace(RawBinaryDriverAddressErrorText);
 
     /// <summary>配置区的摘要，集中显示启用步骤和已加载资源，减少操作员来回扫描多个区域。</summary>
     public string ConfigurationSummaryText
@@ -226,6 +232,23 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
 
     [ObservableProperty]
     private FirmwareInventoryItem? _selectedFirmwareInventoryItem;
+
+    [ObservableProperty]
+    private uint _rawBinaryBaseAddress;
+
+    [ObservableProperty]
+    private string _rawBinaryAddressErrorText = string.Empty;
+
+    private bool _restoringRawBinaryAddress;
+
+    [ObservableProperty]
+    private uint _rawBinaryDriverBaseAddress;
+
+    [ObservableProperty]
+    private string _rawBinaryDriverAddressErrorText = string.Empty;
+
+    private bool _restoringRawBinaryDriverAddress;
+    private bool _syncingRawBinaryDriverAddress;
 
     /// <summary>刷写驱动的 UI 摘要。刷写驱动只有一个槽位，因此不需要列表选择状态。</summary>
     [ObservableProperty]
@@ -446,6 +469,20 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
         FlashDriverInventory = CurrentProfile.FlashDriver is { } driver
             ? new FlashDriverInventoryItem(driver)
             : null;
+        RawBinaryDriverAddressErrorText = string.Empty;
+        OnPropertyChanged(nameof(HasRawBinaryDriverAddressError));
+        try
+        {
+            _syncingRawBinaryDriverAddress = true;
+            RawBinaryDriverBaseAddress = IsSelectedRawBinaryDriver
+                ? FlashDriverInventory!.SourceDriver.Segments[0].StartAddress
+                : 0;
+        }
+        finally
+        {
+            _syncingRawBinaryDriverAddress = false;
+        }
+        OnPropertyChanged(nameof(IsSelectedRawBinaryDriver));
         OnPropertyChanged(nameof(HasFlashDriver));
         OnPropertyChanged(nameof(ConfigurationSummaryText));
     }
@@ -477,12 +514,113 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
         var item = FirmwareInventory.FirstOrDefault(i => ReferenceEquals(i.SourceFile, value));
         if (!ReferenceEquals(SelectedFirmwareInventoryItem, item))
             SelectedFirmwareInventoryItem = item;
+        RawBinaryAddressErrorText = string.Empty;
+        OnPropertyChanged(nameof(HasRawBinaryAddressError));
+        RawBinaryBaseAddress = IsSelectedRawBinary ? value!.Segments[0].StartAddress : 0;
+        OnPropertyChanged(nameof(IsSelectedRawBinary));
     }
 
     partial void OnSelectedFirmwareInventoryItemChanged(FirmwareInventoryItem? value)
     {
         if (!ReferenceEquals(SelectedFirmwareFile, value?.SourceFile))
             SelectedFirmwareFile = value?.SourceFile;
+    }
+
+    partial void OnRawBinaryBaseAddressChanged(uint value)
+    {
+        if (_restoringRawBinaryAddress)
+            return;
+        if (!IsSelectedRawBinary || SelectedFirmwareFile is not { } file)
+            return;
+
+        var segment = file.Segments[0];
+        var segmentLength = (ulong)segment.Data.Length;
+        var maxStartAddress = segmentLength == 0
+            ? 0UL
+            : uint.MaxValue - segmentLength + 1UL;
+        if (segmentLength == 0 || value > maxStartAddress)
+        {
+            RawBinaryAddressErrorText =
+                $"地址无效，固件长度为 {segment.Data.Length:N0} 字节时最大起始地址为 0x{maxStartAddress:X8}。";
+            OnPropertyChanged(nameof(HasRawBinaryAddressError));
+            try
+            {
+                _restoringRawBinaryAddress = true;
+                RawBinaryBaseAddress = segment.StartAddress;
+            }
+            finally
+            {
+                _restoringRawBinaryAddress = false;
+            }
+            return;
+        }
+
+        if (!string.IsNullOrEmpty(RawBinaryAddressErrorText))
+        {
+            RawBinaryAddressErrorText = string.Empty;
+            OnPropertyChanged(nameof(HasRawBinaryAddressError));
+        }
+        if (segment.StartAddress == value)
+            return;
+
+        var index = CurrentProfile.FirmwareFiles.IndexOf(file);
+        if (index < 0)
+            return;
+
+        var replacement = file with
+        {
+            Segments = new[] { segment with { StartAddress = value } },
+        };
+        CurrentProfile.FirmwareFiles[index] = replacement;
+        // 集合刷新会先清除旧对象的选择，这里恢复到替换后的文件，避免编辑地址后移除按钮失去目标。
+        SelectedFirmwareFile = replacement;
+    }
+
+    partial void OnRawBinaryDriverBaseAddressChanged(uint value)
+    {
+        if (_restoringRawBinaryDriverAddress || _syncingRawBinaryDriverAddress)
+            return;
+        if (!IsSelectedRawBinaryDriver || CurrentProfile.FlashDriver is not { } driver)
+            return;
+
+        var segment = driver.Segments[0];
+        var segmentLength = (ulong)segment.Data.Length;
+        var maxStartAddress = segmentLength == 0
+            ? 0UL
+            : uint.MaxValue - segmentLength + 1UL;
+        if (segmentLength == 0 || value > maxStartAddress)
+        {
+            RawBinaryDriverAddressErrorText =
+                $"地址无效，驱动长度为 {segment.Data.Length:N0} 字节时最大起始地址为 0x{maxStartAddress:X8}。";
+            OnPropertyChanged(nameof(HasRawBinaryDriverAddressError));
+            try
+            {
+                _restoringRawBinaryDriverAddress = true;
+                RawBinaryDriverBaseAddress = segment.StartAddress;
+            }
+            finally
+            {
+                _restoringRawBinaryDriverAddress = false;
+            }
+            return;
+        }
+
+        if (!string.IsNullOrEmpty(RawBinaryDriverAddressErrorText))
+        {
+            RawBinaryDriverAddressErrorText = string.Empty;
+            OnPropertyChanged(nameof(HasRawBinaryDriverAddressError));
+        }
+        if (segment.StartAddress == value)
+            return;
+
+        CurrentProfile.FlashDriver = driver with
+        {
+            Segments = new[] { segment with { StartAddress = value } },
+        };
+        OnPropertyChanged(nameof(CurrentProfile));
+        OnPropertyChanged(nameof(FlashDriverSegments));
+        OnPropertyChanged(nameof(FlashDriverSegmentCount));
+        RefreshFlashDriverInventory();
     }
 
     /// <summary>

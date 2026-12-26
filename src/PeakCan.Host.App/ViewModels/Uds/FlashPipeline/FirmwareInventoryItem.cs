@@ -46,7 +46,9 @@ public sealed class FirmwareInventoryItem
             if (SourceFile.Segments.Count == 0) return "没有有效地址段";
             var start = SourceFile.Segments.Min(s => s.StartAddress);
             var end = SourceFile.Segments.Max(s => s.EndAddress);
-            var suffix = SourceFile.Format == FirmwareFormat.RawBinary ? "，裸二进制请确认目标地址" : string.Empty;
+            var suffix = SourceFile.Format == FirmwareFormat.RawBinary
+                ? "，裸二进制目标地址可在下方调整"
+                : string.Empty;
             return $"地址范围 0x{start:X8} - 0x{end:X8}{suffix}";
         }
     }

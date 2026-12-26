@@ -315,6 +315,32 @@ public sealed class UdsViewStructuralTests
             .And.Contain("{Binding Flash.FlashDriverInventory.MetadataText}")
             .And.Contain("{Binding Flash.FlashDriverInventory.AddressRangeText}")
             .And.Contain("{Binding Flash.ConfigurationSummaryText}");
+
+        doc.Descendants(P + "TextBox")
+            .Select(t => (string?)t.Attribute("Text"))
+            .Should().Contain("{Binding Flash.RawBinaryBaseAddress, Converter={StaticResource HexConverter}, ConverterParameter=8, UpdateSourceTrigger=LostFocus, ValidatesOnExceptions=True}",
+                "裸二进制必须提供可编辑的 ECU 起始地址");
+
+        doc.Descendants(P + "TextBlock")
+            .Select(t => (string?)t.Attribute("Text"))
+            .Should().Contain("{Binding Flash.RawBinaryAddressErrorText}");
+
+        doc.Descendants(P + "TextBox")
+            .Select(t => (string?)t.Attribute("Text"))
+            .Should().Contain("{Binding Flash.RawBinaryDriverBaseAddress, Converter={StaticResource HexConverter}, ConverterParameter=8, UpdateSourceTrigger=LostFocus, ValidatesOnExceptions=True}",
+                "裸二进制刷写驱动必须提供可编辑的 RAM 起始地址");
+
+        doc.Descendants(P + "TextBlock")
+            .Select(t => (string?)t.Attribute("Text"))
+            .Should().Contain("{Binding Flash.RawBinaryDriverAddressErrorText}");
+
+        doc.Descendants(P + "StackPanel")
+            .Select(s => (string?)s.Attribute("Visibility"))
+            .Should().Contain("{Binding Flash.IsSelectedRawBinary, Converter={StaticResource BooleanToVisibilityConverter}}");
+
+        doc.Descendants(P + "StackPanel")
+            .Select(s => (string?)s.Attribute("Visibility"))
+            .Should().Contain("{Binding Flash.IsSelectedRawBinaryDriver, Converter={StaticResource BooleanToVisibilityConverter}}");
     }
 
     /// <summary>

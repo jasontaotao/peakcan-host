@@ -263,6 +263,18 @@
                                         </TextBlock.Style>
                                     </TextBlock>
                                 </Grid>
+                                <StackPanel DockPanel.Dock="Bottom" Margin="0,4,0,0"
+                                            Visibility="{Binding Flash.IsSelectedRawBinary, Converter={StaticResource BooleanToVisibilityConverter}}">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Text="裸二进制起始地址：" VerticalAlignment="Center"/>
+                                        <TextBox Width="112"
+                                                 Text="{Binding Flash.RawBinaryBaseAddress, Converter={StaticResource HexConverter}, ConverterParameter=8, UpdateSourceTrigger=LostFocus, ValidatesOnExceptions=True}"
+                                                 ToolTip="输入固件在 ECU 中的起始地址，例如 0x08000000"/>
+                                    </StackPanel>
+                                    <TextBlock Text="{Binding Flash.RawBinaryAddressErrorText}"
+                                               Foreground="{StaticResource Error}" FontSize="11" TextWrapping="Wrap"
+                                               Visibility="{Binding Flash.HasRawBinaryAddressError, Converter={StaticResource BooleanToVisibilityConverter}}"/>
+                                </StackPanel>
                             </DockPanel>
                             <!-- Flash Driver -->
                             <DockPanel Grid.Column="1">
@@ -326,6 +338,18 @@
                                         </TextBlock>
                                     </Grid>
                                 </Border>
+                                <StackPanel DockPanel.Dock="Bottom" Margin="0,4,0,0"
+                                            Visibility="{Binding Flash.IsSelectedRawBinaryDriver, Converter={StaticResource BooleanToVisibilityConverter}}">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Text="裸二进制 RAM 起始地址：" VerticalAlignment="Center"/>
+                                        <TextBox Width="112"
+                                                 Text="{Binding Flash.RawBinaryDriverBaseAddress, Converter={StaticResource HexConverter}, ConverterParameter=8, UpdateSourceTrigger=LostFocus, ValidatesOnExceptions=True}"
+                                                 ToolTip="输入刷写驱动在 ECU RAM 中的起始地址，例如 0x20000000"/>
+                                    </StackPanel>
+                                    <TextBlock Text="{Binding Flash.RawBinaryDriverAddressErrorText}"
+                                               Foreground="{StaticResource Error}" FontSize="11" TextWrapping="Wrap"
+                                               Visibility="{Binding Flash.HasRawBinaryDriverAddressError, Converter={StaticResource BooleanToVisibilityConverter}}"/>
+                                </StackPanel>
                             </DockPanel>
                         </Grid>
 

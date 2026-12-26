@@ -43,7 +43,7 @@ public sealed class FlashDriverInventoryItem
             if (SourceDriver.Segments.Count == 0) return "没有有效地址段";
             var start = SourceDriver.Segments.Min(s => s.StartAddress);
             var end = SourceDriver.Segments.Max(s => s.EndAddress);
-            var suffix = IsRawBinaryPath
+            var suffix = IsRawBinary
                 ? "，裸二进制地址默认为 0x00000000，请确认 RAM 地址"
                 : string.Empty;
             return $"地址范围 0x{start:X8} - 0x{end:X8}{suffix}";
@@ -52,7 +52,7 @@ public sealed class FlashDriverInventoryItem
 
     public string StatusText => IsSourcePresent ? "就绪" : "已加载，源文件不可访问";
 
-    private bool IsRawBinaryPath
+    public bool IsRawBinary
     {
         get
         {

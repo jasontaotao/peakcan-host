@@ -719,7 +719,7 @@ public sealed class FlashPanelViewModelTests
             item.SegmentCount.Should().Be(1);
             item.StatusText.Should().Be("就绪");
             item.MetadataText.Should().Contain("载荷 4 字节").And.Contain("CRC32");
-            item.AddressRangeText.Should().Contain("裸二进制请确认目标地址");
+            item.AddressRangeText.Should().Contain("裸二进制目标地址可在下方调整");
         }
         finally
         {
@@ -787,6 +787,70 @@ public sealed class FlashPanelViewModelTests
 
             ctx.Vm.FlashDriverInventory!.IsSourcePresent.Should().BeFalse();
             ctx.Vm.FlashDriverInventory.StatusText.Should().Be("已加载，源文件不可访问");
+        }
+        finally
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public async Task RawBinaryBaseAddress_Updates_Selected_Segment_And_Preserves_Selection()
+    {
+        var ctx = Create();
+        var path = Path.Combine(Path.GetTempPath(), $"raw_address_{Guid.NewGuid():N}.bin");
+        await File.WriteAllBytesAsync(path, new byte[] { 1, 2, 3, 4 });
+        try
+        {
+            var file = FirmwareFileParser.ParseFile(path);
+            ctx.Vm.CurrentProfile.FirmwareFiles.Add(file);
+            ctx.Vm.SelectedFirmwareFile = file;
+
+            ctx.Vm.IsSelectedRawBinary.Should().BeTrue();
+            ctx.Vm.RawBinaryBaseAddress = 0x0800_0000u;
+
+            var replacement = ctx.Vm.CurrentProfile.FirmwareFiles.Should().ContainSingle().Which;
+            replacement.Segments.Single().StartAddress.Should().Be(0x0800_0000u);
+            ctx.Vm.SelectedFirmwareFile.Should().BeSameAs(replacement);
+            ctx.Vm.AllSegments.Should().ContainSingle(segment => segment.StartAddress == 0x0800_0000u);
+            ctx.Vm.FirmwareInventory.Single().AddressRangeText.Should().Contain("0x08000000");
+
+            ctx.Vm.RawBinaryBaseAddress = 0xFFFF_FFFEu;
+            ctx.Vm.RawBinaryBaseAddress.Should().Be(0x0800_0000u);
+            ctx.Vm.RawBinaryAddressErrorText.Should().Contain("最大起始地址");
+            ctx.Vm.CurrentProfile.FirmwareFiles.Single().Segments.Single().StartAddress
+                .Should().Be(0x0800_0000u);
+        }
+        finally
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public async Task RawBinaryDriverBaseAddress_Updates_Driver_Segment_And_Rejects_Overflow()
+    {
+        var ctx = Create();
+        var path = Path.Combine(Path.GetTempPath(), $"raw_driver_address_{Guid.NewGuid():N}.bin");
+        var bytes = new byte[] { 0x90, 0x91, 0x92, 0x93 };
+        await File.WriteAllBytesAsync(path, bytes);
+        try
+        {
+            ctx.Vm.CurrentProfile.FlashDriver = new FlashDriver(path, bytes)
+            {
+                Segments = new[] { new Segment(0, bytes) { Crc32 = Crc32.Compute(bytes) } },
+            };
+            ctx.Vm.RefreshFlashDriverInventoryStateCommand.Execute(null);
+
+            ctx.Vm.IsSelectedRawBinaryDriver.Should().BeTrue();
+            ctx.Vm.RawBinaryDriverBaseAddress = 0x2000_0000u;
+            ctx.Vm.CurrentProfile.FlashDriver!.Segments.Single().StartAddress.Should().Be(0x2000_0000u);
+            ctx.Vm.FlashDriverInventory!.AddressRangeText.Should().Contain("0x20000000");
+
+            ctx.Vm.RawBinaryDriverBaseAddress = 0xFFFF_FFFEu;
+            ctx.Vm.RawBinaryDriverBaseAddress.Should().Be(0x2000_0000u);
+            ctx.Vm.RawBinaryDriverAddressErrorText.Should().Contain("最大起始地址");
+            ctx.Vm.CurrentProfile.FlashDriver.Segments.Single().StartAddress.Should().Be(0x2000_0000u);
         }
         finally
         {
