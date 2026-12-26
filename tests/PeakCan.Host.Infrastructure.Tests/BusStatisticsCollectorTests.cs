@@ -288,11 +288,208 @@ public class BusStatisticsCollectorTests
         a.ToString().Should().NotBeNullOrWhiteSpace();
     }
 
-    private static CanFrame MakeFrame(byte dlc = 1, bool err = false)
+    [Fact]
+    public void SnapshotChannels_Is_Empty_For_Fresh_Collector()
+    {
+        var s = new BusStatisticsCollector();
+
+        s.SnapshotChannels().Should().BeEmpty();
+    }
+
+    [Fact]
+    public void SnapshotChannels_Separates_Counters_Errors_And_Windows_Per_Channel()
+    {
+        var s = new BusStatisticsCollector();
+        var chA = new ChannelId(0x51);
+        var chB = new ChannelId(0x52);
+        s.OnFrame(MakeFrame(dlc: 8, channel: chA));
+        s.OnFrame(MakeFrame(dlc: 8, err: true, channel: chA));
+        for (int i = 0; i < 3; i++)
+        {
+            s.OnFrame(MakeFrame(dlc: 1, channel: chB));
+        }
+
+        var snaps = s.SnapshotChannels();
+
+        snaps.Should().HaveCount(2);
+        var a = snaps.Single(x => x.Channel == chA).Statistics;
+        var b = snaps.Single(x => x.Channel == chB).Statistics;
+        a.TotalFrames.Should().Be(2);
+        a.ErrorFrames.Should().Be(1);
+        a.TotalBytes.Should().Be(16);
+        a.FramesPerSecond.Should().Be(2.0);
+        b.TotalFrames.Should().Be(3);
+        b.ErrorFrames.Should().Be(0);
+        b.TotalBytes.Should().Be(3);
+        b.FramesPerSecond.Should().Be(3.0);
+    }
+
+    [Fact]
+    public void SnapshotChannels_Uses_PerChannel_Bitrate_For_BusLoad()
+    {
+        // 125 kbps 与 1 Mbps 混连：每通道用自己的分母，后连接通道不得覆盖前一路。
+        // 400 帧 × dlc1 = 28800 bits。
+        var s = new BusStatisticsCollector();
+        var slow = new ChannelId(0x51);
+        var fast = new ChannelId(0x52);
+        s.SetChannelBitrate(slow, 125_000);
+        s.SetChannelBitrate(fast, 1_000_000);
+        for (int i = 0; i < 400; i++)
+        {
+            s.OnFrame(MakeFrame(channel: slow));
+            s.OnFrame(MakeFrame(channel: fast));
+        }
+
+        var snaps = s.SnapshotChannels();
+
+        snaps.Single(x => x.Channel == slow).Statistics.BusLoadPercent
+            .Should().BeApproximately(23.04, 1e-9, "28800/125000 = 23.04%");
+        snaps.Single(x => x.Channel == fast).Statistics.BusLoadPercent
+            .Should().BeApproximately(2.88, 1e-9, "28800/1000000 = 2.88%");
+    }
+
+    [Fact]
+    public void SetChannelBitrate_BeforeFrames_Creates_Empty_Channel_Snapshot()
+    {
+        var s = new BusStatisticsCollector();
+        var ch = new ChannelId(0x51);
+        s.SetChannelBitrate(ch, 500_000);
+
+        var snap = s.SnapshotChannels().Single();
+
+        snap.Channel.Should().Be(ch);
+        snap.Statistics.TotalFrames.Should().Be(0);
+        snap.Statistics.BusLoadPercent.Should().Be(0.0);
+        snap.Generation.Should().BeGreaterThan(0);
+    }
+
+    [Fact]
+    public void SetChannelBitrate_NonPositive_Throws()
+    {
+        var s = new BusStatisticsCollector();
+        var act = () => s.SetChannelBitrate(new ChannelId(0x51), 0);
+
+        act.Should().Throw<ArgumentOutOfRangeException>();
+    }
+
+    [Fact]
+    public void ResetChannel_Drops_Bucket_And_Next_Sample_Starts_New_Generation_From_Zero()
+    {
+        var s = new BusStatisticsCollector();
+        var ch = new ChannelId(0x51);
+        s.SetChannelBitrate(ch, 500_000);
+        for (int i = 0; i < 10; i++)
+        {
+            s.OnFrame(MakeFrame(channel: ch));
+        }
+        var before = s.SnapshotChannels().Single();
+
+        s.ResetChannel(ch);
+
+        s.SnapshotChannels().Should().BeEmpty("断开的通道不得继续挂着旧统计");
+        s.SetChannelBitrate(ch, 500_000);
+        s.OnFrame(MakeFrame(channel: ch));
+        var after = s.SnapshotChannels().Single();
+        after.Generation.Should().BeGreaterThan(before.Generation, "重连必须是新代际，UI 才能清掉旧曲线");
+        after.Statistics.TotalFrames.Should().Be(1, "重连后累计不得复用上一轮连接的值");
+        after.Statistics.FramesPerSecond.Should().Be(1.0);
+    }
+
+    [Fact]
+    public void SnapshotChannels_Reports_ZeroFps_And_Load_When_Channel_Goes_Silent()
+    {
+        var s = new BusStatisticsCollector();
+        var ch = new ChannelId(0x51);
+        for (int i = 0; i < 10; i++)
+        {
+            s.OnFrame(MakeFrame(channel: ch));
+        }
+        s.SnapshotChannels().Single().Statistics.FramesPerSecond.Should().BeGreaterThan(0);
+
+        Thread.Sleep(1200);
+
+        var idle = s.SnapshotChannels().Single().Statistics;
+        idle.FramesPerSecond.Should().Be(0.0, "快照必须按当前时间裁剪窗口，静默通道不能永远显示上一刻的帧率");
+        idle.BusLoadPercent.Should().Be(0.0);
+        idle.TotalFrames.Should().Be(10, "累计计数保留");
+    }
+
+    [Fact]
+    public void Legacy_Snapshot_Still_Aggregates_All_Channels()
+    {
+        var s = new BusStatisticsCollector();
+        s.OnFrame(MakeFrame(dlc: 8, channel: new ChannelId(0x51)));
+        s.OnFrame(MakeFrame(dlc: 1, channel: new ChannelId(0x52)));
+
+        var snap = s.Snapshot();
+
+        snap.TotalFrames.Should().Be(2);
+        snap.TotalBytes.Should().Be(9);
+    }
+
+    [Fact]
+    public void StartChannel_Replaces_Bucket_With_New_Generation_And_PerChannel_Bitrate()
+    {
+        var s = new BusStatisticsCollector();
+        var ch = new ChannelId(0x51);
+        s.SetChannelBitrate(ch, 1_000_000);
+        for (int i = 0; i < 5; i++)
+        {
+            s.OnFrame(MakeFrame(channel: ch));
+        }
+        var before = s.SnapshotChannels().Single();
+
+        s.StartChannel(ch, 125_000);
+
+        var after = s.SnapshotChannels().Single();
+        after.Generation.Should().BeGreaterThan(before.Generation);
+        after.Statistics.TotalFrames.Should().Be(0, "StartChannel 必须把旧累计/旧窗口一并清掉");
+        for (int i = 0; i < 400; i++)
+        {
+            s.OnFrame(MakeFrame(channel: ch));
+        }
+        s.SnapshotChannels().Single().Statistics.BusLoadPercent
+            .Should().BeApproximately(23.04, 1e-9, "StartChannel 同时写入该通道的标称波特率");
+    }
+
+    [Fact]
+    public void StartChannel_NonPositive_Bitrate_Throws()
+    {
+        var s = new BusStatisticsCollector();
+        var act = () => s.StartChannel(new ChannelId(0x51), 0);
+
+        act.Should().Throw<ArgumentOutOfRangeException>();
+    }
+
+    [Fact]
+    public async Task Concurrent_Channels_Do_Not_Mix_Counters()
+    {
+        var s = new BusStatisticsCollector();
+        var chA = new ChannelId(0x51);
+        var chB = new ChannelId(0x52);
+        var t1 = Task.Run(() =>
+        {
+            for (int i = 0; i < 500; i++) s.OnFrame(MakeFrame(dlc: 2, channel: chA));
+        });
+        var t2 = Task.Run(() =>
+        {
+            for (int i = 0; i < 300; i++) s.OnFrame(MakeFrame(dlc: 4, channel: chB));
+        });
+
+        await Task.WhenAll(t1, t2);
+
+        var snaps = s.SnapshotChannels();
+        snaps.Single(x => x.Channel == chA).Statistics.TotalFrames.Should().Be(500);
+        snaps.Single(x => x.Channel == chA).Statistics.TotalBytes.Should().Be(1000);
+        snaps.Single(x => x.Channel == chB).Statistics.TotalFrames.Should().Be(300);
+        snaps.Single(x => x.Channel == chB).Statistics.TotalBytes.Should().Be(1200);
+    }
+
+    private static CanFrame MakeFrame(byte dlc = 1, bool err = false, ChannelId channel = default)
         => new(
             new CanId(0x100u, FrameFormat.Standard),
             new byte[dlc],
             err ? FrameFlags.ErrFrame : FrameFlags.None,
-            ChannelId.None,
+            channel,
             default);
 }

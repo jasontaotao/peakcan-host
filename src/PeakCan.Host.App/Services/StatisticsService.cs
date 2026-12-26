@@ -42,6 +42,8 @@ public sealed partial class StatisticsService : BackgroundService
     private readonly BusStatisticsCollector _collector;
     private readonly StatsViewModel _vm;
     private readonly ILogger<StatisticsService> _logger;
+    // 通道显示名解析：连接名优先，回退 ch{Handle}，与 Trace/Signal 同一口径。
+    private readonly IChannelLabelResolver _channelLabels;
     // v3.5.2 PATCH: hold the factory, not a concrete PeriodicTimer, so
     // unit tests can drive the snapshot tick deterministically (see
     // FakeTimerFactory in App.Tests). Default ctor wires a real
@@ -49,11 +51,16 @@ public sealed partial class StatisticsService : BackgroundService
     // tests inject a fake.
     private readonly ITimerFactory _timerFactory;
 
+    /// <summary>
+    /// 生产构造：DI 注入 <see cref="IChannelLabelResolver"/> 解析通道显示名
+    ///（未注册/测试直接 new 时回退 <see cref="ChannelLabelResolver.Fallback"/>）。
+    /// </summary>
     public StatisticsService(
         BusStatisticsCollector collector,
         StatsViewModel vm,
-        ILogger<StatisticsService> logger)
-        : this(collector, vm, logger, new PeriodicTimerFactory())
+        ILogger<StatisticsService> logger,
+        IChannelLabelResolver? channelLabels = null)
+        : this(collector, vm, logger, new PeriodicTimerFactory(), channelLabels)
     {
     }
 
@@ -62,24 +69,26 @@ public sealed partial class StatisticsService : BackgroundService
     /// <see cref="ITimerFactory"/> (typically a <c>FakeTimerFactory</c>)
     /// so the "snapshot after one tick" test can advance time without
     /// a real <see cref="System.Threading.PeriodicTimer"/>. Production
-    /// DI uses the public 3-arg ctor above, which constructs a real
+    /// DI uses the public ctor above, which constructs a real
     /// <see cref="PeriodicTimerFactory"/>.
     /// </summary>
     internal StatisticsService(
         BusStatisticsCollector collector,
         StatsViewModel vm,
         ILogger<StatisticsService> logger,
-        ITimerFactory timerFactory)
+        ITimerFactory timerFactory,
+        IChannelLabelResolver? channelLabels = null)
     {
         _collector = collector ?? throw new ArgumentNullException(nameof(collector));
         _vm = vm ?? throw new ArgumentNullException(nameof(vm));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _timerFactory = timerFactory ?? throw new ArgumentNullException(nameof(timerFactory));
+        _channelLabels = channelLabels ?? ChannelLabelResolver.Fallback;
     }
 
     /// <summary>
-    /// Loop: wait <see cref="TickInterval"/>, snapshot the collector,
-    /// push into the VM. Exits on cancellation.
+    /// Loop: wait <see cref="TickInterval"/>, snapshot every channel from the
+    /// collector, push the per-channel samples into the VM. Exits on cancellation.
     /// </summary>
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -94,13 +103,33 @@ public sealed partial class StatisticsService : BackgroundService
             // Take the first snapshot immediately so the UI shows real
             // numbers before the first tick; otherwise the user sees
             // 60 zeros for a second.
-            _vm.Push(_collector.Snapshot());
+            _vm.PushChannels(CaptureChannelSamples());
             while (await timer.WaitForNextTickAsync(stoppingToken))
             {
-                _vm.Push(_collector.Snapshot());
+                _vm.PushChannels(CaptureChannelSamples());
             }
         }
         catch (OperationCanceledException) { /* expected on shutdown */ }
+    }
+
+    /// <summary>
+    /// 把 collector 的按通道快照组装成带显示标签的 UI 样本。生产路径不再
+    /// 推送 <see cref="BusStatisticsCollector.Snapshot"/> 的全局聚合值——
+    /// 多通道混合速率/故障定位必须按通道展示。
+    /// </summary>
+    private IReadOnlyList<ChannelStatsSample> CaptureChannelSamples()
+    {
+        var snapshots = _collector.SnapshotChannels();
+        var samples = new List<ChannelStatsSample>(snapshots.Count);
+        foreach (var snapshot in snapshots)
+        {
+            samples.Add(new ChannelStatsSample(
+                snapshot.Channel,
+                _channelLabels.Resolve(snapshot.Channel),
+                snapshot.Generation,
+                snapshot.Statistics));
+        }
+        return samples;
     }
 
     [LoggerMessage(Level = LogLevel.Information, Message = "StatisticsService started, tick={TickSeconds}s")]

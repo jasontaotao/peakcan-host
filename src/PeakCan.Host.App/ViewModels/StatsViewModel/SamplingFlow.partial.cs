@@ -57,6 +57,20 @@ public sealed partial class StatsViewModel
         // collection index as X implicitly; the explicit Points
         // approach requires us to encode the X position ourselves).
         // Cost: O(N) per sample with N=MaxPoints=60 — negligible.
+        RebuildPlotLines();
+        // v1.2.10: OxyPlot 2.2.0 WPF doesn't auto-invalidate on LineSeries.Points
+        // mutation; without explicit InvalidatePlot the chart stays frozen at the
+        // constructor pre-fill. updateData:true forces OxyPlot to re-process Points.
+        InvalidatePlotCallCount++;
+        PlotModel.InvalidatePlot(updateData: true);
+    }
+
+    /// <summary>
+    /// 把 <see cref="FpsSeries"/> / <see cref="LoadSeries"/> 的当前内容重建到
+    /// OxyPlot 的 <c>Points</c>（旧图与多通道切换共用同一套图表重建逻辑）。
+    /// </summary>
+    private void RebuildPlotLines()
+    {
         _fpsLine.Points.Clear();
         for (int i = 0; i < FpsSeries.Count; i++)
         {
@@ -67,10 +81,5 @@ public sealed partial class StatsViewModel
         {
             _loadLine.Points.Add(new DataPoint(i, LoadSeries[i]));
         }
-        // v1.2.10: OxyPlot 2.2.0 WPF doesn't auto-invalidate on LineSeries.Points
-        // mutation; without explicit InvalidatePlot the chart stays frozen at the
-        // constructor pre-fill. updateData:true forces OxyPlot to re-process Points.
-        InvalidatePlotCallCount++;
-        PlotModel.InvalidatePlot(updateData: true);
     }
 }

@@ -1,6 +1,7 @@
 using FluentAssertions;
 using OxyPlot;
 using OxyPlot.Legends;
+using PeakCan.HIL.Core;
 using PeakCan.Host.App.ViewModels;
 using PeakCan.Host.App.Tests.Collections;
 using PeakCan.Host.Infrastructure.Statistics;
@@ -174,5 +175,126 @@ public class StatsViewModelTests
         Assert.NotEmpty(vm.PlotModel.Legends);
         var legend = vm.PlotModel.Legends[0];
         Assert.Equal(LegendPlacement.Outside, legend.LegendPlacement);
+    }
+
+    private static ChannelStatsSample Sample(
+        ushort handle,
+        string? label = null,
+        long generation = 1,
+        long total = 0,
+        long errors = 0,
+        double fps = 0.0,
+        double load = 0.0)
+        => new(
+            new ChannelId(handle),
+            label ?? new ChannelId(handle).ToString(),
+            generation,
+            MakeSnap(total: total, errors: errors, fps: fps, load: load));
+
+    [Fact]
+    public void PushChannels_Creates_PerChannel_Rows_Sorted_And_Selects_First()
+    {
+        var vm = new StatsViewModel();
+
+        vm.PushChannels(
+        [
+            Sample(0x52, "bus-b", total: 20, errors: 2, fps: 30, load: 4.5),
+            Sample(0x51, "bus-a", total: 10, errors: 1, fps: 20, load: 3.0),
+        ]);
+
+        vm.Channels.Select(c => c.Channel.Handle).Should().Equal((ushort)0x51, (ushort)0x52);
+        vm.SelectedChannel.Should().BeSameAs(vm.Channels[0]);
+        vm.Channels[0].Label.Should().Be("bus-a");
+        vm.Channels[0].TotalFrames.Should().Be(10);
+        vm.Channels[0].ErrorFrames.Should().Be(1);
+        vm.Channels[0].FramesPerSecond.Should().Be(20.0);
+        vm.Channels[0].BusLoadPercent.Should().Be(3.0);
+        vm.Channels[1].Label.Should().Be("bus-b");
+        vm.Channels[1].TotalFrames.Should().Be(20);
+        vm.Channels[1].ErrorFrames.Should().Be(2);
+        vm.Channels[1].BusLoadPercent.Should().Be(4.5);
+        vm.TotalFrames.Should().Be(10, "兼容属性反映当前选中通道");
+        vm.ErrorFrames.Should().Be(1);
+        vm.FpsSeries.Should().HaveCount(60);
+        vm.FpsSeries[^1].Should().Be(20.0);
+        vm.LoadSeries[^1].Should().Be(3.0);
+    }
+
+    [Fact]
+    public void Selecting_Channel_Shows_That_Channels_History_And_Live_Values()
+    {
+        var vm = new StatsViewModel();
+        vm.PushChannels(
+        [
+            Sample(0x51, "bus-a", total: 10, fps: 10, load: 1.0),
+            Sample(0x52, "bus-b", total: 20, fps: 20, load: 2.0),
+        ]);
+        vm.PushChannels(
+        [
+            Sample(0x51, "bus-a", total: 11, fps: 11, load: 1.1),
+            Sample(0x52, "bus-b", total: 22, fps: 22, load: 2.2),
+        ]);
+
+        vm.SelectedChannel = vm.Channels[1];
+
+        vm.FpsSeries[^1].Should().Be(22.0);
+        vm.FpsSeries[^2].Should().Be(20.0);
+        vm.LoadSeries[^1].Should().BeApproximately(2.2, 1e-9);
+        vm.TotalFrames.Should().Be(22);
+
+        vm.SelectedChannel = vm.Channels[0];
+
+        vm.FpsSeries[^1].Should().Be(11.0, "未选中期间第一通道的历史仍持续累积");
+        vm.FpsSeries[^2].Should().Be(10.0);
+        vm.TotalFrames.Should().Be(11);
+        vm.LoadSeries[^1].Should().BeApproximately(1.1, 1e-9);
+    }
+
+    [Fact]
+    public void PushChannels_Removes_Disconnected_Channel_And_Reselects()
+    {
+        var vm = new StatsViewModel();
+        vm.PushChannels([Sample(0x51, "bus-a", fps: 10), Sample(0x52, "bus-b", fps: 20)]);
+        vm.SelectedChannel = vm.Channels[0];
+
+        vm.PushChannels([Sample(0x52, "bus-b", fps: 5, total: 3)]);
+
+        vm.Channels.Should().ContainSingle();
+        vm.Channels[0].Channel.Handle.Should().Be((ushort)0x52);
+        vm.SelectedChannel.Should().BeSameAs(vm.Channels[0]);
+        vm.FpsSeries[^1].Should().Be(5.0);
+        vm.TotalFrames.Should().Be(3);
+    }
+
+    [Fact]
+    public void PushChannels_When_All_Channels_Gone_Returns_To_Empty_State()
+    {
+        var vm = new StatsViewModel();
+        vm.PushChannels([Sample(0x51, "bus-a", total: 7, errors: 2, fps: 10, load: 5)]);
+
+        vm.PushChannels(Array.Empty<ChannelStatsSample>());
+
+        vm.Channels.Should().BeEmpty();
+        vm.SelectedChannel.Should().BeNull();
+        vm.TotalFrames.Should().Be(0);
+        vm.ErrorFrames.Should().Be(0);
+        vm.FpsSeries.Should().HaveCount(60).And.AllBeEquivalentTo(0.0);
+        vm.LoadSeries.Should().HaveCount(60).And.AllBeEquivalentTo(0.0);
+    }
+
+    [Fact]
+    public void PushChannels_Clears_History_When_Channel_Generation_Changes()
+    {
+        var vm = new StatsViewModel();
+        vm.PushChannels([Sample(0x51, "bus-a", generation: 1, total: 9, fps: 100, load: 50)]);
+
+        vm.PushChannels([Sample(0x51, "bus-a", generation: 2, total: 1, fps: 7, load: 1)]);
+
+        vm.Channels.Should().ContainSingle();
+        vm.Channels[0].TotalFrames.Should().Be(1);
+        vm.FpsSeries[^1].Should().Be(7.0);
+        vm.FpsSeries[^2].Should().Be(0.0, "重连后的新代际不得残留上一轮连接的曲线");
+        vm.LoadSeries[^1].Should().Be(1.0);
+        vm.LoadSeries[^2].Should().Be(0.0);
     }
 }

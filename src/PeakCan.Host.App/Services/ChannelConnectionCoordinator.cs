@@ -101,8 +101,9 @@ internal sealed partial class ChannelConnectionCoordinator
     /// <summary>
     /// Best-effort 多通道 connect：逐槽独立连接，失败标红继续，绝不阻塞其余槽。
     /// 行为与拆分前 ChannelFlow.ConnectCoreAsync 逐字一致（含失败槽 DisposeAsync
-    /// 兜底、异常槽 Disconnect+Unregister+Dispose 三连、SetBitrate 接线），
-    /// 仅把最终聚合文本改为经 <see cref="ConnectRunResult"/> 返回。
+    /// 兜底、异常槽 Disconnect+Unregister+Dispose 三连、按通道统计接线
+    /// StartChannel/ResetChannel），仅把最终聚合文本改为经
+    /// <see cref="ConnectRunResult"/> 返回。
     /// </summary>
     public async Task<ConnectRunResult> ConnectAllAsync(IReadOnlyList<ConnectionConfig> configs)
     {
@@ -136,6 +137,12 @@ internal sealed partial class ChannelConnectionCoordinator
                     // 全表清理双保险；此处的时序（先清后 RegisterChannel）保证
                     // 新会话 Record 不会出现在清空之前。
                     _secOcVerdicts?.Clear(handle);
+                    // 2026-12-17 多通道统计修复：必须在 RegisterChannel 之前建立
+                    // 该通道自己的统计桶（单锁内重置 + 写入标称波特率 + 新代际）。
+                    // 注册后读循环立即开始收帧，先注册后 Reset 会清掉连接瞬间收到
+                    // 的帧；也不能再用全局 SetBitrate——混合速率时后连接通道会
+                    // 覆盖前一通道的分母。收集器为 null（测试构造点）时 no-op。
+                    _busStats?.StartChannel(new ChannelId(handle), BaudRateMap.NominalBps(rate));
                     _router.RegisterChannel(channel);
                     // v3.16.9.4 PATCH: subscribe to read-loop errors so bus-off /
                     // driver unload / hardware faults surface on the UI status
@@ -146,11 +153,6 @@ internal sealed partial class ChannelConnectionCoordinator
                         channel.ReadLoopError += _readLoopErrorSink;
                     }
                     AddRow(new ChannelConnection(channel, cfg.Channel.Name, rate, cfg.IsFd));
-                    // 2026-09-06 设计层 MEDIUM：把该路所选预设的标称波特率喂给
-                    // 统计收集器——总线负载 % 的位预算分母。多通道混合波特率时
-                    // 最后一路成功连接的速率生效（聚合口径本身是近似，收集器
-                    // 文档已注明）。收集器为 null（测试构造点）时 no-op。
-                    _busStats?.SetBitrate(BaudRateMap.NominalBps(rate));
                     LogConnectOk(_logger, handle);
                 }
                 else
@@ -182,6 +184,9 @@ internal sealed partial class ChannelConnectionCoordinator
                 catch (Exception discEx) { LogDisconnectThrew(_logger, handle, discEx); }
                 try { _router.UnregisterChannel(channel); }
                 catch (Exception unregEx) { LogUnregisterFailed(_logger, handle, unregEx); }
+                // StartChannel 已经建了新桶；注册/AddRow 抛异常时该通道从未连上，
+                // 必须把桶清掉，否则统计列表会残留一条永远 0 帧的幽灵通道。
+                _busStats?.ResetChannel(new ChannelId(handle));
                 await channel.DisposeAsync().ConfigureAwait(true);
             }
         }
@@ -229,6 +234,9 @@ internal sealed partial class ChannelConnectionCoordinator
             }
             try { _router.UnregisterChannel(conn.Channel); }
             catch (Exception unregEx) { LogUnregisterFailed(_logger, conn.Channel.Id.Handle, unregEx); }
+            // 2026-12-17 多通道统计修复：断开即清掉该通道的统计桶，统计列表
+            // 不得残留已断开的通道；重连会创建新代际并从零累计。
+            _busStats?.ResetChannel(conn.Channel.Id);
             // v3.16.9.4 PATCH: unsubscribe read-loop errors before dropping
             // the reference — match the source-gen delegate equality so the
             // old channel's event does not pin the VM.
@@ -254,6 +262,16 @@ internal sealed partial class ChannelConnectionCoordinator
     private void AddRow(ChannelConnection row)
     {
         row.StateChanged += OnRowStateChanged;
+        // 单项断开走 ChannelConnection.DisconnectCommand（只断底层 channel，
+        // 不经过 DisconnectAllAsync）；状态落到“已断开”时同步清掉统计桶，
+        // 否则统计列表会残留一条永远为 0 的旧通道。
+        row.StateChanged += () =>
+        {
+            if (row.State == "已断开")
+            {
+                _busStats?.ResetChannel(row.Channel.Id);
+            }
+        };
         Connections.Add(row);
     }
 

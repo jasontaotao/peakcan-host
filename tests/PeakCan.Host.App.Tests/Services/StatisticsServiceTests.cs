@@ -1,5 +1,6 @@
 using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
+using NSubstitute;
 using PeakCan.Host.App.Services;
 using PeakCan.Host.App.Tests.Services;
 using PeakCan.Host.App.ViewModels;
@@ -176,10 +177,87 @@ public class StatisticsServiceTests
         await stopTask;
     }
 
-    private static CanFrame MakeFrame() =>
+    [Fact]
+    public async Task ExecuteAsync_Pushes_PerChannel_Snapshots_With_Resolved_Labels()
+    {
+        var collector = new BusStatisticsCollector();
+        var chA = new ChannelId(0x51);
+        var chB = new ChannelId(0x52);
+        collector.SetChannelBitrate(chA, 125_000);
+        collector.SetChannelBitrate(chB, 1_000_000);
+        collector.OnFrame(MakeFrame(chA));
+        collector.OnFrame(MakeFrame(chB));
+        var vm = new StatsViewModel();
+        var timerFactory = new FakeTimerFactory();
+        var labels = Substitute.For<IChannelLabelResolver>();
+        labels.Resolve(chA).Returns("USB1");
+        labels.Resolve(chB).Returns("USB2");
+        var svc = new StatisticsService(
+            collector, vm, NullLogger<StatisticsService>.Instance, timerFactory, labels);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await svc.StartAsync(cts.Token);
+        try
+        {
+            var timer = await WaitForCreatedTimerAsync(timerFactory);
+            // 首个 tick 之前 ExecuteAsync 已立即推过一次快照（chA/chB 各 1 帧）。
+            await WaitForChannelTotalAsync(vm, chA, 1);
+            await WaitForChannelTotalAsync(vm, chB, 1);
+
+            // 再注入一帧后 Fire，必须真的看到第二次 tick 把新累计推到 VM，
+            // 否则即使 tick 循环失效该测试也会假绿。
+            // FakePeriodicTimer.Fire 在消费者尚未调用 WaitForNextTickAsync 时
+            // 会静默丢弃本次 tick，所以轮询重试 Fire 直到第二次推送到达。
+            collector.OnFrame(MakeFrame(chA));
+            await FireUntilAsync(
+                timer,
+                () => vm.Channels.FirstOrDefault(c => c.Channel == chA)?.TotalFrames == 2);
+
+            vm.Channels.Should().HaveCount(2);
+            var a = vm.Channels.Single(c => c.Channel == chA);
+            var b = vm.Channels.Single(c => c.Channel == chB);
+            a.Label.Should().Be("USB1");
+            a.TotalFrames.Should().Be(2);
+            b.Label.Should().Be("USB2");
+            b.TotalFrames.Should().Be(1);
+        }
+        finally
+        {
+            await svc.StopAsync(CancellationToken.None);
+        }
+    }
+
+    private static async Task WaitForChannelTotalAsync(
+        StatsViewModel vm, ChannelId channel, long expected, int timeoutMs = 2000)
+    {
+        var deadline = Environment.TickCount + timeoutMs;
+        while (Environment.TickCount < deadline)
+        {
+            var item = vm.Channels.FirstOrDefault(c => c.Channel == channel);
+            if (item is not null && item.TotalFrames == expected) return;
+            await Task.Delay(10);
+        }
+        throw new InvalidOperationException(
+            $"StatsViewModel channel {channel} TotalFrames did not reach {expected} within {timeoutMs}ms");
+    }
+
+    private static async Task FireUntilAsync(
+        FakePeriodicTimer timer, Func<bool> condition, int timeoutMs = 2000)
+    {
+        var deadline = Environment.TickCount + timeoutMs;
+        while (Environment.TickCount < deadline)
+        {
+            if (condition()) return;
+            timer.Fire();
+            await Task.Delay(10);
+        }
+        throw new InvalidOperationException(
+            $"condition not met within {timeoutMs}ms after firing the periodic timer");
+    }
+
+    private static CanFrame MakeFrame(ChannelId? channel = null) =>
         new(new CanId(0x100, FrameFormat.Standard),
             new byte[] { 0xDE, 0xAD, 0xBE, 0xEF },
             FrameFlags.None,
-            new ChannelId(0x51),
+            channel ?? new ChannelId(0x51),
             Timestamp.FromMicroseconds(1_000_000UL));
 }

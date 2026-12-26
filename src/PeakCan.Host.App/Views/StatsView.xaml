@@ -7,13 +7,100 @@
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
              mc:Ignorable="d">
-    <DockPanel Margin="8">
-        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,8">
-            <TextBlock Text="总帧数: " FontWeight="SemiBold" />
-            <TextBlock Text="{Binding TotalFrames}" Margin="0,0,24,0" />
-            <TextBlock Text="错误帧: " FontWeight="SemiBold" />
-            <TextBlock Text="{Binding ErrorFrames}" />
+    <Grid Margin="8">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+        <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+            <TextBlock Text="总线统计" FontWeight="SemiBold" FontSize="14" />
+            <TextBlock Text="按通道独立统计 · 每通道 1 Hz / 60 点滚动窗口"
+                       Margin="8,0,0,0"
+                       Foreground="Gray" />
         </StackPanel>
-        <oxy:PlotView Model="{Binding PlotModel}" />
-    </DockPanel>
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="400" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <DockPanel Grid.Column="0" Margin="0,0,8,0">
+                <Grid DockPanel.Dock="Top" Margin="8,0,8,4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="64" />
+                        <ColumnDefinition Width="56" />
+                        <ColumnDefinition Width="76" />
+                        <ColumnDefinition Width="56" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Text="通道" FontWeight="SemiBold" />
+                    <TextBlock Grid.Column="1" Text="FPS" FontWeight="SemiBold" TextAlignment="Right" />
+                    <TextBlock Grid.Column="2" Text="负载" FontWeight="SemiBold" TextAlignment="Right" />
+                    <TextBlock Grid.Column="3" Text="总帧" FontWeight="SemiBold" TextAlignment="Right" />
+                    <TextBlock Grid.Column="4" Text="错误" FontWeight="SemiBold" TextAlignment="Right" />
+                </Grid>
+                <Grid>
+                    <ListBox ItemsSource="{Binding Channels}"
+                             SelectedItem="{Binding SelectedChannel, Mode=TwoWay}"
+                             HorizontalContentAlignment="Stretch"
+                             ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <Grid Margin="0,4">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="64" />
+                                        <ColumnDefinition Width="56" />
+                                        <ColumnDefinition Width="76" />
+                                        <ColumnDefinition Width="56" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="{Binding Label}"
+                                               TextTrimming="CharacterEllipsis"
+                                               ToolTip="{Binding Channel}" />
+                                    <TextBlock Grid.Column="1"
+                                               Text="{Binding FramesPerSecond, StringFormat={}{0:F0}}"
+                                               TextAlignment="Right" />
+                                    <TextBlock Grid.Column="2"
+                                               Text="{Binding BusLoadPercent, StringFormat={}{0:F1}%}"
+                                               TextAlignment="Right" />
+                                    <TextBlock Grid.Column="3"
+                                               Text="{Binding TotalFrames}"
+                                               TextAlignment="Right" />
+                                    <TextBlock Grid.Column="4"
+                                               Text="{Binding ErrorFrames}"
+                                               TextAlignment="Right" />
+                                </Grid>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                    <TextBlock Text="未连接通道&#x0a;连接后按通道显示 FPS / 负载 / 总帧 / 错误帧"
+                               Foreground="Gray"
+                               TextAlignment="Center"
+                               VerticalAlignment="Center"
+                               IsHitTestVisible="False">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding Channels.Count}" Value="0">
+                                        <Setter Property="Visibility" Value="Visible" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                </Grid>
+            </DockPanel>
+            <DockPanel Grid.Column="1">
+                <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,6">
+                    <TextBlock Text="当前通道: " FontWeight="SemiBold" />
+                    <TextBlock Text="{Binding SelectedChannel.Label, FallbackValue=未连接通道, TargetNullValue=未连接通道}" />
+                    <TextBlock Text=" · 总帧: " FontWeight="SemiBold" Margin="16,0,0,0" />
+                    <TextBlock Text="{Binding TotalFrames}" />
+                    <TextBlock Text=" · 错误帧: " FontWeight="SemiBold" Margin="16,0,0,0" />
+                    <TextBlock Text="{Binding ErrorFrames}" />
+                </StackPanel>
+                <oxy:PlotView Model="{Binding PlotModel}" />
+            </DockPanel>
+        </Grid>
+    </Grid>
 </UserControl>

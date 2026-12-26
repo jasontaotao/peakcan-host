@@ -51,7 +51,7 @@ public sealed partial class StatsViewModel : ObservableObject
     /// 1 Hz sampling, 60 = 1 minute of history — enough for at-a-glance
     /// trending, short enough to keep the chart readable.
     /// </summary>
-    private const int MaxPoints = 60;
+    internal const int MaxPoints = 60;
 
     /// <summary>
     /// Rolling-window of frames-per-second samples. The X axis of the
@@ -67,16 +67,15 @@ public sealed partial class StatsViewModel : ObservableObject
     public ObservableCollection<double> LoadSeries { get; } = new();
 
     /// <summary>
-    /// Total frames observed since the bus was connected. Bound to the
-    /// "Total" text in the stats header. Updated on every
-    /// <see cref="Push"/> call.
+    /// 兼容属性：当前选中通道的总帧数（无选中通道时为 0）。旧的全通道聚合
+    /// <see cref="Push"/> 路径仍按传入快照更新它；生产多通道路径用
+    /// <c>ChannelFlow.partial.cs</c> 里的 <see cref="Channels"/> 按通道展示。
     /// </summary>
     [ObservableProperty]
     private long _totalFrames;
 
     /// <summary>
-    /// Sub-count of <see cref="TotalFrames"/> flagged as error frames.
-    /// Bound to the "Errors" text in the stats header.
+    /// 兼容属性：当前选中通道的错误帧数（<see cref="TotalFrames"/> 的子集）。
     /// </summary>
     [ObservableProperty]
     private long _errorFrames;
