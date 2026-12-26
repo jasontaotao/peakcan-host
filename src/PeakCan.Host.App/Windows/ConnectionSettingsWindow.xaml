@@ -6,117 +6,95 @@
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
         d:DataContext="{d:DesignInstance Type=vm:ConnectionSettingsViewModel}"
         mc:Ignorable="d"
-        Title="连接设置" Width="480" SizeToContent="Height"
-        WindowStartupLocation="CenterOwner"
-        ShowInTaskbar="False">
-    <StackPanel Margin="18">
-        <TextBlock Text="连接设置" FontWeight="Bold" FontSize="15" Margin="0,0,0,14" />
-        <TextBlock Text="参数由所选设备自动提供——换 CAN 盒时此面板自动变成对应参数。"
-                   Foreground="{StaticResource TextSecondary}" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,12" />
-
-        <!-- 设备类型 -->
-        <Grid Margin="0,0,0,10">
-            <Grid.ColumnDefinitions><ColumnDefinition Width="96"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-            <TextBlock Text="设备类型" VerticalAlignment="Center"/>
-            <ComboBox Grid.Column="1" ItemsSource="{Binding Devices}"
-                      SelectedItem="{Binding SelectedDevice}" DisplayMemberPath="DisplayName" />
-        </Grid>
-
-        <!-- 通道 -->
-        <Grid Margin="0,0,0,10">
-            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-            <Grid.ColumnDefinitions><ColumnDefinition Width="96"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-            <TextBlock Text="通道" VerticalAlignment="Center"/>
-            <ComboBox Grid.Column="1" ItemsSource="{Binding Channels}" SelectedItem="{Binding SelectedChannel}">
-                <ComboBox.ItemTemplate>
-                    <DataTemplate>
-                        <TextBlock>
-                            <Run Text="{Binding Name, Mode=OneWay}" />
-                            <Run Text=" (0x" /><Run Text="{Binding Handle, Mode=OneWay, StringFormat=X2}" /><Run Text=")" />
-                        </TextBlock>
-                    </DataTemplate>
-                </ComboBox.ItemTemplate>
-            </ComboBox>
-            <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding ChannelHint}"
-                       Visibility="{Binding ChannelHint, Converter={StaticResource NullToVisibilityConverter}}"
-                       Foreground="{StaticResource TextSecondary}" FontSize="11"
-                       TextWrapping="Wrap" Margin="0,4,0,0"/>
-        </Grid>
-
-        <!-- CAN 模式 -->
-        <Grid Margin="0,0,0,10">
-            <Grid.ColumnDefinitions><ColumnDefinition Width="96"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-            <TextBlock Text="CAN 模式" VerticalAlignment="Center"/>
-            <CheckBox Grid.Column="1" Content="启用 CAN FD" IsChecked="{Binding IsFd}" VerticalAlignment="Center" />
-        </Grid>
-
-        <!-- 波特率 / FD 数据段速率 -->
-        <Grid Margin="0,0,0,10">
-            <Grid.ColumnDefinitions><ColumnDefinition Width="96"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-            <TextBlock Text="{Binding RateLabel}" VerticalAlignment="Center"/>
-            <ComboBox Grid.Column="1" ItemsSource="{Binding AvailableBaudRates}"
-                      SelectedItem="{Binding SelectedBaudRate}" DisplayMemberPath="Name" />
-        </Grid>
-
-        <TextBlock Text="标准帧 / 扩展帧是每帧属性，发送时选择，不在此配置。"
-                   Foreground="{StaticResource TextSecondary}" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,16" />
-
-        <!-- Task 4 (phase 2 A-2): 额外通道行（首组=上方单组字段，此处为多通道追加行） -->
-        <Separator Margin="0,0,0,8" />
-        <TextBlock Text="额外通道" FontWeight="SemiBold" Margin="0,0,0,6" />
-        <ItemsControl ItemsSource="{Binding ExtraRows}">
-            <ItemsControl.ItemTemplate>
-                <DataTemplate>
-                    <Border BorderBrush="{StaticResource BorderSubtle}" BorderThickness="0,0,0,1" Padding="0,4">
-                        <StackPanel Margin="0,0,0,8">
-                            <!-- 设备类型（每行可独立选） -->
-                            <Grid Margin="0,0,0,6">
-                                <Grid.ColumnDefinitions><ColumnDefinition Width="96"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                                <TextBlock Text="设备类型" VerticalAlignment="Center"/>
-                                <ComboBox Grid.Column="1" ItemsSource="{Binding Devices}"
-                                          SelectedItem="{Binding SelectedDevice}" DisplayMemberPath="DisplayName" />
-                            </Grid>
-                            <!-- 通道 -->
-                            <Grid Margin="0,0,0,6">
-                                <Grid.ColumnDefinitions><ColumnDefinition Width="96"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                                <TextBlock Text="通道" VerticalAlignment="Center"/>
-                                <ComboBox Grid.Column="1" ItemsSource="{Binding Channels}" SelectedItem="{Binding SelectedChannel}">
-                                    <ComboBox.ItemTemplate>
-                                        <DataTemplate>
-                                            <TextBlock>
-                                                <Run Text="{Binding Name, Mode=OneWay}" />
-                                                <Run Text=" (0x" /><Run Text="{Binding Handle, Mode=OneWay, StringFormat=X2}" /><Run Text=")" />
-                                            </TextBlock>
-                                        </DataTemplate>
-                                    </ComboBox.ItemTemplate>
-                                </ComboBox>
-                            </Grid>
-                            <!-- CAN 模式 -->
-                            <Grid Margin="0,0,0,6">
-                                <Grid.ColumnDefinitions><ColumnDefinition Width="96"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                                <TextBlock Text="CAN 模式" VerticalAlignment="Center"/>
-                                <CheckBox Grid.Column="1" Content="启用 CAN FD" IsChecked="{Binding IsFd}" VerticalAlignment="Center" />
-                            </Grid>
-                            <!-- 波特率 -->
-                            <Grid Margin="0,0,0,6">
-                                <Grid.ColumnDefinitions><ColumnDefinition Width="96"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                                <TextBlock Text="{Binding RateLabel}" VerticalAlignment="Center"/>
-                                <ComboBox Grid.Column="1" ItemsSource="{Binding AvailableBaudRates}"
-                                          SelectedItem="{Binding SelectedBaudRate}" DisplayMemberPath="Name" />
-                            </Grid>
-                            <Button Content="移除该通道" Command="{Binding DataContext.RemoveChannelCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
-                                    CommandParameter="{Binding}" Padding="8,2" HorizontalAlignment="Left" />
-                        </StackPanel>
-                    </Border>
-                </DataTemplate>
-            </ItemsControl.ItemTemplate>
-        </ItemsControl>
-        <Button Content="+ 添加通道" Command="{Binding AddChannelCommand}" Padding="8,2" HorizontalAlignment="Left" Margin="0,0,0,12" />
-
-        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-            <Button Content="应用并连接" Command="{Binding ApplyAndConnectCommand}"
-                    Padding="14,5" Margin="0,0,8,0" IsDefault="True" />
-            <Button Content="取消" Click="OnCancelClick" Padding="14,5" IsCancel="True" />
+        Title="连接设置" Width="506" SizeToContent="Height"
+        MaxHeight="{Binding Height, Source={x:Static SystemParameters.WorkArea}}"
+        FontFamily="{StaticResource WorkbenchFont}" FontSize="13" UseLayoutRounding="True"
+        TextOptions.TextFormattingMode="Display" Foreground="{StaticResource TextPrimary}"
+        Background="{StaticResource Surface}" WindowStartupLocation="CenterOwner" ShowInTaskbar="False">
+    <Window.Resources>
+        <!-- 主通道和追加通道共享同一组字段，各自的设备描述决定选项。 -->
+        <DataTemplate x:Key="ChannelFields">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="100" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <TextBlock Text="设备类型" VerticalAlignment="Center" />
+                <ComboBox Grid.Column="1" Style="{DynamicResource FieldChoice}" MinHeight="30"
+                          ItemsSource="{Binding Devices}" SelectedItem="{Binding SelectedDevice}"
+                          DisplayMemberPath="DisplayName" AutomationProperties.Name="设备类型" />
+                <TextBlock Grid.Row="1" Text="通道" VerticalAlignment="Center" />
+                <ComboBox Grid.Row="1" Grid.Column="1" Style="{DynamicResource FieldChoice}" MinHeight="30" Margin="0,10"
+                          ItemsSource="{Binding Channels}" SelectedItem="{Binding SelectedChannel}" AutomationProperties.Name="通道">
+                    <ComboBox.ItemTemplate>
+                        <DataTemplate>
+                            <TextBlock>
+                                <Run Text="{Binding Name, Mode=OneWay}" />
+                                <Run Text=" (0x" /><Run Text="{Binding Handle, Mode=OneWay, StringFormat=X2}" /><Run Text=")" />
+                            </TextBlock>
+                        </DataTemplate>
+                    </ComboBox.ItemTemplate>
+                </ComboBox>
+                <TextBlock Grid.Row="2" Text="CAN 模式" VerticalAlignment="Center" />
+                <CheckBox Grid.Row="2" Grid.Column="1" Content="启用 CAN FD" VerticalContentAlignment="Center"
+                          IsChecked="{Binding IsFd}" />
+                <TextBlock Grid.Row="3" Text="{Binding RateLabel}" Margin="0,10,0,0" VerticalAlignment="Center" />
+                <ComboBox Grid.Row="3" Grid.Column="1" Margin="0,10,0,0" Style="{DynamicResource FieldChoice}"
+                          MinHeight="30" ItemsSource="{Binding AvailableBaudRates}" SelectedItem="{Binding SelectedBaudRate}"
+                          DisplayMemberPath="Name" AutomationProperties.Name="{Binding RateLabel}" />
+            </Grid>
+        </DataTemplate>
+    </Window.Resources>
+    <DockPanel>
+        <StackPanel DockPanel.Dock="Top" Margin="20,16,20,12">
+            <TextBlock Text="设备与通道" FontWeight="SemiBold" FontSize="18" Foreground="{StaticResource ShellInk}" />
+            <TextBlock Text="每个通道可独立选择设备、CAN 模式和速率。标准帧或扩展帧在发送时设置。"
+                       Foreground="{StaticResource TextSecondary}" FontSize="12" TextWrapping="Wrap" Margin="0,5,0,0" />
         </StackPanel>
-    </StackPanel>
+        <!-- 多通道时只有字段区滚动，提交和取消始终可见。 -->
+        <Border DockPanel.Dock="Bottom" Background="{StaticResource SurfaceSubtle}"
+                BorderBrush="{StaticResource BorderSubtle}" BorderThickness="0,1,0,0" Padding="20,12">
+            <DockPanel>
+                <Button DockPanel.Dock="Left" Content="+ 添加通道" Command="{Binding AddChannelCommand}" Padding="10,5" />
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                    <Button Content="取消" Click="OnCancelClick" Padding="16,5" IsCancel="True" Margin="0,0,8,0" />
+                    <Button Content="应用并连接" Command="{Binding ApplyAndConnectCommand}"
+                            Style="{DynamicResource PrimaryAction}" IsDefault="True" />
+                </StackPanel>
+            </DockPanel>
+        </Border>
+        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel Margin="20,4,20,18">
+                <ContentControl Content="{Binding}" ContentTemplate="{StaticResource ChannelFields}" />
+                <Border Margin="0,12,0,0" Padding="10,7" CornerRadius="4" Background="{StaticResource WarnBg}"
+                        Visibility="{Binding ChannelHint, Converter={StaticResource NullToVisibilityConverter}}">
+                    <TextBlock Text="{Binding ChannelHint}" TextWrapping="Wrap" Foreground="{StaticResource WarnText}" />
+                </Border>
+                <ItemsControl ItemsSource="{Binding ExtraRows}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <Border BorderBrush="{StaticResource BorderSubtle}" BorderThickness="0,1,0,0" Margin="0,14,0,0"
+                                    Loaded="OnExtraChannelLoaded">
+                                <StackPanel>
+                                    <DockPanel Margin="0,8">
+                                        <Button DockPanel.Dock="Right" Content="移除该通道" Style="{DynamicResource ToolAction}"
+                                                Command="{Binding DataContext.RemoveChannelCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                CommandParameter="{Binding}" />
+                                        <TextBlock Text="额外通道" VerticalAlignment="Center" FontWeight="SemiBold" />
+                                    </DockPanel>
+                                    <ContentControl Content="{Binding}" ContentTemplate="{StaticResource ChannelFields}" />
+                                </StackPanel>
+                            </Border>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </StackPanel>
+        </ScrollViewer>
+    </DockPanel>
 </Window>

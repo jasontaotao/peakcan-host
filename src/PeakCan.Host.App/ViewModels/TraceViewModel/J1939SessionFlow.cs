@@ -29,9 +29,9 @@ public sealed partial class TraceViewModel
     /// <summary>会话事件封顶条数；超出裁最旧（防长跑内存无界增长，与 Entries 的 MaxRows 同思路）。</summary>
     internal const int J1939SessionEventsCap = 1000;
 
-    /// <summary>"J1939TP 会话事件"面板展开状态（默认展开；TwoWay 持久化用户折叠）。</summary>
+    /// <summary>会话事件默认收起，事件数在追踪底栏常驻显示。</summary>
     [ObservableProperty]
-    private bool _j1939EventsExpanded = true;
+    private bool _j1939EventsExpanded;
 
     /// <summary>
     /// 在线 J1939TP 会话异常（丢包/超时/被取代/驱逐）。仅 UI 线程 mutate——

@@ -54,28 +54,11 @@ public partial class TransmitView : UserControl
             ApplyEditorMaximized(_viewModel?.IsEditorMaximized == true);
     }
 
-    /// <summary>编辑详情占满主区 / 还原为“配置 + 列表 + 下方详情”两段布局。</summary>
+    // 最大化时自动打开编辑器，列表与详情的剩余空间由网格行比例分配。
     private void ApplyEditorMaximized(bool maximized)
     {
-        if (LayoutGrid is null) return;
-        var rows = LayoutGrid.RowDefinitions;
-        if (rows.Count < 4) return;
+        TopConfigPanel.Visibility = TransmitGrid.Visibility = maximized ? Visibility.Collapsed : Visibility.Visible;
         if (maximized)
-        {
-            rows[0].Height = new GridLength(0);
-            rows[1].Height = new GridLength(0);
-            rows[2].Height = new GridLength(0);
-            rows[3].Height = new GridLength(1, GridUnitType.Star);
             DetailExpander.IsExpanded = true;
-            DetailScroll.MaxHeight = double.PositiveInfinity;
-        }
-        else
-        {
-            rows[0].Height = GridLength.Auto;
-            rows[1].Height = GridLength.Auto;
-            rows[2].Height = new GridLength(1, GridUnitType.Star);
-            rows[3].Height = GridLength.Auto;
-            DetailScroll.MaxHeight = 280;
-        }
     }
 }

@@ -266,10 +266,10 @@ public sealed partial class AppShellViewModel : ObservableObject, IConnectSettin
     /// </summary>
     private IReadOnlyList<ConnectionConfig> _pendingConfigs = Array.Empty<ConnectionConfig>();
 
-    /// <summary>Last known probe result. Connect is enabled only when this is "USB1 ...".</summary>
+    /// <summary>首次使用时指向实际探测入口，之后显示最近一次通道探测结果。</summary>
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(ConnectCommand))]
-    private string _channelList = "(click Probe to detect)";
+    private string _channelList = "在设备设置中选择通道";
 
     /// <summary>
     /// v0.4.0: detected channels from the last EnumerateChannels call.

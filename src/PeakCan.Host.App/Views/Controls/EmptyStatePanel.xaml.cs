@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Media;
 
 namespace PeakCan.Host.App.Views.Controls;
 
@@ -18,6 +19,16 @@ namespace PeakCan.Host.App.Views.Controls;
 /// </summary>
 public partial class EmptyStatePanel : UserControl
 {
+    /// <summary>可选的矢量图形。紧凑的表内空态默认不占用图形空间。</summary>
+    public static readonly DependencyProperty IllustrationProperty = DependencyProperty.Register(
+        nameof(Illustration), typeof(Geometry), typeof(EmptyStatePanel));
+
+    public Geometry? Illustration
+    {
+        get => (Geometry?)GetValue(IllustrationProperty);
+        set => SetValue(IllustrationProperty, value);
+    }
+
     /// <summary>一句话标题（"还没有收到帧"）。</summary>
     public static readonly DependencyProperty TitleProperty = DependencyProperty.Register(
         nameof(Title), typeof(string), typeof(EmptyStatePanel), new PropertyMetadata(string.Empty));

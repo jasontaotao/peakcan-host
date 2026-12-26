@@ -89,7 +89,7 @@ public sealed partial class DbcViewModel : ObservableObject, IHostedService, IDi
 
     /// <summary>Status string surfaced next to the Open button.</summary>
     [ObservableProperty]
-    private string _status = "No DBC loaded";
+    private string _status = "未加载 DBC";
 
     /// <summary>
     /// 最近一次加载失败的说明（null = 当前没有错误）。驱动 DbcView 顶部的错误条

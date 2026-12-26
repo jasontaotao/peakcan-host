@@ -26,6 +26,52 @@ namespace PeakCan.Host.App.Tests.Views;
 public sealed class TransmitViewBindingTests
 {
     [Fact]
+    public void Narrow_Dock_Keeps_The_List_And_Run_Actions_Accessible()
+    {
+        RunSta(() =>
+        {
+            using var vm = TestTransmit.CreateVm();
+            var view = new TransmitView { DataContext = vm, FontSize = 13 };
+            var window = new Window
+            {
+                Content = view, Width = 236, Height = 454,
+                WindowStyle = WindowStyle.None, ShowInTaskbar = false, ShowActivated = false,
+                Left = -2000, Top = -2000,
+            };
+            window.Show();
+            try
+            {
+                var grid = (DataGrid)view.FindName("TransmitGrid");
+                var toggle = (System.Windows.Controls.Primitives.ToggleButton)view.FindName("ConfigToggle");
+                void VerifyLayout(bool expanded)
+                {
+                    toggle.IsChecked = expanded;
+                    Pump();
+                    grid.UpdateLayout();
+                    // 预留表头、一行数据和横向滚动条。
+                    grid.ActualHeight.Should().BeGreaterThanOrEqualTo(66);
+                    var stop = FindVisual<Button>(view).Single(b => b.Command == vm.StopCyclicCommand);
+                    stop.IsVisible.Should().BeTrue();
+                    stop.TranslatePoint(new Point(0, stop.ActualHeight), view).Y.Should().BeLessThanOrEqualTo(view.ActualHeight);
+                }
+                VerifyLayout(false);
+                VerifyLayout(true);
+                window.Width = 206;
+                window.Height = 360;
+                VerifyLayout(false);
+                VerifyLayout(true);
+                vm.ToggleEditorMaximizedCommand.Execute(null);
+                Pump();
+                grid.IsVisible.Should().BeFalse();
+                vm.ToggleEditorMaximizedCommand.Execute(null);
+                Pump();
+                grid.IsVisible.Should().BeTrue();
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Fact]
     public void Type_Combo_Selection_Writes_Row_Kind_Immediately()
     {
         RunSta(() =>

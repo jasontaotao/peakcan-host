@@ -30,6 +30,25 @@ public sealed class TraceViewLayoutTests
     private static XDocument LoadXaml() => XDocument.Load(ResolveTraceViewPath());
 
     [Fact]
+    public void Frame_List_Reserves_The_Footer_And_Eight_Bytes_Of_Data()
+    {
+        var doc = LoadXaml();
+        var grid = doc.Descendants(P + "DataGrid").Single(e => (string?)e.Attribute(X + "Name") == "TraceGrid");
+        var data = grid.Descendants(P + "DataGridTextColumn").Single(c => (string?)c.Attribute("Binding") == "{Binding DataHex}");
+        ((int?)data.Attribute("MinWidth")).Should().BeGreaterThanOrEqualTo(180);
+
+        var rows = grid.Parent!.Parent!.Element(P + "Grid.RowDefinitions")!.Elements().ToArray();
+        var frameRow = (int)grid.Parent.Attribute("Grid.Row")!;
+        ((string?)rows[frameRow].Attribute("Height")).Should().Be("*");
+        var status = doc.Descendants(P + "TextBlock").Single(t => (string?)t.Attribute("Text") == "{Binding StatusText}");
+        var footer = status.Ancestors(P + "Border").First();
+        var footerRow = (int)footer.Attribute("Grid.Row")!;
+        footerRow.Should().BeGreaterThan(frameRow);
+        ((string?)rows[footerRow].Attribute("Height")).Should().Be("Auto");
+        footer.Descendants(P + "TextBlock").Should().Contain(e => (string?)e.Attribute("Text") == "{Binding J1939SessionEvents.Count}");
+    }
+
+    [Fact]
     public void Error_Trigger_Sets_NonOverridable_Stripe()
     {
         var doc = LoadXaml();

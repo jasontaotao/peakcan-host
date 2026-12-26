@@ -48,7 +48,7 @@ public class DbcViewModelTests
     {
         var svc = new DbcService(NullLogger<DbcService>.Instance);
         var vm = NewVm(svc);
-        vm.Status.Should().Be("No DBC loaded");
+        vm.Status.Should().Be("未加载 DBC");
         vm.LoadedPath.Should().BeEmpty();
     }
 
@@ -164,7 +164,7 @@ public class DbcViewModelTests
 
         await vm.OpenCommand.ExecuteAsync(null);
 
-        vm.Status.Should().Be("No DBC loaded", "cancel should leave VM unchanged");
+        vm.Status.Should().Be("未加载 DBC", "cancel should leave VM unchanged");
         vm.Messages.Should().BeEmpty();
     }
 

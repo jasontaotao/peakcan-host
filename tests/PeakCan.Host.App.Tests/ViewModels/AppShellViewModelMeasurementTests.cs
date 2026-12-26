@@ -84,8 +84,9 @@ public class AppShellViewModelMeasurementTests
     public void Status_Text_Reflects_Replay_For_The_Replay_View()
     {
         var vm = AppShellViewModelTests.NewVm();
-        vm.SetActiveViewInstance("replay", ViewDataSource.Replay);
+        vm.SetActiveViewInstance("replay", ViewDataSource.Replay, "回放", null);
         vm.ActiveDataSource.Should().Be(ViewDataSource.Replay);
+        vm.ActiveSourceText.Should().Be("回放");
         vm.MeasurementStatusText.Should().Contain("回放");
     }
 

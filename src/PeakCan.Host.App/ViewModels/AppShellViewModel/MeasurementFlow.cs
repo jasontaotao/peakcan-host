@@ -52,7 +52,8 @@ public sealed partial class AppShellViewModel
                 return "未选择";
             var parts = new List<string>();
             if (!string.IsNullOrWhiteSpace(ActiveViewTitle)) parts.Add(ActiveViewTitle!);
-            parts.Add(DescribeDataSource(ActiveDataSource));
+            var source = DescribeDataSource(ActiveDataSource);
+            if (!string.Equals(ActiveViewTitle, source, StringComparison.Ordinal)) parts.Add(source);
             var detail = ResolveCurrentActiveDetail();
             if (!string.IsNullOrWhiteSpace(detail)) parts.Add(detail!);
             return string.Join(" · ", parts);

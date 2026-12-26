@@ -16,4 +16,8 @@ public partial class ConnectionSettingsWindow : Window
     }
 
     private void OnCancelClick(object sender, RoutedEventArgs e) => Close();
+
+    // 添加按钮固定在底部，新增参数行可能位于滚动区外。
+    private void OnExtraChannelLoaded(object sender, RoutedEventArgs e)
+        => ((FrameworkElement)sender).BringIntoView();
 }

@@ -399,15 +399,15 @@
                                                     <StackPanel>
                                                         <!-- 帧要素 + 完整数据 hex：长 FD 帧的数据列同样会被裁。 -->
                                                         <TextBlock Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap">
-                                                            <Run Text="时间 " /><Run Text="{Binding TimeText}" />
-                                                            <Run Text="  通道 " /><Run Text="{Binding ChannelText}" />
-                                                            <Run Text="  ID " /><Run Text="{Binding IdText}" />
-                                                            <Run Text="  " /><Run Text="{Binding FormatText}" />
-                                                            <Run Text="  " /><Run Text="{Binding DirectionText}" />
-                                                            <Run Text="  DLC " /><Run Text="{Binding DlcText}" />
+                                                            <Run Text="时间 " /><Run Text="{Binding TimeText, Mode=OneWay}" />
+                                                            <Run Text="  通道 " /><Run Text="{Binding ChannelText, Mode=OneWay}" />
+                                                            <Run Text="  ID " /><Run Text="{Binding IdText, Mode=OneWay}" />
+                                                            <Run Text="  " /><Run Text="{Binding FormatText, Mode=OneWay}" />
+                                                            <Run Text="  " /><Run Text="{Binding DirectionText, Mode=OneWay}" />
+                                                            <Run Text="  DLC " /><Run Text="{Binding DlcText, Mode=OneWay}" />
                                                         </TextBlock>
                                                         <TextBlock TextWrapping="Wrap" Margin="0,2,0,0">
-                                                            <Run Text="数据  " /><Run Text="{Binding DataHex}" />
+                                                            <Run Text="数据  " /><Run Text="{Binding DataHex, Mode=OneWay}" />
                                                         </TextBlock>
                                                         <TextBlock Text="{Binding MessageName}" FontWeight="SemiBold"
                                                                    Margin="0,2,0,0" />

@@ -4,9 +4,17 @@
     <SolidColorBrush x:Key="CanvasBg" Color="#F3F4F6" />
     <SolidColorBrush x:Key="Surface" Color="#FFFFFF" />
     <SolidColorBrush x:Key="SurfaceSubtle" Color="#F7F8FA" />
+    <!-- 工作台沿用图标的深蓝底和青色总线波形。 -->
+    <SolidColorBrush x:Key="ShellInk" Color="#172740" />
+    <SolidColorBrush x:Key="ShellMuted" Color="#CBDAEE" />
+    <SolidColorBrush x:Key="SignalCyan" Color="#5DD8E0" />
+    <SolidColorBrush x:Key="GridHeader" Color="#EEF3F8" />
+    <SolidColorBrush x:Key="GridHeading" Color="#41536B" />
+    <SolidColorBrush x:Key="ControlDisabled" Color="#748093" />
     <SolidColorBrush x:Key="RowAlternate" Color="#F7F8FA" />
     <SolidColorBrush x:Key="RowHover" Color="#EDF2F9" />
     <SolidColorBrush x:Key="RowSelected" Color="#DCECFB" />
+    <SolidColorBrush x:Key="TraceSelection" Color="#BAD8FA" />
     <!-- 边框 / 分隔 -->
     <SolidColorBrush x:Key="Border" Color="#D4D9DF" />
     <SolidColorBrush x:Key="BorderSubtle" Color="#E4E8EC" />
@@ -60,5 +68,7 @@
     <!-- 排版 -->
     <FontFamily x:Key="FontMono">Consolas</FontFamily>
     <FontFamily x:Key="FontUI">Segoe UI</FontFamily>
+    <FontFamily x:Key="WorkbenchFont">Segoe UI, Microsoft YaHei UI</FontFamily>
+    <FontFamily x:Key="IconFont">Segoe Fluent Icons, Segoe MDL2 Assets</FontFamily>
 </ResourceDictionary>
 

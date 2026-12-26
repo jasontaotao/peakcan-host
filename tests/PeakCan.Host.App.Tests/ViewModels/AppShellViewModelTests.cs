@@ -476,10 +476,10 @@ public class AppShellViewModelTests
     }
 
     [Fact]
-    public void Default_ChannelList_Indicates_User_Must_Probe()
+    public void Default_ChannelList_Points_To_Device_Settings()
     {
         var vm = NewVm();
-        vm.ChannelList.Should().Contain("Probe");
+        vm.ChannelList.Should().Contain("设备设置").And.Contain("通道");
     }
 
     /// <summary>

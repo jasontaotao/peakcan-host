@@ -9,15 +9,18 @@
              mc:Ignorable="d"
              d:DataContext="{d:DesignInstance Type=vm:DbcViewModel}">
     <DockPanel Margin="8">
-        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,8">
-            <Button Content="打开 DBC..." Command="{Binding OpenCommand}" Width="100" />
-            <Button Content="导出 CSV" Command="{Binding ExportCsvCommand}" Padding="8,2" Margin="8,0,0,0" />
-            <TextBlock Text="{Binding Status}" Margin="12,0,0,0" VerticalAlignment="Center" />
-            <TextBlock Text="  消息数: " FontWeight="SemiBold" VerticalAlignment="Center" Margin="16,0,0,0" />
-            <TextBlock Text="{Binding TotalMessages}" VerticalAlignment="Center" />
-            <TextBlock Text="  信号数: " FontWeight="SemiBold" VerticalAlignment="Center" Margin="8,0,0,0" />
-            <TextBlock Text="{Binding TotalSignals}" VerticalAlignment="Center" />
-        </StackPanel>
+        <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+            <Button Content="打开 DBC…" Command="{Binding OpenCommand}" Style="{DynamicResource PrimaryAction}" />
+            <Button Content="导出 CSV" Command="{Binding ExportCsvCommand}" Margin="6,0,0,0" Padding="10,3" />
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center"
+                        TextElement.Foreground="{StaticResource GridHeading}" Typography.NumeralAlignment="Tabular">
+                <TextBlock Text="{Binding TotalMessages, StringFormat='{}{0:N0} 条消息'}" />
+                <Border Style="{DynamicResource ToolDivider}" />
+                <TextBlock Text="{Binding TotalSignals, StringFormat='{}{0:N0} 个信号'}" />
+            </StackPanel>
+            <TextBlock Text="{Binding Status}" ToolTip="{Binding Status}" TextTrimming="CharacterEllipsis"
+                       Foreground="{StaticResource TextSecondary}" Margin="12,0" VerticalAlignment="Center" />
+        </DockPanel>
         <!-- P1 防事故：加载失败不再是死路。错误条给出三个出口——
              重试同一个文件、去看日志、在资源管理器里定位这个 DBC。
              失败时显示的是一条可操作的路径，而不是一行 FAIL 文字。 -->
@@ -38,13 +41,33 @@
             </DockPanel>
         </Border>
 
-        <!-- Search bar -->
-        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,4">
-            <TextBlock Text="搜索:" VerticalAlignment="Center" Margin="0,0,4,0" />
-            <TextBox Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}" Width="200" VerticalAlignment="Center" />
-            <TextBlock Text="{Binding FilteredMessages.Count}" VerticalAlignment="Center" Margin="8,0,0,0" />
-            <TextBlock Text=" 条显示" VerticalAlignment="Center" />
-        </StackPanel>
+        <Border DockPanel.Dock="Top" Background="{StaticResource SurfaceSubtle}" CornerRadius="4"
+                Padding="8,5" Margin="0,0,0,7" BorderThickness="1" BorderBrush="{StaticResource BorderSubtle}">
+            <DockPanel>
+                <TextBlock Text="搜索" Margin="0,0,8,0" VerticalAlignment="Center" />
+                <TextBlock DockPanel.Dock="Right" Text="{Binding FilteredMessages.Count, StringFormat='显示 {0:N0} 条'}"
+                           Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" Margin="10,0,0,0" />
+                <Button DockPanel.Dock="Right" Content="清除" Command="{Binding ClearSearchCommand}"
+                        Style="{DynamicResource ToolAction}" ToolTip="清除搜索内容" />
+                <Grid>
+                    <TextBox x:Name="SearchInput" Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}"
+                             Padding="7,3" VerticalContentAlignment="Center" AutomationProperties.Name="搜索消息、发送方或信号" />
+                    <TextBlock Text="消息名称、发送方或信号" VerticalAlignment="Center" Margin="8,0" IsHitTestVisible="False"
+                               Foreground="{StaticResource TextSecondary}" TextTrimming="CharacterEllipsis">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding Text, ElementName=SearchInput}" Value="">
+                                        <Setter Property="Visibility" Value="Visible" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                </Grid>
+            </DockPanel>
+        </Border>
         <!-- 空态面板与表格叠在同一个 Grid 里，面板声明在表格之后 → 画在上层。 -->
         <Grid>
             <DataGrid ItemsSource="{Binding FilteredMessages}"
@@ -81,7 +104,7 @@
                             RelativeSource={RelativeSource AncestorType=DataGrid}}">
                             <StackPanel Orientation="Horizontal" Margin="16,4,8,0">
                                 <TextBlock Text="实时通道:" VerticalAlignment="Center" Margin="0,0,4,0" />
-                                <ComboBox ItemsSource="{Binding LiveChannelChoices}"
+                                <ComboBox Style="{DynamicResource FieldChoice}" ItemsSource="{Binding LiveChannelChoices}"
                                           SelectedItem="{Binding SelectedLiveChannel, Mode=TwoWay}"
                                           DisplayMemberPath="Label"
                                           MinWidth="120" />
@@ -162,7 +185,8 @@
                 </DataGrid.RowDetailsTemplate>
             </DataGrid>
             <!-- P0 空态一：一个 DBC 都没加载。这里能给出"打开 DBC"这个出路。 -->
-            <controls:EmptyStatePanel Title="还没有加载 DBC"
+            <controls:EmptyStatePanel Title="还没有加载 DBC" Margin="0,28,0,0"
+                                      Illustration="M0,5 C0,-1 32,-1 32,5 V25 C32,33 0,33 0,25 Z M0,5 C0,13 32,13 32,5 M0,15 C0,23 32,23 32,15"
                                       Description="选一个 .dbc 文件后，消息、信号与发送方会列在这里。"
                                       ActionText="打开 DBC…"
                                       ActionCommand="{Binding OpenCommand}"
@@ -180,7 +204,7 @@
             </controls:EmptyStatePanel>
 
             <!-- P0 空态二：有消息但被搜索全挡掉。必须给"清除搜索"，否则用户只能自己回想改了什么。 -->
-            <controls:EmptyStatePanel Title="搜索没有匹配的消息"
+            <controls:EmptyStatePanel Title="搜索没有匹配的消息" Margin="0,28,0,0"
                                       Description="{Binding SearchText, StringFormat='没有名称、发送方或信号包含「{0}」的消息。'}"
                                       ActionText="清除搜索"
                                       ActionCommand="{Binding ClearSearchCommand}"

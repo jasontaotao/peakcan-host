@@ -11,6 +11,7 @@
                  child so merged tokens resolve at runtime). -->
             <ResourceDictionary.MergedDictionaries>
                 <ResourceDictionary Source="Themes/Colors.xaml" />
+                <ResourceDictionary Source="Themes/Workbench.xaml" />
                 <!-- 三套仪表配色方案（phase2 §6.1）。每套是带 x:Key 的完整字典，
                      由 InstrumentPaletteSwitcher 按名字取用。 -->
                 <ResourceDictionary Source="Themes/InstrumentPalettes.xaml" />
@@ -31,9 +32,6 @@
                  切「紧凑表格」时那一张表不跟随。AppShellViewModel.IsCompactTables
                  在 18 / 22 之间切换本资源。 -->
             <sys:Double x:Key="DataGridRowHeight">22</sys:Double>
-            <Style TargetType="DataGrid">
-                <Setter Property="RowHeight" Value="{DynamicResource DataGridRowHeight}" />
-            </Style>
             <conv:NullToVisibilityConverter x:Key="NullToVisibilityConverter" />
             <conv:InverseNullToVisibilityConverter x:Key="InverseNullToVisibilityConverter" />
             <!-- v3.2.0 MINOR: Trace Viewer legend strip + chart subplots. -->

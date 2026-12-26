@@ -9,7 +9,10 @@
         xmlns:conv="clr-namespace:PeakCan.Host.App.Composition.Converters"
         xmlns:avalonDock="https://github.com/Dirkster99/AvalonDock"
         mc:Ignorable="d"
-        Title="{Binding WindowTitle}" Height="720" Width="1280">
+        Title="{Binding WindowTitle}" Height="720" Width="1280"
+        FontFamily="{StaticResource WorkbenchFont}" FontSize="13"
+        Foreground="{StaticResource TextPrimary}" Background="{StaticResource CanvasBg}"
+        UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
     <Window.Resources>
         <!-- 本地注册：STA 测试/设计器只合并 Colors.xaml，不加载 App.xaml 的转换器；
              StaticResource 找不到会直接抛 XamlParseException（已实测）。 -->
@@ -59,268 +62,282 @@
         <KeyBinding Key="B" Modifiers="Control" Command="{Binding RouteCommand}" CommandParameter="replay.bookmark" />
     </Window.InputBindings>
     <DockPanel>
-        <Menu DockPanel.Dock="Top">
-            <MenuItem Header="文件(_F)">
-                <MenuItem Header="打开会话(_O)..." Command="{Binding OpenSessionCommand}" InputGestureText="Ctrl+O" />
-                <!-- 脚本的四个动作排在一起：新建 / 保存（按当前页分流）/ 另存为 / 会话保存。
-                     菜单文字必须与 Ctrl+S 的真实行为一致：脚本页时保存的是脚本。 -->
-                <MenuItem Header="新建脚本(_N)..." Command="{Binding NewScriptCommand}" InputGestureText="Ctrl+N" />
-                <MenuItem Header="{Binding SaveMenuHeader}" Command="{Binding SaveCurrentCommand}" InputGestureText="Ctrl+S" />
-                <MenuItem Header="另存为脚本(_A)..." Command="{Binding SaveScriptAsCommand}" InputGestureText="Ctrl+Shift+S" />
-                <!-- 脚本页激活时 Ctrl+S 存的是脚本，会话保存需要一个不依赖当前页的入口。 -->
-                <MenuItem Header="保存会话(_E)..." Command="{Binding SaveSessionCommand}" />
-                <MenuItem Header="保存工作区(_W)..." Command="{Binding SaveWorkspaceCommand}" />
-                <MenuItem Header="导出数据(_D)..." Command="{Binding ExportCurrentDataCommand}" />
-                <MenuItem Header="最近打开(_R)" ItemsSource="{Binding RecentSessionEntries}">
-                    <MenuItem.ItemTemplate>
-                        <DataTemplate>
-                            <MenuItem Header="{Binding Label}"
-                                      Command="{Binding DataContext.OpenRecentSessionCommand,
-                                                        RelativeSource={RelativeSource AncestorType=Menu}}"
-                                      CommandParameter="{Binding Path}" />
-                        </DataTemplate>
-                    </MenuItem.ItemTemplate>
+        <Grid DockPanel.Dock="Top" Background="{StaticResource ShellInk}" MinHeight="36">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <StackPanel Orientation="Horizontal" Margin="14,0,18,0" VerticalAlignment="Center">
+                <Path Data="M0,8 H5 L7,2 10,15 13,2 16,15 18,8 H26" Stroke="{StaticResource SignalCyan}"
+                      StrokeThickness="2" StrokeLineJoin="Round" VerticalAlignment="Center" />
+                <TextBlock Text="PeakCan Host" Margin="9,0,0,0" Foreground="{StaticResource TextOnAccent}"
+                           FontSize="15" FontWeight="SemiBold" />
+            </StackPanel>
+            <Menu Grid.Column="1" Background="Transparent" VerticalAlignment="Center" FontFamily="{StaticResource WorkbenchFont}">
+                <Menu.ItemContainerStyle>
+                    <Style TargetType="MenuItem">
+                        <Setter Property="Foreground" Value="{StaticResource TextOnAccent}" />
+                        <Setter Property="Padding" Value="9,5" />
+                        <Style.Triggers>
+                            <Trigger Property="IsHighlighted" Value="True">
+                                <Setter Property="Foreground" Value="{StaticResource ShellInk}" />
+                            </Trigger>
+                            <Trigger Property="IsSubmenuOpen" Value="True">
+                                <Setter Property="Foreground" Value="{StaticResource ShellInk}" />
+                            </Trigger>
+                        </Style.Triggers>
+                    </Style>
+                </Menu.ItemContainerStyle>
+                <MenuItem Header="文件(_F)">
+                    <MenuItem Header="打开会话(_O)..." Command="{Binding OpenSessionCommand}" InputGestureText="Ctrl+O" />
+                    <!-- 脚本的四个动作排在一起：新建 / 保存（按当前页分流）/ 另存为 / 会话保存。
+                         菜单文字必须与 Ctrl+S 的真实行为一致：脚本页时保存的是脚本。 -->
+                    <MenuItem Header="新建脚本(_N)..." Command="{Binding NewScriptCommand}" InputGestureText="Ctrl+N" />
+                    <MenuItem Header="{Binding SaveMenuHeader}" Command="{Binding SaveCurrentCommand}" InputGestureText="Ctrl+S" />
+                    <MenuItem Header="另存为脚本(_A)..." Command="{Binding SaveScriptAsCommand}" InputGestureText="Ctrl+Shift+S" />
+                    <!-- 脚本页激活时 Ctrl+S 存的是脚本，会话保存需要一个不依赖当前页的入口。 -->
+                    <MenuItem Header="保存会话(_E)..." Command="{Binding SaveSessionCommand}" />
+                    <MenuItem Header="保存工作区(_W)..." Command="{Binding SaveWorkspaceCommand}" />
+                    <MenuItem Header="导出数据(_D)..." Command="{Binding ExportCurrentDataCommand}" />
+                    <MenuItem Header="最近打开(_R)" ItemsSource="{Binding RecentSessionEntries}">
+                        <MenuItem.ItemTemplate>
+                            <DataTemplate>
+                                <MenuItem Header="{Binding Label}"
+                                          Command="{Binding DataContext.OpenRecentSessionCommand,
+                                                            RelativeSource={RelativeSource AncestorType=Menu}}"
+                                          CommandParameter="{Binding Path}" />
+                            </DataTemplate>
+                        </MenuItem.ItemTemplate>
+                    </MenuItem>
+                    <MenuItem Header="清空最近(_C)" Command="{Binding ClearRecentSessionsCommand}" />
+                    <Separator />
+                    <MenuItem Header="退出(_X)" Click="OnExit" />
                 </MenuItem>
-                <MenuItem Header="清空最近(_C)" Command="{Binding ClearRecentSessionsCommand}" />
-                <Separator />
-                <MenuItem Header="退出(_X)" Click="OnExit" />
-            </MenuItem>
-            <!-- 9a 工作区菜单：新建/打开/保存/另存 + MRU + 布局重置。
-                 明确不绑 KeyBinding：Ctrl+N/S/Shift+S 仍归脚本与会话语义。 -->
-            <MenuItem Header="工作区(_K)">
-                <MenuItem Header="新建工作区(_N)" Command="{Binding NewWorkspaceCommand}" />
-                <MenuItem Header="按预设新建">
-                    <MenuItem Header="实时联调" Command="{Binding NewRealtimeDebugWorkspaceCommand}" />
-                    <MenuItem Header="离线复盘" Command="{Binding NewOfflineReviewWorkspaceCommand}" />
-                    <MenuItem Header="测试回归" Command="{Binding NewTestRegressionWorkspaceCommand}" />
+                <!-- 9a 工作区菜单：新建/打开/保存/另存 + MRU + 布局重置。
+                     明确不绑 KeyBinding：Ctrl+N/S/Shift+S 仍归脚本与会话语义。 -->
+                <MenuItem Header="工作区(_K)">
+                    <MenuItem Header="新建工作区(_N)" Command="{Binding NewWorkspaceCommand}" />
+                    <MenuItem Header="按预设新建">
+                        <MenuItem Header="实时联调" Command="{Binding NewRealtimeDebugWorkspaceCommand}" />
+                        <MenuItem Header="离线复盘" Command="{Binding NewOfflineReviewWorkspaceCommand}" />
+                        <MenuItem Header="测试回归" Command="{Binding NewTestRegressionWorkspaceCommand}" />
+                    </MenuItem>
+                    <MenuItem Header="打开工作区(_O)..." Command="{Binding OpenWorkspaceCommand}" />
+                    <MenuItem Header="保存工作区(_S)" Command="{Binding SaveWorkspaceCommand}" />
+                    <MenuItem Header="工作区另存为(_A)..." Command="{Binding SaveWorkspaceAsCommand}" />
+                    <Separator />
+                    <MenuItem Header="最近工作区(_R)" ItemsSource="{Binding RecentWorkspaces}">
+                        <MenuItem.ItemContainerStyle>
+                            <Style TargetType="MenuItem">
+                                <Setter Property="Header" Value="{Binding}" />
+                                <Setter Property="Command"
+                                        Value="{Binding DataContext.OpenRecentWorkspaceCommand,
+                                                        RelativeSource={RelativeSource AncestorType=MenuItem}}" />
+                                <Setter Property="CommandParameter" Value="{Binding}" />
+                            </Style>
+                        </MenuItem.ItemContainerStyle>
+                    </MenuItem>
+                    <MenuItem Header="清空最近工作区(_C)" Command="{Binding ClearRecentWorkspacesCommand}" />
+                    <Separator />
+                    <MenuItem Header="重置当前布局" Command="{Binding ResetLayoutCommand}" />
+                    <MenuItem Header="恢复出厂布局" Command="{Binding RestoreFactoryLayoutCommand}" />
+                    <Separator />
+                    <!-- 视图实例操作与复合入口不属于单个目录项，归在工作区菜单。 -->
+                    <MenuItem Header="新建追踪(_T)" Command="{Binding AddTraceInstanceCommand}" />
+                    <MenuItem Header="移除追踪(_E)" Command="{Binding RemoveActiveTraceInstanceCommand}" />
+                    <MenuItem Header="{Binding CloseViewMenuHeader}" Command="{Binding CloseActiveViewCommand}" />
+                    <Separator />
+                    <MenuItem Header="打开诊断组合（会话 + DID + DTC）" Command="{Binding ShowUdsCommand}" />
+                    <MenuItem Header="打开信号组合（数据 + 曲线）" Command="{Binding ShowSignalsCommand}" />
                 </MenuItem>
-                <MenuItem Header="打开工作区(_O)..." Command="{Binding OpenWorkspaceCommand}" />
-                <MenuItem Header="保存工作区(_S)" Command="{Binding SaveWorkspaceCommand}" />
-                <MenuItem Header="工作区另存为(_A)..." Command="{Binding SaveWorkspaceAsCommand}" />
-                <Separator />
-                <MenuItem Header="最近工作区(_R)" ItemsSource="{Binding RecentWorkspaces}">
+                <MenuItem Header="视图(_V)" ItemsSource="{Binding ViewMenuGroups}">
+                    <!-- 5 个分组由目录派生；组内 Command 统一走 OpenView，
+                         快捷键文本来自 ViewDescriptor.ShortcutText。 -->
                     <MenuItem.ItemContainerStyle>
                         <Style TargetType="MenuItem">
-                            <Setter Property="Header" Value="{Binding}" />
-                            <Setter Property="Command"
-                                    Value="{Binding DataContext.OpenRecentWorkspaceCommand,
-                                                    RelativeSource={RelativeSource AncestorType=MenuItem}}" />
-                            <Setter Property="CommandParameter" Value="{Binding}" />
-                        </Style>
-                    </MenuItem.ItemContainerStyle>
-                </MenuItem>
-                <MenuItem Header="清空最近工作区(_C)" Command="{Binding ClearRecentWorkspacesCommand}" />
-                <Separator />
-                <MenuItem Header="重置当前布局" Command="{Binding ResetLayoutCommand}" />
-                <MenuItem Header="恢复出厂布局" Command="{Binding RestoreFactoryLayoutCommand}" />
-                <Separator />
-                <!-- 视图实例操作与复合入口不属于单个目录项，归在工作区菜单。 -->
-                <MenuItem Header="新建追踪(_T)" Command="{Binding AddTraceInstanceCommand}" />
-                <MenuItem Header="移除追踪(_E)" Command="{Binding RemoveActiveTraceInstanceCommand}" />
-                <MenuItem Header="{Binding CloseViewMenuHeader}" Command="{Binding CloseActiveViewCommand}" />
-                <Separator />
-                <MenuItem Header="打开诊断组合（会话 + DID + DTC）" Command="{Binding ShowUdsCommand}" />
-                <MenuItem Header="打开信号组合（数据 + 曲线）" Command="{Binding ShowSignalsCommand}" />
-            </MenuItem>
-            <MenuItem Header="视图(_V)" ItemsSource="{Binding ViewMenuGroups}">
-                <!-- 5 个分组由目录派生；组内 Command 统一走 OpenView，
-                     快捷键文本来自 ViewDescriptor.ShortcutText。 -->
-                <MenuItem.ItemContainerStyle>
-                    <Style TargetType="MenuItem">
-                        <Setter Property="Header" Value="{Binding Title}" />
-                        <Setter Property="ItemsSource" Value="{Binding Views}" />
-                        <Setter Property="ItemContainerStyle">
-                            <Setter.Value>
-                                <Style TargetType="MenuItem">
-                                    <Setter Property="Header" Value="{Binding Title}" />
-                                    <Setter Property="InputGestureText" Value="{Binding ShortcutText}" />
-                                    <Setter Property="Command"
-                                            Value="{Binding DataContext.OpenViewCommand,
-                                                            RelativeSource={RelativeSource AncestorType=Menu}}" />
-                                    <Setter Property="CommandParameter" Value="{Binding ViewTypeId}" />
-                                </Style>
-                            </Setter.Value>
-                        </Setter>
-                    </Style>
-                </MenuItem.ItemContainerStyle>
-            </MenuItem>
-            <MenuItem Header="工具(_T)">
-                <MenuItem Header="连接设置(_C)..." Command="{Binding OpenConnectionSettingsCommand}" />
-                <MenuItem Header="SecOC 设置(_O)..." Command="{Binding OpenSecOcSettingsCommand}" />
-                <Separator />
-                <MenuItem Header="打开日志目录(_L)" Command="{Binding OpenLogDirectoryCommand}" />
-                <Separator />
-                <!-- P2 显示偏好：主标签子集 + 表格密度（都持久化在 layout.json）。 -->
-                <MenuItem Header="主标签(_B)">
-                    <MenuItem Header="追踪" IsCheckable="True" IsChecked="{Binding ShowTraceTab, Mode=TwoWay}" />
-                    <MenuItem Header="DBC" IsCheckable="True" IsChecked="{Binding ShowDbcTab, Mode=TwoWay}" />
-                    <MenuItem Header="回放" IsCheckable="True" IsChecked="{Binding ShowReplayTab, Mode=TwoWay}" />
-                    <MenuItem Header="XCP" IsCheckable="True" IsEnabled="{Binding HasXcpTab}" IsChecked="{Binding ShowXcpTab, Mode=TwoWay}" />
-                </MenuItem>
-                <MenuItem Header="紧凑表格(_D)" IsCheckable="True"
-                          IsChecked="{Binding IsCompactTables, Mode=TwoWay}" />
-            </MenuItem>
-            <!-- P0-4: Window 菜单 —— 列出已打开的二级窗口，点击唤回/打开。
-                 ItemsSource 绑 WindowHostService.OpenWindows（WindowEntry），
-                 每项 Header=DisplayName + Checked=IsActive + Command=ActivateCommand。 -->
-            <MenuItem Header="窗口(_W)" ItemsSource="{Binding WindowHost.OpenWindows}">
-                <MenuItem.ItemContainerStyle>
-                    <Style TargetType="MenuItem">
-                        <Setter Property="Header" Value="{Binding DisplayName}" />
-                        <Setter Property="IsChecked" Value="{Binding IsActive}" />
-                        <Setter Property="Command" Value="{Binding ActivateCommand}" />
-                    </Style>
-                </MenuItem.ItemContainerStyle>
-            </MenuItem>
-        </Menu>
-        <ToolBarTray DockPanel.Dock="Top">
-            <ToolBar>
-                <!-- P1-3: 硬件连接配置收敛 —— 探测/通道/波特率/CAN FD 控件移入
-                     连接设置面板（⚙ 打开，descriptor 驱动）。工具栏只留入口 + 状态。 -->
-                <Button Command="{Binding OpenConnectionSettingsCommand}" Padding="6,2"
-                        AutomationProperties.Name="设备设置">
-                    <StackPanel Orientation="Horizontal">
-                        <TextBlock Text="{x:Static icons:FluentIconGlyphs.Settings}"
-                                   FontFamily="Segoe Fluent Icons" Margin="0,0,4,0" />
-                        <TextBlock Text="设备设置" />
-                    </StackPanel>
-                </Button>
-                <!-- SecOC App 接线（2026-09-16 plan）：密钥 + PDU 配置入口。 -->
-                <Button Command="{Binding OpenSecOcSettingsCommand}" Padding="6,2"
-                        AutomationProperties.Name="SecOc 设置">
-                    <StackPanel Orientation="Horizontal">
-                        <TextBlock Text="🔒" Margin="0,0,4,0" />
-                        <TextBlock Text="SecOc 设置" />
-                    </StackPanel>
-                </Button>
-                <Separator />
-                <TextBlock Text="{Binding ChannelList}" VerticalAlignment="Center" Margin="4,0" />
-                <Separator />
-                <Button Content="连接" Command="{Binding ConnectCommand}" Padding="6,2" AutomationProperties.Name="连接设备">
-                    <Button.Style>
-                        <Style TargetType="Button">
-                            <Setter Property="Background" Value="{StaticResource Accent}" />
-                            <Setter Property="Foreground" Value="{StaticResource TextOnAccent}" />
-                            <Setter Property="BorderThickness" Value="0" />
-                            <Setter Property="Template">
+                            <Setter Property="Header" Value="{Binding Title}" />
+                            <Setter Property="ItemsSource" Value="{Binding Views}" />
+                            <Setter Property="ItemContainerStyle">
                                 <Setter.Value>
-                                    <ControlTemplate TargetType="Button">
-                                        <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="3">
-                                            <ContentPresenter x:Name="Content" HorizontalAlignment="Center" VerticalAlignment="Center"
-                                                              Margin="{TemplateBinding Padding}" />
-                                        </Border>
-                                        <ControlTemplate.Triggers>
-                                            <Trigger Property="IsMouseOver" Value="True">
-                                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource AccentHover}" />
-                                            </Trigger>
-                                            <Trigger Property="IsPressed" Value="True">
-                                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource AccentPressed}" />
-                                            </Trigger>
-                                            <Trigger Property="IsKeyboardFocused" Value="True">
-                                                <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource TextOnAccent}" />
-                                                <Setter TargetName="Bd" Property="BorderThickness" Value="2" />
-                                            </Trigger>
-                                            <Trigger Property="IsEnabled" Value="False">
-                                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource CanvasBg}" />
-                                                <Setter TargetName="Content" Property="TextElement.Foreground" Value="{StaticResource TextDisabled}" />
-                                            </Trigger>
-                                        </ControlTemplate.Triggers>
-                                    </ControlTemplate>
+                                    <Style TargetType="MenuItem">
+                                        <Setter Property="Header" Value="{Binding Title}" />
+                                        <Setter Property="InputGestureText" Value="{Binding ShortcutText}" />
+                                        <Setter Property="Command"
+                                                Value="{Binding DataContext.OpenViewCommand,
+                                                                RelativeSource={RelativeSource AncestorType=Menu}}" />
+                                        <Setter Property="CommandParameter" Value="{Binding ViewTypeId}" />
+                                    </Style>
                                 </Setter.Value>
                             </Setter>
                         </Style>
-                    </Button.Style>
-                </Button>
-                <Button Content="断开" Command="{Binding DisconnectCommand}" Padding="6,2" AutomationProperties.Name="断开设备" />
-                <Separator />
-                <!-- 总 spec §6.4 / 子 spec §11.8：全局开始/停止 + 协调器状态文字。 -->
-                <Button Content="▶ 开始" Command="{Binding StartMeasurementCommand}" Padding="8,4" MinHeight="28"
-                        AutomationProperties.Name="开始采集"
-                        ToolTip="按当前配置开始 CAN / XCP 采集与已武装的记录" />
-                <Button Content="■ 停止" Command="{Binding StopMeasurementCommand}" Padding="8,4" MinHeight="28"
-                        AutomationProperties.Name="停止采集"
-                        ToolTip="停止全部在跑的采集任务（会先列出清单让你确认）" />
-                <TextBlock Text="{Binding MeasurementStatusText}" VerticalAlignment="Center"
-                           Margin="6,0" FontWeight="SemiBold" />
-                <Separator />
-                <TextBlock Text="{Binding ActiveSourceText}" VerticalAlignment="Center"
-                           Margin="6,0" FontWeight="SemiBold"
-                           AutomationProperties.Name="主数据源" />
-                <Separator />
-                <!-- 6b：OneWay 镜像 + 命令。IsRecordingPanelOpen 只反映控制器状态，
-                     setter 不得反向触发显示/隐藏，否则属性与控制器会互相递归。 -->
-                <ToggleButton IsChecked="{Binding IsRecordingPanelOpen, Mode=OneWay}"
-                              Command="{Binding ToggleRecordingPanelCommand}"
-                              Padding="8,4" MinHeight="28"
-                              ToolTip="显示/隐藏录制视图 (Ctrl+R)"
-                              AutomationProperties.Name="录制">
-                    <StackPanel Orientation="Horizontal">
-                        <TextBlock Text="{x:Static icons:FluentIconGlyphs.Record}"
-                                   FontFamily="Segoe Fluent Icons" Foreground="{StaticResource Error}" Margin="0,0,4,0" />
-                        <TextBlock Text="录制" />
-                    </StackPanel>
-                </ToggleButton>
-                <TextBlock Text="{Binding RecordingPanel.RecordingStateText}"
-                           VerticalAlignment="Center" Margin="6,0"
-                           FontWeight="SemiBold"
-                           AutomationProperties.Name="录制状态" />
-                <TextBlock Text="{Binding RecordingPanel.FrameCount, StringFormat='{}{0} 帧'}"
-                           VerticalAlignment="Center" Margin="0,0,6,0" />
-                <Button Content="停止录制"
-                        Command="{Binding RecordingPanel.StopCommand}"
-                        IsEnabled="{Binding RecordingPanel.IsRecording}"
-                        Padding="8,4" MinHeight="28"
-                        AutomationProperties.Name="停止录制" />
-                <Separator />
-                <TextBlock Text="{Binding ConnectionState}" VerticalAlignment="Center" Margin="4,0" FontWeight="SemiBold">
-                    <TextBlock.Style>
-                        <Style TargetType="TextBlock">
-                            <Setter Property="Foreground" Value="{StaticResource TextSecondary}" />
+                    </MenuItem.ItemContainerStyle>
+                </MenuItem>
+                <MenuItem Header="工具(_T)">
+                    <MenuItem Header="连接设置(_C)..." Command="{Binding OpenConnectionSettingsCommand}" />
+                    <MenuItem Header="SecOC 设置(_O)..." Command="{Binding OpenSecOcSettingsCommand}" />
+                    <Separator />
+                    <MenuItem Header="打开日志目录(_L)" Command="{Binding OpenLogDirectoryCommand}" />
+                    <Separator />
+                    <!-- P2 显示偏好：主标签子集 + 表格密度（都持久化在 layout.json）。 -->
+                    <MenuItem Header="主标签(_B)">
+                        <MenuItem Header="追踪" IsCheckable="True" IsChecked="{Binding ShowTraceTab, Mode=TwoWay}" />
+                        <MenuItem Header="DBC" IsCheckable="True" IsChecked="{Binding ShowDbcTab, Mode=TwoWay}" />
+                        <MenuItem Header="回放" IsCheckable="True" IsChecked="{Binding ShowReplayTab, Mode=TwoWay}" />
+                        <MenuItem Header="XCP" IsCheckable="True" IsEnabled="{Binding HasXcpTab}" IsChecked="{Binding ShowXcpTab, Mode=TwoWay}" />
+                    </MenuItem>
+                    <MenuItem Header="紧凑表格(_D)" IsCheckable="True"
+                              IsChecked="{Binding IsCompactTables, Mode=TwoWay}" />
+                </MenuItem>
+                <!-- P0-4: Window 菜单 —— 列出已打开的二级窗口，点击唤回/打开。
+                     ItemsSource 绑 WindowHostService.OpenWindows（WindowEntry），
+                     每项 Header=DisplayName + Checked=IsActive + Command=ActivateCommand。 -->
+                <MenuItem Header="窗口(_W)" ItemsSource="{Binding WindowHost.OpenWindows}">
+                    <MenuItem.ItemContainerStyle>
+                        <Style TargetType="MenuItem">
+                            <Setter Property="Header" Value="{Binding DisplayName}" />
+                            <Setter Property="IsChecked" Value="{Binding IsActive}" />
+                            <Setter Property="Command" Value="{Binding ActivateCommand}" />
+                        </Style>
+                    </MenuItem.ItemContainerStyle>
+                </MenuItem>
+            </Menu>
+            <TextBlock Grid.Column="2" Text="{Binding ActiveSourceText}" ToolTip="{Binding ActiveSourceText}"
+                       Foreground="{StaticResource ShellMuted}" VerticalAlignment="Center"
+                       HorizontalAlignment="Right" Margin="12,0" TextTrimming="CharacterEllipsis"
+                       AutomationProperties.Name="主数据源" />
+            <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,14,0">
+                <Border Width="1" Height="14" Background="{StaticResource ShellMuted}" Opacity="0.5" />
+                <Ellipse Width="8" Height="8" Margin="14,0,7,0">
+                    <Ellipse.Style>
+                        <Style TargetType="Ellipse">
+                            <Setter Property="Fill" Value="{StaticResource TextDisabled}" />
                             <Style.Triggers>
                                 <DataTrigger Binding="{Binding IsConnected}" Value="True">
-                                    <Setter Property="Foreground" Value="{StaticResource Ok}" />
+                                    <Setter Property="Fill" Value="{StaticResource SignalCyan}" />
                                 </DataTrigger>
                             </Style.Triggers>
                         </Style>
-                    </TextBlock.Style>
-                </TextBlock>
-                <!-- 缺口 3（2026-09-17）：SecOC 启用状态（未启用灰 / 就绪绿 / 配置错误红）。 -->
-                <TextBlock Text="{Binding SecOcStatusText}" VerticalAlignment="Center" Margin="4,0"
-                           Foreground="{Binding SecOcStatusBrush}"
-                           ToolTip="SecOC 启用状态：未启用 = 无 PDU 配置；配置错误 = 检查 SecOc 设置（密钥/格式）" />
-            </ToolBar>
-        </ToolBarTray>
-        <!-- 底部状态栏：左=最近一条状态消息；右=诊断会话徽章。
-             会话状态是 ECU 侧的真值，关掉 UDS 诊断视图也不会重置，所以在主窗口常驻可见——
-             否则用户要反复开窗才能确认"还在扩展会话吗 / 安全解锁了吗"。 -->
-        <StatusBar DockPanel.Dock="Bottom">
-            <StatusBarItem>
-                <TextBlock Text="{Binding StatusMessage}" />
-            </StatusBarItem>
-            <Separator />
-            <StatusBarItem>
-                <Border Background="{StaticResource SurfaceSubtle}" Padding="6,2" CornerRadius="3">
-                    <TextBlock Text="{Binding Uds.Session.CurrentSession, StringFormat='会话：{0}'}" />
-                </Border>
-            </StatusBarItem>
-            <StatusBarItem>
-                <Border Background="{StaticResource SurfaceSubtle}" Padding="6,2" CornerRadius="3">
-                    <TextBlock Text="{Binding Uds.Session.SecurityLevelText, StringFormat='安全：{0}'}" />
-                </Border>
-            </StatusBarItem>
-            <StatusBarItem Visibility="{Binding Uds.Session.TesterPresentActive, Converter={StaticResource BoolToVis}}">
-                <Border Background="{StaticResource WarnBg}" BorderBrush="{StaticResource WarnBorder}"
-                        BorderThickness="1" Padding="6,2" CornerRadius="3">
-                    <TextBlock Foreground="{StaticResource WarnText}" Text="TesterPresent 保活中" />
-                </Border>
-            </StatusBarItem>
-            <StatusBarItem Visibility="{Binding Uds.Flash.IsFlashing, Converter={StaticResource BoolToVis}}">
-                <Border Background="{StaticResource ErrorBg}" BorderBrush="{StaticResource Error}"
-                        BorderThickness="1" Padding="6,2" CornerRadius="3">
-                    <TextBlock Foreground="{StaticResource Error}" Text="刷写中" />
-                </Border>
-            </StatusBarItem>
-        </StatusBar>
+                    </Ellipse.Style>
+                </Ellipse>
+                <TextBlock Text="{Binding ConnectionState}" ToolTip="{Binding ConnectionState}"
+                           Foreground="{StaticResource TextOnAccent}" MaxWidth="210" TextTrimming="CharacterEllipsis" />
+            </StackPanel>
+        </Grid>
+        <!-- 直接保留 ToolBar 内的命令入口，窄窗换行，不把停止操作收进溢出菜单。 -->
+        <ToolBar DockPanel.Dock="Top" Background="{StaticResource Surface}" Padding="6,5">
+            <ToolBar.Template>
+                <ControlTemplate TargetType="ToolBar">
+                    <Border Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}"
+                            BorderThickness="0,0,0,1" BorderBrush="{StaticResource Border}">
+                        <WrapPanel IsItemsHost="True" />
+                    </Border>
+                </ControlTemplate>
+            </ToolBar.Template>
+            <Button Command="{Binding OpenConnectionSettingsCommand}" Style="{DynamicResource PrimaryAction}"
+                    ToolTip="选择设备、通道和波特率" AutomationProperties.Name="设备设置">
+                <StackPanel Orientation="Horizontal">
+                    <TextBlock Text="{x:Static icons:FluentIconGlyphs.Settings}" Style="{DynamicResource ActionIcon}" />
+                    <TextBlock Text="设备设置" />
+                </StackPanel>
+            </Button>
+            <Button Command="{Binding ConnectCommand}" Style="{DynamicResource ToolAction}" Margin="5,0,0,0"
+                    AutomationProperties.Name="连接设备" ToolTip="使用当前通道设置连接设备">
+                <StackPanel Orientation="Horizontal">
+                    <TextBlock Text="{x:Static icons:FluentIconGlyphs.Link}" Style="{DynamicResource ActionIcon}" />
+                    <TextBlock Text="连接" />
+                </StackPanel>
+            </Button>
+            <Button Content="断开" Command="{Binding DisconnectCommand}" Style="{DynamicResource ToolAction}"
+                    AutomationProperties.Name="断开设备" />
+            <Border Style="{DynamicResource ToolDivider}" />
+            <Button Command="{Binding StartMeasurementCommand}" Style="{DynamicResource ToolAction}"
+                    AutomationProperties.Name="开始采集" ToolTip="按当前配置开始 CAN / XCP 采集与已武装的记录">
+                <StackPanel Orientation="Horizontal">
+                    <TextBlock Text="{x:Static icons:FluentIconGlyphs.Play}" Style="{DynamicResource ActionIcon}" />
+                    <TextBlock Text="开始采集" />
+                </StackPanel>
+            </Button>
+            <Button Command="{Binding StopMeasurementCommand}" Style="{DynamicResource ToolAction}"
+                    AutomationProperties.Name="停止采集" ToolTip="停止全部采集任务，停止前会列出清单并请求确认">
+                <StackPanel Orientation="Horizontal">
+                    <TextBlock Text="{x:Static icons:FluentIconGlyphs.Stop}" Style="{DynamicResource ActionIcon}" />
+                    <TextBlock Text="停止" />
+                </StackPanel>
+            </Button>
+            <TextBlock Text="{Binding MeasurementStatusText}" ToolTip="{Binding MeasurementStatusText}"
+                       MaxWidth="260" TextTrimming="CharacterEllipsis" Foreground="{StaticResource TextSecondary}"
+                       Margin="6,0" VerticalAlignment="Center" />
+            <Border Style="{DynamicResource ToolDivider}" />
+            <!-- 显示录制面板与开始录制是独立操作，红点只在实际录制时点亮。 -->
+            <ToggleButton IsChecked="{Binding IsRecordingPanelOpen, Mode=OneWay}"
+                          Command="{Binding ToggleRecordingPanelCommand}" Style="{DynamicResource PanelToggle}"
+                          ToolTip="显示或隐藏录制面板 (Ctrl+R)" AutomationProperties.Name="录制">
+                <StackPanel Orientation="Horizontal">
+                    <Ellipse Width="11" Height="11" StrokeThickness="1.5" Margin="0,0,6,0">
+                        <Ellipse.Style>
+                            <Style TargetType="Ellipse">
+                                <Setter Property="Stroke" Value="{StaticResource TextSecondary}" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding RecordingPanel.IsRecording}" Value="True">
+                                        <Setter Property="Stroke" Value="{StaticResource Error}" />
+                                        <Setter Property="Fill" Value="{StaticResource Error}" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Ellipse.Style>
+                    </Ellipse>
+                    <TextBlock Text="录制" />
+                </StackPanel>
+            </ToggleButton>
+            <TextBlock Text="{Binding RecordingPanel.RecordingStateText}" VerticalAlignment="Center"
+                       Foreground="{StaticResource TextSecondary}" Margin="4,0,6,0" AutomationProperties.Name="录制状态" />
+            <TextBlock Text="{Binding RecordingPanel.FrameCount, StringFormat='{}{0:N0} 帧'}"
+                       Typography.NumeralAlignment="Tabular" Foreground="{StaticResource GridHeading}"
+                       VerticalAlignment="Center" Margin="0,0,6,0" />
+            <Button Content="停止录制" Command="{Binding RecordingPanel.StopCommand}"
+                    Style="{DynamicResource ToolAction}" Foreground="{StaticResource Error}"
+                    Visibility="{Binding RecordingPanel.IsRecording, Converter={StaticResource BoolToVis}}"
+                    IsEnabled="{Binding RecordingPanel.IsRecording}" AutomationProperties.Name="停止录制" />
+            <Border Style="{DynamicResource ToolDivider}" />
+            <Button Command="{Binding OpenSecOcSettingsCommand}" Style="{DynamicResource ToolAction}"
+                    AutomationProperties.Name="SecOc 设置" ToolTip="打开 SecOC 设置，检查 PDU 和密钥配置">
+                <StackPanel Orientation="Horizontal">
+                    <TextBlock Text="&#xE72E;" Style="{DynamicResource ActionIcon}" />
+                    <TextBlock Text="{Binding SecOcStatusText}" Foreground="{Binding SecOcStatusBrush}" />
+                </StackPanel>
+            </Button>
+        </ToolBar>
+        <!-- 告警和诊断状态常驻右侧。长消息按剩余空间省略，可悬停查看全文。 -->
+        <Border DockPanel.Dock="Bottom" Background="{StaticResource Surface}" BorderThickness="0,1,0,0"
+                BorderBrush="{StaticResource Border}" Padding="12,4">
+            <DockPanel>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Border Background="{StaticResource ErrorBg}" Padding="6,2" CornerRadius="3" Margin="0,0,8,0"
+                            Visibility="{Binding Uds.Flash.IsFlashing, Converter={StaticResource BoolToVis}}">
+                        <TextBlock Foreground="{StaticResource Error}" Text="刷写中" />
+                    </Border>
+                    <Border Background="{StaticResource WarnBg}" Padding="6,2" CornerRadius="3" Margin="0,0,8,0"
+                            Visibility="{Binding Uds.Session.TesterPresentActive, Converter={StaticResource BoolToVis}}">
+                        <TextBlock Foreground="{StaticResource WarnText}" Text="TesterPresent 保活中" />
+                    </Border>
+                    <TextBlock Text="UDS" Foreground="{StaticResource GridHeading}" FontWeight="SemiBold" VerticalAlignment="Center" />
+                    <TextBlock Text="{Binding Uds.Session.CurrentSession, StringFormat='会话：{0}'}"
+                               Foreground="{StaticResource TextSecondary}" Margin="10,0,0,0" VerticalAlignment="Center" />
+                    <Border Style="{DynamicResource ToolDivider}" />
+                    <TextBlock Text="{Binding Uds.Session.SecurityLevelText, StringFormat='安全：{0}'}"
+                               Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
+                </StackPanel>
+                <TextBlock DockPanel.Dock="Left" Text="{Binding ChannelList}" ToolTip="{Binding ChannelList}"
+                           TextTrimming="CharacterEllipsis" MaxWidth="270" VerticalAlignment="Center"
+                           Foreground="{StaticResource GridHeading}" />
+                <Border DockPanel.Dock="Left" Style="{DynamicResource ToolDivider}" />
+                <TextBlock Text="{Binding StatusMessage}" ToolTip="{Binding StatusMessage}"
+                           Margin="0,0,12,0" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                           AutomationProperties.LiveSetting="Polite" Foreground="{StaticResource TextSecondary}" />
+            </DockPanel>
+        </Border>
         <!-- 6b：录制已迁入右栏停靠视图（record），底部 Expander 删除。
              唯一宿主避免两个 RecordView 同时存在、各自绑定同一 VM。 -->
         <!-- Task 10：主内容区 = 同一棵停靠树（主区域 + 右栏实时面板）。左右两个宿主
@@ -328,10 +345,60 @@
              全部移除；右栏宽度改由停靠树的分隔比例承载（旧值见 LegacyLayoutMigration）。
              停靠树里的视图仍由控制器在首次激活时懒创建（工厂不幂等，绝不直接调用工厂）。 -->
         <avalonDock:DockingManager x:Name="MainDock"
-                                   AllowFloatingWindows="True">
+                                   AllowFloatingWindows="True" Margin="6" Background="{StaticResource Surface}">
+            <avalonDock:DockingManager.Resources>
+                <Style TargetType="avalonDock:LayoutAnchorableTabItem">
+                    <Setter Property="Background" Value="{StaticResource CanvasBg}" />
+                    <Setter Property="BorderBrush" Value="Transparent" />
+                    <Setter Property="BorderThickness" Value="0,0,0,2" />
+                    <Style.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter Property="Background" Value="{StaticResource RowHover}" />
+                        </Trigger>
+                        <DataTrigger Binding="{Binding Model.IsSelected, RelativeSource={RelativeSource Self}}" Value="True">
+                            <Setter Property="Background" Value="{StaticResource Surface}" />
+                            <Setter Property="BorderBrush" Value="{StaticResource Accent}" />
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </avalonDock:DockingManager.Resources>
             <avalonDock:DockingManager.Theme>
                 <avalonDock:GenericTheme />
             </avalonDock:DockingManager.Theme>
+            <avalonDock:DockingManager.AnchorablePaneControlStyle>
+                <!-- 继承停靠库的窗格与标题模板，标签保留双向选中、禁用和原生拖放。 -->
+                <Style TargetType="avalonDock:LayoutAnchorablePaneControl"
+                       BasedOn="{StaticResource AnchorablePaneControlStyle}">
+                    <Setter Property="BorderBrush" Value="{StaticResource Border}" />
+                    <Setter Property="BorderThickness" Value="1" />
+                    <Setter Property="Padding" Value="1" />
+                    <Setter Property="ItemContainerStyle">
+                        <Setter.Value>
+                            <Style TargetType="TabItem">
+                                <Setter Property="IsSelected" Value="{Binding IsSelected, Mode=TwoWay}" />
+                                <Setter Property="IsEnabled" Value="{Binding IsEnabled}" />
+                                <Setter Property="ToolTip" Value="{Binding Title}" />
+                                <Setter Property="Template">
+                                    <Setter.Value>
+                                        <ControlTemplate TargetType="TabItem">
+                                            <ContentPresenter ContentSource="Header" SnapsToDevicePixels="True" />
+                                        </ControlTemplate>
+                                    </Setter.Value>
+                                </Setter>
+                            </Style>
+                        </Setter.Value>
+                    </Setter>
+                </Style>
+            </avalonDock:DockingManager.AnchorablePaneControlStyle>
+            <avalonDock:DockingManager.AnchorableTitleTemplate>
+                <DataTemplate>
+                    <StackPanel Orientation="Horizontal" Margin="6,4">
+                        <Border Width="3" Height="13" CornerRadius="1" Background="{StaticResource Accent}" />
+                        <TextBlock Text="{Binding Title}" Foreground="{StaticResource ShellInk}"
+                                   FontSize="13" FontWeight="SemiBold" Margin="7,0,0,0" />
+                    </StackPanel>
+                </DataTemplate>
+            </avalonDock:DockingManager.AnchorableTitleTemplate>
             <!-- 标签条标题模板：GenericTheme 用它渲染每个 anchorable 的标签头
                  （不是 AnchorableTitleTemplate——那是浮动窗标题）。与原主 TabControl 的
                  ItemTemplate 对等：标题 + 未保存圆点。
@@ -340,8 +407,20 @@
                  **不依赖视图是否已创建**（恢复草稿的脚本在首次激活前也要显示圆点）。 -->
             <avalonDock:DockingManager.AnchorableHeaderTemplate>
                 <DataTemplate>
-                    <StackPanel Orientation="Horizontal" Margin="4,2">
-                        <TextBlock Text="{Binding Title}" />
+                    <StackPanel Orientation="Horizontal" Margin="5,5">
+                        <TextBlock Text="{Binding Title}" ToolTip="{Binding Title}" FontSize="12" TextTrimming="CharacterEllipsis">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="Foreground" Value="{StaticResource GridHeading}" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsSelected}" Value="True">
+                                            <Setter Property="Foreground" Value="{StaticResource Accent}" />
+                                            <Setter Property="FontWeight" Value="SemiBold" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
                         <TextBlock Text="●"
                                    Margin="3,0,0,0"
                                    FontSize="10"

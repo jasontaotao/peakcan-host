@@ -18,14 +18,19 @@
     -->
     <Grid Background="{x:Null}">
         <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center"
-                    MaxWidth="440" Margin="24,16">
+                    MaxWidth="440" Margin="12,10">
+            <Path Data="{Binding Illustration, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                  Visibility="{Binding Illustration, RelativeSource={RelativeSource AncestorType=UserControl},
+                                       Converter={StaticResource NullToVisibilityConverter}}"
+                  Stroke="{DynamicResource Accent}" StrokeThickness="2" StrokeLineJoin="Round"
+                  HorizontalAlignment="Center" Margin="0,0,0,14" />
             <TextBlock Text="{Binding Title, RelativeSource={RelativeSource AncestorType=UserControl}}"
                        FontSize="14" FontWeight="SemiBold"
-                       Foreground="{DynamicResource TextSecondary}"
+                       Foreground="{DynamicResource ShellInk}"
                        TextAlignment="Center" TextWrapping="Wrap" />
             <TextBlock Text="{Binding Description, RelativeSource={RelativeSource AncestorType=UserControl}}"
                        FontSize="12"
-                       Foreground="{DynamicResource TextDisabled}"
+                       Foreground="{DynamicResource TextSecondary}"
                        Margin="0,6,0,0"
                        TextAlignment="Center" TextWrapping="Wrap" />
             <Button Content="{Binding ActionText, RelativeSource={RelativeSource AncestorType=UserControl}}"
@@ -34,40 +39,7 @@
                                          Converter={StaticResource NullToVisibilityConverter}}"
                     HorizontalAlignment="Center"
                     Margin="0,12,0,0" Padding="14,4" MinWidth="88"
-                    Cursor="Hand">
-                <Button.Style>
-                    <Style TargetType="Button">
-                        <Setter Property="Background" Value="{DynamicResource Accent}" />
-                        <Setter Property="Foreground" Value="{DynamicResource TextOnAccent}" />
-                        <Setter Property="BorderThickness" Value="0" />
-                        <Setter Property="Template">
-                            <Setter.Value>
-                                <ControlTemplate TargetType="Button">
-                                    <Border x:Name="Bd"
-                                            Background="{TemplateBinding Background}"
-                                            CornerRadius="3">
-                                        <ContentPresenter Margin="{TemplateBinding Padding}"
-                                                          HorizontalAlignment="Center"
-                                                          VerticalAlignment="Center" />
-                                    </Border>
-                                    <ControlTemplate.Triggers>
-                                        <Trigger Property="IsMouseOver" Value="True">
-                                            <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentHover}" />
-                                        </Trigger>
-                                        <Trigger Property="IsPressed" Value="True">
-                                            <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentPressed}" />
-                                        </Trigger>
-                                        <Trigger Property="IsEnabled" Value="False">
-                                            <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Border}" />
-                                            <Setter Property="Foreground" Value="{DynamicResource TextDisabled}" />
-                                        </Trigger>
-                                    </ControlTemplate.Triggers>
-                                </ControlTemplate>
-                            </Setter.Value>
-                        </Setter>
-                    </Style>
-                </Button.Style>
-            </Button>
+                    Style="{DynamicResource PrimaryAction}" />
         </StackPanel>
     </Grid>
 </UserControl>
