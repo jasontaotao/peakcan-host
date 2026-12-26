@@ -179,6 +179,73 @@ public sealed class HilFailureReviewViewTests
         });
     }
 
+    [Fact]
+    public void Wave_panel_compares_the_selected_frame_and_returns_without_losing_the_selection()
+    {
+        WorkspaceFileOffscreenTests.RunSta(() =>
+        {
+            using var fixture = new HilWaveComparisonTests();
+            using var host = fixture.OpenReview();
+            var view = new HilFailureReviewView { DataContext = host, FontSize = 13 };
+            view.Background = (Brush)view.FindResource("Surface");
+            var window = new Window { Content = view, Width = 816, Height = 540, WindowStyle = WindowStyle.None,
+                Left = -32000, Top = -32000, ShowInTaskbar = false, ShowActivated = false };
+            try
+            {
+                window.Show();
+                WorkspaceFileOffscreenTests.PumpForTest();
+                view.CompareWaves.IsEnabled.Should().BeFalse();
+                view.FailureFrames.SelectedIndex = 0;
+                WorkspaceFileOffscreenTests.PumpForTest();
+                view.CompareWaves.IsEnabled.Should().BeTrue();
+                view.CompareWaves.Command.Execute(null);
+                var review = host.Review!;
+                WaitFor(review.CompareWavesCommand.ExecutionTask!);
+                var waves = review.WaveComparison!;
+                var plot = Find<HilWavePlot>(view).Single();
+                plot.Chart.Should().NotBeNull(waves.Status);
+                plot.Chart!.Result.Differences.Should().HaveCount(2);
+                plot.ActualHeight.Should().BeGreaterThan(160);
+                view.FailureFrames.IsVisible.Should().BeFalse();
+                view.WaveSignal.SelectedItem.Should().Be("Speed");
+                view.WaveAlignment.SelectedIndex.Should().Be(0);
+                Find<Button>(view).Single(b => b.Command == waves.NextDifferenceCommand).Command.Execute(null);
+                WorkspaceFileOffscreenTests.PumpForTest();
+                waves.FocusText.Should().StartWith("1/2");
+                view.WaveTolerance.Text = "12";
+                WorkspaceFileOffscreenTests.PumpForTest();
+                plot.Chart.Should().BeNull();
+                Find<Button>(view).Single(b => b.Command == waves.ApplyCommand).Command.Execute(null);
+                WaitFor(waves.ApplyCommand.ExecutionTask!);
+                plot.Chart!.Result.Differences.Should().BeEmpty();
+                view.WaveSignal.SelectedItem = "State";
+                view.WaveAlignment.SelectedIndex = 1;
+                view.WaveOffset.Text = "-1.234";
+                WorkspaceFileOffscreenTests.PumpForTest();
+                view.WaveTolerance.Text.Should().Be("0");
+                Find<Button>(view).Single(b => b.Command == waves.ApplyCommand).Command.Execute(null);
+                WaitFor(waves.ApplyCommand.ExecutionTask!);
+                plot.Chart!.Result.BaselineShiftUs.Should().Be(4766);
+                plot.Chart.Result.MaxDelta.Should().Be(0);
+                Find<Button>(view).Single(b => b.Command == review.CloseWavesCommand).Command.Execute(null);
+                WorkspaceFileOffscreenTests.PumpForTest();
+                view.WavePanel.IsVisible.Should().BeFalse();
+                view.FailureFrames.IsVisible.Should().BeTrue();
+                view.FailureFrames.SelectedIndex.Should().Be(0);
+                view.LocateFrame.IsEnabled.Should().BeTrue();
+            }
+            finally { window.Close(); }
+        });
+
+        static void WaitFor(Task task)
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(10);
+            while (!task.IsCompleted && DateTime.UtcNow < deadline) WorkspaceFileOffscreenTests.PumpForTest();
+            WorkspaceFileOffscreenTests.PumpForTest();
+            task.IsCompletedSuccessfully.Should().BeTrue();
+        }
+    }
+
     private static IEnumerable<T> Find<T>(DependencyObject root) where T : DependencyObject
     {
         if (root is T current) yield return current;

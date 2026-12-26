@@ -11,7 +11,7 @@ public sealed partial class HilViewModel
     internal HilTraceNavigator? TraceNavigator { get; set; }
 
     partial void OnReviewChanging(HilFailureReviewViewModel? oldValue, HilFailureReviewViewModel? newValue)
-        => oldValue?.LocateFrameCommand.Cancel();
+        => oldValue?.CancelPending();
 
     [ObservableProperty, NotifyPropertyChangedFor(nameof(IsReviewOpen))]
     private HilFailureReviewViewModel? _review;

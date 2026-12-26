@@ -189,7 +189,8 @@ public partial class AppHostBuilder
                 sp.GetRequiredService<PeakCan.Host.App.Services.Trace.TraceSessionRegistry>(),
                 sp.GetRequiredService<PeakCan.Host.Analysis.Dbc.DbcService>(),
                 () => ((IViewPresenter)shell).TryPresent("traceviewer") ? shellVm.TraceViewer : null,
-                () => shellVm.TraceViewer?.IsLoading == true);
+                () => shellVm.TraceViewer?.IsLoading == true,
+                sp.GetRequiredService<PeakCan.Host.Core.Replay.ReplayOptions>());
             return shell;
         });
 

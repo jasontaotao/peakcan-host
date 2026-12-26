@@ -129,5 +129,5 @@ internal sealed record HilRunDetail(Guid Id, HilReviewInputs Inputs, HilReviewCa
         => new(Guid.NewGuid(), inputs, result.CaseResults.Select((c, index) =>
             new HilReviewCase(c.TestCaseId, c.TestCaseName, c.Passed, c.FailureReason,
                 c.StepResults.Select(s => HilReviewStep.Capture(s, request)).ToArray(),
-                !c.Passed && request.CaptureCaseLogs ? logs?.GetValueOrDefault(index) : null)).ToArray());
+                request.CaptureCaseLogs ? logs?.GetValueOrDefault(index) : null)).ToArray());
 }

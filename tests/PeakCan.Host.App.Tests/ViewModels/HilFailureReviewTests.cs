@@ -61,6 +61,26 @@ public sealed class HilFailureReviewTests : IDisposable
             .Returns(first, rest);
 
     [Fact]
+    public async Task Completed_pass_retains_its_actual_case_log_for_wave_comparison_after_restart()
+    {
+        WriteInputs();
+        var log = HilTraceNavigationTests.WriteLog(_folder.FullName, "0.023456 02 100x 2 200A fd");
+        var runner = Substitute.For<IHilRunnerService>();
+        runner.LastCaseLogs.Returns(new Dictionary<int, HilCaseLog> { [0] = log });
+        runner.LastCaseLogDirectory.Returns(_folder.FullName);
+        Queue(runner, RunResult(true));
+        using (var vm = NewVm(runner))
+        {
+            vm.CaptureCaseLogs = true;
+            await vm.RunAsync();
+        }
+        using var restarted = NewVm(runner);
+        var record = restarted.RunHistory.Single();
+        record.Passed.Should().BeTrue();
+        Store().ReadDetail(record)!.Cases.Single().Log.Should().BeEquivalentTo(log);
+    }
+
+    [Fact]
     public async Task Run_keeps_the_executed_case_log_across_restart_but_never_reuses_it_when_recording_is_off()
     {
         WriteInputs();

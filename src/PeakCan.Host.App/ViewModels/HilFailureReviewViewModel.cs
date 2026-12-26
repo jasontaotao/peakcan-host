@@ -46,12 +46,16 @@ public sealed partial class HilFailureReviewViewModel : ObservableObject
     private readonly string? _blocked;
     private readonly HilTraceNavigator? _navigator;
     private readonly string? _directory;
+    private readonly string? _baselineDirectory;
+    private HilReviewCase? _matchedCase;
+    private string? _waveIssue;
 
     internal HilFailureReviewViewModel(HilRunHistoryDto record, HilRunDetail? detail,
         HilRunHistoryDto? baseline, HilRunDetail? previous, StepNode? target, HilTraceNavigator? navigator = null)
     {
         _navigator = navigator;
         _directory = record.CaseLogDirectory;
+        _baselineDirectory = baseline?.CaseLogDirectory;
         _current = detail;
         _previous = previous;
         Source = $"{record.SuiteName}  ·  {record.Mode}  ·  {record.CompletedLocal:yyyy-MM-dd HH:mm:ss.fff}";
@@ -121,12 +125,13 @@ public sealed partial class HilFailureReviewViewModel : ObservableObject
     {
         LocateFrameCommand.Cancel();
         LocateFrameCommand.NotifyCanExecuteChanged();
+        UpdateWaveTarget();
         TraceHint = Selected?.Frames.Count is not > 0 ? "" :
             string.IsNullOrWhiteSpace(_directory) ? "没有用例日志。运行前请勾选「记录每 case 报文」。" :
             Selected.Test.Log is null ? "本条历史没有可核验的 ASC 记录。" :
             _navigator is null ? "Trace Viewer 暂不可用。" :
-            SelectedFrame is null ? "选中一帧，查看完整日志和信号曲线。" :
-            $"将切换主日志并清除原始帧筛选  ·  {Selected.Test.Log.FileName}";
+            SelectedFrame is null ? "选中一帧，定位原始报文或对比波形。" :
+            _waveIssue ?? $"对比上次通过的同名信号  ·  {Selected.Test.Log.FileName}";
     }
 
     private bool CanLocateFrame() => _navigator is not null && !string.IsNullOrWhiteSpace(_directory) &&
@@ -154,13 +159,57 @@ public sealed partial class HilFailureReviewViewModel : ObservableObject
         }
     }
 
+    [ObservableProperty] private HilWaveComparisonViewModel? _waveComparison;
+
+    public string WaveHint => _waveIssue ?? "对比上次通过时同一通道、同一报文的信号，并标记超差区间。";
+
+    private void UpdateWaveTarget()
+    {
+        CloseWaves();
+        _waveIssue = !CanLocateFrame() ? "请选择有用例日志的失败帧。" :
+            _matchedCase is null ? "当前步骤没有可比较的通过基线。" :
+            _matchedCase.Log is null || string.IsNullOrWhiteSpace(_baselineDirectory)
+                ? "上次通过没有可核验的 ASC。请在开启报文记录后保留一次完整通过结果。" : null;
+        OnPropertyChanged(nameof(WaveHint));
+        CompareWavesCommand.NotifyCanExecuteChanged();
+    }
+
+    private bool CanCompareWaves() => _waveIssue is null && CanLocateFrame() && _matchedCase?.Log is not null;
+
+    [RelayCommand(CanExecute = nameof(CanCompareWaves))]
+    private async Task CompareWavesAsync()
+    {
+        if (!CanCompareWaves()) return;
+        LocateFrameCommand.Cancel();
+        var failed = new HilTraceTarget(_directory!, Selected!.Test.Log!, SelectedFrame!, _current!.Inputs.Dbcs);
+        var passed = new HilTraceTarget(_baselineDirectory!, _matchedCase!.Log!, SelectedFrame!, _previous!.Inputs.Dbcs);
+        var vm = new HilWaveComparisonViewModel(_navigator!.WaveReader, failed, passed, Selected.Title, Baseline);
+        WaveComparison = vm;
+        await vm.ApplyCommand.ExecuteAsync(null);
+    }
+
+    [RelayCommand]
+    private void CloseWaves()
+    {
+        WaveComparison?.Cancel();
+        WaveComparison = null;
+    }
+
+    internal void CancelPending()
+    {
+        LocateFrameCommand.Cancel();
+        CloseWaves();
+    }
+
     partial void OnSelectedChanged(HilFailedStep? value)
     {
+        _matchedCase = null;
+        HilReviewStep? previous = null;
+        var issue = value is null ? null : Match(value, out previous);
         if (SelectedFrame is null) UpdateFrameTarget();
         else SelectedFrame = null;
         PreviousActual = PreviousExpected = PreviousDuration = "—";
         if (value is null) { Comparison = ""; return; }
-        var issue = Match(value, out var previous);
         if (issue is not null || previous is null)
         {
             Comparison = $"不可比较 · {issue}";
@@ -188,6 +237,7 @@ public sealed partial class HilFailureReviewViewModel : ObservableObject
             return "步骤路径、迭代或通道不能唯一匹配";
         if (candidates[0].Status != StepStatus.Passed) return "基线步骤未执行或未通过";
         if (candidates[0].Expected != step.Expected) return "两次步骤的期望值不同";
+        _matchedCase = cases[0];
         match = candidates[0];
         return null;
     }
