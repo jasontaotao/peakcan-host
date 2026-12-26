@@ -7,6 +7,16 @@ namespace PeakCan.Host.Core.HIL.Regression;
 internal readonly record struct HilStepPosition(int Index, string? Path, int? Iteration, TestCaseStepKind Kind,
     string? Label, string? Channel, string? Port)
 {
+    internal static ushort? ParseHandle(string? port)
+    {
+        if (string.IsNullOrEmpty(port)) return null;
+        if (port.StartsWith("USB", StringComparison.OrdinalIgnoreCase))
+            return int.TryParse(port.AsSpan(3), NumberStyles.None, CultureInfo.InvariantCulture, out var number)
+                && number is >= 1 and <= 16 ? (ushort)(0x50 + number) : null;
+        var hex = port.StartsWith("0x", StringComparison.OrdinalIgnoreCase) ? port.AsSpan(2) : port.AsSpan();
+        return ushort.TryParse(hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var handle) ? handle : null;
+    }
+
     internal bool IsContainerOf(HilStepPosition next) =>
         Kind is TestCaseStepKind.If or TestCaseStepKind.Repeat or TestCaseStepKind.Loop
         && next.Index == Index && next.Path is { } path &&

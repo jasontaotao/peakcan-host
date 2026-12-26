@@ -8,7 +8,9 @@ param(
     [string] $Repeat = '1',
     [string] $Cli = 'peakcan-hil',
     [string[]] $HistorySnapshots = @(),
-    [switch] $CaptureCaseLogs
+    [switch] $CaptureCaseLogs,
+    [switch] $Evidence,
+    [switch] $IncludeFrameData
 )
 
 $ErrorActionPreference = 'Stop'
@@ -23,9 +25,12 @@ try {
         throw '传入常规 HIL 参数。脚本负责设置 --format、--output、--snapshot 和 --repeat。'
     }
 
-    if ($GateArguments | Where-Object { $_ -in '--baseline', '--target', '--output', '--diagnosis-dir', '--history' }) {
-        throw '脚本管理准入输入和输出路径。通过 -HistorySnapshots 传入历史目标快照。'
+    if ($GateArguments | Where-Object { $_ -in '--baseline', '--target', '--output', '--diagnosis-dir', '--history', '--evidence', '--include-frame-data' }) {
+        throw '脚本管理准入路径和证据选项。请用 -HistorySnapshots、-Evidence 和 -IncludeFrameData。'
     }
+    if ($IncludeFrameData -and -not $Evidence) { throw '-IncludeFrameData 需要同时指定 -Evidence。' }
+    if ($Evidence) { $GateArguments += '--evidence' }
+    if ($IncludeFrameData) { $GateArguments += '--include-frame-data' }
     if ($HistorySnapshots.Count -gt 20) { throw '最多支持 20 份历史快照。' }
     $historyArguments = foreach ($historyPath in $HistorySnapshots) {
         if (-not (Test-Path -LiteralPath $historyPath -PathType Leaf)) {
@@ -40,7 +45,9 @@ try {
     $report = Join-Path $OutputDirectory 'regression.json'
     $diagnosis = Join-Path $OutputDirectory 'diagnosis.json'
     $html = Join-Path $OutputDirectory 'diagnosis.html'
-    foreach ($path in $snapshot, $junit, $report, $diagnosis, $html) {
+    $outputs = @($report, $diagnosis, $html)
+    if ($Evidence) { $outputs += Join-Path $OutputDirectory 'diagnosis.zip' }
+    foreach ($path in (@($snapshot, $junit) + $outputs)) {
         if (Test-Path -LiteralPath $path) { throw "结果已存在，请为本轮运行指定新目录 $OutputDirectory" }
     }
     if (-not (Test-Path -LiteralPath $OutputDirectory -PathType Container)) {
@@ -55,7 +62,7 @@ try {
     & $Cli regression --baseline $Baseline --target $snapshot --output $report --diagnosis-dir $OutputDirectory @historyArguments @GateArguments
     $gateExit = $LASTEXITCODE
     if ($gateExit -notin 0, 1) { exit 2 }
-    foreach ($path in $report, $diagnosis, $html) {
+    foreach ($path in $outputs) {
         if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { exit 2 }
     }
     exit $gateExit

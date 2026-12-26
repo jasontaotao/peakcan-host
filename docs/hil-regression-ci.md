@@ -97,6 +97,42 @@ exit $gate
 
 **证据范围**　快照可识别失败、偶发失败、单轮性能退化、多轮持续退化和未过半的耗时波动。无法仅凭快照确认具体超时原因或接收间隔增长，需结合桌面端的[批量回归诊断](#批量回归诊断)核对原始记录。历史快照可能含测量值，应限制归档访问权限。参数、历史验证或报告写入出错时返回 2，不采用该目录内的报告。
 
+## 自动生成 CI 证据包
+
+在流水线脚本上加 `-Evidence`，准入通过或拦截时都会在诊断目录生成 `diagnosis.zip`。单独下载这一个文件，在「HIL → 历史 → 导入 CI 诊断」或「导入证据包」打开即可。无需解压、关联本机历史或复制原始日志。导入后可按趋势、用例、步骤和轮次筛选，查看失败时的相关帧和耗时异常的报文间隔，返回列表后保留选择。
+
+下面的示例同时开启原始日志采集和证据打包。沿用前文的虚拟 ECU 变量。
+
+```powershell
+$results = "artifacts/hil-$(New-Guid)"
+& ./scripts/Invoke-HilRegression.ps1 -Cli $cli -Baseline $baseline -OutputDirectory $results `
+    -RunArguments $targetRun -Repeat 3 -CaptureCaseLogs -Evidence
+exit $LASTEXITCODE
+```
+
+| 脚本参数 | 对应 CLI 参数 | 作用 |
+|---|---|---|
+| `-CaptureCaseLogs` | 常规运行的 `--capture-case-logs` | 在 CI 机器上录制每个用例的原始 ASC，包含通过的用例。默认关闭 |
+| `-Evidence` | `regression` 的 `--evidence`，配合 `--diagnosis-dir` | 从已有快照和配套日志提取命中与对照，默认隐藏报文字节。单独开启不会启动录制 |
+| `-IncludeFrameData` | `regression` 的 `--include-frame-data` | 要求已启用证据打包。仅为包内选中的帧附加原始 HEX，分享前请复核 |
+
+已有快照可以离线打包，无需重新运行套件。基线和目标如有日志，应保留各自的 `<快照文件名>.logs` 目录。输出请用新目录。
+
+```powershell
+$folder = "artifacts/evidence-$(New-Guid)"
+& $cli regression --baseline $baseline --target "$results/target.snapshot.json" `
+    --output "$folder/regression.json" --diagnosis-dir $folder --evidence
+exit $LASTEXITCODE
+```
+
+**证据如何选择**
+
+- 失败步骤按端口、微秒时间、标识符、帧格式和内容摘要匹配当时记录的最近至多 50 帧。界面显示实际核对的帧数。只有用例级失败时，不推断失败步骤或耗时。
+- 耗时命中只提取该步骤的接收窗口，排除发送、远程帧和错误帧。每侧最多 50,000 帧。缺少日志或边界不唯一时保留命中耗时，禁用该轮报文分析。恢复和待核对项只展示诊断结果。
+- 对照优先使用同一目标批次中更早、整轮通过且该项未命中的轮次，也可使用输入指纹一致的通过基线。核对步骤位置和期望值，耗时对比还需同一端口的有效窗口。失败对照保留通过步骤耗时，耗时对照保留对应报文窗口。历史批次仅用于趋势。
+- ZIP 内含 `manifest.json`、`evidence.json` 和 `report.html`。桌面端只读取数据，校验摘要、准入结果、轮次、步骤与帧，不运行 HTML。压缩包上限 24 MiB，证据 JSON 上限 12 MiB，HTML 上限 8 MiB。已有同名包、索引与快照不符、选中 ASC 损坏或超限时退出 2，不采用旧报告。
+- ZIP 省略整份快照、ASC、DBC、运行路径、期望值、实测原文和失败消息。即使隐藏 HEX，标识符、时间、版本和步骤标签仍可能敏感。只需离线复盘时，流水线只归档 `diagnosis.zip` 即可。若要在 Trace Viewer 定位原始帧，请保留并使用下文的 JSON、目标快照与配套日志。
+
 ## 在桌面端复盘 CI 诊断
 
 1. 进入「HIL → 历史 → 导入 CI 诊断」，选择 `diagnosis.json`。单独这一份文件即可离线查阅。导入不会运行测试、连接设备或写入历史。
@@ -119,7 +155,7 @@ exit $LASTEXITCODE
 
 | 文件 | 用途 |
 |---|---|
-| `diagnosis.json` | 桌面端导入入口。单轮和多轮共用诊断格式，不接受 `regression.json`、HTML 或证据 ZIP |
+| `diagnosis.json` | 单轮和多轮共用的诊断报告。也可直接打开独立的 `diagnosis.zip`。不接受 `regression.json` 或 HTML |
 | `target.snapshot.json` | 目标运行与步骤。保留原始字节，重新格式化也会导致日志索引校验失败 |
 | `target.snapshot.json.logs/index.json` | 快照摘要、每轮用例的 ASC 校验值、通道映射、步骤时间边界、失败帧摘要和超时标记 |
 | `target.snapshot.json.logs/*.asc` | 原始报文。文件按用例序号和运行 ID 命名，保留原名及目录结构 |

@@ -1,5 +1,6 @@
 using System.IO;
 using PeakCan.HIL.Core.HIL;
+using PeakCan.Host.Core.HIL;
 using PeakCan.Host.Core.HIL.Regression;
 using PeakCan.Host.Core.Replay;
 

@@ -22,6 +22,7 @@
                     Command="{Binding DataContext.CloseCiCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"/>
             <Button x:Name="LinkTarget" DockPanel.Dock="Right" Content="关联目标快照…" Padding="12,4" MinHeight="30"
                     VerticalAlignment="Center" Command="{Binding LinkCommand}"
+                    Visibility="{Binding CanLink, Converter={StaticResource BoolToVis}}"
                     ToolTip="选择本次 target.snapshot.json，核对本机历史或配套 .logs 文件夹中的报文索引。"/>
             <StackPanel Margin="14,0">
                 <TextBlock Text="CI 回归诊断" FontSize="16" FontWeight="SemiBold"/>

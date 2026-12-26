@@ -1,56 +1,10 @@
 using System.IO;
-using System.Security.Cryptography;
 using PeakCan.HIL.Core;
 using PeakCan.Host.App.Services.Trace;
 using PeakCan.Host.Core.HIL;
 using PeakCan.Host.Core.Replay;
 
 namespace PeakCan.Host.App.Services.HilHistory;
-
-/// <summary>报文定位、耗时分析和波形对比共用日志校验及端口映射。</summary>
-internal sealed record HilTraceFile(string Directory, HilCaseLog Log)
-{
-    private string LogPath()
-    {
-        var name = Log.FileName;
-        if (string.IsNullOrWhiteSpace(name) || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
-            !name.EndsWith(".asc", StringComparison.OrdinalIgnoreCase) ||
-            !Path.IsPathFullyQualified(Directory) || Path.GetPathRoot(Directory)?.Length != 3)
-            throw new InvalidDataException("用例日志路径无效，仅支持本地 ASC 文件。");
-        return Path.GetFullPath(Path.Combine(Directory, name));
-    }
-
-    internal async Task<FileStream> OpenVerifiedAsync(ReplayOptions limits, CancellationToken ct)
-    {
-        // 只读锁覆盖校验到解析结束，不能在两者之间换掉文件。
-        var stream = new FileStream(LogPath(), FileMode.Open, FileAccess.Read, FileShare.Read,
-            65536, FileOptions.Asynchronous | FileOptions.SequentialScan);
-        try
-        {
-            if (stream.Length > Math.Min(limits.MaxFileSizeBytes, TraceViewerService.MaxAscFileBytes))
-                throw new InvalidDataException("用例日志超过 ASC 文件大小限制。");
-            var hash = Convert.ToHexString(await SHA256.HashDataAsync(stream, ct).ConfigureAwait(false));
-            if (!string.Equals(hash, Log.Sha256, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException("ASC 内容与运行时不一致，已停止读取。");
-            stream.Position = 0;
-            return stream;
-        }
-        catch
-        {
-            await stream.DisposeAsync().ConfigureAwait(false);
-            throw;
-        }
-    }
-
-    internal ushort RequireChannel(ushort handle)
-    {
-        if (Log.Channels is null || !Log.Channels.TryGetValue(handle, out var channel))
-            throw new InvalidDataException("用例日志中没有该端口的记录。");
-        if (Log.Channels.Values.Count(n => n == channel) != 1)
-            throw new InvalidDataException("多个端口写入同一 ASC 通道，无法唯一定位。");
-        return channel;
-    }
-}
 
 internal sealed record HilTraceTarget(string Directory, HilCaseLog Log, HilReviewFrame Frame, HilReviewDbc[]? Dbcs)
 {

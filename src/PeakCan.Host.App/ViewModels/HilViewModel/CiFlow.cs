@@ -2,6 +2,7 @@ using System.IO;
 using System.Text.Json;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using PeakCan.Host.App.Services.HilHistory;
 using PeakCan.Host.Core.HIL.Regression;
 using PeakCan.Host.Core.Replay;
 
@@ -27,17 +28,27 @@ public sealed partial class HilViewModel
         if (!CanOpenHistoryTool() || Stability.IsInspecting || Stability.IsDiagnosisVisible) return;
         try
         {
-            var path = _fileDialog.ShowOpenDialog("CI 诊断报告 (diagnosis.json)|*.json");
+            var path = _fileDialog.ShowOpenDialog("CI 诊断 (diagnosis.zip, diagnosis.json)|*.zip;*.json");
             if (string.IsNullOrWhiteSpace(path) || ct.IsCancellationRequested) return;
             OpenEvidenceCommand.Cancel();
             EvidenceStatus = "正在校验 CI 诊断报告…";
-            var history = RunHistory.ToArray();
-            var panel = await Task.Run(() =>
+            HilCiViewModel panel;
+            if (path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
             {
-                using var file = File.OpenRead(path);
-                var report = HilCiDiagnosisFile.Read(file, ct);
-                return new HilCiViewModel(report, _fileDialog, history, _runHistoryStore, ReviewCiAsync);
-            }, ct);
+                if (await HilEvidenceFile.ReadPackageAsync(path, ct) is not HilCiDocument package)
+                    throw new InvalidDataException("请选择 diagnosis.zip。单项故障或耗时 ZIP 请从「导入证据包」打开。");
+                panel = await OpenCiPackageAsync(package, ct);
+            }
+            else
+            {
+                var history = RunHistory.ToArray();
+                panel = await Task.Run(() =>
+                {
+                    using var file = File.OpenRead(path);
+                    var report = HilCiDiagnosisFile.Read(file, ct);
+                    return new HilCiViewModel(report, _fileDialog, history, _runHistoryStore, ReviewCiAsync);
+                }, ct);
+            }
             if (ct.IsCancellationRequested || !CanOpenHistoryTool() || Stability.IsInspecting || Stability.IsDiagnosisVisible) return;
             EvidenceStatus = "";
             Ci = panel;
@@ -50,6 +61,9 @@ public sealed partial class HilViewModel
         }
     }
 
+    private Task<HilCiViewModel> OpenCiPackageAsync(HilCiDocument package, CancellationToken ct) =>
+        Task.Run(() => new HilCiViewModel(package.Report, _fileDialog, [], null, ReviewCiAsync, package), ct);
+
     [RelayCommand]
     private void CloseCi()
     {
@@ -60,6 +74,15 @@ public sealed partial class HilViewModel
     private async Task ReviewCiAsync(HilCiViewModel panel, CancellationToken ct)
     {
         if (!ReferenceEquals(Ci, panel) || panel.Selected is not { } item || !CanReviewHistory()) return;
+        if (panel.Package is { } package && panel.SelectedHit is { } hit)
+        {
+            var document = await Task.Run(() => package.Review(item.Data, hit.Number, item.Location, ct), ct);
+            ct.ThrowIfCancellationRequested();
+            if (_disposed || !ReferenceEquals(Ci, panel) || !CanReviewHistory() || Review is not null || Timing is not null) return;
+            if (document is HilTimingDocument elapsed) Timing = new HilTimingReviewViewModel(elapsed) { FromCi = true };
+            else if (document is HilEvidenceDocument failure) Review = new HilFailureReviewViewModel(failure);
+            return;
+        }
         var loaded = await panel.LoadAsync(TraceNavigator?.Limits ?? ReplayOptions.Default, ct);
         ct.ThrowIfCancellationRequested();
         if (_disposed || !ReferenceEquals(Ci, panel) || !CanReviewHistory() || Review is not null || Timing is not null) return;

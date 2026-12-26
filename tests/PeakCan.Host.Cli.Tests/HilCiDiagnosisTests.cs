@@ -1,4 +1,8 @@
 using System.Globalization;
+using System.IO.Compression;
+using System.Security.Cryptography;
+using PeakCan.HIL.Core;
+using PeakCan.Host.Core.HIL;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using PeakCan.Host.Core.HIL.Regression;
@@ -281,6 +285,157 @@ public sealed class HilCiDiagnosisTests : IDisposable
             File.Delete(ecu);
             File.Delete(suite);
         }
+    }
+
+    private string Zip => FilePath("diagnosis.zip");
+
+    private void Record(int round, bool duplicateEnd = false)
+    {
+        var runs = Read(Target)["Runs"]!.AsArray();
+        var folder = Directory.CreateDirectory(Target + ".logs");
+        var data = "0.000000 02 400 1 00\n0.001000 02 101 1 11\n0.002000 02 111 1 22\n" +
+            "0.002000 02 123 3 AB CD EF\n0.005000 02 101 1 44\n0.006000 02 500 1 FF\n";
+        if (duplicateEnd) data = data.Replace("0.006000", "0.005000", StringComparison.Ordinal);
+        var logs = runs.Select(_ => new HilCaseLog?[1]).ToArray();
+        var failures = runs.Select(_ => Array.Empty<HilCiFailure>()).ToArray();
+        for (var i = 0; i <= round; i++)
+        {
+            var name = $"case_0_{runs[i]!["Id"]!.GetValue<Guid>():N}.asc";
+            var path = Path.Combine(folder.FullName, name);
+            File.WriteAllText(path, data);
+            logs[i][0] = new(name, Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))), 100_000,
+                new Dictionary<ushort, ushort> { [0x51] = 2 })
+            {
+                Steps = new Dictionary<int, HilStepTiming> { [0] = new(0x51, 100_000, 105_000) }
+            };
+        }
+        failures[round] = [new(0, 1, true,
+            [HilCiFrameStamp.From(102_000, 0x51, 0x123, false, FrameFlags.None, [0xAB, 0xCD, 0xEF])])];
+        var capture = new HilCiCapture(1, Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(Target))), logs, failures);
+        using var stream = File.Create(Path.Combine(folder.FullName, HilCiCapture.IndexName));
+        capture.Write(stream);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Evidence_contains_only_verified_hits_and_earlier_pass_with_explicit_payload_policy(bool raw)
+    {
+        Write(Baseline, 1, [50, 10, 50]);
+        Write(Target, 2, [51, 10, 50], [79, -12, 50], [50, 10, 50]);
+        Record(1);
+        Assert.Equal(1, await Compare());
+        var gate = File.ReadAllText(Report);
+        Assert.False(File.Exists(Zip));
+        Assert.Equal(1, await Diagnose(raw ? ["--evidence", "--include-frame-data"] : ["--evidence"]));
+        Assert.Equal(gate, File.ReadAllText(Report));
+
+        using var archive = ZipFile.OpenRead(Zip);
+        Assert.Equal(3, archive.Entries.Count);
+        using var reader = new StreamReader(archive.GetEntry("evidence.json")!.Open());
+        var content = reader.ReadToEnd();
+        Assert.DoesNotContain("private-", content);
+        Assert.DoesNotContain(".asc", content);
+        Assert.DoesNotContain("Motor", content);
+        Assert.Equal(raw, content.Contains("AB CD EF", StringComparison.Ordinal));
+        var proof = HilCiEvidence.Read(System.Text.Encoding.UTF8.GetBytes(content), default);
+        var ids = proof.Diagnosis.Periods[^1].RunIds;
+        Assert.Equal(4, proof.Steps.Length);
+        var hits = proof.Steps.Where(s => s.Run == ids[1]).ToArray();
+        Assert.Equal(2, hits.Length);
+        Assert.All(hits, s => Assert.Equal(ids[0], s.Reference));
+        var failure = hits.Single(s => s.Failure is not null);
+        Assert.True(failure.Failure!.Timeout);
+        Assert.Equal(0x123u, Assert.Single(failure.Frames).Id);
+        var timing = hits.Single(s => s.Window is not null);
+        Assert.Equal(new uint[] { 0x101, 0x111, 0x123, 0x101 }, timing.Frames.Select(f => f.Id));
+        Assert.All(proof.Steps.SelectMany(s => s.Frames), f => Assert.Equal(raw, f.Hex is not null));
+        Assert.DoesNotContain(proof.Steps, s => s.Run == ids[2]);
+    }
+
+    [Theory]
+    [InlineData("index")]
+    [InlineData("asc")]
+    [InlineData("collision")]
+    [InlineData("logs")]
+    public async Task Invalid_evidence_never_replaces_gate_or_leaves_published_diagnostics(string problem)
+    {
+        Write(Baseline, 1, [50, 10]);
+        Write(Target, 2, [51, 10], [79, -12]);
+        Record(1);
+        var logs = Target + ".logs";
+        if (problem == "index") File.AppendAllText(Target, " ");
+        if (problem == "asc")
+            foreach (var file in Directory.GetFiles(logs, "*.asc")) File.AppendAllText(file, "\n");
+        if (problem == "collision") File.WriteAllText(Zip, "keep");
+        File.WriteAllText(Report, "kept gate");
+        if (problem == "logs")
+        {
+            var path = Path.Combine(logs, "index.json");
+            var saved = File.ReadAllText(path);
+            Assert.Equal(2, await Program.Main(["regression", "--baseline", Baseline, "--target", Target,
+                "--output", path, "--diagnosis-dir", _folder.FullName, "--evidence"]));
+            Assert.Equal(saved, File.ReadAllText(path));
+        }
+        else Assert.Equal(2, await Diagnose("--evidence"));
+        Assert.Equal("kept gate", File.ReadAllText(Report));
+        Assert.False(File.Exists(Json));
+        Assert.False(File.Exists(Html));
+        if (problem == "collision") Assert.Equal("keep", File.ReadAllText(Zip));
+        else Assert.False(File.Exists(Zip));
+    }
+
+    [Fact]
+    public async Task Evidence_requires_explicit_paths_and_allows_a_pass_with_no_hits()
+    {
+        Write(Baseline, 1, [50]);
+        Write(Target, 2, [50]);
+        Assert.Equal(2, await Compare("--evidence"));
+        Assert.Equal(2, await Diagnose("--include-frame-data"));
+        Assert.Equal(2, await Diagnose("--evidence", "--evidence"));
+        Assert.Equal(2, await Program.Main(["regression", "--baseline", Baseline, "--target", Target,
+            "--output", Zip, "--diagnosis-dir", _folder.FullName, "--evidence"]));
+        Assert.False(File.Exists(Zip));
+        Assert.Equal(0, await Diagnose("--evidence"));
+        Assert.True(File.Exists(Zip));
+    }
+
+    [Fact]
+    public async Task Ambiguous_window_drops_only_unverifiable_timing_frames_and_its_unused_reference()
+    {
+        Write(Baseline, 1, [50, 10]);
+        Write(Target, 2, [50, 10], [75, -12]);
+        Record(1, duplicateEnd: true);
+        Assert.Equal(1, await Diagnose("--evidence"));
+        using var zip = File.OpenRead(Zip);
+        var proof = HilCiEvidence.Read(HilEvidenceZip.Read(zip, default).Json, default);
+        var timing = Assert.Single(proof.Steps, s => s.Key.Step?.Index == 0);
+        Assert.Null(timing.Window);
+        Assert.Null(timing.Reference);
+        Assert.Empty(timing.Frames);
+        Assert.Single(proof.Steps.SelectMany(s => s.Frames));
+    }
+
+    [Fact]
+    public async Task A_single_failure_can_use_the_baseline_without_logs_but_never_across_changed_inputs()
+    {
+        Write(Baseline, 1, [50]);
+        Write(Target, 2, [-59]);
+        Assert.Equal(1, await Diagnose("--evidence"));
+        using var zip = File.OpenRead(Zip);
+        var proof = HilCiEvidence.Read(HilEvidenceZip.Read(zip, default).Json, default);
+        var hit = proof.Find(proof.Diagnosis.Findings.Single(), 1);
+        Assert.Empty(hit.Frames);
+        Assert.Equal(50, proof.Prior(hit)!.ElapsedMs);
+
+        var other = Read(Target);
+        other["Snapshot"]!["Fingerprint"] = new string('D', 64);
+        File.WriteAllText(Target, other.ToJsonString());
+        var path = FilePath("changed");
+        Assert.Equal(1, await Compare("--diagnosis-dir", path, "--allow-input-changes", "--evidence"));
+        using var changed = File.OpenRead(Path.Combine(path, "diagnosis.zip"));
+        var different = HilCiEvidence.Read(HilEvidenceZip.Read(changed, default).Json, default);
+        Assert.Null(Assert.Single(different.Steps).Reference);
     }
 
     public void Dispose() => _folder.Delete(recursive: true);

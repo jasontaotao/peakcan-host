@@ -1,5 +1,4 @@
 using System.IO;
-using System.Security.Cryptography;
 using PeakCan.HIL.Core.HIL;
 using PeakCan.Host.Core.HIL;
 using PeakCan.Host.Core.HIL.Regression;
@@ -30,9 +29,7 @@ internal sealed class HilCiSource
         HilRunHistoryStore? store, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        path = Path.GetFullPath(path);
-        using var file = File.OpenRead(path);
-        var batch = HilRegressionBatch.Read(file);
+        var (batch, folder, capture) = HilCiInput.Load(path, withLogs: true);
         var target = report.Periods[^1];
         if (batch.Scope != report.Scope || batch.Version != target.Version || batch.Fingerprint != report.TargetFingerprint ||
             batch.Runs[^1].CompletedUtc != target.CompletedUtc || !batch.Runs.Select(r => r.Id).SequenceEqual(target.RunIds) ||
@@ -47,19 +44,6 @@ internal sealed class HilCiSource
             var candidates = history.Where(r => r.DetailId == run.Id).Take(2).ToArray();
             if (candidates.Length == 1 && HilRunHistoryStore.MatchesRun(candidates[0], batch.Scope, run))
                 local[i] = candidates[0];
-        }
-        var folder = path + ".logs";
-        HilCiCapture? capture = null;
-        if (Directory.Exists(folder))
-        {
-            if (Path.GetPathRoot(folder)?.Length != 3 || File.GetAttributes(folder).HasFlag(FileAttributes.ReparsePoint))
-                throw new InvalidDataException("请选择本地快照和原始日志目录。");
-            var indexPath = Path.Combine(folder, HilCiCapture.IndexName);
-            if (File.GetAttributes(indexPath).HasFlag(FileAttributes.ReparsePoint))
-                throw new InvalidDataException("报文索引不能是链接。");
-            file.Position = 0;
-            using var index = File.OpenRead(indexPath);
-            capture = HilCiCapture.Read(index, batch, Convert.ToHexString(SHA256.HashData(file)));
         }
         return new(batch, capture, folder, local, store);
     }
@@ -156,12 +140,7 @@ internal sealed class HilCiSource
         if (_capture is null) return null;
         var caseIndex = Array.FindIndex(run.Cases, test => test.Id == caseId);
         if (_capture.Runs[i][caseIndex] is { } selectedLog)
-        {
-            var path = Path.Combine(_folder, selectedLog.FileName);
-            if (File.GetAttributes(_folder).HasFlag(FileAttributes.ReparsePoint) ||
-                new FileInfo(path).LinkTarget is not null)
-                throw new InvalidDataException("请使用原始 ASC 文件和目录，不能通过链接读取。");
-        }
+            HilCiInput.CheckLog(_folder, selectedLog);
         var cases = run.Cases.Select((c, j) => new HilReviewCase(c.Id, c.Name, c.Passed, null, c.Steps.Select(step =>
         {
             var p = step.Position;
@@ -183,29 +162,13 @@ internal sealed class HilCiSource
         var step = test.Steps[stepIndex];
         var failure = _capture!.Failures[i].Single(f => f.Case == testIndex && f.Step == stepIndex);
         var file = new HilTraceFile(_folder, test.Log!);
-        var port = HilReviewStep.ParseHandle(step.Port);
-        var recent = failure.Recent.Where(f => port is null || f.Handle == port).ToArray();
-        var channels = recent.Select(f => f.Handle).Distinct().ToDictionary(file.RequireChannel);
-        var stamps = recent.ToHashSet();
-        var times = recent.Select(s => s.Us).ToHashSet();
-        var found = new Dictionary<HilCiFrameStamp, HilReviewFrame>();
-        await HilTimingWindowReader.VisitAsync(file, limits, channels.ContainsKey, (frame, us) =>
-        {
-            if (!times.Contains(us)) return;
-            var handle = channels[frame.Channel];
-            var key = HilCiFrameStamp.From(us, handle, frame.Id, frame.IsExtended, frame.Flags, frame.Data);
-            if (!stamps.Contains(key)) return;
-            if (!found.TryAdd(key, new(0, us, handle, frame.Id, frame.IsExtended, frame.Flags.ToString(),
-                BitConverter.ToString(frame.Data).Replace('-', ' '))))
-                throw new InvalidDataException("同一时刻存在多条相同的候选帧，无法唯一定位。");
-        }, ct).ConfigureAwait(false);
-        if (stamps.Count != recent.Length) throw new InvalidDataException("失败帧记录有重复，无法唯一定位。");
-        var frames = recent.Where(found.ContainsKey).Select((key, n) => found[key] with { Number = n + 1 }).ToArray();
+        var match = new HilCiFailureMatch(failure, step.Port);
+        await file.ScanAsync(match.Windows(file, payloads: true), limits, ct).ConfigureAwait(false);
+        var frames = match.Frames().Select((f, n) =>
+            new HilReviewFrame(n + 1, f.Us, f.Handle, f.Id, f.Extended, f.Flags.ToString(), f.Hex!)).ToArray();
         test.Steps[stepIndex] = step with
         {
-            Frames = frames, FramesExcluded = recent.Length < failure.Recent.Length,
-            Message = (failure.Timeout ? "CI 记录确认超时" : "CI 快照未附失败消息") +
-                $" · 本用例 ASC 已核对 {frames.Length}/{recent.Length} 帧"
+            Frames = frames, FramesExcluded = match.Info.Excluded, Message = match.Info.Describe(frames.Length)
         };
     }
 }

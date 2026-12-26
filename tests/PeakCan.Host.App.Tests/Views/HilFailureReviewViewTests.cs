@@ -766,13 +766,16 @@ public sealed class HilFailureReviewViewTests
         });
     }
 
-    [Fact]
-    public void Ci_report_links_a_snapshot_opens_the_hit_and_returns_to_the_same_list()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Ci_report_opens_the_hit_and_returns_to_the_same_list(bool package)
     {
         WorkspaceFileOffscreenTests.RunSta(() =>
         {
             using var fixture = new HilCiReviewTests();
-            using var host = fixture.Host();
+            using var host = fixture.Host(local: !package);
+            if (package) WaitFor(fixture.WritePackageAsync());
             var resources = Application.Current!.Resources;
             resources["EmptyStringToVisibilityConverter"] = new PeakCan.Host.App.Composition.Converters.EmptyStringToVisibilityConverter();
             resources["BoolToVis"] = new PeakCan.Host.App.Composition.Converters.BooleanToVisibilityConverter();
@@ -802,9 +805,13 @@ public sealed class HilFailureReviewViewTests
                 ci.Findings.Items.Count.Should().Be(2);
                 ci.Findings.ActualHeight.Should().BeGreaterThan(140);
                 ci.Findings.Columns.Sum(c => c.ActualWidth).Should().BeLessThanOrEqualTo(ci.Findings.ActualWidth);
-                ci.ReviewHit.IsEnabled.Should().BeFalse();
-                ci.LinkTarget.Command.Execute(null);
-                WaitFor(panel.LinkCommand.ExecutionTask!);
+                ci.LinkTarget.IsVisible.Should().Be(!package);
+                ci.ReviewHit.IsEnabled.Should().Be(package);
+                if (!package)
+                {
+                    ci.LinkTarget.Command.Execute(null);
+                    WaitFor(panel.LinkCommand.ExecutionTask!);
+                }
                 ci.Round.SelectedIndex = 1;
                 WorkspaceFileOffscreenTests.PumpForTest();
                 ci.ReviewHit.IsEnabled.Should().BeTrue(panel.Notice);
@@ -812,7 +819,8 @@ public sealed class HilFailureReviewViewTests
                 WaitFor(panel.ReviewCommand.ExecutionTask!);
                 view.FailureReview.IsVisible.Should().BeTrue(panel.Notice);
                 ci.IsVisible.Should().BeFalse();
-                host.Review!.Selected!.Reason.Should().Be("send failed");
+                host.Review!.IsOffline.Should().Be(package);
+                if (!package) host.Review.Selected!.Reason.Should().Be("send failed");
                 host.CloseReviewCommand.Execute(null);
                 WorkspaceFileOffscreenTests.PumpForTest();
                 ci.Round.SelectedIndex.Should().Be(1);
@@ -821,6 +829,7 @@ public sealed class HilFailureReviewViewTests
                 ci.ReviewHit.Command.Execute(null);
                 WaitFor(panel.ReviewCommand.ExecutionTask!);
                 view.OfflineTiming.IsVisible.Should().BeTrue(panel.Notice);
+                host.Timing!.IsOffline.Should().Be(package);
                 ci.IsVisible.Should().BeFalse();
                 view.OfflineTiming.Back.Command.Execute(null);
                 WorkspaceFileOffscreenTests.PumpForTest();

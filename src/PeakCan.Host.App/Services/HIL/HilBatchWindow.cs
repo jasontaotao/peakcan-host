@@ -43,35 +43,13 @@ internal sealed class HilBatchWindow(HilStabilityRow row, HilStepTiming bounds, 
     {
         if (us == Bounds.StartUs) _starts++;
         if (us == Bounds.EndUs) _ends++;
-        if (!HilTimingWindowReader.InWindow(Bounds, frame, us) || ++_count > HilTimingWindowReader.MaxFrames) return;
+        if (!HilTraceFile.InWindow(Bounds, frame, us) || ++_count > HilTimingWindowReader.MaxFrames) return;
         var key = new HilMessageKey(frame.Id, frame.IsExtended, (frame.Flags & FrameFlags.Fd) != 0);
         if (!_messages.TryGetValue(key, out var stats)) _messages.Add(key, stats = new());
         stats.Add(us);
     }
 
-    // 每个端口独立推进。边界可能共用，必须让所有重叠窗口看到同一帧。
-    private sealed class Port(IEnumerable<HilBatchWindow> source)
-    {
-        private readonly Queue<HilBatchWindow> _pending = new(source.OrderBy(w => w.Bounds.StartUs));
-        private readonly List<HilBatchWindow> _active = [];
-
-        internal void Observe(ReplayFrame frame, ulong us)
-        {
-            while (_pending.TryPeek(out var window) && window.Bounds.StartUs <= us)
-                _active.Add(_pending.Dequeue());
-            for (var i = _active.Count - 1; i >= 0; i--)
-            {
-                if (_active[i].Bounds.EndUs < us) _active.RemoveAt(i);
-                else _active[i].Observe(frame, us);
-            }
-        }
-    }
-
     internal static Task ScanAsync(HilTraceFile file, IEnumerable<HilBatchWindow> windows,
-        ReplayOptions limits, CancellationToken ct)
-    {
-        var ports = windows.GroupBy(w => w.Channel).ToDictionary(g => g.Key, g => new Port(g));
-        return HilTimingWindowReader.VisitAsync(file, limits, ports.ContainsKey,
-            (frame, us) => ports[frame.Channel].Observe(frame, us), ct);
-    }
+        ReplayOptions limits, CancellationToken ct) =>
+        file.ScanAsync(windows.Select(w => new HilTraceWindow(w.Channel, w.Bounds.StartUs, w.Bounds.EndUs, w.Observe)), limits, ct);
 }

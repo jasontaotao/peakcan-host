@@ -19,17 +19,24 @@ internal static class HilCiDiagnosisFile
         if (stream.Length is 0 or > 32 * 1024 * 1024) throw new InvalidDataException("CI 诊断文件大小无效，最大支持 32 MiB。");
         using var doc = JsonDocument.Parse(stream);
         var root = doc.RootElement;
+        if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("findings", out _))
+            throw new InvalidDataException("请选择 CI 的 diagnosis.json，当前仅支持版本 1。");
+        var report = root.Deserialize<HilCiDiagnosis>(Options) ?? throw new InvalidDataException("CI 诊断为空。");
+        Validate(root, report, ct);
+        return report;
+    }
+
+    internal static void Validate(JsonElement root, HilCiDiagnosis report, CancellationToken ct)
+    {
         if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("schema", out var schema) ||
             schema.ValueKind != JsonValueKind.Number || !schema.TryGetInt32(out var v) || v != 1 ||
             !root.TryGetProperty("findings", out _))
             throw new InvalidDataException("请选择 CI 的 diagnosis.json，当前仅支持版本 1。");
-        var report = root.Deserialize<HilCiDiagnosis>(Options) ?? throw new InvalidDataException("CI 诊断为空。");
         Validate(report, ct);
         ValidateDecision(report);
         // 只读派生字段也须与实际内容一致，例如趋势计数和每批的轮数。
         if (!JsonElement.DeepEquals(root, JsonSerializer.SerializeToElement(report, Options)))
             throw new InvalidDataException("CI 诊断字段缺失或汇总与明细不一致。");
-        return report;
     }
 
     private static void Validate(HilCiDiagnosis report, CancellationToken ct)

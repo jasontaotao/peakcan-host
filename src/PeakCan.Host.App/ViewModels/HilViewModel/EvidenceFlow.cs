@@ -76,9 +76,12 @@ public sealed partial class HilViewModel
             OpenCiCommand.Cancel();
             EvidenceStatus = "正在校验证据包…";
             var document = await HilEvidenceFile.ReadPackageAsync(path, ct);
+            var panel = document is HilCiDocument ci ? await OpenCiPackageAsync(ci, ct) : null;
             // 校验期间可能已开始新的运行或切换到本地复盘，不能覆盖新的界面。
             if (ct.IsCancellationRequested || !CanOpenHistoryTool() || Stability.IsInspecting || Stability.IsDiagnosisVisible) return;
-            if (document is HilTimingDocument timing) Timing = new HilTimingReviewViewModel(timing);
+            EvidenceStatus = "";
+            if (panel is not null) Ci = panel;
+            else if (document is HilTimingDocument timing) Timing = new HilTimingReviewViewModel(timing);
             else if (document is HilEvidenceDocument failure) Review = new HilFailureReviewViewModel(failure);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }

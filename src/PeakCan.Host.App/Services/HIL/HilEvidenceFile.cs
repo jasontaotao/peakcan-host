@@ -1,22 +1,15 @@
 using System.IO;
-using System.IO.Compression;
-using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using PeakCan.Host.Core.HIL.Regression;
 using PeakCan.Host.Infrastructure.HIL;
+using static PeakCan.Host.Core.HIL.Regression.HilEvidenceZip;
 
 namespace PeakCan.Host.App.Services.HilHistory;
 
 internal static class HilEvidenceFile
 {
     internal const string Filter = "HIL 证据包 (*.zip)|*.zip";
-    private const int JsonLimit = 12 * 1024 * 1024;
-    private const int ReportLimit = 8 * 1024 * 1024;
-    private const int ArchiveLimit = 24 * 1024 * 1024;
-    private const string Format = "peakcan.hil.evidence";
-    private const string TimingFormat = "peakcan.hil.timing";
-    private sealed record Manifest(string Format, int Version, string EvidenceSha256, string ReportSha256);
-
     private static readonly JsonSerializerOptions Options = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -50,34 +43,13 @@ internal static class HilEvidenceFile
     private static HilImportedEvidence Read(string path, CancellationToken ct)
     {
         using var stream = File.OpenRead(path);
-        if (stream.Length is <= 0 or > ArchiveLimit)
-            throw new InvalidDataException("证据包为空或超过 24 MiB。");
-        using var zip = new ZipArchive(stream, ZipArchiveMode.Read);
-        // 只在内存读取固定条目。拒绝重复项、额外目录和外部路径，绝不解压到磁盘或打开内嵌页面。
-        if (zip.Entries.Count != 3) throw new InvalidDataException("证据包条目缺失或多余。");
-        var manifest = Deserialize<Manifest>(ReadEntry("manifest.json", 2048));
-        if ((manifest.Format, manifest.Version) is not ((Format, HilEvidenceSession.CurrentVersion)
-            or (TimingFormat, HilTimingEvidence.CurrentVersion)))
-            throw new InvalidDataException("不是受支持的 HIL 证据包版本。");
-        var json = ReadEntry("evidence.json", JsonLimit);
-        if (Hash(json) != manifest.EvidenceSha256 || Hash(ReadEntry("report.html", ReportLimit)) != manifest.ReportSha256)
-            throw new InvalidDataException("证据包完整性校验失败，请重新获取文件。");
-        ct.ThrowIfCancellationRequested();
-        if (manifest.Format == TimingFormat) return Deserialize<HilTimingEvidence>(json).Review(ct);
-        return Deserialize<HilEvidenceSession>(json).Review(ct);
-
-        byte[] ReadEntry(string name, int max)
+        var (format, json) = HilEvidenceZip.Read(stream, ct);
+        return format switch
         {
-            ct.ThrowIfCancellationRequested();
-            var item = zip.GetEntry(name);
-            if (item is null || item.Length <= 0 || item.Length > max)
-                throw new InvalidDataException($"证据包缺少 {name} 或文件大小无效。");
-            using var input = item.Open();
-            var data = new byte[(int)item.Length];
-            input.ReadExactly(data);
-            if (input.ReadByte() >= 0) throw new InvalidDataException("证据包条目长度无效。");
-            return data;
-        }
+            CiFormat => new HilCiDocument(HilCiEvidence.Read(json, ct)),
+            TimingFormat => Deserialize<HilTimingEvidence>(json).Review(ct),
+            _ => Deserialize<HilEvidenceSession>(json).Review(ct)
+        };
     }
 
     private static T Deserialize<T>(byte[] data) where T : class =>
@@ -107,20 +79,7 @@ internal static class HilEvidenceFile
                 return;
             }
             var json = JsonSerializer.SerializeToUtf8Bytes(session, Options);
-            if (json.Length > JsonLimit) throw new InvalidDataException("证据数据超过 12 MiB，请取消 HEX 或返回报文后重试。");
-            using var zip = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true);
-            Add(zip, "manifest.json", JsonSerializer.SerializeToUtf8Bytes(
-                new Manifest(format, version, Hash(json), Hash(report)), Options));
-            Add(zip, "evidence.json", json);
-            Add(zip, "report.html", report);
+            HilEvidenceZip.Write(output, format, version, json, report);
         }, overwrite: true, ct);
     }
-
-    private static void Add(ZipArchive zip, string name, byte[] data)
-    {
-        using var stream = zip.CreateEntry(name, CompressionLevel.Fastest).Open();
-        stream.Write(data);
-    }
-
-    private static string Hash(byte[] data) => Convert.ToHexString(SHA256.HashData(data));
 }

@@ -123,7 +123,7 @@ internal sealed record HilTimingEvidence(int Version, string Title, string Locat
 {
     internal const int CurrentVersion = 1;
 
-    internal HilTimingDocument Review(CancellationToken ct)
+    internal HilTimingDocument Review(CancellationToken ct, bool selectFirst = false)
     {
         ct.ThrowIfCancellationRequested();
         if (Version != CurrentVersion || string.IsNullOrWhiteSpace(Title) || Location is null ||
@@ -138,6 +138,11 @@ internal sealed record HilTimingEvidence(int Version, string Title, string Locat
             throw new InvalidDataException("本轮与对照轮的步骤或端口不匹配。");
         var policy = new HilRegressionPolicy(MinMs, MinPercent);
         var analysis = HilTimingAnalysis.Compare(a, b, policy, b is null ? "证据包未附对照轮" : null);
+        if (selectFirst && analysis.Messages.Length > 0)
+        {
+            var first = analysis.Messages[0];
+            return new(this with { Message = first.Key }, policy, analysis, first, null);
+        }
         var message = analysis.Messages.SingleOrDefault(m => m.Key == Message);
         if (Message.HasValue != (analysis.Messages.Length > 0) || Message.HasValue && message is null)
             throw new InvalidDataException("证据包内没有所选报文。");

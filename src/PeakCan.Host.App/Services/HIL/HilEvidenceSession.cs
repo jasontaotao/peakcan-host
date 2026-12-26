@@ -76,14 +76,7 @@ internal sealed record HilEvidenceSession(int Version, HilEvidenceRun Run, HilEv
         return true;
     }
 
-    internal static bool ValidHex(string hex)
-    {
-        if (hex.Length == 0) return true;
-        if (hex.Length > 191 || hex.Length % 3 != 2) return false;
-        for (var i = 0; i < hex.Length; i++)
-            if (i % 3 == 2 ? hex[i] != ' ' : !char.IsAsciiHexDigit(hex[i])) return false;
-        return true;
-    }
+    internal static bool ValidHex(string hex) => HilEvidenceZip.ValidHex(hex);
 
     internal static string? Safe(string? text) => HilReportText.Safe(text);
 

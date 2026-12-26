@@ -61,6 +61,8 @@ public sealed partial class HilCiViewModel : ObservableObject
     private readonly Func<HilCiViewModel, CancellationToken, Task> _review;
     private HilCiSource? _source;
 
+    internal HilCiDocument? Package { get; }
+    public bool CanLink => Package is null;
     internal HilCiDiagnosis Report { get; }
     public string Version { get; }
     public string Summary { get; }
@@ -77,8 +79,9 @@ public sealed partial class HilCiViewModel : ObservableObject
     public string Empty => _all.Length == 0 ? "本次没有需要排查的异常或恢复项。" : "没有匹配项，请更换趋势或搜索内容。";
 
     internal HilCiViewModel(HilCiDiagnosis report, IFileDialogService dialogs, HilRunHistoryDto[] history,
-        HilRunHistoryStore? store, Func<HilCiViewModel, CancellationToken, Task> review)
+        HilRunHistoryStore? store, Func<HilCiViewModel, CancellationToken, Task> review, HilCiDocument? package = null)
     {
+        Package = package;
         Report = report;
         _dialogs = dialogs;
         _history = history;
@@ -116,7 +119,10 @@ public sealed partial class HilCiViewModel : ObservableObject
     partial void OnSelectedChanged(HilCiItem? value)
     {
         ReviewCommand.Cancel();
-        SelectedHit = value is { Hits.Count: > 0 } ? value.Hits.MaxBy(h => h.Elapsed ?? 0) : null;
+        var hits = value?.Hits ?? [];
+        SelectedHit = Package is null ? hits.MaxBy(h => h.Elapsed ?? 0) :
+            hits.Where(h => Package.Available(value!.Data, h.Number)).MaxBy(h => h.Elapsed ?? 0)
+            ?? hits.MaxBy(h => h.Elapsed ?? 0);
         OnPropertyChanged(nameof(ReviewLabel));
         UpdateNotice();
     }
@@ -128,7 +134,7 @@ public sealed partial class HilCiViewModel : ObservableObject
     }
 
     private bool CanReview() => Selected is { } item && SelectedHit is { } hit && item.Hits.Contains(hit) &&
-        _source?.Available(item.Data, hit.Number) == true;
+        (Package?.Available(item.Data, hit.Number) ?? _source?.Available(item.Data, hit.Number)) == true;
 
     private void UpdateNotice()
     {
@@ -136,14 +142,16 @@ public sealed partial class HilCiViewModel : ObservableObject
         if (LinkCommand.IsRunning && _source is null) return;
         Notice = Selected is null ? Empty :
             SelectedHit is null ? "该项无命中轮次，恢复或待核对项仅供查看。" :
+            Package is not null ? Package.Describe(Selected.Data, SelectedHit.Number) :
             _source is null ? "已离线读取诊断。关联对应的目标快照，可核对本机明细或随附的 CI 日志。" :
             _source.Coverage + (CanReview() ? " · 可复盘所选轮次" :
                 " · 本轮缺少可用记录。请保留配套的 .logs 目录或核对本机历史。");
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanLink))]
     private async Task LinkAsync(CancellationToken ct)
     {
+        if (!CanLink) return;
         try
         {
             var path = _dialogs.ShowOpenDialog("CI 目标快照 (*.json)|*.json");

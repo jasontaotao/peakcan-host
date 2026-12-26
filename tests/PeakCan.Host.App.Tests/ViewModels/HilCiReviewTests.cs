@@ -238,5 +238,115 @@ public sealed class HilCiReviewTests : IDisposable
         host.RunHistory.Should().BeEmpty();
     }
 
+    internal async Task WritePackageAsync(bool raw = false)
+    {
+        Directory.CreateDirectory(Logs);
+        var target = _fixture.Result.Target;
+        var log = HilTraceNavigationTests.WriteLog(Logs,
+            "0.000000 02 100 1 11\n0.010000 02 100 1 22\n0.035000 02 100 1 33\n0.036000 02 111 1 44");
+        var name = $"case_0_{target.Runs[1].Id:N}.asc";
+        File.Move(Path.Combine(Logs, log.FileName), Path.Combine(Logs, name));
+        log = log with
+        {
+            FileName = name,
+            Steps = new Dictionary<int, HilStepTiming> { [1] = new(0x52, 100000, 135000, true) }
+        };
+        var stamp = HilCiFrameStamp.From(136000, 0x52, 0x111, false, FrameFlags.None, [0x44]);
+        var index = new HilCiCapture(1, Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(Target))),
+            [[null], [log], [null]], [[], [new(0, 0, true, [stamp])], []]);
+        using (var stream = File.Create(Index)) index.Write(stream);
+        var baseline = _fixture.Result.Baseline!;
+        var before = log with { FileName = $"case_0_{baseline.Runs[0].Id:N}.asc" };
+        File.Copy(Path.Combine(Logs, name), Path.Combine(Logs, before.FileName));
+        using var file = File.OpenRead(Report);
+        var proof = await HilCiEvidenceBuilder.BuildAsync(HilCiDiagnosisFile.Read(file),
+            new(baseline, Logs, new(1, "", [[before]], [[]])), HilCiInput.Load(Target, true), raw);
+        using (var stream = File.Create(_fixture.Archive)) proof.Write(stream, "CI report"u8.ToArray());
+        _fixture.Dialogs.ShowOpenDialog(Arg.Any<string>()).Returns(_fixture.Archive);
+        File.Delete(Target);
+        Directory.Move(Logs, Path.Combine(Folder, "detached"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Package_opens_without_snapshot_through_both_history_commands_and_restores_the_round(bool raw)
+    {
+        using var host = Host(local: false);
+        await WritePackageAsync(raw);
+        if (raw) await host.OpenEvidenceCommand.ExecuteAsync(null);
+        else await host.OpenCiCommand.ExecuteAsync(null);
+        var panel = host.Ci!;
+        panel.Should().NotBeNull(host.EvidenceStatus);
+        panel.LinkCommand.CanExecute(null).Should().BeFalse();
+        panel.ReviewCommand.CanExecute(null).Should().BeTrue(panel.Notice);
+        await panel.ReviewCommand.ExecuteAsync(null);
+        host.Review.Should().NotBeNull(panel.Notice);
+        host.Review!.IsOffline.Should().BeTrue();
+        host.Review.Selected!.Frames.Should().ContainSingle().Which.Hex.Should().Be(raw ? "44" : "已隐藏");
+        host.Review.Selected.Reason.Should().Contain("超时");
+        host.Review.PreviousDuration.Should().Be("20 ms");
+        host.ReviewBackLabel.Should().Be("返回 CI 诊断");
+        host.CloseReviewCommand.Execute(null);
+        panel.SelectedHit = panel.Selected!.Hits[^1];
+        panel.Notice.Should().Contain("未附报文");
+        await panel.ReviewCommand.ExecuteAsync(null);
+        host.Review!.Selected!.Frames.Should().BeEmpty();
+        host.CloseReviewCommand.Execute(null);
+        panel.Search = "转速";
+        panel.SelectedHit!.Number.Should().Be(2);
+        panel.Notice.Should().Contain("基线第 1 轮");
+        await panel.ReviewCommand.ExecuteAsync(null);
+        host.Timing.Should().NotBeNull(panel.Notice);
+        host.Timing!.IsOffline.Should().BeTrue();
+        host.Timing.BackLabel.Should().Be("返回 CI 诊断");
+        host.Timing.Frames.Select(f => f.Data).Should().OnlyContain(s => raw ? s != "已隐藏" : s == "已隐藏");
+        host.Timing.Frames.Select(f => f.Interval).Should().Contain("25");
+        host.CloseTimingCommand.Execute(null);
+        panel.Search.Should().Be("转速");
+        panel.SelectedHit = panel.Selected!.Hits[0];
+        panel.ReviewCommand.CanExecute(null).Should().BeFalse();
+        panel.Notice.Should().Contain("无可核验");
+        host.RunHistory.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("extra")]
+    [InlineData("payload")]
+    [InlineData("frame")]
+    [InlineData("prior")]
+    [InlineData("duration")]
+    [InlineData("gate")]
+    [InlineData("checksum")]
+    public async Task Invalid_zip_never_displays_partial_or_unrelated_evidence(string problem)
+    {
+        using var host = Host(local: false);
+        await WritePackageAsync();
+        byte[] json;
+        using (var input = File.OpenRead(_fixture.Archive)) json = HilEvidenceZip.Read(input, default).Json;
+        var doc = JsonNode.Parse(json)!;
+        var steps = doc["steps"]!.AsArray();
+        var failure = steps.Single(s => s!["failure"] is not null)!;
+        if (problem == "extra") steps.Add(failure.DeepClone());
+        if (problem == "payload") failure["frames"]![0]!["hex"] = "11";
+        if (problem == "frame") steps.First(s => s!["window"] is not null)!["frames"]![0]!["us"] = 999999;
+        if (problem == "prior") failure["reference"] = failure["run"]!.DeepClone();
+        if (problem == "duration") failure["elapsedMs"] = 400;
+        if (problem == "gate") doc["diagnosis"]!["passed"] = true;
+        using (var stream = File.Create(_fixture.Archive))
+            HilEvidenceZip.Write(stream, HilEvidenceZip.CiFormat, 1, JsonSerializer.SerializeToUtf8Bytes(doc), [1]);
+        if (problem == "checksum")
+        {
+            using var zip = System.IO.Compression.ZipFile.Open(_fixture.Archive, System.IO.Compression.ZipArchiveMode.Update);
+            using var stream = zip.GetEntry("report.html")!.Open();
+            stream.WriteByte(3);
+        }
+        await host.OpenCiCommand.ExecuteAsync(null);
+        host.Ci.Should().BeNull();
+        host.Review.Should().BeNull();
+        host.Timing.Should().BeNull();
+        host.EvidenceStatus.Should().Contain("无法导入");
+    }
+
     public void Dispose() => _fixture.Dispose();
 }

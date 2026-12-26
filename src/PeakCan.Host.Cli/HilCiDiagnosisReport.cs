@@ -11,12 +11,15 @@ internal static class HilCiDiagnosisReport
     private const string JsonName = "diagnosis.json";
     private const string HtmlName = "diagnosis.html";
 
-    internal static void CheckPaths(string directory, string gate)
+    private const string ZipName = "diagnosis.zip";
+
+    internal static void CheckPaths(string directory, string gate, bool evidence)
     {
         if (Directory.Exists(gate) || File.Exists(directory) ||
             Path.TrimEndingDirectorySeparator(directory).Equals(gate, StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("Invalid regression report or diagnosis directory.");
-        foreach (var name in new[] { JsonName, HtmlName })
+        string[] outputs = evidence ? [JsonName, HtmlName, ZipName] : [JsonName, HtmlName];
+        foreach (var name in outputs)
         {
             var path = Path.Combine(directory, name);
             if (path.Equals(gate, StringComparison.OrdinalIgnoreCase) || Path.Exists(path))
@@ -24,22 +27,32 @@ internal static class HilCiDiagnosisReport
         }
     }
 
-    internal static void Write(string directory, HilCiDiagnosis report, JsonSerializerOptions options)
+    internal static void Write(string directory, HilCiDiagnosis report, HilCiEvidence? evidence)
     {
         HilAtomicFile.Write(Path.Combine(directory, JsonName), json =>
         {
-            JsonSerializer.Serialize(json, report, options);
+            JsonSerializer.Serialize(json, report, HilCiDiagnosisFile.Options);
             HilAtomicFile.Write(Path.Combine(directory, HtmlName), html =>
             {
-                using var writer = new StreamWriter(html, leaveOpen: true);
-                WriteHtml(writer, report);
+                if (evidence is null)
+                {
+                    using var writer = new StreamWriter(html, leaveOpen: true);
+                    WriteHtml(writer, report, null);
+                    return;
+                }
+                using var buffer = new MemoryStream();
+                using (var writer = new StreamWriter(buffer, leaveOpen: true)) WriteHtml(writer, report, evidence);
+                var page = buffer.ToArray();
+                html.Write(page);
+                html.Flush();
+                HilAtomicFile.Write(Path.Combine(directory, ZipName), zip => evidence.Write(zip, page), overwrite: false, default);
             }, overwrite: false, default);
         }, overwrite: false, default);
     }
 
     private static string Encode(string text) => WebUtility.HtmlEncode(text);
 
-    private static void WriteHtml(TextWriter writer, HilCiDiagnosis report)
+    private static void WriteHtml(TextWriter writer, HilCiDiagnosis report, HilCiEvidence? evidence)
     {
         var target = report.Periods[^1];
         var counts = target.Summary;
@@ -63,6 +76,15 @@ internal static class HilCiDiagnosisReport
             <p>准入计数相对基线。偶发失败可能同时计入新增或持续失败。耗时增长须同时达到 {report.Policy.MinMs} ms 和 {report.Policy.MinPercent}%。</p>
             """);
 
+        if (evidence is not null)
+        {
+            var hits = report.Findings.SelectMany(f => f.Hits.Select(h => evidence.Find(f, h.Round))).ToArray();
+            var description = $"命中 {hits.Length} 次，含报文 {hits.Count(h => h.Frames.Length > 0)} 次，" +
+                $"有对照 {hits.Count(h => h.Reference is not null)} 次 · " +
+                (evidence.Payloads ? "允许附原始 HEX，分享前请复核" : "HEX 已隐藏");
+            writer.Write($"<p>在 HIL → 历史 → 导入 CI 诊断中打开 diagnosis.zip。{description}。</p>");
+            Console.WriteLine($"Evidence: {ZipName} ({description})");
+        }
         if (report.Periods.Length > 1)
         {
             writer.Write("""

@@ -24,7 +24,7 @@ public static class Program
         try
         {
             if (args.Length > 0 && args[0].Equals("regression", StringComparison.OrdinalIgnoreCase))
-                return HilRegressionCommand.Run(args[1..]);
+                return await HilRegressionCommand.RunAsync(args[1..]);
 
             // D3: xcp-probe 子命令 —— 早于 CliArgsParser 分发（探针参数独立解析，
             // 与 --dbc/--suite 常规 HIL 流程互不相干）。

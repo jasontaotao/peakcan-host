@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.IO;
 using PeakCan.Host.Core.HIL.Regression;
 using PeakCan.Host.Infrastructure.HIL;
@@ -81,15 +80,7 @@ internal sealed record HilReviewStep(
                 BitConverter.ToString(f.Data.ToArray()).Replace('-', ' '))).ToArray(), routed.Length != recent.Length);
     }
 
-    internal static ushort? ParseHandle(string? port)
-    {
-        if (string.IsNullOrEmpty(port)) return null;
-        if (port.StartsWith("USB", StringComparison.OrdinalIgnoreCase))
-            return int.TryParse(port.AsSpan(3), NumberStyles.None, CultureInfo.InvariantCulture, out var number)
-                && number is >= 1 and <= 16 ? (ushort)(0x50 + number) : null;
-        var hex = port.StartsWith("0x", StringComparison.OrdinalIgnoreCase) ? port.AsSpan(2) : port.AsSpan();
-        return ushort.TryParse(hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var handle) ? handle : null;
-    }
+    internal static ushort? ParseHandle(string? port) => HilStepPosition.ParseHandle(port);
 
     internal HilStepPosition Position => new(Index, Path, Iteration, Kind, Label, Channel, Port);
     internal bool SamePosition(HilReviewStep step) => Position == step.Position;
