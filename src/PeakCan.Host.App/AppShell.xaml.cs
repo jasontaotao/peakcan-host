@@ -922,9 +922,24 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
         _tabStateBinder?.WireDockSkeleton(shell);
     }
 
-    /// <summary>控制器状态事件 → 录制镜像。其他视图的状态变化与本镜像无关。</summary>
+    /// <summary>同步关闭后的快捷键目标、查看器生命周期与录制面板状态。</summary>
     private void OnViewStateChanged(string viewInstanceId)
     {
+        // AvalonDock 隐藏右栏或关闭浮窗时不一定触发 ActiveContentChanged。
+        // 只接受仍可见的活动页。没有明确焦点时禁用页面命令，避免二次关闭误伤主区。
+        if (_viewController?.StateOf(viewInstanceId) is ViewInstanceState.Hidden or ViewInstanceState.Removed
+            && DataContext is AppShellViewModel shell && shell.FocusedViewInstanceId == viewInstanceId)
+        {
+            if (DockHost?.ActiveViewInstanceId is { } next
+                && _viewController.StateOf(next) == ViewInstanceState.Visible)
+                OnActiveViewChanged(next);
+            else
+                shell.SetActivePageView(null);
+
+            if (shell.ActiveViewInstanceId == viewInstanceId)
+                shell.SetActiveViewInstance(null, null);
+        }
+
         var typeId = _viewController?.ResolveTypeId(viewInstanceId);
 
         if (string.Equals(typeId, "traceviewer", StringComparison.Ordinal))

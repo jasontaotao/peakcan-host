@@ -22,7 +22,7 @@ public sealed class ReplayViewModelOutputTests
     {
         public ChannelId Id { get; }
         public bool IsConnected { get; } = true;
-        public List<CanFrame> Written { get; } = new();
+        public System.Collections.Concurrent.ConcurrentQueue<CanFrame> Written { get; } = new();
         public TaskCompletionSource<Result<Unit>>? Blocker { get; set; }
         public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public event Action<CanFrame>? FrameReceived;
@@ -33,7 +33,7 @@ public sealed class ReplayViewModelOutputTests
         public Task DisconnectAsync(CancellationToken ct = default) => Task.CompletedTask;
         public ValueTask<Result<Unit>> WriteAsync(CanFrame frame, CancellationToken ct = default)
         {
-            Written.Add(frame);
+            Written.Enqueue(frame);
             Started.TrySetResult();
             if (Blocker is not null)
                 return new ValueTask<Result<Unit>>(Blocker.Task);
@@ -265,6 +265,80 @@ public sealed class ReplayViewModelOutputTests
         {
             SynchronizationContext.SetSynchronizationContext(oldContext);
         }
+    }
+
+    [Theory]
+    [InlineData("stop")]
+    [InlineData("pause")]
+    [InlineData("workspace")]
+    public async Task StopOrPause_DiscardsQueuedFramesBeforeNextAuthorization(string action)
+    {
+        var first = Frame(0x51, 0x100, 0.1);
+        var queued = Frame(0x51, 0x101, 0.2);
+        var (vm, svc, dialog, session, send, channels) = NewVm(first, queued);
+        using var output = session;
+        using var model = vm;
+        var blocker = new TaskCompletionSource<Result<Unit>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var target = new FakeChannel(0x61) { Blocker = blocker };
+        send.SetChannels(new Dictionary<ChannelId, ICanChannel> { [target.Id] = target });
+        channels.Publish([new HilViewModel.ConnectedChannel(0x61, BaudRate.Can1Mbps, false, "CAN-A")]);
+        await OpenVmAsync(vm, svc, dialog);
+        vm.OpenOutputSetupCommand.Execute(null);
+        vm.OutputMappingRows.Single().Target = vm.OutputTargets.Single();
+        vm.ConfirmBusOutputCommand.Execute(null);
+        svc.State.Returns(ReplayState.Playing);
+        vm.PlayCommand.Execute(null);
+        try
+        {
+            svc.FrameEmitted += Raise.Event<Action<ReplayFrame>>(first);
+            await target.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            svc.FrameEmitted += Raise.Event<Action<ReplayFrame>>(queued);
+            if (action == "stop") vm.StopCommand.Execute(null);
+            else if (action == "pause") vm.PauseCommand.Execute(null);
+            else vm.PauseForWorkspaceStop();
+
+            vm.IsPlaying.Should().BeFalse();
+            vm.IsPaused.Should().Be(action != "stop");
+            session.IsAuthorized.Should().BeFalse();
+            vm.IsOutputDraining.Should().BeTrue();
+            vm.PlayCommand.CanExecute(null).Should().BeFalse();
+            vm.CanConfirmBusOutput.Should().BeFalse();
+            vm.OutputModeText.Should().Be("仅预览");
+            svc.FrameEmitted += Raise.Event<Action<ReplayFrame>>(queued);
+        }
+        finally
+        {
+            blocker.TrySetResult(Result<Unit>.Ok(default));
+        }
+
+        await WaitUntilAsync(() => !vm.IsOutputDraining);
+        vm.PlayCommand.CanExecute(null).Should().BeTrue();
+        // 新批次的末帧作为串行工作线程的屏障，确保旧帧没有在停止后补发。
+        session.TryAuthorize(new Dictionary<ushort, ChannelId> { [0x51] = target.Id }, out _).Should().BeTrue();
+        session.OnFrameEmitted(Frame(0x51, 0x102, 0.3));
+        await WaitUntilAsync(() => target.Written.Any(f => f.Id.Raw == 0x102));
+        target.Written.Select(f => f.Id.Raw).Should().Equal(0x100u, 0x102u);
+    }
+
+    [Fact]
+    public async Task EndOfFile_FinishesLastQueuedFrame_ThenReturnsToPreview()
+    {
+        var send = new SendService(NullLogger<SendService>.Instance);
+        var blocker = new TaskCompletionSource<Result<Unit>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var target = new FakeChannel(0x61) { Blocker = blocker };
+        send.SetChannels(new Dictionary<ChannelId, ICanChannel> { [target.Id] = target });
+        using var session = new ReplayOutputSession(send);
+        session.TryAuthorize(new Dictionary<ushort, ChannelId> { [0x51] = target.Id }, out _).Should().BeTrue();
+        session.OnFrameEmitted(Frame(0x51, 0x100, 0.1));
+        await target.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        session.OnFrameEmitted(Frame(0x51, 0x101, 0.2));
+        session.CompletePlayback();
+        session.IsDraining.Should().BeTrue();
+        session.OnFrameEmitted(Frame(0x51, 0x102, 0.3));
+        blocker.SetResult(Result<Unit>.Ok(default));
+        await WaitUntilAsync(() => !session.IsDraining);
+        session.IsAuthorized.Should().BeFalse();
+        target.Written.Select(f => f.Id.Raw).Should().Equal(0x100u, 0x101u);
     }
 
     [Fact]

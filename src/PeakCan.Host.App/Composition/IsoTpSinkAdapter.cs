@@ -4,6 +4,7 @@ using PeakCan.HIL.Core;
 using PeakCan.HIL.Core.Uds.IsoTp;
 using PeakCan.Host.Infrastructure.Channel;
 using PeakCan.Host.Core.Uds.IsoTp;
+using PeakCan.Host.App.Services.Uds;
 
 namespace PeakCan.Host.App.Composition;
 
@@ -47,6 +48,8 @@ namespace PeakCan.Host.App.Composition;
 internal sealed class IsoTpSinkAdapter : IFrameSink
 {
     private readonly IsoTpLayer _isoTp;
+    private readonly DiagnosticChannelRoute _route;
+    private readonly DiagnosticChannelRoute.Binding? _frozen;
     private readonly ILogger<IsoTpSinkAdapter> _logger;
 
     /// <summary>
@@ -55,14 +58,17 @@ internal sealed class IsoTpSinkAdapter : IFrameSink
     /// <see cref="ChannelRouter"/> (test fixtures / back-compat callers);
     /// production DI always supplies one.
     /// </summary>
-    public IsoTpSinkAdapter(IsoTpLayer isoTp, ILogger<IsoTpSinkAdapter>? logger = null)
+    public IsoTpSinkAdapter(IsoTpLayer isoTp, DiagnosticChannelRoute route,
+        ILogger<IsoTpSinkAdapter>? logger = null, DiagnosticChannelRoute.Binding? frozen = null)
     {
+        _route = route ?? throw new ArgumentNullException(nameof(route));
+        _frozen = frozen;
         _isoTp = isoTp ?? throw new ArgumentNullException(nameof(isoTp));
         _logger = logger ?? NullLogger<IsoTpSinkAdapter>.Instance;
     }
 
     /// <summary>
-    /// Forward every incoming frame to <see cref="IsoTpLayer.ProcessFrame"/>.
+    /// Forward frames on the bound diagnostic channel to <see cref="IsoTpLayer.ProcessFrame"/>.
     /// The layer itself filters by its configured
     /// <c>CanIdConfig.ResponseId</c>, so this method is a transparent
     /// pass-through and does NOT duplicate the CAN-ID filter — keeping a
@@ -82,7 +88,7 @@ internal sealed class IsoTpSinkAdapter : IFrameSink
     {
         try
         {
-            _isoTp.ProcessFrame(frame);
+            _route.Receive(_isoTp, frame, _frozen);
         }
         catch (ArgumentException ex)
         {

@@ -316,6 +316,7 @@ public sealed partial class TraceViewerViewModel
     public void FilterByRawFrameStat(RawFrameStatRow? row)
     {
         if (row is null) return;
+        RawFrameChannelFilter = row.ChannelText;
         RawFrameFilterText = row.IdText;
     }
 
@@ -562,15 +563,15 @@ public sealed partial class TraceViewerViewModel
         IReadOnlyDictionary<(uint Id, bool IsExtended), Message>? dbcMap, bool hasDbc,
         CancellationToken token)
     {
-        var accumulators = new Dictionary<(uint Id, bool IsExtended), StatAccumulator>();
+        var accumulators = new Dictionary<(ushort Channel, uint Id, bool IsExtended), StatAccumulator>();
         for (var i = 0; i < filteredIndexes.Count; i++)
         {
             if ((i & 0x3FFF) == 0) token.ThrowIfCancellationRequested();
             var frame = frames[filteredIndexes[i]];
-            var key = (frame.Id, frame.IsExtended);
+            var key = (frame.Channel, frame.Id, frame.IsExtended);
             if (!accumulators.TryGetValue(key, out var accumulator))
             {
-                accumulator = new StatAccumulator(frame.Id, frame.IsExtended, frame.Timestamp);
+                accumulator = new StatAccumulator(frame.Channel, frame.Id, frame.IsExtended, frame.Timestamp);
                 accumulators[key] = accumulator;
             }
 
@@ -584,12 +585,12 @@ public sealed partial class TraceViewerViewModel
         var sorted = new List<int>(filteredIndexes);
         sorted.Sort((left, right) =>
             frames[left].Timestamp.CompareTo(frames[right].Timestamp));
-        var lastTimestamp = new Dictionary<(uint Id, bool IsExtended), double>();
+        var lastTimestamp = new Dictionary<(ushort Channel, uint Id, bool IsExtended), double>();
         for (var i = 0; i < sorted.Count; i++)
         {
             if ((i & 0x3FFF) == 0) token.ThrowIfCancellationRequested();
             var frame = frames[sorted[i]];
-            var key = (frame.Id, frame.IsExtended);
+            var key = (frame.Channel, frame.Id, frame.IsExtended);
             if (lastTimestamp.TryGetValue(key, out var previous))
                 accumulators[key].AddInterval(frame.Timestamp - previous);
             lastTimestamp[key] = frame.Timestamp;
@@ -597,7 +598,7 @@ public sealed partial class TraceViewerViewModel
 
         var rows = new List<RawFrameStatRow>(accumulators.Count);
         foreach (var accumulator in accumulators.Values
-                     .OrderBy(a => a.Id).ThenBy(a => a.IsExtended))
+                     .OrderBy(a => a.Id).ThenBy(a => a.IsExtended).ThenBy(a => a.Channel))
         {
             var message = dbcMap is not null
                           && dbcMap.TryGetValue(
@@ -639,6 +640,7 @@ public sealed partial class TraceViewerViewModel
             rows.Add(new RawFrameStatRow(
                 RawId: accumulator.Id,
                 IsExtended: accumulator.IsExtended,
+                ChannelText: FormatRawFrameChannel(accumulator.Channel),
                 IdText: FormatRawFrameId(accumulator.Id, accumulator.IsExtended),
                 FormatText: accumulator.IsExtended ? "EXT" : "STD",
                 FrameCount: accumulator.Count,
@@ -667,14 +669,16 @@ public sealed partial class TraceViewerViewModel
 
     private sealed class StatAccumulator
     {
-        public StatAccumulator(uint id, bool isExtended, double firstTimestamp)
+        public StatAccumulator(ushort channel, uint id, bool isExtended, double firstTimestamp)
         {
+            Channel = channel;
             Id = id;
             IsExtended = isExtended;
             FirstTimestamp = firstTimestamp;
             LastTimestamp = firstTimestamp;
         }
 
+        public ushort Channel { get; }
         public uint Id { get; }
         public bool IsExtended { get; }
         public int Count { get; private set; }
@@ -722,10 +726,11 @@ public sealed record RawFrameRow(
     string DecodedText,
     bool DlcMismatch);
 
-/// <summary>每 (裸 ID, 标准/扩展) 一条统计。过滤口径与帧表一致。</summary>
+/// <summary>同一通道内按裸 ID 和标准/扩展格式统计。占比以全部筛选结果为分母。</summary>
 public sealed record RawFrameStatRow(
     uint RawId,
     bool IsExtended,
+    string ChannelText,
     string IdText,
     string FormatText,
     int FrameCount,

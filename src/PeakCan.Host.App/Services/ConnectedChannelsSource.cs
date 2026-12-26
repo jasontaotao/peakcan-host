@@ -66,6 +66,7 @@ public sealed class ConnectedChannelsSource : IConnectedChannelsSource
         for (var i = 0; i < left.Count; i++)
         {
             if (left[i].Handle != right[i].Handle
+                || !ReferenceEquals(left[i].Channel, right[i].Channel)
                 || !string.Equals(left[i].Name, right[i].Name, StringComparison.Ordinal)
                 || left[i].BaudRate != right[i].BaudRate
                 || left[i].Fd != right[i].Fd)

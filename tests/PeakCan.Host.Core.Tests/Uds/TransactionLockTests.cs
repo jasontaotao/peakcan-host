@@ -178,8 +178,15 @@ public sealed class TransactionLockTests
         iso.Config.RequestId.Should().Be(0x7E0, "被拒绝的重配不得改动配置");
         iso.Config.ResponseId.Should().Be(0x7E8);
 
+        var changed = false;
+        client.TryChangeDiagnosticChannel(() => changed = true, out var reason).Should().BeFalse();
+        reason.Should().NotBeNullOrWhiteSpace();
+        changed.Should().BeFalse("事务期间不能切走诊断通道");
+
         release.SetResult();
         await holder;
+        client.TryChangeDiagnosticChannel(() => changed = true, out _).Should().BeTrue();
+        changed.Should().BeTrue();
         client.Dispose();
     }
 

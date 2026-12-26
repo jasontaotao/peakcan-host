@@ -288,6 +288,26 @@ public class TraceViewerRawFrameTests
     }
 
     [Fact]
+    public async Task Stats_InterleavedChannels_KeepTheirOwnPeriodAndDrillDown()
+    {
+        var (vm, _, _) = NewVm(new[]
+        {
+            Frame(0x101, 0.000, channel: 0x51), Frame(0x101, 0.005, channel: 0x52),
+            Frame(0x101, 0.010, channel: 0x51), Frame(0x101, 0.015, channel: 0x52),
+            Frame(0x101, 0.020, channel: 0x51), Frame(0x101, 0.025, channel: 0x52),
+        });
+
+        await RefreshAsync(vm);
+        vm.RawFrameStats.Should().HaveCount(2);
+        vm.RawFrameStats.Should().OnlyContain(row => row.FrameCount == 3 &&
+            row.PeriodText == "10.0 / 10.0 / 10.0" && row.PercentText == "50.0%");
+        vm.FilterByRawFrameStat(vm.RawFrameStats[1]);
+        await vm.RefreshRawFramesForTestAsync();
+        vm.RawFrameChannelFilter.Should().Be("0x52");
+        vm.RawFrameRows.Should().HaveCount(3).And.OnlyContain(row => row.ChannelText == "0x52");
+    }
+
+    [Fact]
     public async Task Stats_Period_UsesTimestampOrder_NotFileOrder()
     {
         // 文件顺序 0.0, 0.03, 0.01：按文件顺序算会得到 30ms 与 -20ms。

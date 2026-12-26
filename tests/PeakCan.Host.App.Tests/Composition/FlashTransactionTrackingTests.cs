@@ -72,7 +72,7 @@ public sealed class FlashTransactionTrackingTests
     {
         var tracker = new UdsTransactionTracker();
         var factory = new SecondaryFlashStackFactory(
-            new CoreSendService(NullLogger<PeakCan.Host.App.Services.SendService>.Instance),
+            DiagnosticRouteFixture.Create(),
             new ChannelRouter(),
             () => new UdsTimer(),
             NullLogger<IsoTpLayer>.Instance,

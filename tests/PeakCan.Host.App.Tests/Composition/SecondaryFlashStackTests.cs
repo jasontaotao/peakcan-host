@@ -44,15 +44,11 @@ public sealed class SecondaryFlashStackTests
         DllPath = dllPath,
     };
 
-    private static SecondaryFlashStackFactory CreateFactory(CoreSendService? send = null,
+    private static SecondaryFlashStackFactory CreateFactory(
         ChannelRouter? router = null, Func<UdsTimer>? timerFactory = null)
     {
-        // Real CoreSendService + router + timer: Build only CAPTURES the send delegate
-        // (it is never invoked in these tests — no flash is driven), so a real sender
-        // avoids NSubstitute's sealed-class-with-mandatory-ctor proxy limitation without
-        // touching the wire.
         return new SecondaryFlashStackFactory(
-            send ?? new CoreSendService(NullLogger<PeakCan.Host.App.Services.SendService>.Instance),
+            DiagnosticRouteFixture.Create(),
             router ?? new ChannelRouter(),
             timerFactory ?? (() => new UdsTimer()),
             NullLogger<IsoTpLayer>.Instance,
@@ -64,7 +60,7 @@ public sealed class SecondaryFlashStackTests
     // ---- factory ctor guards ----
 
     [Fact]
-    public void Factory_Ctor_Null_Send_Throws()
+    public void Factory_Ctor_Null_Route_Throws()
     {
         var act = () => new SecondaryFlashStackFactory(
             null!, new ChannelRouter(), () => new UdsTimer(),
@@ -80,7 +76,7 @@ public sealed class SecondaryFlashStackTests
         // Direct construct (not via CreateFactory) — the helper's `?? new` would
         // silently replace a null router with a real one, masking the guard.
         var act = () => new SecondaryFlashStackFactory(
-            new CoreSendService(NullLogger<PeakCan.Host.App.Services.SendService>.Instance),
+            DiagnosticRouteFixture.Create(),
             null!,
             () => new UdsTimer(),
             NullLogger<IsoTpLayer>.Instance,

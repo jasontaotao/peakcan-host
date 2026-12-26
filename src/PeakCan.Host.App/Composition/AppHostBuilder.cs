@@ -223,6 +223,8 @@ public partial class AppHostBuilder
             store.Load();
             return store;
         });
+        builder.Services.AddSingleton(sp => new PeakCan.Host.App.Services.Uds.DiagnosticChannelRoute(
+            sp.GetRequiredService<IConnectedChannelsSource>(), sp.GetRequiredService<CoreSendService>()));
         builder.Services.AddSingleton<PeakCan.Host.Core.Uds.IsoTp.IsoTpLayer>(sp =>
         {
             // 启动即用持久化的地址与时序，而不是写死的 0x7E0/0x7E8。
@@ -234,38 +236,10 @@ public partial class AppHostBuilder
                 FunctionalId = saved.FunctionalId,
                 IsExtendedFrame = saved.IsExtendedFrame,
             };
-            // v1.6.5 PATCH Item 1: IsoTpLayer IS EXEMPT from rate-limit.
-            // ISO 15765-2 has its own STmin pacing (consecutive-frame
-            // transmit timing) that the protocol layer enforces; gating
-            // it via the rate-limit decorator would break the transport
-            // state machine. Inject CoreSendService (raw) directly.
-            var sendService = sp.GetRequiredService<CoreSendService>();
-            // v1.2.12 PATCH Item 2: async send callback. The previous
-            // `.AsTask().Wait()` blocked the SDK read thread and deadlocked
-            // the whole UDS diagnostic surface when SendService hung.
-            // ConfigureAwait(false) avoids STA capture on the WPF UI thread;
-            // exceptions are logged and swallowed inside the layer.
-            var isoLogger = sp.GetRequiredService<ILogger<PeakCan.Host.Core.Uds.IsoTp.IsoTpLayer>>();
-            return new PeakCan.Host.Core.Uds.IsoTp.IsoTpLayer(config, async frame =>
-            {
-                try
-                {
-                    await sendService.SendAsync(frame).ConfigureAwait(false);
-                }
-                catch (Exception ex) when (!(ex is PeakCan.Host.Core.Uds.IsoTp.IsoTpSendFailedException))
-                {
-                    // v1.2.13 PATCH Item 5: the layer's SendCanFrameAsync now
-                    // throws IsoTpSendFailedException itself (after logging
-                    // via LogIsoTpSendFailed). Skip the duplicate log here
-                    // so each send failure is recorded exactly once (id
-                    // 3001). The `when` filter is defense-in-depth for the
-                    // (rare) case where SendService.SendAsync itself raises
-                    // an IsoTpSendFailedException that the layer has not
-                    // seen.
-                    PeakCan.Host.Core.Uds.IsoTp.IsoTpLayer.LogIsoTpSendFailed(
-                        isoLogger, ex, frame.Id.Raw);
-                }
-            }, isoLogger);
+            // ISO-TP 自行控制帧间隔。通道选择、流控与普通请求共用严格路由。
+            var route = sp.GetRequiredService<PeakCan.Host.App.Services.Uds.DiagnosticChannelRoute>();
+            return new PeakCan.Host.Core.Uds.IsoTp.IsoTpLayer(config, frame => route.SendAsync(frame),
+                sp.GetRequiredService<ILogger<PeakCan.Host.Core.Uds.IsoTp.IsoTpLayer>>());
         });
 
         // J1939TP stack：每应用一个 singleton（跟随 CoreSendService 的活动通道模型；
@@ -357,6 +331,11 @@ public partial class AppHostBuilder
         // 互斥必须由这只 App 层单一例承担。FlashPanelViewModel 与 HilViewModel 必须解析到
         // 同一个实例，否则门禁形同虚设。
         builder.Services.AddSingleton<PeakCan.Host.App.Services.DiagnosticOperationGate>();
+        builder.Services.AddSingleton(sp => new PeakCan.Host.App.ViewModels.Uds.DiagnosticChannelSelector(
+            sp.GetRequiredService<IConnectedChannelsSource>(),
+            sp.GetRequiredService<PeakCan.Host.App.Services.Uds.DiagnosticChannelRoute>(),
+            sp.GetRequiredService<PeakCan.Host.Core.Uds.UdsClient>(),
+            sp.GetRequiredService<DiagnosticOperationGate>()));
         builder.Services.AddSingleton<PeakCan.Host.App.ViewModels.Uds.SessionPanelViewModel>(sp =>
             new PeakCan.Host.App.ViewModels.Uds.SessionPanelViewModel(
                 sp.GetRequiredService<PeakCan.Host.Core.Uds.UdsClient>(),
@@ -381,7 +360,7 @@ public partial class AppHostBuilder
         // the same pattern used for IsoTpLayer (line 181) and UdsClient (line 244).
         builder.Services.AddSingleton<PeakCan.Host.App.ViewModels.Uds.FlashPipeline.ISecondaryFlashStackFactory>(sp =>
             new PeakCan.Host.App.Composition.SecondaryFlashStackFactory(
-                sp.GetRequiredService<PeakCan.Host.App.Composition.CoreSendService>(),
+                sp.GetRequiredService<PeakCan.Host.App.Services.Uds.DiagnosticChannelRoute>(),
                 sp.GetRequiredService<PeakCan.Host.Infrastructure.Channel.ChannelRouter>(),
                 // 每次 Build 都要一只新 timer：共享实例会把上一轮刷写协商的 P2/P2*
                 // 带到下一轮（禁用 SessionControl 步骤时尤其明显）。
@@ -459,7 +438,8 @@ public partial class AppHostBuilder
                 sp.GetRequiredService<PeakCan.Host.App.ViewModels.Uds.FlashPipeline.FlashPanelViewModel>(),
                 sp.GetRequiredService<PeakCan.Host.App.ViewModels.Uds.TransportParamsViewModel>(),
                 sp.GetRequiredService<PeakCan.Host.App.ViewModels.Uds.UdsLogAnalysisViewModel>(),
-                sp.GetRequiredService<PeakCan.Host.App.Services.Uds.UdsTransactionTracker>()));
+                sp.GetRequiredService<PeakCan.Host.App.Services.Uds.UdsTransactionTracker>(),
+                sp.GetRequiredService<PeakCan.Host.App.ViewModels.Uds.DiagnosticChannelSelector>()));
 
 
         // ================================================================

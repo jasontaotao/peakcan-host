@@ -62,11 +62,22 @@ public class IsoTpSinkAdapterTests
     // ---- OnFrame happy path ----
 
     [Fact]
+    public void SameNumericId_DifferentFrameFormat_IsIgnored()
+    {
+        var received = new ObservableCollection<byte[]>();
+        using var layer = NewLayer(received);
+        var adapter = new IsoTpSinkAdapter(layer, DiagnosticRouteFixture.Create(0));
+        adapter.OnFrame(new CanFrame(new CanId(RespId, FrameFormat.Extended),
+            new byte[] { 0x02, 0x62, 0x01 }, FrameFlags.None, default, default));
+        received.Should().BeEmpty();
+    }
+
+    [Fact]
     public void OnFrame_ValidSingleFrame_ForwardsToIsoTpLayerAndRaisesMessageReceived()
     {
         var received = new ObservableCollection<byte[]>();
         var layer = NewLayer(received);
-        var adapter = new IsoTpSinkAdapter(layer);
+        var adapter = new IsoTpSinkAdapter(layer, DiagnosticRouteFixture.Create(0));
 
         // Valid ISO-TP single frame: PCI 0x02 (SF, length 2) + 2 payload bytes.
         adapter.OnFrame(Frame(RespId, new byte[] { 0x02, 0x10, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00 }));
@@ -86,7 +97,7 @@ public class IsoTpSinkAdapterTests
         // drift between adapter and layer CanIdConfig.
         var received = new ObservableCollection<byte[]>();
         var layer = NewLayer(received);
-        var adapter = new IsoTpSinkAdapter(layer);
+        var adapter = new IsoTpSinkAdapter(layer, DiagnosticRouteFixture.Create(0));
 
         adapter.OnFrame(Frame(0x7FF, new byte[] { 0x02, 0x10, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00 }));
 
@@ -109,7 +120,7 @@ public class IsoTpSinkAdapterTests
         // into a throw-on-every-frame sink that the router auto-detaches.
         var received = new ObservableCollection<byte[]>();
         var layer = NewLayer(received);
-        var adapter = new IsoTpSinkAdapter(layer);
+        var adapter = new IsoTpSinkAdapter(layer, DiagnosticRouteFixture.Create(0));
 
         var act = () => adapter.OnFrame(Frame(RespId, data));
 
@@ -124,7 +135,7 @@ public class IsoTpSinkAdapterTests
         // the next valid frame must still be reassembled and delivered.
         var received = new ObservableCollection<byte[]>();
         var layer = NewLayer(received);
-        var adapter = new IsoTpSinkAdapter(layer);
+        var adapter = new IsoTpSinkAdapter(layer, DiagnosticRouteFixture.Create(0));
 
         adapter.OnFrame(Frame(RespId, new byte[] { 0xFF, 0x00 }));       // malformed: unknown PCI
         adapter.OnFrame(Frame(RespId, new byte[] { 0x02, 0x10, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00 })); // valid SF
@@ -144,7 +155,7 @@ public class IsoTpSinkAdapterTests
         // the IsoTpLayer — the layer has no notion of sibling errors.
         var received = new ObservableCollection<byte[]>();
         var layer = NewLayer(received);
-        var adapter = new IsoTpSinkAdapter(layer);
+        var adapter = new IsoTpSinkAdapter(layer, DiagnosticRouteFixture.Create(0));
 
         var act = () => adapter.OnError(new InvalidOperationException("sibling boom"));
 
@@ -157,7 +168,7 @@ public class IsoTpSinkAdapterTests
     [Fact]
     public void Ctor_NullIsoTpLayer_Throws()
     {
-        var act = () => new IsoTpSinkAdapter(null!);
+        var act = () => new IsoTpSinkAdapter(null!, DiagnosticRouteFixture.Create(0));
         act.Should().Throw<ArgumentNullException>();
     }
 
@@ -166,7 +177,7 @@ public class IsoTpSinkAdapterTests
     {
         // Mirrors ChannelRouter's own null-logger tolerance (tests / back-compat).
         var layer = NewLayer(new ObservableCollection<byte[]>());
-        var act = () => new IsoTpSinkAdapter(layer, logger: null);
+        var act = () => new IsoTpSinkAdapter(layer, DiagnosticRouteFixture.Create(0), logger: null);
         act.Should().NotThrow();
     }
 }

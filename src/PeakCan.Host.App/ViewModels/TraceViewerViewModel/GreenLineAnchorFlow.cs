@@ -125,6 +125,7 @@ public sealed partial class TraceViewerViewModel
         if (series is null) return null;
         return WatchedSignals.FirstOrDefault(row =>
             !row.IsPlaceholder
+            && (row.SourceId is null || row.SourceId == series.SourceId)
             && row.Channel == series.Channel
             && KeysMatch(series.SignalKey, row.SignalKey)
             && (string.IsNullOrEmpty(series.MessageName)
@@ -136,27 +137,20 @@ public sealed partial class TraceViewerViewModel
         if (!IsGreenLineAnchorActive) return;
         if (WatchedSignals.Count == 0) return;
 
-        var masterSource = Sources.FirstOrDefault(s => s.SourceId == MasterSourceId);
-        if (masterSource is null && Sources.Count > 0)
-            masterSource = Sources[0];
-        var allFrames = masterSource is null
-            ? null
-            : _registry.GetFrames(masterSource.SourceId);
-        // J1939 重组虚拟帧并入取值帧源：多帧报文（BRM/BCP）完整载荷仅存在于虚拟帧，
-        // 不并入则多帧信号锚线值恒 NaN（与 BlueLineAnchorFlow / RefreshFrameCounts
-        // 同款 L3 并入）。OrderBy 保持升序：二分前提（review F1，同 BlueLineAnchorFlow）。
-        var frames = allFrames is null || allFrames.Count == 0
-            ? _j1939VirtualFrames
-            : allFrames.Concat(_j1939VirtualFrames).OrderBy(f => f.Timestamp).ToList();
         foreach (var row in WatchedSignals)
         {
             if (row.IsPlaceholder) continue;
-            if (frames.Count == 0) continue;
+            var frames = AnchorFrames(row);
             if (row.Signal is null) continue;
 
             // Fix #3: Filter frames by CAN ID before decoding
             var filteredFrames = FilterFramesByCanId(frames, row, _dbcService.Current);
-            if (filteredFrames.Count == 0) continue;
+            if (filteredFrames.Count == 0)
+            {
+                row.GreenAnchorValue = double.NaN;
+                row.FrameCount = 0;
+                continue;
+            }
 
             // Fix #2: SNAP to nearest sample point
             int frameIdx = BinarySearchNearestFrame(filteredFrames, _anchorTimestampSeconds);
@@ -201,6 +195,7 @@ public sealed partial class TraceViewerViewModel
             .Where(f => (f.Id & 0x7FFFFFFFu) == maskedId
                         && (isExtended is null || f.IsExtended == isExtended)
                         && (row.Channel is not { } channel || f.Channel == channel.Handle))
+            .OrderBy(f => f.Timestamp)
             .ToList();
     }
 
@@ -252,6 +247,7 @@ public sealed partial class TraceViewerViewModel
         var bestNonNaN = -1;
         foreach (var s in ChartViewModel.Series)
         {
+            if (row.SourceId is not null && row.SourceId != s.SourceId) continue;
             if (s.Channel != row.Channel) continue;
             // 标准/扩展同数值同名信号的 SignalKey 相同，必须用报文名区分。
             if (!string.IsNullOrEmpty(row.MessageName)

@@ -76,6 +76,38 @@ public sealed class EvidenceQueryTests
     }
 
     [Fact]
+    public async Task UnscopedTracePage_ReturnsReusableSourceVersion_AndSurvivesPagingAcrossSources()
+    {
+        using var sources = new DataSourceRegistry();
+        sources.Publish("a", DataSourceKind.OfflineReadOnly, null, null, null, 0);
+        sources.Publish("b", DataSourceKind.OfflineReadOnly, null, null, null, 0);
+        var b = sources.Publish("b", DataSourceKind.OfflineReadOnly, null, null, null, 0);
+        var trace = Substitute.For<ITraceSessionRegistry>();
+        trace.Sources.Returns(new[]
+        {
+            new TraceSource("a", "A", "a.asc", new ScottPlot.Color(), new ScottPlot.LineStyle()),
+            new TraceSource("b", "B", "b.asc", new ScottPlot.Color(), new ScottPlot.LineStyle()),
+        });
+        trace.GetFrames("a").Returns(new[] { new ReplayFrame(1, 0x100, 1, [1], FrameFlags.None, false, 0x51) });
+        trace.GetFrames("b").Returns(new[]
+        {
+            new ReplayFrame(2, 0x101, 1, [2], FrameFlags.None, false, 0x51),
+            new ReplayFrame(3, 0x102, 1, [3], FrameFlags.None, false, 0x51),
+        });
+        var reader = new AppEvidenceQuery(trace, sources);
+        var page = await reader.QueryAsync(new EvidenceQuery(EvidenceKind.Frame, Offset: 1, MaxResults: 1), default);
+        page.TotalCount.Should().Be(3);
+        page.HasMore.Should().BeTrue();
+        var first = page.Items.Should().ContainSingle().Subject;
+        first.Source.Should().Be(b.Key);
+        var repeat = new EvidenceQuery(EvidenceKind.Frame, first.Source, ChannelHandle: 0x51,
+            FromMicroseconds: 2_000_000, ToMicroseconds: 2_000_000);
+        (await reader.QueryAsync(repeat, default)).Items.Should().ContainSingle().Which.Should().Be(first);
+        sources.Publish("b", DataSourceKind.OfflineReadOnly, null, null, null, 0);
+        (await reader.QueryAsync(repeat, default)).Items.Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task AppEvidenceQuery_QueriesTraceFrames_AndRejectsStaleRevision()
     {
         var dataSources = new DataSourceRegistry();

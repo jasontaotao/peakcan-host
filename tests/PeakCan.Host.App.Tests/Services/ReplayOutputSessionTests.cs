@@ -103,6 +103,37 @@ public sealed class ReplayOutputSessionTests
     }
 
     [Fact]
+    public async Task Output_QueueFull_ReportsOnceAndDropsWaitingFrames()
+    {
+        var send = new SendService(NullLogger<SendService>.Instance);
+        var blocker = new TaskCompletionSource<Result<Unit>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var target = new FakeChannel(0x52) { Blocker = blocker };
+        send.SetChannels(new Dictionary<ChannelId, ICanChannel> { [target.Id] = target });
+        using var session = new ReplayOutputSession(send);
+        var failures = new List<ReplayOutputFailure>();
+        session.FailureOccurred += failures.Add;
+        session.TryAuthorize(new Dictionary<ushort, ChannelId> { [0x51] = target.Id }, out _).Should().BeTrue();
+        try
+        {
+            session.OnFrameEmitted(Frame(0x51));
+            await target.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            for (var i = 0; i < ReplayOutputSession.QueueLimit; i++)
+                session.OnFrameEmitted(Frame(0x51));
+            session.IsAuthorized.Should().BeTrue();
+            session.OnFrameEmitted(Frame(0x51));
+            session.OnFrameEmitted(Frame(0x51));
+            session.IsAuthorized.Should().BeFalse();
+            failures.Should().ContainSingle().Which.Kind.Should().Be(ReplayOutputFailureKind.QueueFull);
+        }
+        finally
+        {
+            blocker.TrySetResult(Result<Unit>.Ok(default));
+        }
+        await WaitUntilAsync(() => !session.IsDraining);
+        target.Written.Should().ContainSingle();
+    }
+
+    [Fact]
     public async Task Output_RevokedWithParkedSend_SendsNoFurtherFrame()
     {
         var send = new SendService(NullLogger<SendService>.Instance);

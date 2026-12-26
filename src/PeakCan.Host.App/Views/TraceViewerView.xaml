@@ -326,7 +326,7 @@
                     </Grid>
                 </DockPanel>
 
-                <!-- 原始帧表：可折叠面板，固定高度，内部左右为帧表 / 每 ID 统计。 -->
+                <!-- 原始帧表和按通道、ID、格式分组的统计。 -->
                 <Expander x:Name="RawFrameExpander" Grid.Row="1"
                           IsExpanded="{Binding IsRawFramesExpanded, Mode=TwoWay}"
                           Background="{StaticResource SurfaceSubtle}"
@@ -485,11 +485,13 @@
                                 <GridSplitter Grid.Column="1" Width="5" HorizontalAlignment="Stretch"
                                               Background="{StaticResource BorderSubtle}" />
                                 <DataGrid Grid.Column="2" ItemsSource="{Binding RawFrameStats}"
+                                          ToolTip="同一通道、ID 和格式内计算周期。双击按通道和 ID 筛选原始帧。"
                                           AutoGenerateColumns="False" IsReadOnly="True"
                                           CanUserAddRows="False" CanUserSortColumns="False"
                                           EnableRowVirtualization="True"
                                           MouseDoubleClick="OnRawFrameStatsGridMouseDoubleClick">
                                     <DataGrid.Columns>
+                                        <DataGridTextColumn Header="通道" Binding="{Binding ChannelText}" Width="64" />
                                         <DataGridTextColumn Header="ID" Binding="{Binding IdText}" Width="96" />
                                         <DataGridTextColumn Header="格式" Binding="{Binding FormatText}" Width="44" />
                                         <DataGridTextColumn Header="帧数" Binding="{Binding FrameCount}" Width="56" />

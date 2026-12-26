@@ -1,6 +1,7 @@
 <UserControl x:Class="PeakCan.Host.App.Views.Uds.UdsDidView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:uds="clr-namespace:PeakCan.Host.App.Views.Uds"
              xmlns:conv="clr-namespace:PeakCan.Host.App.Composition.Converters"
              xmlns:vm="clr-namespace:PeakCan.Host.App.ViewModels.Uds"
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
@@ -37,6 +38,7 @@
 
     <!-- 刷写占用诊断会话时，保留可读的锁定说明。 -->
     <DockPanel Margin="9,5,9,9">
+        <uds:DiagnosticChannelPicker DockPanel.Dock="Top" />
         <Border DockPanel.Dock="Top" Margin="0,0,0,8" Padding="9,5" Background="{StaticResource WarnBg}"
                 Visibility="{Binding Flash.IsFlashing, Converter={StaticResource BoolToVis}}">
             <TextBlock Text="刷写中，DID 读写已锁定。刷写结束后自动恢复。" TextWrapping="Wrap"
@@ -191,7 +193,7 @@
                                     BorderBrush="{StaticResource BorderSubtle}" BorderThickness="0,0,0,1" CornerRadius="5,5,0,0">
                                 <DockPanel>
                                     <Button DockPanel.Dock="Right" x:Name="ReadButton" Style="{DynamicResource PrimaryAction}"
-                                            Command="{Binding Did.ReadDidCommand}" Margin="10,0,0,0" MinWidth="78"
+                                            IsEnabled="{Binding CanUseChannel}" Command="{Binding Did.ReadDidCommand}" Margin="10,0,0,0" MinWidth="78"
                                             AutomationProperties.Name="读取所选 DID" ToolTip="读取所选 DID（服务 0x22）">
                                         <TextBlock>
                                             <TextBlock.Style>
@@ -323,7 +325,7 @@
                                                  TextWrapping="Wrap" MaxHeight="80" VerticalScrollBarVisibility="Auto"
                                                  FontFamily="{StaticResource FontMono}" AutomationProperties.Name="写入十六进制字节" />
                                         <DockPanel>
-                                            <Button DockPanel.Dock="Right" x:Name="WriteButton" Command="{Binding Did.WriteDidCommand}"
+                                            <Button IsEnabled="{Binding CanUseChannel}" DockPanel.Dock="Right" x:Name="WriteButton" Command="{Binding Did.WriteDidCommand}"
                                                     AutomationProperties.Name="{Binding Did.SelectedDid.IdText, StringFormat='写入 DID {0}'}"
                                                     Padding="10,5" Margin="8,0,0,0" ToolTip="将输入的字节写入 ECU（服务 0x2E）">
                                                 <TextBlock>

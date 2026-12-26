@@ -49,6 +49,10 @@ public sealed partial class ReplayViewModel
 
     public bool IsBusOutputActive => _outputSession?.IsAuthorized == true;
 
+    public bool IsOutputDraining => _outputSession?.IsDraining == true;
+
+    public string OutputDrainText => IsOutputDraining ? "正在完成已提交的写入…" : "";
+
     public bool CanConfirmBusOutput => ValidateOutputSetup() is null;
 
     public string? OutputValidationMessage => ValidateOutputSetup();
@@ -80,7 +84,7 @@ public sealed partial class ReplayViewModel
         var serviceAtFailure = _service;
         void Apply()
         {
-            if (!ReferenceEquals(_service, serviceAtFailure)) return;
+            if (!ReferenceEquals(_service, serviceAtFailure) || IsBusOutputActive) return;
             serviceAtFailure.Pause();
             IsPlaying = false;
             IsPaused = true;
@@ -95,10 +99,18 @@ public sealed partial class ReplayViewModel
 
     private void RefreshOutputState()
     {
+        if (!IsBusOutputActive && !IsOutputPanelOpen)
+        {
+            if (StatusMessage == OutputSummaryText) StatusMessage = "已切回仅预览";
+            OutputSummaryText = "仅预览，不发送帧";
+        }
+        OnPropertyChanged(nameof(IsOutputDraining));
+        OnPropertyChanged(nameof(OutputDrainText));
         OnPropertyChanged(nameof(OutputModeText));
         OnPropertyChanged(nameof(IsBusOutputActive));
         OnPropertyChanged(nameof(CanConfirmBusOutput));
         OnPropertyChanged(nameof(OutputValidationMessage));
+        PlayCommand.NotifyCanExecuteChanged();
         ConfirmBusOutputCommand.NotifyCanExecuteChanged();
     }
 
@@ -186,6 +198,7 @@ public sealed partial class ReplayViewModel
     private string? ValidateOutputSetup()
     {
         if (_outputSession is null) return "输出会话未配置";
+        if (IsOutputDraining) return "上次输出尚未结束，请等待写入完成";
         if (OutputExpectedFrameCount <= 0) return "没有可输出的帧";
         var unmapped = OutputMappingRows.Where(r => r.Target is null).Select(r => r.SourceLabel).ToList();
         if (unmapped.Count > 0) return $"未映射源通道：{string.Join("、", unmapped)}";
@@ -226,6 +239,13 @@ public sealed partial class ReplayViewModel
         OutputSummaryText = $"已授权输出 {OutputExpectedFrameCount} 帧到总线";
         StatusMessage = OutputSummaryText;
         RefreshOutputState();
+    }
+
+    private void StopBusOutput()
+    {
+        if (!IsBusOutputActive) return;
+        CancelBusOutput();
+        StatusMessage = "已解除总线输出，继续播放前可重新确认输出目标";
     }
 
     [RelayCommand]

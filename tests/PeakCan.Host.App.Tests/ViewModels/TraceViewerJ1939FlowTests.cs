@@ -73,6 +73,34 @@ public class TraceViewerJ1939FlowTests
     }
 
     [Fact]
+    public void PinnedSignal_OnlyReassemblesCompletePacketsFromItsOwnFile()
+    {
+        var a = Substitute.For<ITraceViewerService>();
+        a.LoadedFrames.Returns(BuildBamFramesWithGap(3));
+        var b = Substitute.For<ITraceViewerService>();
+        b.LoadedFrames.Returns(BuildBamFrames());
+        var dbc = new DbcService(Substitute.For<ILogger<DbcService>>());
+        dbc.SetCurrentForTests(DocWithBrm());
+        var (vm, registry) = TraceViewerViewModelFactory.CreateWithRegistry(a, dbcService: dbc);
+        using var model = vm;
+        registry.Sources.Returns(new List<TraceSource>
+        {
+            new("a", "A", "a.asc", Colors.Blue, new LineStyle()),
+            new("b", "B", "b.asc", Colors.Orange, new LineStyle()),
+        });
+        registry.GetService("b").Returns(b);
+        registry.SourcesChanged += Raise.Event<Action>();
+        vm.RebuildJ1939ViewsCommand.Execute(null);
+        vm.AddToWatch(0x9802FFF4u, "SOC", "b");
+        var row = vm.WatchedSignals.Single(w => w.SignalName == "SOC");
+        row.FrameCount.Should().Be(1);
+        row.LatestValue.Should().Be(7);
+        vm.RefreshAtAnchor(1.1);
+        row.GreenAnchorValue.Should().Be(7);
+        vm.DecodeFrames.Should().HaveCount(a.LoadedFrames.Count, "主源缺包，不能借用 B 的完整报文");
+    }
+
+    [Fact]
     public void Reassembled_Row_Exposes_PayloadHex_And_Decoded_Signals()
     {
         var master = Substitute.For<ITraceViewerService>();

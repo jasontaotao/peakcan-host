@@ -13,6 +13,7 @@ public enum ReplayOutputFailureKind
     NotConnected,
     StopRejected,
     WriteFailed,
+    QueueFull,
 }
 
 public sealed record ReplayOutputFailure(
@@ -32,9 +33,12 @@ public sealed class ReplayOutputSession : IDisposable
 {
     private readonly SendService _send;
     private readonly IConnectedChannelsSource? _channels;
+    // 通道阻塞时不能无限积压。超过限额立即中止输出，不静默丢帧或阻塞定时器。
+    internal const int QueueLimit = 4096;
     private readonly Channel<(long Revision, ReplayFrame Frame)> _queue =
-        Channel.CreateUnbounded<(long, ReplayFrame)>(
-            new UnboundedChannelOptions { SingleReader = false, SingleWriter = false });
+        Channel.CreateBounded<(long, ReplayFrame)>(QueueLimit);
+    private bool _finishing;
+    private bool _writing;
     private readonly Task _worker;
     private volatile ReplayOutputAuthorization? _authorization;
     private long _revision;
@@ -54,6 +58,11 @@ public sealed class ReplayOutputSession : IDisposable
     }
 
     public bool IsAuthorized => _authorization is not null;
+
+    public bool IsDraining
+    {
+        get { lock (_queue) return _finishing || (_writing && _authorization is null); }
+    }
 
     public ReplayOutputAuthorization? Current => _authorization;
 
@@ -80,6 +89,12 @@ public sealed class ReplayOutputSession : IDisposable
 
         lock (_queue)
         {
+            if (_disposed != 0 || _finishing)
+            {
+                error = "上次输出尚未结束或会话已关闭";
+                return false;
+            }
+            ClearAuthorization();
             _authorization = new ReplayOutputAuthorization(++_revision, new Dictionary<ushort, ChannelId>(mapping));
         }
         error = null;
@@ -93,25 +108,49 @@ public sealed class ReplayOutputSession : IDisposable
         ReplayFrame? frame = null,
         bool notifyFailure = true)
     {
-        var wasActive = _authorization is not null;
         lock (_queue)
         {
-            _authorization = null;
-            _revision++;
-            while (_queue.Reader.TryRead(out _)) { }
+            if (_authorization is null) return;
+            ClearAuthorization();
         }
-        if (!wasActive) return;
         AuthorizationChanged?.Invoke();
         if (notifyFailure)
             FailureOccurred?.Invoke(new ReplayOutputFailure(kind, reason, frame));
     }
 
-    /// <summary>FrameEmitted 回调入口（timer 线程）；未授权时直接忽略。</summary>
+    // 调用者持有 _queue 锁。在途写入由唯一的派发线程收尾。
+    private void ClearAuthorization()
+    {
+        _authorization = null;
+        _finishing = false;
+        while (_queue.Reader.TryRead(out _)) { }
+    }
+
+    /// <summary>正常播完时保留最后一批帧，等队列写完再解除授权。</summary>
+    public void CompletePlayback()
+    {
+        lock (_queue)
+        {
+            if (_authorization is null) return;
+            if (_writing || _queue.Reader.TryPeek(out _)) _finishing = true;
+            else ClearAuthorization();
+        }
+        AuthorizationChanged?.Invoke();
+    }
+
     public void OnFrameEmitted(ReplayFrame frame)
     {
         var auth = _authorization;
         if (auth is null) return;
-        _queue.Writer.TryWrite((auth.Revision, frame));
+        lock (_queue)
+        {
+            if (_finishing || !ReferenceEquals(auth, _authorization)) return;
+            if (_queue.Writer.TryWrite((auth.Revision, frame))) return;
+            ClearAuthorization();
+        }
+        AuthorizationChanged?.Invoke();
+        FailureOccurred?.Invoke(new ReplayOutputFailure(ReplayOutputFailureKind.QueueFull,
+            $"待发送帧达到 {QueueLimit} 帧上限，已停止输出。请降低回放速度。", frame));
     }
 
     private void OnChannelsChanged()
@@ -122,42 +161,52 @@ public sealed class ReplayOutputSession : IDisposable
 
     private async Task ProcessLoopAsync()
     {
-        try
+        while (await _queue.Reader.WaitToReadAsync().ConfigureAwait(false))
         {
-            while (await _queue.Reader.WaitToReadAsync().ConfigureAwait(false))
+            ReplayOutputAuthorization? auth;
+            ReplayFrame frame;
+            Task<ReplayOutputFailure?> write;
+            lock (_queue)
             {
-                while (_queue.Reader.TryRead(out var item))
-                {
-                    var auth = _authorization;
-                    if (auth is null || auth.Revision != item.Revision)
-                        continue;
+                if (!_queue.Reader.TryRead(out var item)) continue;
+                auth = _authorization;
+                if (auth is null || auth.Revision != item.Revision) continue;
 
-                    ReplayOutputFailure? failure;
-                    try
-                    {
-                        failure = await SendOneAsync(item.Frame, auth).ConfigureAwait(false);
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        throw;
-                    }
-                    catch (Exception ex)
-                    {
-                        failure = new ReplayOutputFailure(
-                            ReplayOutputFailureKind.WriteFailed,
-                            $"发送异常：{ex.Message}",
-                            item.Frame);
-                    }
-
-                    if (failure is null) continue;
-
-                    FailAndRevoke(auth, failure);
-                }
+                // 撤销与开始写入共用同一临界区。发起后立即释放锁，绝不在锁内等待设备。
+                _writing = true;
+                frame = item.Frame;
+                write = SendOneAsync(frame, auth);
             }
-        }
-        catch (OperationCanceledException)
-        {
-            // Dispose/撤销路径的预期取消。
+
+            ReplayOutputFailure? failure;
+            try
+            {
+                failure = await write.ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                failure = new ReplayOutputFailure(ReplayOutputFailureKind.WriteFailed,
+                    $"发送异常：{ex.Message}", frame);
+            }
+
+            lock (_queue)
+            {
+                _writing = false;
+                if (!ReferenceEquals(auth, _authorization))
+                {
+                    // 已撤销的写入只结束收尾，不能影响新会话。
+                    failure = null;
+                    if (_finishing && !_queue.Reader.TryPeek(out _)) ClearAuthorization();
+                }
+                else if (failure is not null || (_finishing && !_queue.Reader.TryPeek(out _)))
+                {
+                    ClearAuthorization();
+                }
+                else continue;
+            }
+            AuthorizationChanged?.Invoke();
+            if (failure is not null && _authorization is null)
+                FailureOccurred?.Invoke(failure);
         }
     }
 
@@ -204,33 +253,12 @@ public sealed class ReplayOutputSession : IDisposable
         };
     }
 
-    private void FailAndRevoke(ReplayOutputAuthorization auth, ReplayOutputFailure failure)
-    {
-        lock (_queue)
-        {
-            // 在途写入期间授权可能已被撤销/重新授权（例如工作区恢复或用户切回仅预览再确认）：
-            // 旧授权的迟到失败不得清掉新授权，也不得通知上层暂停新会话。
-            if (!ReferenceEquals(_authorization, auth)) return;
-            _authorization = null;
-            _revision++;
-            while (_queue.Reader.TryRead(out _)) { }
-        }
-        AuthorizationChanged?.Invoke();
-        // 极窄窗口内可能在释放锁后被重新授权；此时新授权已生效，旧失败不得再通知上层。
-        if (_authorization is null)
-            FailureOccurred?.Invoke(failure);
-    }
-
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         if (_channels is not null)
             _channels.Changed -= OnChannelsChanged;
-        lock (_queue)
-        {
-            _authorization = null;
-            _revision++;
-        }
+        lock (_queue) ClearAuthorization();
         _queue.Writer.TryComplete();
         _ = _worker;
     }

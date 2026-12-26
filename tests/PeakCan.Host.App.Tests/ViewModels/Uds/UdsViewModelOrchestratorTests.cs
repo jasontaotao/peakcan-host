@@ -2,6 +2,7 @@ using FluentAssertions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using PeakCan.Host.App.Composition;
+using PeakCan.Host.App.Tests.Composition;
 using PeakCan.Host.App.Services;
 using PeakCan.Host.App.ViewModels.Uds;
 using PeakCan.Host.App.ViewModels.Uds.FlashPipeline;
@@ -115,7 +116,7 @@ public sealed class UdsViewModelOrchestratorTests
     {
         // 6-arg production ctor wires all six panels; the Flash panel here is a REAL
         // FlashPanelViewModel backed by the production SecondaryFlashStackFactory (real
-        // ChannelRouter/UdsTimer/loggers, dummy CoreSendService) so the ctor surface is
+        // ChannelRouter/UdsTimer/loggers, simulated route) so the ctor surface is
         // exercised exactly as DI constructs it. No Start is triggered — wiring only.
         var uds = new FakeUdsClient();
         var session = new SessionPanelViewModel(uds, NullLogger<SessionPanelViewModel>.Instance);
@@ -123,7 +124,7 @@ public sealed class UdsViewModelOrchestratorTests
         var routine = new RoutinePanelViewModel(uds, new RoutineDatabase(userJsonPath: null, logger: NullLogger<RoutineDatabase>.Instance));
         var dtc     = new DtcPanelViewModel(uds);
         var factory = new SecondaryFlashStackFactory(
-            new CoreSendService(NullLogger<SendService>.Instance),
+            DiagnosticRouteFixture.Create(),
             new ChannelRouter(),
             () => new UdsTimer(),
             NullLogger<IsoTpLayer>.Instance,

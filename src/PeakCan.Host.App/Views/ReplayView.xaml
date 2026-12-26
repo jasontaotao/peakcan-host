@@ -149,6 +149,9 @@
                         Margin="6,0,0,0"
                         IsEnabled="{Binding IsBusOutputActive}"
                         AutomationProperties.Name="切回仅预览"/>
+                <TextBlock Text="{Binding OutputDrainText}" Margin="6,0,0,0"
+                           VerticalAlignment="Center" Foreground="{StaticResource WarnText}"
+                           AutomationProperties.LiveSetting="Polite" />
             </StackPanel>
         </WrapPanel>
 

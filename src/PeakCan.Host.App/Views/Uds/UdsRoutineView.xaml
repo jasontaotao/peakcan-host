@@ -1,6 +1,7 @@
 <UserControl x:Class="PeakCan.Host.App.Views.Uds.UdsRoutineView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:uds="clr-namespace:PeakCan.Host.App.Views.Uds"
              xmlns:controls="clr-namespace:PeakCan.Host.App.Views.Controls"
              xmlns:conv="clr-namespace:PeakCan.Host.App.Composition.Converters"
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
@@ -11,10 +12,11 @@
         <conv:BooleanToVisibilityConverter x:Key="BoolToVis" />
     </UserControl.Resources>
     <DockPanel Margin="9,5,9,9" IsEnabled="{Binding IsDiagnosticsEnabled}">
+        <uds:DiagnosticChannelPicker DockPanel.Dock="Top" />
         <TextBlock DockPanel.Dock="Top" Margin="0,0,0,8" Padding="9,5" Background="{StaticResource WarnBg}"
                    Foreground="{StaticResource WarnText}" Text="刷写中，例程操作已锁定。"
                    Visibility="{Binding Flash.IsFlashing, Converter={StaticResource BoolToVis}}" />
-        <WrapPanel DockPanel.Dock="Top">
+        <WrapPanel IsEnabled="{Binding CanUseChannel}" DockPanel.Dock="Top">
             <Button Content="查询状态" Command="{Binding Routine.QueryRoutineCommand}" Padding="11,5" Margin="0,0,8,8" />
             <Button Content="启动例程" Command="{Binding Routine.StartRoutineCommand}" Padding="11,5" Margin="0,0,6,8" />
             <Button Content="停止例程" Command="{Binding Routine.StopRoutineCommand}" Padding="11,5" Margin="0,0,10,8" />

@@ -1,6 +1,7 @@
 <UserControl x:Class="PeakCan.Host.App.Views.Uds.UdsDtcView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:uds="clr-namespace:PeakCan.Host.App.Views.Uds"
              xmlns:conv="clr-namespace:PeakCan.Host.App.Composition.Converters"
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
@@ -18,16 +19,17 @@
         </Style>
     </UserControl.Resources>
     <DockPanel IsEnabled="{Binding IsDiagnosticsEnabled}" Margin="9,5,9,9">
+        <uds:DiagnosticChannelPicker DockPanel.Dock="Top" />
         <TextBlock DockPanel.Dock="Top" Text="刷写中，故障码操作已锁定。" Padding="9,5" Margin="0,0,0,8"
                    Foreground="{StaticResource WarnText}" Background="{StaticResource WarnBg}"
                    Visibility="{Binding Flash.IsFlashing, Converter={StaticResource BoolToVis}}" />
         <!-- 清除与读取分开摆放，避免掩码提示改变时移动清除按钮。 -->
         <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
-            <Button DockPanel.Dock="Right" Content="清除 DTC" Command="{Binding Dtc.ClearDtcsCommand}"
+            <Button IsEnabled="{Binding CanUseChannel}" DockPanel.Dock="Right" Content="清除 DTC" Command="{Binding Dtc.ClearDtcsCommand}"
                     Margin="10,0,0,0" Padding="10,5" VerticalAlignment="Top" ToolTip="向 ECU 请求清除故障码" />
             <WrapPanel>
                 <StackPanel Orientation="Horizontal" Margin="0,0,10,0">
-                    <Button Content="读取 DTC" Command="{Binding Dtc.ReadDtcsCommand}" Style="{DynamicResource PrimaryAction}" />
+                    <Button IsEnabled="{Binding CanUseChannel}" Content="读取 DTC" Command="{Binding Dtc.ReadDtcsCommand}" Style="{DynamicResource PrimaryAction}" />
                     <TextBlock Text="状态掩码" VerticalAlignment="Center" Margin="12,0,6,0" />
                     <TextBox Text="{Binding Dtc.MaskText, UpdateSourceTrigger=PropertyChanged}" Width="52" Padding="6,4"
                              VerticalContentAlignment="Center" FontFamily="{StaticResource FontMono}" AutomationProperties.Name="DTC 状态掩码" />
@@ -50,8 +52,8 @@
                     <TextBox Text="{Binding Dtc.RecordNumberText, UpdateSourceTrigger=PropertyChanged}" Width="48"
                              FontFamily="{StaticResource FontMono}" Padding="6,3" AutomationProperties.Name="故障记录号" />
                 </StackPanel>
-                <Button Content="读快照" Command="{Binding Dtc.ReadSnapshotCommand}" Padding="10,3" Margin="0,0,6,0" />
-                <Button Content="读扩展数据" Command="{Binding Dtc.ReadExtendedDataCommand}" Padding="10,3" Margin="0,0,10,0" />
+                <Button IsEnabled="{Binding CanUseChannel}" Content="读快照" Command="{Binding Dtc.ReadSnapshotCommand}" Padding="10,3" Margin="0,0,6,0" />
+                <Button IsEnabled="{Binding CanUseChannel}" Content="读扩展数据" Command="{Binding Dtc.ReadExtendedDataCommand}" Padding="10,3" Margin="0,0,10,0" />
                 <TextBlock Text="{Binding Dtc.RecordNumberError}" Foreground="{StaticResource Error}" VerticalAlignment="Center"
                            Visibility="{Binding Dtc.RecordNumberError, Converter={StaticResource HasValue}}" TextWrapping="Wrap" />
                 <TextBlock Text="先选择一条 ECU 故障记录" VerticalAlignment="Center" Foreground="{StaticResource TextSecondary}"

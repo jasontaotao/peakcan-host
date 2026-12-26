@@ -31,7 +31,8 @@ public sealed partial class IsoTpLayer
         // decode must not let a frame be accepted under one config and handled
         // under another.
         var rt = Runtime;
-        if (frame.Id.Raw != rt.Config.ResponseId)
+        if (frame.Id.Raw != rt.Config.ResponseId ||
+            (frame.Id.Format == FrameFormat.Extended) != rt.Config.IsExtendedFrame)
             return;
 
         var isoFrame = IsoTpFrame.Decode(frame.Data.Span);

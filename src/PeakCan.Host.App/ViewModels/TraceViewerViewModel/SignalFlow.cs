@@ -56,23 +56,9 @@ public sealed partial class TraceViewerViewModel
     {
         if (_dbcService.Current is null) return;
         var dbc = _dbcService.Current;
+        if (WatchedSignals.All(w => w.IsPlaceholder)) return;
         var allowed = CanIdListParser.Parse(CanIdFilter).AllowList;
         var byId = BucketFramesByCanId(allowed);
-
-        // J1939 重组虚拟帧并入分组：多帧报文（BRM/BCP 等）在原始帧里只有 TP.CM/TP.DT，
-        // 完整载荷仅存在于重组虚拟帧——不并入则 watch 行 FrameCount/LatestValue 恒 0/NaN。
-        // SourceId 固定的 watch 天然忽略虚拟帧（虚拟帧不属于任何 registry 源，见下方过滤）。
-        foreach (var vf in _j1939VirtualFrames)
-        {
-            if (allowed is not null && !allowed.Contains(vf.Id)) continue;
-            var vfKey = (vf.Channel, vf.Id & 0x7FFFFFFFu, vf.IsExtended);
-            if (!byId.TryGetValue(vfKey, out var vfList))
-            {
-                vfList = new List<ReplayFrame>();
-                byId[vfKey] = vfList;
-            }
-            vfList.Add(vf);
-        }
 
         foreach (var row in WatchedSignals)
         {
@@ -95,59 +81,26 @@ public sealed partial class TraceViewerViewModel
                          ?? dbc.Messages.FirstOrDefault(m => (m.Id & 0x7FFFFFFFu) == lookupId);
             var isExtended = rowMsg is not null && (rowMsg.Id & 0x80000000u) != 0;
 
-            List<ReplayFrame>? matching;
-            if (row.Channel is { } rowChannel)
-            {
-                matching = byId.TryGetValue((rowChannel.Handle, lookupId, isExtended), out var list)
-                    ? list
-                    : null;
-                row.ChannelHint = "";
-            }
-            else
-            {
-                var all = new List<ReplayFrame>();
-                var channelCount = 0;
-                foreach (var kv in byId)
-                {
-                    if (kv.Key.RawId != lookupId || kv.Key.IsExtended != isExtended) continue;
-                    all.AddRange(kv.Value);
-                    channelCount++;
-                }
-                matching = all.Count == 0 ? null : all;
-                row.ChannelHint = channelCount > 1 ? $"跨 {channelCount} 个通道，未固定通道" : "";
-            }
-
-            // v3.15.0 MINOR: source-pinned watches filter the frame
-            // count by that specific SourceId. Cross-source watches
-            // (SourceId == null) see all-source totals.
-            int count;
+            // 在分桶时保留来源。不同文件可以有完全相同的帧，按值反查会误认来源。
+            int count = 0;
             ReplayFrame? lastFrame = null;
-            if (row.SourceId is null)
+            var channels = new HashSet<ushort>();
+            if (byId.TryGetValue((lookupId, isExtended), out var buckets))
             {
-                count = matching?.Count ?? 0;
-                lastFrame = matching is { Count: > 0 }
-                    ? matching.MaxBy(f => f.Timestamp)
-                    : null;
-            }
-            else
-            {
-                var perSourceFrames = matching?.Where(f =>
+                foreach (var (key, bucket) in buckets)
                 {
-                    // Look up which source this frame belongs to by
-                    // walking _registry.Sources — ReplayFrame doesn't
-                    // carry SourceId. For now, count by per-source
-                    // registry lookup.
-                    var src = _registry.Sources.FirstOrDefault(s =>
-                        _registry.GetFrames(s.SourceId).Contains(f));
-                    return src?.SourceId == row.SourceId;
-                }).ToList();
-                count = perSourceFrames?.Count ?? 0;
-                lastFrame = perSourceFrames is { Count: > 0 }
-                    ? perSourceFrames.MaxBy(f => f.Timestamp)
-                    : null;
+                    if (row.SourceId is not null && key.Source != row.SourceId) continue;
+                    if (row.Channel is { } ch && key.Channel != ch.Handle) continue;
+                    channels.Add(key.Channel);
+                    count += bucket.Count;
+                    if (lastFrame is null || bucket.Latest.Timestamp > lastFrame.Timestamp)
+                        lastFrame = bucket.Latest;
+                }
             }
 
+            row.ChannelHint = channels.Count > 1 ? $"跨 {channels.Count} 个通道，未固定通道" : "";
             row.FrameCount = count;
+            if (lastFrame is null) row.LatestValue = double.NaN;
             if (lastFrame is not null)
             {
                 // v3.50.2 PATCH (ChartSourceCoupling): prefer the
@@ -183,39 +136,33 @@ public sealed partial class TraceViewerViewModel
         }
     }
 
-    /// <summary>
-    /// v3.11.0 MINOR T4 (H8): bucket all loaded frames by CAN ID across
-    /// every registered source, applying per-source overrides of the
-    /// global allow-list. Returns a dict from CAN ID → ordered list of
-    /// matching <see cref="ReplayFrame"/>s (insertion order = source
-    /// iteration order, which matches the registry's order). Replaces
-    /// the first half of the original 145-LoC <c>RebuildSignalsCore</c>
-    /// body.
-    /// </summary>
-    private Dictionary<(ushort ChannelHandle, uint RawId, bool IsExtended), List<ReplayFrame>> BucketFramesByCanId(
-        IReadOnlySet<uint>? globalAllowed)
+    private sealed class WatchFrameBucket(ReplayFrame first)
     {
-        // v3.2.0 MINOR: bucket frames from all loaded sources by (通道, 裸 ID, 格式)。
-        // 标准 0x100 与扩展 0x100 是两条报文，只按裸数值分桶会把它们混在一起；
-        // 同 ID 不同通道也各自成桶。
-        var byId = new Dictionary<(ushort ChannelHandle, uint RawId, bool IsExtended), List<ReplayFrame>>();
+        public int Count { get; private set; } = 1;
+        public ReplayFrame Latest { get; private set; } = first;
+
+        public void Add(ReplayFrame frame)
+        {
+            Count++;
+            if (frame.Timestamp > Latest.Timestamp) Latest = frame;
+        }
+    }
+
+    private Dictionary<(uint Id, bool Extended), Dictionary<(string Source, ushort Channel), WatchFrameBucket>>
+        BucketFramesByCanId(IReadOnlySet<uint>? globalAllowed)
+    {
+        var byId = new Dictionary<(uint, bool), Dictionary<(string, ushort), WatchFrameBucket>>();
         foreach (var source in _registry.Sources)
         {
-            // v3.4.3 PATCH: per-source filter overrides the global one. Empty
-            // per-source → fall through to globalAllowed (inherit). Non-empty
-            // → use the per-source parse result exclusively.
-            var perSourceAllowed = CanIdListParser.Parse(source.CanIdFilter).AllowList;
-            var effective = perSourceAllowed ?? globalAllowed;
-            foreach (var f in _registry.GetFrames(source.SourceId))
+            var allowed = CanIdListParser.Parse(source.CanIdFilter).AllowList ?? globalAllowed;
+            foreach (var frame in DecodeFramesForSource(source.SourceId))
             {
-                if (effective is not null && !effective.Contains(f.Id)) continue;
-                var key = (f.Channel, f.Id & 0x7FFFFFFFu, f.IsExtended);
-                if (!byId.TryGetValue(key, out var list))
-                {
-                    list = new List<ReplayFrame>();
-                    byId[key] = list;
-                }
-                list.Add(f);
+                if (allowed is not null && !allowed.Contains(frame.Id)) continue;
+                var id = (frame.Id & 0x7FFFFFFFu, frame.IsExtended);
+                if (!byId.TryGetValue(id, out var buckets)) byId[id] = buckets = new();
+                var key = (source.SourceId, frame.Channel);
+                if (buckets.TryGetValue(key, out var bucket)) bucket.Add(frame);
+                else buckets[key] = new WatchFrameBucket(frame);
             }
         }
         return byId;

@@ -186,12 +186,9 @@ public sealed partial class TraceViewerViewModel
         // 不可见，而 IsGreenLineAnchorActive 仍为 true 让 View 的「数据区建锚点」
         // 分支被跳过——用户点图也唤不出来，与单源清空是同一个死交互。
         ClearAnchorsForMasterChange();
-        // Master swap can change which signal rows have data (different
-        // frame set); rebuild off-thread to avoid blocking the UI.
-        _ = RebuildSignalsAsync();
-        // review F2: master 切换后 J1939 重组视图/虚拟帧缓存必须随新 master 重建，
-        // 否则旧 master 的虚拟帧污染新 master 的 watch/锚线取值（同 OnSessionRestored）。
+        // 先重建新主源解码快照，再刷新监视行和锚点。
         RebuildJ1939ViewsCommand.Execute(null);
+        _ = RebuildSignalsAsync();
     }
 
     private void RebindMasterFromRegistry()
@@ -262,6 +259,8 @@ public sealed partial class TraceViewerViewModel
         // 快照卸载前的源：下面 Clear 之后就拿不到它们的 id 了，而源卸载时
         // 必须按 id 注销它名下的 Plot（否则 _activePlots 钉住已脱离的 WpfPlot）。
         var previousSourceIds = _allServices.Keys.ToList();
+        var previousMaster = _masterService;
+        _sourceFrames.Clear();
         _allServices.Clear();
         foreach (var src in _registry.Sources)
         {
@@ -285,12 +284,11 @@ public sealed partial class TraceViewerViewModel
         // 反过来的话刚被摸一遍的 Plot 立刻又被注销，纯属白做工。
         RemovePlotsOfUnloadedSources(previousSourceIds);
         RebindMasterFromRegistry();
-        // Task 13 路由决策（stale-DecodeFrames）：源清空（最后一个源卸载）→ master null，
-        // 此后 RebuildJ1939Views 若无人调用将永远停在陈旧状态。经现有重建路径触发其
-        // 清空分支（L2 行 + 虚拟帧输入），使 DecodeFrames 退化为原始帧序列直至下次加载。
+        // 会话替换可以保留同一来源 ID，但底层文件和服务已经改变。
+        if (_masterService is null || (previousMaster is not null && !ReferenceEquals(previousMaster, _masterService)))
+            RebuildJ1939ViewsCommand.Execute(null);
         if (_masterService is null)
         {
-            RebuildJ1939ViewsCommand.Execute(null);
             // 锚点时间戳属于被卸载 trace 的时间轴，源清空后它指向一段不存在的数据。
             // 不清掉的话 IsGreenLineAnchorActive 仍为 true，View 的「数据区首次建
             // 锚点」分支被跳过——用户换 trace 后怎么点都唤不出锚线。

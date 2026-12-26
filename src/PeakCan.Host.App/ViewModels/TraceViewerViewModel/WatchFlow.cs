@@ -267,7 +267,7 @@ public sealed partial class TraceViewerViewModel
         foreach (var source in _registry.Sources)
         {
             if (sourceId is not null && source.SourceId != sourceId) continue;
-            foreach (var f in _registry.GetFrames(source.SourceId))
+            foreach (var f in DecodeFramesForSource(source.SourceId))
             {
                 if ((f.Id & 0x7FFFFFFFu) == rawId && f.IsExtended == isExtended)
                     found.Add(f.Channel);

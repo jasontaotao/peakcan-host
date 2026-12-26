@@ -24,13 +24,34 @@ public sealed partial class TraceViewerViewModel
     private IReadOnlyList<ReassembledJ1939Message> _j1939Records =
         Array.Empty<ReassembledJ1939Message>();
 
-    /// <summary>
-    /// 重组产出的虚拟帧（<see cref="J1939VirtualFrameMerger.ToVirtualFrames"/>）。
-    /// watch 值刷新（RefreshFrameCounts）并入此列表，否则多帧报文（BRM/BCP 等）在
-    /// 原始帧里只有 TP.CM/TP.DT、完整载荷仅存在于虚拟帧，watch 行 FrameCount 恒 0。
-    /// 生命周期与 <see cref="_decodeFrames"/> 同步（无源时随之一并清空）。
-    /// </summary>
+    // 供 ITraceViewHost 单独查询主源的虚拟帧。
     private IReadOnlyList<ReplayFrame> _j1939VirtualFrames = Array.Empty<ReplayFrame>();
+
+    // 每个文件独立重组。源集合替换时整批失效，禁止把主源样本借给其它曲线。
+    private sealed record SourceFrames(IReadOnlyList<ReplayFrame> Raw, IReadOnlyList<ReplayFrame> Decoded);
+    private readonly Dictionary<string, SourceFrames> _sourceFrames = new(StringComparer.Ordinal);
+
+    private IReadOnlyList<ReplayFrame> DecodeFramesForSource(string sourceId)
+    {
+        var raw = _registry.GetService(sourceId)?.LoadedFrames;
+        if (raw is not { Count: > 0 }) raw = _registry.GetFrames(sourceId);
+        if (raw.Count == 0) return Array.Empty<ReplayFrame>();
+
+        // 还原工作区时同一个 ID 的帧列表可能已经替换。只有原始快照相同才可复用。
+        if (_sourceFrames.TryGetValue(sourceId, out var cached) && ReferenceEquals(raw, cached.Raw))
+            return cached.Decoded;
+        var messages = _j1939Reassembly.Reassemble(raw);
+        var frames = messages.Count == 0 ? raw : J1939VirtualFrameMerger.Merge(raw, messages);
+        _sourceFrames[sourceId] = new SourceFrames(raw, frames);
+        return frames;
+    }
+
+    private IReadOnlyList<ReplayFrame> AnchorFrames(WatchedSignalRow row)
+    {
+        var id = row.SourceId ?? MasterSourceId;
+        if (string.IsNullOrEmpty(id) && Sources.Count > 0) id = Sources[0].SourceId;
+        return id is null ? Array.Empty<ReplayFrame>() : DecodeFramesForSource(id);
+    }
 
     /// <summary>L2 重组消息行（完成时间升序）。</summary>
     public ObservableCollection<ReassembledMessageRow> ReassembledMessages { get; } = new();
@@ -58,6 +79,7 @@ public sealed partial class TraceViewerViewModel
             _j1939Records = Array.Empty<ReassembledJ1939Message>();
             ReassembledMessages.Clear();
             _decodeFrames = null;   // DecodeFrames 退化为原始帧序列（此处 master null → 空序列）
+            _sourceFrames.Clear();
             _j1939VirtualFrames = Array.Empty<ReplayFrame>();
             // 缺失报文清单依赖重组结果：记录清空后要让原始帧表重算。
             ScheduleRawFrameRefresh();
@@ -70,10 +92,9 @@ public sealed partial class TraceViewerViewModel
         _j1939Records = messages;
         RebuildReassembledRows();
 
-        // L3 解码帧序列（spec §9.3）：原始 ∪ 完整重组虚拟帧，同刻原始帧在前；
-        // Task 13 注入点经 DecodeFrames 供给解码路径（SamplingTableFlow / ChartSeriesFlow）。
         _j1939VirtualFrames = J1939VirtualFrameMerger.ToVirtualFrames(messages);
         _decodeFrames = J1939VirtualFrameMerger.Merge(raw, messages);
+        _sourceFrames[MasterSourceId] = new SourceFrames(raw, _decodeFrames);
         // 重组结果参与原始帧表的「缺失报文」判定：重算一次，消除多帧报文误报。
         // 走防抖调度：加载路径上的 SourcesChanged 可能已经排了一轮扫描。
         ScheduleRawFrameRefresh();

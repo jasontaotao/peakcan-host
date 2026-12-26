@@ -19,11 +19,7 @@ namespace PeakCan.Host.App.Composition;
 /// <para>
 /// <b>Component graph</b> (all fresh, NOT pulled from DI beyond the shared send/router/timer):
 /// <list type="bullet">
-/// <item>A secondary <see cref="IsoTpLayer"/> constructed with
-/// <c>profile.ProgrammingCanId</c> and an async <c>sendFrame</c> delegate that forwards to
-/// the SAME <see cref="CoreSendService"/> singleton the diagnostic IsoTpLayer uses. Sharing
-/// the sender is correct: the sender is transport-aware but address-agnostic, and ISO-TP
-///隔离靠 <see cref="IsoTpLayer"/> 的 ReceiveFlow 按 ResponseId 过滤 (ReceiveFlow.cs).
+/// <item>副栈沿用编程 CAN ID，收发都固定在刷写启动时确认的诊断通道和连接代际。
 /// </item>
 /// <item>A key algorithm selected from the SecurityAccess step:
 /// <see cref="SecurityAccessMode.Dll"/> → a fresh <see cref="DllKeyDerivationAlgorithm"/>
@@ -189,7 +185,7 @@ internal sealed class SecondaryFlashStack : ISecondaryFlashStack
 /// </summary>
 internal sealed class SecondaryFlashStackFactory : ISecondaryFlashStackFactory
 {
-    private readonly CoreSendService _sendService;
+    private readonly Services.Uds.DiagnosticChannelRoute _route;
     private readonly ChannelRouter _router;
     private readonly Func<UdsTimer> _timerFactory;
     private readonly ILogger<IsoTpLayer> _isoTpLogger;
@@ -198,7 +194,7 @@ internal sealed class SecondaryFlashStackFactory : ISecondaryFlashStackFactory
     private readonly PeakCan.Host.App.Services.Uds.UdsTransactionTracker _tracker;
 
     /// <summary>Internal ctor — resolved by DI; tests reach it via InternalsVisibleTo.</summary>
-    /// <param name="sendService">Shared send service (address-agnostic).</param>
+    /// <param name="route">Shared diagnostic channel binding.</param>
     /// <param name="router">Shared channel router for receive fan-out.</param>
     /// <param name="timerFactory">
     /// Creates a FRESH timer for each <see cref="Build"/>. Must not return a shared
@@ -208,7 +204,7 @@ internal sealed class SecondaryFlashStackFactory : ISecondaryFlashStackFactory
     /// <param name="sessionLogger">Logger threaded into the per-run UdsSession.</param>
     /// <param name="stackLogger">Logger for stack teardown diagnostics.</param>
     internal SecondaryFlashStackFactory(
-        CoreSendService sendService,
+        Services.Uds.DiagnosticChannelRoute route,
         ChannelRouter router,
         Func<UdsTimer> timerFactory,
         ILogger<IsoTpLayer> isoTpLogger,
@@ -216,14 +212,14 @@ internal sealed class SecondaryFlashStackFactory : ISecondaryFlashStackFactory
         ILogger<SecondaryFlashStack> stackLogger,
         PeakCan.Host.App.Services.Uds.UdsTransactionTracker tracker)
     {
-        ArgumentNullException.ThrowIfNull(sendService);
+        ArgumentNullException.ThrowIfNull(route);
         ArgumentNullException.ThrowIfNull(router);
         ArgumentNullException.ThrowIfNull(timerFactory);
         ArgumentNullException.ThrowIfNull(isoTpLogger);
         ArgumentNullException.ThrowIfNull(sessionLogger);
         ArgumentNullException.ThrowIfNull(stackLogger);
 
-        _sendService = sendService;
+        _route = route;
         _router = router;
         _timerFactory = timerFactory;
         _isoTpLogger = isoTpLogger;
@@ -238,26 +234,8 @@ internal sealed class SecondaryFlashStackFactory : ISecondaryFlashStackFactory
         ArgumentNullException.ThrowIfNull(securityStep);
         ArgumentNullException.ThrowIfNull(programmingCanId);
 
-        // Secondary IsoTpLayer: frozen programming CAN-ID pair from the run context. The
-        // sendFrame delegate mirrors AppHostBuilder's diagnostic-IsoTp factory (line 200)
-        // verbatim: forward to the SAME CoreSendService singleton (rate-limit exempt —
-        // ISO-TP owns its STmin pacing; gating here breaks the transport state machine),
-        // ConfigureAwait(false) to avoid STA capture on the WPF UI thread, and narrow-catch
-        // so a send failure is logged exactly once via the layer's own LogIsoTpSendFailed.
-        var isoTp = new IsoTpLayer(
-            programmingCanId,
-            async frame =>
-            {
-                try
-                {
-                    await _sendService.SendAsync(frame).ConfigureAwait(false);
-                }
-                catch (Exception ex) when (!(ex is IsoTpSendFailedException))
-                {
-                    IsoTpLayer.LogIsoTpSendFailed(_isoTpLogger, ex, frame.Id.Raw);
-                }
-            },
-            _isoTpLogger);
+        var frozen = _route.Capture();
+        var isoTp = new IsoTpLayer(programmingCanId, frame => _route.SendAsync(frame, frozen), _isoTpLogger);
 
         // Key algorithm: Dll mode loads the OEM native DLL (fresh per run, owned + disposed
         // by the stack). Manual mode uses the stateless Placeholder — the Manual SendKey
@@ -308,7 +286,7 @@ internal sealed class SecondaryFlashStackFactory : ISecondaryFlashStackFactory
             isoTp, keyAlgo, _timerFactory(), _sessionLogger,
             timeProvider: null,
             observer: _tracker.CreateObserver(PeakCan.Host.App.Services.Uds.UdsStackOrigin.Flash));
-        var sink = new IsoTpSinkAdapter(isoTp);
+        var sink = new IsoTpSinkAdapter(isoTp, route: _route, frozen: frozen);
 
         return new SecondaryFlashStack(_router, isoTp, sink, client, dllKey, _stackLogger, _tracker);
     }

@@ -1,6 +1,7 @@
 <UserControl x:Class="PeakCan.Host.App.Views.Uds.UdsSessionView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:uds="clr-namespace:PeakCan.Host.App.Views.Uds"
              xmlns:conv="clr-namespace:PeakCan.Host.App.Composition.Converters"
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
@@ -14,22 +15,23 @@
     </UserControl.Resources>
 
     <DockPanel>
+        <uds:DiagnosticChannelPicker DockPanel.Dock="Top" />
         <!-- 将会话、保活和安全访问分别成组，避免窄窗口截断授予状态。 -->
         <Border DockPanel.Dock="Top" Padding="9,5" Background="{StaticResource SurfaceSubtle}"
                 IsEnabled="{Binding IsDiagnosticsEnabled}">
             <StackPanel>
                 <WrapPanel>
-                    <StackPanel Orientation="Horizontal" Margin="0,3,12,3">
+                    <StackPanel IsEnabled="{Binding CanUseChannel}" Orientation="Horizontal" Margin="0,3,12,3">
                         <TextBlock Text="切换会话" VerticalAlignment="Center" Foreground="{StaticResource GridHeading}" Margin="0,0,7,0" />
                         <Button Content="默认" Command="{Binding Session.SetDefaultSessionCommand}" Padding="8,4" Margin="0,0,4,0" />
                         <Button Content="扩展" Command="{Binding Session.SetExtendedSessionCommand}" Padding="8,4" Margin="0,0,4,0" />
                         <Button Content="编程" Command="{Binding Session.SetProgrammingSessionCommand}" Padding="8,4" />
                     </StackPanel>
                     <Button Content="加载 ODX…" Command="{Binding LoadOdxCommand}" Padding="8,4" Margin="0,3,12,3" />
-                    <CheckBox Content="TesterPresent" IsChecked="{Binding Session.TesterPresentActive, Mode=OneWay}"
+                    <CheckBox IsEnabled="{Binding CanUseChannel}" Content="TesterPresent" IsChecked="{Binding Session.TesterPresentActive, Mode=OneWay}"
                               Command="{Binding Session.ToggleTesterPresentCommand}" ToolTip="保持当前诊断会话"
                               VerticalAlignment="Center" VerticalContentAlignment="Center" Margin="0,3,14,3" />
-                    <StackPanel Orientation="Horizontal" Margin="0,3,12,3">
+                    <StackPanel IsEnabled="{Binding CanUseChannel}" Orientation="Horizontal" Margin="0,3,12,3">
                         <TextBlock Text="请求等级" VerticalAlignment="Center" Foreground="{StaticResource GridHeading}" Margin="0,0,6,0" />
                         <TextBox Text="{Binding Session.SecurityLevel, Converter={StaticResource HexConverter}, ConverterParameter=2, UpdateSourceTrigger=PropertyChanged}"
                                  Width="51" Margin="0,0,5,0" Padding="5,3" VerticalContentAlignment="Center"

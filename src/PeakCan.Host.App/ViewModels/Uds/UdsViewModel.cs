@@ -18,6 +18,8 @@ namespace PeakCan.Host.App.ViewModels.Uds;
 public sealed partial class UdsViewModel : ObservableObject
 {
     public SessionPanelViewModel Session { get; }
+    public DiagnosticChannelSelector? ChannelSelector { get; }
+    public bool CanUseChannel => ChannelSelector?.IsReady ?? true;
     public DidPanelViewModel     Did     { get; }
     public RoutinePanelViewModel Routine { get; }
     public DtcPanelViewModel     Dtc     { get; }
@@ -75,7 +77,8 @@ public sealed partial class UdsViewModel : ObservableObject
         FlashPanelViewModel   flash,
         TransportParamsViewModel? transportParams = null,
         UdsLogAnalysisViewModel? logAnalysis = null,
-        Services.Uds.UdsTransactionTracker? transactionTracker = null)
+        Services.Uds.UdsTransactionTracker? transactionTracker = null,
+        DiagnosticChannelSelector? channelSelector = null)
     {
         ArgumentNullException.ThrowIfNull(session);
         ArgumentNullException.ThrowIfNull(did);
@@ -92,6 +95,16 @@ public sealed partial class UdsViewModel : ObservableObject
         Flash = flash;
         Params = transportParams ?? TransportParamsViewModel.CreateDisabled();
         LogAnalysis = logAnalysis;
+        ChannelSelector = channelSelector;
+        if (channelSelector is not null)
+        {
+            channelSelector.PropertyChanged += (_, e) =>
+            {
+                if (e.PropertyName == nameof(DiagnosticChannelSelector.IsReady))
+                    OnPropertyChanged(nameof(CanUseChannel));
+            };
+            channelSelector.TargetChanged += OnChannelChanged;
+        }
 
         // 4b：ODX 有两个入口（本类 / uds.logAnalysis），二者写同一个单例。
         // 面板的集合是构造时快照，不会自动更新——由唯一的写方广播、这里统一刷新，
@@ -158,6 +171,15 @@ public sealed partial class UdsViewModel : ObservableObject
 
     /// <summary>会话切换成功：只让在途 DTC 结果作废，已显示的列表保留（spec 3.5）。</summary>
     private void OnSessionChanged() => Dtc.InvalidateForSessionChange();
+
+    private void OnChannelChanged()
+    {
+        OnAddressingChanged();
+        // 同 ID 不代表同一台 ECU，清除旧通道的读取值、待写入内容和例程结果。
+        Did.RefreshFromDatabase();
+        Did.WriteValue = "";
+        Routine.RefreshFromDatabase();
+    }
 
     /// <summary>
     /// 诊断 CAN ID 变更：Core 已复位会话/安全状态（<c>TryApplyTransportConfig</c>），

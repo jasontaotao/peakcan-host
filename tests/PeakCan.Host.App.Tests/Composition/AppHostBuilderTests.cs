@@ -328,9 +328,10 @@ public class AppHostBuilderTests
     }
 
     /// <summary>最小可写通道：记录写入并恒返回成功。</summary>
-    private sealed class RecordingChannel : PeakCan.Host.Core.ICanChannel
+    private sealed class RecordingChannel(ushort handle = 0x51) : PeakCan.Host.Core.ICanChannel
     {
-        public PeakCan.HIL.Core.ChannelId Id { get; } = new(0x51);
+        public PeakCan.HIL.Core.ChannelId Id { get; } = new(handle);
+        public PeakCan.HIL.Core.ChannelId LastChannel { get; private set; }
         public bool IsConnected => true;
         public int WriteCount { get; private set; }
 #pragma warning disable CS0067 // 测试替身不触发这两个事件
@@ -345,6 +346,7 @@ public class AppHostBuilderTests
             PeakCan.HIL.Core.CanFrame frame, CancellationToken ct = default)
         {
             WriteCount++;
+            LastChannel = frame.Channel;
             return ValueTask.FromResult(PeakCan.HIL.Core.Result<PeakCan.HIL.Core.Unit>.Ok(default));
         }
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
@@ -452,6 +454,127 @@ public class AppHostBuilderTests
         layer.Should().NotBeNull(
             "IsoTpLayer factory must use the async send-callback overload (Item 2 fix)");
     }
+
+    [Fact]
+    public async Task DiagnosticRoute_MultipleChannelsWithoutSelection_RejectsBothDirections()
+    {
+        using var host = new AppHostBuilder().Build();
+        var layer = host.Services.GetRequiredService<IsoTpLayer>();
+        var adapter = host.Services.GetRequiredService<IsoTpSinkAdapter>();
+        var channels = host.Services.GetRequiredService<IConnectedChannelsSource>();
+        channels.Publish([
+            new HilViewModel.ConnectedChannel(0x51, PeakCan.HIL.Core.BaudRate.Can1Mbps, false, "A"),
+            new HilViewModel.ConnectedChannel(0x52, PeakCan.HIL.Core.BaudRate.Can1Mbps, false, "B"),
+        ]);
+        var received = new List<byte[]>();
+        layer.MessageReceived += received.Add;
+        adapter.OnFrame(DiagnosticResponse(layer, 0x51));
+        adapter.OnFrame(DiagnosticResponse(layer, 0x52));
+        received.Should().BeEmpty("多通道未选择目标时不能接纳任意同地址应答");
+        var send = () => layer.SendMessageAsync([0x22, 0xF1, 0x90]);
+        await send.Should().ThrowAsync<IsoTpSendFailedException>();
+    }
+
+    [Fact]
+    public async Task DiagnosticRoute_SendsAndReceivesOnlyOnConfirmedChannel_AndInvalidatesOnDisconnect()
+    {
+        using var host = new AppHostBuilder().Build();
+        var layer = host.Services.GetRequiredService<IsoTpLayer>();
+        var adapter = host.Services.GetRequiredService<IsoTpSinkAdapter>();
+        var channels = host.Services.GetRequiredService<IConnectedChannelsSource>();
+        var selector = host.Services.GetRequiredService<DiagnosticChannelSelector>();
+        var send = host.Services.GetRequiredService<CoreSendService>();
+        var a = new RecordingChannel();
+        var b = new RecordingChannel(0x52);
+        send.ActiveChannel = a;
+        send.SetChannels(new Dictionary<PeakCan.HIL.Core.ChannelId, PeakCan.Host.Core.ICanChannel>
+            { [a.Id] = a, [b.Id] = b });
+        var options = new[]
+        {
+            new HilViewModel.ConnectedChannel(0x51, PeakCan.HIL.Core.BaudRate.Can1Mbps, false, "A", a),
+            new HilViewModel.ConnectedChannel(0x52, PeakCan.HIL.Core.BaudRate.Can1Mbps, false, "B", b),
+        };
+        channels.Publish(options);
+        selector.Candidate = selector.Options.Single(x => x.Handle == 0x52);
+        selector.IsReady.Should().BeFalse();
+        selector.ApplyCommand.Execute(null);
+        selector.IsReady.Should().BeTrue();
+        var received = new List<byte[]>();
+        layer.MessageReceived += received.Add;
+        await layer.SendMessageAsync([0x22, 0xF1, 0x90]);
+        a.WriteCount.Should().Be(0);
+        b.WriteCount.Should().Be(1);
+        b.LastChannel.Should().Be(b.Id);
+        adapter.OnFrame(DiagnosticResponse(layer, 0x51));
+        adapter.OnFrame(DiagnosticResponse(layer, 0x52));
+        received.Should().ContainSingle().Which[2].Should().Be(0x52);
+
+        // 丢失所选通道时，不回落到默认活动通道或自动绑定仅剩的设备。
+        channels.Publish([options[0]]);
+        selector.IsReady.Should().BeFalse();
+        adapter.OnFrame(DiagnosticResponse(layer, 0x51));
+        received.Should().ContainSingle();
+        var unbound = () => layer.SendMessageAsync([0x22, 0xF1, 0x90]);
+        await unbound.Should().ThrowAsync<IsoTpSendFailedException>();
+        a.WriteCount.Should().Be(0);
+    }
+
+    [Fact]
+    public void DiagnosticRoute_RejectsSwitchDuringFlash_ThenAllowsExplicitRetry()
+    {
+        using var host = new AppHostBuilder().Build();
+        var selector = host.Services.GetRequiredService<DiagnosticChannelSelector>();
+        var route = host.Services.GetRequiredService<DiagnosticChannelRoute>();
+        var channels = host.Services.GetRequiredService<IConnectedChannelsSource>();
+        var gate = host.Services.GetRequiredService<DiagnosticOperationGate>();
+        channels.Publish([
+            new HilViewModel.ConnectedChannel(0x51, PeakCan.HIL.Core.BaudRate.Can1Mbps, false, "A"),
+            new HilViewModel.ConnectedChannel(0x52, PeakCan.HIL.Core.BaudRate.Can1Mbps, false, "B"),
+        ]);
+        selector.Candidate = selector.Options[0];
+        selector.ApplyCommand.Execute(null);
+        var initial = route.Capture();
+        gate.TryAcquire(DiagnosticOperationOwner.Flash, out var lease).Should().BeTrue();
+        using (lease)
+        {
+            selector.Candidate = selector.Options[1];
+            selector.ApplyCommand.Execute(null);
+            selector.IsReady.Should().BeFalse();
+            route.Capture().Should().BeSameAs(initial);
+        }
+        selector.ApplyCommand.Execute(null);
+        selector.IsReady.Should().BeTrue();
+        route.Capture().Channel.Handle.Should().Be(0x52);
+    }
+
+    [Fact]
+    public void DiagnosticRoute_SingleChannelBindsAutomatically_FlashBindingExpiresAfterReconnect()
+    {
+        using var host = new AppHostBuilder().Build();
+        var selector = host.Services.GetRequiredService<DiagnosticChannelSelector>();
+        var route = host.Services.GetRequiredService<DiagnosticChannelRoute>();
+        var layer = host.Services.GetRequiredService<IsoTpLayer>();
+        var channels = host.Services.GetRequiredService<IConnectedChannelsSource>();
+        var only = new HilViewModel.ConnectedChannel(0x51, PeakCan.HIL.Core.BaudRate.Can1Mbps, false, "A");
+        channels.Publish([only]);
+        selector.IsReady.Should().BeTrue();
+        var frozen = route.Capture();
+        var sink = new IsoTpSinkAdapter(layer, route: route, frozen: frozen);
+        var received = new List<byte[]>();
+        layer.MessageReceived += received.Add;
+        sink.OnFrame(DiagnosticResponse(layer, 0x51));
+        channels.Publish([]);
+        channels.Publish([only]);
+        sink.OnFrame(DiagnosticResponse(layer, 0x51));
+        received.Should().ContainSingle();
+        route.Current.Should().NotBeSameAs(frozen);
+    }
+
+    private static PeakCan.HIL.Core.CanFrame DiagnosticResponse(IsoTpLayer layer, ushort channel) =>
+        new(new PeakCan.HIL.Core.CanId(layer.Config.ResponseId, layer.Config.IsExtendedFrame
+                ? PeakCan.HIL.Core.FrameFormat.Extended : PeakCan.HIL.Core.FrameFormat.Standard),
+            new byte[] { 0x03, 0x62, 0x01, (byte)channel, 0, 0, 0, 0 },
+            PeakCan.HIL.Core.FrameFlags.None, new PeakCan.HIL.Core.ChannelId(channel), default);
 
     /// <summary>
     /// v1.2.12 PATCH Item 6: RecordViewModel, SendViewModel, and

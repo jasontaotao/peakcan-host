@@ -85,6 +85,9 @@ public sealed partial class ReplayViewModel
     /// </summary>
     private void OnPlaybackEnded(object? sender, PlaybackEndedEventArgs e)
     {
+        if (sender is IReplayService source && !ReferenceEquals(source, _service)) return;
+        if (e.Error is null) _outputSession?.CompletePlayback();
+        else _outputSession?.Revoke(notifyFailure: false);
         if (_syncContext is not null)
         {
             _syncContext.Post(_ => ApplyPlaybackEnded(e), null);
@@ -179,6 +182,7 @@ public sealed partial class ReplayViewModel
     {
         DetachServiceEvents(_service);
         DetachOutputSession();
+        _outputSession?.Revoke(notifyFailure: false);
         // v3.14.0 MINOR A3: cancel the RecentSessionsService.PropertyChanged
         // subscription. Matches the += in the ctor (promoted from lambda).
         _recentSessions.PropertyChanged -= OnRecentSessionsPropertyChanged;

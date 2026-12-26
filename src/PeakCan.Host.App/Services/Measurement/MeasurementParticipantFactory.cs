@@ -144,9 +144,10 @@ internal static class MeasurementParticipantFactory
         // 直接捕获 DI 单例会停止/暂停旧服务，新服务仍在播放。
         => new MeasurementParticipant(
             "replay", "回放", stopOrder: 2,
-            isActive: () => replayVm.IsPlaying,
+            isActive: () => replayVm.IsPlaying || replayVm.IsBusOutputActive || replayVm.IsOutputDraining,
             stop: _ => { replayVm.PauseForWorkspaceStop(); return Task.CompletedTask; },
-            stateSource: replayVm, activePropertyNames: [nameof(ReplayViewModel.IsPlaying)]);
+            stateSource: replayVm, activePropertyNames: [nameof(ReplayViewModel.IsPlaying),
+                nameof(ReplayViewModel.IsBusOutputActive), nameof(ReplayViewModel.IsOutputDraining)]);
 
     private static IReadOnlyList<IMeasurementParticipant> BuildLegacy(
         MeasurementParticipantDependencies d)

@@ -1,0 +1,24 @@
+<UserControl x:Class="PeakCan.Host.App.Views.Uds.DiagnosticChannelPicker"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             IsEnabled="{Binding IsDiagnosticsEnabled}">
+    <UserControl.Style>
+        <Style TargetType="UserControl">
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding ChannelSelector}" Value="{x:Null}">
+                    <Setter Property="Visibility" Value="Collapsed" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+    </UserControl.Style>
+    <WrapPanel Margin="8,4" DataContext="{Binding ChannelSelector}">
+        <TextBlock Text="诊断通道" VerticalAlignment="Center" Margin="0,0,8,0" />
+        <ComboBox ItemsSource="{Binding Options}" SelectedItem="{Binding Candidate, Mode=TwoWay}"
+                  IsSynchronizedWithCurrentItem="False" DisplayMemberPath="Label"
+                  MinWidth="154" MaxWidth="260" MinHeight="28"
+                  AutomationProperties.Name="选择在线诊断与刷写通道" />
+        <Button Content="确认通道" Command="{Binding ApplyCommand}" Margin="6,0,8,0" Padding="9,3" />
+        <TextBlock Text="{Binding Status}" TextWrapping="Wrap" VerticalAlignment="Center"
+                   AutomationProperties.LiveSetting="Polite" />
+    </WrapPanel>
+</UserControl>

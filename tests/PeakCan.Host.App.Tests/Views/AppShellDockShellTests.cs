@@ -3325,6 +3325,32 @@ public sealed class AppShellDockShellTests
     }
 
     [Fact]
+    public void CloseStats_ClearsRemovedShortcutTarget_AndKeepsMainSource()
+    {
+        RunSta(() =>
+        {
+            var vm = AppShellViewModelTests.NewVm();
+            var shell = NewShell(NewStore(), vm);
+            try
+            {
+                ShowShell(shell);
+                var mainBefore = vm.ActiveViewInstanceId;
+                mainBefore.Should().NotBeNullOrEmpty();
+                vm.ShowStatsCommand.Execute(null);
+                Pump();
+                vm.FocusedViewInstanceId.Should().Be("stats");
+                vm.CloseActiveViewCommand.Execute(null);
+                Pump();
+
+                vm.FocusedViewInstanceId.Should().NotBe("stats");
+                vm.ActiveViewInstanceId.Should().Be(mainBefore);
+                vm.CloseActiveViewCommand.CanExecute(null).Should().Be(vm.FocusedViewInstanceId is not null);
+            }
+            finally { shell.Close(); }
+        });
+    }
+
+    [Fact]
     public void Active_View_Change_Feeds_The_Page_Projection_Including_The_Right_Panel()
     {
         RunSta(() =>

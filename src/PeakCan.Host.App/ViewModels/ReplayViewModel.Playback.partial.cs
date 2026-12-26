@@ -56,13 +56,16 @@ public sealed partial class ReplayViewModel
     /// bindable <see cref="IsPlaying"/>/<see cref="IsPaused"/> flags.
     /// The service's <see cref="IReplayService.State"/> is authoritative.
     /// </summary>
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanPlay))]
     private void Play()
     {
+        if (!CanPlay()) return;
         _service.Play();
         IsPlaying = _service.State == ReplayState.Playing;
         IsPaused = false;
     }
+
+    private bool CanPlay() => !IsOutputDraining;
 
     /// <summary>
     /// Pause playback. Updates <see cref="IsPlaying"/>/<see cref="IsPaused"/>
@@ -71,6 +74,7 @@ public sealed partial class ReplayViewModel
     [RelayCommand]
     private void Pause()
     {
+        StopBusOutput();
         _service.Pause();
         IsPlaying = false;
         IsPaused = true;
@@ -84,6 +88,7 @@ public sealed partial class ReplayViewModel
     [RelayCommand]
     private void Stop()
     {
+        StopBusOutput();
         _service.Stop();
         IsPlaying = false;
         IsPaused = false;

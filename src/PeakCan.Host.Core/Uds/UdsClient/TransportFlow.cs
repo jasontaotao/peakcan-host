@@ -261,6 +261,18 @@ public partial class UdsClient
     public bool TryApplyTransportConfig(CanIdConfig config, out string? error)
     {
         ArgumentNullException.ThrowIfNull(config);
+        return TryChangeTransport(config, null, out error);
+    }
+
+    /// <summary>在请求及事务均空闲时同步切换通道，清除旧 ECU 的传输和会话状态。</summary>
+    public bool TryChangeDiagnosticChannel(Action bind, out string? error)
+    {
+        ArgumentNullException.ThrowIfNull(bind);
+        return TryChangeTransport(null, bind, out error);
+    }
+
+    private bool TryChangeTransport(CanIdConfig? config, Action? bind, out string? error)
+    {
         error = null;
 
         bool transactionHeld;
@@ -303,7 +315,8 @@ public partial class UdsClient
             {
                 // 同步重配：这里持有事务锁 + _requestLock，必须同步完成。IsoTpLayer
                 // 提供了同步的 TryReconfigure，避免 sync-over-async 在 UI 线程上冻结。
-                _isoTp.TryReconfigure(config);
+                _isoTp.TryReconfigure(config ?? _isoTp.Config);
+                bind?.Invoke();
                 // 换了寻址，上一台 ECU 的会话/时序/安全状态全部作废。
                 ResetNegotiatedState();
                 return true;
