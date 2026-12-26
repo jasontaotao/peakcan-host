@@ -27,6 +27,12 @@ public sealed class UdsEnumDisplayConverter : IValueConverter
             EcuResetType type               => UdsDisplayText.ResetType(type),
             CommunicationSubFunction sub    => UdsDisplayText.CommSubFunction(sub),
             ChecksumAlgorithm algorithm     => UdsDisplayText.Checksum(algorithm),
+            PreflightSeverity severity      => severity switch
+            {
+                PreflightSeverity.Blocker => "阻断",
+                PreflightSeverity.Warning => "警告",
+                _                         => severity.ToString(),
+            },
             _                               => value?.ToString() ?? string.Empty,
         };
 

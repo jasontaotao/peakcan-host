@@ -26,6 +26,15 @@ public class FlashPreflightCheckerTests
     }
 
     [Fact]
+    public void PreflightIssue_DisplayStepName_Uses_Global_And_Chinese_Step_Text()
+    {
+        new PreflightIssue(PreflightSeverity.Blocker, -1, string.Empty, "配置错误")
+            .DisplayStepName.Should().Be("全局");
+        new PreflightIssue(PreflightSeverity.Warning, 0, FlashStepKind.SecurityAccess.ToString(), "提示")
+            .DisplayStepName.Should().Be("安全访问（SecurityAccess）");
+    }
+
+    [Fact]
     public void NoEnabledSteps_IsBlocker()
     {
         var disabled = new FlashStep(FlashStepKind.EcuReset) { IsEnabled = false };

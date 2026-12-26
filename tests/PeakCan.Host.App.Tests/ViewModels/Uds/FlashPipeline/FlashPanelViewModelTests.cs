@@ -702,6 +702,60 @@ public sealed class FlashPanelViewModelTests
     }
 
     [Fact]
+    public async Task FirmwareInventory_Exposes_Parsed_Metadata()
+    {
+        var ctx = Create();
+        var path = Path.Combine(Path.GetTempPath(), $"inventory_{Guid.NewGuid():N}.bin");
+        await File.WriteAllBytesAsync(path, new byte[] { 1, 2, 3, 4 });
+        try
+        {
+            ctx.Vm.CurrentProfile.FirmwareFiles.Add(FirmwareFileParser.ParseFile(path));
+
+            ctx.Vm.FirmwareInventory.Should().ContainSingle();
+            var item = ctx.Vm.FirmwareInventory.Single();
+            item.FileName.Should().Be(Path.GetFileName(path));
+            item.FormatText.Should().Be("裸二进制");
+            item.PayloadBytes.Should().Be(4);
+            item.SegmentCount.Should().Be(1);
+            item.StatusText.Should().Be("就绪");
+            item.MetadataText.Should().Contain("载荷 4 字节").And.Contain("CRC32");
+            item.AddressRangeText.Should().Contain("裸二进制请确认目标地址");
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public async Task RefreshFirmwareInventoryStateCommand_Updates_Source_Status()
+    {
+        var ctx = Create();
+        var path = Path.Combine(Path.GetTempPath(), $"inventory_refresh_{Guid.NewGuid():N}.bin");
+        await File.WriteAllBytesAsync(path, new byte[] { 1, 2, 3, 4 });
+        try
+        {
+            ctx.Vm.CurrentProfile.FirmwareFiles.Add(FirmwareFileParser.ParseFile(path));
+            ctx.Vm.FirmwareInventory.Should().ContainSingle(i => i.IsSourcePresent);
+            var selectedFile = ctx.Vm.CurrentProfile.FirmwareFiles.Single();
+            ctx.Vm.SelectedFirmwareFile = selectedFile;
+
+            File.Delete(path);
+            ctx.Vm.RefreshFirmwareInventoryStateCommand.Execute(null);
+
+            ctx.Vm.FirmwareInventory.Should().ContainSingle();
+            ctx.Vm.FirmwareInventory.Single().IsSourcePresent.Should().BeFalse();
+            ctx.Vm.FirmwareInventory.Single().StatusText.Should().Be("已解析，源文件不可访问");
+            ctx.Vm.SelectedFirmwareInventoryItem.Should().NotBeNull();
+            ctx.Vm.SelectedFirmwareInventoryItem!.SourceFile.Should().BeSameAs(selectedFile);
+        }
+        finally
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
+    [Fact]
     public void RemoveFlashDriver_Sets_Null()
     {
         // Arrange
@@ -1287,6 +1341,41 @@ public sealed class FlashPanelViewModelTests
         ctx.Vm.Status.Should().Be(FlashStatus.Failed);
         ctx.Vm.StatusMessage.Should().Contain("不存在", "阻断项文案要能定位缺失的固件文件");
         ctx.Factory.Calls.Should().BeEmpty("预检失败必须不建栈");
+    }
+
+    [Fact]
+    public void CheckConfigurationCommand_PublishesIssues_AndSelectsTheRelatedStep()
+    {
+        var ctx = Create();
+        var download = ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.DownloadTransfer);
+        download.FirmwarePath = @"C:\does-not-exist\fw.bin";
+
+        ctx.Vm.CheckConfigurationCommand.Execute(null);
+
+        ctx.Vm.HasPreflightRun.Should().BeTrue();
+        ctx.Vm.PreflightIssues.Should().Contain(i => i.Severity == PreflightSeverity.Blocker
+            && i.Message.Contains("不存在"));
+        ctx.Vm.PreflightSummaryText.Should().Contain("未通过");
+
+        var issue = ctx.Vm.PreflightIssues.Single(i => i.Message.Contains("不存在"));
+        ctx.Vm.SelectedPreflightIssue = issue;
+        ctx.Vm.SelectedStep.Should().BeSameAs(download,
+            "点击预检问题后应把步骤列表定位到对应步骤");
+    }
+
+    [Fact]
+    public async Task Start_Resets_Previous_Progress_Before_Preflight()
+    {
+        var ctx = Create();
+        ctx.Vm.ProgressPercent = 100;
+        ctx.Vm.CurrentProfile.Steps.Single(s => s.Kind == FlashStepKind.DownloadTransfer)
+            .FirmwarePath = @"C:\does-not-exist\fw.bin";
+
+        await ctx.Vm.StartAsync();
+
+        ctx.Vm.ProgressPercent.Should().Be(0, "新一轮刷写不能沿用上一轮的进度");
+        ctx.Vm.HasPreflightRun.Should().BeTrue();
+        ctx.Vm.Status.Should().Be(FlashStatus.Failed);
     }
 
     [Fact]
@@ -2256,6 +2345,31 @@ public sealed class FlashPanelViewModelTests
         finally
         {
             if (File.Exists(dl.FirmwarePath)) File.Delete(dl.FirmwarePath);
+        }
+    }
+
+    [Fact]
+    public async Task Successful_Run_Populates_ExecutionTimeline_And_Result_Summary()
+    {
+        var ctx = Create();
+        var firmwarePath = await PrepareSuccessfulRun(ctx.Vm);
+        try
+        {
+            await ctx.Vm.StartAsync();
+
+            ctx.Vm.HasExecutionTimeline.Should().BeTrue();
+            ctx.Vm.HasExecutionResult.Should().BeTrue();
+            ctx.Vm.ExecutionResultText.Should().Be("刷写成功");
+            ctx.Vm.ExecutionTimeline.Should().OnlyContain(item =>
+                item.State == FlashTimelineState.Succeeded);
+            ctx.Vm.ExecutionTimeline.Should().Contain(item =>
+                item.Kind == FlashStepKind.DownloadTransfer
+                && item.StateText == "已完成");
+            ctx.Vm.ExecutionResultAuxiliaryText.Should().Contain("资源释放成功");
+        }
+        finally
+        {
+            File.Delete(firmwarePath);
         }
     }
 

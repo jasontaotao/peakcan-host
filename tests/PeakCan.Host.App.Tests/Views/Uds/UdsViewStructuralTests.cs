@@ -248,6 +248,63 @@ public sealed class UdsViewStructuralTests
             .Should().Contain("当前步骤 ", "刷写中必须显示「当前步骤 x/y：名称」，否则用户不知道卡在哪");
     }
 
+    [Fact]
+    public void The_Flash_View_Exposes_Preflight_And_Step_Enablement()
+    {
+        var doc = UdsView("UdsFlashView");
+
+        doc.Descendants(P + "Button")
+            .Select(b => (string?)b.Attribute("Command"))
+            .Should().Contain("{Binding Flash.CheckConfigurationCommand}",
+                "刷写前必须有独立的配置检查入口");
+
+        doc.Descendants(P + "CheckBox")
+            .Select(c => (string?)c.Attribute("IsChecked"))
+            .Should().Contain("{Binding IsEnabled, Mode=TwoWay}",
+                "步骤开关必须在步骤列表中直接可见");
+
+        doc.Descendants(P + "ListBox")
+            .Select(l => (string?)l.Attribute("ItemsSource"))
+            .Should().Contain("{Binding Flash.PreflightIssues}",
+                "预检问题必须显示为可点击的清单");
+
+        doc.Descendants(P + "PasswordBox")
+            .Select(p => p.Attributes()
+                .Where(a => a.Name.LocalName == "PasswordBoxAssistant.BoundPassword")
+                .Select(a => (string?)a)
+                .SingleOrDefault())
+            .Should().Contain("{Binding Flash.SelectedStep.SecurityAccess.ManualKeyHex, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}",
+                "手动密钥必须使用掩码控件，同时保持双向绑定");
+
+        doc.Descendants(P + "TextBlock")
+            .Select(t => (string?)t.Attribute("Text"))
+            .Should().Contain("尚未加载固件文件")
+            .And.Contain("尚未加载刷写驱动");
+
+        doc.Descendants(P + "ItemsControl")
+            .Select(i => (string?)i.Attribute("ItemsSource"))
+            .Should().Contain("{Binding Flash.ExecutionTimeline}",
+                "执行阶段必须展示启用步骤的时间线");
+
+        doc.Descendants(P + "ListBox")
+            .Select(l => (string?)l.Attribute("ItemsSource"))
+            .Should().Contain("{Binding Flash.FirmwareInventory}",
+                "固件区域必须展示格式、段数量和地址范围等清单信息");
+
+        doc.Descendants(P + "TextBlock")
+            .Select(t => (string?)t.Attribute("Text"))
+            .Should().Contain("{Binding FileName}")
+            .And.Contain("{Binding MetadataText}")
+            .And.Contain("{Binding AddressRangeText}")
+            .And.Contain("{Binding Flash.ExecutionResultText}")
+            .And.Contain("{Binding Flash.ExecutionResultAuxiliaryText}");
+
+        doc.Descendants(P + "Button")
+            .Select(b => (string?)b.Attribute("Command"))
+            .Should().Contain("{Binding Flash.RefreshFirmwareInventoryStateCommand}",
+                "固件源文件状态需要支持手动刷新");
+    }
+
     /// <summary>
     /// Review Focus #1（4b 计划）：六个视图必须能在**没有 App.xaml** 的 STA 环境里解析。
     /// <para>

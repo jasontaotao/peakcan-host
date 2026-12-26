@@ -3,6 +3,7 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:uds="clr-namespace:PeakCan.Host.App.Views.Uds"
              xmlns:conv="clr-namespace:PeakCan.Host.App.Composition.Converters"
+             xmlns:controls="clr-namespace:PeakCan.Host.App.Composition.Controls"
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
              xmlns:flash="clr-namespace:PeakCan.Host.App.ViewModels.Uds.FlashPipeline"
@@ -27,6 +28,9 @@
 
     <DockPanel>
         <uds:DiagnosticChannelPicker DockPanel.Dock="Top" />
+        <ScrollViewer DockPanel.Dock="Bottom" VerticalScrollBarVisibility="Auto"
+                      HorizontalScrollBarVisibility="Disabled">
+        <StackPanel>
                     <StackPanel DockPanel.Dock="Top" Margin="8,8,8,0">
                         <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
                             <Button IsEnabled="{Binding CanUseChannel}" Content="启动"  Command="{Binding Flash.StartCommand}" Padding="8,3" MinWidth="72" Margin="0,0,8,0"/>
@@ -51,18 +55,127 @@
                                      Height="14" Minimum="0" Maximum="100" Margin="0,0,0,8"/>
                     </StackPanel>
 
+                    <!-- 配置检查必须在真正启动总线前可见，问题行可点击后定位到对应步骤。 -->
+                    <Border Margin="8,0,8,8" Padding="8" BorderBrush="{StaticResource Border}"
+                            BorderThickness="1" CornerRadius="2">
+                        <StackPanel>
+                            <Grid Margin="0,0,0,4">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0">
+                                    <TextBlock Text="配置检查" FontWeight="SemiBold"/>
+                                    <TextBlock Text="{Binding Flash.PreflightSummaryText}"
+                                               Foreground="{StaticResource TextSecondary}"/>
+                                </StackPanel>
+                                <Button Grid.Column="1" Content="检查配置"
+                                        Command="{Binding Flash.CheckConfigurationCommand}"
+                                        Padding="8,3" MinWidth="80"/>
+                            </Grid>
+                            <ListBox ItemsSource="{Binding Flash.PreflightIssues}"
+                                     SelectedItem="{Binding Flash.SelectedPreflightIssue, Mode=TwoWay}"
+                                     MaxHeight="132"
+                                     Visibility="{Binding Flash.HasPreflightIssues, Converter={StaticResource BooleanToVisibilityConverter}}">
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border Padding="4,2">
+                                            <Border.Style>
+                                                <Style TargetType="Border">
+                                                    <Setter Property="Background" Value="Transparent"/>
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding Severity}" Value="{x:Static flash:PreflightSeverity.Blocker}">
+                                                            <Setter Property="Background" Value="#FFF1F0"/>
+                                                        </DataTrigger>
+                                                        <DataTrigger Binding="{Binding Severity}" Value="{x:Static flash:PreflightSeverity.Warning}">
+                                                            <Setter Property="Background" Value="#FFF7E6"/>
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </Border.Style>
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="56"/>
+                                                    <ColumnDefinition Width="150"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Grid.Column="0"
+                                                           Text="{Binding Severity, Converter={StaticResource UdsEnumDisplay}}"
+                                                           FontWeight="SemiBold"/>
+                                                <TextBlock Grid.Column="1" Text="{Binding DisplayStepName}"
+                                                           TextTrimming="CharacterEllipsis"/>
+                                                <TextBlock Grid.Column="2" Text="{Binding Message}" TextWrapping="Wrap"/>
+                                            </Grid>
+                                        </Border>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- 执行阶段使用时间线承载步骤状态，结果阶段继续保留自动复位和资源释放结果。 -->
+                    <Border Margin="8,0,8,8" Padding="8" BorderBrush="{StaticResource Border}"
+                            BorderThickness="1" CornerRadius="2"
+                            Visibility="{Binding Flash.HasExecutionTimeline, Converter={StaticResource BooleanToVisibilityConverter}}">
+                        <StackPanel>
+                            <Grid Margin="0,0,0,6">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="执行时间线" FontWeight="SemiBold"/>
+                                <TextBlock Grid.Column="1" Text="{Binding Flash.ExecutionResultText}"
+                                           FontWeight="SemiBold"
+                                           Foreground="{StaticResource TextSecondary}"/>
+                            </Grid>
+                            <ItemsControl ItemsSource="{Binding Flash.ExecutionTimeline}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Grid Margin="0,2">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="28"/>
+                                                <ColumnDefinition Width="190"/>
+                                                <ColumnDefinition Width="76"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="110"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Grid.Column="0" Text="{Binding Marker}" FontSize="14"
+                                                       HorizontalAlignment="Center"/>
+                                            <TextBlock Grid.Column="1" Text="{Binding DisplayName}"
+                                                       TextTrimming="CharacterEllipsis"/>
+                                            <TextBlock Grid.Column="2" Text="{Binding StateText}"
+                                                       Foreground="{StaticResource TextSecondary}"/>
+                                            <TextBlock Grid.Column="3" Text="{Binding DetailText}"
+                                                       TextTrimming="CharacterEllipsis"/>
+                                            <StackPanel Grid.Column="4" HorizontalAlignment="Right">
+                                                <TextBlock Text="{Binding TransferText}" HorizontalAlignment="Right"/>
+                                                <TextBlock Text="{Binding DurationText}" HorizontalAlignment="Right"
+                                                           Foreground="{StaticResource TextSecondary}" FontSize="11"/>
+                                            </StackPanel>
+                                        </Grid>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                            <TextBlock Text="{Binding Flash.ExecutionResultAuxiliaryText}"
+                                       Foreground="{StaticResource TextSecondary}" Margin="28,6,0,0"/>
+                        </StackPanel>
+                    </Border>
+
                     <!-- 配置区：刷写运行中整体锁住（IsEnabled 向下继承到所有配置子控件）。 -->
                     <DockPanel IsEnabled="{Binding Flash.IsConfigEditable}">
                     <StackPanel DockPanel.Dock="Top" Margin="8,0,8,0">
                         <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
                             <TextBlock Text="CAN-ID（编程寻址，独立于诊断）：" VerticalAlignment="Center" Margin="0,0,8,0"
                                        ToolTip="刷写副栈自己的寻址，随刷写配置保存；与「通信参数」页的诊断 CAN ID 各自配置（响应 ID 相同时同寻址守卫会拒绝 DLL 模式刷写）"/>
-                            <TextBlock Text="请求 0x" VerticalAlignment="Center"/>
-                            <TextBox Text="{Binding Flash.CurrentProfile.ProgrammingCanId.RequestId, StringFormat={}{0:X3}, UpdateSourceTrigger=PropertyChanged}" Width="50" Margin="0,0,4,0"/>
-                            <TextBlock Text="响应 0x" VerticalAlignment="Center"/>
-                            <TextBox Text="{Binding Flash.CurrentProfile.ProgrammingCanId.ResponseId, StringFormat={}{0:X3}, UpdateSourceTrigger=PropertyChanged}" Width="50" Margin="0,0,4,0"/>
-                            <TextBlock Text="功能 0x" VerticalAlignment="Center"/>
-                            <TextBox Text="{Binding Flash.CurrentProfile.ProgrammingCanId.FunctionalId, StringFormat={}{0:X3}, UpdateSourceTrigger=PropertyChanged}" Width="50"/>
+                            <TextBlock Text="请求" VerticalAlignment="Center"/>
+                            <TextBox Text="{Binding Flash.CurrentProfile.ProgrammingCanId.RequestId, Converter={StaticResource HexConverter}, ConverterParameter=3, UpdateSourceTrigger=PropertyChanged, ValidatesOnExceptions=True}"
+                                     Width="72" Margin="4,0,8,0" ToolTip="输入十六进制 CAN ID，例如 0x714"/>
+                            <TextBlock Text="响应" VerticalAlignment="Center"/>
+                            <TextBox Text="{Binding Flash.CurrentProfile.ProgrammingCanId.ResponseId, Converter={StaticResource HexConverter}, ConverterParameter=3, UpdateSourceTrigger=PropertyChanged, ValidatesOnExceptions=True}"
+                                     Width="72" Margin="4,0,8,0" ToolTip="输入十六进制 CAN ID，例如 0x760"/>
+                            <TextBlock Text="功能" VerticalAlignment="Center"/>
+                            <TextBox Text="{Binding Flash.CurrentProfile.ProgrammingCanId.FunctionalId, Converter={StaticResource HexConverter}, ConverterParameter=3, UpdateSourceTrigger=PropertyChanged, ValidatesOnExceptions=True}"
+                                     Width="72" Margin="4,0,0,0" ToolTip="输入十六进制 CAN ID，例如 0x7DF"/>
                             <CheckBox Content="扩展帧（29 位）"
                                       IsChecked="{Binding Flash.CurrentProfile.ProgrammingCanId.IsExtendedFrame}"
                                       VerticalAlignment="Center" Margin="12,0,0,0"
@@ -94,10 +207,59 @@
                                     <Button Content="移除" Padding="4,2"
                                             Command="{Binding Flash.RemoveFirmwareFileCommand}"
                                             ToolTip="移除选中的固件文件"/>
+                                    <Button Content="刷新状态" Padding="4,2" Margin="4,0,0,0"
+                                            Command="{Binding Flash.RefreshFirmwareInventoryStateCommand}"
+                                            ToolTip="重新读取固件源文件状态"/>
                                 </StackPanel>
-                                <ListBox ItemsSource="{Binding Flash.CurrentProfile.FirmwareFiles}"
-                                         SelectedItem="{Binding Flash.SelectedFirmwareFile, Mode=TwoWay}"
-                                         Height="80" DisplayMemberPath="Path"/>
+                                <Grid Height="112">
+                                    <ListBox ItemsSource="{Binding Flash.FirmwareInventory}"
+                                             SelectedItem="{Binding Flash.SelectedFirmwareInventoryItem, Mode=TwoWay}">
+                                        <ListBox.ItemTemplate>
+                                            <DataTemplate>
+                                                <StackPanel Margin="2">
+                                                    <Grid>
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="*"/>
+                                                            <ColumnDefinition Width="Auto"/>
+                                                        </Grid.ColumnDefinitions>
+                                                        <TextBlock Text="{Binding FileName}" FontWeight="SemiBold"
+                                                                   TextTrimming="CharacterEllipsis"/>
+                                                        <TextBlock Grid.Column="1" Text="{Binding StatusText}" Margin="8,0,0,0">
+                                                            <TextBlock.Style>
+                                                                <Style TargetType="TextBlock">
+                                                                    <Setter Property="Foreground" Value="#2E7D32"/>
+                                                                    <Style.Triggers>
+                                                                        <DataTrigger Binding="{Binding IsSourcePresent}" Value="False">
+                                                                            <Setter Property="Foreground" Value="{StaticResource Error}"/>
+                                                                        </DataTrigger>
+                                                                    </Style.Triggers>
+                                                                </Style>
+                                                            </TextBlock.Style>
+                                                        </TextBlock>
+                                                    </Grid>
+                                                    <TextBlock Text="{Binding MetadataText}" Foreground="{StaticResource TextSecondary}"
+                                                               FontSize="11" TextTrimming="CharacterEllipsis"/>
+                                                    <TextBlock Text="{Binding AddressRangeText}" Foreground="{StaticResource TextSecondary}"
+                                                               FontSize="11" TextTrimming="CharacterEllipsis"/>
+                                                </StackPanel>
+                                            </DataTemplate>
+                                        </ListBox.ItemTemplate>
+                                    </ListBox>
+                                    <TextBlock Text="尚未加载固件文件"
+                                               Foreground="{StaticResource TextSecondary}"
+                                               HorizontalAlignment="Center" VerticalAlignment="Center">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock">
+                                                <Setter Property="Visibility" Value="Collapsed"/>
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding Flash.HasFirmwareFiles}" Value="False">
+                                                        <Setter Property="Visibility" Value="Visible"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                </Grid>
                             </DockPanel>
                             <!-- Flash Driver -->
                             <DockPanel Grid.Column="1">
@@ -111,8 +273,25 @@
                                             ToolTip="移除刷写驱动"/>
                                 </StackPanel>
                                 <Border Height="80" BorderBrush="{StaticResource Border}" BorderThickness="1" Padding="4">
-                                    <TextBlock Text="{Binding Flash.CurrentProfile.FlashDriver.Path, TargetNullValue='（未加载驱动）'}"
-                                               TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                                    <Grid>
+                                        <TextBlock Text="{Binding Flash.CurrentProfile.FlashDriver.Path}"
+                                                   TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                                                   Visibility="{Binding Flash.HasFlashDriver, Converter={StaticResource BooleanToVisibilityConverter}}"/>
+                                        <TextBlock Text="尚未加载刷写驱动"
+                                                   Foreground="{StaticResource TextSecondary}"
+                                                   HorizontalAlignment="Center" VerticalAlignment="Center">
+                                            <TextBlock.Style>
+                                                <Style TargetType="TextBlock">
+                                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding Flash.HasFlashDriver}" Value="False">
+                                                            <Setter Property="Visibility" Value="Visible"/>
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </TextBlock.Style>
+                                        </TextBlock>
+                                    </Grid>
                                 </Border>
                             </DockPanel>
                         </Grid>
@@ -156,10 +335,14 @@
                         <!-- Left: Step list -->
                         <DockPanel Grid.Column="0" Margin="0,0,8,0">
                             <ListBox ItemsSource="{Binding Flash.CurrentProfile.Steps}"
-                                     SelectedItem="{Binding Flash.SelectedStep, Mode=TwoWay}">
+                                     SelectedItem="{Binding Flash.SelectedStep, Mode=TwoWay}"
+                                     MinHeight="260">
                                 <ListBox.ItemTemplate>
                                     <DataTemplate>
-                                        <TextBlock Text="{Binding Kind, Converter={StaticResource UdsEnumDisplay}}"/>
+                                        <CheckBox IsChecked="{Binding IsEnabled, Mode=TwoWay}"
+                                                  Content="{Binding Kind, Converter={StaticResource UdsEnumDisplay}}"
+                                                  Padding="2,4"
+                                                  ToolTip="勾选后会在本次刷写中执行该步骤"/>
                                     </DataTemplate>
                                 </ListBox.ItemTemplate>
                             </ListBox>
@@ -249,7 +432,9 @@
                                             </ComboBox.ItemTemplate>
                                         </ComboBox>
                                         <TextBlock Grid.Row="2" Grid.Column="0" Text="手动密钥：" VerticalAlignment="Center"/>
-                                        <TextBox Grid.Row="2" Grid.Column="1" Text="{Binding Flash.SelectedStep.SecurityAccess.ManualKeyHex, UpdateSourceTrigger=PropertyChanged}"/>
+                                        <PasswordBox Grid.Row="2" Grid.Column="1"
+                                                     controls:PasswordBoxAssistant.BoundPassword="{Binding Flash.SelectedStep.SecurityAccess.ManualKeyHex, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                     ToolTip="手动密钥以十六进制字节对输入，界面将掩码显示；报告和日志不包含密钥"/>
                                         <TextBlock Grid.Row="3" Grid.Column="0" Text="DLL 路径：" VerticalAlignment="Center"/>
                                         <DockPanel Grid.Row="3" Grid.Column="1">
                                             <Button Content="…" DockPanel.Dock="Right" Padding="6,0" Margin="2,0,0,0"
@@ -546,5 +731,7 @@
                         </ScrollViewer>
                     </Grid>
                     </DockPanel><!-- end of config area (locked while flashing) -->
+        </StackPanel>
+        </ScrollViewer>
     </DockPanel>
 </UserControl>

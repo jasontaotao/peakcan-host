@@ -31,6 +31,8 @@ public sealed class UdsEnumDisplayConverterTests
     [InlineData(EcuResetType.KeyOffOn, "钥匙上下电复位（0x02）")]
     [InlineData(CommunicationSubFunction.DisableRxAndTx, "禁用收发（0x02）")]
     [InlineData(ChecksumAlgorithm.OemDefined, "OEM 自定义")]
+    [InlineData(PreflightSeverity.Blocker, "阻断")]
+    [InlineData(PreflightSeverity.Warning, "警告")]
     public void Protocol_Enums_Are_Dispatched(object value, string expected)
         => Convert(value).Should().Be(expected);
 

@@ -98,12 +98,61 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
     [NotifyCanExecuteChangedFor(nameof(SelectFirmwareCommand))]
     [NotifyCanExecuteChangedFor(nameof(SaveProfileCommand))]
     [NotifyCanExecuteChangedFor(nameof(LoadProfileCommand))]
+    [NotifyCanExecuteChangedFor(nameof(CheckConfigurationCommand))]
+    [NotifyCanExecuteChangedFor(nameof(RefreshFirmwareInventoryStateCommand))]
     private bool _isFlashing;
     [ObservableProperty] private FlashStatus _status = FlashStatus.Idle;
-    [ObservableProperty] private string _statusMessage = string.Empty;
+    [ObservableProperty] private string _statusMessage = "未开始";
     [ObservableProperty] private int _progressPercent;
     [ObservableProperty] private int _currentStepIndex;
     [ObservableProperty] private int _totalSteps;
+
+    /// <summary>当前运行中或最近一次运行的启用步骤时间线。</summary>
+    public ObservableCollection<FlashStepTimelineItem> ExecutionTimeline { get; } = new();
+
+    [ObservableProperty]
+    private bool _hasExecutionTimeline;
+
+    [ObservableProperty]
+    private bool _hasExecutionResult;
+
+    [ObservableProperty]
+    private string _executionResultText = "尚未执行";
+
+    [ObservableProperty]
+    private string _executionResultAuxiliaryText = string.Empty;
+
+    /// <summary>
+    /// 最近一次配置检查的结果。问题清单在刷写前和刷写阻断后都保留，避免操作员只能从一行状态文本
+    /// 反推错误原因。
+    /// </summary>
+    public ObservableCollection<PreflightIssue> PreflightIssues { get; } = new();
+
+    [ObservableProperty]
+    private PreflightIssue? _selectedPreflightIssue;
+
+    [ObservableProperty]
+    private bool _hasPreflightRun;
+
+    public int PreflightBlockerCount => PreflightIssues.Count(i => i.Severity == PreflightSeverity.Blocker);
+    public int PreflightWarningCount => PreflightIssues.Count(i => i.Severity == PreflightSeverity.Warning);
+    public bool HasPreflightIssues => PreflightIssues.Count > 0;
+    public bool HasFirmwareFiles => CurrentProfile.FirmwareFiles.Count > 0;
+    public bool HasFlashDriver => CurrentProfile.FlashDriver is not null;
+
+    /// <summary>配置检查区域的短状态文案，避免把技术错误塞进顶部状态行。</summary>
+    public string PreflightSummaryText
+    {
+        get
+        {
+            if (!HasPreflightRun) return "尚未检查配置";
+            if (PreflightBlockerCount > 0)
+                return $"未通过：{PreflightBlockerCount} 个阻断项，修复后再开始";
+            if (PreflightWarningCount > 0)
+                return $"可以开始，但有 {PreflightWarningCount} 个警告";
+            return "检查通过，可以开始刷写";
+        }
+    }
 
     // ---- Task 7: 当前步骤 + 失败位置（结构化，供界面与报告共用） ----
 
@@ -155,6 +204,12 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
 
     [ObservableProperty]
     private FirmwareFile? _selectedFirmwareFile;
+
+    /// <summary>固件清单的 UI 包装，避免在 XAML 中拼接文件格式、地址段和校验值。</summary>
+    public ObservableCollection<FirmwareInventoryItem> FirmwareInventory { get; } = new();
+
+    [ObservableProperty]
+    private FirmwareInventoryItem? _selectedFirmwareInventoryItem;
 
     /// <summary>
     /// Issue 1: 当前选中 Erase 步骤的 Segment 索引 (VM 级, 用于 ComboBox 绑定).
@@ -298,10 +353,17 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
             _subscribedFirmwareFiles = fwf;
         }
         RefreshAllSegments();
+        OnPropertyChanged(nameof(HasFirmwareFiles));
+        OnPropertyChanged(nameof(HasFlashDriver));
     }
 
     private void OnFirmwareFilesChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
-        => RefreshAllSegments();
+    {
+        RefreshAllSegments();
+        if (SelectedFirmwareFile is not null && !CurrentProfile.FirmwareFiles.Contains(SelectedFirmwareFile))
+            SelectedFirmwareFile = null;
+        OnPropertyChanged(nameof(HasFirmwareFiles));
+    }
 
     /// <summary>
     /// Phase 2 (spec §8): apply ODX-derived SecurityAccess defaults to steps that
@@ -337,13 +399,55 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
         _allSegments = CurrentProfile.FirmwareFiles
             .SelectMany(f => f.Segments.Select(s => new SegmentDisplayItem(f.Path, s)))
             .ToList();
+        RefreshFirmwareInventory();
         OnPropertyChanged(nameof(AllSegments));
+    }
+
+    private void RefreshFirmwareInventory()
+    {
+        var selectedFile = SelectedFirmwareFile ?? SelectedFirmwareInventoryItem?.SourceFile;
+        FirmwareInventory.Clear();
+        foreach (var file in CurrentProfile.FirmwareFiles)
+            FirmwareInventory.Add(new FirmwareInventoryItem(file));
+        SelectedFirmwareInventoryItem = FirmwareInventory.FirstOrDefault(item =>
+            ReferenceEquals(item.SourceFile, selectedFile));
+        OnPropertyChanged(nameof(HasFirmwareFiles));
+    }
+
+    partial void OnSelectedFirmwareFileChanged(FirmwareFile? value)
+    {
+        var item = FirmwareInventory.FirstOrDefault(i => ReferenceEquals(i.SourceFile, value));
+        if (!ReferenceEquals(SelectedFirmwareInventoryItem, item))
+            SelectedFirmwareInventoryItem = item;
+    }
+
+    partial void OnSelectedFirmwareInventoryItemChanged(FirmwareInventoryItem? value)
+    {
+        if (!ReferenceEquals(SelectedFirmwareFile, value?.SourceFile))
+            SelectedFirmwareFile = value?.SourceFile;
     }
 
     /// <summary>
     /// Issue 2: profile 切换时重新订阅 FirmwareFiles 集合并刷新 AllSegments.
     /// </summary>
-    partial void OnCurrentProfileChanged(FlashProfile value) => SubscribeFirmwareFiles();
+    partial void OnCurrentProfileChanged(FlashProfile value)
+    {
+        SubscribeFirmwareFiles();
+        if (SelectedFirmwareFile is not null && !CurrentProfile.FirmwareFiles.Contains(SelectedFirmwareFile))
+            SelectedFirmwareFile = null;
+        ClearPreflightResult();
+    }
+
+    private void ClearPreflightResult()
+    {
+        PreflightIssues.Clear();
+        HasPreflightRun = false;
+        SelectedPreflightIssue = null;
+        OnPropertyChanged(nameof(PreflightBlockerCount));
+        OnPropertyChanged(nameof(PreflightWarningCount));
+        OnPropertyChanged(nameof(HasPreflightIssues));
+        OnPropertyChanged(nameof(PreflightSummaryText));
+    }
 
     /// <summary>
     /// Issue 1: 当 operator 选择/更改 Erase 步骤的 Segment 索引时, 自动解析 Segment 地址
@@ -439,6 +543,158 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
     }
 
     /// <summary>
+    /// 在不启动总线通信的情况下执行配置检查。操作员可以先修复问题，再按开始按钮，
+    /// 而不是用一次真正的刷写来验证配置是否可用。
+    /// </summary>
+    [RelayCommand(CanExecute = nameof(CanCheckConfiguration))]
+    private void CheckConfiguration()
+    {
+        RefreshFirmwareInventory();
+        var preflight = EvaluatePreflight();
+        ApplyPreflightResult(preflight);
+        Status = FlashStatus.Idle;
+        StatusMessage = PreflightBlockerCount > 0
+            ? "配置检查未通过，请先修复阻断项。"
+            : PreflightWarningCount > 0
+                ? "配置检查完成，请确认警告后再开始。"
+                : "配置检查通过，可以开始刷写。";
+    }
+
+    private bool CanCheckConfiguration() => !IsFlashing;
+
+    /// <summary>重新读取固件源文件状态。已解析到内存的段不受源文件变化影响。</summary>
+    [RelayCommand(CanExecute = nameof(CanEditSteps))]
+    private void RefreshFirmwareInventoryState() => RefreshFirmwareInventory();
+
+    private PreflightResult EvaluatePreflight()
+    {
+        var enabled = CurrentProfile.Steps.Where(s => s.IsEnabled).ToList();
+        return FlashPreflightChecker.Check(CurrentProfile, enabled,
+            _diagnosticResponseIdProvider(), File.Exists);
+    }
+
+    private void ApplyPreflightResult(PreflightResult result)
+    {
+        PreflightIssues.Clear();
+        foreach (var issue in result.Issues)
+            PreflightIssues.Add(issue);
+
+        HasPreflightRun = true;
+        SelectedPreflightIssue = null;
+        OnPropertyChanged(nameof(PreflightBlockerCount));
+        OnPropertyChanged(nameof(PreflightWarningCount));
+        OnPropertyChanged(nameof(HasPreflightIssues));
+        OnPropertyChanged(nameof(PreflightSummaryText));
+    }
+
+    private void ResetExecutionTimeline()
+    {
+        ExecutionTimeline.Clear();
+        HasExecutionTimeline = false;
+        HasExecutionResult = false;
+        ExecutionResultText = "尚未执行";
+        ExecutionResultAuxiliaryText = string.Empty;
+    }
+
+    private void InitializeExecutionTimeline(IReadOnlyList<FlashStep> enabledSteps)
+    {
+        ExecutionTimeline.Clear();
+        for (var i = 0; i < enabledSteps.Count; i++)
+            ExecutionTimeline.Add(new FlashStepTimelineItem(i + 1, enabledSteps[i].Kind));
+
+        HasExecutionTimeline = ExecutionTimeline.Count > 0;
+        HasExecutionResult = false;
+        ExecutionResultText = "刷写进行中…";
+        ExecutionResultAuxiliaryText = string.Empty;
+    }
+
+    private void ApplyProgressToTimeline(FlashProgress progress)
+    {
+        if (ExecutionTimeline.Count == 0) return;
+
+        var currentIndex = progress.CurrentStepIndex - 1;
+        for (var i = 0; i < currentIndex && i < ExecutionTimeline.Count; i++)
+        {
+            if (ExecutionTimeline[i].State == FlashTimelineState.Pending)
+                ExecutionTimeline[i].MarkSucceeded();
+        }
+
+        if (currentIndex < 0 || currentIndex >= ExecutionTimeline.Count) return;
+        var current = ExecutionTimeline[currentIndex];
+        current.DoneBytes = progress.CurrentStepDoneBytes;
+        current.TotalBytes = progress.CurrentStepTotalBytes;
+
+        switch (progress.Status)
+        {
+            case FlashStatus.Running:
+                current.MarkRunning(progress.Message);
+                break;
+            case FlashStatus.Success:
+                current.MarkSucceeded();
+                break;
+            case FlashStatus.Failed:
+                current.MarkFailed(progress.Message);
+                break;
+            case FlashStatus.Cancelled:
+                current.MarkCancelled();
+                break;
+        }
+    }
+
+    private void ApplyExecutionSummary(FlashExecutionSummary? summary, FlashTeardownResult teardown)
+    {
+        if (summary is null)
+        {
+            var active = ExecutionTimeline.FirstOrDefault(item => item.State == FlashTimelineState.Running);
+            active?.MarkFailed("执行阶段异常终止");
+            ExecutionResultText = "刷写失败";
+            ExecutionResultAuxiliaryText = teardown.Succeeded ? "资源释放成功" : "资源释放失败";
+            HasExecutionResult = true;
+            return;
+        }
+
+        foreach (var step in summary.Steps)
+        {
+            var index = step.StepIndex - 1;
+            if (index >= 0 && index < ExecutionTimeline.Count)
+                ExecutionTimeline[index].ApplyResult(step);
+        }
+
+        for (var i = summary.Steps.Count; i < ExecutionTimeline.Count; i++)
+        {
+            if (ExecutionTimeline[i].State == FlashTimelineState.Pending)
+                ExecutionTimeline[i].MarkSkipped();
+        }
+
+        ExecutionResultText = summary.Outcome switch
+        {
+            FlashRunOutcome.Success => "刷写成功",
+            FlashRunOutcome.Cancelled => "刷写已取消",
+            FlashRunOutcome.Timeout => "刷写失败：超时/无响应",
+            _ => "刷写失败",
+        };
+
+        var resetText = summary.AutoReset.Attempted
+            ? summary.AutoReset.Succeeded ? "自动复位成功" : "自动复位失败"
+            : "未执行自动复位";
+        var teardownText = teardown.Succeeded ? "资源释放成功" : "资源释放失败";
+        ExecutionResultAuxiliaryText = $"{resetText} · {teardownText}";
+        HasExecutionResult = true;
+    }
+
+    /// <summary>
+    /// 预检问题使用启用步骤序号定位。点击问题后把步骤列表切换到对应行，
+    /// 让操作员可以直接修复问题。
+    /// </summary>
+    partial void OnSelectedPreflightIssueChanged(PreflightIssue? value)
+    {
+        if (value is not { StepIndex: >= 0 }) return;
+        SelectedStep = CurrentProfile.Steps
+            .Where(s => s.IsEnabled)
+            .ElementAtOrDefault(value.StepIndex);
+    }
+
+    /// <summary>
     /// Start a flash run: preflight → freeze the run context → build + attach the secondary
     /// stack → drive the executor.
     /// <para>
@@ -480,20 +736,27 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
             Volatile.Write(ref _lastSummary, null);
             Volatile.Write(ref _lastTeardown, null);
             LastReport = null;
+            ProgressPercent = 0;
+            CurrentStepIndex = 0;
+            TotalSteps = 0;
             LastFailure = null;
             FailedStepIndex = -1;
             FailedStepName = string.Empty;
             FailureDetailText = string.Empty;
             CurrentStepName = string.Empty;
+            ClearPreflightResult();
+            ResetExecutionTimeline();
+            Status = FlashStatus.Idle;
+            StatusMessage = "正在检查配置…";
 
             var runId = Guid.NewGuid();
-            var enabled = CurrentProfile.Steps.Where(s => s.IsEnabled).ToList();
 
             // 副栈建立前的完整预检：无步骤、SecurityAccess 缺失/Auto/DLL 路径、手动密钥、
             // 同寻址退化、段索引越界、固件文件/解析、编程 CAN ID 为 0 都必须在接触总线前
             // 拦下。预检还会一次性解析固件，结果直接进入冻结上下文。
-            var preflight = FlashPreflightChecker.Check(CurrentProfile, enabled,
-                _diagnosticResponseIdProvider(), File.Exists);
+            var enabled = CurrentProfile.Steps.Where(s => s.IsEnabled).ToList();
+            var preflight = EvaluatePreflight();
+            ApplyPreflightResult(preflight);
             var blockers = preflight.Issues
                 .Where(i => i.Severity == PreflightSeverity.Blocker).ToList();
             if (blockers.Count > 0)
@@ -562,6 +825,7 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
                 StatusMessage = "刷写中…";
                 TotalSteps = context.Steps.Count;
                 CurrentStepIndex = 0;
+                InitializeExecutionTimeline(enabled);
 
                 // MEDIUM-1: capture the in-flight run so App.OnExit can await the finally (which
                 // releases the native OEM-DLL handle) BEFORE _host.Dispose(). We can't reference
@@ -816,6 +1080,7 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
                         Volatile.Write(ref _lastSummary, summary);
                         Volatile.Write(ref _lastTeardown, teardown);
                         LastReport = report;
+                        ApplyExecutionSummary(summary, teardown);
                     });
                 }
                 finally
@@ -1028,6 +1293,7 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
             OnPropertyChanged(nameof(CurrentProfile));
             OnPropertyChanged(nameof(FlashDriverSegments));
             OnPropertyChanged(nameof(FlashDriverSegmentCount));
+            OnPropertyChanged(nameof(HasFlashDriver));
             StatusMessage = $"已加载刷写驱动：{IOPath.GetFileName(path)}（{bytes.Length} 字节，{segments.Count} 个段）";
         }
         catch (Exception ex)
@@ -1048,6 +1314,7 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
         OnPropertyChanged(nameof(CurrentProfile));
         OnPropertyChanged(nameof(FlashDriverSegments));
         OnPropertyChanged(nameof(FlashDriverSegmentCount));
+        OnPropertyChanged(nameof(HasFlashDriver));
     }
 
     // ---- step add/remove (Phase 1.1) ----
@@ -1286,6 +1553,7 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
         TotalSteps = p.TotalSteps;
         CurrentStepName = UdsDisplayText.StepKindText(p.CurrentStepKind);
         StatusMessage = MapProgressMessage(p.Status, p.Message, StatusMessage);
+        ApplyProgressToTimeline(p);
         if (p.CurrentStepTotalBytes is { } total && total > 0 && p.CurrentStepDoneBytes is { } done)
         {
             ProgressPercent = (int)(done * 100 / total);

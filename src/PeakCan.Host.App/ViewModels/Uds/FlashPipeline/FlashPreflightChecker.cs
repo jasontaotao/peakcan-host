@@ -23,7 +23,20 @@ public sealed record PreflightIssue(
     PreflightSeverity Severity,
     int StepIndex,
     string StepName,
-    string Message);
+    string Message)
+{
+    /// <summary>供界面显示的步骤名称。全局问题没有所属步骤，统一显示为「全局」。</summary>
+    public string DisplayStepName
+    {
+        get
+        {
+            if (string.IsNullOrWhiteSpace(StepName)) return "全局";
+            return Enum.TryParse<FlashStepKind>(StepName, out var kind)
+                ? UdsDisplayText.StepKind(kind)
+                : StepName;
+        }
+    }
+}
 
 /// <summary>
 /// 预检结果。<see cref="FirmwareByStep"/> 按已启用步骤的 0 基索引保存一次性解析好的
