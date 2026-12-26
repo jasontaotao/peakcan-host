@@ -34,7 +34,11 @@ public sealed record FirmwareImageFile(string Path, IReadOnlyList<FirmwareImageS
 public sealed record FlashDriverImage(
     string Path,
     ImmutableArray<byte> Data,
-    IReadOnlyList<FirmwareImageSegment> Segments);
+    IReadOnlyList<FirmwareImageSegment> Segments)
+{
+    /// <summary>Source content captured when the driver was loaded, if available.</summary>
+    public SourceFileFingerprint? SourceFingerprint { get; init; }
+}
 
 /// <summary>
 /// Immutable, once-per-run snapshot of every input a flash run reads. Built by
@@ -216,7 +220,11 @@ public sealed class FlashRunContext
             segments.Add(new Segment(segment.StartAddress, CopyOrThrow(segment.Data, nameof(driver))));
         }
 
-        return new FlashDriver(driver.Path, rawData) { Segments = segments };
+        return new FlashDriver(driver.Path, rawData)
+        {
+            Segments = segments,
+            SourceFingerprint = driver.SourceFingerprint,
+        };
     }
 
     private static byte[] CopyOrThrow(ImmutableArray<byte> data, string paramName)

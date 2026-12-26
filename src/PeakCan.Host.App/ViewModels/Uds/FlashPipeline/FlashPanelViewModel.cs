@@ -315,6 +315,10 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
 
     private FlashTeardownResult? _lastTeardown;
 
+    /// <summary>最近一次预检观察到的源文件指纹，用于确认弹窗期间的二次一致性检查。</summary>
+    private IReadOnlyDictionary<string, SourceFileFingerprint?> _lastPreflightSourceFingerprints =
+        new Dictionary<string, SourceFileFingerprint?>(StringComparer.OrdinalIgnoreCase);
+
     /// <summary>
     /// 上一次运行 teardown 的结果 (Task 8 组装 <see cref="FlashRunResult"/> 用). teardown 失败
     /// 只记录在这里, 不改写主 <see cref="Status"/>。
@@ -470,12 +474,18 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
         OnPropertyChanged(nameof(AllSegments));
     }
 
-    private void RefreshFirmwareInventory()
+    private void RefreshFirmwareInventory(
+        IReadOnlyDictionary<string, SourceFileFingerprint?>? currentSources = null)
     {
         var selectedFile = SelectedFirmwareFile ?? SelectedFirmwareInventoryItem?.SourceFile;
         FirmwareInventory.Clear();
         foreach (var file in CurrentProfile.FirmwareFiles)
-            FirmwareInventory.Add(new FirmwareInventoryItem(file));
+        {
+            if (currentSources is not null && currentSources.TryGetValue(file.Path, out var current))
+                FirmwareInventory.Add(new FirmwareInventoryItem(file, current, true));
+            else
+                FirmwareInventory.Add(new FirmwareInventoryItem(file));
+        }
         SelectedFirmwareInventoryItem = FirmwareInventory.FirstOrDefault(item =>
             ReferenceEquals(item.SourceFile, selectedFile));
         OnPropertyChanged(nameof(HasFirmwareFiles));
@@ -806,8 +816,8 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
     [RelayCommand(CanExecute = nameof(CanCheckConfiguration))]
     private void CheckConfiguration()
     {
-        RefreshFirmwareInventory();
         var preflight = EvaluatePreflight();
+        RefreshFirmwareInventory(_lastPreflightSourceFingerprints);
         ApplyPreflightResult(preflight);
         ApplyRunPlan(CurrentProfile.Steps.Where(step => step.IsEnabled).ToList(), preflight);
         Status = FlashStatus.Idle;
@@ -831,8 +841,98 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
     private PreflightResult EvaluatePreflight()
     {
         var enabled = CurrentProfile.Steps.Where(s => s.IsEnabled).ToList();
-        return FlashPreflightChecker.Check(CurrentProfile, enabled,
+        var result = FlashPreflightChecker.Check(CurrentProfile, enabled,
             _diagnosticResponseIdProvider(), File.Exists);
+        var currentSources = CaptureCurrentSourceFingerprints();
+        _lastPreflightSourceFingerprints = currentSources;
+        return AppendSourceConsistencyIssues(result, currentSources);
+    }
+
+    private Dictionary<string, SourceFileFingerprint?> CaptureCurrentSourceFingerprints()
+    {
+        var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var file in CurrentProfile.FirmwareFiles)
+            paths.Add(file.Path);
+        if (CurrentProfile.FlashDriver is { } driver)
+            paths.Add(driver.Path);
+
+        return paths.ToDictionary(
+            path => path,
+            SourceFileFingerprint.TryCapture,
+            StringComparer.OrdinalIgnoreCase);
+    }
+
+    private PreflightResult AppendSourceConsistencyIssues(
+        PreflightResult result,
+        IReadOnlyDictionary<string, SourceFileFingerprint?> currentSources)
+    {
+        var issues = result.Issues.ToList();
+        var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var file in CurrentProfile.FirmwareFiles)
+        {
+            if (!seenPaths.Add(file.Path)) continue;
+            currentSources.TryGetValue(file.Path, out var currentFingerprint);
+            AddSourceConsistencyIssue(issues, "固件", file.Path, file.SourceFingerprint, currentFingerprint);
+        }
+
+        if (CurrentProfile.FlashDriver is { } driver && seenPaths.Add(driver.Path))
+        {
+            currentSources.TryGetValue(driver.Path, out var currentFingerprint);
+            AddSourceConsistencyIssue(issues, "刷写驱动", driver.Path, driver.SourceFingerprint, currentFingerprint);
+        }
+
+        return result with { Issues = issues };
+    }
+
+    private static void AddSourceConsistencyIssue(
+        List<PreflightIssue> issues,
+        string sourceKind,
+        string path,
+        SourceFileFingerprint? loadedFingerprint,
+        SourceFileFingerprint? currentFingerprint)
+    {
+        if (loadedFingerprint is null)
+        {
+            issues.Add(new PreflightIssue(
+                PreflightSeverity.Warning,
+                -1,
+                string.Empty,
+                $"{sourceKind}未记录来源指纹，将使用已加载内存快照：{path}"));
+            return;
+        }
+
+        if (currentFingerprint is null)
+        {
+            issues.Add(new PreflightIssue(
+                PreflightSeverity.Warning,
+                -1,
+                string.Empty,
+                $"{sourceKind}源文件不可访问，当前将使用已加载内存快照：{path}"));
+            return;
+        }
+
+        if (!loadedFingerprint.Matches(currentFingerprint))
+        {
+            issues.Add(new PreflightIssue(
+                PreflightSeverity.Warning,
+                -1,
+                string.Empty,
+                $"{sourceKind}源文件已变更，当前将使用已加载内存快照：{path}。如需使用新文件，请重新加载。"));
+        }
+    }
+
+    private bool SourcesChangedSinceLastPreflight()
+    {
+        var currentSources = CaptureCurrentSourceFingerprints();
+        foreach (var (path, before) in _lastPreflightSourceFingerprints)
+        {
+            currentSources.TryGetValue(path, out var after);
+            if (before is not null && !before.Matches(after))
+                return true;
+        }
+
+        return false;
     }
 
     private void ApplyPreflightResult(PreflightResult result)
@@ -1057,6 +1157,22 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
                     Status = FlashStatus.Idle;
                     StatusMessage = "已取消启动，运行计划已保留。";
                 }
+                return Task.CompletedTask;
+            }
+
+            if (SourcesChangedSinceLastPreflight())
+            {
+                RunPlan = null;
+                PreflightIssues.Add(new PreflightIssue(
+                    PreflightSeverity.Warning,
+                    -1,
+                    string.Empty,
+                    "确认期间源文件发生变化，请重新检查配置后再开始。"));
+                OnPropertyChanged(nameof(PreflightWarningCount));
+                OnPropertyChanged(nameof(HasPreflightIssues));
+                OnPropertyChanged(nameof(PreflightSummaryText));
+                Status = FlashStatus.Idle;
+                StatusMessage = "确认期间源文件发生变化，请重新检查配置后再开始。";
                 return Task.CompletedTask;
             }
 
@@ -1570,8 +1686,13 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
         {
             var bytes = File.ReadAllBytes(path);
             // Issue 3: 解析 flash driver 文件为 Segments (HEX/S19 多地址段, raw binary 单段).
-            var segments = ParseFlashDriverSegments(path);
-            CurrentProfile.FlashDriver = new FlashDriver(path, bytes) { Segments = segments };
+            var parsedFile = ParseFlashDriverFile(path);
+            var segments = parsedFile.Segments;
+            CurrentProfile.FlashDriver = new FlashDriver(path, bytes)
+            {
+                Segments = segments,
+                SourceFingerprint = parsedFile.SourceFingerprint,
+            };
             OnPropertyChanged(nameof(CurrentProfile));
             OnPropertyChanged(nameof(FlashDriverSegments));
             OnPropertyChanged(nameof(FlashDriverSegmentCount));
@@ -2005,13 +2126,12 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
     /// Issue 3: 解析 flash driver 文件为 Segment 列表.
     /// HEX/S19 用 FirmwareFileParser 解析 (多地址段); raw binary 回退为单 Segment (地址 0).
     /// </summary>
-    private static IReadOnlyList<Segment> ParseFlashDriverSegments(string path)
+    private static FirmwareFile ParseFlashDriverFile(string path)
     {
         // M-4 fix: do not swallow parse errors. The caller (AddFlashDriver) has its own
         // try/catch that surfaces the error via StatusMessage - swallowing here would
         // silently produce an empty segment, hiding a malformed driver file from the operator.
-        var file = FirmwareFileParser.ParseFile(path);
-        return file.Segments;
+        return FirmwareFileParser.ParseFile(path);
     }
 
     /// <summary>

@@ -114,6 +114,9 @@ public static class FlashPreflightChecker
                 ImmutableArray.Create(drv.Data),
                 drv.Segments.Select(s => new FirmwareImageSegment(
                     s.StartAddress, ImmutableArray.Create(s.Data))).ToList())
+            {
+                SourceFingerprint = drv.SourceFingerprint,
+            }
             : null;
 
         void Blocker(int stepIndex, string stepName, string message) =>

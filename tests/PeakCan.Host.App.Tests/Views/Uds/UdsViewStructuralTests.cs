@@ -316,6 +316,11 @@ public sealed class UdsViewStructuralTests
             .And.Contain("{Binding Flash.FlashDriverInventory.AddressRangeText}")
             .And.Contain("{Binding Flash.ConfigurationSummaryText}");
 
+        doc.Descendants(P + "DataTrigger")
+            .Select(t => (string?)t.Attribute("Binding"))
+            .Should().Contain("{Binding IsSourceStale}")
+            .And.Contain("{Binding Flash.FlashDriverInventory.IsSourceStale}");
+
         doc.Descendants(P + "TextBox")
             .Select(t => (string?)t.Attribute("Text"))
             .Should().Contain("{Binding Flash.RawBinaryBaseAddress, Converter={StaticResource HexConverter}, ConverterParameter=8, UpdateSourceTrigger=LostFocus, ValidatesOnExceptions=True}",

@@ -1,8 +1,10 @@
 using System.IO;
 using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
+using PeakCan.Host.App.Services.Trace;
 using PeakCan.Host.App.ViewModels.Uds.FlashPipeline;
 using PeakCan.Host.Core.Uds.FlashPipeline;
+using System.Windows;
 using Xunit;
 
 namespace PeakCan.Host.App.Tests.ViewModels.Uds.FlashPipeline;
@@ -24,6 +26,25 @@ public sealed class FlashSourceConsistencyTests
             second.Should().NotBeNull();
             first!.Matches(second).Should().BeFalse();
             first.ShortHash.Should().HaveLength(12);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void Fingerprint_Reuses_Load_Snapshot_When_Source_Metadata_Is_Unchanged()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"flashfingerprint_cache_{Guid.NewGuid():N}.bin");
+        File.WriteAllBytes(path, [1, 2, 3]);
+        try
+        {
+            var first = SourceFileFingerprint.TryCapture(path);
+            var reused = SourceFileFingerprint.TryCapture(path, first);
+
+            first.Should().NotBeNull();
+            reused.Should().BeSameAs(first);
         }
         finally
         {
@@ -92,11 +113,60 @@ public sealed class FlashSourceConsistencyTests
         }
     }
 
+    [Fact]
+    public async Task Start_Stops_When_Source_Changes_During_Confirmation()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"flashconfirm_{Guid.NewGuid():N}.bin");
+        File.WriteAllBytes(path, [1, 2, 3]);
+        try
+        {
+            var vm = new FlashPanelViewModel(
+                new NoopFactory(),
+                NullLogger<FlashPanelViewModel>.Instance,
+                messageBoxPrompt: new MutatingPrompt(path))
+            {
+                CurrentProfile = FlashProfile.CreateDefault(),
+            };
+            foreach (var step in vm.CurrentProfile.Steps.Where(step =>
+                         step.Kind is not (FlashStepKind.SecurityAccess or FlashStepKind.DownloadTransfer)))
+                step.IsEnabled = false;
+            vm.CurrentProfile.Steps.Single(step => step.Kind == FlashStepKind.SecurityAccess)
+                .SecurityAccess!.ManualKeyHex = "AABBCCDD";
+            vm.CurrentProfile.FirmwareFiles.Add(FirmwareFileParser.ParseRawBinary(path));
+            vm.CurrentProfile.Steps.Single(step => step.Kind == FlashStepKind.DownloadTransfer)
+                .Download!.SegmentIndex = 0;
+
+            await vm.StartAsync();
+
+            vm.StatusMessage.Should().Contain("确认期间源文件发生变化");
+            vm.IsFlashing.Should().BeFalse();
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
     private sealed class NoopFactory : ISecondaryFlashStackFactory
     {
         public ISecondaryFlashStack Build(
             FlashStepSnapshot securityStep,
             PeakCan.HIL.Core.Uds.IsoTp.CanIdConfig programmingCanId)
             => throw new InvalidOperationException("The consistency test must not build a stack.");
+    }
+
+    private sealed class MutatingPrompt(string path) : IMessageBoxPrompt
+    {
+        public Task<MessageBoxResult> ShowAsync(string title, string message, Window? owner)
+            => Task.FromResult(MessageBoxResult.No);
+
+        public Task<MessageBoxResult> ShowInformationAsync(string title, string message, Window? owner)
+            => Task.FromResult(MessageBoxResult.OK);
+
+        public bool Confirm(string title, string message, Window? owner)
+        {
+            File.WriteAllBytes(path, [1, 2, 4]);
+            return true;
+        }
     }
 }

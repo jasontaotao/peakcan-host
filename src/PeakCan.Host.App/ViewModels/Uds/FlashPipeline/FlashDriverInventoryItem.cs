@@ -17,6 +17,7 @@ public sealed class FlashDriverInventoryItem
         PayloadBytes = driver.Segments.Aggregate<Segment, ulong>(0, (sum, segment) => sum + segment.Length);
         SourceBytes = ReadSourceLength(driver.Path);
         IsSourcePresent = File.Exists(driver.Path);
+        CurrentSourceFingerprint = SourceFileFingerprint.TryCapture(driver.Path, driver.SourceFingerprint);
     }
 
     public FlashDriver SourceDriver { get; }
@@ -26,13 +27,21 @@ public sealed class FlashDriverInventoryItem
     public ulong PayloadBytes { get; }
     public long? SourceBytes { get; }
     public bool IsSourcePresent { get; }
+    public SourceFileFingerprint? CurrentSourceFingerprint { get; }
+
+    public bool IsSourceStale => SourceDriver.SourceFingerprint is { } expected
+                                 && !expected.Matches(CurrentSourceFingerprint);
 
     public string MetadataText
     {
         get
         {
             var source = SourceBytes is { } size ? $"源文件 {size:N0} 字节" : "源文件大小未知";
-            return $"{source} · 已加载 {LoadedBytes:N0} 字节 · {SegmentCount} 段 · CRC32 0x{SourceDriver.Checksum:X8}";
+            var fingerprint = SourceDriver.SourceFingerprint is { } snapshot
+                ? $"SHA-256 {snapshot.ShortHash}"
+                : "来源指纹未记录";
+            return $"{source} · 已加载 {LoadedBytes:N0} 字节 · {SegmentCount} 段 · " +
+                   $"CRC32 0x{SourceDriver.Checksum:X8} · {fingerprint}";
         }
     }
 
@@ -50,7 +59,15 @@ public sealed class FlashDriverInventoryItem
         }
     }
 
-    public string StatusText => IsSourcePresent ? "就绪" : "已加载，源文件不可访问";
+    public string StatusText
+    {
+        get
+        {
+            if (!IsSourcePresent) return "已加载，源文件不可访问";
+            if (IsSourceStale) return "源文件已变更，请重新加载";
+            return "就绪";
+        }
+    }
 
     public bool IsRawBinary
     {

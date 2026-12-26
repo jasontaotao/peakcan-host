@@ -345,7 +345,7 @@ public static class FirmwareFileParser
         }
 
         FlushSegment(segments, currentAddr, currentData);
-        return new FirmwareFile(path, FirmwareFormat.IntelHex, segments);
+        return AttachSourceFingerprint(new FirmwareFile(path, FirmwareFormat.IntelHex, segments));
     }
 
     /// <summary>
@@ -416,7 +416,7 @@ public static class FirmwareFileParser
         }
 
         FlushSegment(segments, currentAddr, currentData);
-        return new FirmwareFile(path, FirmwareFormat.MotorolaS19, segments);
+        return AttachSourceFingerprint(new FirmwareFile(path, FirmwareFormat.MotorolaS19, segments));
     }
 
     /// <summary>
@@ -426,8 +426,11 @@ public static class FirmwareFileParser
     {
         var bytes = System.IO.File.ReadAllBytes(path);
         var segment = new Segment(0, bytes) { Crc32 = Crc32.Compute(bytes) };
-        return new FirmwareFile(path, FirmwareFormat.RawBinary, new[] { segment });
+        return AttachSourceFingerprint(new FirmwareFile(path, FirmwareFormat.RawBinary, new[] { segment }));
     }
+
+    private static FirmwareFile AttachSourceFingerprint(FirmwareFile file)
+        => file with { SourceFingerprint = SourceFileFingerprint.TryCapture(file.Path) };
 
     private static void FlushSegment(List<Segment> segments, uint? address, List<byte> data)
     {

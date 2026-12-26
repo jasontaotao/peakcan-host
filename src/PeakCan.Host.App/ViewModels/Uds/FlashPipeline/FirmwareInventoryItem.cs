@@ -9,6 +9,14 @@ namespace PeakCan.Host.App.ViewModels.Uds.FlashPipeline;
 public sealed class FirmwareInventoryItem
 {
     public FirmwareInventoryItem(FirmwareFile file)
+        : this(file, null, false)
+    {
+    }
+
+    internal FirmwareInventoryItem(
+        FirmwareFile file,
+        SourceFileFingerprint? currentSourceFingerprint,
+        bool useProvidedFingerprint)
     {
         SourceFile = file;
         FileName = Path.GetFileName(file.Path);
@@ -17,6 +25,9 @@ public sealed class FirmwareInventoryItem
         PayloadBytes = file.Segments.Aggregate<Segment, ulong>(0, (sum, segment) => sum + segment.Length);
         SourceBytes = ReadSourceLength(file.Path);
         IsSourcePresent = System.IO.File.Exists(file.Path);
+        CurrentSourceFingerprint = useProvidedFingerprint
+            ? currentSourceFingerprint
+            : SourceFileFingerprint.TryCapture(file.Path, file.SourceFingerprint);
     }
 
     public FirmwareFile SourceFile { get; }
@@ -26,6 +37,10 @@ public sealed class FirmwareInventoryItem
     public ulong PayloadBytes { get; }
     public long? SourceBytes { get; }
     public bool IsSourcePresent { get; }
+    public SourceFileFingerprint? CurrentSourceFingerprint { get; }
+
+    public bool IsSourceStale => SourceFile.SourceFingerprint is { } expected
+                                 && !expected.Matches(CurrentSourceFingerprint);
 
     public string MetadataText
     {
@@ -35,7 +50,10 @@ public sealed class FirmwareInventoryItem
             var checksum = SegmentCount == 1
                 ? $"CRC32 0x{SourceFile.Segments[0].Crc32:X8}"
                 : $"{SegmentCount} 段 CRC32";
-            return $"{FormatText} · {source} · 载荷 {PayloadBytes:N0} 字节 · {checksum}";
+            var fingerprint = SourceFile.SourceFingerprint is { } snapshot
+                ? $"SHA-256 {snapshot.ShortHash}"
+                : "来源指纹未记录";
+            return $"{FormatText} · {source} · 载荷 {PayloadBytes:N0} 字节 · {checksum} · {fingerprint}";
         }
     }
 
@@ -53,7 +71,15 @@ public sealed class FirmwareInventoryItem
         }
     }
 
-    public string StatusText => IsSourcePresent ? "就绪" : "已解析，源文件不可访问";
+    public string StatusText
+    {
+        get
+        {
+            if (!IsSourcePresent) return "已解析，源文件不可访问";
+            if (IsSourceStale) return "源文件已变更，请重新加载";
+            return "就绪";
+        }
+    }
 
     private static long? ReadSourceLength(string path)
     {

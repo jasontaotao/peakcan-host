@@ -252,6 +252,9 @@
                                                                         <DataTrigger Binding="{Binding IsSourcePresent}" Value="False">
                                                                             <Setter Property="Foreground" Value="{StaticResource Error}"/>
                                                                         </DataTrigger>
+                                                                        <DataTrigger Binding="{Binding IsSourceStale}" Value="True">
+                                                                            <Setter Property="Foreground" Value="{StaticResource Error}"/>
+                                                                        </DataTrigger>
                                                                     </Style.Triggers>
                                                                 </Style>
                                                             </TextBlock.Style>
@@ -325,6 +328,9 @@
                                                             <Setter Property="Foreground" Value="#2E7D32"/>
                                                             <Style.Triggers>
                                                                 <DataTrigger Binding="{Binding Flash.FlashDriverInventory.IsSourcePresent}" Value="False">
+                                                                    <Setter Property="Foreground" Value="{StaticResource Error}"/>
+                                                                </DataTrigger>
+                                                                <DataTrigger Binding="{Binding Flash.FlashDriverInventory.IsSourceStale}" Value="True">
                                                                     <Setter Property="Foreground" Value="{StaticResource Error}"/>
                                                                 </DataTrigger>
                                                             </Style.Triggers>

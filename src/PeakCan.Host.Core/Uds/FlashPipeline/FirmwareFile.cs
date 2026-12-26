@@ -9,10 +9,16 @@ namespace PeakCan.Host.Core.Uds.FlashPipeline;
 /// <param name="Path">Source file path.</param>
 /// <param name="Format">Detected firmware format.</param>
 /// <param name="Segments">Address-contiguous data segments extracted from the file.</param>
-public sealed record FirmwareFile(
+public sealed partial record FirmwareFile(
     string Path,
     FirmwareFormat Format,
     IReadOnlyList<Segment> Segments);
+
+public sealed partial record FirmwareFile
+{
+    /// <summary>Source content captured when the file was loaded, if available.</summary>
+    public SourceFileFingerprint? SourceFingerprint { get; init; }
+}
 
 /// <summary>
 /// One address-contiguous data region within a <see cref="FirmwareFile"/>. The
@@ -63,6 +69,9 @@ public enum FirmwareFormat
 /// <param name="Data">Raw driver bytes (the full blob downloaded to RAM).</param>
 public sealed record FlashDriver(string Path, byte[] Data)
 {
+    /// <summary>Source content captured when the driver was loaded, if available.</summary>
+    public SourceFileFingerprint? SourceFingerprint { get; init; }
+
     public uint Length => (uint)Data.Length;
     public uint Checksum => Crc32.Compute(Data);
 
