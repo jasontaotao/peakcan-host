@@ -187,6 +187,9 @@
                         </StackPanel>
                         <CheckBox Content="出错时自动重启 ECU（Fail-Safe Reset）" IsChecked="{Binding Flash.CurrentProfile.AutoResetOnFailure}"
                                   Margin="0,0,0,8" ToolTip="刷写失败时自动发 ECUReset（0x01）防止 ECU 半刷状态"/>
+                        <TextBlock Text="{Binding Flash.ConfigurationSummaryText}"
+                                   Foreground="{StaticResource TextSecondary}" FontSize="11"
+                                   TextWrapping="Wrap" Margin="0,0,0,8"/>
                         <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
                             <Button Content="保存配置" Command="{Binding Flash.SaveProfileCommand}" Padding="8,3" MinWidth="80" Margin="0,0,4,0"/>
                             <Button Content="加载配置" Command="{Binding Flash.LoadProfileCommand}" Padding="8,3" MinWidth="80" Margin="0,0,12,0"/>
@@ -271,12 +274,42 @@
                                     <Button Content="移除" Padding="4,2"
                                             Command="{Binding Flash.RemoveFlashDriverCommand}"
                                             ToolTip="移除刷写驱动"/>
+                                    <Button Content="刷新状态" Padding="4,2" Margin="4,0,0,0"
+                                            Command="{Binding Flash.RefreshFlashDriverInventoryStateCommand}"
+                                            ToolTip="重新读取刷写驱动源文件状态"/>
                                 </StackPanel>
-                                <Border Height="80" BorderBrush="{StaticResource Border}" BorderThickness="1" Padding="4">
+                                <Border Height="112" BorderBrush="{StaticResource Border}" BorderThickness="1" Padding="4">
                                     <Grid>
-                                        <TextBlock Text="{Binding Flash.CurrentProfile.FlashDriver.Path}"
-                                                   TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
-                                                   Visibility="{Binding Flash.HasFlashDriver, Converter={StaticResource BooleanToVisibilityConverter}}"/>
+                                        <StackPanel Visibility="{Binding Flash.HasFlashDriver, Converter={StaticResource BooleanToVisibilityConverter}}">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Text="{Binding Flash.FlashDriverInventory.FileName}"
+                                                           FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                                <TextBlock Grid.Column="1"
+                                                           Text="{Binding Flash.FlashDriverInventory.StatusText}"
+                                                           Margin="8,0,0,0">
+                                                    <TextBlock.Style>
+                                                        <Style TargetType="TextBlock">
+                                                            <Setter Property="Foreground" Value="#2E7D32"/>
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding Flash.FlashDriverInventory.IsSourcePresent}" Value="False">
+                                                                    <Setter Property="Foreground" Value="{StaticResource Error}"/>
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </TextBlock.Style>
+                                                </TextBlock>
+                                            </Grid>
+                                            <TextBlock Text="{Binding Flash.FlashDriverInventory.MetadataText}"
+                                                       Foreground="{StaticResource TextSecondary}" FontSize="11"
+                                                       TextTrimming="CharacterEllipsis"/>
+                                            <TextBlock Text="{Binding Flash.FlashDriverInventory.AddressRangeText}"
+                                                       Foreground="{StaticResource TextSecondary}" FontSize="11"
+                                                       TextTrimming="CharacterEllipsis"/>
+                                        </StackPanel>
                                         <TextBlock Text="尚未加载刷写驱动"
                                                    Foreground="{StaticResource TextSecondary}"
                                                    HorizontalAlignment="Center" VerticalAlignment="Center">

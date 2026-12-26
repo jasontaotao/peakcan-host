@@ -756,6 +756,45 @@ public sealed class FlashPanelViewModelTests
     }
 
     [Fact]
+    public async Task FlashDriverInventory_Exposes_Metadata_And_Refreshes_Source_Status()
+    {
+        var ctx = Create();
+        var path = Path.Combine(Path.GetTempPath(), $"driver_inventory_{Guid.NewGuid():N}.bin");
+        var bytes = new byte[] { 0x90, 0x91, 0x92, 0x93 };
+        await File.WriteAllBytesAsync(path, bytes);
+        try
+        {
+            var driver = new FlashDriver(path, bytes)
+            {
+                Segments = new[] { new Segment(0, bytes) { Crc32 = Crc32.Compute(bytes) } },
+            };
+            ctx.Vm.CurrentProfile.FlashDriver = driver;
+            ctx.Vm.RefreshFlashDriverInventoryStateCommand.Execute(null);
+
+            ctx.Vm.FlashDriverInventory.Should().NotBeNull();
+            ctx.Vm.FlashDriverInventory!.FileName.Should().Be(Path.GetFileName(path));
+            ctx.Vm.FlashDriverInventory.LoadedBytes.Should().Be(4);
+            ctx.Vm.FlashDriverInventory.SegmentCount.Should().Be(1);
+            ctx.Vm.FlashDriverInventory.StatusText.Should().Be("就绪");
+            ctx.Vm.FlashDriverInventory.MetadataText.Should().Contain("已加载 4 字节").And.Contain("CRC32");
+            ctx.Vm.FlashDriverInventory.AddressRangeText.Should().Contain("裸二进制地址默认为");
+            ctx.Vm.ConfigurationSummaryText.Should().Contain("启用步骤")
+                .And.Contain("已加载驱动")
+                .And.Contain(Path.GetFileName(path));
+
+            File.Delete(path);
+            ctx.Vm.RefreshFlashDriverInventoryStateCommand.Execute(null);
+
+            ctx.Vm.FlashDriverInventory!.IsSourcePresent.Should().BeFalse();
+            ctx.Vm.FlashDriverInventory.StatusText.Should().Be("已加载，源文件不可访问");
+        }
+        finally
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
+    [Fact]
     public void RemoveFlashDriver_Sets_Null()
     {
         // Arrange

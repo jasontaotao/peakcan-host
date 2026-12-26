@@ -100,6 +100,7 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
     [NotifyCanExecuteChangedFor(nameof(LoadProfileCommand))]
     [NotifyCanExecuteChangedFor(nameof(CheckConfigurationCommand))]
     [NotifyCanExecuteChangedFor(nameof(RefreshFirmwareInventoryStateCommand))]
+    [NotifyCanExecuteChangedFor(nameof(RefreshFlashDriverInventoryStateCommand))]
     private bool _isFlashing;
     [ObservableProperty] private FlashStatus _status = FlashStatus.Idle;
     [ObservableProperty] private string _statusMessage = "未开始";
@@ -139,6 +140,21 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
     public bool HasPreflightIssues => PreflightIssues.Count > 0;
     public bool HasFirmwareFiles => CurrentProfile.FirmwareFiles.Count > 0;
     public bool HasFlashDriver => CurrentProfile.FlashDriver is not null;
+
+    /// <summary>配置区的摘要，集中显示启用步骤和已加载资源，减少操作员来回扫描多个区域。</summary>
+    public string ConfigurationSummaryText
+    {
+        get
+        {
+            var enabledSteps = CurrentProfile.Steps.Count(step => step.IsEnabled);
+            var totalSteps = CurrentProfile.Steps.Count;
+            var segmentCount = CurrentProfile.FirmwareFiles.Sum(file => file.Segments.Count);
+            var driverText = CurrentProfile.FlashDriver is { } driver
+                ? $"已加载驱动 {IOPath.GetFileName(driver.Path)}（{driver.Length:N0} 字节）"
+                : "未加载刷写驱动";
+            return $"启用步骤 {enabledSteps}/{totalSteps} · 固件 {CurrentProfile.FirmwareFiles.Count} 个 / {segmentCount} 段 · {driverText}";
+        }
+    }
 
     /// <summary>配置检查区域的短状态文案，避免把技术错误塞进顶部状态行。</summary>
     public string PreflightSummaryText
@@ -211,6 +227,10 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
     [ObservableProperty]
     private FirmwareInventoryItem? _selectedFirmwareInventoryItem;
 
+    /// <summary>刷写驱动的 UI 摘要。刷写驱动只有一个槽位，因此不需要列表选择状态。</summary>
+    [ObservableProperty]
+    private FlashDriverInventoryItem? _flashDriverInventory;
+
     /// <summary>
     /// Issue 1: 当前选中 Erase 步骤的 Segment 索引 (VM 级, 用于 ComboBox 绑定).
     /// </summary>
@@ -222,6 +242,8 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
     /// 增删时刷新 AllSegments 绑定.
     /// </summary>
     private ObservableCollection<FirmwareFile>? _subscribedFirmwareFiles;
+
+    private ObservableCollection<FlashStep>? _subscribedFlashSteps;
 
     /// <summary>
     /// The <see cref="ISecondaryFlashStack"/> built for the in-flight flash run, or null
@@ -352,9 +374,12 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
             fwf.CollectionChanged += OnFirmwareFilesChanged;
             _subscribedFirmwareFiles = fwf;
         }
+        SubscribeFlashSteps();
         RefreshAllSegments();
+        RefreshFlashDriverInventory();
         OnPropertyChanged(nameof(HasFirmwareFiles));
         OnPropertyChanged(nameof(HasFlashDriver));
+        OnPropertyChanged(nameof(ConfigurationSummaryText));
     }
 
     private void OnFirmwareFilesChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
@@ -363,6 +388,7 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
         if (SelectedFirmwareFile is not null && !CurrentProfile.FirmwareFiles.Contains(SelectedFirmwareFile))
             SelectedFirmwareFile = null;
         OnPropertyChanged(nameof(HasFirmwareFiles));
+        OnPropertyChanged(nameof(ConfigurationSummaryText));
     }
 
     /// <summary>
@@ -412,7 +438,39 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
         SelectedFirmwareInventoryItem = FirmwareInventory.FirstOrDefault(item =>
             ReferenceEquals(item.SourceFile, selectedFile));
         OnPropertyChanged(nameof(HasFirmwareFiles));
+        OnPropertyChanged(nameof(ConfigurationSummaryText));
     }
+
+    private void RefreshFlashDriverInventory()
+    {
+        FlashDriverInventory = CurrentProfile.FlashDriver is { } driver
+            ? new FlashDriverInventoryItem(driver)
+            : null;
+        OnPropertyChanged(nameof(HasFlashDriver));
+        OnPropertyChanged(nameof(ConfigurationSummaryText));
+    }
+
+    private void SubscribeFlashSteps()
+    {
+        if (_subscribedFlashSteps is not null)
+        {
+            _subscribedFlashSteps.CollectionChanged -= OnFlashStepsChanged;
+            foreach (var step in _subscribedFlashSteps)
+                step.PropertyChanged -= OnFlashStepPropertyChanged;
+        }
+
+        _subscribedFlashSteps = CurrentProfile.Steps;
+        _subscribedFlashSteps.CollectionChanged += OnFlashStepsChanged;
+        foreach (var step in _subscribedFlashSteps)
+            step.PropertyChanged += OnFlashStepPropertyChanged;
+        OnPropertyChanged(nameof(ConfigurationSummaryText));
+    }
+
+    private void OnFlashStepsChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
+        => SubscribeFlashSteps();
+
+    private void OnFlashStepPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+        => OnPropertyChanged(nameof(ConfigurationSummaryText));
 
     partial void OnSelectedFirmwareFileChanged(FirmwareFile? value)
     {
@@ -565,6 +623,10 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
     /// <summary>重新读取固件源文件状态。已解析到内存的段不受源文件变化影响。</summary>
     [RelayCommand(CanExecute = nameof(CanEditSteps))]
     private void RefreshFirmwareInventoryState() => RefreshFirmwareInventory();
+
+    /// <summary>重新读取刷写驱动源文件状态。已加载到内存的数据不受源文件变化影响。</summary>
+    [RelayCommand(CanExecute = nameof(CanEditSteps))]
+    private void RefreshFlashDriverInventoryState() => RefreshFlashDriverInventory();
 
     private PreflightResult EvaluatePreflight()
     {
@@ -1294,6 +1356,7 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
             OnPropertyChanged(nameof(FlashDriverSegments));
             OnPropertyChanged(nameof(FlashDriverSegmentCount));
             OnPropertyChanged(nameof(HasFlashDriver));
+            RefreshFlashDriverInventory();
             StatusMessage = $"已加载刷写驱动：{IOPath.GetFileName(path)}（{bytes.Length} 字节，{segments.Count} 个段）";
         }
         catch (Exception ex)
@@ -1315,6 +1378,7 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
         OnPropertyChanged(nameof(FlashDriverSegments));
         OnPropertyChanged(nameof(FlashDriverSegmentCount));
         OnPropertyChanged(nameof(HasFlashDriver));
+        RefreshFlashDriverInventory();
     }
 
     // ---- step add/remove (Phase 1.1) ----
