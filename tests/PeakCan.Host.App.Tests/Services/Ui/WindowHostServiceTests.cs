@@ -301,7 +301,7 @@ public sealed class WindowHostServiceTests : IDisposable
         {
             var store = new WindowStateStore(NullLogger<WindowStateStore>.Instance, TempPath());
             var host = new WindowHostService(store);
-            var win = host.Show(WindowKey.MultiFrame, () => new Window())!;
+            var win = host.Show(WindowKey.AppShell, () => new Window())!;
             win.Width = 900;
             win.Height = 640;
             win.Left = 20;
@@ -309,7 +309,7 @@ public sealed class WindowHostServiceTests : IDisposable
 
             win.Close();
 
-            var state = store.Get(WindowKey.MultiFrame);
+            var state = store.Get(WindowKey.AppShell);
             state.Should().NotBeNull("closing a cached window must persist its geometry");
             state!.Width.Should().Be(900);
             state.Height.Should().Be(640);

@@ -104,6 +104,14 @@ public sealed partial class WindowStateStore
     public WindowStateDto? Get(WindowKey key) =>
         _windows.TryGetValue(key.ToString(), out var state) ? state : null;
 
+    /// <summary>
+    /// Whether the key belongs to this global store. Workspace-owned windows
+    /// may still be read from a legacy file for migration, but new geometry
+    /// must be saved in the workspace document instead.
+    /// </summary>
+    public bool IsPersisted(WindowKey key) =>
+        string.Equals(key.ToString(), PersistedKey, StringComparison.Ordinal);
+
     /// <summary>Persist <paramref name="state"/> for <paramref name="key"/>
     /// immediately (atomic tmp+rename).</summary>
     public void Set(WindowKey key, WindowStateDto state)

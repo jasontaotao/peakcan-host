@@ -23,9 +23,13 @@ namespace PeakCan.Host.App.Services.Ui;
 public sealed partial class WindowHostService
 {
     private readonly Dictionary<WindowKey, Window> _cache = new();
+    private readonly Dictionary<WindowKey, Func<Window>> _factories = new();
     private readonly Dictionary<WindowKey, WindowEntry> _entries = new();
     private readonly ObservableCollection<WindowEntry> _openWindows = new();
+    private readonly ObservableCollection<WindowEntry> _knownWindows = new();
+    private readonly ObservableCollection<WindowEntry> _recentWindows = new();
     private readonly WindowStateStore? _stateStore;
+    private const int MaxRecentWindows = 8;
 
     /// <summary>DI ctor. <paramref name="stateStore"/> is optional so unit
     /// tests build the host without persistence; production always wires it
@@ -40,6 +44,15 @@ public sealed partial class WindowHostService
     public ObservableCollection<WindowEntry> OpenWindows => _openWindows;
 
     /// <summary>
+    /// All window surfaces that have been opened in this process. Closed entries
+    /// remain here so the command palette can offer a one-click reopen action.
+    /// </summary>
+    public ObservableCollection<WindowEntry> KnownWindows => _knownWindows;
+
+    /// <summary>Recently closed surfaces, newest first.</summary>
+    public ObservableCollection<WindowEntry> RecentWindows => _recentWindows;
+
+    /// <summary>
     /// Return the cached window for <paramref name="key"/> if it is still
     /// alive; otherwise build one via <paramref name="factory"/>, cache it,
     /// wire Closed/Activated/Deactivated, assign Owner (MainWindow), and
@@ -49,39 +62,43 @@ public sealed partial class WindowHostService
     {
         ArgumentNullException.ThrowIfNull(factory);
 
+        _factories[key] = factory;
+
         if (_cache.TryGetValue(key, out var cached) && IsAlive(cached))
         {
+            EnsureEntry(key).SetState(cached.IsVisible
+                ? WindowEntryState.Visible
+                : WindowEntryState.Hidden);
             return cached;
         }
 
         var win = factory();
+        ArgumentNullException.ThrowIfNull(win);
         _cache[key] = win;
 
-        // Register the menu entry (once per key).
-        if (!_entries.TryGetValue(key, out var entry))
-        {
-            entry = new WindowEntry(this, key, DisplayNameOf(key));
-            _entries[key] = entry;
-            _openWindows.Add(entry);
-        }
+        var entry = EnsureEntry(key);
+        entry.SetState(WindowEntryState.Hidden);
+        AddOpenEntry(entry);
+        _recentWindows.Remove(entry);
 
         win.Closed += (_, _) =>
         {
-            if (_stateStore is not null)
+            if (_stateStore is not null && _stateStore.IsPersisted(key))
             {
                 SaveState(win, key, _stateStore);
             }
             _cache.Remove(key);
-            if (_entries.Remove(key, out var removed))
-            {
-                _openWindows.Remove(removed);
-            }
+            entry.SetState(WindowEntryState.Closed);
+            _openWindows.Remove(entry);
+            AddRecentEntry(entry);
         };
         win.Activated += (_, _) => SetActive(key, true);
         win.Deactivated += (_, _) => SetActive(key, false);
 
-        // P0-5: restore persisted geometry before the window is shown.
-        if (_stateStore is not null)
+        // P0-5: restore only the global shell geometry here. Workspace-owned
+        // surfaces are persisted by the workspace document and must not be
+        // written back into the global window-state file.
+        if (_stateStore is not null && _stateStore.IsPersisted(key))
         {
             ApplyStoredState(win, key, _stateStore);
         }
@@ -103,18 +120,47 @@ public sealed partial class WindowHostService
         return win;
     }
 
-    /// <summary>Bring the cached window for <paramref name="key"/> to the
-    /// front, re-showing it if it was hidden. Silent no-op if never opened.</summary>
+    /// <summary>
+    /// P0: atomically resolve the factory, create/reuse the window, show it and
+    /// bring it to the foreground. Callers no longer need to reproduce the
+    /// fragile Show/Activate split.
+    /// </summary>
+    public Window Open(WindowKey key, Func<Window> factory)
+    {
+        var win = Show(key, factory)
+            ?? throw new InvalidOperationException($"Unable to create window '{key}'");
+        ShowAndActivate(win);
+        return win;
+    }
+
+    /// <summary>
+    /// Bring a cached window to the front. If the user closed it, the last
+    /// registered factory is reused so the Window menu remains a real reopen
+    /// entry. Unknown keys are a silent no-op for backwards compatibility.
+    /// </summary>
     public void Activate(WindowKey key)
+    {
+        if (!_cache.TryGetValue(key, out var win) || !IsAlive(win))
+        {
+            if (!_factories.TryGetValue(key, out var factory)) return;
+            win = Show(key, factory);
+        }
+
+        if (win is null) return;
+        ShowAndActivate(win);
+    }
+
+    /// <summary>Close a cached window and update its menu lifecycle state.</summary>
+    public void Close(WindowKey key)
     {
         if (_cache.TryGetValue(key, out var win) && IsAlive(win))
         {
-            if (!win.IsVisible)
-            {
-                win.Show();
-            }
-            win.Activate();
+            win.Close();
+            return;
         }
+
+        if (_entries.TryGetValue(key, out var entry))
+            entry.SetState(WindowEntryState.Closed);
     }
 
     /// <summary>P0-5: apply persisted geometry to <paramref name="win"/>,
@@ -166,14 +212,59 @@ public sealed partial class WindowHostService
     internal Window? GetCached(WindowKey key) =>
         _cache.TryGetValue(key, out var win) ? win : null;
 
+    /// <summary>Test seam for lifecycle reopen assertions.</summary>
+    internal Window? GetCachedForTest(WindowKey key) => GetCached(key);
+
     /// <summary>Test seam + Activated/Deactivated wiring target: flips the
     /// menu entry's check-state. Internal — visible to App.Tests.</summary>
     internal void SetActive(WindowKey key, bool value)
     {
         if (_entries.TryGetValue(key, out var entry))
         {
-            entry.IsActive = value;
+            if (value)
+            {
+                entry.SetState(WindowEntryState.Active);
+            }
+            else if (_cache.TryGetValue(key, out var win) && IsAlive(win))
+            {
+                entry.SetState(win.IsVisible
+                    ? WindowEntryState.Visible
+                    : WindowEntryState.Hidden);
+            }
+            else
+            {
+                entry.SetState(WindowEntryState.Closed);
+            }
         }
+    }
+
+    private WindowEntry EnsureEntry(WindowKey key)
+    {
+        if (_entries.TryGetValue(key, out var entry)) return entry;
+
+        entry = new WindowEntry(this, key, DisplayNameOf(key), "独立窗口", IconGlyphOf(key));
+        _entries[key] = entry;
+        _knownWindows.Add(entry);
+        return entry;
+    }
+
+    private void AddOpenEntry(WindowEntry entry)
+    {
+        if (!_openWindows.Contains(entry)) _openWindows.Add(entry);
+    }
+
+    private void AddRecentEntry(WindowEntry entry)
+    {
+        _recentWindows.Remove(entry);
+        _recentWindows.Insert(0, entry);
+        while (_recentWindows.Count > MaxRecentWindows)
+            _recentWindows.RemoveAt(_recentWindows.Count - 1);
+    }
+
+    private static void ShowAndActivate(Window win)
+    {
+        if (!win.IsVisible) win.Show();
+        win.Activate();
     }
 
     /// <summary>WPF has no public IsClosed; "still alive" is membership in
@@ -191,8 +282,17 @@ public sealed partial class WindowHostService
 
     private static string DisplayNameOf(WindowKey key) => key switch
     {
+        WindowKey.AppShell => "主窗口",
         WindowKey.MultiFrame => "批量发送",
         WindowKey.BenchPanel => "台架面板",
         _ => key.ToString(),
+    };
+
+    private static string IconGlyphOf(WindowKey key) => key switch
+    {
+        WindowKey.AppShell => "\uE80F",
+        WindowKey.MultiFrame => "\uE8A1",
+        WindowKey.BenchPanel => "\uE950",
+        _ => "",
     };
 }
