@@ -15,7 +15,7 @@
     </UserControl.Resources>
     <DockPanel Margin="12">
         <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10">
-            <Button Content="返回 HIL" Command="{Binding CloseReviewCommand}" Padding="12,4" MinHeight="28" />
+            <Button Content="{Binding ReviewBackLabel}" Command="{Binding CloseReviewCommand}" Padding="12,4" MinHeight="28" />
             <TextBlock FontSize="16" FontWeight="SemiBold" Margin="14,0" VerticalAlignment="Center">
                 <TextBlock.Style>
                     <Style TargetType="TextBlock">

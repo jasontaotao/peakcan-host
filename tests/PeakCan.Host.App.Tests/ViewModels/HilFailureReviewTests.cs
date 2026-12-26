@@ -61,6 +61,26 @@ public sealed class HilFailureReviewTests : IDisposable
             .Returns(first, rest);
 
     [Fact]
+    public async Task Software_version_is_captured_at_start_and_survives_a_restart()
+    {
+        WriteInputs();
+        var runner = Substitute.For<IHilRunnerService>();
+        using (var host = NewVm(runner))
+        {
+            host.SoftwareVersion = "  FW-2.1  ";
+            runner.RunAsync(Arg.Any<HilRunRequest>(), Arg.Any<IProgress<TestProgress>>(), Arg.Any<CancellationToken>())
+                .Returns(_ =>
+                {
+                    host.SoftwareVersion = "FW-2.2";
+                    return Task.FromResult(RunResult(true));
+                });
+            await host.RunAsync();
+        }
+        using var reopened = NewVm(runner);
+        reopened.RunHistory.Single().SoftwareVersion.Should().Be("FW-2.1");
+    }
+
+    [Fact]
     public async Task Completed_pass_retains_its_actual_case_log_for_wave_comparison_after_restart()
     {
         WriteInputs();

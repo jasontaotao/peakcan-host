@@ -1,0 +1,133 @@
+<UserControl x:Class="PeakCan.Host.App.Views.HilRegressionView"
+             x:Name="RegressionRoot"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <UserControl.Resources>
+        <Style x:Key="Trimmed" TargetType="TextBlock">
+            <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+            <Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+        <Style x:Key="Cell" TargetType="TextBlock" BasedOn="{StaticResource Trimmed}">
+            <Setter Property="Margin" Value="7,0"/>
+        </Style>
+        <Style x:Key="Input" TargetType="TextBox">
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Padding" Value="5,2"/>
+            <Setter Property="MinHeight" Value="28"/>
+        </Style>
+        <DataTemplate x:Key="RunChoice">
+            <TextBlock Text="{Binding Title}" Style="{StaticResource Trimmed}"/>
+        </DataTemplate>
+    </UserControl.Resources>
+    <DockPanel DataContext="{Binding Regression}" Margin="12">
+        <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10">
+            <Button x:Name="Back" Content="返回历史" Padding="12,4" MinHeight="28"
+                    Command="{Binding DataContext.CloseRegressionCommand, ElementName=RegressionRoot}"/>
+            <TextBlock Text="版本回归对比" FontWeight="SemiBold" FontSize="16" Margin="14,0,16,0" VerticalAlignment="Center"/>
+            <Label Content="套件与模式" Target="{Binding ElementName=Scope}" VerticalAlignment="Center"/>
+            <ComboBox x:Name="Scope" ItemsSource="{Binding Scopes}" SelectedItem="{Binding SelectedScope}"
+                      MinHeight="28" IsEnabled="{Binding IsReady}" ToolTip="{Binding SelectedScope.Path}">
+                <ComboBox.ItemTemplate>
+                    <DataTemplate><TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Path}"/></DataTemplate>
+                </ComboBox.ItemTemplate>
+            </ComboBox>
+        </DockPanel>
+        <Grid DockPanel.Dock="Top" IsEnabled="{Binding IsReady}">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="0.48*"/>
+                <ColumnDefinition Width="108"/>
+            </Grid.ColumnDefinitions>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="6"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+            <Label Content="基线运行" Target="{Binding ElementName=BaselineRun}" VerticalAlignment="Center"/>
+            <ComboBox x:Name="BaselineRun" Grid.Column="1" MinHeight="28" IsEnabled="{Binding CanEditBaseline}"
+                      ItemsSource="{Binding Baselines}" SelectedItem="{Binding Baseline}" ItemTemplate="{StaticResource RunChoice}"/>
+            <Label Grid.Column="2" Content="软件版本" Target="{Binding ElementName=BaselineVersionBox}" Margin="8,0,0,0" VerticalAlignment="Center"/>
+            <TextBox Grid.Column="3" x:Name="BaselineVersionBox" MaxLength="64" Style="{StaticResource Input}"
+                     Text="{Binding BaselineVersion, UpdateSourceTrigger=PropertyChanged}" IsReadOnly="{Binding IsLocked}"
+                     ToolTip="可补填旧记录的软件版本。锁定后随基线保存，不修改原始历史。"/>
+            <Button x:Name="LockBaseline" Grid.Column="4" Content="{Binding LockLabel}" Margin="8,0,0,0"
+                    Command="{Binding ToggleLockCommand}" ToolTip="独立保存当前基线。即使原始历史过期，仍可使用。"/>
+            <Label Grid.Row="2" Content="目标运行" Target="{Binding ElementName=TargetRun}" VerticalAlignment="Center"/>
+            <ComboBox x:Name="TargetRun" Grid.Row="2" Grid.Column="1" MinHeight="28"
+                      ItemsSource="{Binding Targets}" SelectedItem="{Binding Target}" ItemTemplate="{StaticResource RunChoice}"
+                      ToolTip="仅列出基线之后同套件、同模式的完整运行"/>
+            <Label Grid.Row="2" Grid.Column="2" Content="软件版本" Target="{Binding ElementName=TargetVersionBox}"
+                   Margin="8,0,0,0" VerticalAlignment="Center"/>
+            <TextBox x:Name="TargetVersionBox" Grid.Row="2" Grid.Column="3" Style="{StaticResource Input}" MaxLength="64"
+                     Text="{Binding TargetVersion, UpdateSourceTrigger=PropertyChanged}" ToolTip="可为本次报告补填版本，不改写历史"/>
+            <Button x:Name="Compare" Grid.Row="2" Grid.Column="4" Content="生成对比" Margin="8,0,0,0" Command="{Binding CompareCommand}"/>
+        </Grid>
+        <DockPanel DockPanel.Dock="Top" Margin="0,10">
+            <Button x:Name="SaveReport" DockPanel.Dock="Right" Content="另存 HTML" Padding="10,4" MinWidth="100"
+                    ToolTip="导出全部步骤。用例名称和测量值可能包含敏感信息，分享前请复核。" Command="{Binding SaveReportCommand}"/>
+            <CheckBox DockPanel.Dock="Right" Content="显示正常通过" Margin="6,0,14,0"
+                      IsChecked="{Binding ShowAll}" VerticalAlignment="Center"/>
+            <StackPanel Orientation="Horizontal" IsEnabled="{Binding IsReady}">
+                <Label Content="耗时增加 ≥" Target="{Binding ElementName=MsBox}" VerticalAlignment="Center"/>
+                <TextBox x:Name="MsBox" Width="60" Style="{StaticResource Input}" MaxLength="9"
+                         Text="{Binding MinimumMs, UpdateSourceTrigger=PropertyChanged}"/>
+                <Label Content="ms　且增幅 ≥" Target="{Binding ElementName=PercentBox}" VerticalAlignment="Center"/>
+                <TextBox x:Name="PercentBox" Width="54" Style="{StaticResource Input}" MaxLength="9"
+                         Text="{Binding MinimumPercent, UpdateSourceTrigger=PropertyChanged}"/>
+                <TextBlock Text="%" Margin="6,0,0,0" VerticalAlignment="Center"/>
+            </StackPanel>
+        </DockPanel>
+        <Border DockPanel.Dock="Top" Background="{StaticResource GridHeader}" CornerRadius="3" Padding="8,6" Margin="0,0,0,8">
+            <StackPanel>
+                <TextBlock Text="{Binding Summary}" FontWeight="SemiBold" Style="{StaticResource Trimmed}"/>
+                <TextBlock Text="{Binding Notice}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+            </StackPanel>
+        </Border>
+        <StackPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
+            <TextBlock Style="{StaticResource Trimmed}" Text="{Binding SelectedRow.Location}" Foreground="{StaticResource TextSecondary}"/>
+            <TextBlock Style="{StaticResource Trimmed}" Text="{Binding SelectedRow.Reason}" AutomationProperties.LiveSetting="Polite"/>
+        </StackPanel>
+        <DataGrid x:Name="Results" ItemsSource="{Binding Rows}" SelectedItem="{Binding SelectedRow}" IsReadOnly="True"
+                  AutoGenerateColumns="False" SelectionMode="Single" HeadersVisibility="Column" RowHeight="44"
+                  CanUserAddRows="False" GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="{StaticResource Divider}"
+                  Background="{StaticResource Surface}" BorderBrush="{StaticResource Divider}" AutomationProperties.Name="版本差异">
+            <DataGrid.Columns>
+                <DataGridTextColumn Header="判定" Binding="{Binding Status}" Width="86">
+                    <DataGridTextColumn.ElementStyle>
+                        <Style TargetType="TextBlock" BasedOn="{StaticResource Cell}">
+                            <Setter Property="FontWeight" Value="SemiBold"/>
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding Status}" Value="新增失败">
+                                    <Setter Property="Foreground" Value="{StaticResource Error}"/>
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding Status}" Value="性能退化">
+                                    <Setter Property="Foreground" Value="{StaticResource WarnText}"/>
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding Status}" Value="已修复">
+                                    <Setter Property="Foreground" Value="{StaticResource Accent}"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </DataGridTextColumn.ElementStyle>
+                </DataGridTextColumn>
+                <DataGridTemplateColumn Header="用例与步骤" Width="1.5*" MinWidth="150" SortMemberPath="Title">
+                    <DataGridTemplateColumn.CellTemplate>
+                        <DataTemplate>
+                            <StackPanel VerticalAlignment="Center">
+                                <TextBlock Text="{Binding Title}" Style="{StaticResource Cell}"/>
+                                <TextBlock Text="{Binding Location}" Foreground="{StaticResource TextSecondary}"
+                                           FontSize="12" Style="{StaticResource Cell}"/>
+                            </StackPanel>
+                        </DataTemplate>
+                    </DataGridTemplateColumn.CellTemplate>
+                </DataGridTemplateColumn>
+                <DataGridTextColumn Header="基线 · 实际值 · 耗时" Width="*" MinWidth="112" ElementStyle="{StaticResource Cell}" Binding="{Binding Before}"/>
+                <DataGridTextColumn Header="目标 · 实际值 · 耗时" Width="*" MinWidth="112" ElementStyle="{StaticResource Cell}" Binding="{Binding After}"/>
+                <DataGridTextColumn Header="耗时变化" Width="90" ElementStyle="{StaticResource Cell}" Binding="{Binding Delta}" SortMemberPath="DeltaMs"/>
+            </DataGrid.Columns>
+        </DataGrid>
+    </DockPanel>
+</UserControl>

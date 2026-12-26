@@ -20,7 +20,12 @@ public sealed partial class HilViewModel
     }
 
     partial void OnReviewChanged(HilFailureReviewViewModel? value)
-        => RefreshEvidenceCommands();
+    {
+        RefreshEvidenceCommands();
+        ShowTrendsCommand.NotifyCanExecuteChanged();
+        ShowRegressionCommand.NotifyCanExecuteChanged();
+        ReviewTrendCommand.NotifyCanExecuteChanged();
+    }
 
     [ObservableProperty, NotifyPropertyChangedFor(nameof(IsReviewOpen))]
     private HilFailureReviewViewModel? _review;
@@ -31,10 +36,14 @@ public sealed partial class HilViewModel
         if (IsRunning || IsTrialing)
         {
             OpenEvidenceCommand.Cancel();
+            CloseTrends();
+            CloseRegression();
             EvidenceStatus = "";
             Review = null;
         }
         RefreshEvidenceCommands();
+        ShowTrendsCommand.NotifyCanExecuteChanged();
+        ShowRegressionCommand.NotifyCanExecuteChanged();
         ReviewLastFailureCommand.NotifyCanExecuteChanged();
         ReviewHistoryCommand.NotifyCanExecuteChanged();
     }
@@ -60,15 +69,21 @@ public sealed partial class HilViewModel
     private void ShowReview(HilRunHistoryDto record, StepNode? target)
     {
         var detail = ReferenceEquals(record, _currentRecord) ? _currentDetail : _runHistoryStore?.ReadDetail(record);
-        // 历史从新到旧。只向选中记录之前寻找，不能用未来的通过结果解释过去的失败。
         var index = RunHistory.IndexOf(record);
-        var baseline = index < 0 ? null : RunHistory.Skip(index + 1).FirstOrDefault(candidate =>
+        Review = BuildReview(record, detail, target, index < 0 ? [] : RunHistory.Skip(index + 1));
+    }
+
+    private HilFailureReviewViewModel BuildReview(HilRunHistoryDto record, HilRunDetail? detail, StepNode? target,
+        IEnumerable<HilRunHistoryDto> earlierRuns)
+    {
+        // 只向选中记录之前寻找，不能用未来的通过结果解释过去的失败。
+        var baseline = earlierRuns.FirstOrDefault(candidate =>
             candidate.Passed && !candidate.Cancelled && candidate.ErrorMessage is null &&
             candidate.TotalCases > 0 && candidate.PassedCases == candidate.TotalCases &&
             candidate.FailedCases == 0 && candidate.SkippedCases == 0 &&
             string.Equals(candidate.SuitePath, record.SuitePath, StringComparison.OrdinalIgnoreCase) &&
             candidate.Mode == record.Mode);
         var previous = baseline is null ? null : _runHistoryStore?.ReadDetail(baseline);
-        Review = new HilFailureReviewViewModel(record, detail, baseline, previous, target, TraceNavigator);
+        return new HilFailureReviewViewModel(record, detail, baseline, previous, target, TraceNavigator);
     }
 }

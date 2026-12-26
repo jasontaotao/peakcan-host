@@ -114,13 +114,40 @@ internal sealed record HilReviewStep(
         return ushort.TryParse(hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var handle) ? handle : null;
     }
 
-    internal bool SamePosition(HilReviewStep step) =>
-        Index == step.Index && Path == step.Path && Iteration == step.Iteration && Kind == step.Kind &&
-        Channel == step.Channel && Port == step.Port && Label == step.Label;
+    internal HilStepPosition Position => new(Index, Path, Iteration, Kind, Label, Channel, Port);
+    internal bool SamePosition(HilReviewStep step) => Position == step.Position;
 }
 
+internal readonly record struct HilStepPosition(int Index, string? Path, int? Iteration, TestCaseStepKind Kind,
+    string? Label, string? Channel, string? Port);
+
 internal sealed record HilReviewCase(string Id, string Name, bool Passed, string? Reason, HilReviewStep[] Steps,
-    HilCaseLog? Log = null);
+    HilCaseLog? Log = null)
+{
+    internal bool IsContainerSummary(int i)
+    {
+        var step = Steps[i];
+        return step.Kind is TestCaseStepKind.If or TestCaseStepKind.Repeat or TestCaseStepKind.Loop
+            && i + 1 < Steps.Length && Steps[i + 1].Index == step.Index
+            && Steps[i + 1].Path is { } next &&
+            next.StartsWith((step.Path ?? step.Index.ToString(CultureInfo.InvariantCulture)) + ".", StringComparison.Ordinal);
+    }
+
+    // 趋势和复盘使用同一组叶步骤，避免把容器汇总重复计算成另一处故障。
+    internal IEnumerable<int> FailureOrdinals()
+    {
+        if (Passed) yield break;
+        var found = false;
+        for (var i = 0; i < Steps.Length; i++)
+        {
+            var step = Steps[i];
+            if (step.Status != StepStatus.Failed || IsContainerSummary(i)) continue;
+            found = true;
+            yield return i;
+        }
+        if (!found) yield return -1;
+    }
+}
 
 internal sealed record HilReviewBus(string Name, string Handle, bool? Fd, string? BaudRate)
 {

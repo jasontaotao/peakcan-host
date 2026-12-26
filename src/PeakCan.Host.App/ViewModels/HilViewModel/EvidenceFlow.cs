@@ -49,12 +49,10 @@ public sealed partial class HilViewModel
         }
     }
 
-    private bool CanOpenEvidence() => !_disposed && CanReviewHistory() && Review is null;
-
-    [RelayCommand(CanExecute = nameof(CanOpenEvidence))]
+    [RelayCommand(CanExecute = nameof(CanOpenHistoryTool))]
     private async Task OpenEvidenceAsync(CancellationToken ct)
     {
-        if (!CanOpenEvidence()) return;
+        if (!CanOpenHistoryTool()) return;
         try
         {
             var path = _fileDialog.ShowOpenDialog(HilEvidenceFile.Filter);
@@ -62,13 +60,13 @@ public sealed partial class HilViewModel
             EvidenceStatus = "正在校验证据包…";
             var document = await HilEvidenceFile.ReadAsync(path, ct);
             // 校验期间可能已开始新的运行或切换到本地复盘，不能覆盖新的界面。
-            if (ct.IsCancellationRequested || !CanOpenEvidence()) return;
+            if (ct.IsCancellationRequested || !CanOpenHistoryTool()) return;
             Review = new HilFailureReviewViewModel(document);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         catch (Exception ex)
         {
-            if (!ct.IsCancellationRequested && CanOpenEvidence())
+            if (!ct.IsCancellationRequested && CanOpenHistoryTool())
                 EvidenceStatus = ex is JsonException ? "无法导入 · 证据数据格式无效。" : $"无法导入 · {ex.Message}";
         }
     }

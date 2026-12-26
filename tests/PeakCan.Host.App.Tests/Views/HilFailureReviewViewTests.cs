@@ -87,6 +87,38 @@ public sealed class HilFailureReviewViewTests
                 WorkspaceFileOffscreenTests.PumpForTest();
                 review.IsVisible.Should().BeFalse();
                 ((TabItem)tabs.SelectedItem).Header.Should().Be("历史");
+                view.OpenTrends.Command.Execute(null);
+                WaitFor(vm.ShowTrendsCommand.ExecutionTask!);
+                var trends = view.FailureTrends;
+                trends.IsVisible.Should().BeTrue();
+                trends.Faults.Items.Count.Should().Be(1);
+                trends.ReviewPoint.IsEnabled.Should().BeTrue();
+                trends.LastPass.Command.Execute(trends.LastPass.CommandParameter);
+                WorkspaceFileOffscreenTests.PumpForTest();
+                trends.ReviewPoint.IsEnabled.Should().BeFalse();
+                trends.PointDetail.Text.Should().Contain("通过");
+                trends.FirstFailure.Command.Execute(trends.FirstFailure.CommandParameter);
+                WorkspaceFileOffscreenTests.PumpForTest();
+                trends.ReviewPoint.Command.Execute(trends.ReviewPoint.CommandParameter);
+                WorkspaceFileOffscreenTests.PumpForTest();
+                trends.IsVisible.Should().BeFalse();
+                review.IsVisible.Should().BeTrue();
+                back.Content.Should().Be("返回趋势");
+                back.Command.Execute(null);
+                WorkspaceFileOffscreenTests.PumpForTest();
+                trends.IsVisible.Should().BeTrue();
+                trends.Timeline.SelectedIndex.Should().Be(1);
+                trends.Back.Command.Execute(null);
+                WorkspaceFileOffscreenTests.PumpForTest();
+                view.OpenRegression.Command.Execute(null);
+                WaitFor(vm.ShowRegressionCommand.ExecutionTask!);
+                view.RegressionView.IsVisible.Should().BeTrue();
+                view.RegressionView.Compare.IsEnabled.Should().BeTrue();
+                view.RegressionView.Back.Command.Execute(null);
+                WorkspaceFileOffscreenTests.PumpForTest();
+                view.RegressionView.IsVisible.Should().BeFalse();
+                view.OpenRegression.IsEnabled.Should().BeTrue();
+                ((TabItem)tabs.SelectedItem).Header.Should().Be("历史");
                 runner.ReceivedCalls().Should().BeEmpty();
             }
             finally
@@ -178,6 +210,63 @@ public sealed class HilFailureReviewViewTests
                 registry.DisposeAllSources();
                 folder.Delete(true);
             }
+        });
+    }
+
+    [Fact]
+    public void Trend_timeline_filters_by_state_and_navigates_to_a_previous_occurrence()
+    {
+        WorkspaceFileOffscreenTests.RunSta(() =>
+        {
+            using var fixture = new HilFailureTrendsTests();
+            for (int i = 0; i < 8; i++)
+            {
+                var n = i;
+                fixture.Add(false, edit: c =>
+                {
+                    HilReviewStep Step(string name, int index, bool pass) => c.Steps[^1] with
+                    {
+                        Label = name, Index = index, Path = $"{index}.0",
+                        Status = pass ? StepStatus.Passed : StepStatus.Failed, Actual = pass ? "100" : $"{80 + n}",
+                        Message = pass ? null : "断言未满足"
+                    };
+                    return c with { Steps = [Step("电机转速", 1, n < 4), Step("扭矩反馈", 2, n != 7),
+                        Step("母线电压", 3, n % 2 == 0), Step("冷却水温", 4, n > 3)] };
+                });
+            }
+            using var host = fixture.Host();
+            var view = new HilFailureTrendsView { DataContext = host, FontSize = 13 };
+            view.Background = (Brush)view.FindResource("Surface");
+            var window = new Window { Content = view, Width = 816, Height = 540, WindowStyle = WindowStyle.None,
+                Left = -32000, Top = -32000, ShowInTaskbar = false, ShowActivated = false };
+            try
+            {
+                window.Show();
+                WaitFor(host.ShowTrendsCommand.ExecuteAsync(null));
+                view.Faults.Items.Count.Should().Be(4);
+                view.Faults.ActualHeight.Should().BeGreaterThan(180);
+                view.Timeline.Items.Count.Should().Be(8);
+                view.Timeline.SelectedIndex.Should().Be(7);
+                view.StatusFilter.SelectedIndex = 3;
+                WorkspaceFileOffscreenTests.PumpForTest();
+                view.Faults.Items.Count.Should().Be(1);
+                host.Trends!.SelectedRow!.Status.Should().Be("间歇性");
+                view.SearchBox.Text = "无匹配项";
+                WorkspaceFileOffscreenTests.PumpForTest();
+                view.Faults.Items.Count.Should().Be(0);
+                view.ReviewPoint.IsVisible.Should().BeFalse();
+                view.SearchBox.Text = "母线";
+                WorkspaceFileOffscreenTests.PumpForTest();
+                view.Faults.Items.Count.Should().Be(1);
+                view.FirstFailure.Command.Execute(view.FirstFailure.CommandParameter);
+                WorkspaceFileOffscreenTests.PumpForTest();
+                view.Timeline.SelectedIndex.Should().Be(1);
+                view.PointDetail.Text.Should().Contain("实际 81");
+                view.ReviewPoint.Command.Execute(view.ReviewPoint.CommandParameter);
+                host.Review!.Selected!.Title.Should().Contain("母线电压");
+                host.Review.Selected.Actual.Should().Be("81");
+            }
+            finally { window.Close(); }
         });
     }
 
@@ -311,6 +400,60 @@ public sealed class HilFailureReviewViewTests
                 window.Close();
                 folder.Delete(true);
             }
+        });
+    }
+
+    [Fact]
+    public void Version_comparison_locks_baseline_and_invalidates_a_stale_report_when_settings_change()
+    {
+        WorkspaceFileOffscreenTests.RunSta(() =>
+        {
+            using var fixture = new HilFailureTrendsTests();
+            HilReviewCase Case(HilReviewCase c, bool latest)
+            {
+                HilReviewStep Step(int i, string label, bool pass, string value, int ms) => c.Steps[^1] with
+                {
+                    Label = label, Status = pass ? StepStatus.Passed : StepStatus.Failed,
+                    Index = i, Path = $"{i}.0", Iteration = null, ElapsedMs = ms, Actual = value
+                };
+                return c with { Steps = [
+                    Step(1, "电机转速", !latest, latest ? "83" : "100", latest ? 42 : 32),
+                    Step(2, "扭矩反馈", true, "100", latest ? 85 : 50),
+                    Step(3, "母线电压", false, "92", 48),
+                    Step(4, "温度反馈", latest, latest ? "100" : "77", 25),
+                    Step(5, "目标转速", true, "100", 22)] };
+            }
+            fixture.Add(false, edit: c => Case(c, false));
+            fixture.Add(false, edit: c => Case(c, true));
+            using var host = fixture.Host();
+            var view = new HilRegressionView { DataContext = host, FontSize = 13 };
+            view.Background = (Brush)view.FindResource("Surface");
+            var window = new Window { Content = view, Width = 816, Height = 540, WindowStyle = WindowStyle.None,
+                Left = -32000, Top = -32000, ShowInTaskbar = false, ShowActivated = false };
+            try
+            {
+                window.Show();
+                WaitFor(host.ShowRegressionCommand.ExecuteAsync(null));
+                var panel = host.Regression!;
+                view.BaselineVersionBox.Text = "ECU 1.5.0";
+                view.LockBaseline.Command.Execute(null);
+                WaitFor(panel.ToggleLockCommand.ExecutionTask!);
+                view.BaselineRun.IsEnabled.Should().BeFalse(panel.Notice);
+                view.BaselineVersionBox.IsReadOnly.Should().BeTrue();
+                view.TargetVersionBox.Text = "ECU 1.6.0";
+                view.Compare.Command.Execute(null);
+                WaitFor(panel.CompareCommand.ExecutionTask!);
+                view.Results.Items.Count.Should().Be(4, panel.Notice);
+                view.Results.ActualHeight.Should().BeGreaterThan(180);
+                view.SaveReport.IsEnabled.Should().BeTrue();
+                view.PercentBox.Text = "90";
+                WorkspaceFileOffscreenTests.PumpForTest();
+                view.SaveReport.IsEnabled.Should().BeFalse();
+                view.Results.Items.Count.Should().Be(0);
+                WaitFor(panel.CompareCommand.ExecuteAsync(null));
+                view.Results.Items.Count.Should().Be(3);
+            }
+            finally { window.Close(); }
         });
     }
 

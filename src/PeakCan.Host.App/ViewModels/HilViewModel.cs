@@ -337,6 +337,8 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
         if (_disposed) return;
         _disposed = true;
         OpenEvidenceCommand.Cancel();
+        CloseTrends();
+        CloseRegression();
         Review = null;
         if (_connectedSource is not null) _connectedSource.Changed -= OnConnectedChannelsChanged;
         _suiteChangeTimer?.Dispose();
@@ -943,6 +945,7 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
         var bindingSummary = hardwareChannels is null ? "" : " 绑定[" +
             string.Join("; ", targets.Select(t => $"{t.Declaration!.Name}:{FormatBindingDetail(t.Declaration)}")) +
             "] " + string.Join("，", hardwareChannels.Select(c => $"{c.Name} → {c.Handle}"));
+        _runningSoftwareVersion = SoftwareVersion.Trim();
         IsRunning = true;
         StartRunTimer();
         StatusMessage = "Running...";
@@ -1074,6 +1077,8 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
 
     internal void LoadHistory()
     {
+        CloseTrends();
+        CloseRegression();
         if (_runHistoryStore is null) return;
         RunHistory.Clear();
         foreach (var item in _runHistoryStore.Get().AsEnumerable().Reverse()) RunHistory.Add(item);
@@ -1095,7 +1100,10 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
             cancelled,
             error,
             string.IsNullOrEmpty(LatestReportPath) ? null : LatestReportPath,
-            result is not null && request?.CaptureCaseLogs == true ? _runner.LastCaseLogDirectory : null);
+            result is not null && request?.CaptureCaseLogs == true ? _runner.LastCaseLogDirectory : null)
+        {
+            SoftwareVersion = string.IsNullOrWhiteSpace(_runningSoftwareVersion) ? null : _runningSoftwareVersion
+        };
         _currentRecord = record;
         if (_runHistoryStore is null) return;
         if (result is not null && _currentDetail is not null)

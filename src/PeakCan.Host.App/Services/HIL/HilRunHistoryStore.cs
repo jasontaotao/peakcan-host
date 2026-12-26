@@ -24,6 +24,11 @@ public sealed record HilRunHistoryDto(
     public string SuiteName => Path.GetFileName(SuitePath);
     [JsonIgnore] public DateTime CompletedLocal => CompletedAtUtc.ToLocalTime();
     public string ResultText => $"{PassedCases}/{TotalCases} 通过";
+    [JsonPropertyName("softwareVersion"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SoftwareVersion { get; init; }
+    [JsonIgnore] public string SuiteCaption => string.IsNullOrWhiteSpace(SoftwareVersion)
+        ? SuiteName : $"{SuiteName} · {SoftwareVersion}";
+    [JsonIgnore] public string HistoryHint => ErrorMessage ?? SuiteCaption;
     [JsonPropertyName("detailId")] public Guid? DetailId { get; init; }
     [JsonPropertyName("detailIssue")] public string? DetailIssue { get; init; }
 }

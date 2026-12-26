@@ -34,6 +34,12 @@
                     <DataTrigger Binding="{Binding IsReviewOpen}" Value="True">
                         <Setter Property="Visibility" Value="Collapsed" />
                     </DataTrigger>
+                    <DataTrigger Binding="{Binding IsTrendOpen}" Value="True">
+                        <Setter Property="Visibility" Value="Collapsed" />
+                    </DataTrigger>
+                    <DataTrigger Binding="{Binding IsRegressionOpen}" Value="True">
+                        <Setter Property="Visibility" Value="Collapsed"/>
+                    </DataTrigger>
                 </Style.Triggers>
             </Style>
         </DockPanel.Style>
@@ -87,6 +93,10 @@
                                         Converter={StaticResource EmptyStringToVisibilityConverter}}" />
             </Grid>
             <Button Content="浏览..." Command="{Binding BrowseSuiteCommand}" />
+            <TextBlock Text="软件版本" VerticalAlignment="Center" Margin="12,0,6,0"/>
+            <TextBox x:Name="SoftwareVersion" Width="128" MaxLength="64" VerticalContentAlignment="Center"
+                     AutomationProperties.Name="被测软件版本" ToolTip="选填，运行开始时记录到本机历史，例如 ECU 2.4.1"
+                     IsReadOnly="{Binding IsRunning}" Text="{Binding SoftwareVersion, UpdateSourceTrigger=PropertyChanged}"/>
         </WrapPanel>
 
         <TextBlock DockPanel.Dock="Top" Text="{Binding PreflightWarning}" Foreground="{StaticResource Error}"
@@ -412,6 +422,12 @@
             <TabItem Header="历史">
                 <DockPanel>
                     <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+                        <Button x:Name="OpenTrends" Content="故障趋势" Command="{Binding ShowTrendsCommand}"
+                                Padding="12,4" MinHeight="28" Margin="0,0,8,0"
+                                ToolTip="按套件、模式和输入指纹，查看重复失败、恢复与间歇性故障"/>
+                        <Button x:Name="OpenRegression" Content="版本对比" Command="{Binding ShowRegressionCommand}"
+                                Padding="12,4" MinHeight="28" Margin="0,0,8,0"
+                                ToolTip="锁定基线，对比两次运行的步骤与耗时，生成版本回归报告"/>
                         <Button x:Name="OpenEvidence" Content="导入证据包" Command="{Binding OpenEvidenceCommand}"
                                 Padding="12,4" MinHeight="28" Margin="0,0,12,0"
                                 ToolTip="打开 HIL 故障证据 ZIP，离线查看步骤、关联帧和已保存的波形"/>
@@ -444,10 +460,11 @@
                                     </DataGridTemplateColumn.CellTemplate>
                                 </DataGridTemplateColumn>
                                 <DataGridTextColumn Header="本地时间" Binding="{Binding CompletedLocal, StringFormat=yyyy-MM-dd HH:mm:ss.fff}" MinWidth="178" />
-                                <DataGridTextColumn Header="套件" Binding="{Binding SuiteName}" Width="*">
+                                <DataGridTextColumn Header="套件 / 版本" Binding="{Binding SuiteCaption}" Width="*" MinWidth="85">
                                     <DataGridTextColumn.ElementStyle>
                                         <Style TargetType="TextBlock">
-                                            <Setter Property="ToolTip" Value="{Binding ErrorMessage}" />
+                                            <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+                                            <Setter Property="ToolTip" Value="{Binding HistoryHint}" />
                                         </Style>
                                     </DataGridTextColumn.ElementStyle>
                                 </DataGridTextColumn>
@@ -521,6 +538,23 @@
                  VerticalScrollBarVisibility="Auto" Margin="0,8,0,0"
                  ToolTip="LLM 失败分析结果" />
     </DockPanel>
+    <views:HilFailureTrendsView x:Name="FailureTrends">
+        <views:HilFailureTrendsView.Style>
+            <Style TargetType="views:HilFailureTrendsView">
+                <Setter Property="Visibility" Value="Collapsed"/>
+                <Style.Triggers>
+                    <MultiDataTrigger>
+                        <MultiDataTrigger.Conditions>
+                            <Condition Binding="{Binding IsTrendOpen}" Value="True"/>
+                            <Condition Binding="{Binding IsReviewOpen}" Value="False"/>
+                        </MultiDataTrigger.Conditions>
+                        <Setter Property="Visibility" Value="Visible"/>
+                    </MultiDataTrigger>
+                </Style.Triggers>
+            </Style>
+        </views:HilFailureTrendsView.Style>
+    </views:HilFailureTrendsView>
+    <views:HilRegressionView x:Name="RegressionView" Visibility="{Binding IsRegressionOpen, Converter={StaticResource BoolToVis}}"/>
     <views:HilFailureReviewView x:Name="FailureReview" Visibility="{Binding IsReviewOpen, Converter={StaticResource BoolToVis}}" />
     </Grid>
 </UserControl>

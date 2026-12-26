@@ -86,21 +86,8 @@ public sealed partial class HilFailureReviewViewModel : ObservableObject
             for (var i = 0; i < detail.Cases.Length; i++)
             {
                 var test = detail.Cases[i];
-                if (test.Passed) continue;
-                var start = failures.Count;
-                for (var j = 0; j < test.Steps.Length; j++)
-                {
-                    var step = test.Steps[j];
-                    if (step.Status != StepStatus.Failed) continue;
-                    // 容器把子步骤失败向上汇总，优先定位真实失败的叶步骤。
-                    if (step.Kind is TestCaseStepKind.If or TestCaseStepKind.Repeat or TestCaseStepKind.Loop
-                        && j + 1 < test.Steps.Length && test.Steps[j + 1].Index == step.Index
-                        && test.Steps[j + 1].Path is { } next &&
-                        next.StartsWith((step.Path ?? step.Index.ToString(CultureInfo.InvariantCulture)) + ".", StringComparison.Ordinal))
-                        continue;
-                    failures.Add(new(i, j, test, step));
-                }
-                if (failures.Count == start) failures.Add(new(i, -1, test, null));
+                foreach (var j in test.FailureOrdinals())
+                    failures.Add(new(i, j, test, j < 0 ? null : test.Steps[j]));
             }
         }
         Failures = failures;

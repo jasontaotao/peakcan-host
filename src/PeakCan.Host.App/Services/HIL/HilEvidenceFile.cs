@@ -83,34 +83,21 @@ internal static class HilEvidenceFile
         var document = session.Review(ct);
         var report = HilEvidenceReport.Render(document, ct);
         if (report.Length > ReportLimit) throw new InvalidDataException("HTML 报告超过 8 MiB。");
-        var destination = Path.GetFullPath(path);
-        var temp = Path.Combine(Path.GetDirectoryName(destination)!, Path.GetRandomFileName());
-        ct.ThrowIfCancellationRequested();
-        var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-        try
+        HilAtomicFile.Write(path, output =>
         {
-            using (output)
+            if (htmlOnly)
             {
-                if (htmlOnly) output.Write(report);
-                else
-                {
-                    var json = JsonSerializer.SerializeToUtf8Bytes(session, Options);
-                    if (json.Length > JsonLimit) throw new InvalidDataException("证据数据超过 12 MiB，请返回报文后重试。");
-                    using var zip = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true);
-                    Add(zip, "manifest.json", JsonSerializer.SerializeToUtf8Bytes(
-                        new Manifest(Format, session.Version, Hash(json), Hash(report)), Options));
-                    Add(zip, "evidence.json", json);
-                    Add(zip, "report.html", report);
-                }
+                output.Write(report);
+                return;
             }
-            ct.ThrowIfCancellationRequested();
-            File.Move(temp, destination, overwrite: true);
-        }
-        catch
-        {
-            File.Delete(temp);
-            throw;
-        }
+            var json = JsonSerializer.SerializeToUtf8Bytes(session, Options);
+            if (json.Length > JsonLimit) throw new InvalidDataException("证据数据超过 12 MiB，请返回报文后重试。");
+            using var zip = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true);
+            Add(zip, "manifest.json", JsonSerializer.SerializeToUtf8Bytes(
+                new Manifest(Format, session.Version, Hash(json), Hash(report)), Options));
+            Add(zip, "evidence.json", json);
+            Add(zip, "report.html", report);
+        }, overwrite: true, ct);
     }
 
     private static void Add(ZipArchive zip, string name, byte[] data)
