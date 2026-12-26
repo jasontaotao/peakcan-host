@@ -364,12 +364,15 @@ public sealed partial class TraceViewerViewModel : ObservableObject, IDisposable
             // 键带 MessageName：标准/扩展同数值且同名信号是两条不同定义，
             // 只按 SignalKey 去重会让第二行复用第一行的 Signal。
             var key = $"{row.MessageName}|{row.SignalKey}";
-            if (_signalByKey.ContainsKey(key)) continue;
-            // Inline message lookup by (id + name) — DbcDocument has no
-            // FindSignal helper, so walk Messages once per add.
-            var msg = dbc.MessagesById.Values.FirstOrDefault(m => m.Name == row.MessageName);
-            var sig = msg?.Signals.FirstOrDefault(s => s.Name == row.SignalName);
-            _signalByKey[key] = sig;
+            // 缓存只省 DBC 查询；每条行都必须绑定 Signal/Dbc（同信号多通道行共享定义）。
+            if (!_signalByKey.TryGetValue(key, out var sig))
+            {
+                // Inline message lookup by (id + name) — DbcDocument has no
+                // FindSignal helper, so walk Messages once per add.
+                var msg = dbc.MessagesById.Values.FirstOrDefault(m => m.Name == row.MessageName);
+                sig = msg?.Signals.FirstOrDefault(s => s.Name == row.SignalName);
+                _signalByKey[key] = sig;
+            }
             // v3.50.5 PATCH: bind Signal + Dbc on the row so the
             // .Text computed properties can resolve VAL_ table entries.
             // Dbc setter triggers PropertyChanged for LatestText/BlueText/DeltaText.

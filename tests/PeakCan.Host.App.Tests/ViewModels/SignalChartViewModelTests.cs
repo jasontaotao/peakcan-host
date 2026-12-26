@@ -2,6 +2,8 @@ using FluentAssertions;
 using OxyPlot;
 using OxyPlot.Axes;
 using OxyPlot.Series;
+using PeakCan.HIL.Core;
+using PeakCan.Host.App.Tests.TestKit;
 using PeakCan.Host.App.ViewModels;
 using System.IO;
 
@@ -15,6 +17,8 @@ namespace PeakCan.Host.App.Tests.ViewModels;
 /// </summary>
 public class SignalChartViewModelTests
 {
+    private static SignalRowKey K(string message, string signal) => TestSignalKeys.Key(message, signal);
+
     [Fact]
     public void Default_PlotModel_Has_TimeAxis_And_ValueAxis()
     {
@@ -41,7 +45,7 @@ public class SignalChartViewModelTests
     {
         var vm = new SignalChartViewModel();
 
-        vm.AddSignal("M1.Speed", "Speed");
+        vm.AddSignal(K("M1", "Speed"), "Speed");
 
         vm.PlotModel.Series.Should().HaveCount(1);
         vm.PlotModel.Series[0].Should().BeOfType<LineSeries>();
@@ -53,8 +57,8 @@ public class SignalChartViewModelTests
     {
         var vm = new SignalChartViewModel();
 
-        vm.AddSignal("M1.Speed", "Speed");
-        vm.AddSignal("M1.Rpm", "Rpm");
+        vm.AddSignal(K("M1", "Speed"), "Speed");
+        vm.AddSignal(K("M1", "Rpm"), "Rpm");
 
         vm.PlotModel.Series.Should().HaveCount(2);
         vm.HasSignals.Should().BeTrue();
@@ -66,8 +70,8 @@ public class SignalChartViewModelTests
     {
         var vm = new SignalChartViewModel();
 
-        vm.AddSignal("M1.Speed", "Speed");
-        vm.AddSignal("M1.Speed", "Speed");
+        vm.AddSignal(K("M1", "Speed"), "Speed");
+        vm.AddSignal(K("M1", "Speed"), "Speed");
 
         vm.PlotModel.Series.Should().HaveCount(1);
         vm.SignalCount.Should().Be(1);
@@ -78,8 +82,8 @@ public class SignalChartViewModelTests
     {
         var vm = new SignalChartViewModel();
 
-        vm.AddSignal("M1.Speed", "Speed");
-        vm.AddSignal("M1.Rpm", "Rpm");
+        vm.AddSignal(K("M1", "Speed"), "Speed");
+        vm.AddSignal(K("M1", "Rpm"), "Rpm");
 
         var c0 = ((LineSeries)vm.PlotModel.Series[0]).Color;
         var c1 = ((LineSeries)vm.PlotModel.Series[1]).Color;
@@ -90,10 +94,10 @@ public class SignalChartViewModelTests
     public void RemoveSignal_Removes_LineSeries_From_PlotModel()
     {
         var vm = new SignalChartViewModel();
-        vm.AddSignal("M1.Speed", "Speed");
-        vm.AddSignal("M1.Rpm", "Rpm");
+        vm.AddSignal(K("M1", "Speed"), "Speed");
+        vm.AddSignal(K("M1", "Rpm"), "Rpm");
 
-        vm.RemoveSignal("M1.Speed");
+        vm.RemoveSignal(K("M1", "Speed"));
 
         vm.PlotModel.Series.Should().HaveCount(1);
         vm.SignalCount.Should().Be(1);
@@ -105,7 +109,7 @@ public class SignalChartViewModelTests
     {
         var vm = new SignalChartViewModel();
 
-        var act = () => vm.RemoveSignal("NoSuch.Signal");
+        var act = () => vm.RemoveSignal(K("NoSuch", "Signal"));
 
         act.Should().NotThrow();
         vm.PlotModel.Series.Should().BeEmpty();
@@ -115,9 +119,9 @@ public class SignalChartViewModelTests
     public void RemoveSignal_Last_Signal_Resets_HasSignals()
     {
         var vm = new SignalChartViewModel();
-        vm.AddSignal("M1.Speed", "Speed");
+        vm.AddSignal(K("M1", "Speed"), "Speed");
 
-        vm.RemoveSignal("M1.Speed");
+        vm.RemoveSignal(K("M1", "Speed"));
 
         vm.HasSignals.Should().BeFalse();
         vm.SignalCount.Should().Be(0);
@@ -127,9 +131,9 @@ public class SignalChartViewModelTests
     public void AppendSample_For_Selected_Signal_Buffers_Point()
     {
         var vm = new SignalChartViewModel();
-        vm.AddSignal("M1.Speed", "Speed");
+        vm.AddSignal(K("M1", "Speed"), "Speed");
 
-        vm.AppendSample("M1.Speed", 42.0, 1_000_000UL);
+        vm.AppendSample(K("M1", "Speed"), 42.0, 1_000_000UL);
         vm.DrainBufferForTest();
 
         var series = (LineSeries)vm.PlotModel.Series[0];
@@ -141,9 +145,9 @@ public class SignalChartViewModelTests
     public void AppendSample_For_Unselected_Signal_Is_NoOp()
     {
         var vm = new SignalChartViewModel();
-        vm.AddSignal("M1.Speed", "Speed");
+        vm.AddSignal(K("M1", "Speed"), "Speed");
 
-        vm.AppendSample("M1.Rpm", 3000.0, 1_000_000UL);
+        vm.AppendSample(K("M1", "Rpm"), 3000.0, 1_000_000UL);
         vm.DrainBufferForTest();
 
         var series = (LineSeries)vm.PlotModel.Series[0];
@@ -154,11 +158,11 @@ public class SignalChartViewModelTests
     public void AppendSample_Multiple_Signals_Independent_Buffers()
     {
         var vm = new SignalChartViewModel();
-        vm.AddSignal("M1.Speed", "Speed");
-        vm.AddSignal("M1.Rpm", "Rpm");
+        vm.AddSignal(K("M1", "Speed"), "Speed");
+        vm.AddSignal(K("M1", "Rpm"), "Rpm");
 
-        vm.AppendSample("M1.Speed", 100.0, 1_000_000UL);
-        vm.AppendSample("M1.Rpm", 3000.0, 1_000_000UL);
+        vm.AppendSample(K("M1", "Speed"), 100.0, 1_000_000UL);
+        vm.AppendSample(K("M1", "Rpm"), 3000.0, 1_000_000UL);
         vm.DrainBufferForTest();
 
         var speed = (LineSeries)vm.PlotModel.Series[0];
@@ -173,10 +177,10 @@ public class SignalChartViewModelTests
     public void AppendSample_Relative_Time_Uses_First_Sample_As_T0()
     {
         var vm = new SignalChartViewModel();
-        vm.AddSignal("M1.Speed", "Speed");
+        vm.AddSignal(K("M1", "Speed"), "Speed");
 
-        vm.AppendSample("M1.Speed", 10.0, 1_000_000UL);   // t0 = 1s
-        vm.AppendSample("M1.Speed", 20.0, 2_000_000UL);   // t = 2s → relative 1s
+        vm.AppendSample(K("M1", "Speed"), 10.0, 1_000_000UL);   // t0 = 1s
+        vm.AppendSample(K("M1", "Speed"), 20.0, 2_000_000UL);   // t = 2s → relative 1s
         vm.DrainBufferForTest();
 
         var series = (LineSeries)vm.PlotModel.Series[0];
@@ -190,9 +194,9 @@ public class SignalChartViewModelTests
     public void DrainBuffer_Clears_Buffer()
     {
         var vm = new SignalChartViewModel();
-        vm.AddSignal("M1.Speed", "Speed");
+        vm.AddSignal(K("M1", "Speed"), "Speed");
 
-        vm.AppendSample("M1.Speed", 10.0, 1_000_000UL);
+        vm.AppendSample(K("M1", "Speed"), 10.0, 1_000_000UL);
         vm.DrainBufferForTest();
 
         // Second drain with no new samples should not add points.
@@ -206,12 +210,12 @@ public class SignalChartViewModelTests
     public void DrainBuffer_Multiple_Ticks_Accumulate_Points()
     {
         var vm = new SignalChartViewModel();
-        vm.AddSignal("M1.Speed", "Speed");
+        vm.AddSignal(K("M1", "Speed"), "Speed");
 
-        vm.AppendSample("M1.Speed", 10.0, 1_000_000UL);
+        vm.AppendSample(K("M1", "Speed"), 10.0, 1_000_000UL);
         vm.DrainBufferForTest();
 
-        vm.AppendSample("M1.Speed", 20.0, 2_000_000UL);
+        vm.AppendSample(K("M1", "Speed"), 20.0, 2_000_000UL);
         vm.DrainBufferForTest();
 
         var series = (LineSeries)vm.PlotModel.Series[0];
@@ -224,11 +228,11 @@ public class SignalChartViewModelTests
     public void DrainBuffer_Trims_Series_To_MaxPoints()
     {
         var vm = new SignalChartViewModel();
-        vm.AddSignal("M1.Speed", "Speed");
+        vm.AddSignal(K("M1", "Speed"), "Speed");
 
         for (ulong i = 0; i < (ulong)(SignalChartViewModel.MaxPointsPerSeries + 1); i++)
         {
-            vm.AppendSample("M1.Speed", i, i * 1000UL);
+            vm.AppendSample(K("M1", "Speed"), i, i * 1000UL);
             vm.DrainBufferForTest();
         }
 
@@ -242,10 +246,10 @@ public class SignalChartViewModelTests
     public void Reset_Clears_All_Series_And_Buffers()
     {
         var vm = new SignalChartViewModel();
-        vm.AddSignal("M1.Speed", "Speed");
-        vm.AddSignal("M1.Rpm", "Rpm");
-        vm.AppendSample("M1.Speed", 10.0, 1_000_000UL);
-        vm.AppendSample("M1.Rpm", 3000.0, 1_000_000UL);
+        vm.AddSignal(K("M1", "Speed"), "Speed");
+        vm.AddSignal(K("M1", "Rpm"), "Rpm");
+        vm.AppendSample(K("M1", "Speed"), 10.0, 1_000_000UL);
+        vm.AppendSample(K("M1", "Rpm"), 3000.0, 1_000_000UL);
 
         vm.Reset();
 
@@ -258,13 +262,13 @@ public class SignalChartViewModelTests
     public void Reset_Allows_ReAdding_Signal()
     {
         var vm = new SignalChartViewModel();
-        vm.AddSignal("M1.Speed", "Speed");
-        vm.AppendSample("M1.Speed", 10.0, 1_000_000UL);
+        vm.AddSignal(K("M1", "Speed"), "Speed");
+        vm.AppendSample(K("M1", "Speed"), 10.0, 1_000_000UL);
         vm.DrainBufferForTest();
 
         vm.Reset();
-        vm.AddSignal("M1.Speed", "Speed");
-        vm.AppendSample("M1.Speed", 99.0, 5_000_000UL);
+        vm.AddSignal(K("M1", "Speed"), "Speed");
+        vm.AppendSample(K("M1", "Speed"), 99.0, 5_000_000UL);
         vm.DrainBufferForTest();
 
         var series = (LineSeries)vm.PlotModel.Series[0];
@@ -276,10 +280,10 @@ public class SignalChartViewModelTests
     public void RemoveSignal_Then_Append_Is_NoOp()
     {
         var vm = new SignalChartViewModel();
-        vm.AddSignal("M1.Speed", "Speed");
-        vm.RemoveSignal("M1.Speed");
+        vm.AddSignal(K("M1", "Speed"), "Speed");
+        vm.RemoveSignal(K("M1", "Speed"));
 
-        vm.AppendSample("M1.Speed", 10.0, 1_000_000UL);
+        vm.AppendSample(K("M1", "Speed"), 10.0, 1_000_000UL);
         vm.DrainBufferForTest();
 
         vm.PlotModel.Series.Should().BeEmpty();
@@ -298,18 +302,18 @@ public class SignalChartViewModelTests
     public void GetStatistics_Returns_Min_Max_Avg_Count()
     {
         var vm = new SignalChartViewModel();
-        vm.AddSignal("M1.Speed", "Speed");
+        vm.AddSignal(K("M1", "Speed"), "Speed");
 
-        vm.AppendSample("M1.Speed", 10.0, 1_000_000UL);
+        vm.AppendSample(K("M1", "Speed"), 10.0, 1_000_000UL);
         vm.DrainBufferForTest();
-        vm.AppendSample("M1.Speed", 20.0, 2_000_000UL);
+        vm.AppendSample(K("M1", "Speed"), 20.0, 2_000_000UL);
         vm.DrainBufferForTest();
-        vm.AppendSample("M1.Speed", 30.0, 3_000_000UL);
+        vm.AppendSample(K("M1", "Speed"), 30.0, 3_000_000UL);
         vm.DrainBufferForTest();
 
         var stats = vm.GetStatistics();
         stats.Should().HaveCount(1);
-        stats[0].SignalKey.Should().Be("M1.Speed");
+        stats[0].Key.Should().Be(K("M1", "Speed"));
         stats[0].DisplayName.Should().Be("Speed");
         stats[0].Min.Should().Be(10.0);
         stats[0].Max.Should().Be(30.0);
@@ -321,28 +325,28 @@ public class SignalChartViewModelTests
     public void GetStatistics_Multiple_Signals_Independent()
     {
         var vm = new SignalChartViewModel();
-        vm.AddSignal("M1.Speed", "Speed");
-        vm.AddSignal("M1.Rpm", "Rpm");
+        vm.AddSignal(K("M1", "Speed"), "Speed");
+        vm.AddSignal(K("M1", "Rpm"), "Rpm");
 
-        vm.AppendSample("M1.Speed", 100.0, 1_000_000UL);
-        vm.AppendSample("M1.Rpm", 3000.0, 1_000_000UL);
+        vm.AppendSample(K("M1", "Speed"), 100.0, 1_000_000UL);
+        vm.AppendSample(K("M1", "Rpm"), 3000.0, 1_000_000UL);
         vm.DrainBufferForTest();
 
         var stats = vm.GetStatistics();
         stats.Should().HaveCount(2);
-        stats.Should().Contain(s => s.SignalKey == "M1.Speed" && s.Min == 100.0);
-        stats.Should().Contain(s => s.SignalKey == "M1.Rpm" && s.Min == 3000.0);
+        stats.Should().Contain(s => s.Key == K("M1", "Speed") && s.Min == 100.0);
+        stats.Should().Contain(s => s.Key == K("M1", "Rpm") && s.Min == 3000.0);
     }
 
     [Fact]
     public void ExportToCsv_Creates_File_With_Header_And_Data()
     {
         var vm = new SignalChartViewModel();
-        vm.AddSignal("M1.Speed", "Speed");
+        vm.AddSignal(K("M1", "Speed"), "Speed");
 
-        vm.AppendSample("M1.Speed", 10.0, 1_000_000UL);
+        vm.AppendSample(K("M1", "Speed"), 10.0, 1_000_000UL);
         vm.DrainBufferForTest();
-        vm.AppendSample("M1.Speed", 20.0, 2_000_000UL);
+        vm.AppendSample(K("M1", "Speed"), 20.0, 2_000_000UL);
         vm.DrainBufferForTest();
 
         var path = Path.Combine(Path.GetTempPath(), $"peakcan_test_{Guid.NewGuid():N}.csv");
@@ -372,5 +376,45 @@ public class SignalChartViewModelTests
         vm.ExportToCsv(path);
 
         File.Exists(path).Should().BeFalse("no signals = no file written");
+    }
+
+    [Fact]
+    public void Two_Channels_Same_Signal_Are_Independent_Series()
+    {
+        var vm = new SignalChartViewModel();
+        var a = new SignalRowKey(new ChannelId(0x51), "M1", "Speed");
+        var b = new SignalRowKey(new ChannelId(0x52), "M1", "Speed");
+
+        vm.AddSignal(a, "Speed (USB1)");
+        vm.AddSignal(b, "Speed (USB2)");
+        vm.AppendSample(a, 16, 1_000_000UL);
+        vm.AppendSample(b, 32, 1_000_000UL);
+        vm.DrainBufferForTest();
+
+        vm.SignalCount.Should().Be(2);
+        var stats = vm.GetStatistics();
+        stats.Should().ContainSingle(s => s.Key == a && s.DisplayName == "Speed (USB1)" && s.Min == 16);
+        stats.Should().ContainSingle(s => s.Key == b && s.DisplayName == "Speed (USB2)" && s.Min == 32);
+    }
+
+    [Fact]
+    public void ExportToCsv_Writes_One_Column_Per_Channel_Series()
+    {
+        var vm = new SignalChartViewModel();
+        var a = new SignalRowKey(new ChannelId(0x51), "M1", "Speed");
+        var b = new SignalRowKey(new ChannelId(0x52), "M1", "Speed");
+        vm.AddSignal(a, "Speed (USB1)");
+        vm.AddSignal(b, "Speed (USB2)");
+        vm.AppendSample(a, 16, 1_000_000UL);
+        vm.AppendSample(b, 32, 1_000_000UL);
+        vm.DrainBufferForTest();
+        var path = Path.Combine(Path.GetTempPath(), $"chart-{Guid.NewGuid():N}.csv");
+        try
+        {
+            vm.ExportToCsv(path);
+            var header = File.ReadAllLines(path)[0];
+            header.Should().Contain("Speed (USB1)").And.Contain("Speed (USB2)");
+        }
+        finally { if (File.Exists(path)) File.Delete(path); }
     }
 }

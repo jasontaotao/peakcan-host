@@ -112,7 +112,7 @@ load_dbc(path)
 1. `load_dbc`：加载或替换 DBC。失败返回 `ok:false`，旧 DBC 保留（`previous_retained:true`）。
 2. `load_trace`：加载 ASC/BLF。首个 trace 自动成为 master；重复加载同一路径返回原 `source_id` 且 `duplicate:true`。
 3. `list_loaded_sources`：确认 `source_id`、通道、master 与当前 DBC；上下文被压缩后可用它恢复会话状态。
-4. 分析工具：`channel` / `source_id` 只有 NM 工具（`get_nm_*`）使用；非 NM 分析工具不接受这两个参数，会聚合全部已加载源与全部通道（`sample_signals_at` 例外，见第 5 条）。依赖 DBC 的分析工具在未加载 DBC 时返回明确的 `no DBC loaded` 错误，不是空结果；`get_trace_info` 不需要 DBC，`get_dbc_info` 在无 DBC 时返回零计数。
+4. 分析工具：`channel` / `source_id` 只有 NM 工具（`get_nm_*`）使用。非 NM 分析工具聚合全部已加载源；其中信号类工具（`sample_signals_at`、`get_signal_overview`、`search_signal_trace`）不混合通道，可用可选 `channels` 平行数组钉住通道，未钉且匹配帧跨多通道时该 key 报 `ambiguous channels` 错误（`sample_signals_at` 详见第 5 条）。依赖 DBC 的分析工具在未加载 DBC 时返回明确的 `no DBC loaded` 错误，不是空结果；`get_trace_info` 不需要 DBC，`get_dbc_info` 在无 DBC 时返回零计数。
 5. `sample_signals_at`：按绝对时间戳采样一组信号；先用 `search_signals` 找 key。需要时间窗曲线用 `search_signal_trace`，需要全 trace 统计用 `get_signal_overview`（分工见第 8 节）。
 
 会话工具：`load_dbc`、`load_trace`、`remove_trace`、`reset_session`、`list_loaded_sources`。
@@ -127,9 +127,9 @@ load_dbc(path)
 ## 6. 多 trace 聚合语义
 
 - 单个会话可加载多个 trace（上限 10 个）；首个加载的是 master。
-- 非 NM 分析工具（`get_signal_overview`、`anomaly_scan`、`search_signal_trace`、`analyze_timing_sequence`）**聚合全部已加载源和全部通道**，没有按源/通道过滤；帧匹配同时比较 CAN ID 与扩展位。
-- 例外：`sample_signals_at` 不聚合。多 source 时每个 key 必须带 `.SourceId`；单 source 可省略。
-- 多通道：`sample_signals_at` 可用可选 `channels` 平行数组钉住通道；未钉且同 ID 跨通道时该 key 报错，不静默混采。
+- 非 NM 分析工具（`get_signal_overview`、`anomaly_scan`、`search_signal_trace`、`analyze_timing_sequence`）聚合全部已加载源；帧匹配同时比较 CAN ID 与扩展位。
+- 通道：`sample_signals_at`、`get_signal_overview`、`search_signal_trace` 均可用可选 `channels` 平行数组钉住通道；未钉且同 ID 匹配帧跨多通道时该 key 报 `ambiguous channels` 错误，不静默混采。`anomaly_scan` / `analyze_timing_sequence` 仍跨通道聚合。
+- 例外：`sample_signals_at` 不按源聚合。多 source 时每个 key 必须带 `.SourceId`；单 source 可省略。
 - 要针对某个具体信号，用 `signal_key`（携带 source/id 消歧）定位。
 - NM 工具（`get_nm_*`）是唯一接受 `source_id` / `channel` 的分析工具：多源时必须显式传 `source_id`；多通道 trace 必须显式传 `channel`，NM 分析不混合通道。
 - `remove_trace` 删除 master 时，master 回退到剩余源中的第一个；删除后该源的 J1939 重组缓存失效。

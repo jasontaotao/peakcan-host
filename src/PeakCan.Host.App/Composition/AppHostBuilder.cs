@@ -628,6 +628,10 @@ public partial class AppHostBuilder
         // 打破 AppShell⇄HilViewModel DI 环——HilViewModel 恢复 singleton 注册）。
         builder.Services.AddSingleton<PeakCan.Host.App.Services.IConnectedChannelsSource,
             PeakCan.Host.App.Services.ConnectedChannelsSource>();
+        // 信号通道标签解析（连接名优先，回退 ch{Handle}）；SignalViewModel / TraceViewModel /
+        // DbcViewModel / DbcApi 通过可选构造参数注入，测试点不传时用 ChannelLabelResolver.Fallback。
+        builder.Services.AddSingleton<PeakCan.Host.App.Services.IChannelLabelResolver,
+            PeakCan.Host.App.Services.ChannelLabelResolver>();
         // Spec v3 §3.4: HilViewModel 恢复 singleton 注册（P1-2 2026-09-06：原为规避
         // AppShell⇄HilViewModel setter 注入环的 transient）。connectedChannels 工厂
         // 从 IConnectedChannelsSource 快照源取值（AppShell publish），DI 无环。

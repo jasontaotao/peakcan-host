@@ -46,7 +46,7 @@ public sealed partial class SignalChartViewModel : ObservableObject
 {
     /// <summary>Per-signal statistics for the charted window.</summary>
     public sealed record SignalStatistics(
-        string SignalKey,
+        SignalRowKey Key,
         string DisplayName,
         double Min,
         double Max,
@@ -77,10 +77,10 @@ public sealed partial class SignalChartViewModel : ObservableObject
         OxyColor.FromRgb(0x17, 0xBE, 0xCF),  // cyan
     };
 
-    // Per-signal bookkeeping. Key = "Message.Signal".
-    private readonly Dictionary<string, LineSeries> _seriesByKey = new();
-    private readonly Dictionary<string, string> _displayNames = new();
-    private readonly Dictionary<string, int> _colorIndex = new();
+    // Per-signal bookkeeping. Key = (Channel, Message, Signal).
+    private readonly Dictionary<SignalRowKey, LineSeries> _seriesByKey = new();
+    private readonly Dictionary<SignalRowKey, string> _displayNames = new();
+    private readonly Dictionary<SignalRowKey, int> _colorIndex = new();
     private int _nextColorSlot;
 
     /// <summary>
@@ -134,7 +134,7 @@ public sealed partial class SignalChartViewModel : ObservableObject
 
     // Buffer for (x, y) pairs — latest per signal per tick. Coalesced:
     // between two render ticks only the last value per signal survives.
-    private readonly Dictionary<string, (double x, double y)> _pendingPoints = new();
+    private readonly Dictionary<SignalRowKey, (double x, double y)> _pendingPoints = new();
 
 
     // === Flow A methods moved to SignalChartViewModel/SeriesManagementFlow.cs (W21 Task 1) ===

@@ -36,7 +36,7 @@ public sealed partial class TraceChartViewModel
         // （v3.3.2 设计）。但要含 MessageName，否则标准/扩展同数值的同名信号
         // 会被强行拉到同一量程。
         foreach (var group in Series.GroupBy(
-                     s => TraceChartSeries.BuildEffectiveKey("", s.MessageName, s.SignalKey)))
+                     s => TraceChartSeries.BuildEffectiveKey("", s.MessageName, s.SignalKey, s.Channel)))
         {
             double min = double.PositiveInfinity, max = double.NegativeInfinity;
             bool hasData = false;

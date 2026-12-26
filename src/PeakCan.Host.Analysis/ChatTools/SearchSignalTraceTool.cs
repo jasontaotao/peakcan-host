@@ -14,14 +14,14 @@ namespace PeakCan.Host.Analysis.ChatTools;
 public sealed class SearchSignalTraceTool : ChatToolBase
 {
     private const string DefinitionSchema =
-        """{"type":"object","properties":{"signal_keys":{"type":"array","items":{"type":"string","pattern":"^0x[0-9A-Fa-f]+\\.[A-Za-z0-9_]+(\\.[A-Za-z0-9_-]+)?$"},"minItems":1,"maxItems":8,"description":"Signal keys in format CAN_ID_HEX.SignalName[.SourceId]. SourceId is optional (for multi-source traces, use the key returned by get_anchor_info or search_signals). Use search_signals to discover keys."},"t_start":{"type":"number","description":"Window start time in seconds."},"t_end":{"type":"number","description":"Window end time in seconds."},"window_ref":{"type":"string","enum":["absolute","green_anchor","blue_anchor"],"default":"absolute","description":"Reference mode."},"max_points":{"type":"integer","minimum":10,"maximum":1000,"default":200,"description":"Target sample count per signal."},"message_names":{"type":"array","items":{"type":"string"},"description":"Optional, parallel to signal_keys. Required when the same numeric CAN ID exists in both standard and extended form; pass the DBC message name of the intended message. Entries may be null."}},"required":["signal_keys"],"additionalProperties":false}""";
+        """{"type":"object","properties":{"signal_keys":{"type":"array","items":{"type":"string","pattern":"^0x[0-9A-Fa-f]+\\.[A-Za-z0-9_]+(\\.[A-Za-z0-9_-]+)?$"},"minItems":1,"maxItems":8,"description":"Signal keys in format CAN_ID_HEX.SignalName[.SourceId]. SourceId is optional (for multi-source traces, use the key returned by get_anchor_info or search_signals). Use search_signals to discover keys."},"t_start":{"type":"number","description":"Window start time in seconds."},"t_end":{"type":"number","description":"Window end time in seconds."},"window_ref":{"type":"string","enum":["absolute","green_anchor","blue_anchor"],"default":"absolute","description":"Reference mode."},"max_points":{"type":"integer","minimum":10,"maximum":1000,"default":200,"description":"Target sample count per signal."},"message_names":{"type":"array","items":{"type":"string"},"description":"Optional, parallel to signal_keys. Required when the same numeric CAN ID exists in both standard and extended form; pass the DBC message name of the intended message. Entries may be null."},"channels":{"type":"array","items":{"type":["integer","null"],"minimum":0,"maximum":65535},"description":"Optional, parallel to signal_keys. Pins the CAN channel for a key; entries may be null. If omitted and the matched frames span multiple channels, that key returns an error."}},"required":["signal_keys"],"additionalProperties":false}""";
 
     private readonly IChatToolContext _context;
 
     public SearchSignalTraceTool(IChatToolContext context, ILogger<SearchSignalTraceTool> logger)
         : base(
             "search_signal_trace",
-            "Extract time-series data for given signals over a time window. Returns sampled physical values at uniform intervals with statistics. Use for timing analysis, transition detection, and correlating multiple signals. Call get_signal_overview FIRST to identify where to zoom in.",
+            "Extract time-series data for given signals over a time window. Returns sampled physical values at uniform intervals with statistics. Use for timing analysis, transition detection, and correlating multiple signals. Call get_signal_overview FIRST to identify where to zoom in. Pass the optional channels array (parallel to signal_keys) to pin a CAN channel; without it, a key whose matched frames span multiple channels returns an error instead of mixing channels.",
             DefinitionSchema,
             logger)
     {
@@ -38,6 +38,11 @@ public sealed class SearchSignalTraceTool : ChatToolBase
         var keys = GetSignalOverviewTool.ParseSignalRefs(args);
         if (keys.Count == 0)
             return Task.FromResult("""{"error":"missing 'signal_keys'"}""");
+        if (!SignalChannelArgs.TryReadChannels(args, keys.Count, out var channelPins, out var channelError))
+            return Task.FromResult(new JsonObject
+            {
+                ["error"] = channelError ?? "'channels' must be an array of integers 0..65535 no longer than signal_keys",
+            }.ToJsonString());
 
         var traceInfo = _context.GetTraceInfo();
         if (traceInfo.SourceCount == 0)
@@ -78,8 +83,9 @@ public sealed class SearchSignalTraceTool : ChatToolBase
             allFrames.AddRange(_context.GetFrames(src.SourceId));
 
         var signals = new JsonArray();
-        foreach (var key in keys)
+        for (var i = 0; i < keys.Count; i++)
         {
+            var key = keys[i];
             if (!GetSignalOverviewTool.TryResolveSignal(dbc, key, out var msg, out var sig, out var canId, out var error))
             {
                 signals.Add(new JsonObject { ["key"] = key.Key, ["error"] = error });
@@ -87,7 +93,12 @@ public sealed class SearchSignalTraceTool : ChatToolBase
             }
 
             // Decode + window filter.
-            var decoded = GetSignalOverviewTool.DecodeSignalFrames(allFrames, canId, sig, ct);
+            if (!GetSignalOverviewTool.TryDecodeSignalFrames(
+                    allFrames, canId, sig, channelPins[i], ct, out var decoded, out var decodeError))
+            {
+                signals.Add(new JsonObject { ["key"] = key.Key, ["error"] = decodeError });
+                continue;
+            }
             var windowed = decoded.Where(d => d.T >= tStart && d.T <= tEnd).ToList();
             if (windowed.Count == 0)
             {
@@ -105,6 +116,7 @@ public sealed class SearchSignalTraceTool : ChatToolBase
             stats["key"] = key.Key;
             stats["unit"] = sig.Unit;
             stats["sample_count"] = downsampled.Count;
+            stats["channel"] = channelPins[i] is { } pin ? JsonValue.Create(pin) : null;
 
             var samples = new JsonArray();
             foreach (var (t, v) in downsampled)

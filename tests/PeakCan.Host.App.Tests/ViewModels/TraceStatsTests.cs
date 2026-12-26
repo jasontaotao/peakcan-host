@@ -18,6 +18,11 @@ public class TraceStatsTests
         => new(new CanId(id, format), new byte[1], FrameFlags.None,
             ChannelId.None, Timestamp.FromMicroseconds(1_000_000UL));
 
+    private static CanFrame FrameOn(ushort channel, uint id = 0x100,
+        FrameFormat format = FrameFormat.Standard)
+        => new(new CanId(id, format), new byte[1], FrameFlags.None,
+            new ChannelId(channel), Timestamp.FromMicroseconds(1_000_000UL));
+
     private static DbcDocument Doc(params Message[] msgs) => new(
         "v1", Array.Empty<Node>(), msgs,
         msgs.ToDictionary(m => m.Id, m => m),
@@ -209,5 +214,33 @@ public class TraceStatsTests
 
         vm.IdListText.Should().Be("0x300", "覆盖手填内容（刻意）");
         vm.EntriesView.Count.Should().Be(1);
+    }
+
+    [Fact]
+    public void Stats_Splits_Same_Id_By_Channel()
+    {
+        var vm = new TraceViewModel();
+        vm.AppendBatchCore(new[] { FrameOn(0x51), FrameOn(0x52), FrameOn(0x52) });
+        vm.StatsExpanded = true;
+
+        vm.StatsRows.Should().HaveCount(2, "Top-20 必须按 (通道, ID, 格式) 分行");
+        var c51 = vm.StatsRows.Single(r => r.ChannelHandle == 0x51);
+        c51.Count.Should().Be(1);
+        c51.ChannelLabel.Should().Be("ch81");
+        vm.StatsRows.Single(r => r.ChannelHandle == 0x52).Count.Should().Be(2);
+    }
+
+    [Fact]
+    public void SetFilterToId_Also_Sets_ChannelFilter()
+    {
+        var vm = new TraceViewModel();
+        vm.AppendBatchCore(new[] { FrameOn(0x51), FrameOn(0x52) });
+        vm.StatsExpanded = true;
+        var row = vm.StatsRows.Single(r => r.ChannelHandle == 0x52);
+
+        vm.SetFilterToIdCommand.Execute(row);
+
+        vm.ChannelFilter.Should().Be(new ChannelId(0x52));
+        vm.IdListText.Should().Be("0x100");
     }
 }

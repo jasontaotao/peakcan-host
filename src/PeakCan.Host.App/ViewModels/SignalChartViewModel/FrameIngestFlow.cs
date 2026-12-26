@@ -17,12 +17,12 @@ public sealed partial class SignalChartViewModel
     /// indistinguishable on a 30-second chart.
     /// </para>
     /// </summary>
-    /// <param name="signalKey">Unique key ("Message.Signal").</param>
+    /// <param name="signalKey">Unique key (channel + message + signal).</param>
     /// <param name="physicalValue">Decoded engineering value.</param>
     /// <param name="timestampMicroseconds">
     /// Frame timestamp in microseconds (monotonic).
     /// </param>
-    public void AppendSample(string signalKey, double physicalValue, ulong timestampMicroseconds)
+    public void AppendSample(SignalRowKey signalKey, double physicalValue, ulong timestampMicroseconds)
     {
         if (!_seriesByKey.ContainsKey(signalKey)) return;
 
@@ -45,7 +45,7 @@ public sealed partial class SignalChartViewModel
         if (_pendingPoints.Count == 0) return;
 
         // Snapshot and clear the buffer.
-        var snapshot = new List<(string key, double x, double y)>(_pendingPoints.Count);
+        var snapshot = new List<(SignalRowKey key, double x, double y)>(_pendingPoints.Count);
         foreach (var (key, (x, y)) in _pendingPoints)
             snapshot.Add((key, x, y));
         _pendingPoints.Clear();

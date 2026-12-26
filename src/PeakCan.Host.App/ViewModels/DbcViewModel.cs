@@ -50,6 +50,8 @@ public sealed partial class DbcViewModel : ObservableObject, IHostedService, IDi
     private readonly IFileDialogService _fileDialog;
     private readonly IShellLauncher _shell;
     private readonly Func<string> _logDirectory;
+    private readonly IConnectedChannelsSource? _connectedChannels;
+    private readonly IChannelLabelResolver _channelLabels;
 
     /// <summary>
     /// 最近一次**界面发起**的加载路径（打开 / 重试）。「重试」「打开目录」都靠它定位；
@@ -119,7 +121,9 @@ public sealed partial class DbcViewModel : ObservableObject, IHostedService, IDi
                         IFileDialogService? fileDialog = null,
                         IShellLauncher? shellLauncher = null,
                         Func<string>? logDirectoryProvider = null,
-                        LiveFrameSlot? liveSlot = null)
+                        LiveFrameSlot? liveSlot = null,
+                        IConnectedChannelsSource? connectedChannels = null,
+                        IChannelLabelResolver? channelLabels = null)
     {
         _svc = svc ?? throw new ArgumentNullException(nameof(svc));
         _signals = signals ?? throw new ArgumentNullException(nameof(signals));
@@ -134,6 +138,11 @@ public sealed partial class DbcViewModel : ObservableObject, IHostedService, IDi
         _svc.DbcLoaded += OnLoaded;
         _svc.LoadFailed += OnLoadFailed;
 
+        _connectedChannels = connectedChannels;
+        _channelLabels = channelLabels ?? ChannelLabelResolver.Fallback;
+        if (_connectedChannels is not null)
+            _connectedChannels.Changed += OnConnectedChannelsChanged;
+
         // 二期：33ms 实时刷新 Timer，初始不启动；选中消息时由 SyncLive 启动。
         _liveSlot = liveSlot;
         if (_liveSlot is not null)
@@ -141,6 +150,8 @@ public sealed partial class DbcViewModel : ObservableObject, IHostedService, IDi
             _liveTimer = new System.Threading.Timer(
                 _ => OnLiveTick(), state: null, Timeout.Infinite, Timeout.Infinite);
         }
+
+        RebuildLiveChannelChoices();
     }
 
 

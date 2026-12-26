@@ -214,6 +214,9 @@ public class WatchRowMatcherTests
 /// <summary>set_signal_alias 的双格式消歧。</summary>
 public class SetSignalAliasDualFormatTests
 {
+    private static readonly string[] TwoChannelCandidates =
+        { "BMS_Status (ch81)", "BMS_Status (ch82)" };
+
     [Fact]
     public async Task Ambiguous_Key_Sets_Nothing_And_Reports_Candidates()
     {
@@ -248,6 +251,51 @@ public class SetSignalAliasDualFormatTests
         JsonNode.Parse(result)!["status"]!.GetValue<string>().Should().Be("applied");
         ctx.WatchedSignals.Single(r => r.MessageName == "ExtMsg").Alias.Should().Be("母线电压");
         ctx.WatchedSignals.Single(r => r.MessageName == "StdMsg").Alias.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Channel_Pin_Sets_Alias_On_Selected_Channel_Row()
+    {
+        var ctx = new FakeChatToolContext { CurrentDbc = ChatToolTestDbc.BuildBmsStatusDbc() };
+        var row51 = new WatchedSignalRow(
+            "0x182", "BMS_Status", "BmsFaultState", "", null,
+            channelId: new PeakCan.HIL.Core.ChannelId(0x51));
+        var row52 = new WatchedSignalRow(
+            "0x182", "BMS_Status", "BmsFaultState", "", null,
+            channelId: new PeakCan.HIL.Core.ChannelId(0x52));
+        ctx.WatchedSignals.Add(row51);
+        ctx.WatchedSignals.Add(row52);
+        var tool = new SetSignalAliasTool(ctx, NullLogger<SetSignalAliasTool>.Instance);
+
+        var result = await tool.ExecuteAsync(
+            """{"signal_key":"0x182.BmsFaultState","alias":"母线故障","channel":82}""",
+            CancellationToken.None);
+
+        JsonNode.Parse(result)!["status"]!.GetValue<string>().Should().Be("applied");
+        row52.Alias.Should().Be("母线故障");
+        row51.Alias.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Ambiguous_Same_Message_Rows_Report_Channel_Candidates()
+    {
+        var ctx = new FakeChatToolContext { CurrentDbc = ChatToolTestDbc.BuildBmsStatusDbc() };
+        ctx.WatchedSignals.Add(new WatchedSignalRow(
+            "0x182", "BMS_Status", "BmsFaultState", "", null,
+            channelId: new PeakCan.HIL.Core.ChannelId(0x51)));
+        ctx.WatchedSignals.Add(new WatchedSignalRow(
+            "0x182", "BMS_Status", "BmsFaultState", "", null,
+            channelId: new PeakCan.HIL.Core.ChannelId(0x52)));
+        var tool = new SetSignalAliasTool(ctx, NullLogger<SetSignalAliasTool>.Instance);
+
+        var result = await tool.ExecuteAsync(
+            """{"signal_key":"0x182.BmsFaultState","alias":"x"}""", CancellationToken.None);
+
+        var json = JsonNode.Parse(result)!.AsObject();
+        json["status"]!.GetValue<string>().Should().Be("ambiguous");
+        json["candidates"]!.AsArray().Select(n => n!.GetValue<string>())
+            .Should().BeEquivalentTo(TwoChannelCandidates);
+        json["hint"]!.GetValue<string>().Should().Contain("channel");
     }
 }
 

@@ -146,4 +146,16 @@ public sealed class SignalDataViewLayoutTests
             .Should().Contain(c => (string?)c.Attribute("Click") == "OnPlotCheckboxClick",
                 "Click 是勾选的主路径（v1.2.7：只读 DataGrid 下 CellEditEnding 不可靠）");
     }
+
+    [Fact]
+    public void Data_View_Has_Channel_Column()
+    {
+        var grid = LoadXaml().Descendants(P + "DataGrid")
+            .Single(d => (string?)d.Attribute("ItemsSource") == "{Binding FilteredSignals}");
+
+        grid.Descendants(P + "DataGridTextColumn")
+            .Should().Contain(c => (string?)c.Attribute("Header") == "通道"
+                && (string?)c.Attribute("Binding") == "{Binding ChannelLabel}",
+                "信号表格必须始终显示通道列");
+    }
 }

@@ -50,6 +50,7 @@ namespace PeakCan.Host.App.ViewModels;
 public sealed partial class SignalViewModel : ObservableObject, IHostedService, IDisposable
 {
     private readonly SignalChartViewModel? _chartVm;
+    private readonly IChannelLabelResolver _channelLabels;
 
     /// <summary>
     /// Backing store of decoded-signal rows. Mutated only on the WPF UI
@@ -128,9 +129,10 @@ public sealed partial class SignalViewModel : ObservableObject, IHostedService, 
     /// <param name="chartVm">
     /// Optional chart VM. Null in tests that don't need charting.
     /// </param>
-    public SignalViewModel(SignalChartViewModel? chartVm = null)
+    public SignalViewModel(SignalChartViewModel? chartVm = null, IChannelLabelResolver? channelLabels = null)
     {
         _chartVm = chartVm;
+        _channelLabels = channelLabels ?? ChannelLabelResolver.Fallback;
 
         // F1-2: HasChartedSignals is derived from the chart VM, so re-raise it
         // (and re-evaluate the toolbar commands) whenever the charted-signal

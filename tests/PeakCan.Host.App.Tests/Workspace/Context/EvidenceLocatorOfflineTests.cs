@@ -5,6 +5,7 @@ using PeakCan.Host.App.Services;
 using PeakCan.Host.App.Services.Uds;
 using PeakCan.Host.App.Services.Ui;
 using PeakCan.Host.App.Tests.Services;
+using PeakCan.Host.App.Tests.TestKit;
 using PeakCan.Host.App.Tests.ViewModels;
 using PeakCan.Host.App.ViewModels;
 using PeakCan.Host.App.ViewModels.Uds;
@@ -381,9 +382,9 @@ public sealed class EvidenceLocatorOfflineTests
         using var rig = new Rig(vm);
 
         rig.Trace.SelectedEntry = NewTraceEntry(0x100);
-        rig.Signal.Latest.Add(new SignalEntry { Message = "M1", Signal = "S1" });
+        rig.Signal.Latest.Add(new SignalEntry { Message = "M1", Signal = "S1", Channel = new ChannelId(0x51) });
         rig.Signal.FilteredSignals.Add(rig.Signal.Latest[0]);
-        rig.Signal.SelectedSignalKey = ("M1", "S1");
+        rig.Signal.SelectedSignalKey = TestSignalKeys.Key("M1", "S1");
         rig.Context.PublishUdsEvidence(EvidenceFor(vm, vm.Report!.Transactions[0]));
         vm.SelectedTransaction.Should().NotBeNull("前提：离线选中已建立");
 
@@ -439,9 +440,9 @@ public sealed class EvidenceLocatorOfflineTests
         var vm = await AnalyzedVmAsync(new FakePresenter());
         using var rig = new Rig(vm);
         rig.Trace.SelectedEntry = NewTraceEntry(0x100);
-        rig.Signal.Latest.Add(new SignalEntry { Message = "M1", Signal = "S1" });
+        rig.Signal.Latest.Add(new SignalEntry { Message = "M1", Signal = "S1", Channel = new ChannelId(0x51) });
         rig.Signal.FilteredSignals.Add(rig.Signal.Latest[0]);
-        rig.Signal.SelectedSignalKey = ("M1", "S1");
+        rig.Signal.SelectedSignalKey = TestSignalKeys.Key("M1", "S1");
         var tx = vm.Report!.Transactions[0];
         var evidence = EvidenceFor(vm, tx);
         var broadcasts = 0;

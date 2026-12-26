@@ -1,5 +1,6 @@
 using CommunityToolkit.Mvvm.Input;
 using Microsoft.Extensions.Logging;
+using PeakCan.HIL.Core;
 using PeakCan.HIL.Core.Dbc;
 using PeakCan.Host.Core.Services;
 
@@ -106,7 +107,8 @@ public sealed partial class TraceViewerViewModel
             && w.CanIdHex == canIdHex
             && w.MessageName == msg.Name
             && w.SignalName == signalName
-            && w.SourceId == pinnedSource);
+            && w.SourceId == pinnedSource
+            && w.Channel is null);
         if (existing is not null) return;
 
         var row = new WatchedSignalRow(
@@ -139,81 +141,130 @@ public sealed partial class TraceViewerViewModel
     }
 
     /// <summary>
-    /// v3.16.2 PATCH: picker-friendly AddToWatch that returns the
-    /// created row. The caller collects all rows in a list, then
-    /// invokes <see cref="FinalizePickerAdds"/> once to drop the
-    /// placeholder + refresh frame counts + plot — keeping the
-    /// WatchedSignals collection edit pattern as "N adds then 1
-    /// remove" (WPF ItemContainerGenerator-friendly) rather than
-    /// the previous "add + remove + add + add + remove" interleave.
+    /// 按通道拆行的 picker 批量添加：显式 <paramref name="channel"/> → 只建/取该通道行；
+    /// 未指定 → 从已加载帧取该信号出现的不同通道（无帧 → 建 Channel=null 聚合行）。
     /// </summary>
-    public WatchedSignalRow AddToWatchForPicker(uint canId, string signalName, string sourceId)
+    public IReadOnlyList<WatchedSignalRow> AddToWatchForPickerAll(
+        uint canId, string signalName, string sourceId, ChannelId? channel = null)
     {
-        if (_dbcService.Current is null) return null!;
+        if (_dbcService.Current is null) return Array.Empty<WatchedSignalRow>();
         var dbc = _dbcService.Current;
         var maskedId = canId & 0x7FFFFFFFu;
         var msg = FindMessageForWatch(dbc, canId);
-        if (msg is null) return null!;
+        if (msg is null) return Array.Empty<WatchedSignalRow>();
         var sig = msg.Signals.FirstOrDefault(s => s.Name == signalName);
-        if (sig is null) return null!;
+        if (sig is null) return Array.Empty<WatchedSignalRow>();
 
         string? pinnedSource = string.IsNullOrEmpty(sourceId) ? null : sourceId;
         var canIdHex = FormatCanIdHex(maskedId);
-        var existing = WatchedSignals.FirstOrDefault(w =>
-            !w.IsPlaceholder
-            && w.CanIdHex == canIdHex
-            && w.MessageName == msg.Name
-            && w.SignalName == signalName
-            && w.SourceId == pinnedSource);
-        if (existing is not null) return existing;
+        IReadOnlyList<ChannelId?> targets;
+        if (channel is { } explicitChannel)
+        {
+            targets = new ChannelId?[] { explicitChannel };
+        }
+        else
+        {
+            var channels = FindChannelsForMessage(msg.Id, pinnedSource);
+            targets = channels.Count == 0
+                ? new ChannelId?[] { null }
+                : channels.Select(c => (ChannelId?)c).ToArray();
+        }
 
-        var row = new WatchedSignalRow(
-            canIdHex: canIdHex,
-            messageName: msg.Name,
-            signalName: signalName,
-            unit: sig.Unit,
-            sourceId: pinnedSource);
-        WatchedSignals.Add(row);
-        return row;
+        var rows = new List<WatchedSignalRow>(targets.Count);
+        foreach (var target in targets)
+        {
+            var existing = WatchedSignals.FirstOrDefault(w =>
+                !w.IsPlaceholder
+                && w.CanIdHex == canIdHex
+                && w.MessageName == msg.Name
+                && w.SignalName == signalName
+                && w.SourceId == pinnedSource
+                && w.Channel == target);
+            if (existing is not null)
+            {
+                rows.Add(existing);
+                continue;
+            }
+            var row = new WatchedSignalRow(
+                canIdHex: canIdHex, messageName: msg.Name, signalName: signalName,
+                unit: sig.Unit, sourceId: pinnedSource, channelId: target);
+            WatchedSignals.Add(row);
+            rows.Add(row);
+        }
+        return rows;
     }
 
-    /// <summary>
-    /// 报文选择器的整批添加：把整条报文登记为一条「报文接收点」监视行。
-    /// 幂等：同一 (CAN ID, 报文名, 源) 的已存在行直接返回。
-    /// </summary>
+    public WatchedSignalRow AddToWatchForPicker(uint canId, string signalName, string sourceId)
+    {
+        var rows = AddToWatchForPickerAll(canId, signalName, sourceId);
+        return rows.Count > 0 ? rows[0] : null!;
+    }
+
+    public IReadOnlyList<WatchedSignalRow> AddMessageToWatchForPickerAll(
+        uint canId, string messageName, string sourceId)
+    {
+        if (_dbcService.Current is null) return Array.Empty<WatchedSignalRow>();
+        var dbc = _dbcService.Current;
+        var maskedId = canId & 0x7FFFFFFFu;
+        var msg = FindMessageForWatch(dbc, canId);
+        if (msg is null) return Array.Empty<WatchedSignalRow>();
+        if (!string.Equals(msg.Name, messageName, StringComparison.Ordinal))
+            return Array.Empty<WatchedSignalRow>();
+
+        string? pinnedSource = string.IsNullOrEmpty(sourceId) ? null : sourceId;
+        var canIdHex = FormatCanIdHex(maskedId);
+        var channels = FindChannelsForMessage(msg.Id, pinnedSource);
+        IReadOnlyList<ChannelId?> targets = channels.Count == 0
+            ? new ChannelId?[] { null }
+            : channels.Select(c => (ChannelId?)c).ToArray();
+
+        var rows = new List<WatchedSignalRow>(targets.Count);
+        foreach (var target in targets)
+        {
+            var existing = WatchedSignals.FirstOrDefault(w =>
+                !w.IsPlaceholder && w.IsMessage
+                && w.CanIdHex == canIdHex
+                && w.MessageName == msg.Name
+                && w.SourceId == pinnedSource
+                && w.Channel == target);
+            if (existing is not null)
+            {
+                rows.Add(existing);
+                continue;
+            }
+            var row = new WatchedSignalRow(
+                canIdHex: canIdHex, messageName: msg.Name,
+                signalName: WatchedSignalRow.MessageSignalSentinel, unit: "",
+                sourceId: pinnedSource, kind: WatchRowKind.Message, channelId: target);
+            WatchedSignals.Add(row);
+            rows.Add(row);
+        }
+        return rows;
+    }
+
     public WatchedSignalRow AddMessageToWatchForPicker(
         uint canId, string messageName, string sourceId)
     {
-        if (_dbcService.Current is null) return null!;
-        var dbc = _dbcService.Current;
-        var maskedId = canId & 0x7FFFFFFFu;
-        var msg = FindMessageForWatch(dbc, canId);
-        if (msg is null) return null!;
-        if (!string.Equals(msg.Name, messageName, StringComparison.Ordinal))
+        var rows = AddMessageToWatchForPickerAll(canId, messageName, sourceId);
+        return rows.Count > 0 ? rows[0] : null!;
+    }
+
+    /// <summary>已加载帧里该报文（按裸 ID + 格式）出现过的不同通道，升序。</summary>
+    private List<ChannelId> FindChannelsForMessage(uint messageId, string? sourceId)
+    {
+        var rawId = messageId & 0x7FFFFFFFu;
+        var isExtended = (messageId & 0x80000000u) != 0;
+        var found = new SortedSet<ushort>();
+        foreach (var source in _registry.Sources)
         {
-            // 选择器按名字回传；ID/格式命中但名字对不上说明 DBC 已换，拒绝静默错配。
-            return null!;
+            if (sourceId is not null && source.SourceId != sourceId) continue;
+            foreach (var f in _registry.GetFrames(source.SourceId))
+            {
+                if ((f.Id & 0x7FFFFFFFu) == rawId && f.IsExtended == isExtended)
+                    found.Add(f.Channel);
+            }
         }
-
-        string? pinnedSource = string.IsNullOrEmpty(sourceId) ? null : sourceId;
-        var canIdHex = FormatCanIdHex(maskedId);
-        var existing = WatchedSignals.FirstOrDefault(w =>
-            !w.IsPlaceholder
-            && w.IsMessage
-            && w.CanIdHex == canIdHex
-            && w.MessageName == msg.Name
-            && w.SourceId == pinnedSource);
-        if (existing is not null) return existing;
-
-        var row = new WatchedSignalRow(
-            canIdHex: canIdHex,
-            messageName: msg.Name,
-            signalName: WatchedSignalRow.MessageSignalSentinel,
-            unit: "",
-            sourceId: pinnedSource,
-            kind: WatchRowKind.Message);
-        WatchedSignals.Add(row);
-        return row;
+        return found.Select(h => new ChannelId(h)).ToList();
     }
 
     /// <summary>
@@ -393,11 +444,11 @@ public sealed partial class TraceViewerViewModel
             // 幂等：重复勾选已在 watch 列表的行会再次走绘图路径；已有同身份
             // series 就跳过，否则两条相同 EffectiveKey 会让 CSV 导出字典重复键。
             var seriesKey = TraceChartSeries.BuildEffectiveKey(
-                source.SourceId, msg.Name, row.CanIdHex + "." + row.SignalName);
+                source.SourceId, msg.Name, row.CanIdHex + "." + row.SignalName, row.Channel);
             if (ChartViewModel.Series.Any(s => s.EffectiveKey == seriesKey)) continue;
 
             var built = BuildOneChartSeriesForSource(
-                source, sig, lookupId, row.CanIdHex, row.SignalName, isExtended, msg.Name);
+                source, sig, lookupId, row.CanIdHex, row.SignalName, isExtended, msg.Name, row.Channel);
             if (built is null) continue;  // no frames in this source
             // v3.62.0: insert at watch-list order position so re-plotting
             // a signal restores its original chart position (not bottom).
@@ -445,11 +496,11 @@ public sealed partial class TraceViewerViewModel
 
             var seriesKey = TraceChartSeries.BuildEffectiveKey(
                 source.SourceId, msg.Name,
-                row.CanIdHex + "." + WatchedSignalRow.MessageSignalSentinel);
+                row.CanIdHex + "." + WatchedSignalRow.MessageSignalSentinel, row.Channel);
             if (ChartViewModel.Series.Any(s => s.EffectiveKey == seriesKey)) continue;
 
             var built = BuildMessageChartSeriesForSource(
-                source, lookupId, row.CanIdHex, isExtended, msg.Name);
+                source, lookupId, row.CanIdHex, isExtended, msg.Name, row.Channel);
             if (built is null) continue;  // no frames in this source
             InsertBuiltSeries(built, baseInsertIndex, ref sourceIndex);
             created++;
@@ -526,13 +577,11 @@ public sealed partial class TraceViewerViewModel
     /// </summary>
     private void UnplotSignalFromTableRow(WatchedSignalRow row)
     {
-        var key = row.SignalKey;
         // Snapshot because RemoveSeries mutates the collection. MessageName 必须
         // 一起比：标准/扩展同数值同名信号的 SignalKey 相同，只按 key 会误删
         // 另一条格式的曲线。
         var matches = ChartViewModel.Series
-            .Where(s => MessageMatches(s.MessageName, row.MessageName)
-                        && KeysMatch(s.SignalKey, key))
+            .Where(s => SeriesKeyMatches(s, row))
             .ToList();
         foreach (var s in matches)
         {
@@ -606,7 +655,8 @@ public sealed partial class TraceViewerViewModel
     /// (same logic as UnplotSignalFromTableRow).</summary>
     private static bool SeriesKeyMatches(TraceChartSeries series, WatchedSignalRow row)
         => MessageMatches(series.MessageName, row.MessageName)
-           && KeysMatch(series.SignalKey, row.SignalKey);
+           && KeysMatch(series.SignalKey, row.SignalKey)
+           && series.Channel == row.Channel;
 
     // === 监视列表重排（拖拽 / 右键上移下移） ===
 

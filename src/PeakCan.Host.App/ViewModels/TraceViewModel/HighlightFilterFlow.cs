@@ -21,7 +21,9 @@ public sealed partial class TraceViewModel
                 kv.Key.RawId,
                 kv.Key.IsExtended,
                 kv.Value,
-                100.0 * kv.Value / TotalFrameCount))
+                100.0 * kv.Value / TotalFrameCount,
+                kv.Key.ChannelHandle,
+                _channelLabels.Resolve(new ChannelId(kv.Key.ChannelHandle))))
             .ToList();
     }
 

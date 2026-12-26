@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using Microsoft.Extensions.Logging;
 using PeakCan.HIL.Core;
 using PeakCan.HIL.Core.Dbc;
+using PeakCan.Host.App.ViewModels;
 
 namespace PeakCan.Host.App.Services.Scripting;
 
@@ -22,8 +23,10 @@ public sealed partial class DbcApi : IScriptDbcApi
     private readonly ILogger<DbcApi> _logger;
     private readonly DbcService _dbcService;
 
-    // Most recent decoded signal values keyed by "MessageName.SignalName".
-    private readonly ConcurrentDictionary<string, SignalSnapshot> _signalValues = new();
+    // Most recent decoded signal values keyed by (channel, message, signal).
+    private readonly ConcurrentDictionary<SignalRowKey, SignalSnapshot> _signalValues = new();
+    private readonly IChannelLabelResolver _channelLabels;
+    private long _sequence;
 
     private DbcDocument? _currentDocument;
 
@@ -35,13 +38,15 @@ public sealed partial class DbcApi : IScriptDbcApi
 
     public DbcApi(
         ILogger<DbcApi> logger,
-        DbcService dbcService)
+        DbcService dbcService,
+        IChannelLabelResolver? channelLabels = null)
     {
         ArgumentNullException.ThrowIfNull(logger);
         ArgumentNullException.ThrowIfNull(dbcService);
 
         _logger = logger;
         _dbcService = dbcService;
+        _channelLabels = channelLabels ?? ChannelLabelResolver.Fallback;
 
         // Subscribe to DBC load events to keep our local reference in sync.
         _dbcService.DbcLoaded += OnDbcLoaded;
@@ -98,7 +103,9 @@ public sealed partial class DbcApi : IScriptDbcApi
         double PhysicalValue,
         double RawValue,
         string? Unit,
-        DateTimeOffset Timestamp);
+        DateTimeOffset Timestamp,
+        ChannelId Channel,
+        long Sequence);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "DBC loaded via script: {Path} ({Count} messages)")]
     private static partial void LogDbcLoadedViaScript(ILogger logger, string path, int count);

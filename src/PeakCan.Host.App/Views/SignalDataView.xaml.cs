@@ -34,7 +34,7 @@ public partial class SignalDataView : UserControl
             && e.Row.DataContext is SignalEntry entry
             && DataContext is SignalViewModel vm)
         {
-            vm.OnSignalSelectionChanged(entry.Message, entry.Signal, entry.IsSelected);
+            vm.OnSignalSelectionChanged(entry.Key, entry.IsSelected);
         }
     }
 
@@ -86,7 +86,7 @@ public partial class SignalDataView : UserControl
 
         if ((sender as DataGrid)?.SelectedItem is SignalEntry entry)
         {
-            vm.SelectedSignalKey = (entry.Message, entry.Signal);
+            vm.SelectedSignalKey = entry.Key;
             return;
         }
 
@@ -98,7 +98,7 @@ public partial class SignalDataView : UserControl
         //
         // 判据方向：**行还在 Latest 里 → 这次 null 是过滤/重建造成的，键保留**；
         // 行已不在 Latest 里（Reset 换 DBC）→ 才是真的没了，键清空。
-        if (vm.SelectedSignalKey is { } key && !vm.ExistsInLatest(key.Message, key.Signal))
+        if (vm.SelectedSignalKey is { } key && !vm.ExistsInLatest(key))
             vm.SelectedSignalKey = null;
     }
 

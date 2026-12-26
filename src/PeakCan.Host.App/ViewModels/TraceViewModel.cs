@@ -14,7 +14,9 @@ public sealed record MessageIdStat(
     uint RawId,
     bool IsExtended,
     long Count,
-    double Percent);
+    double Percent,
+    ushort ChannelHandle,
+    string ChannelLabel);
 
 /// <summary>
 /// Backing view model for the Trace tab. Owns an
@@ -67,8 +69,9 @@ public sealed partial class TraceViewModel : ObservableObject, Services.Trace.IT
     /// 取代旧 <c>BindDbc</c> 属性注入（消除构造后→Bind 前的半初始化窗口：
     /// 期间 DbcLoaded 事件会丢，消息名列陈旧）。参数less 重载保留给测试。
     /// </summary>
-    public TraceViewModel(DbcService? dbc)
+    public TraceViewModel(DbcService? dbc, IChannelLabelResolver? channelLabels = null)
     {
+        _channelLabels = channelLabels ?? ChannelLabelResolver.Fallback;
         EntriesView = new System.Windows.Data.ListCollectionView(Entries);
         UpdateStatusText();
         if (dbc is not null) BindDbc(dbc);
@@ -118,10 +121,11 @@ public sealed partial class TraceViewModel : ObservableObject, Services.Trace.IT
     [ObservableProperty]
     private bool _isPaused;
 
-    // Per-message-ID counter. Key = (raw 11/29-bit ID, format). 标准 0x100 与
+    // Per-message-ID counter. Key = (通道, raw 11/29-bit ID, format). 标准 0x100 与
     // 扩展 0x100 是两条报文，只按裸数值计数会把它们混成一行，DBC 名也就会
     // 取错（MessagesById 现在能同时容纳两种格式）。
-    private readonly Dictionary<(uint RawId, bool IsExtended), long> _messageCounts = new();
+    private readonly IChannelLabelResolver _channelLabels;
+    private readonly Dictionary<(ushort ChannelHandle, uint RawId, bool IsExtended), long> _messageCounts = new();
 
     // v1.2.11: pending entries awaiting DBC decode. ConcurrentDictionary
     // because DbcDecodeBackgroundService worker reads (TryCompletePending)

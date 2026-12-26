@@ -294,6 +294,10 @@ public sealed class BundleWatchedSignalDto
     /// （旧 bundle 没有该字段，反序列化后保持 null，前向兼容）。</summary>
     [JsonPropertyName("kind")]
     public string? Kind { get; set; }
+
+    /// <summary>通道句柄（0..65535）；旧 bundle 无该字段 → 反序列化为 null（跨通道聚合）。</summary>
+    [JsonPropertyName("channel")]
+    public int? Channel { get; set; }
 }
 /// <summary>S3-T1 (D2): one persisted XCP watch row — the watched object
 /// name plus its A2L object category (e.g. MEASUREMENT /

@@ -51,7 +51,8 @@ public sealed partial class SignalViewModel
         {
             if (pattern.Length == 0
                 || e.Message.AsSpan().Contains(pattern, StringComparison.OrdinalIgnoreCase)
-                || e.Signal.AsSpan().Contains(pattern, StringComparison.OrdinalIgnoreCase))
+                || e.Signal.AsSpan().Contains(pattern, StringComparison.OrdinalIgnoreCase)
+                || e.ChannelLabel.AsSpan().Contains(pattern, StringComparison.OrdinalIgnoreCase))
             {
                 visible.Add(e);
             }
@@ -115,7 +116,7 @@ public sealed partial class SignalViewModel
         if (a.Count != b.Count) return false;
         for (var i = 0; i < a.Count; i++)
         {
-            if (a[i].Message != b[i].Message || a[i].Signal != b[i].Signal) return false;
+            if (a[i].Key != b[i].Key) return false;
         }
         return true;
     }

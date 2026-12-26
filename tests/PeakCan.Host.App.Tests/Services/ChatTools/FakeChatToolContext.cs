@@ -1,5 +1,6 @@
 using PeakCan.Host.App.Services.ChatTools;
 using PeakCan.Host.App.ViewModels;
+using PeakCan.HIL.Core;
 using PeakCan.HIL.Core.Dbc;
 using PeakCan.Host.Core.Replay;
 
@@ -46,11 +47,12 @@ internal sealed class FakeChatToolContext : IChatToolContext
     // === v12 new members ===
 
     public List<string> RemovedSignalKeys { get; } = new();
-    public WatchMutationResult RemoveWatchedSignal(string signalKey, string? messageName = null)
+    public WatchMutationResult RemoveWatchedSignal(
+        string signalKey, string? messageName = null, ChannelId? channel = null)
     {
         RemovedSignalKeys.Add(signalKey);
         // 与 VM 共用同一套匹配逻辑，避免 fake 与生产漂移。
-        var match = WatchRowMatcher.Find(WatchedSignals, signalKey, messageName, CurrentDbc);
+        var match = WatchRowMatcher.Find(WatchedSignals, signalKey, messageName, CurrentDbc, channel);
         if (match.IsAmbiguous) return WatchMutationResult.Ambiguous(match.AmbiguousCandidates);
         if (match.Row is null) return WatchMutationResult.NotFound;
         WatchedSignals.Remove(match.Row);
@@ -101,9 +103,9 @@ internal sealed class FakeChatToolContext : IChatToolContext
 
     public Dictionary<string, string?> AliasSet { get; } = new();
     public WatchMutationResult SetSignalAlias(
-        string signalKey, string? alias, string? messageName = null)
+        string signalKey, string? alias, string? messageName = null, ChannelId? channel = null)
     {
-        var match = WatchRowMatcher.Find(WatchedSignals, signalKey, messageName, CurrentDbc);
+        var match = WatchRowMatcher.Find(WatchedSignals, signalKey, messageName, CurrentDbc, channel);
         if (match.IsAmbiguous) return WatchMutationResult.Ambiguous(match.AmbiguousCandidates);
         if (match.Row is null) return WatchMutationResult.NotFound;
         AliasSet[signalKey] = alias;

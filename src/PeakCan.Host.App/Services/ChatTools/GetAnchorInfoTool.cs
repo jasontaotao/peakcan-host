@@ -65,6 +65,10 @@ public sealed class GetAnchorInfoTool : ChatToolBase
                     : SignalKeyResolver.BuildKey(msg, row.SignalName, row.SourceId),
                 ["message_name"] = row.MessageName,
                 ["is_extended"] = msg is not null && SignalKeyResolver.IsExtended(msg.Id),
+                ["channel"] = row.Channel is { } rowChannel
+                    ? (JsonNode?)JsonValue.Create((int)rowChannel.Handle)
+                    : null,
+                ["channel_label"] = row.ChannelLabel,
                 ["latest"] = NanOrNull(row.GreenAnchorValue),
                 ["blue"] = NanOrNull(row.BlueLatestValue),
                 ["delta"] = NanOrNull(row.DeltaValue),

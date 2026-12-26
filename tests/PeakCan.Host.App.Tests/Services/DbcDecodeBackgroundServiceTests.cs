@@ -584,7 +584,7 @@ public class DbcDecodeBackgroundServiceTests
         var dbc = new DbcService(NullLogger<DbcService>.Instance);
         dbc.SetCurrentForTests(DocWithOneSignal());
         var slot = new LiveFrameSlot();
-        slot.SetTarget(0x100);
+        slot.SetTarget(new ChannelId(0x51), 0x100);
         var svc = new DbcDecodeBackgroundService(
             dbc, new SignalViewModel(), new TraceViewModel(), slot,
             NullLogger<DbcDecodeBackgroundService>.Instance);
@@ -603,16 +603,52 @@ public class DbcDecodeBackgroundServiceTests
 
             LiveFramePayload payload = default;
             var deadline = DateTime.UtcNow.AddSeconds(5);
-            while (!slot.TryRead(0x100, out payload) && DateTime.UtcNow < deadline)
+            while (!slot.TryRead(new ChannelId(0x51), 0x100, out payload) && DateTime.UtcNow < deadline)
                 await Task.Delay(20);
 
-            slot.TryRead(0x100, out payload).Should().BeTrue("匹配帧必须进入单槽缓存");
+            slot.TryRead(new ChannelId(0x51), 0x100, out payload).Should().BeTrue("匹配帧必须进入单槽缓存");
             payload.Data.Span.ToArray().Should().Equal(new byte[] { 0x42 });
         }
         finally
         {
             await svc.StopAsync(CancellationToken.None);
         }
+    }
+
+    [Fact]
+    public async Task Matching_Frames_On_Two_Channels_Are_Cached_Per_Channel()
+    {
+        var dbc = new DbcService(NullLogger<DbcService>.Instance);
+        dbc.SetCurrentForTests(DocWithOneSignal());
+        var slot = new LiveFrameSlot();
+        slot.SetTarget(new ChannelId(0x52), 0x100);
+        var svc = new DbcDecodeBackgroundService(
+            dbc, new SignalViewModel(), new TraceViewModel(), slot,
+            NullLogger<DbcDecodeBackgroundService>.Instance);
+
+        using var startCts = new System.Threading.CancellationTokenSource();
+        await svc.StartAsync(startCts.Token);
+        try
+        {
+            svc.OnFrame(new CanFrame(
+                new CanId(0x100, FrameFormat.Standard), new byte[] { 0x11 }, FrameFlags.None,
+                new ChannelId(0x51), Timestamp.FromMicroseconds(0)));
+            svc.OnFrame(new CanFrame(
+                new CanId(0x100, FrameFormat.Standard), new byte[] { 0x22 }, FrameFlags.None,
+                new ChannelId(0x52), Timestamp.FromMicroseconds(1)));
+
+            LiveFramePayload payload = default;
+            var deadline = DateTime.UtcNow.AddSeconds(5);
+            while (!slot.TryRead(new ChannelId(0x52), 0x100, out payload) && DateTime.UtcNow < deadline)
+                await Task.Delay(20);
+
+            slot.TryRead(new ChannelId(0x52), 0x100, out payload).Should().BeTrue();
+            payload.Data.Span.ToArray().Should().Equal(new byte[] { 0x22 }, "只缓存目标通道的帧");
+            payload.Channel.Should().Be(new ChannelId(0x52));
+            slot.TryGetLastChannel(0x100, out var last).Should().BeTrue();
+            last.Should().Be(new ChannelId(0x52));
+        }
+        finally { await svc.StopAsync(CancellationToken.None); }
     }
 
     private static DbcDocument DocWithOneSignalAtExtendedId()
@@ -642,7 +678,7 @@ public class DbcDecodeBackgroundServiceTests
         var dbc = new DbcService(NullLogger<DbcService>.Instance);
         dbc.SetCurrentForTests(DocWithOneSignalAtExtendedId());
         var slot = new LiveFrameSlot();
-        slot.SetTarget(0x80001000);
+        slot.SetTarget(new ChannelId(0x51), 0x80001000);
         var svc = new DbcDecodeBackgroundService(
             dbc, new SignalViewModel(), new TraceViewModel(), slot,
             NullLogger<DbcDecodeBackgroundService>.Instance);
@@ -661,10 +697,10 @@ public class DbcDecodeBackgroundServiceTests
 
             LiveFramePayload payload = default;
             var deadline = DateTime.UtcNow.AddSeconds(5);
-            while (!slot.TryRead(0x80001000, out payload) && DateTime.UtcNow < deadline)
+            while (!slot.TryRead(new ChannelId(0x51), 0x80001000, out payload) && DateTime.UtcNow < deadline)
                 await Task.Delay(20);
 
-            slot.TryRead(0x80001000, out payload).Should()
+            slot.TryRead(new ChannelId(0x51), 0x80001000, out payload).Should()
                 .BeTrue("扩展帧必须按合并 IDE 位后的消息 ID 进单槽");
             payload.Data.Span.ToArray().Should().Equal(new byte[] { 0x7E });
         }

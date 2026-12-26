@@ -19,6 +19,12 @@ public sealed partial class MessageIdStatRow : ObservableObject
     /// </summary>
     public bool IsExtended { get; init; }
 
+    /// <summary>来源帧通道句柄；与 <see cref="IsExtended"/> 一样是行身份的一部分。</summary>
+    public ushort ChannelHandle { get; init; }
+
+    /// <summary>通道显示标签（连接名优先，回退 ch{Handle}）。</summary>
+    public string ChannelLabel { get; init; } = "";
+
     /// <summary>DBC 消息名（刷新时解析；无则 null/空）。</summary>
     [ObservableProperty]
     private string? _dbcName;

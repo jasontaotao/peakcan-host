@@ -38,7 +38,7 @@ public sealed class SampleSignalsAtTool : ChatToolBase
             return Task.FromResult(InvalidArgsJson(error));
         if (!TryReadTimestamps(args, out var timestamps, out error))
             return Task.FromResult(InvalidArgsJson(error));
-        if (!TryReadChannels(args, keys.Count, out var channels, out error))
+        if (!SignalChannelArgs.TryReadChannels(args, keys.Count, out var channels, out error))
             return Task.FromResult(InvalidArgsJson(error));
 
         var sources = _context.LoadedSourceIds;
@@ -278,40 +278,6 @@ public sealed class SampleSignalsAtTool : ChatToolBase
         else
         {
             messageNames.AddRange(Enumerable.Repeat<string?>(null, keys.Count));
-        }
-        return true;
-    }
-
-    private static bool TryReadChannels(
-        JsonObject args, int keyCount, out List<ushort?> channels, out string? error)
-    {
-        channels = new List<ushort?>();
-        error = null;
-        if (!args.TryGetPropertyValue("channels", out var channelsNode) || channelsNode is null)
-        {
-            channels.AddRange(Enumerable.Repeat<ushort?>(null, keyCount));
-            return true;
-        }
-        if (channelsNode is not JsonArray nodes || nodes.Count > keyCount)
-        {
-            error = "'channels' must be an array of integers 0..65535 no longer than signal_keys";
-            return false;
-        }
-        for (var i = 0; i < keyCount; i++)
-        {
-            if (i >= nodes.Count || nodes[i] is null)
-            {
-                channels.Add(null);
-                continue;
-            }
-            if (nodes[i] is not JsonValue value
-                || !value.TryGetValue<int>(out var channel)
-                || channel is < 0 or > 65535)
-            {
-                error = "'channels' must be an array of integers 0..65535 no longer than signal_keys";
-                return false;
-            }
-            channels.Add((ushort)channel);
         }
         return true;
     }

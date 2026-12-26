@@ -146,7 +146,7 @@ public sealed partial class TraceViewerViewModel
                     StringComparison.Ordinal))
             {
                 var builtLane = BuildMessageChartSeriesForSource(
-                    source, buildLookupId, key.CanIdHex, isExtended, msg.Name);
+                    source, buildLookupId, key.CanIdHex, isExtended, msg.Name, key.Channel);
                 if (builtLane is null)
                 {
                     warnings.Add($"ViewportZeroFrame:{key.CanIdHex}.{key.SignalName}");
@@ -167,7 +167,8 @@ public sealed partial class TraceViewerViewModel
             }
 
             var built = BuildOneChartSeriesForSource(
-                source, sig, buildLookupId, key.CanIdHex, key.SignalName, isExtended, msg.Name);
+                source, sig, buildLookupId, key.CanIdHex, key.SignalName, isExtended, msg.Name,
+                key.Channel);
             if (built is null)
             {
                 warnings.Add($"ViewportZeroFrame:{key.CanIdHex}.{key.SignalName}");
@@ -318,7 +319,8 @@ public sealed partial class TraceViewerViewModel
                     persisted,
                     series.MessageName,
                     CanIdHexOf(series.SignalKey),
-                    SignalNameOf(series.SignalKey));
+                    SignalNameOf(series.SignalKey),
+                    series.Channel);
             items.Add(new TraceViewerLiveViewport(
                 key, persisted, xMin, xMax, series.IsFocused, series.IsCollapsed));
         }

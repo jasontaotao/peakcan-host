@@ -1,3 +1,4 @@
+using PeakCan.HIL.Core;
 using PeakCan.HIL.Core.Dbc;
 using PeakCan.Host.App.Services.ChatTools;
 
@@ -30,7 +31,8 @@ internal static class WatchRowMatcher
         IReadOnlyList<WatchedSignalRow> rows,
         string signalKey,
         string? messageName,
-        DbcDocument? dbc)
+        DbcDocument? dbc,
+        ChannelId? channel = null)
     {
         if (!SignalKeyResolver.TryParse(signalKey, out var idHex, out var signalName, out var sourceId)
             || !SignalKeyResolver.TryParseId(idHex, out var keyId))
@@ -51,6 +53,7 @@ internal static class WatchRowMatcher
             if (!string.IsNullOrEmpty(messageName)
                 && !string.Equals(row.MessageName, messageName, StringComparison.Ordinal))
                 continue;
+            if (channel is { } ch && row.Channel != ch) continue;
             candidates.Add(row);
         }
 
@@ -65,8 +68,13 @@ internal static class WatchRowMatcher
         if (candidates.Count == 0) return WatchRowMatch.NotFound;
         if (candidates.Count == 1) return new WatchRowMatch(candidates[0], Array.Empty<string>());
 
+        var hasChannelIdentity = candidates.Any(r => r.Channel is not null);
         var names = candidates
-            .Select(r => string.IsNullOrEmpty(r.MessageName) ? r.SignalKey : r.MessageName)
+            .Select(r =>
+            {
+                var name = string.IsNullOrEmpty(r.MessageName) ? r.SignalKey : r.MessageName;
+                return hasChannelIdentity ? $"{name} ({r.ChannelLabel})" : name;
+            })
             .Distinct(StringComparer.Ordinal)
             .ToList();
         return new WatchRowMatch(null, names);

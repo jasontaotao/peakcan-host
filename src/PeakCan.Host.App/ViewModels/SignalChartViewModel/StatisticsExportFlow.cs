@@ -17,7 +17,7 @@ public sealed partial class SignalChartViewModel
         {
             if (series.Points.Count == 0)
             {
-                result.Add(new SignalStatistics(key, _displayNames.GetValueOrDefault(key, key),
+                result.Add(new SignalStatistics(key, _displayNames.GetValueOrDefault(key, $"{key.Message}.{key.Signal}"),
                     double.NaN, double.NaN, double.NaN, 0));
                 continue;
             }
@@ -35,7 +35,7 @@ public sealed partial class SignalChartViewModel
             }
 
             result.Add(new SignalStatistics(
-                key, _displayNames.GetValueOrDefault(key, key),
+                key, _displayNames.GetValueOrDefault(key, $"{key.Message}.{key.Signal}"),
                 min, max, sum / count, count));
         }
         return result;
@@ -57,7 +57,7 @@ public sealed partial class SignalChartViewModel
         // Header
         sb.Append("Time (s)");
         foreach (var (key, _) in signals)
-            sb.Append(',').Append(_displayNames.GetValueOrDefault(key, key));
+            sb.Append(',').Append(_displayNames.GetValueOrDefault(key, $"{key.Message}.{key.Signal}"));
         sb.AppendLine();
 
         // Collect all unique X values across all series.
@@ -67,7 +67,7 @@ public sealed partial class SignalChartViewModel
                 allX.Add(pt.X);
 
         // Build a lookup for each signal's points.
-        var lookup = new Dictionary<string, Dictionary<double, double>>(signals.Count);
+        var lookup = new Dictionary<SignalRowKey, Dictionary<double, double>>(signals.Count);
         foreach (var (key, series) in signals)
         {
             var dict = new Dictionary<double, double>(series.Points.Count);

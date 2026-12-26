@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using PeakCan.HIL.Core;
 
 namespace PeakCan.Host.App.ViewModels;
 
@@ -12,7 +13,7 @@ namespace PeakCan.Host.App.ViewModels;
 /// string is the DBC <c>UNIT_</c> attribute verbatim.
 /// </para>
 /// <para>
-/// <b>行对象跨 drain 稳定（2b）：</b><see cref="Message"/> 与
+/// <b>行对象跨 drain 稳定（2b）：</b><see cref="Channel"/>、<see cref="Message"/> 与
 /// <see cref="Signal"/> 构成行的身份，其余显示字段在每次 drain 时由
 /// <see cref="UpdateFrom"/> 原地改写并发 <see cref="PropertyChanged"/>。
 /// 早先的做法是每帧构造新对象、把 <c>Latest[i]</c> 整个换掉——实测
@@ -81,13 +82,19 @@ public sealed class SignalEntry : INotifyPropertyChanged
     }
     private bool _isSelected;
 
-    /// <summary>来源帧的通道句柄（2b 证据定位用）。</summary>
-    public ushort ChannelHandle
+    /// <summary>来源帧的通道；行身份的一部分（init-only）。</summary>
+    public ChannelId Channel { get; init; }
+
+    /// <summary>行身份：通道 + 报文 + 信号。</summary>
+    public SignalRowKey Key => new(Channel, Message, Signal);
+
+    /// <summary>通道显示标签（连接名优先，回退 ch{Handle}）；由 DrainPending 在 UI 线程解析。</summary>
+    public string ChannelLabel
     {
-        get => _channelHandle;
-        set => SetField(ref _channelHandle, value, nameof(ChannelHandle));
+        get => _channelLabel;
+        set => SetField(ref _channelLabel, value, nameof(ChannelLabel));
     }
-    private ushort _channelHandle;
+    private string _channelLabel = "";
 
     /// <summary>来源帧的时间戳（微秒，源时间轴；2b 证据定位用）。</summary>
     public ulong TimestampMicroseconds
@@ -134,7 +141,7 @@ public sealed class SignalEntry : INotifyPropertyChanged
 
         // 帧身份也必须跟着走：行对象复用后若漏搬这几个字段，定位会永远指向
         // 第一帧（Task 4 R-4）。这条由推两帧的测试钉住。
-        ChannelHandle = source.ChannelHandle;
+        ChannelLabel = source.ChannelLabel;
         TimestampMicroseconds = source.TimestampMicroseconds;
         FrameIdRaw = source.FrameIdRaw;
         FrameIsExtended = source.FrameIsExtended;

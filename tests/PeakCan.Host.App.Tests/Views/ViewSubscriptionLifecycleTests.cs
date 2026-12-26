@@ -3,6 +3,7 @@ using System.Windows.Controls;
 using System.Windows.Threading;
 using FluentAssertions;
 using PeakCan.Host.App.Tests.Collections;
+using PeakCan.Host.App.Tests.TestKit;
 using PeakCan.Host.App.ViewModels;
 using PeakCan.Host.App.Views;
 using PeakCan.HIL.Core;
@@ -170,14 +171,14 @@ public sealed class ViewSubscriptionLifecycleTests
             }
 
             var grid = FindGrid(view);
-            vm.SelectSignalByKey("M1", "Rpm").Should().BeTrue();
+            vm.SelectSignalByKey(TestSignalKeys.Key("M1", "Rpm")).Should().BeTrue();
             Pump();
             grid.SelectedItem.Should().BeOfType<SignalEntry>()
                 .Which.Signal.Should().Be("Rpm", "重新加载后同步必须恢复");
 
             window.Content = null;
             Pump();
-            vm.SelectSignalByKey("M1", "Speed").Should().BeTrue();
+            vm.SelectSignalByKey(TestSignalKeys.Key("M1", "Speed")).Should().BeTrue();
             Pump();
             grid.SelectedItem.Should().BeOfType<SignalEntry>()
                 .Which.Signal.Should().Be("Rpm", "已卸载的视图不得继续被驱动");

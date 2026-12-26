@@ -14,6 +14,7 @@ using PeakCan.Host.App.ViewModels;
 using PeakCan.Host.App.Views;
 using PeakCan.Host.App.Workspace.Layout;
 using PeakCan.Host.App.Workspace.Recovery;
+using PeakCan.HIL.Core;
 using PeakCan.HIL.Core.Dbc;
 using PeakCan.Host.Core.Replay;
 using Xunit;
@@ -437,6 +438,71 @@ public class ViewportRestoreFlowTests
         vm.ChartViewModel.Series.Should().BeEmpty("源卸载后 orphan series 必须清理");
         vm.UserRemovedViewportKeys.Should().BeEmpty(
             "orphan 移除不是用户 Unplot，不得记录为删除信号");
+    }
+
+    [Fact]
+    public void Capture_Keys_Include_Channel_When_Series_Is_Channel_Pinned()
+    {
+        var (vm, _, _) = ViewportFixture.New(
+            ("src:a", "runtime-a", "EngineData", "0x100", "RPM"));
+        vm.ChartViewModel.AddSeries(new TraceChartSeries(
+            SignalKey: "0x100.RPM",
+            DisplayName: "runtime-a.EngineData.0x100.RPM (ch82)",
+            Unit: "",
+            Color: Colors.Red,
+            Plot: null,
+            XValues: new List<double> { 0.0 },
+            YValues: new List<double> { 1.0 },
+            MinValue: 1, MaxValue: 1,
+            IsFocused: false, IsCollapsed: false,
+            SourceId: "runtime-a", MessageName: "EngineData",
+            Channel: new ChannelId(0x52)));
+
+        var captured = vm.CaptureViewportSeries(
+            ViewportFixture.Context(("src:a", "runtime-a")));
+
+        var merged = TraceViewerViewportState.Merge(
+            JsonNode.Parse("""{"plottedSeries":[]}""")!,
+            captured, new HashSet<string>(), new HashSet<string>());
+        merged["plottedSeries"]!.AsArray().Single()!["channel"]!.GetValue<int>()
+            .Should().Be(0x52, "捕获的持久身份必须携带通道，否则两通道会塌缩成同一条");
+    }
+
+    [Fact]
+    public void Restore_Rebuilds_Independent_Series_Per_Channel()
+    {
+        var (vm, registry, _) = ViewportFixture.New(
+            ("src:a", "runtime-a", "EngineData", "0x100", "RPM"));
+        var frames = new List<ReplayFrame>
+        {
+            new(0.0, 0x100, 8, new byte[] { 0x10, 0, 0, 0, 0, 0, 0, 0 },
+                FrameFlags.None, Channel: 0x51),
+            new(0.0, 0x100, 8, new byte[] { 0x20, 0, 0, 0, 0, 0, 0, 0 },
+                FrameFlags.None, Channel: 0x52),
+        };
+        registry.GetFrames("runtime-a").Returns(frames);
+        var service = registry.GetService("runtime-a");
+        service.Should().NotBeNull();
+        service!.LoadedFrames.Returns(frames);
+
+        var state = TraceViewerViewportState.Parse(JsonNode.Parse($$"""
+            {"plottedSeries":[
+              {"persistedSourceId":"src:a","messageName":"EngineData","canIdHex":"0x100","signalName":"RPM","channel":81},
+              {"persistedSourceId":"src:a","messageName":"EngineData","canIdHex":"0x100","signalName":"RPM","channel":82}
+            ]}
+            """)!);
+
+        var report = vm.RestoreViewports(
+            state, ViewportFixture.Context(("src:a", "runtime-a")));
+
+        report.Rebuilt.Should().Be(2);
+        vm.ChartViewModel.Series.Should().HaveCount(2);
+        vm.ChartViewModel.Series.Select(s => s.Channel)
+            .Should().BeEquivalentTo(new ChannelId?[] { new ChannelId(0x51), new ChannelId(0x52) });
+        vm.ChartViewModel.Series.Should().Contain(
+            s => s.EffectiveKey.Contains("ch81#"), "ch81 的身份不能丢");
+        vm.ChartViewModel.Series.Should().Contain(
+            s => s.EffectiveKey.Contains("ch82#"), "ch82 的身份不能丢");
     }
 }
 

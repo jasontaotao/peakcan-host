@@ -48,17 +48,18 @@ public sealed class SignalSelectionPublisher : IDisposable
         // 行级失败，文案不同。
         if (_vm.FindByKey(key) is not { } row)
         {
+            var desc = _vm.DescribeSignal(key);
             _context.ReportLocateFailure(
-                _vm.ExistsInLatest(key.Message, key.Signal)
-                    ? $"信号 {key.Message}.{key.Signal} 被搜索过滤掉，不在当前表格中"
-                    : $"信号 {key.Message}.{key.Signal} 已不存在（DBC 可能已更换）");
+                _vm.ExistsInLatest(key)
+                    ? $"信号 {desc} 被搜索过滤掉，不在当前表格中"
+                    : $"信号 {desc} 已不存在（DBC 可能已更换）");
             return;
         }
 
         _context.ClearLocateFailure();
         var evidence = new EvidenceRef(
             _sourceId.Current,
-            row.ChannelHandle,
+            row.Channel.Handle,
             row.TimestampMicroseconds,
             _viewInstanceId,
             FrameIdRaw: row.FrameIdRaw,

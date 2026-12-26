@@ -1,6 +1,7 @@
 using FluentAssertions;
 using PeakCan.HIL.Core;
 using PeakCan.Host.App.Tests.Services;
+using PeakCan.Host.App.Tests.TestKit;
 using PeakCan.Host.App.ViewModels;
 using PeakCan.Host.App.Workspace.Context;
 using Xunit;
@@ -33,7 +34,7 @@ public sealed class SelectionOwnershipTests
         signalVm.Latest.Add(new SignalEntry
         {
             Message = "M1", Signal = "S1",
-            ChannelHandle = 1, TimestampMicroseconds = 1_000_000,
+            Channel = new ChannelId(1), TimestampMicroseconds = 1_000_000,
             FrameIdRaw = 0x100, FrameIsExtended = false,
         });
         signalVm.FilteredSignals.Add(signalVm.Latest[0]);
@@ -54,7 +55,7 @@ public sealed class SelectionOwnershipTests
     {
         var (context, trace, signal, traceVm, signalVm) = Rig();
         traceVm.SelectedEntry = Entry(0x100, 1_000_000);
-        signalVm.SelectedSignalKey = ("M1", "S1");
+        signalVm.SelectedSignalKey = TestSignalKeys.Key("M1", "S1", channel: 1);
 
         var signalEvidence = context.SelectedEvidence;
         signalEvidence!.Origin.Should().Be(EvidenceOrigin.Signal, "前提：context 当前持有 Signal 证据");
@@ -69,7 +70,7 @@ public sealed class SelectionOwnershipTests
     public void Clear_SignalSelection_Does_Not_Clear_Trace_Evidence()
     {
         var (context, trace, signal, traceVm, signalVm) = Rig();
-        signalVm.SelectedSignalKey = ("M1", "S1");
+        signalVm.SelectedSignalKey = TestSignalKeys.Key("M1", "S1", channel: 1);
         traceVm.SelectedEntry = Entry(0x100, 1_000_000);
 
         var traceEvidence = context.SelectedEvidence;
@@ -143,7 +144,7 @@ public sealed class SelectionOwnershipTests
     public void Clear_SignalSelection_Still_Clears_Its_Own_Evidence()
     {
         var (context, _, _, _, signalVm) = Rig();
-        signalVm.SelectedSignalKey = ("M1", "S1");
+        signalVm.SelectedSignalKey = TestSignalKeys.Key("M1", "S1", channel: 1);
         context.SelectedEvidence!.Origin.Should().Be(
             EvidenceOrigin.Signal, "前提：context 当前持有 Signal 自己发布的证据");
 

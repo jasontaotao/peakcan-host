@@ -76,6 +76,7 @@
                     </DataGridTemplateColumn>
                     <DataGridTextColumn Header="消息"   Binding="{Binding Message}"   Width="160" />
                     <DataGridTextColumn Header="信号"    Binding="{Binding Signal}"    Width="160" />
+                    <DataGridTextColumn Header="通道" Binding="{Binding ChannelLabel}" Width="90" />
                     <DataGridTextColumn Header="原始"       Binding="{Binding Raw}"       Width="100" />
                     <DataGridTextColumn Header="物理值"  Binding="{Binding Physical}"  Width="100" />
                     <DataGridTextColumn Header="值表"     Binding="{Binding ValueTableName}" Width="120" />

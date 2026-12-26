@@ -3,6 +3,7 @@ using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using PeakCan.Host.App.Services;
 using PeakCan.Host.App.Services.Scripting;
+using PeakCan.Host.App.ViewModels;
 using PeakCan.HIL.Core;
 using PeakCan.HIL.Core.Dbc;
 
@@ -381,5 +382,154 @@ public class DbcApiTests
             .GetValue(fakeSvc).Should().BeNull("Dispose must unsubscribe DbcLoaded");
         EventField(typeof(DbcService), nameof(DbcService.LoadFailed))!
             .GetValue(fakeSvc).Should().BeNull("Dispose must unsubscribe LoadFailed");
+    }
+
+    private const string OneSignalDbc = """
+            VERSION ""
+            BU_: ECU1
+            BO_ 256 M0: 8 ECU1
+             SG_ Speed : 0|8@1+ (1,0) [0|255] "km/h" ECU1
+            """;
+
+    private static CanFrame FrameOn(ushort channel, byte value)
+        => new(new CanId(0x100, FrameFormat.Standard), new[] { value }, FrameFlags.None,
+               new ChannelId(channel), Timestamp.FromMicroseconds(0));
+
+    private static object? Prop(object result, string name)
+        => result.GetType().GetProperty(name)!.GetValue(result);
+
+    [Fact]
+    public async Task Decode_Returns_Channel_And_Label_And_Caches_Per_Channel()
+    {
+        var path = WriteTempDbc(OneSignalDbc);
+        try
+        {
+            var dbcService = new DbcService(NullLogger<DbcService>.Instance);
+            var api = new DbcApi(NullLogger<DbcApi>.Instance, dbcService);
+            await api.Load(path);
+
+            var decoded = api.Decode(FrameOn(0x51, 0x10));
+            Prop(decoded!, "channel").Should().Be((ushort)0x51);
+            Prop(decoded!, "channelLabel").Should().Be("ch81");
+
+            api.Decode(FrameOn(0x52, 0x20));
+
+            var ch51 = api.GetSignal("M0", "Speed", "ch81");
+            var ch52 = api.GetSignal("M0", "Speed", "ch82");
+            Prop(ch51!, "value").Should().Be(16.0);
+            Prop(ch52!, "value").Should().Be(32.0);
+            Prop(ch52!, "channel").Should().Be((ushort)0x52);
+            Prop(ch52!, "channelLabel").Should().Be("ch82");
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public async Task GetSignal_TwoArg_Returns_Most_Recent_Channel_Value()
+    {
+        var path = WriteTempDbc(OneSignalDbc);
+        try
+        {
+            var dbcService = new DbcService(NullLogger<DbcService>.Instance);
+            var api = new DbcApi(NullLogger<DbcApi>.Instance, dbcService);
+            await api.Load(path);
+            api.Decode(FrameOn(0x51, 0x10));
+            api.Decode(FrameOn(0x52, 0x20));
+
+            var latest = api.GetSignal("M0", "Speed");
+
+            Prop(latest!, "value").Should().Be(32.0);
+            Prop(latest!, "channel").Should().Be((ushort)0x52);
+            Prop(latest!, "channelLabel").Should().Be("ch82");
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Theory]
+    [InlineData("81")]
+    [InlineData("ch81")]
+    [InlineData("0x51")]
+    public async Task GetSignal_ThirdArg_Accepts_Channel_Formats(string channelText)
+    {
+        var path = WriteTempDbc(OneSignalDbc);
+        try
+        {
+            var dbcService = new DbcService(NullLogger<DbcService>.Instance);
+            var api = new DbcApi(NullLogger<DbcApi>.Instance, dbcService);
+            await api.Load(path);
+            api.Decode(FrameOn(0x51, 0x10));
+            api.Decode(FrameOn(0x52, 0x20));
+
+            var hit = api.GetSignal("M0", "Speed", channelText);
+
+            Prop(hit!, "value").Should().Be(16.0);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public async Task GetSignal_ThirdArg_Accepts_Connection_Name()
+    {
+        var path = WriteTempDbc(OneSignalDbc);
+        try
+        {
+            var dbcService = new DbcService(NullLogger<DbcService>.Instance);
+            var channels = new ConnectedChannelsSource();
+            channels.Publish(new[]
+            {
+                new HilViewModel.ConnectedChannel(0x51, BaudRate.Can1Mbps, false, "USB1"),
+                new HilViewModel.ConnectedChannel(0x52, BaudRate.Can1Mbps, false, "USB2"),
+            });
+            var api = new DbcApi(NullLogger<DbcApi>.Instance, dbcService, new ChannelLabelResolver(channels));
+            await api.Load(path);
+            api.Decode(FrameOn(0x51, 0x10));
+            api.Decode(FrameOn(0x52, 0x20));
+
+            var hit = api.GetSignal("M0", "Speed", "USB2");
+
+            Prop(hit!, "value").Should().Be(32.0);
+            Prop(hit!, "channelLabel").Should().Be("USB2");
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public async Task GetSignal_Unknown_Or_Invalid_Channel_Returns_Null()
+    {
+        var path = WriteTempDbc(OneSignalDbc);
+        try
+        {
+            var dbcService = new DbcService(NullLogger<DbcService>.Instance);
+            var api = new DbcApi(NullLogger<DbcApi>.Instance, dbcService);
+            await api.Load(path);
+            api.Decode(FrameOn(0x51, 0x10));
+
+            api.GetSignal("M0", "Speed", "ch99999").Should().BeNull();
+            api.GetSignal("M0", "Speed", "not-a-channel").Should().BeNull();
+            api.GetSignal("M0", "Speed", "ch9").Should().BeNull("合法但没收到过帧的通道");
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public async Task GetSignal_Duplicate_Connection_Names_Returns_Null()
+    {
+        var path = WriteTempDbc(OneSignalDbc);
+        try
+        {
+            var dbcService = new DbcService(NullLogger<DbcService>.Instance);
+            var channels = new ConnectedChannelsSource();
+            channels.Publish(new[]
+            {
+                new HilViewModel.ConnectedChannel(0x51, BaudRate.Can1Mbps, false, "USB1"),
+                new HilViewModel.ConnectedChannel(0x52, BaudRate.Can1Mbps, false, "usb1"),
+            });
+            var api = new DbcApi(NullLogger<DbcApi>.Instance, dbcService, new ChannelLabelResolver(channels));
+            await api.Load(path);
+            api.Decode(FrameOn(0x51, 0x10));
+
+            api.GetSignal("M0", "Speed", "USB1").Should().BeNull("重名连接无法唯一解析");
+        }
+        finally { File.Delete(path); }
     }
 }

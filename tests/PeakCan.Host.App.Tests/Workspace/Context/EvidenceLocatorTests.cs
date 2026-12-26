@@ -1,4 +1,5 @@
 using FluentAssertions;
+using PeakCan.Host.App.Tests.TestKit;
 using PeakCan.Host.App.ViewModels;
 using PeakCan.Host.App.Workspace.Context;
 using PeakCan.HIL.Core;
@@ -28,6 +29,10 @@ public class EvidenceLocatorTests
     private static CanFrame Frame(uint id, byte value)
         => new(new CanId(id, FrameFormat.Standard), new[] { value }, FrameFlags.None,
                new ChannelId(0x51), Timestamp.FromMicroseconds(1_000_000UL));
+
+    private static CanFrame FrameOn(ushort channel, uint id, byte value)
+        => new(new CanId(id, FrameFormat.Standard), new[] { value }, FrameFlags.None,
+               new ChannelId(channel), Timestamp.FromMicroseconds(1_000_000UL));
 
     private static TraceEntry Entry(uint id, ushort channel, ulong micros)
         => new()
@@ -100,8 +105,24 @@ public class EvidenceLocatorTests
         // 走真实发布链路：Trace 选中 → TraceSelectionPublisher → context → locator
         rig.Trace.SelectedEntry = Entry(0x100, 0x51, 1_000_000UL);
 
-        rig.Signal.SelectedSignalKey.Should().Be(("M1", "Speed"),
+        rig.Signal.SelectedSignalKey.Should().Be(TestSignalKeys.Key("M1", "Speed"),
             "定位器应查 DBC 把 CanId 补成消息名再选行");
+    }
+
+    [Fact]
+    public void Trace_Selection_Locates_Signal_Row_On_Evidence_Channel()
+    {
+        using var rig = NewRig(Doc(Msg(0x100, "M1", Sig("Speed"))));
+        var msg = Msg(0x100, "M1", Sig("Speed"));
+        rig.Signal.ApplyFrame(FrameOn(0x51, 0x100, 1), msg);
+        rig.Signal.ApplyFrame(FrameOn(0x52, 0x100, 2), msg);
+        rig.Signal.DrainPendingForTest();
+
+        rig.Trace.SelectedEntry = Entry(0x100, 0x52, 1_000_000UL);
+
+        rig.Signal.SelectedSignalKey.Should().Be(
+            new SignalRowKey(new ChannelId(0x52), "M1", "Speed"),
+            "反向定位必须选中证据通道对应的那一行");
     }
 
     /// <summary>
@@ -129,7 +150,7 @@ public class EvidenceLocatorTests
 
         // Signal 选中 → SignalSelectionPublisher → context → locator → Trace.SelectedEntry
         // → TraceSelectionPublisher 若未被抑制就会再发一次，形成回环。
-        rig.Signal.SelectedSignalKey = ("M1", "Speed");
+        rig.Signal.SelectedSignalKey = TestSignalKeys.Key("M1", "Speed");
 
         broadcasts.Should().Be(1,
             "Signal 侧选中只该广播一次；定位器写入 Trace 时不得触发第二轮");
@@ -211,7 +232,7 @@ public class EvidenceLocatorTests
             rig.SourceId.Current, 0x51, 2_000_000UL, "trace",
             FrameIdRaw: 0x100, FrameIsExtended: false));
 
-        rig.Signal.SelectedSignalKey.Should().Be(("M1", "Speed"));
+        rig.Signal.SelectedSignalKey.Should().Be(TestSignalKeys.Key("M1", "Speed"));
         rig.Signal.LocateFailureText.Should().BeEmpty("定位成功后失败文案必须清掉");
         rig.Trace.LocateFailureText.Should().BeEmpty();
     }
@@ -393,7 +414,7 @@ public class EvidenceLocatorTests
         rig.Signal.DrainPendingForTest();
 
         rig.Signal.Reset();                  // 换 DBC 走 Reset
-        rig.Signal.SelectedSignalKey = ("M1", "Speed");
+        rig.Signal.SelectedSignalKey = TestSignalKeys.Key("M1", "Speed");
 
         rig.Context.LastLocateFailure.Should().Contain("已不存在");
         rig.Context.Unresolved.Should().BeEmpty();
@@ -655,7 +676,7 @@ public class EvidenceLocatorTests
 
         rig.Signal.ApplyFrame(Frame(0x100, 1), Msg(0x100, "M1", Sig("Speed")));
         rig.Signal.DrainPendingForTest();
-        rig.Signal.SelectedSignalKey = ("M1", "Speed");
+        rig.Signal.SelectedSignalKey = TestSignalKeys.Key("M1", "Speed");
 
         seen.Should().HaveCount(2);
         seen[1].SourceId.Should().Be(rig.SourceId.Current, "同一连接 = 同一 sourceId");
@@ -680,7 +701,7 @@ public class EvidenceLocatorTests
 
         rig.Trace.SelectedEntry = Entry(0x100, 0x51, 1_000_000UL);
         rig.Context.SelectedEvidence.Should().NotBeNull();
-        rig.Signal.SelectedSignalKey.Should().Be(("M1", "Speed"), "Trace 选中已把 Signal 定位过去");
+        rig.Signal.SelectedSignalKey.Should().Be(TestSignalKeys.Key("M1", "Speed"), "Trace 选中已把 Signal 定位过去");
 
         // 等价于 Clear() 或右键空白区：视图把 SelectedItem 置 null → VM 置 null
         rig.Trace.SelectedEntry = null;
@@ -726,7 +747,7 @@ public class EvidenceLocatorTests
         rig.Signal.DrainPendingForTest();
 
         // SelectedSignalKey 是 (string Message, string Signal)? 的元组，不是独立 record。
-        rig.Signal.SelectedSignalKey = ("M1", "Speed");
+        rig.Signal.SelectedSignalKey = TestSignalKeys.Key("M1", "Speed");
 
         rig.Context.SelectedEvidence.Should().NotBeNull("选中信号必须发布证据");
         rig.Context.SelectedEvidence!.Origin.Should().Be(EvidenceOrigin.Signal,

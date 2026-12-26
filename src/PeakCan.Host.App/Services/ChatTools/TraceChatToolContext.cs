@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using PeakCan.Host.App.Services.Nm;
 using PeakCan.Host.App.Services.Trace;
 using PeakCan.Host.App.ViewModels;
+using PeakCan.HIL.Core;
 using PeakCan.HIL.Core.Dbc;
 using PeakCan.Host.Core.Replay;
 
@@ -118,7 +119,8 @@ public sealed class TraceChatToolContext : IChatToolContext, ITraceViewHostAcces
         })).RunOnUi();
     }
 
-    public WatchMutationResult RemoveWatchedSignal(string signalKey, string? messageName = null)
+    public WatchMutationResult RemoveWatchedSignal(
+        string signalKey, string? messageName = null, ChannelId? channel = null)
     {
         var result = WatchMutationResult.NotFound;
         ((Action)(() =>
@@ -126,7 +128,7 @@ public sealed class TraceChatToolContext : IChatToolContext, ITraceViewHostAcces
             // 同数值 ID 的标准/扩展报文同名信号时，裸键会命中两行——报 ambiguous，
             // 不猜（删错对象比报错更难发现）。
             var match = WatchRowMatcher.Find(
-                _session.WatchedSignals, signalKey, messageName, _dbcService.Current);
+                _session.WatchedSignals, signalKey, messageName, _dbcService.Current, channel);
             if (match.IsAmbiguous)
             {
                 result = WatchMutationResult.Ambiguous(match.AmbiguousCandidates);
@@ -315,13 +317,13 @@ public sealed class TraceChatToolContext : IChatToolContext, ITraceViewHostAcces
     }
 
     public WatchMutationResult SetSignalAlias(
-        string signalKey, string? alias, string? messageName = null)
+        string signalKey, string? alias, string? messageName = null, ChannelId? channel = null)
     {
         var result = WatchMutationResult.NotFound;
         ((Action)(() =>
         {
             var match = WatchRowMatcher.Find(
-                _session.WatchedSignals, signalKey, messageName, _dbcService.Current);
+                _session.WatchedSignals, signalKey, messageName, _dbcService.Current, channel);
             if (match.IsAmbiguous)
             {
                 result = WatchMutationResult.Ambiguous(match.AmbiguousCandidates);

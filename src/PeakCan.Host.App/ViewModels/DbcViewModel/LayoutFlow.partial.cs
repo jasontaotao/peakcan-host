@@ -35,6 +35,9 @@ public sealed partial class DbcViewModel
     partial void OnSelectedMessageChanged(DbcMessageViewModel? value)
     {
         if (_suppressLayout) return;
+        _suppressLiveChannelSync = true;
+        try { SelectedLiveChannel = null; }
+        finally { _suppressLiveChannelSync = false; }
         RebuildMuxAndLayout();
     }
 

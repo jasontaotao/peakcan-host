@@ -81,4 +81,78 @@ public class GetSignalOverviewToolTests
         var result = await tool.ExecuteAsync("""{"signal_keys":["0x182.BmsFaultState"]}""", CancellationToken.None);
         JsonNode.Parse(result)!["error"]!.GetValue<string>().Should().Be("no trace loaded");
     }
+
+    private static FakeChatToolContext MakeMultiChannelContext()
+    {
+        var dbc = ChatToolTestDbc.BuildBmsStatusDbc();
+        var ctx = new FakeChatToolContext { CurrentDbc = dbc };
+        ctx.TraceInfoValue = new TraceInfo(10, 1, true, null, 0, null, new[]
+        {
+            new TraceSourceInfo("src1", "Test", "test.asc", 2, null),
+        });
+        var a = new byte[8]; a[0] = 1;
+        var b = new byte[8]; b[0] = 9;
+        ctx.Frames.Add(new ReplayFrame(1.0, 0x182, 8, a, FrameFlags.None, Channel: 0x51));
+        ctx.Frames.Add(new ReplayFrame(2.0, 0x182, 8, b, FrameFlags.None, Channel: 0x52));
+        return ctx;
+    }
+
+    [Fact]
+    public async Task MultiChannel_Without_Channels_Returns_Ambiguous_Error()
+    {
+        var ctx = MakeMultiChannelContext();
+        var tool = new GetSignalOverviewTool(ctx, NullLogger<GetSignalOverviewTool>.Instance);
+
+        var result = await tool.ExecuteAsync(
+            """{"signal_keys":["0x182.BmsFaultState"]}""", CancellationToken.None);
+
+        var item = JsonNode.Parse(result)!["signals"]!.AsArray()[0]!;
+        item["error"]!.GetValue<string>().Should().Contain("ambiguous channels");
+        item["error"]!.GetValue<string>().Should().Contain("81").And.Contain("82");
+    }
+
+    [Fact]
+    public async Task MultiChannel_With_Channels_Pins_Only_That_Channel()
+    {
+        var ctx = MakeMultiChannelContext();
+        var tool = new GetSignalOverviewTool(ctx, NullLogger<GetSignalOverviewTool>.Instance);
+
+        var result = await tool.ExecuteAsync(
+            """{"signal_keys":["0x182.BmsFaultState"],"channels":[81]}""", CancellationToken.None);
+
+        var item = JsonNode.Parse(result)!["signals"]!.AsArray()[0]!;
+        item["statistics"]!["min"]!.GetValue<double>().Should().Be(1);
+        item["statistics"]!["max"]!.GetValue<double>().Should().Be(1);
+        item["channel"]!.GetValue<int>().Should().Be(0x51);
+        item["total_frames"]!.GetValue<int>().Should().Be(1);
+    }
+
+    [Fact]
+    public async Task SingleChannel_Without_Channels_Still_Works()
+    {
+        var ctx = MakeContextWithFrames();
+        var tool = new GetSignalOverviewTool(ctx, NullLogger<GetSignalOverviewTool>.Instance);
+
+        var result = await tool.ExecuteAsync(
+            """{"signal_keys":["0x182.BmsFaultState"]}""", CancellationToken.None);
+
+        var item = JsonNode.Parse(result)!["signals"]!.AsArray()[0]!;
+        item["error"].Should().BeNull("单通道不需要 pin");
+        item["statistics"]!["max"]!.GetValue<double>().Should().Be(10.0);
+    }
+
+    [Theory]
+    [InlineData("""{"signal_keys":["0x182.BmsFaultState"],"channels":[1,2]}""")]
+    [InlineData("""{"signal_keys":["0x182.BmsFaultState"],"channels":["x"]}""")]
+    [InlineData("""{"signal_keys":["0x182.BmsFaultState"],"channels":[-1]}""")]
+    [InlineData("""{"signal_keys":["0x182.BmsFaultState"],"channels":[70000]}""")]
+    public async Task Invalid_Channels_Array_Returns_Parameter_Error(string args)
+    {
+        var ctx = MakeContextWithFrames();
+        var tool = new GetSignalOverviewTool(ctx, NullLogger<GetSignalOverviewTool>.Instance);
+
+        var result = await tool.ExecuteAsync(args, CancellationToken.None);
+
+        JsonNode.Parse(result)!["error"]!.GetValue<string>().Should().Contain("channels");
+    }
 }

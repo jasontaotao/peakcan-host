@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging;
 using ScottPlot;
 using PeakCan.Host.Analysis.ViewModels;
 using PeakCan.Host.App.Services.Trace;
+using PeakCan.HIL.Core;
 using PeakCan.HIL.Core.Analysis;
 using PeakCan.HIL.Core.Dbc;
 using PeakCan.Host.Core.Replay;
@@ -33,7 +34,7 @@ public sealed partial class TraceViewerViewModel
     /// </summary>
     private TraceChartSeries? BuildOneChartSeriesForSource(
         TraceSource source, Signal sig, uint lookupId, string idHex, string sigName,
-        bool isExtended, string messageName)
+        bool isExtended, string messageName, ChannelId? channel = null)
     {
         // v3.4.3 PATCH per-source filter override
         var globalAllowed = CanIdListParser.Parse(CanIdFilter).AllowList;
@@ -52,6 +53,7 @@ public sealed partial class TraceViewerViewModel
         // 只比裸数值会把两种帧混进同一条曲线。
         var frames = DecodeFrames
             .Where(f => (f.Id & 0x7FFFFFFFu) == lookupId && f.IsExtended == isExtended
+                        && (channel is not { } ch || f.Channel == ch.Handle)
                         && (effective is null || effective.Contains(f.Id)))
             .OrderBy(f => f.Timestamp)
             .ToList();
@@ -61,6 +63,7 @@ public sealed partial class TraceViewerViewModel
         // UI thread returns immediately; ChartFillEngine decodes in background.
         var displayName = BuildChartDisplayName(
             source.DisplayName, idHex, sigName, messageName);
+        if (channel is { } ch2) displayName += $" ({ch2})";
 
         // Create empty ProgressiveScatterSource for background fill
         var progSource = new ProgressiveScatterSource();
@@ -72,7 +75,7 @@ public sealed partial class TraceViewerViewModel
         // 键与 series.EffectiveKey 必须完全一致：标准/扩展同数值、多源同信号
         // 都要各自独立，否则第二路填充会覆盖第一路。
         var seriesKey = TraceChartSeries.BuildEffectiveKey(
-            source.SourceId, messageName, idHex + "." + sigName);
+            source.SourceId, messageName, idHex + "." + sigName, channel);
         double gapThreshold = ChartFillEngine.CalculateGapThreshold(frames);
         var fillRequest = new FillRequest(
             SignalKey: seriesKey,
@@ -103,7 +106,8 @@ public sealed partial class TraceViewerViewModel
             Source: source,
             Signal: sig,
             ProgressiveSource: progSource,
-            MessageName: messageName);
+            MessageName: messageName,
+            Channel: channel);
     }
 
     /// <summary>
@@ -111,7 +115,8 @@ public sealed partial class TraceViewerViewModel
     /// 曲线单调上升：斜率=发送频率，平台=停发。与信号序列一样走后台渐进填充。
     /// </summary>
     private TraceChartSeries? BuildMessageChartSeriesForSource(
-        TraceSource source, uint lookupId, string idHex, bool isExtended, string messageName)
+        TraceSource source, uint lookupId, string idHex, bool isExtended, string messageName,
+        ChannelId? channel = null)
     {
         var globalAllowed = CanIdListParser.Parse(CanIdFilter).AllowList;
         var perSourceAllowed = CanIdListParser.Parse(source.CanIdFilter).AllowList;
@@ -119,6 +124,7 @@ public sealed partial class TraceViewerViewModel
 
         var frames = DecodeFrames
             .Where(f => (f.Id & 0x7FFFFFFFu) == lookupId && f.IsExtended == isExtended
+                        && (channel is not { } ch || f.Channel == ch.Handle)
                         && (effective is null || effective.Contains(f.Id)))
             .OrderBy(f => f.Timestamp)
             .ToList();
@@ -129,10 +135,11 @@ public sealed partial class TraceViewerViewModel
         var displayName = string.IsNullOrEmpty(messageName)
             ? source.DisplayName + "." + idHex
             : source.DisplayName + "." + messageName;
+        if (channel is { } ch2) displayName += $" ({ch2})";
 
         var seriesKey = TraceChartSeries.BuildEffectiveKey(
             source.SourceId, messageName,
-            idHex + "." + WatchedSignalRow.MessageSignalSentinel);
+            idHex + "." + WatchedSignalRow.MessageSignalSentinel, channel);
         var fillRequest = new FillRequest(
             SignalKey: seriesKey,
             Frames: frames,
@@ -160,7 +167,8 @@ public sealed partial class TraceViewerViewModel
             Signal: null,
             ProgressiveSource: progSource,
             MessageName: messageName,
-            IsMessage: true);
+            IsMessage: true,
+            Channel: channel);
     }
 
     /// <summary>
@@ -354,7 +362,7 @@ public sealed partial class TraceViewerViewModel
         if (msg is null) return;
         var built = BuildOneChartSeriesForSource(
             source, sig, lookupId, idHexStr, series.SignalKey.Substring(dot + 1),
-            (msg.Id & 0x80000000u) != 0, msg.Name);
+            (msg.Id & 0x80000000u) != 0, msg.Name, series.Channel);
         if (built is null) return;
 
         var idx = ChartViewModel.Series.IndexOf(series);

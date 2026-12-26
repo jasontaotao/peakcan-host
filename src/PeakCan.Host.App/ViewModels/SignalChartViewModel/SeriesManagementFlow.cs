@@ -22,9 +22,9 @@ public sealed partial class SignalChartViewModel
     /// with the next palette color. No-op if the signal is already
     /// charted.
     /// </summary>
-    /// <param name="signalKey">Unique key ("Message.Signal").</param>
+    /// <param name="signalKey">Unique key (channel + message + signal).</param>
     /// <param name="displayName">Legend label (signal name).</param>
-    public void AddSignal(string signalKey, string displayName)
+    public void AddSignal(SignalRowKey signalKey, string displayName)
     {
         if (_seriesByKey.ContainsKey(signalKey)) return;
 
@@ -51,7 +51,7 @@ public sealed partial class SignalChartViewModel
     /// <summary>
     /// Remove a signal from the chart. No-op if the key is unknown.
     /// </summary>
-    public void RemoveSignal(string signalKey)
+    public void RemoveSignal(SignalRowKey signalKey)
     {
         if (!_seriesByKey.TryGetValue(signalKey, out var series)) return;
 

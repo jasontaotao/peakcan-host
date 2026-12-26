@@ -215,4 +215,22 @@ public sealed class TraceBundleReferenceMigrationTests
         effective.Should().Be("runtime-master.EngineData|0x100.RPM.runtime-master");
         effective.Should().NotContain("bundle-master");
     }
+
+    [Fact]
+    public void Migrate_Preserves_Watch_Channel()
+    {
+        var dto = new TraceSessionBundleDto
+        {
+            WatchedSignals =
+            [
+                new BundleWatchedSignalDto { CanIdHex = "0x100", SignalName = "RPM", Channel = 0x51 },
+            ],
+        };
+
+        var result = TraceBundleReferenceMigration.Migrate(
+            dto, new Dictionary<string, string>(StringComparer.Ordinal));
+
+        result.WatchedSignals.Single().Channel.Should().Be(0x51,
+            "迁移重建 DTO 时不得丢掉通道");
+    }
 }

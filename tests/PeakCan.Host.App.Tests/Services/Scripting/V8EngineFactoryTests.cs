@@ -90,6 +90,17 @@ public class V8EngineFactoryTests
         ((long)engine.MaxRuntimeHeapSize).Should().Be(32L * 1024 * 1024);
     }
 
+    [Fact]
+    public void GetSignal_Optional_Channel_Arg_Binds_From_Script()
+    {
+        var dbcApi = new DbcApi(NullLogger<DbcApi>.Instance, new FakeDbcService());
+        using var engine = MakeFactory(dbcApi: dbcApi).Create(default);
+
+        engine.Evaluate("dbc.GetSignal('M0', 'Speed') === null").Should().Be(true);
+        engine.Evaluate("dbc.GetSignal('M0', 'Speed', 'ch81') === null").Should().Be(true);
+        engine.Evaluate("dbc.GetSignal('M0', 'Speed', 81) === null").Should().Be(true);
+    }
+
     private sealed class FakeDbcService : DbcService
     {
         public FakeDbcService() : base(NullLogger<DbcService>.Instance) { }

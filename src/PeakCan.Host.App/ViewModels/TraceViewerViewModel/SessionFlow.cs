@@ -172,6 +172,7 @@ public sealed partial class TraceViewerViewModel
                 SourceId = r.SourceId,
                 Alias = r.Alias,
                 Kind = r.IsMessage ? BundleWatchedSignalDto.KindMessage : null,
+                Channel = r.Channel?.Handle,
             }).ToList();
         dto.Groups = SignalGroups
             .Select(g => new BundleGroupDto

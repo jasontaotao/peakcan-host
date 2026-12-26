@@ -1,5 +1,6 @@
 using System.Globalization;
 using CommunityToolkit.Mvvm.ComponentModel;
+using PeakCan.HIL.Core;
 using PeakCan.HIL.Core.Dbc;
 
 namespace PeakCan.Host.Analysis.ViewModels;
@@ -49,6 +50,19 @@ public sealed partial class WatchedSignalRow : ObservableObject
     /// pinned to one specific loaded source.</summary>
     public string? SourceId { get; init; }
 
+    /// <summary>通道身份；null = 旧 .tmtrace 或尚未加载帧时的「全部通道聚合」。</summary>
+    public ChannelId? Channel { get; init; }
+
+    /// <summary>通道显示标签（离线固定 ch{Handle}；聚合旧行为「全部通道」）。</summary>
+    public string ChannelLabel => Channel?.ToString() ?? "全部通道";
+
+    /// <summary>聚合旧行跨多通道时的提示；单通道或无帧时为空。</summary>
+    [ObservableProperty]
+    private string _channelHint = "";
+
+    /// <summary>判重/行匹配用的强类型身份。</summary>
+    public WatchedSignalKey Key => new(SourceId, Channel, CanIdHex, SignalName);
+
     /// <summary>True when the chart series has been added to
     /// ChartViewModel.Series; false after the user unchecks Plot.
     /// TogglePlotCommand flips this; PlotSignalFromTableRow /
@@ -84,7 +98,8 @@ public sealed partial class WatchedSignalRow : ObservableObject
         int frameCount = 0,
         double latestValue = double.NaN,
         bool isPlaceholder = false,
-        WatchRowKind kind = WatchRowKind.Signal)
+        WatchRowKind kind = WatchRowKind.Signal,
+        ChannelId? channelId = null)
     {
         WatchId = Guid.NewGuid().ToString("N");
         CanIdHex = canIdHex;
@@ -97,6 +112,7 @@ public sealed partial class WatchedSignalRow : ObservableObject
         _latestValue = latestValue;
         _isPlaceholder = isPlaceholder;
         Kind = kind;
+        Channel = channelId;
     }
 
     /// <summary>v3.15.0 MINOR: lookup key for chart-side operations.

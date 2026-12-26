@@ -1,5 +1,8 @@
+using System.Collections.ObjectModel;
 using System.Globalization;
+using CommunityToolkit.Mvvm.ComponentModel;
 using Microsoft.Extensions.Hosting;
+using PeakCan.HIL.Core;
 using PeakCan.HIL.Core.Dbc;
 using PeakCan.Host.App.Services;
 
@@ -47,6 +50,76 @@ public sealed partial class DbcViewModel
     /// <summary>组合根测试用：确认 DI 把同一个单槽注入了 VM。</summary>
     internal LiveFrameSlot? LiveSlot => _liveSlot;
 
+    public ObservableCollection<LiveChannelChoice> LiveChannelChoices { get; } = new();
+
+    [ObservableProperty]
+    private LiveChannelChoice? _selectedLiveChannel;
+
+    [ObservableProperty]
+    private string _liveChannelHint = "";
+
+    private bool _suppressLiveChannelSync;
+
+    partial void OnSelectedLiveChannelChanged(LiveChannelChoice? value)
+    {
+        if (_suppressLiveChannelSync || _liveDisposed) return;
+        if (SelectedMessage?.RawMessage is not null) SyncLive();
+    }
+
+    private void RebuildLiveChannelChoices()
+    {
+        LiveChannelChoices.Clear();
+        if (_connectedChannels is not null)
+        {
+            foreach (var c in _connectedChannels.Current)
+            {
+                var id = new ChannelId(c.Handle);
+                LiveChannelChoices.Add(new LiveChannelChoice(id, _channelLabels.Resolve(id)));
+            }
+        }
+
+        LiveChannelHint = LiveChannelChoices.Count == 0 ? "无已连接通道" : "";
+
+        if (SelectedLiveChannel is { } current
+            && !LiveChannelChoices.Any(c => c.Channel == current.Channel))
+        {
+            _suppressLiveChannelSync = true;
+            try { SelectedLiveChannel = null; }
+            finally { _suppressLiveChannelSync = false; }
+        }
+    }
+
+    private void OnConnectedChannelsChanged()
+    {
+        RebuildLiveChannelChoices();
+        if (_liveDisposed) return;
+        if (SelectedMessage?.RawMessage is not null)
+        {
+            SyncLive();
+        }
+        else
+        {
+            _liveSlot?.ClearTarget();
+            StopLiveTimer();
+        }
+    }
+
+    private LiveChannelChoice? ResolveLiveChannel(uint messageId)
+    {
+        if (LiveChannelChoices.Count == 0) return null;
+        if (SelectedLiveChannel is { } current)
+        {
+            var kept = LiveChannelChoices.FirstOrDefault(c => c.Channel == current.Channel);
+            if (kept is not null) return kept;
+        }
+        if (_liveSlot is not null && _liveSlot.TryGetLastChannel(messageId, out var last))
+        {
+            var match = LiveChannelChoices.FirstOrDefault(c => c.Channel == last);
+            if (match is not null) return match;
+        }
+        return LiveChannelChoices[0];
+    }
+
     Task IHostedService.StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
     Task IHostedService.StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
@@ -87,16 +160,29 @@ public sealed partial class DbcViewModel
 
         if (SelectedMessage?.RawMessage is not { } message)
         {
-            // 无选中：目标必须清空（无论标签页是否可见），否则隐藏期间 worker
-            // 仍会为一条已不存在的选中消息逐帧拷贝。
-            _liveSlot.SetTarget(null);
+            _liveSlot.ClearTarget();
             StopLiveTimer();
             lock (_liveGate) { _lastLiveSequence = -1; }
             return;
         }
 
-        // 有选中：目标始终跟随选中，保证切回标签页时能立刻用最近一帧刷新。
-        _liveSlot.SetTarget(message.Id);
+        var choice = ResolveLiveChannel(message.Id);
+        if (choice is null)
+        {
+            _liveSlot.ClearTarget();
+            StopLiveTimer();
+            lock (_liveGate) { _lastLiveSequence = -1; }
+            return;
+        }
+
+        if (SelectedLiveChannel is not { } current || current.Channel != choice.Channel)
+        {
+            _suppressLiveChannelSync = true;
+            try { SelectedLiveChannel = choice; }
+            finally { _suppressLiveChannelSync = false; }
+        }
+
+        _liveSlot.SetTarget(choice.Channel, message.Id);
 
         if (!_liveVisible)
         {
@@ -134,8 +220,14 @@ public sealed partial class DbcViewModel
         // 测试线程可能同时从线程池 tick；锁保证「最后应用的一定是最新载荷」。
         lock (_liveGate)
         {
-            if (SelectedMessage?.RawMessage is not { } message) return;
-            if (_liveSlot is null || !_liveSlot.TryRead(message.Id, out var frame)) return;
+            if (SelectedMessage?.RawMessage is not { } message
+                || SelectedLiveChannel is not { } liveChannel
+                || _liveSlot is null
+                || !_liveSlot.TryRead(liveChannel.Channel, message.Id, out var frame))
+            {
+                ClearLiveProjection();
+                return;
+            }
             if (!force && frame.Sequence == _lastLiveSequence) return;
             _lastLiveSequence = frame.Sequence;
 
@@ -165,6 +257,16 @@ public sealed partial class DbcViewModel
             foreach (var row in VisibleSignals)
                 row.LiveValue = FormatLiveValue(row.Signal, payload, frameMux);
         }
+    }
+
+    /// <summary>清空实时投影：目标切换/通道断开/尚无帧时不能残留上一目标的位图与解码值。</summary>
+    private void ClearLiveProjection()
+    {
+        foreach (var row in LayoutRows)
+            foreach (var cell in row.Cells)
+                cell.IsSet = null;
+        foreach (var row in VisibleSignals)
+            row.LiveValue = "—";
     }
 
     /// <summary>帧里实际的 mux 值；消息无复用器 / 当前载荷解不出时为 null。</summary>

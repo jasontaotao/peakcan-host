@@ -505,6 +505,7 @@
                           MaxHeight="180">
                     <DataGrid.Columns>
                         <DataGridTextColumn Header="ID" Binding="{Binding IdHex}" Width="100" />
+                        <DataGridTextColumn Header="通道" Binding="{Binding ChannelLabel}" Width="80" />
                         <DataGridTextColumn Header="DBC 消息" Binding="{Binding DbcName}" Width="140" />
                         <DataGridTextColumn Header="计数" Binding="{Binding Count}" Width="70" />
                         <DataGridTextColumn Header="占比" Binding="{Binding Percent, StringFormat={}{0:F1}%}" Width="80" />

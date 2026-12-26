@@ -174,4 +174,36 @@ public sealed class TraceViewerViewportStateTests
         root["viewports"]!.AsArray().Single()!["unknownViewport"]!
             .GetValue<string>().Should().Be("keep");
     }
+
+    [Fact]
+    public void Parse_Keeps_Same_Signal_On_Different_Channels_As_Distinct_Identities()
+    {
+        var state = JsonNode.Parse($$"""
+            {"plottedSeries":[
+              {"persistedSourceId":"{{Src}}","messageName":"EngineData","canIdHex":"0x100","signalName":"RPM","channel":81},
+              {"persistedSourceId":"{{Src}}","messageName":"EngineData","canIdHex":"0x100","signalName":"RPM","channel":82}
+            ]}
+            """)!;
+
+        var parsed = TraceViewerViewportState.Parse(state);
+
+        parsed.PlottedSeries.Should().HaveCount(2);
+        parsed.Warnings.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void Parse_Distinguishes_Channel_Zero_From_Missing_Channel()
+    {
+        var state = JsonNode.Parse($$"""
+            {"plottedSeries":[
+              {"persistedSourceId":"{{Src}}","messageName":"EngineData","canIdHex":"0x100","signalName":"RPM","channel":0},
+              {"persistedSourceId":"{{Src}}","messageName":"EngineData","canIdHex":"0x100","signalName":"RPM"}
+            ]}
+            """)!;
+
+        var parsed = TraceViewerViewportState.Parse(state);
+
+        parsed.PlottedSeries.Should().HaveCount(2);
+        parsed.Warnings.Should().BeEmpty();
+    }
 }

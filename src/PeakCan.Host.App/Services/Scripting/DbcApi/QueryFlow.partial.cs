@@ -16,8 +16,10 @@
 // W32 T2 verbatim re-extracted via `git show main:src/.../DbcApi.cs | sed -n '150,185p;187,208p;210,226p'`
 // per W20 T2 R1 fabrication LESSON (40th application).
 
+using System.Globalization;
 using PeakCan.HIL.Core;
 using PeakCan.HIL.Core.Dbc;
+using PeakCan.Host.App.ViewModels;
 
 namespace PeakCan.Host.App.Services.Scripting;
 
@@ -40,14 +42,17 @@ public sealed partial class DbcApi
             && ((m.Id & 0x80000000u) != 0) == frame.Id.IsExtended);
         if (message is null) return null;
 
+        var channel = frame.Channel;
         var signals = new Dictionary<string, object>();
         foreach (var signal in message.Signals)
         {
             var physicalValue = SignalDecoder.Decode(frame.Data.Span, signal);
             var rawValue = (physicalValue - signal.Offset) / signal.Factor;
 
-            var key = $"{message.Name}.{signal.Name}";
-            _signalValues[key] = new SignalSnapshot(physicalValue, rawValue, signal.Unit, DateTimeOffset.UtcNow);
+            var key = new SignalRowKey(channel, message.Name, signal.Name);
+            _signalValues[key] = new SignalSnapshot(
+                physicalValue, rawValue, signal.Unit, DateTimeOffset.UtcNow,
+                channel, Interlocked.Increment(ref _sequence));
 
             signals[signal.Name] = new
             {
@@ -60,6 +65,8 @@ public sealed partial class DbcApi
         return new
         {
             message = message.Name,
+            channel = channel.Handle,
+            channelLabel = _channelLabels.Resolve(channel),
             signals
         };
     }
@@ -69,23 +76,38 @@ public sealed partial class DbcApi
     /// </summary>
     /// <param name="messageName">DBC message name.</param>
     /// <param name="signalName">DBC signal name.</param>
+    /// <param name="channel">Optional channel selector (handle / chN / 0xN / connection name). Null = most recent across channels.</param>
     /// <returns>Signal value object, or null if not yet received.</returns>
-    public object? GetSignal(string messageName, string signalName)
+    public object? GetSignal(string messageName, string signalName, object? channel = null)
     {
-        var key = $"{messageName}.{signalName}";
-        if (_signalValues.TryGetValue(key, out var snapshot))
+        if (channel is null)
         {
-            return new
+            SignalSnapshot? best = null;
+            foreach (var kv in _signalValues)
             {
-                value = snapshot.PhysicalValue,
-                raw = snapshot.RawValue,
-                unit = snapshot.Unit ?? "",
-                timestamp = snapshot.Timestamp.ToUnixTimeMilliseconds()
-            };
+                if (kv.Key.Message != messageName || kv.Key.Signal != signalName) continue;
+                if (best is null || kv.Value.Sequence > best.Sequence) best = kv.Value;
+            }
+            return best is { } snapshot ? BuildSignalResult(snapshot) : null;
         }
 
-        return null;
+        var text = Convert.ToString(channel, CultureInfo.InvariantCulture);
+        if (string.IsNullOrEmpty(text) || !_channelLabels.TryParse(text, out var channelId))
+            return null;
+        return _signalValues.TryGetValue(new SignalRowKey(channelId, messageName, signalName), out var exact)
+            ? BuildSignalResult(exact)
+            : null;
     }
+
+    private object BuildSignalResult(SignalSnapshot snapshot) => new
+    {
+        value = snapshot.PhysicalValue,
+        raw = snapshot.RawValue,
+        unit = snapshot.Unit ?? "",
+        timestamp = snapshot.Timestamp.ToUnixTimeMilliseconds(),
+        channel = snapshot.Channel.Handle,
+        channelLabel = _channelLabels.Resolve(snapshot.Channel),
+    };
 
     /// <summary>
     /// List all messages in the loaded DBC document.

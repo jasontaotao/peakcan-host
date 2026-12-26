@@ -6,6 +6,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using PeakCan.Host.App.Services;
 using PeakCan.Host.App.Tests.Collections;
 using PeakCan.Host.App.ViewModels;
+using PeakCan.HIL.Core;
 using PeakCan.HIL.Core.Dbc;
 using Xunit;
 using DbcValueType = PeakCan.HIL.Core.Dbc.ValueType;
@@ -33,9 +34,15 @@ public class DbcLayoutPerformanceTests
     private static DbcViewModel NewVm(Message message, LiveFrameSlot? liveSlot = null)
     {
         var svc = new DbcService(NullLogger<DbcService>.Instance);
+        var channels = new ConnectedChannelsSource();
+        channels.Publish(new[]
+        {
+            new HilViewModel.ConnectedChannel(0x51, BaudRate.Can1Mbps, false, "USB1"),
+        });
         var vm = new DbcViewModel(
             svc, new SignalViewModel(), NullLogger<DbcViewModel>.Instance,
-            liveSlot: liveSlot);
+            liveSlot: liveSlot, connectedChannels: channels,
+            channelLabels: new ChannelLabelResolver(channels));
         var doc = new DbcDocument(
             "", new List<Node>(), new List<Message> { message },
             new Dictionary<uint, Message>(),
@@ -58,8 +65,8 @@ public class DbcLayoutPerformanceTests
         // 预置一帧：生产选中路径会同步跑一遍 SyncLive 实时投影（512 格赋值）。
         var payload = new byte[64];
         payload[0] = 0x05;
-        slot.SetTarget(0x100);
-        slot.Publish(0x100, payload);
+        slot.SetTarget(new ChannelId(0x51), 0x100);
+        slot.Publish(new ChannelId(0x51), 0x100, payload);
 
         // JIT / 首次绑定预热，不参与计时。
         for (var i = 0; i < 4; i++)
@@ -67,8 +74,8 @@ public class DbcLayoutPerformanceTests
             vm.SelectedMessage = row;
             vm.StopLiveTimerForTest();
             vm.SelectedMessage = null;
-            slot.SetTarget(0x100);
-            slot.Publish(0x100, payload);
+            slot.SetTarget(new ChannelId(0x51), 0x100);
+            slot.Publish(new ChannelId(0x51), 0x100, payload);
         }
 
         var samples = new double[20];
@@ -80,8 +87,8 @@ public class DbcLayoutPerformanceTests
             samples[i] = sw.Elapsed.TotalMilliseconds;
             vm.StopLiveTimerForTest();
             vm.SelectedMessage = null;
-            slot.SetTarget(0x100);
-            slot.Publish(0x100, payload);
+            slot.SetTarget(new ChannelId(0x51), 0x100);
+            slot.Publish(new ChannelId(0x51), 0x100, payload);
         }
 
         Array.Sort(samples);

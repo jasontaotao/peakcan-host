@@ -4,6 +4,7 @@ using ScottPlot;
 using PeakCan.Host.App.Services.Trace;
 using PeakCan.Host.App.ViewModels;
 using PeakCan.Host.App.Views;
+using PeakCan.HIL.Core;
 using Xunit;
 
 namespace PeakCan.Host.App.Tests.ViewModels;
@@ -450,5 +451,25 @@ public class TraceChartViewModelTests
 
         plot.Axes.Bottom.Min.Should().Be(2);
         plot.Axes.Bottom.Max.Should().Be(8);
+    }
+
+    [Fact]
+    public void EffectiveKey_Includes_Channel_Segment_Only_When_Present()
+    {
+        TraceChartSeries.BuildEffectiveKey("src", "Msg", "0x100.S", new ChannelId(0x51))
+            .Should().Be("src.Msg|ch81#0x100.S");
+        TraceChartSeries.BuildEffectiveKey("src", "Msg", "0x100.S")
+            .Should().Be("src.Msg|0x100.S", "旧 series 无通道时格式保持不变");
+    }
+
+    [Fact]
+    public void Series_With_Channel_Exposes_Channel_In_EffectiveKey()
+    {
+        var s = new TraceChartSeries(
+            "0x100.S", "Msg.S", "", Colors.Blue, null,
+            Array.Empty<double>(), Array.Empty<double>(), double.NaN, double.NaN,
+            false, false, SourceId: "src", MessageName: "Msg", Channel: new ChannelId(0x51));
+
+        s.EffectiveKey.Should().Be("src.Msg|ch81#0x100.S");
     }
 }

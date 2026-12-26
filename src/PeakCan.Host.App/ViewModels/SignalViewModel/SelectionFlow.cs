@@ -47,7 +47,7 @@ public sealed partial class SignalViewModel
     /// </para>
     /// </summary>
     [ObservableProperty]
-    private (string Message, string Signal)? _selectedSignalKey;
+    private SignalRowKey? _selectedSignalKey;
 
     /// <summary>
     /// 2b：<see cref="Reset"/>（换 DBC）必须同时清掉选中键。
@@ -64,32 +64,43 @@ public sealed partial class SignalViewModel
     /// 按选中键查找当前行。找不到返回 null（行可能被搜索过滤移出，或被 Reset 清掉）。
     /// 视图用它把 <see cref="SelectedSignalKey"/> 同步回 <c>DataGrid.SelectedItem</c>。
     /// </summary>
-    public SignalEntry? FindByKey((string Message, string Signal)? key)
+    public SignalEntry? FindByKey(SignalRowKey? key)
     {
         if (key is not { } k) return null;
         foreach (var e in FilteredSignals)
-            if (e.Message == k.Message && e.Signal == k.Signal) return e;
+            if (e.Key == k) return e;
         return null;
     }
 
     /// <summary>
-    /// 反向定位入口（2b）：按证据的 <c>(Message, Signal)</c> 选中该行。
+    /// 反向定位入口（2b）：按证据的 <c>(Channel, Message, Signal)</c> 选中该行。
     /// <para>
     /// 调用方（<c>Workspace.Context.EvidenceLocator</c>）负责抑制回环广播；
     /// 本方法只改状态，不知道广播的存在。
     /// </para>
     /// </summary>
     /// <returns>true 表示找到了该行并已选中；false 是行级失败，调用方必须上报原因。</returns>
-    public bool SelectSignalByKey(string message, string signal)
+    public bool SelectSignalByKey(SignalRowKey key)
     {
         foreach (var e in FilteredSignals)
         {
-            if (e.Message != message || e.Signal != signal) continue;
-            SelectedSignalKey = (message, signal);
+            if (e.Key != key) continue;
+            SelectedSignalKey = key;
             return true;
         }
         return false;
     }
+
+    public bool ExistsInLatest(SignalRowKey key)
+    {
+        foreach (var e in Latest)
+            if (e.Key == key) return true;
+        return false;
+    }
+
+    /// <summary>定位/失败文案用的信号显示名（含通道标签）。</summary>
+    public string DescribeSignal(SignalRowKey key)
+        => $"{key.Message}.{key.Signal} ({_channelLabels.Resolve(key.Channel)})";
 
     /// <summary>
     /// 定位失败的原因，供视图页头显示（子 spec §6.4：UI 在定位目标视图的页头
@@ -114,17 +125,6 @@ public sealed partial class SignalViewModel
     /// </summary>
     [ObservableProperty]
     private string _evidenceStaleText = "";
-
-    /// <summary>
-    /// 该键对应的信号是否还在 <see cref="Latest"/> 里（但可能被搜索过滤掉）。
-    /// 定位失败时用它区分「被过滤」与「已不存在」——两种给用户的文案不同。
-    /// </summary>
-    public bool ExistsInLatest(string message, string signal)
-    {
-        foreach (var e in Latest)
-            if (e.Message == message && e.Signal == signal) return true;
-        return false;
-    }
 
     /// <summary>
     /// Clear the decoded-signal table. Called by
@@ -158,15 +158,14 @@ public sealed partial class SignalViewModel
     /// Called when a signal's IsSelected checkbox changes in the view.
     /// Adds or removes the signal from the chart.
     /// </summary>
-    /// <param name="message">DBC message name.</param>
-    /// <param name="signal">DBC signal name.</param>
+    /// <param name="key">Signal identity (channel + message + signal).</param>
     /// <param name="isSelected">Whether the checkbox is checked.</param>
-    public void OnSignalSelectionChanged(string message, string signal, bool isSelected)
+    public void OnSignalSelectionChanged(SignalRowKey key, bool isSelected)
     {
         if (_chartVm is null) return;
-        var key = $"{message}.{signal}";
+        var displayName = SignalLabelFormatter.Format(key.Signal, _channelLabels.Resolve(key.Channel));
         if (isSelected)
-            _chartVm.AddSignal(key, signal);
+            _chartVm.AddSignal(key, displayName);
         else
             _chartVm.RemoveSignal(key);
     }
@@ -181,7 +180,7 @@ public sealed partial class SignalViewModel
     /// verify the routing without spinning up a WPF UserControl.
     /// </summary>
     public void HandlePlotCheckboxClick(SignalEntry entry, bool isChecked)
-        => OnSignalSelectionChanged(entry.Message, entry.Signal, isChecked);
+        => OnSignalSelectionChanged(entry.Key, isChecked);
 
     // Bulk apply a batch of decoded entries. Always invoked on the UI
     // thread (either via InvokeAsync from ApplyFrame, or inline when

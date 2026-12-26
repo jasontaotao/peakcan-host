@@ -456,6 +456,19 @@ public class TraceViewerViewXamlTests
                 "详情必须绑定 DataGrid 内部 ScrollViewer 的 ViewportWidth，否则 TextWrapping 拿到无限宽度");
     }
 
+    [Fact]
+    public void WatchGrid_Has_Channel_Column_With_Label_And_Hint_ToolTip()
+    {
+        var doc = System.Xml.Linq.XDocument.Load(
+            Path.Combine(FindRepoRoot()!, "src/PeakCan.Host.App/Views/TraceViewerView.xaml"));
+        var grid = WatchGrid(doc);
+
+        grid.Descendants().Should().Contain(e => (string?)e.Attribute("Text") == "{Binding ChannelLabel}",
+            "watch 行必须显示通道标签（ch{{Handle}} 或 全部通道）");
+        grid.Descendants().Should().Contain(e => (string?)e.Attribute("ToolTip") == "{Binding ChannelHint}",
+            "聚合旧行必须能提示跨通道");
+    }
+
     private static string? FindRepoRoot()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);

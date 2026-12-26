@@ -16,6 +16,7 @@ using PeakCan.Host.App.Services;
 using PeakCan.Host.App.Services.Trace;
 using PeakCan.Host.App.ViewModels;
 using PeakCan.Host.App.Views;
+using PeakCan.HIL.Core;
 using PeakCan.HIL.Core.Dbc;
 using PeakCan.Host.Core.Replay;
 using Xunit;
@@ -752,5 +753,82 @@ public class GreenLineAnchorFlowTests
         vm.TryGetPlot("src-1.Msg|0x100.SigA", out _).Should().BeFalse(
             "源卸载后它的 Plot 必须注销：留在 _activePlots 里会被锚线刷新反复触碰，"
             + "并钉住已关闭窗口的 WpfPlot");
+    }
+
+    [Fact]
+    public void Anchors_On_MultiChannel_Rows_Never_Mix_Frames_Across_Channels()
+    {
+        var signal = new Signal(
+            Name: "Speed", StartBit: 0, Length: 8,
+            Order: ByteOrder.LittleEndian, ValueType: ValueType.Unsigned,
+            Factor: 1.0, Offset: 0.0, Min: 0, Max: 255, Unit: "kmh",
+            Receivers: Array.Empty<string>());
+        var frames = new List<ReplayFrame>
+        {
+            new(1.0, 0x100, 1, new byte[] { 10 }, FrameFlags.None, Channel: 0x51),
+            new(2.0, 0x100, 1, new byte[] { 11 }, FrameFlags.None, Channel: 0x51),
+            new(1.0, 0x100, 1, new byte[] { 20 }, FrameFlags.None, Channel: 0x52),
+        };
+        var vm = NewVm(out var registry, out _);
+        registry.Sources.Returns(new List<TraceSource>
+        {
+            new("src-A", "src-A", "/tmp/a.asc", Colors.Blue, new LineStyle()),
+        });
+        vm.MasterSourceId = "src-A";
+        registry.GetFrames("src-A").Returns(frames);
+
+        var row51 = new WatchedSignalRow(
+            "0x100", "Msg", "Speed", "kmh", "src-A",
+            channelId: new ChannelId(0x51)) { Signal = signal };
+        var row52 = new WatchedSignalRow(
+            "0x100", "Msg", "Speed", "kmh", "src-A",
+            channelId: new ChannelId(0x52)) { Signal = signal };
+        vm.WatchedSignals.Add(row51);
+        vm.WatchedSignals.Add(row52);
+
+        var plot51 = new Plot();
+        var plot52 = new Plot();
+        var series51 = new TraceChartSeries(
+            SignalKey: "0x100.Speed",
+            DisplayName: "src-A.Msg.0x100.Speed (ch81)",
+            Unit: "kmh",
+            Color: Colors.Red,
+            Plot: plot51,
+            XValues: new List<double> { 1.0, 2.0 },
+            YValues: new List<double> { 10.0, 11.0 },
+            MinValue: 10, MaxValue: 11,
+            IsFocused: false, IsCollapsed: false,
+            SourceId: "src-A", MessageName: "Msg", Channel: new ChannelId(0x51));
+        var series52 = new TraceChartSeries(
+            SignalKey: "0x100.Speed",
+            DisplayName: "src-A.Msg.0x100.Speed (ch82)",
+            Unit: "kmh",
+            Color: Colors.Blue,
+            Plot: plot52,
+            XValues: new List<double> { 1.0 },
+            YValues: new List<double> { 20.0 },
+            MinValue: 20, MaxValue: 20,
+            IsFocused: false, IsCollapsed: false,
+            SourceId: "src-A", MessageName: "Msg", Channel: new ChannelId(0x52));
+        vm.ChartViewModel.AddSeries(series51);
+        vm.ChartViewModel.AddSeries(series52);
+        vm.RegisterPlot(series51.EffectiveKey, plot51);
+        vm.RegisterPlot(series52.EffectiveKey, plot52);
+
+        vm.RefreshAtAnchor(2.0);
+        vm.RefreshAtAnchorBlue(2.0);
+
+        row51.GreenAnchorValue.Should().Be(11.0);
+        row51.FrameCount.Should().Be(2);
+        row52.GreenAnchorValue.Should().Be(20.0);
+        row52.FrameCount.Should().Be(1);
+        row51.BlueLatestValue.Should().Be(11.0);
+        row52.BlueLatestValue.Should().Be(20.0);
+
+        var green52 = plot52.GetPlottables()
+            .OfType<ScottPlot.Plottables.VerticalLine>()
+            .Single(vl => vl.LineColor == Colors.Green);
+        green52.LabelText.Should().Contain("20",
+            "按 series 的 EffectiveKey 找行时必须同时匹配通道，不能落到 ch81 的行上");
     }
 }

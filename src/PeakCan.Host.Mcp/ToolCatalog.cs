@@ -77,7 +77,7 @@ public static class ToolCatalog
         new Dictionary<string, string>
         {
             ["search_signal_trace"] =
-                "Search signal values over a time window. window_ref MUST be 'absolute' in headless mode; green_anchor/blue_anchor are not available.",
+                "Search signal values over a time window. window_ref MUST be 'absolute' in headless mode; green_anchor/blue_anchor are not available. Pass the optional channels array (parallel to signal_keys) to pin a CAN channel; an unpinned key whose matched frames span multiple channels returns an error.",
             ["analyze_timing_sequence"] =
                 "Analyze event ordering in a time window. Pass signal_keys explicitly; there is no watch list in headless mode.",
             ["get_trace_info"] =

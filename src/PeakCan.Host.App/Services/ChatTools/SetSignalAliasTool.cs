@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.Logging;
+using PeakCan.HIL.Core;
 using PeakCan.HIL.Core.Analysis.Chat;
 
 namespace PeakCan.Host.App.Services.ChatTools;
@@ -11,7 +12,7 @@ namespace PeakCan.Host.App.Services.ChatTools;
 public sealed class SetSignalAliasTool : ChatToolBase
 {
     private const string DefinitionSchema =
-        """{"type":"object","properties":{"signal_key":{"type":"string","description":"Signal key in CAN_ID_HEX.SignalName[.SourceId] format."},"alias":{"type":"string","minLength":1,"description":"Display alias. Pass empty string to clear."},"message_name":{"type":"string","description":"Optional. Required when the same numeric CAN ID exists in both standard and extended form; pass the DBC message name."}},"required":["signal_key","alias"],"additionalProperties":false}""";
+        """{"type":"object","properties":{"signal_key":{"type":"string","description":"Signal key in CAN_ID_HEX.SignalName[.SourceId] format."},"alias":{"type":"string","minLength":1,"description":"Display alias. Pass empty string to clear."},"message_name":{"type":"string","description":"Optional. Required when the same numeric CAN ID exists in both standard and extended form; pass the DBC message name."},"channel":{"type":["integer","null"],"minimum":0,"maximum":65535,"description":"Optional. Pins the CAN channel when the same signal is watched on multiple channels."}},"required":["signal_key","alias"],"additionalProperties":false}""";
 
     private readonly IChatToolContext _context;
 
@@ -34,16 +35,24 @@ public sealed class SetSignalAliasTool : ChatToolBase
         var alias = args["alias"]?.GetValue<string>() ?? "";
         var messageName = args["message_name"]?.GetValue<string>();
         if (string.IsNullOrWhiteSpace(messageName)) messageName = null;
+        if (!SignalChannelArgs.TryReadChannelNode(args["channel"], out var channelHandle, out var channelError))
+            return Task.FromResult(new JsonObject
+            {
+                ["error"] = channelError ?? "'channel' must be an integer 0..65535",
+            }.ToJsonString());
+        var channel = channelHandle is { } handle ? new ChannelId(handle) : (ChannelId?)null;
 
         // Empty string = clear alias.
         var result = _context.SetSignalAlias(
-            signalKey, string.IsNullOrEmpty(alias) ? null : alias, messageName);
+            signalKey, string.IsNullOrEmpty(alias) ? null : alias, messageName, channel);
 
         var root = new JsonObject
         {
             ["signal_key"] = signalKey,
             ["alias"] = alias,
         };
+        if (channelHandle is { } echoHandle)
+            root["channel"] = echoHandle;
         switch (result.Outcome)
         {
             case WatchMutationOutcome.Applied:
@@ -55,7 +64,7 @@ public sealed class SetSignalAliasTool : ChatToolBase
                     result.CandidateMessageNames
                         .Select(n => (JsonNode?)JsonValue.Create(n))
                         .ToArray());
-                root["hint"] = "pass message_name to pick one";
+                root["hint"] = "pass message_name and/or channel to pick one";
                 break;
             default:
                 root["status"] = "not_found";

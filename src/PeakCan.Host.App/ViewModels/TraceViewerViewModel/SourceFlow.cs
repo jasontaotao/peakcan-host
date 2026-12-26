@@ -562,7 +562,8 @@ public sealed partial class TraceViewerViewModel
                 if (row.SourceId is not null && source.SourceId != row.SourceId) continue;
 
                 var key = TraceChartSeries.BuildEffectiveKey(
-                    source.SourceId, row.MessageName, row.CanIdHex + "." + row.SignalName);
+                    source.SourceId, row.MessageName,
+                    row.CanIdHex + "." + row.SignalName, row.Channel);
                 var existing = ChartViewModel.Series.FirstOrDefault(s => s.EffectiveKey == key);
 
                 if (existing is null)

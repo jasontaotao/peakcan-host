@@ -19,14 +19,17 @@ public sealed class TraceInstanceFactory
     private readonly TraceInstanceHub _hub;
     private readonly TraceViewModel _primary;
     private readonly bool _primaryOnly;
+    private readonly IChannelLabelResolver? _channelLabels;
 
     public TraceInstanceFactory(
-        DbcService dbc, SecOcBadgeJoiner? secOcJoiner, TraceInstanceHub hub, TraceViewModel primary)
+        DbcService dbc, SecOcBadgeJoiner? secOcJoiner, TraceInstanceHub hub, TraceViewModel primary,
+        IChannelLabelResolver? channelLabels = null)
     {
         _dbc = dbc ?? throw new ArgumentNullException(nameof(dbc));
         _hub = hub ?? throw new ArgumentNullException(nameof(hub));
         _primary = primary ?? throw new ArgumentNullException(nameof(primary));
         _secOcJoiner = secOcJoiner;
+        _channelLabels = channelLabels;
     }
 
     /// <summary>退化构造：只服务主实例，申请第二个实例直接抛错。</summary>
@@ -62,7 +65,7 @@ public sealed class TraceInstanceFactory
                 $"instance '{instanceId}' requested from a primary-only trace factory; " +
                 "多实例要求注入完整的 TraceInstanceFactory（子 spec §3.2）");
 
-        var vm = new TraceViewModel(_dbc);
+        var vm = new TraceViewModel(_dbc, _channelLabels);
         // 主实例在 DI 工厂里赋 resolver；新实例若漏这一步，整表显示「离线不验」。
         if (_secOcJoiner is not null) vm.SecOcBadgeResolver = _secOcJoiner.Join;
         _hub.Register(vm);

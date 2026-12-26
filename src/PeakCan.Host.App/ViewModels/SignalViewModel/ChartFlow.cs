@@ -57,7 +57,8 @@ public sealed partial class SignalViewModel
             if (!entry.IsSelected)
             {
                 entry.IsSelected = true;
-                _chartVm.AddSignal($"{entry.Message}.{entry.Signal}", entry.Signal);
+                _chartVm.AddSignal(entry.Key,
+                    SignalLabelFormatter.Format(entry.Signal, _channelLabels.Resolve(entry.Channel)));
             }
         }
     }

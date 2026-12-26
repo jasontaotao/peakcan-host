@@ -3,6 +3,7 @@ using System.Windows.Controls;
 using System.Windows.Threading;
 using FluentAssertions;
 using PeakCan.Host.App.Tests.Collections;
+using PeakCan.Host.App.Tests.TestKit;
 using PeakCan.Host.App.ViewModels;
 using PeakCan.Host.App.Views;
 using PeakCan.HIL.Core;
@@ -115,7 +116,7 @@ public sealed class SignalDataViewSelectionSyncTests
             var (window, grid, _) = Host(vm);
 
             // 模拟定位器：只写 VM，不碰视图
-            vm.SelectSignalByKey("M1", "Rpm").Should().BeTrue();
+            vm.SelectSignalByKey(TestSignalKeys.Key("M1", "Rpm")).Should().BeTrue();
             Pump();
 
             grid.SelectedItem.Should().BeOfType<SignalEntry>()
@@ -140,7 +141,7 @@ public sealed class SignalDataViewSelectionSyncTests
 
             var (window, grid, _) = Host(vm);
 
-            vm.SelectSignalByKey("M1", "Speed").Should().BeTrue();
+            vm.SelectSignalByKey(TestSignalKeys.Key("M1", "Speed")).Should().BeTrue();
             Pump();
             grid.SelectedItem.Should().BeOfType<SignalEntry>()
                 .Which.Signal.Should().Be("Speed");
@@ -149,7 +150,7 @@ public sealed class SignalDataViewSelectionSyncTests
             vm.SearchText = "Rpm";
             Pump();
 
-            vm.SelectedSignalKey.Should().Be(("M1", "Speed"),
+            vm.SelectedSignalKey.Should().Be(TestSignalKeys.Key("M1", "Speed"),
                 $"行被过滤是行级失败，不是用户取消选中——键必须保留 " +
                 "行被过滤是行级失败，不是用户取消选中——键必须保留");
 

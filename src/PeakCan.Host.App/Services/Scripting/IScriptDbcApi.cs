@@ -24,6 +24,6 @@ public interface IScriptDbcApi
     /// <see cref="CancellationToken.None"/> (default) for no cancel.</param>
     Task<object> Load(string path, CancellationToken ct = default);
     object? Decode(CanFrame frame);
-    object? GetSignal(string messageName, string signalName);
+    object? GetSignal(string messageName, string signalName, object? channel = null);
     object[] GetMessages();
 }

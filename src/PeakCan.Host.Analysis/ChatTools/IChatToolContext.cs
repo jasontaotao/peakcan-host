@@ -1,3 +1,4 @@
+using PeakCan.HIL.Core;
 using PeakCan.Host.Analysis.ViewModels;
 using PeakCan.HIL.Core.Dbc;
 using PeakCan.Host.Core.Replay;
@@ -75,7 +76,8 @@ public interface IChatToolContext
     /// omitted and the key hits more than one row, nothing is removed and
     /// <see cref="WatchMutationOutcome.Ambiguous"/> is returned. VM marshals
     /// to UI thread and re-runs RefreshAtAnchor for remaining rows.</summary>
-    WatchMutationResult RemoveWatchedSignal(string signalKey, string? messageName = null);
+    WatchMutationResult RemoveWatchedSignal(
+        string signalKey, string? messageName = null, ChannelId? channel = null);
 
     /// <summary>Recompute every watch row's green-anchor value at
     /// <paramref name="timestampSeconds"/>. Idempotent (passing the current
@@ -119,7 +121,8 @@ public interface IChatToolContext
     /// <summary>Sets a display alias for a watched signal. Pass null to
     /// clear. Same standard/extended disambiguation contract as
     /// <see cref="RemoveWatchedSignal"/>: an ambiguous key touches nothing.</summary>
-    WatchMutationResult SetSignalAlias(string signalKey, string? alias, string? messageName = null);
+    WatchMutationResult SetSignalAlias(
+        string signalKey, string? alias, string? messageName = null, ChannelId? channel = null);
 
     /// <summary>Read-only view of all signal groups.</summary>
     IReadOnlyList<WatchedSignalGroup> SignalGroups { get; }

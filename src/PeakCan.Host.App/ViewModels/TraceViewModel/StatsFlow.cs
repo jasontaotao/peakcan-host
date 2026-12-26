@@ -61,6 +61,8 @@ public sealed partial class TraceViewModel
             {
                 IdHex = s.IdHex,
                 IsExtended = s.IsExtended,
+                ChannelHandle = s.ChannelHandle,
+                ChannelLabel = s.ChannelLabel,
                 DbcName = dbcName,
                 Count = s.Count,
                 Percent = s.Percent,
@@ -76,7 +78,8 @@ public sealed partial class TraceViewModel
             // 只比 IdHex 会把标准 0x100 与扩展 0x100 当成同一行：两者换位时
             // 走原地更新，计数被写到另一格式的行上，DbcName 却保持原样。
             if (!string.Equals(StatsRows[i].IdHex, stats[i].IdHex, StringComparison.Ordinal)
-                || StatsRows[i].IsExtended != stats[i].IsExtended)
+                || StatsRows[i].IsExtended != stats[i].IsExtended
+                || StatsRows[i].ChannelHandle != stats[i].ChannelHandle)
                 return false;
         }
         return true;
@@ -119,5 +122,6 @@ public sealed partial class TraceViewModel
         DbcMessageName = "";
         ExcludeMatch = false;
         IdListText = row.IdHex; // 触发 OnIdListTextChanged → TryRebuildSpec
+        ChannelFilter = new ChannelId(row.ChannelHandle); // 同时按 ID 与通道过滤
     }
 }

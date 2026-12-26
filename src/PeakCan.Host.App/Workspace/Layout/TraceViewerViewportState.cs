@@ -1,5 +1,7 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.Text.Json.Nodes;
+using PeakCan.HIL.Core;
 
 namespace PeakCan.Host.App.Workspace.Layout;
 
@@ -9,11 +11,13 @@ namespace PeakCan.Host.App.Workspace.Layout;
 /// 一旦写入文档，下次启动就无法关联回源。
 /// </summary>
 public sealed record TraceViewerPlottedSeriesKey(
-    string PersistedSourceId, string MessageName, string CanIdHex, string SignalName)
+    string PersistedSourceId, string MessageName, string CanIdHex, string SignalName,
+    ChannelId? Channel = null)
 {
-    /// <summary>四元组的规范串（用单元分隔符 \u001f 连接），仅用于字典/集合比较。</summary>
+    /// <summary>稳定身份的规范串（用单元分隔符 \u001f 连接），仅用于字典/集合比较。</summary>
     public string StableKey => string.Join('\u001f',
-        PersistedSourceId, MessageName, CanIdHex, SignalName);
+        PersistedSourceId, MessageName, CanIdHex, SignalName,
+        Channel is { } channel ? channel.Handle.ToString(CultureInfo.InvariantCulture) : "");
 }
 
 /// <summary>单个 series 的已保存 viewport：X 轴范围与 focus/collapse 标志。</summary>
@@ -306,13 +310,14 @@ public sealed record TraceViewerViewportState(
             || !TryReadString(obj, "canIdHex", out var canIdHex)
             || !IsValidCanIdHex(canIdHex)
             || !TryReadString(obj, "signalName", out var signalName)
-            || signalName.Length == 0)
+            || signalName.Length == 0
+            || !TryReadOptionalChannel(obj, out var channel))
         {
             return false;
         }
 
         key = new TraceViewerPlottedSeriesKey(
-            persistedSourceId, messageName, canIdHex, signalName);
+            persistedSourceId, messageName, canIdHex, signalName, channel);
         return true;
     }
 
@@ -339,6 +344,22 @@ public sealed record TraceViewerViewportState(
 
     private static TraceViewerPlottedSeriesKey? ReadKeyOrNull(JsonNode? node)
         => TryReadKey(node, out var key) ? key : null;
+
+    /// <summary>可选 <c>channel</c>：缺省/null = 旧布局（聚合）；存在时必须为 0..65535。</summary>
+    private static bool TryReadOptionalChannel(JsonObject obj, out ChannelId? channel)
+    {
+        channel = null;
+        if (!obj.TryGetPropertyValue("channel", out var node) || node is null)
+            return true;
+        if (node is not JsonValue value
+            || !value.TryGetValue<int>(out var handle)
+            || handle is < 0 or > 65535)
+        {
+            return false;
+        }
+        channel = new ChannelId((ushort)handle);
+        return true;
+    }
 
     private static bool TryReadString(JsonObject obj, string name, out string value)
     {
@@ -406,5 +427,9 @@ public sealed record TraceViewerViewportState(
         target["messageName"] = key.MessageName;
         target["canIdHex"] = key.CanIdHex;
         target["signalName"] = key.SignalName;
+        if (key.Channel is { } channel)
+            target["channel"] = (int)channel.Handle;
+        else
+            target.Remove("channel");
     }
 }

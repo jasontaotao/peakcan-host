@@ -191,4 +191,29 @@ public class GetAnchorInfoDualFormatTests
         sig["key"]!.GetValue<string>().Should().Be("0x100.Foo");
         sig["message_name"]!.GetValue<string>().Should().Be("ExtMsg");
     }
+
+    private static readonly int[] TwoChannelHandles = { 0x51, 0x52 };
+    private static readonly string[] TwoChannelLabels = { "ch81", "ch82" };
+
+    [Fact]
+    public async Task Emits_Channel_Identity_For_PerChannel_Rows()
+    {
+        var ctx = new FakeChatToolContext { CurrentDbc = ChatToolTestDbc.BuildBmsStatusDbc() };
+        ctx.WatchedSignals.Add(new WatchedSignalRow(
+            "0x182", "BMS_Status", "BmsFaultState", "", null,
+            channelId: new PeakCan.HIL.Core.ChannelId(0x51)));
+        ctx.WatchedSignals.Add(new WatchedSignalRow(
+            "0x182", "BMS_Status", "BmsFaultState", "", null,
+            channelId: new PeakCan.HIL.Core.ChannelId(0x52)));
+        var tool = new GetAnchorInfoTool(ctx, NullLogger<GetAnchorInfoTool>.Instance);
+
+        var result = await tool.ExecuteAsync("{}", CancellationToken.None);
+
+        var signals = JsonNode.Parse(result)!["signals"]!.AsArray();
+        signals.Should().HaveCount(2);
+        signals.Select(s => s!["channel"]!.GetValue<int>())
+            .Should().BeEquivalentTo(TwoChannelHandles);
+        signals.Select(s => s!["channel_label"]!.GetValue<string>())
+            .Should().BeEquivalentTo(TwoChannelLabels);
+    }
 }

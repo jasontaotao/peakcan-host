@@ -5,6 +5,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using Microsoft.Extensions.Logging;
 using PeakCan.Host.App.ViewModels;
 using PeakCan.Host.App.Workspace.Recovery;
+using PeakCan.HIL.Core;
 using PeakCan.Host.Core.Replay;
 using PeakCan.Host.Core.Services;
 using ScottPlot;
@@ -158,6 +159,7 @@ public sealed partial class TraceSessionService : ObservableObject, ITraceSessio
                 CanIdHex = r.CanIdHex, MessageName = r.MessageName, SignalName = r.SignalName,
                 Unit = r.Unit, SourceId = r.SourceId, Alias = r.Alias,
                 Kind = r.IsMessage ? BundleWatchedSignalDto.KindMessage : null,
+                Channel = r.Channel?.Handle,
             }).ToList();
         dto.Groups = SignalGroups
             .Select(g => new BundleGroupDto
@@ -275,7 +277,8 @@ public sealed partial class TraceSessionService : ObservableObject, ITraceSessio
             {
                 var row = new WatchedSignalRow(
                     w.CanIdHex, w.MessageName, w.SignalName, w.Unit, w.SourceId,
-                    kind: ParseWatchRowKind(w.Kind));
+                    kind: ParseWatchRowKind(w.Kind),
+                    channelId: w.Channel is { } h ? new ChannelId((ushort)h) : (ChannelId?)null);
                 if (!string.IsNullOrEmpty(w.Alias))
                     row.Alias = w.Alias;
                 WatchedSignals.Add(row);
@@ -387,7 +390,8 @@ public sealed partial class TraceSessionService : ObservableObject, ITraceSessio
             {
                 var row = new WatchedSignalRow(
                     w.CanIdHex, w.MessageName, w.SignalName, w.Unit, w.SourceId,
-                    kind: ParseWatchRowKind(w.Kind))
+                    kind: ParseWatchRowKind(w.Kind),
+                    channelId: w.Channel is { } h ? new ChannelId((ushort)h) : (ChannelId?)null)
                 { Alias = w.Alias };
                 staging.WatchedSignals.Add(row);
             }

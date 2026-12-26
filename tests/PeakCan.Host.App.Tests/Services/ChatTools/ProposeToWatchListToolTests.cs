@@ -2,6 +2,8 @@ using System.Text.Json.Nodes;
 using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using PeakCan.Host.App.Services.ChatTools;
+using PeakCan.HIL.Core;
+using PeakCan.Host.Core.Replay;
 
 namespace PeakCan.Host.App.Tests.Services.ChatTools;
 
@@ -177,6 +179,29 @@ public class ProposeToWatchListDualFormatTests
         var json = JsonNode.Parse(result)!.AsObject();
         json["added_count"]!.GetValue<int>().Should().Be(0);
         json["skipped"]!.AsArray()[0]!["reason"]!.GetValue<string>().Should().Be("already in watch list");
+    }
+
+    [Fact]
+    public async Task Splits_MultiChannel_Signal_Into_PerChannel_Rows()
+    {
+        var ctx = new FakeChatToolContext { CurrentDbc = ChatToolTestDbc.BuildBmsStatusDbc() };
+        ctx.TraceInfoValue = new TraceInfo(2, 1, true, null, 0, null,
+            new[] { new TraceSourceInfo("src1", "Test", "test.asc", 2, null) });
+        ctx.LoadedSourceIds.Add("src1");
+        ctx.FramesBySource["src1"] = new List<ReplayFrame>
+        {
+            new(1.0, 0x182, 8, new byte[8], FrameFlags.None, Channel: 0x51),
+            new(2.0, 0x182, 8, new byte[8], FrameFlags.None, Channel: 0x52),
+        };
+        var tool = new ProposeToWatchListTool(ctx, NullLogger<ProposeToWatchListTool>.Instance);
+
+        var result = await tool.ExecuteAsync(
+            """{"signal_keys":["0x182.BmsFaultState"]}""", CancellationToken.None);
+
+        JsonNode.Parse(result)!["added_count"]!.GetValue<int>().Should().Be(2);
+        ctx.AddedRows.Should().HaveCount(2);
+        ctx.AddedRows.Select(r => r.Channel).Should().BeEquivalentTo(
+            new ChannelId?[] { new ChannelId(0x51), new ChannelId(0x52) });
     }
 }
 

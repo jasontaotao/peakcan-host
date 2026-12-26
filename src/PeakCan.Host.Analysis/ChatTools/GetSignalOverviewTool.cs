@@ -19,14 +19,14 @@ namespace PeakCan.Host.Analysis.ChatTools;
 public sealed class GetSignalOverviewTool : ChatToolBase
 {
     private const string DefinitionSchema =
-        """{"type":"object","properties":{"signal_keys":{"type":"array","items":{"type":"string","pattern":"^0x[0-9A-Fa-f]+\\.[A-Za-z0-9_]+(\\.[A-Za-z0-9_-]+)?$"},"minItems":1,"maxItems":8,"description":"Signal keys in format CAN_ID_HEX.SignalName[.SourceId]. SourceId is optional (for multi-source traces, use the key returned by get_anchor_info or search_signals). Use search_signals to discover keys."},"message_names":{"type":"array","items":{"type":"string"},"description":"Optional, parallel to signal_keys. Required when the same numeric CAN ID exists in both standard and extended form (e.g. standard 0x100 and extended 0x80000100): pass the DBC message name of the intended message. Entries may be null for keys that need no disambiguation."}},"required":["signal_keys"],"additionalProperties":false}""";
+        """{"type":"object","properties":{"signal_keys":{"type":"array","items":{"type":"string","pattern":"^0x[0-9A-Fa-f]+\\.[A-Za-z0-9_]+(\\.[A-Za-z0-9_-]+)?$"},"minItems":1,"maxItems":8,"description":"Signal keys in format CAN_ID_HEX.SignalName[.SourceId]. SourceId is optional (for multi-source traces, use the key returned by get_anchor_info or search_signals). Use search_signals to discover keys."},"message_names":{"type":"array","items":{"type":"string"},"description":"Optional, parallel to signal_keys. Required when the same numeric CAN ID exists in both standard and extended form (e.g. standard 0x100 and extended 0x80000100): pass the DBC message name of the intended message. Entries may be null for keys that need no disambiguation."},"channels":{"type":"array","items":{"type":["integer","null"],"minimum":0,"maximum":65535},"description":"Optional, parallel to signal_keys. Pins the CAN channel for a key; entries may be null. If omitted and the matched frames span multiple channels, that key returns an error."}},"required":["signal_keys"],"additionalProperties":false}""";
 
     private readonly IChatToolContext _context;
 
     public GetSignalOverviewTool(IChatToolContext context, ILogger<GetSignalOverviewTool> logger)
         : base(
             "get_signal_overview",
-            "Get lifecycle statistics for signals over the entire trace. Returns min/max with timestamps, trend, transition count, and detected events. Use BEFORE search_signal_trace to identify WHERE to zoom in.",
+            "Get lifecycle statistics for signals over the entire trace. Returns min/max with timestamps, trend, transition count, and detected events. Use BEFORE search_signal_trace to identify WHERE to zoom in. Pass the optional channels array (parallel to signal_keys) to pin a CAN channel; without it, a key whose matched frames span multiple channels returns an error instead of mixing channels.",
             DefinitionSchema,
             logger)
     {
@@ -43,6 +43,11 @@ public sealed class GetSignalOverviewTool : ChatToolBase
         var keys = ParseSignalRefs(args);
         if (keys.Count == 0)
             return Task.FromResult("""{"error":"missing or invalid 'signal_keys'"}""");
+        if (!SignalChannelArgs.TryReadChannels(args, keys.Count, out var channelPins, out var channelError))
+            return Task.FromResult(new JsonObject
+            {
+                ["error"] = channelError ?? "'channels' must be an array of integers 0..65535 no longer than signal_keys",
+            }.ToJsonString());
 
         // Get all frames across all sources.
         var traceInfo = _context.GetTraceInfo();
@@ -57,15 +62,21 @@ public sealed class GetSignalOverviewTool : ChatToolBase
         double tMax = allFrames[^1].Timestamp;
 
         var signals = new JsonArray();
-        foreach (var key in keys)
+        for (var i = 0; i < keys.Count; i++)
         {
+            var key = keys[i];
             if (!TryResolveSignal(dbc, key, out var msg, out var sig, out var canId, out var error))
             {
                 signals.Add(new JsonObject { ["key"] = key.Key, ["error"] = error });
                 continue;
             }
 
-            var decoded = DecodeSignalFrames(allFrames, canId, sig, ct);
+            if (!TryDecodeSignalFrames(allFrames, canId, sig, channelPins[i], ct,
+                                       out var decoded, out var decodeError))
+            {
+                signals.Add(new JsonObject { ["key"] = key.Key, ["error"] = decodeError });
+                continue;
+            }
             if (decoded.Count == 0)
             {
                 signals.Add(new JsonObject { ["key"] = key.Key, ["error"] = "no frames for this signal" });
@@ -76,6 +87,7 @@ public sealed class GetSignalOverviewTool : ChatToolBase
             stats["key"] = key.Key;
             stats["unit"] = sig.Unit;
             stats["total_frames"] = decoded.Count;
+            stats["channel"] = channelPins[i] is { } pin ? JsonValue.Create(pin) : null;
             signals.Add(stats);
         }
 
@@ -124,6 +136,42 @@ public sealed class GetSignalOverviewTool : ChatToolBase
             result.Add((f.Timestamp, v));
         }
         return result;
+    }
+
+    /// <summary>
+    /// 带通道 pin 的解码：pin 有值只取该通道帧；无 pin 且匹配帧跨多通道时返回
+    /// per-key 错误（与 SampleSignalsAtTool 的 channel_ambiguous 文案一致），不混合。
+    /// </summary>
+    internal static bool TryDecodeSignalFrames(
+        IReadOnlyList<ReplayFrame> frames, uint canId, Signal sig,
+        ushort? channelPin, CancellationToken ct,
+        out List<(double T, double V)> decoded, out string? error)
+    {
+        error = null;
+        var matched = new List<ReplayFrame>();
+        var channels = new SortedSet<ushort>();
+        foreach (var f in frames)
+        {
+            if (!MatchesSignalFrame(f, canId)) continue;
+            matched.Add(f);
+            channels.Add(f.Channel);
+        }
+
+        if (channelPin is ushort pin)
+        {
+            matched = matched.Where(f => f.Channel == pin).ToList();
+        }
+        else if (channels.Count > 1)
+        {
+            error = $"ambiguous channels: {string.Join(", ", channels)}; pass channels to pin one";
+            decoded = new List<(double T, double V)>();
+            return false;
+        }
+
+        decoded = new List<(double T, double V)>(matched.Count);
+        foreach (var f in matched)
+            decoded.Add((f.Timestamp, SignalDecoder.Decode(f.Data, sig)));
+        return true;
     }
 
     internal static JsonObject ComputeStatistics(List<(double T, double V)> decoded)

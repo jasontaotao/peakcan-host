@@ -4,6 +4,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using PeakCan.Host.App.Services;
 using PeakCan.Host.App.Tests.Collections;
 using PeakCan.Host.App.ViewModels;
+using PeakCan.HIL.Core;
 using PeakCan.HIL.Core.Dbc;
 using Xunit;
 using DbcValueType = PeakCan.HIL.Core.Dbc.ValueType;
@@ -46,12 +47,26 @@ public class DbcLayoutViewModelTests
         svc.GetType().GetEvent(nameof(DbcService.DbcLoaded))!.RaiseMethod(svc, doc);
     }
 
-    private static DbcViewModel NewVm(out DbcService svc, LiveFrameSlot? liveSlot = null)
+    private static readonly ChannelId DefaultChannel = new(0x51);
+
+    private static ConnectedChannelsSource NewChannels(params (ushort Handle, string Name)[] items)
+    {
+        var source = new ConnectedChannelsSource();
+        source.Publish(items
+            .Select(i => new HilViewModel.ConnectedChannel(i.Handle, BaudRate.Can1Mbps, false, i.Name))
+            .ToList());
+        return source;
+    }
+
+    private static DbcViewModel NewVm(
+        out DbcService svc, LiveFrameSlot? liveSlot = null, IConnectedChannelsSource? channels = null)
     {
         svc = new DbcService(NullLogger<DbcService>.Instance);
+        channels ??= NewChannels((0x51, "USB1"));
         return new DbcViewModel(
             svc, new SignalViewModel(), NullLogger<DbcViewModel>.Instance,
-            liveSlot: liveSlot);
+            liveSlot: liveSlot, connectedChannels: channels,
+            channelLabels: new ChannelLabelResolver(channels));
     }
 
     [Fact]
@@ -301,7 +316,7 @@ public class DbcLayoutViewModelTests
         vm.SelectedMessage = vm.Messages.Single();
         vm.StopLiveTimerForTest();
 
-        slot.Publish(0x100, new byte[] { 0x05 });
+        slot.Publish(DefaultChannel, 0x100, new byte[] { 0x05 });
         vm.RefreshLiveLayoutForTest();
 
         var cells = vm.LayoutRows[0].Cells;
@@ -340,7 +355,7 @@ public class DbcLayoutViewModelTests
         vm.SelectedMessage = vm.Messages.Single();
         vm.StopLiveTimerForTest();
 
-        slot.Publish(0x100, new byte[] { 0xFF });
+        slot.Publish(DefaultChannel, 0x100, new byte[] { 0xFF });
         vm.RefreshLiveLayoutForTest();
 
         vm.VisibleSignals.Single(s => s.Name == "Low").LiveValue.Should().Be("255");
@@ -359,7 +374,7 @@ public class DbcLayoutViewModelTests
         vm.StopLiveTimerForTest();
 
         // 帧里 mux=1（Mode 低 4 位 = 1），mux=0 的 A 在本帧不生效
-        slot.Publish(0x100, new byte[] { 0x01, 0x2A, 0x63 });
+        slot.Publish(DefaultChannel, 0x100, new byte[] { 0x01, 0x2A, 0x63 });
         vm.RefreshLiveLayoutForTest();
 
         vm.VisibleSignals.Single(s => s.Name == "Mode").LiveValue.Should().Be("1");
@@ -376,7 +391,7 @@ public class DbcLayoutViewModelTests
         RaiseLoaded(svc, MuxMessage());
         vm.SelectedMessage = vm.Messages.Single();
         vm.StopLiveTimerForTest();
-        slot.Publish(0x100, new byte[] { 0x01, 0x2A, 0x63 });
+        slot.Publish(DefaultChannel, 0x100, new byte[] { 0x01, 0x2A, 0x63 });
         vm.RefreshLiveLayoutForTest();
 
         vm.SelectedMuxValue = 1;
@@ -402,7 +417,7 @@ public class DbcLayoutViewModelTests
 
         var payload = new byte[64];
         payload[63] = 0x80;
-        slot.Publish(0x100, payload);
+        slot.Publish(DefaultChannel, 0x100, payload);
         vm.RefreshLiveLayoutForTest();
 
         vm.LayoutRows.Should().HaveCount(64);
@@ -418,11 +433,11 @@ public class DbcLayoutViewModelTests
         RaiseLoaded(svc, SimpleMessage());
         vm.SelectedMessage = vm.Messages.Single();
         vm.StopLiveTimerForTest();
-        slot.Publish(0x100, new byte[] { 0xFF });
+        slot.Publish(DefaultChannel, 0x100, new byte[] { 0xFF });
 
         vm.SelectedMessage = null;
 
-        slot.TryRead(0x100, out _).Should().BeFalse("取消选中后后台不再为该消息保留载荷");
+        slot.TryRead(DefaultChannel, 0x100, out _).Should().BeFalse("取消选中后后台不再为该消息保留载荷");
     }
 
     [Fact]
@@ -433,12 +448,12 @@ public class DbcLayoutViewModelTests
         RaiseLoaded(svc, SimpleMessage());
         vm.SelectedMessage = vm.Messages.Single();
         vm.StopLiveTimerForTest();
-        slot.Publish(0x100, new byte[] { 0xFF });
+        slot.Publish(DefaultChannel, 0x100, new byte[] { 0xFF });
 
         RaiseLoaded(svc, SimpleMessage());
 
         vm.SelectedMessage.Should().BeNull();
-        slot.TryRead(0x100, out _).Should().BeFalse();
+        slot.TryRead(DefaultChannel, 0x100, out _).Should().BeFalse();
     }
 
     [Fact]
@@ -449,7 +464,7 @@ public class DbcLayoutViewModelTests
         RaiseLoaded(svc, SimpleMessage());
         vm.SelectedMessage = vm.Messages.Single();
 
-        slot.Publish(0x100, new byte[] { 0x05 });
+        slot.Publish(DefaultChannel, 0x100, new byte[] { 0x05 });
 
         // 不调用 RefreshLiveLayoutForTest：这里钉的是 33ms Timer 投递机制本身。
         var deadline = DateTime.UtcNow.AddSeconds(2);
@@ -473,7 +488,7 @@ public class DbcLayoutViewModelTests
         vm.SelectedMessage = vm.Messages.Single();
         vm.StopLiveTimerForTest();
 
-        slot.Publish(0x100, new byte[] { 0, 0, 0, 0, 0, 0x2A, 0, 0 });
+        slot.Publish(DefaultChannel, 0x100, new byte[] { 0, 0, 0, 0, 0, 0x2A, 0, 0 });
         vm.RefreshLiveLayoutForTest();
 
         vm.VisibleSignals.Single().LiveValue.Should()
@@ -487,13 +502,13 @@ public class DbcLayoutViewModelTests
         using var vm = NewVm(out var svc, slot);
         RaiseLoaded(svc, SimpleMessage());
         vm.SelectedMessage = vm.Messages.Single();
-        slot.Publish(0x100, new byte[] { 0x05 });
+        slot.Publish(DefaultChannel, 0x100, new byte[] { 0x05 });
         vm.RefreshLiveLayoutForTest();
         vm.VisibleSignals.Single().LiveValue.Should().Be("5");
 
         vm.SetLiveVisible(false);
         vm.IsLiveTicking.Should().BeFalse("切走标签页后定时器必须停止");
-        slot.Publish(0x100, new byte[] { 0x7F });
+        slot.Publish(DefaultChannel, 0x100, new byte[] { 0x7F });
         await Task.Delay(200);   // 6 个 33ms 周期，足够暴露“没停表”
 
         vm.VisibleSignals.Single().LiveValue.Should()
@@ -509,7 +524,7 @@ public class DbcLayoutViewModelTests
         vm.SelectedMessage = vm.Messages.Single();
         vm.SetLiveVisible(false);
 
-        slot.Publish(0x100, new byte[] { 0x05 });
+        slot.Publish(DefaultChannel, 0x100, new byte[] { 0x05 });
         vm.SetLiveVisible(true);
 
         vm.IsLiveTicking.Should().BeTrue("切回标签页后必须重启定时器");
@@ -552,11 +567,90 @@ public class DbcLayoutViewModelTests
         RaiseLoaded(svc, SimpleMessage());
         vm.SelectedMessage = vm.Messages.Single();
         vm.SetLiveVisible(false);
-        slot.Publish(0x100, new byte[] { 0xFF });
+        slot.Publish(DefaultChannel, 0x100, new byte[] { 0xFF });
 
         RaiseLoaded(svc, SimpleMessage());   // 隐藏状态下重载
 
-        slot.TryRead(0x100, out _).Should()
+        slot.TryRead(DefaultChannel, 0x100, out _).Should()
             .BeFalse("重载后旧文档的帧不能留给新文档同 ID 消息");
+    }
+
+    [Fact]
+    public void Live_Channel_Defaults_To_Last_Channel_That_Received_Message()
+    {
+        var slot = new LiveFrameSlot();
+        var channels = NewChannels((0x51, "USB1"), (0x52, "USB2"));
+        using var vm = NewVm(out var svc, slot, channels);
+        RaiseLoaded(svc, SimpleMessage());
+        slot.Publish(new ChannelId(0x52), 0x100, new byte[] { 0x05 });
+
+        vm.SelectedMessage = vm.Messages.Single();
+
+        vm.SelectedLiveChannel!.Channel.Should().Be(new ChannelId(0x52));
+        vm.LiveChannelChoices.Select(c => c.Label).Should().Equal("USB1", "USB2");
+    }
+
+    [Fact]
+    public void Switching_Live_Channel_Reads_That_Channels_Frame()
+    {
+        var slot = new LiveFrameSlot();
+        var channels = NewChannels((0x51, "USB1"), (0x52, "USB2"));
+        using var vm = NewVm(out var svc, slot, channels);
+        RaiseLoaded(svc, SimpleMessage());
+        vm.SelectedMessage = vm.Messages.Single();
+        vm.StopLiveTimerForTest();
+        slot.Publish(new ChannelId(0x51), 0x100, new byte[] { 0x05 });
+        slot.Publish(new ChannelId(0x52), 0x100, new byte[] { 0x2A });
+        vm.RefreshLiveLayoutForTest();
+        vm.VisibleSignals.Single().LiveValue.Should().Be("5");
+
+        vm.SelectedLiveChannel = vm.LiveChannelChoices.Single(c => c.Channel == new ChannelId(0x52));
+        slot.Publish(new ChannelId(0x52), 0x100, new byte[] { 0x2A });
+        vm.RefreshLiveLayoutForTest();
+
+        vm.VisibleSignals.Single().LiveValue.Should().Be("42");
+    }
+
+    [Fact]
+    public void Switching_To_Idle_Channel_Clears_Previous_Channel_Projection()
+    {
+        var slot = new LiveFrameSlot();
+        var channels = NewChannels((0x51, "USB1"), (0x52, "USB2"));
+        using var vm = NewVm(out var svc, slot, channels);
+        RaiseLoaded(svc, SimpleMessage());
+        vm.SelectedMessage = vm.Messages.Single();
+        vm.StopLiveTimerForTest();
+        slot.Publish(new ChannelId(0x51), 0x100, new byte[] { 0x05 });
+        vm.RefreshLiveLayoutForTest();
+        vm.VisibleSignals.Single().LiveValue.Should().Be("5");
+        vm.LayoutRows[0].Cells.Single(c => c.BitNumber == 0).IsSet.Should().BeTrue();
+
+        vm.SelectedLiveChannel = vm.LiveChannelChoices.Single(c => c.Channel == new ChannelId(0x52));
+        vm.StopLiveTimerForTest();
+        vm.RefreshLiveLayoutForTest();
+
+        vm.VisibleSignals.Single().LiveValue.Should().Be("—",
+            "切到无帧通道后不得继续显示上一通道的解码值");
+        vm.LayoutRows.SelectMany(r => r.Cells).Should().OnlyContain(c => c.IsSet == null,
+            "切到无帧通道后不得继续点亮上一通道的位图");
+    }
+
+    [Fact]
+    public void Removing_Selected_Channel_Falls_Back_Or_Shows_Hint()
+    {
+        var slot = new LiveFrameSlot();
+        var channels = NewChannels((0x51, "USB1"));
+        using var vm = NewVm(out var svc, slot, channels);
+        RaiseLoaded(svc, SimpleMessage());
+        vm.SelectedMessage = vm.Messages.Single();
+        vm.StopLiveTimerForTest();
+        vm.SelectedLiveChannel!.Channel.Should().Be(new ChannelId(0x51));
+
+        channels.Publish(Array.Empty<HilViewModel.ConnectedChannel>());
+
+        vm.LiveChannelChoices.Should().BeEmpty();
+        vm.SelectedLiveChannel.Should().BeNull();
+        vm.LiveChannelHint.Should().Be("无已连接通道");
+        slot.TryRead(new ChannelId(0x51), 0x100, out _).Should().BeFalse("无已连接通道时必须清目标");
     }
 }

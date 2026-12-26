@@ -1,5 +1,6 @@
 using ScottPlot;
 using PeakCan.Host.App.Services.Trace;
+using PeakCan.HIL.Core;
 using PeakCan.HIL.Core.Dbc;
 
 namespace PeakCan.Host.App.ViewModels;
@@ -36,7 +37,9 @@ public sealed record TraceChartSeries(
     // 再按它的 IDE 位过滤帧。
     string MessageName = "",
     // 报文接收点序列：X=每帧时间戳，Y=固定车道；不持有 Signal，不参与解码。
-    bool IsMessage = false)
+    bool IsMessage = false,
+    // 离线通道身份；null = 旧 bundle/聚合行（键格式不变）。
+    ChannelId? Channel = null)
 {
     // v3.62.0 MINOR: callback set by the View code-behind when the WpfPlot
     // control is materialized. The VM calls RefreshCallback?.Invoke() to
@@ -56,17 +59,20 @@ public sealed record TraceChartSeries(
     /// </para>
     /// </summary>
     public string EffectiveKey =>
-        BuildEffectiveKey(SourceId, MessageName, SignalKey);
+        BuildEffectiveKey(SourceId, MessageName, SignalKey, Channel);
 
     /// <summary>
     /// <see cref="EffectiveKey"/> 的统一构造入口。填充引擎在 series 构造前
     /// 就要用同一个键，不能依赖实例属性。
     /// </summary>
-    public static string BuildEffectiveKey(string sourceId, string messageName, string signalKey)
+    public static string BuildEffectiveKey(
+        string sourceId, string messageName, string signalKey, ChannelId? channel = null)
     {
-        var sb = new System.Text.StringBuilder(signalKey.Length + sourceId.Length + messageName.Length + 2);
+        var sb = new System.Text.StringBuilder(
+            signalKey.Length + sourceId.Length + messageName.Length + 8);
         if (!string.IsNullOrEmpty(sourceId)) sb.Append(sourceId).Append('.');
         if (!string.IsNullOrEmpty(messageName)) sb.Append(messageName).Append('|');
+        if (channel is { } c) sb.Append(c.ToString()).Append('#');
         sb.Append(signalKey);
         return sb.ToString();
     }

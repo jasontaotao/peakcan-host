@@ -60,6 +60,7 @@ public static class TraceBundleReferenceMigration
                 SourceId = row.SourceId is null ? null : MigrateId(row.SourceId, nullWhenMissing: false),
                 Alias = row.Alias,
                 Kind = row.Kind,
+                Channel = row.Channel,
             });
         }
 

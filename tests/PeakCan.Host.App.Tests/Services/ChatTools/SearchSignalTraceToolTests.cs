@@ -30,7 +30,7 @@ public class SearchSignalTraceToolTests
             var data = new byte[8];
             data[0] = (byte)((raw & 0xF) << 4);
             data[1] = (byte)((raw >> 4) & 0xFF);
-            ctx.Frames.Add(new ReplayFrame(i * 2.0, 0x182, 8, data, FrameFlags.None));
+            ctx.Frames.Add(new ReplayFrame(i * 2.0, 0x182, 8, data, FrameFlags.None, Channel: 0x51));
         }
         return ctx;
     }
@@ -115,5 +115,36 @@ public class SearchSignalTraceToolTests
             """{"signal_keys":["0x182.BatteryVoltage"],"t_start":0,"t_end":10}""",
             CancellationToken.None);
         JsonNode.Parse(result)!["error"]!.GetValue<string>().Should().Be("no trace loaded");
+    }
+
+    [Fact]
+    public async Task MultiChannel_Without_Channels_Returns_Ambiguous_Error()
+    {
+        var ctx = MakeContextWithFrames();
+        ctx.Frames.Add(new ReplayFrame(0.0, 0x182, 8, new byte[8], FrameFlags.None, Channel: 0x52));
+        var tool = new SearchSignalTraceTool(ctx, NullLogger<SearchSignalTraceTool>.Instance);
+
+        var result = await tool.ExecuteAsync(
+            """{"signal_keys":["0x182.BatteryVoltage"],"t_start":0,"t_end":10}""", CancellationToken.None);
+
+        JsonNode.Parse(result)!["signals"]!.AsArray()[0]!["error"]!.GetValue<string>()
+            .Should().Contain("ambiguous channels");
+    }
+
+    [Fact]
+    public async Task MultiChannel_With_Channels_Pins_Channel()
+    {
+        var ctx = MakeContextWithFrames();
+        ctx.Frames.Add(new ReplayFrame(0.0, 0x182, 8, new byte[8], FrameFlags.None, Channel: 0x52));
+        var tool = new SearchSignalTraceTool(ctx, NullLogger<SearchSignalTraceTool>.Instance);
+
+        var result = await tool.ExecuteAsync(
+            """{"signal_keys":["0x182.BatteryVoltage"],"channels":[81],"t_start":0,"t_end":10}""",
+            CancellationToken.None);
+
+        var item = JsonNode.Parse(result)!["signals"]!.AsArray()[0]!;
+        item["error"].Should().BeNull();
+        item["channel"]!.GetValue<int>().Should().Be(0x51);
+        item["samples"]!.AsArray().Should().HaveCount(5);
     }
 }

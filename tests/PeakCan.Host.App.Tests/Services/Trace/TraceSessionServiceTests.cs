@@ -7,6 +7,7 @@ using ScottPlot;
 using PeakCan.Host.App.Services;
 using PeakCan.Host.App.Services.Trace;
 using PeakCan.Host.App.ViewModels;
+using PeakCan.HIL.Core;
 using PeakCan.Host.Core.Replay;
 using PeakCan.Host.Core.Services;
 using Xunit;
@@ -736,6 +737,89 @@ public sealed class TraceSessionServiceTests : IDisposable
         registry.Sources.Returns(new List<TraceSource> { MakeSource("s1", "traceA", realPath) });
 
         sut.HasContent.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task BuildSnapshot_Persists_Watch_Channel()
+    {
+        var registry = Substitute.For<ITraceSessionRegistry>();
+        registry.Sources.Returns(new List<TraceSource>());
+        var (library, _) = NewLibrary();
+        var sut = MakeService(registry, library);
+        sut.WatchedSignals.Add(new WatchedSignalRow(
+            "0x100", "MsgA", "SigA", "rpm", "s1", channelId: new ChannelId(0x51)));
+
+        var dto = sut.BuildSnapshot();
+
+        dto.WatchedSignals.Should().ContainSingle();
+        dto.WatchedSignals[0].Channel.Should().Be(0x51);
+    }
+
+    [Fact]
+    public async Task OpenSessionAsync_Restores_Watch_Channel_And_Old_Bundle_Null()
+    {
+        var realPath = NewTempFile("traceA.asc");
+        File.WriteAllText(realPath, "frames");
+        var (library, bundlePath) = NewLibrary();
+        var registry = Substitute.For<ITraceSessionRegistry>();
+        registry.Sources.Returns(new List<TraceSource>());
+        registry.LoadAsync(realPath).Returns(MakeSource("s1", "traceA", realPath));
+
+        library.Save(new TraceSessionBundleDto
+        {
+            Version = 1,
+            Schema = "tmtrace/v1",
+            Sources = new List<BundleSourceDto>
+            {
+                new() { SourceId = "old1", DisplayName = "traceA", Path = realPath },
+            },
+            WatchedSignals = new List<BundleWatchedSignalDto>
+            {
+                new() { CanIdHex = "0x100", MessageName = "MsgA", SignalName = "SigA", Channel = 0x51 },
+                new() { CanIdHex = "0x101", MessageName = "MsgB", SignalName = "SigB" },
+            },
+        });
+        var sut = MakeService(registry, library);
+
+        await sut.OpenSessionAsync(bundlePath);
+
+        sut.WatchedSignals.Should().HaveCount(2);
+        sut.WatchedSignals[0].Channel.Should().Be(new ChannelId(0x51));
+        sut.WatchedSignals[0].ChannelLabel.Should().Be("ch81");
+        sut.WatchedSignals[1].Channel.Should().BeNull("旧 bundle 无 channel 字段 → 聚合");
+        sut.WatchedSignals[1].ChannelLabel.Should().Be("全部通道");
+    }
+
+    [Fact]
+    public async Task OpenSessionAsync_Distinguishes_Ch0_From_Missing_Channel()
+    {
+        var realPath = NewTempFile("traceA.asc");
+        File.WriteAllText(realPath, "frames");
+        var (library, bundlePath) = NewLibrary();
+        var registry = Substitute.For<ITraceSessionRegistry>();
+        registry.Sources.Returns(new List<TraceSource>());
+        registry.LoadAsync(realPath).Returns(MakeSource("s1", "traceA", realPath));
+
+        library.Save(new TraceSessionBundleDto
+        {
+            Version = 1,
+            Schema = "tmtrace/v1",
+            Sources = new List<BundleSourceDto>
+            {
+                new() { SourceId = "old1", DisplayName = "traceA", Path = realPath },
+            },
+            WatchedSignals = new List<BundleWatchedSignalDto>
+            {
+                new() { CanIdHex = "0x100", MessageName = "MsgA", SignalName = "SigA", Channel = 0 },
+                new() { CanIdHex = "0x100", MessageName = "MsgA", SignalName = "SigA" },
+            },
+        });
+        var sut = MakeService(registry, library);
+
+        await sut.OpenSessionAsync(bundlePath);
+
+        sut.WatchedSignals[0].Channel.Should().Be(ChannelId.None, "ch0 是合法通道");
+        sut.WatchedSignals[1].Channel.Should().BeNull("缺失 channel 才是聚合态");
     }
 
     /// <summary>

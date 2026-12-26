@@ -186,7 +186,7 @@ public sealed partial class DbcDecodeBackgroundService : BackgroundService, IFra
                     _signalVm.ApplyFrame(frame, msg);
 
                     // 二期：只缓存当前选中消息的原始载荷（单槽，非选中消息零拷贝）。
-                    _liveSlot.Publish(msg.Id, frame.Data.Span);
+                    _liveSlot.Publish(frame.Channel, msg.Id, frame.Data.Span);
 
                     // v1.2.11 PATCH Item 2 fan-out: if a TraceEntry is
                     // awaiting DBC decode for this frame, fill its Decoded

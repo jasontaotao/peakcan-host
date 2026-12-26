@@ -111,7 +111,7 @@ public sealed partial class TraceViewModel
         {
             // Track per-message-ID counts (before any display filtering).
             TotalFrameCount++;
-            var statKey = (f.Id.Raw, f.Id.IsExtended);
+            var statKey = (f.Channel.Handle, f.Id.Raw, f.Id.IsExtended);
             _messageCounts[statKey] = _messageCounts.GetValueOrDefault(statKey) + 1;
 
             // v0.9.2: pause still tracks counts but skips display.

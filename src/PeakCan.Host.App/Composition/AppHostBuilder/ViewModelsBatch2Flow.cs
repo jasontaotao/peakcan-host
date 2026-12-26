@@ -251,7 +251,9 @@ public partial class AppHostBuilder
         // null → 全"离线不验"，零回归；joiner 单例在 AppHostBuilder 注册）。
         services.AddSingleton(sp =>
         {
-            var vm = new TraceViewModel(sp.GetRequiredService<DbcService>());
+            var vm = new TraceViewModel(
+                sp.GetRequiredService<DbcService>(),
+                sp.GetRequiredService<PeakCan.Host.App.Services.IChannelLabelResolver>());
             if (sp.GetService<SecOcBadgeJoiner>() is { } joiner)
                 vm.SecOcBadgeResolver = joiner.Join;
             // 2c：主实例必须进扇出中枢，否则它一个帧都收不到（TraceService 只认 hub）。
@@ -267,7 +269,8 @@ public partial class AppHostBuilder
             sp.GetRequiredService<DbcService>(),
             sp.GetService<SecOcBadgeJoiner>(),
             sp.GetRequiredService<PeakCan.Host.App.Services.Trace.TraceInstanceHub>(),
-            sp.GetRequiredService<TraceViewModel>()));
+            sp.GetRequiredService<TraceViewModel>(),
+            sp.GetRequiredService<PeakCan.Host.App.Services.IChannelLabelResolver>()));
         services.AddSingleton<DbcViewModel>();
         // 二期：33ms 实时刷新 Timer 持有在 VM 内，注册为 hosted service 让宿主退出时 Dispose。
         services.AddHostedService(sp => sp.GetRequiredService<DbcViewModel>());

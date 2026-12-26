@@ -125,6 +125,7 @@ public sealed partial class TraceViewerViewModel
         if (series is null) return null;
         return WatchedSignals.FirstOrDefault(row =>
             !row.IsPlaceholder
+            && row.Channel == series.Channel
             && KeysMatch(series.SignalKey, row.SignalKey)
             && (string.IsNullOrEmpty(series.MessageName)
                 || string.Equals(row.MessageName, series.MessageName, StringComparison.Ordinal)));
@@ -198,7 +199,8 @@ public sealed partial class TraceViewerViewModel
 
         return frames
             .Where(f => (f.Id & 0x7FFFFFFFu) == maskedId
-                        && (isExtended is null || f.IsExtended == isExtended))
+                        && (isExtended is null || f.IsExtended == isExtended)
+                        && (row.Channel is not { } channel || f.Channel == channel.Handle))
             .ToList();
     }
 
@@ -250,6 +252,7 @@ public sealed partial class TraceViewerViewModel
         var bestNonNaN = -1;
         foreach (var s in ChartViewModel.Series)
         {
+            if (s.Channel != row.Channel) continue;
             // 标准/扩展同数值同名信号的 SignalKey 相同，必须用报文名区分。
             if (!string.IsNullOrEmpty(row.MessageName)
                 && !string.Equals(s.MessageName, row.MessageName, StringComparison.Ordinal))

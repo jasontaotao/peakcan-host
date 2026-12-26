@@ -1,7 +1,9 @@
 using FluentAssertions;
 using OxyPlot.Series;
+using PeakCan.Host.App.Services;
 using PeakCan.Host.App.ViewModels;
 using PeakCan.Host.App.Tests.Collections;
+using PeakCan.Host.App.Tests.TestKit;
 using PeakCan.HIL.Core;
 using PeakCan.HIL.Core.Dbc;
 
@@ -54,6 +56,12 @@ public class SignalViewModelTests
     /// <summary>指定接收时刻的帧（合并/图表排序类测试需要可区分的时间戳）。</summary>
     private static CanFrame FrameAt(uint id, ulong microseconds, params byte[] data)
         => MakeFrame(id, data) with { Timestamp = Timestamp.FromMicroseconds(microseconds) };
+
+    private static CanFrame FrameOn(ushort channel, uint id, params byte[] data)
+        => new(new CanId(id, FrameFormat.Standard), data, FrameFlags.None,
+               new ChannelId(channel), Timestamp.FromMicroseconds(1_000_000UL));
+
+    private static SignalRowKey K(string message, string signal) => TestSignalKeys.Key(message, signal);
 
     private static Signal Sig(string name, double factor = 1.0, double offset = 0.0,
                               string unit = "", bool isMultiplexor = false, bool isMultiplexed = false,
@@ -255,7 +263,7 @@ public class SignalViewModelTests
         var chartVm = new SignalChartViewModel();
         var vm = new SignalViewModel(chartVm);
 
-        vm.OnSignalSelectionChanged("M1", "Speed", true);
+        vm.OnSignalSelectionChanged(TestSignalKeys.Key("M1", "Speed"), true);
 
         chartVm.SignalCount.Should().Be(1);
         chartVm.HasSignals.Should().BeTrue();
@@ -267,8 +275,8 @@ public class SignalViewModelTests
         var chartVm = new SignalChartViewModel();
         var vm = new SignalViewModel(chartVm);
 
-        vm.OnSignalSelectionChanged("M1", "Speed", true);
-        vm.OnSignalSelectionChanged("M1", "Speed", false);
+        vm.OnSignalSelectionChanged(TestSignalKeys.Key("M1", "Speed"), true);
+        vm.OnSignalSelectionChanged(TestSignalKeys.Key("M1", "Speed"), false);
 
         chartVm.SignalCount.Should().Be(0);
     }
@@ -278,7 +286,7 @@ public class SignalViewModelTests
     {
         var vm = new SignalViewModel();
 
-        var act = () => vm.OnSignalSelectionChanged("M1", "Speed", true);
+        var act = () => vm.OnSignalSelectionChanged(TestSignalKeys.Key("M1", "Speed"), true);
 
         act.Should().NotThrow();
     }
@@ -288,7 +296,7 @@ public class SignalViewModelTests
     {
         var chartVm = new SignalChartViewModel();
         var vm = new SignalViewModel(chartVm);
-        vm.OnSignalSelectionChanged("M1", "Speed", true);
+        vm.OnSignalSelectionChanged(TestSignalKeys.Key("M1", "Speed"), true);
 
         vm.Reset();
 
@@ -489,7 +497,7 @@ public class SignalViewModelTests
         // 图表侧 AppendSample 本身按信号覆盖，但 ApplyFrame 每帧都为全部信号
         // 构建样本列表并留着，消费落后时同样无界。缓冲阶段就应按信号合并。
         var chartVm = new SignalChartViewModel();
-        chartVm.AddSignal("M1.Speed", "Speed");
+        chartVm.AddSignal(K("M1", "Speed"), "Speed");
         using var vm = new SignalViewModel(chartVm);
         vm.Dispose(); // 立即停表，避免 timer tick 在断言前把缓冲 drain 掉
         var msg = Msg(0x100, "M1", Sig("Speed"));
@@ -540,8 +548,8 @@ public class SignalViewModelTests
         // 若不排序，先插入但后更新的信号会把图表 _t0 种到较晚时刻，给其他
         // 信号算出负的相对时间（x<0 的孤立点）。
         var chartVm = new SignalChartViewModel();
-        chartVm.AddSignal("M1.Speed", "Speed");
-        chartVm.AddSignal("M2.Rpm", "Rpm");
+        chartVm.AddSignal(K("M1", "Speed"), "Speed");
+        chartVm.AddSignal(K("M2", "Rpm"), "Rpm");
         using var vm = new SignalViewModel(chartVm);
         vm.Dispose();
 
@@ -592,7 +600,7 @@ public class SignalViewModelTests
         // drain (matching the pre-PATCH-2 contract — see
         // SignalChartViewModelTests.AppendSample_*_Drains_To_Points).
         var chartVm = new SignalChartViewModel();
-        chartVm.AddSignal("M1.Speed", "Speed");
+        chartVm.AddSignal(K("M1", "Speed"), "Speed");
         var vm = new SignalViewModel(chartVm);
         var msg = Msg(0x100, "M1", Sig("Speed"));
         var frame = MakeFrame(0x100, 0x42);
@@ -962,7 +970,7 @@ public class SignalViewModelTests
         var msg = Msg(0x100, "M1", Sig("Speed"), Sig("Rpm"));
         vm.ApplyFrame(MakeFrame(0x100, 0x01), msg); DrainPending_ForTest(vm);
 
-        vm.SelectedSignalKey = ("M1", "Speed");
+        vm.SelectedSignalKey = TestSignalKeys.Key("M1", "Speed");
 
         for (var i = 0; i < 10; i++)
         {
@@ -970,7 +978,7 @@ public class SignalViewModelTests
             DrainPending_ForTest(vm);
         }
 
-        vm.SelectedSignalKey.Should().Be(("M1", "Speed"),
+        vm.SelectedSignalKey.Should().Be(TestSignalKeys.Key("M1", "Speed"),
             "选中是逻辑行，不随行对象刷新而丢失");
         vm.Latest.Should().ContainSingle(e => e.Message == "M1" && e.Signal == "Speed");
     }
@@ -985,7 +993,7 @@ public class SignalViewModelTests
         var vm = new SignalViewModel();
         var msg = Msg(0x100, "M1", Sig("Speed"));
         vm.ApplyFrame(MakeFrame(0x100, 0x01), msg); DrainPending_ForTest(vm);
-        vm.SelectedSignalKey = ("M1", "Speed");
+        vm.SelectedSignalKey = TestSignalKeys.Key("M1", "Speed");
 
         vm.Reset();
 
@@ -1013,7 +1021,7 @@ public class SignalViewModelTests
         vm.ApplyFrame(first, msg); DrainPending_ForTest(vm);
 
         var e = vm.Latest.Single();
-        e.ChannelHandle.Should().Be(0x51);
+        e.Channel.Handle.Should().Be(0x51);
         e.TimestampMicroseconds.Should().Be(7_000_000UL);
         e.FrameIdRaw.Should().Be(0x100);
         e.FrameIsExtended.Should().BeFalse();
@@ -1021,13 +1029,13 @@ public class SignalViewModelTests
         // 第二帧：同一行对象被原地更新，帧身份必须跟着走。
         var second = new CanFrame(new CanId(0x100, FrameFormat.Standard),
                                   new byte[] { 0x2B }, FrameFlags.None,
-                                  new ChannelId(0x52),
+                                  new ChannelId(0x51),
                                   Timestamp.FromMicroseconds(9_000_000UL));
         vm.ApplyFrame(second, msg); DrainPending_ForTest(vm);
 
         var same = vm.Latest.Single();
         same.Should().BeSameAs(e, "行对象跨 drain 稳定（Task 1 契约）");
-        same.ChannelHandle.Should().Be(0x52, "帧身份必须随帧更新，不能停在第一帧");
+        same.Channel.Handle.Should().Be(0x51);
         same.TimestampMicroseconds.Should().Be(9_000_000UL);
     }
 
@@ -1054,7 +1062,7 @@ public class SignalViewModelTests
         // 只断言 HasSignals 会漏掉「记了标志位却没往 PlotModel.Series 加」的实现。
         vm.ChartModel.Series.Should().ContainSingle(
             "勾选后 PlotModel 必须真的多出一条曲线（Graphics 视图绑的就是它）");
-        ((LineSeries)vm.ChartModel.Series[0]).Title.Should().Be("SigA",
+        ((LineSeries)vm.ChartModel.Series[0]).Title.Should().Be("SigA (ch0)",
             "series 标题用信号名，否则用户在图例里认不出");
         chartVm.HasSignals.Should().BeTrue(
             "勾选后曲线 VM 必须有信号——拆分不得切断这条链（§4.2）");
@@ -1077,6 +1085,164 @@ public class SignalViewModelTests
 
         vm.HandlePlotCheckboxClick(entry, isChecked: false);
         chartVm.HasSignals.Should().BeFalse("取消勾选后曲线应移除");
+    }
+
+    [Fact]
+    public void Two_Channels_Same_Message_Signal_Create_Two_Rows()
+    {
+        var vm = new SignalViewModel();
+        var msg = Msg(0x100, "M1", Sig("Speed"));
+        vm.ApplyFrame(FrameOn(0x51, 0x100, 0x10), msg); DrainPending_ForTest(vm);
+        vm.ApplyFrame(FrameOn(0x52, 0x100, 0x20), msg); DrainPending_ForTest(vm);
+
+        vm.Latest.Should().HaveCount(2);
+        vm.Latest.Should().ContainSingle(e =>
+            e.Channel == new ChannelId(0x51) && e.Physical == "16" && e.ChannelLabel == "ch81");
+        vm.Latest.Should().ContainSingle(e =>
+            e.Channel == new ChannelId(0x52) && e.Physical == "32" && e.ChannelLabel == "ch82");
+    }
+
+    [Fact]
+    public void Channel_Handle_Zero_Is_Distinct_From_Other_Channels()
+    {
+        var vm = new SignalViewModel();
+        var msg = Msg(0x100, "M1", Sig("Speed"));
+        vm.ApplyFrame(FrameOn(0, 0x100, 0x10), msg); DrainPending_ForTest(vm);
+        vm.ApplyFrame(FrameOn(0x51, 0x100, 0x20), msg); DrainPending_ForTest(vm);
+
+        vm.Latest.Should().HaveCount(2);
+        vm.Latest.Should().ContainSingle(e =>
+            e.Channel == ChannelId.None && e.ChannelLabel == "ch0");
+    }
+
+    [Fact]
+    public void Pending_Buffer_Is_Keyed_By_Channel_Message_Signal()
+    {
+        var vm = new SignalViewModel();
+        var msg = Msg(0x100, "M1", Sig("Speed"));
+        vm.ApplyFrame(FrameOn(0x51, 0x100, 1), msg);
+        vm.ApplyFrame(FrameOn(0x52, 0x100, 2), msg);
+        vm.PendingBufferCount.Should().Be(2, "缓冲按 (Channel, Message, Signal) 合并");
+    }
+
+    private sealed class FixedLabels : IChannelLabelResolver
+    {
+        public string Resolve(ChannelId channel) => channel.Handle == 0x51 ? "USB1" : "USB2";
+        public bool TryParse(string text, out ChannelId channel) { channel = default; return false; }
+    }
+
+    [Fact]
+    public void DrainPending_Resolves_ChannelLabel_Through_Resolver()
+    {
+        var vm = new SignalViewModel(null, new FixedLabels());
+        var msg = Msg(0x100, "M1", Sig("Speed"));
+        vm.ApplyFrame(FrameOn(0x51, 0x100, 1), msg); DrainPending_ForTest(vm);
+        vm.ApplyFrame(FrameOn(0x52, 0x100, 2), msg); DrainPending_ForTest(vm);
+
+        vm.Latest.Single(e => e.Channel.Handle == 0x51).ChannelLabel.Should().Be("USB1");
+        vm.Latest.Single(e => e.Channel.Handle == 0x52).ChannelLabel.Should().Be("USB2");
+    }
+
+    [Fact]
+    public void DrainPending_Refreshes_ChannelLabel_After_Rename()
+    {
+        var channels = new ConnectedChannelsSource();
+        channels.Publish(new[] { new HilViewModel.ConnectedChannel(0x51, BaudRate.Can1Mbps, false, "USB1") });
+        var vm = new SignalViewModel(null, new ChannelLabelResolver(channels));
+        var msg = Msg(0x100, "M1", Sig("Speed"));
+        vm.ApplyFrame(FrameOn(0x51, 0x100, 0x10), msg); DrainPending_ForTest(vm);
+        vm.Latest.Single().ChannelLabel.Should().Be("USB1");
+
+        channels.Publish(new[] { new HilViewModel.ConnectedChannel(0x51, BaudRate.Can1Mbps, false, "CAN-A") });
+        vm.ApplyFrame(FrameOn(0x51, 0x100, 0x11), msg); DrainPending_ForTest(vm);
+
+        vm.Latest.Single().ChannelLabel.Should().Be("CAN-A");
+    }
+
+    [Fact]
+    public void DrainPending_Refreshes_Existing_Labels_Without_New_Frames()
+    {
+        var channels = new ConnectedChannelsSource();
+        channels.Publish(new[] { new HilViewModel.ConnectedChannel(0x51, BaudRate.Can1Mbps, false, "USB1") });
+        var vm = new SignalViewModel(null, new ChannelLabelResolver(channels));
+        var msg = Msg(0x100, "M1", Sig("Speed"));
+        vm.ApplyFrame(FrameOn(0x51, 0x100, 0x10), msg); DrainPending_ForTest(vm);
+        vm.Latest.Single().ChannelLabel.Should().Be("USB1");
+
+        channels.Publish(Array.Empty<HilViewModel.ConnectedChannel>());
+        DrainPending_ForTest(vm);
+
+        vm.Latest.Single().ChannelLabel.Should().Be("ch81",
+            "断开连接后下一次 drain 必须回退 ch{{Handle}}，即使该通道没有新帧");
+    }
+
+    [Fact]
+    public void DrainPending_Refreshes_Labels_Of_Rows_Without_New_Frames()
+    {
+        var channels = new ConnectedChannelsSource();
+        channels.Publish(new[]
+        {
+            new HilViewModel.ConnectedChannel(0x51, BaudRate.Can1Mbps, false, "USB1"),
+            new HilViewModel.ConnectedChannel(0x52, BaudRate.Can1Mbps, false, "USB2"),
+        });
+        var vm = new SignalViewModel(null, new ChannelLabelResolver(channels));
+        var msg = Msg(0x100, "M1", Sig("Speed"));
+        vm.ApplyFrame(FrameOn(0x51, 0x100, 0x10), msg); DrainPending_ForTest(vm);
+
+        channels.Publish(new[]
+        {
+            new HilViewModel.ConnectedChannel(0x51, BaudRate.Can1Mbps, false, "CAN-A"),
+            new HilViewModel.ConnectedChannel(0x52, BaudRate.Can1Mbps, false, "USB2"),
+        });
+        vm.ApplyFrame(FrameOn(0x52, 0x100, 0x20), msg); DrainPending_ForTest(vm);
+
+        vm.Latest.Single(e => e.Channel.Handle == 0x51).ChannelLabel.Should().Be("CAN-A",
+            "别的通道有新帧时，旧通道行的标签也必须刷新");
+    }
+
+    [Fact]
+    public void Search_Matches_ChannelLabel()
+    {
+        var vm = new SignalViewModel(null, new FixedLabels());
+        var msg = Msg(0x100, "M1", Sig("Speed"));
+        vm.ApplyFrame(FrameOn(0x51, 0x100, 1), msg); DrainPending_ForTest(vm);
+        vm.ApplyFrame(FrameOn(0x52, 0x100, 2), msg); DrainPending_ForTest(vm);
+
+        vm.SearchText = "USB2";
+
+        vm.FilteredSignals.Should().ContainSingle().Which.Channel.Should().Be(new ChannelId(0x52));
+    }
+
+    [Fact]
+    public void Selected_Key_Distinguishes_Channels()
+    {
+        var chartVm = new SignalChartViewModel();
+        var vm = new SignalViewModel(chartVm);
+        var msg = Msg(0x100, "M1", Sig("Speed"));
+        vm.ApplyFrame(FrameOn(0x51, 0x100, 0x10), msg); DrainPending_ForTest(vm);
+        vm.ApplyFrame(FrameOn(0x52, 0x100, 0x20), msg); DrainPending_ForTest(vm);
+
+        var key52 = new SignalRowKey(new ChannelId(0x52), "M1", "Speed");
+        vm.SelectSignalByKey(key52).Should().BeTrue();
+        vm.SelectedSignalKey.Should().Be(key52);
+        vm.FindByKey(key52)!.Physical.Should().Be("32");
+        vm.DescribeSignal(key52).Should().Contain("ch82");
+    }
+
+    [Fact]
+    public void Plot_Selection_Uses_Channel_Typed_Series()
+    {
+        var chartVm = new SignalChartViewModel();
+        var vm = new SignalViewModel(chartVm);
+        var msg = Msg(0x100, "M1", Sig("Speed"));
+        vm.ApplyFrame(FrameOn(0x51, 0x100, 0x10), msg); DrainPending_ForTest(vm);
+        vm.ApplyFrame(FrameOn(0x52, 0x100, 0x20), msg); DrainPending_ForTest(vm);
+
+        vm.HandlePlotCheckboxClick(vm.Latest[0], isChecked: true);
+        vm.HandlePlotCheckboxClick(vm.Latest[1], isChecked: true);
+
+        chartVm.SignalCount.Should().Be(2, "两个通道的同名信号是两条独立曲线");
+        chartVm.GetStatistics().Should().OnlyContain(s => s.DisplayName.Contains("(ch"));
     }
 
     // --- v1.2.3 test helpers ---

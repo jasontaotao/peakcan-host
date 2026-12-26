@@ -1,5 +1,5 @@
 {
-  "instructions": "PeakCan trace analysis server.\n\nUsage order:\n1. load_dbc(path)            - absolute path; replaces any previously loaded DBC\n2. load_trace(path)          - absolute path; first trace becomes master\n3. list_loaded_sources()     - confirm source_id, channels, DBC path and counts\n4. Analysis tools: NM tools take source_id / channel; sample_signals_at takes one source per key; other non-NM tools aggregate all sources.\n\nRules:\n- Paths must be absolute; load_trace responses include the resolved path and cwd.\n- NM tools (get_nm_*) take an explicit channel when the trace has more than one; NM analysis never mixes channels.\n- Non-NM analysis tools aggregate every loaded source and channel, except sample_signals_at: with multiple sources each key must carry a .\u003Csource_id\u003E suffix, and a multi-channel source needs channels to pin one.\n- Multiple sources: NM tools require an explicit source_id.\n- reset_session() clears everything.",
+  "instructions": "PeakCan trace analysis server.\n\nUsage order:\n1. load_dbc(path)            - absolute path; replaces any previously loaded DBC\n2. load_trace(path)          - absolute path; first trace becomes master\n3. list_loaded_sources()     - confirm source_id, channels, DBC path and counts\n4. Analysis tools: NM tools take source_id / channel; signal tools (sample_signals_at, get_signal_overview, search_signal_trace) accept optional channels pin arrays and refuse to mix channels when unpinned.\n\nRules:\n- Paths must be absolute; load_trace responses include the resolved path and cwd.\n- NM tools (get_nm_*) take an explicit channel when the trace has more than one; NM analysis never mixes channels.\n- Non-NM analysis tools aggregate every loaded source. Signal tools (sample_signals_at, get_signal_overview, search_signal_trace) never mix channels: pass the optional channels array (parallel to signal_keys) to pin a channel; without a pin, a key whose matched frames span multiple channels returns an error. With multiple sources sample_signals_at also requires each key to carry a .\u003Csource_id\u003E suffix.\n- Multiple sources: NM tools require an explicit source_id.\n- reset_session() clears everything.",
   "tools": [
     {
       "name": "analyze_timing_sequence",
@@ -241,7 +241,7 @@
     },
     {
       "name": "get_signal_overview",
-      "description": "Get lifecycle statistics for signals over the entire trace. Returns min/max with timestamps, trend, transition count, and detected events. Use BEFORE search_signal_trace to identify WHERE to zoom in.",
+      "description": "Get lifecycle statistics for signals over the entire trace. Returns min/max with timestamps, trend, transition count, and detected events. Use BEFORE search_signal_trace to identify WHERE to zoom in. Pass the optional channels array (parallel to signal_keys) to pin a CAN channel; without it, a key whose matched frames span multiple channels returns an error instead of mixing channels.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -261,6 +261,18 @@
               "type": "string"
             },
             "description": "Optional, parallel to signal_keys. Required when the same numeric CAN ID exists in both standard and extended form (e.g. standard 0x100 and extended 0x80000100): pass the DBC message name of the intended message. Entries may be null for keys that need no disambiguation."
+          },
+          "channels": {
+            "type": "array",
+            "items": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0,
+              "maximum": 65535
+            },
+            "description": "Optional, parallel to signal_keys. Pins the CAN channel for a key; entries may be null. If omitted and the matched frames span multiple channels, that key returns an error."
           }
         },
         "required": [
@@ -401,7 +413,7 @@
     },
     {
       "name": "search_signal_trace",
-      "description": "Search signal values over a time window. window_ref MUST be \u0027absolute\u0027 in headless mode; green_anchor/blue_anchor are not available.",
+      "description": "Search signal values over a time window. window_ref MUST be \u0027absolute\u0027 in headless mode; green_anchor/blue_anchor are not available. Pass the optional channels array (parallel to signal_keys) to pin a CAN channel; an unpinned key whose matched frames span multiple channels returns an error.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -446,6 +458,18 @@
               "type": "string"
             },
             "description": "Optional, parallel to signal_keys. Required when the same numeric CAN ID exists in both standard and extended form; pass the DBC message name of the intended message. Entries may be null."
+          },
+          "channels": {
+            "type": "array",
+            "items": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0,
+              "maximum": 65535
+            },
+            "description": "Optional, parallel to signal_keys. Pins the CAN channel for a key; entries may be null. If omitted and the matched frames span multiple channels, that key returns an error."
           }
         },
         "required": [

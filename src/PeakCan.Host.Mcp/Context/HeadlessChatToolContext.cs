@@ -5,6 +5,7 @@ using PeakCan.Host.Analysis.Nm;
 using PeakCan.Host.Analysis.ViewModels;
 using PeakCan.Host.Core.Replay;
 using PeakCan.Host.Mcp.Session;
+using PeakCan.HIL.Core;
 using PeakCan.HIL.Core.Dbc;
 
 namespace PeakCan.Host.Mcp.Context;
@@ -77,7 +78,8 @@ public sealed class HeadlessChatToolContext : IChatToolContext, IDisposable
         _nm.GetSnapshotAsync(query, ct);
 
     public void AddWatchedSignals(IEnumerable<WatchedSignalRow> rows) => throw new NotSupportedException();
-    public WatchMutationResult RemoveWatchedSignal(string signalKey, string? messageName = null) => throw new NotSupportedException();
+    public WatchMutationResult RemoveWatchedSignal(
+        string signalKey, string? messageName = null, ChannelId? channel = null) => throw new NotSupportedException();
     public void RefreshAtAnchor(double timestampSeconds) => throw new NotSupportedException();
     public void RefreshAtAnchorBlue(double timestampSeconds) => throw new NotSupportedException();
     public bool Seek(double timestampSeconds) => throw new NotSupportedException();
@@ -85,7 +87,8 @@ public sealed class HeadlessChatToolContext : IChatToolContext, IDisposable
     public int AddToGroup(string groupId, IReadOnlyList<string> signalKeys) => throw new NotSupportedException();
     public int RemoveFromGroup(string groupId, IReadOnlyList<string> signalKeys) => throw new NotSupportedException();
     public void SetGroupNotes(string groupId, string notes) => throw new NotSupportedException();
-    public WatchMutationResult SetSignalAlias(string signalKey, string? alias, string? messageName = null) => throw new NotSupportedException();
+    public WatchMutationResult SetSignalAlias(
+        string signalKey, string? alias, string? messageName = null, ChannelId? channel = null) => throw new NotSupportedException();
     public IReadOnlyList<WatchedSignalGroup> SignalGroups => [];
 
     public void Dispose() => ClearFrameCache();

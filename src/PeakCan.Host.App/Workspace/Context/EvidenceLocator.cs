@@ -1,6 +1,7 @@
 using PeakCan.Host.App.ViewModels;
 using PeakCan.Host.App.ViewModels.Uds;
 using PeakCan.Host.Core.Analysis.Uds;
+using PeakCan.HIL.Core;
 
 namespace PeakCan.Host.App.Workspace.Context;
 
@@ -319,21 +320,26 @@ public sealed class EvidenceLocator : IDisposable
             ReportFailure($"报文 {message.Name} 没有信号，无法定位", trace);
             return;
         }
-        var signalName = message.Signals[0].Name;
+        var channel = new ChannelId(evidence.ChannelHandle);
+        var signalName = string.IsNullOrEmpty(evidence.SignalName)
+            ? message.Signals[0].Name
+            : evidence.SignalName;
+        var rowKey = new SignalRowKey(channel, message.Name, signalName);
 
         // 抑制放在 context 的 Publish 出口：写 VM 选中会触发 SignalSelectionPublisher
         // → context.Publish，不抑制就是 A→B→A。
         bool found = false;
-        _context.SuppressBroadcast(() => found = _signal.SelectSignalByKey(message.Name, signalName));
+        _context.SuppressBroadcast(() => found = _signal.SelectSignalByKey(rowKey));
 
         if (!found)
         {
             // 行级失败。两种情形文案必须不同——「被过滤」用户去清搜索词就好，
             // 「还没解码」用户要等帧或检查连接（子 spec §6.4 三档表）。
+            var desc = _signal.DescribeSignal(rowKey);
             ReportFailure(
-                _signal.ExistsInLatest(message.Name, signalName)
-                    ? $"信号 {message.Name}.{signalName} 被搜索过滤掉，不在当前表格中"
-                    : $"信号 {message.Name}.{signalName} 尚未出现在表格中（可能还没收到对应帧）",
+                _signal.ExistsInLatest(rowKey)
+                    ? $"信号 {desc} 被搜索过滤掉，不在当前表格中"
+                    : $"信号 {desc} 尚未出现在表格中（可能还没收到对应帧）",
                 trace);
             return;
         }
