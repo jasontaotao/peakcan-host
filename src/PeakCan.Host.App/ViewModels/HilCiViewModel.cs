@@ -31,12 +31,14 @@ public sealed class HilCiItem
     {
         Data = data;
         Hits = data.Hits.Select(h => new HilCiHitViewModel(h, ids[h.Round - 1])).ToArray();
-        Location = data.Step is { } step
+        Location = DescribeLocation(data.Step);
+    }
+
+    internal static string DescribeLocation(HilStepPosition? position) => position is { } step
             ? $"{step.Path ?? step.Index.ToString(CultureInfo.InvariantCulture)} · {step.Label ?? step.Kind.ToString()}" +
                 (step.Iteration is { } n ? $" · 迭代 {n}" : "") + $" · {step.Channel ?? "默认通道"}" +
                 (step.Port is { } port ? $" → {port}" : "")
             : "用例级结果";
-    }
 
     internal HilCiFinding Data { get; }
     public string CaseId => Data.CaseId;

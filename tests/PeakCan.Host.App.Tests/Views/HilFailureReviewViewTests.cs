@@ -767,14 +767,15 @@ public sealed class HilFailureReviewViewTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void Ci_report_opens_the_hit_and_returns_to_the_same_list(bool package)
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void Ci_report_opens_the_hit_and_returns_to_the_same_list(bool package, bool local)
     {
         WorkspaceFileOffscreenTests.RunSta(() =>
         {
             using var fixture = new HilCiReviewTests();
-            using var host = fixture.Host(local: !package);
+            using var host = fixture.Host(local: local);
             if (package) WaitFor(fixture.WritePackageAsync());
             var resources = Application.Current!.Resources;
             resources["EmptyStringToVisibilityConverter"] = new PeakCan.Host.App.Composition.Converters.EmptyStringToVisibilityConverter();
@@ -824,6 +825,33 @@ public sealed class HilFailureReviewViewTests
                 host.CloseReviewCommand.Execute(null);
                 WorkspaceFileOffscreenTests.PumpForTest();
                 ci.Round.SelectedIndex.Should().Be(1);
+                if (local)
+                {
+                    ci.Track.IsEnabled.Should().BeTrue();
+                    ci.Track.Command.Execute(null);
+                    WaitFor(host.ShowIssuesCommand.ExecutionTask!);
+                    var issues = host.Issues!;
+                    var page = view.IssueView;
+                    page.IsVisible.Should().BeTrue();
+                    ci.IsVisible.Should().BeFalse();
+                    page.List.Items.Count.Should().Be(1);
+                    page.List.ActualWidth.Should().BeGreaterThan(280);
+                    page.Note.IsVisible.Should().BeTrue();
+                    page.State.SelectedIndex = 2;
+                    page.Known.IsChecked = true;
+                    page.Note.Text = "检查泵电源";
+                    WorkspaceFileOffscreenTests.PumpForTest();
+                    page.Back.IsEnabled.Should().BeFalse();
+                    page.Save.IsEnabled.Should().BeTrue();
+                    page.Save.Command.Execute(null);
+                    WaitFor(issues.SaveCommand.ExecutionTask!);
+                    page.Checks.Items.Count.Should().Be(1);
+                    page.Back.IsEnabled.Should().BeTrue(issues.Notice);
+                    page.Back.Command.Execute(null);
+                    WorkspaceFileOffscreenTests.PumpForTest();
+                    ci.Round.SelectedIndex.Should().Be(1);
+                    ci.IsVisible.Should().BeTrue();
+                }
                 ci.Findings.SelectedIndex = 1;
                 WorkspaceFileOffscreenTests.PumpForTest();
                 ci.ReviewHit.Command.Execute(null);
@@ -838,6 +866,17 @@ public sealed class HilFailureReviewViewTests
                 WorkspaceFileOffscreenTests.PumpForTest();
                 view.OpenCi.IsVisible.Should().BeTrue();
                 host.Ci.Should().BeNull();
+                if (local)
+                {
+                    view.OpenIssues.Command.Execute(null);
+                    WaitFor(host.ShowIssuesCommand.ExecutionTask!);
+                    view.IssueView.Note.Text.Should().Be("检查泵电源");
+                    view.IssueView.State.SelectedIndex.Should().Be(2);
+                    view.IssueView.Known.IsChecked.Should().BeTrue();
+                    view.IssueView.Back.Command.Execute(null);
+                    WorkspaceFileOffscreenTests.PumpForTest();
+                    view.OpenIssues.IsVisible.Should().BeTrue();
+                }
             }
             finally { window.Close(); }
         });

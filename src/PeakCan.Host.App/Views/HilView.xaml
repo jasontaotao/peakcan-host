@@ -40,6 +40,9 @@
                     <DataTrigger Binding="{Binding IsTrendOpen}" Value="True">
                         <Setter Property="Visibility" Value="Collapsed" />
                     </DataTrigger>
+                    <DataTrigger Binding="{Binding IsIssuesOpen}" Value="True">
+                        <Setter Property="Visibility" Value="Collapsed"/>
+                    </DataTrigger>
                     <DataTrigger Binding="{Binding IsCiOpen}" Value="True">
                         <Setter Property="Visibility" Value="Collapsed"/>
                     </DataTrigger>
@@ -455,6 +458,9 @@
                         <Button x:Name="OpenEvidence" Content="导入证据包" Command="{Binding OpenEvidenceCommand}"
                                 Padding="12,4" MinHeight="28" Margin="0,0,12,0"
                                 ToolTip="打开 CI 诊断、故障或耗时证据 ZIP，离线查看步骤、关联帧和已保存的波形"/>
+                        <Button x:Name="OpenIssues" Content="异常跟踪" Command="{Binding ShowIssuesCommand}"
+                                Padding="12,4" MinHeight="28" Margin="0,0,12,0"
+                                ToolTip="查看本机已跟踪的 CI 异常、处理备注及后续回归验证。"/>
                         <TextBlock TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
                                    ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
                                    Foreground="{StaticResource TextSecondary}" AutomationProperties.LiveSetting="Polite">
@@ -599,6 +605,7 @@
             </Style>
         </views:HilFailureTrendsView.Style>
     </views:HilFailureTrendsView>
+    <views:HilIssuesView x:Name="IssueView" Visibility="{Binding IsIssuesOpen, Converter={StaticResource BoolToVis}}"/>
     <views:HilCiView x:Name="CiView">
         <views:HilCiView.Style>
             <Style TargetType="views:HilCiView">
@@ -607,6 +614,7 @@
                     <MultiDataTrigger>
                         <MultiDataTrigger.Conditions>
                             <Condition Binding="{Binding IsCiOpen}" Value="True"/>
+                            <Condition Binding="{Binding IsIssuesOpen}" Value="False"/>
                             <Condition Binding="{Binding IsReviewOpen}" Value="False"/>
                             <Condition Binding="{Binding IsTimingOpen}" Value="False"/>
                         </MultiDataTrigger.Conditions>

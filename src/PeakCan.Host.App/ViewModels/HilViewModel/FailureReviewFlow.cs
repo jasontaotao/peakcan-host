@@ -55,7 +55,7 @@ public sealed partial class HilViewModel
         ReviewHistoryCommand.NotifyCanExecuteChanged();
     }
 
-    private bool CanReviewHistory() => !IsRunning && !IsTrialing;
+    private bool CanReviewHistory() => !IsRunning && !IsTrialing && Issues is null;
     private bool CanReviewLastFailure() => CanReviewHistory() && _currentRecord is { Passed: false };
 
     [RelayCommand(CanExecute = nameof(CanReviewLastFailure))]

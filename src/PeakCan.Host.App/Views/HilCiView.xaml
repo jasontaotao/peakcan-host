@@ -73,6 +73,9 @@
                           SelectedItem="{Binding SelectedHit, Mode=TwoWay}" MinHeight="30" Width="208" VerticalContentAlignment="Center"/>
                 <Button x:Name="ReviewHit" DockPanel.Dock="Right" Command="{Binding ReviewCommand}" Content="{Binding ReviewLabel}"
                         MinHeight="30" Padding="14,4" Style="{DynamicResource PrimaryAction}"/>
+                <Button x:Name="Track" DockPanel.Dock="Right" Content="异常跟踪…" Margin="0,0,8,0"
+                        Command="{Binding DataContext.ShowIssuesCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                        MinHeight="30" Padding="12,4" ToolTip="定位本机跟踪记录，或将选中异常加入跟踪。仅在保存时写入。"/>
                 <TextBlock Text="{Binding SelectedHit.Run}" ToolTip="{Binding SelectedHit.Run}" TextTrimming="CharacterEllipsis"
                            Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" Margin="12,0"/>
             </DockPanel>

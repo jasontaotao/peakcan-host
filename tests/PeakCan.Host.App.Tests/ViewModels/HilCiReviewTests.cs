@@ -348,5 +348,35 @@ public sealed class HilCiReviewTests : IDisposable
         host.EvidenceStatus.Should().Contain("无法导入");
     }
 
+    internal async Task<string> WriteLaterAsync(string input, bool recur = false)
+    {
+        var original = _fixture.Result.Target;
+        var source = recur ? original : _fixture.Result.Baseline!;
+        var baseline = _fixture.Result.Baseline!;
+        var target = original with
+        {
+            Runs = original.Runs.Select((run, i) => source.Runs[i % source.Runs.Length] with
+            {
+                CompletedUtc = run.CompletedUtc.AddDays(recur ? 3 : 2), Id = Guid.NewGuid(), Version = recur ? "1.8" : "1.7"
+            }).ToArray()
+        };
+        var policy = _fixture.Result.Policy;
+        var diff = HilStabilityResult.Analyze(baseline, target, policy);
+        var gate = new HilStabilityPolicy();
+        var report = HilCiDiagnosis.Create(baseline, target, policy, gate, gate.Evaluate(diff, policy),
+            HilCiScan.Batch(diff), [original]);
+        var path = Path.Combine(Folder, input + (input == "zip" ? ".zip" : ".json"));
+        using var file = File.Create(path);
+        if (input == "snapshot") target.Write(file);
+        else if (input == "zip")
+        {
+            var proof = await HilCiEvidenceBuilder.BuildAsync(report, new(baseline, "", null), new(target, "", null), false);
+            proof.Write(file, "test"u8.ToArray());
+        }
+        else JsonSerializer.Serialize(file, report, HilCiDiagnosisFile.Options);
+        _fixture.Dialogs.ShowOpenDialog(Arg.Any<string>()).Returns(path);
+        return path;
+    }
+
     public void Dispose() => _fixture.Dispose();
 }

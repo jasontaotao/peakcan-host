@@ -31,6 +31,7 @@ public sealed partial class HilViewModel
         SaveEvidenceCommand.NotifyCanExecuteChanged();
         OpenEvidenceCommand.NotifyCanExecuteChanged();
         OpenCiCommand.NotifyCanExecuteChanged();
+        ShowIssuesCommand.NotifyCanExecuteChanged();
     }
 
     private bool CanSaveEvidence() => !_disposed && CanReviewHistory() &&

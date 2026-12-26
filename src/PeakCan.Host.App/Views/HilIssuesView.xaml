@@ -1,0 +1,143 @@
+<UserControl x:Class="PeakCan.Host.App.Views.HilIssuesView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <UserControl.Resources>
+        <Style x:Key="Ellipsis" TargetType="TextBlock">
+            <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+            <Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+        </Style>
+    </UserControl.Resources>
+    <Grid Margin="16" DataContext="{Binding Issues}">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <DockPanel Margin="0,0,0,12">
+            <Button x:Name="Back" Command="{Binding BackCommand}" Content="{Binding BackLabel}" Padding="12,4" MinHeight="30"/>
+            <TextBlock Margin="14,0" FontSize="16" FontWeight="SemiBold" Text="异常跟踪" VerticalAlignment="Center"/>
+            <TextBlock VerticalAlignment="Center" Text="仅保存在本机 · 不改变 CI 准入结果"
+                       Foreground="{StaticResource TextSecondary}" Style="{StaticResource Ellipsis}"/>
+        </DockPanel>
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="0.94*"/>
+                <ColumnDefinition Width="1.06*"/>
+            </Grid.ColumnDefinitions>
+            <DockPanel Margin="0,0,14,0" IsEnabled="{Binding CanBrowse}">
+                <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+                    <ComboBox x:Name="Filter" Width="110" MinHeight="28" ItemsSource="{Binding Filters}"
+                              SelectedIndex="{Binding Filter}" VerticalContentAlignment="Center" AutomationProperties.Name="处理状态筛选"/>
+                    <TextBlock DockPanel.Dock="Right" VerticalAlignment="Center" Margin="8,0,0,0" Text="{Binding Count}"/>
+                    <Label Target="{Binding ElementName=Search}" Content="搜索" VerticalAlignment="Center" Padding="10,0,6,0"/>
+                    <TextBox x:Name="Search" Text="{Binding Search, UpdateSourceTrigger=PropertyChanged}"
+                             VerticalContentAlignment="Center" Padding="6,2" ToolTip="搜索用例、步骤、通道、最近版本或备注"/>
+                </DockPanel>
+                <Grid>
+                    <DataGrid x:Name="List" ItemsSource="{Binding Rows}" SelectedItem="{Binding Selected, Mode=TwoWay}"
+                              HeadersVisibility="Column" SelectionMode="Single" IsReadOnly="True" CanUserSortColumns="False"
+                              AutoGenerateColumns="False" CanUserAddRows="False" AutomationProperties.Name="跟踪的异常"
+                              RowHeight="56" ColumnHeaderHeight="28" GridLinesVisibility="Horizontal" BorderBrush="{StaticResource Divider}"
+                              HorizontalGridLinesBrush="{StaticResource Divider}" Background="{StaticResource Surface}">
+                        <DataGrid.Columns>
+                            <DataGridTemplateColumn Header="用例与步骤" Width="*">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <StackPanel Margin="8,0" VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding Title}" FontWeight="SemiBold" Style="{StaticResource Ellipsis}"/>
+                                            <TextBlock Text="{Binding Latest}" Margin="0,4,0,0" Style="{StaticResource Ellipsis}"
+                                                       Foreground="{StaticResource TextSecondary}"/>
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                            <DataGridTemplateColumn Header="处理状态" Width="108">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <StackPanel VerticalAlignment="Center" Margin="5,0">
+                                            <TextBlock Text="{Binding Caption}" Style="{StaticResource Ellipsis}"/>
+                                            <TextBlock Text="已归档" Foreground="{StaticResource TextSecondary}"
+                                                       Visibility="{Binding Archived, Converter={StaticResource BoolToVis}}"/>
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                        </DataGrid.Columns>
+                    </DataGrid>
+                    <TextBlock Text="{Binding Empty}" TextWrapping="Wrap" Margin="16" VerticalAlignment="Center"
+                               HorizontalAlignment="Center" Foreground="{StaticResource TextSecondary}" IsHitTestVisible="False">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="Visibility" Value="Collapsed"/>
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding Rows.Count}" Value="0">
+                                        <Setter Property="Visibility" Value="Visible"/>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                </Grid>
+            </DockPanel>
+            <Border Grid.Column="1" BorderBrush="{StaticResource Divider}" BorderThickness="1,0,0,0" Padding="14,0,0,0">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                              Visibility="{Binding HasSelection, Converter={StaticResource BoolToVis}}">
+                    <StackPanel Margin="0,0,6,0">
+                        <TextBlock Text="{Binding Selected.Title}" FontSize="14" FontWeight="SemiBold" Style="{StaticResource Ellipsis}"/>
+                        <TextBlock Text="{Binding Selected.Criteria}" ToolTip="{Binding Selected.Identity}" Margin="0,4,0,10"
+                                   TextWrapping="Wrap" Foreground="{StaticResource TextSecondary}"/>
+                        <WrapPanel IsEnabled="{Binding CanEdit}">
+                            <Label Target="{Binding ElementName=State}" Content="状态" VerticalAlignment="Center" Padding="0,0,8,0"/>
+                            <ComboBox x:Name="State" SelectedIndex="{Binding StateIndex}" Width="94" MinHeight="28"
+                                      VerticalContentAlignment="Center" IsEnabled="{Binding CanChangeState}"
+                                      ToolTip="已验证由后续运行确认，复现时自动重新打开。">
+                                <ComboBoxItem Content="待处理"/>
+                                <ComboBoxItem Content="处理中"/>
+                                <ComboBoxItem Content="待验证"/>
+                                <ComboBoxItem Content="已验证" IsEnabled="False"/>
+                            </ComboBox>
+                            <CheckBox x:Name="Known" Content="已知问题" IsChecked="{Binding Known}" VerticalAlignment="Center" Margin="12,0,0,0"/>
+                            <CheckBox x:Name="Archived" Content="归档" IsChecked="{Binding Archived}" VerticalAlignment="Center" Margin="12,0,0,0"/>
+                        </WrapPanel>
+                        <Label Target="{Binding ElementName=Note}" Content="原因与处理备注" Padding="0,10,0,5"/>
+                        <TextBox x:Name="Note" Text="{Binding Note, UpdateSourceTrigger=PropertyChanged}" Height="62" Padding="6,4"
+                                 MaxLength="1000" TextWrapping="Wrap" AcceptsReturn="True" VerticalScrollBarVisibility="Auto"
+                                 IsEnabled="{Binding CanEdit}" ToolTip="本机明文保存，最多 1000 字。请勿填写口令或密钥。"/>
+                        <DockPanel Margin="0,8,0,12">
+                            <Button x:Name="Save" DockPanel.Dock="Right" Command="{Binding SaveCommand}" Content="{Binding SaveLabel}"
+                                    Style="{DynamicResource PrimaryAction}" Padding="12,4" MinHeight="30"/>
+                            <Button x:Name="Undo" Command="{Binding ResetEditorCommand}" Content="撤销修改"
+                                    Padding="10,4" MinHeight="30" HorizontalAlignment="Left"/>
+                        </DockPanel>
+                        <Border BorderBrush="{StaticResource Divider}" BorderThickness="0,1,0,0" Padding="0,10,0,6">
+                            <TextBlock Text="回归验证" FontWeight="SemiBold"/>
+                        </Border>
+                        <WrapPanel>
+                            <Button x:Name="Verify" Content="选择验证文件…" Command="{Binding VerifyCommand}" CommandParameter="file"
+                                    Padding="10,4" MinHeight="30" Margin="0,0,8,0"
+                                    ToolTip="选择后续 CI 报告、证据 ZIP 或目标快照，核对并记录所选项的结果。"/>
+                            <Button x:Name="UseReport" Content="用本次诊断验证" Command="{Binding VerifyCommand}" CommandParameter="report"
+                                    Padding="10,4" MinHeight="30" Visibility="{Binding HasReport, Converter={StaticResource BoolToVis}}"
+                                    ToolTip="仅记录所选项的验证结果。已记录过的运行不会重复写入。"/>
+                        </WrapPanel>
+                        <ListBox x:Name="Checks" ItemsSource="{Binding Selected.History}" BorderThickness="0"
+                                 Margin="0,6,0,0" MaxHeight="138" AutomationProperties.Name="验证记录，最新在前"
+                                 ScrollViewer.HorizontalScrollBarVisibility="Disabled" HorizontalContentAlignment="Stretch">
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <TextBlock Text="{Binding}" TextWrapping="Wrap" Margin="0,3"/>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+                    </StackPanel>
+                </ScrollViewer>
+            </Border>
+        </Grid>
+        <DockPanel Grid.Row="2" Margin="0,10,0,0">
+            <TextBlock Text="修改未保存，请保存或撤销。" FontWeight="SemiBold" Margin="0,0,10,0"
+                       Visibility="{Binding Dirty, Converter={StaticResource BoolToVis}}"/>
+            <TextBlock Text="{Binding Notice}" AutomationProperties.LiveSetting="Polite"
+                       Style="{StaticResource Ellipsis}" Foreground="{StaticResource TextSecondary}"/>
+        </DockPanel>
+    </Grid>
+</UserControl>

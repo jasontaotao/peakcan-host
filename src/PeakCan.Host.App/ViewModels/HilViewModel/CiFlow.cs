@@ -67,6 +67,7 @@ public sealed partial class HilViewModel
     [RelayCommand]
     private void CloseCi()
     {
+        CloseIssues();
         OpenCiCommand.Cancel();
         Ci = null;
     }
