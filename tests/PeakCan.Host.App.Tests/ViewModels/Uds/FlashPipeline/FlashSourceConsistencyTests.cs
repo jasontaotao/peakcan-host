@@ -76,6 +76,81 @@ public sealed class FlashSourceConsistencyTests
     }
 
     [Fact]
+    public void ReloadFirmwareCommand_Reparses_Source_And_Preserves_Raw_Address()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"flashreload_{Guid.NewGuid():N}.bin");
+        File.WriteAllBytes(path, [1, 2, 3]);
+        try
+        {
+            var vm = new FlashPanelViewModel(
+                new NoopFactory(),
+                NullLogger<FlashPanelViewModel>.Instance)
+            {
+                CurrentProfile = FlashProfile.CreateDefault(),
+            };
+            var parsed = FirmwareFileParser.ParseRawBinary(path);
+            var original = parsed with
+            {
+                Segments = new[]
+                {
+                    parsed.Segments[0] with { StartAddress = 0x0800_0000 },
+                },
+            };
+            vm.CurrentProfile.FirmwareFiles.Add(original);
+            vm.SelectedFirmwareFile = original;
+
+            File.WriteAllBytes(path, [1, 2, 4, 5]);
+            vm.ReloadFirmwareFileCommand.CanExecute(null).Should().BeTrue();
+            vm.ReloadFirmwareFileCommand.Execute(null);
+
+            var reloaded = vm.CurrentProfile.FirmwareFiles.Should().ContainSingle().Which;
+            reloaded.Segments[0].StartAddress.Should().Be(0x0800_0000);
+            reloaded.Segments[0].Data.Should().Equal(1, 2, 4, 5);
+            new FirmwareInventoryItem(reloaded).IsSourceStale.Should().BeFalse();
+            vm.SelectedFirmwareFile.Should().BeSameAs(reloaded);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void ReloadFlashDriverCommand_Replaces_Loaded_Snapshot()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"flashdriverreload_{Guid.NewGuid():N}.bin");
+        File.WriteAllBytes(path, [9, 8, 7]);
+        try
+        {
+            var vm = new FlashPanelViewModel(
+                new NoopFactory(),
+                NullLogger<FlashPanelViewModel>.Instance)
+            {
+                CurrentProfile = FlashProfile.CreateDefault(),
+            };
+            var parsed = FirmwareFileParser.ParseRawBinary(path);
+            vm.CurrentProfile.FlashDriver = new FlashDriver(path, [9, 8, 7])
+            {
+                Segments = parsed.Segments,
+                SourceFingerprint = parsed.SourceFingerprint,
+            };
+            vm.RefreshFlashDriverInventoryStateCommand.Execute(null);
+
+            File.WriteAllBytes(path, [9, 8, 6, 5]);
+            vm.ReloadFlashDriverCommand.CanExecute(null).Should().BeTrue();
+            vm.ReloadFlashDriverCommand.Execute(null);
+
+            vm.CurrentProfile.FlashDriver!.Data.Should().Equal(9, 8, 6, 5);
+            vm.CurrentProfile.FlashDriver.SourceFingerprint.Should().NotBeNull();
+            vm.FlashDriverInventory!.IsSourceStale.Should().BeFalse();
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
     public void CheckConfiguration_Reports_Changed_Profile_Source()
     {
         var path = Path.Combine(Path.GetTempPath(), $"flashpreflight_{Guid.NewGuid():N}.bin");

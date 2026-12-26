@@ -306,8 +306,18 @@ public sealed class UdsViewStructuralTests
 
         doc.Descendants(P + "Button")
             .Select(b => (string?)b.Attribute("Command"))
+            .Should().Contain("{Binding Flash.ReloadFirmwareFileCommand}",
+                "固件源文件变更后必须提供直接重新加载入口");
+
+        doc.Descendants(P + "Button")
+            .Select(b => (string?)b.Attribute("Command"))
             .Should().Contain("{Binding Flash.RefreshFlashDriverInventoryStateCommand}",
                 "刷写驱动源文件状态需要支持手动刷新");
+
+        doc.Descendants(P + "Button")
+            .Select(b => (string?)b.Attribute("Command"))
+            .Should().Contain("{Binding Flash.ReloadFlashDriverCommand}",
+                "刷写驱动源文件变更后必须提供直接重新加载入口");
 
         doc.Descendants(P + "TextBlock")
             .Select(t => (string?)t.Attribute("Text"))
