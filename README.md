@@ -115,8 +115,9 @@ ASC/BLF 回放、UDS 诊断与 Flash 编程、HIL 测试执行。
 
 - **HIL 执行引擎** — `HilRunnerService` + `HeadlessHostBuilder`，4 种模式：
   Hardware / TraceReplay / VirtualEcu / Matrix；用例选择（SelectedCaseNames）。
-- **多通道执行** — suite 声明 `Channels`，步骤 `TargetChannel` 指定发/监控哪路；
-  每通道独立 DBC；`HardwareChannels` 按索引顺序绑定已连接设备；报告按通道解码。
+- **多通道执行** — 在硬件模式下，为套件的每个逻辑通道选择实际端口，核对 DBC、UDS 地址和波特率后点击「确认通道映射」。
+  试运行和正式运行共用确认结果。连接列表重排时保留端口，换设备、断开或修改通道声明后需要重新确认。
+  端口缺失或重复占用时禁止执行。HTML 报告记录该次运行的逻辑通道、端口、波特率、帧模式和 DBC 文件名。
 - **控制流 + 参数化** — `If / Repeat / Loop / Assign` 步骤 + suite/case 参数 + `${name}` 插值 +
   表达式求值器（`signal.` / `did.` / `param.` sourceRef）+ `dtcPresent()` 内置函数；
   引擎为单路径递归解释器（`ExecuteStepListAsync` + `ExecuteLeafAsync`）。

@@ -319,7 +319,7 @@ public sealed class HilViewModelTests
         Assert.Contains(@"C:\logs\case-logs", vm.StatusMessage);
     }
 
-    // ── Spec v3 §3.4: HIL 执行按顺序绑定已连接通道 ─────────────────
+    // ── HIL 执行使用已确认的逻辑通道映射 ─────────────────
 
     private const string MultiChannelSuiteJson = """
     {
@@ -393,6 +393,8 @@ public sealed class HilViewModelTests
         vm.HardwareChannel = "USB1";
         try
         {
+            vm.RefreshAvailableChannels();
+            vm.ConfirmChannelBindingsCommand.Execute(null);
             await vm.RunCommand.ExecuteAsync(null);
 
             captured.Should().NotBeNull();
@@ -439,6 +441,8 @@ public sealed class HilViewModelTests
         vm.HardwareChannel = "USB2";
         try
         {
+            vm.RefreshAvailableChannels();
+            vm.ConfirmChannelBindingsCommand.Execute(null);
             await vm.RunCommand.ExecuteAsync(null);
 
             captured.Should().NotBeNull();
@@ -552,9 +556,9 @@ public sealed class HilViewModelTests
     }
 
     [Fact]
-    public void RefreshAvailableChannels_MultiChannelSuite_PopulatesReadonlyBindingMapping()
+    public void RefreshAvailableChannels_MultiChannelSuite_ProposesMappingForConfirmation()
     {
-        // 产品 review: 多通道映射清单（只读）——suite 声明通道按索引顺序绑到已连接物理口，消除黑盒。
+        // 首次展示给出建议，必须核对后确认才能运行。
         var suitePath = Path.GetTempFileName();
         File.WriteAllText(suitePath, MultiChannelSuiteWithPerChannelParamsJson);   // bus-a(A.dbc/UDS 7E0) + bus-b(B.dbc/UDS 6E0)
         var vm = NewVm(() =>
@@ -568,7 +572,7 @@ public sealed class HilViewModelTests
             vm.RefreshAvailableChannels();
             vm.ChannelBindings.Should().HaveCount(2);
             vm.ChannelBindings[0].SuiteName.Should().Be("bus-a");
-            vm.ChannelBindings[0].Handle.Should().Be("USB1");       // 索引 0 → 已连接第 0 路
+            vm.ChannelBindings[0].Handle.Should().Be("USB1");
             vm.ChannelBindings[0].Detail.Should().Contain("A.dbc"); // per-channel DBC 摘要
             vm.ChannelBindings[0].Detail.Should().Contain("7E0");
             vm.ChannelBindings[1].SuiteName.Should().Be("bus-b");
@@ -584,7 +588,7 @@ public sealed class HilViewModelTests
     [Fact]
     public void RefreshAvailableChannels_DeclaredMoreThanConnected_MarksUnbound()
     {
-        // 声明 2 路、已连 1 路 → 第 1 路绑定 USB1，第 2 路标"未绑定"（揭示截断原因）。
+        // 缺少第二个端口时仍显示对应逻辑通道。
         var suitePath = Path.GetTempFileName();
         File.WriteAllText(suitePath, MultiChannelSuiteJson);   // bus-a/bus-b 两路
         var vm = NewVm(() =>
@@ -689,6 +693,8 @@ public sealed class HilViewModelTests
         vm.HardwareChannel = "USB1";
         try
         {
+            vm.RefreshAvailableChannels();
+            vm.ConfirmChannelBindingsCommand.Execute(null);
             await vm.RunCommand.ExecuteAsync(null);
 
             vm.StatusMessage.Should().Contain(
@@ -800,10 +806,9 @@ public sealed class HilViewModelTests
     }
 
     [Fact]
-    public async Task RunAsync_WithSuiteChannels_AndConnectedChannels_BindsByOrder()
+    public async Task RunAsync_UsesConfirmedHandlesAfterReorder_AndBlocksUnconfirmedAndDuplicatePorts()
     {
-        // suite 声明 bus-a/bus-b；host 已连接 2 路（0x51@500k, 0x52@125k）
-        // → HardwareChannels[i] = suite.Channels[i].Name + 已连通道 i 的波特率/FD
+        // 连接顺序与逻辑声明相反，确认后交换枚举顺序不能改变实际目标。
         var suitePath = Path.GetTempFileName();
         File.WriteAllText(suitePath, MultiChannelSuiteJson);
         HilRunRequest? captured = null;
@@ -811,19 +816,32 @@ public sealed class HilViewModelTests
         runner.RunAsync(Arg.Do<HilRunRequest>(r => captured = r),
                 Arg.Any<IProgress<TestProgress>>(), Arg.Any<CancellationToken>())
             .Returns(AllPassedResult());
-        var vm = new HilViewModel(
+        var a = new HilViewModel.ConnectedChannel(0x51, BaudRate.Can500kbps, false);
+        var b = new HilViewModel.ConnectedChannel(0x52, BaudRate.Can125kbps, false);
+        IReadOnlyList<HilViewModel.ConnectedChannel> ports = [b, a];
+        var reports = Substitute.For<IHilReportService>();
+        using var vm = new HilViewModel(
             runner, NullLogger<HilViewModel>.Instance, Substitute.For<IFileDialogService>(),
-            Substitute.For<IHilAnalysisService>(), Substitute.For<IHilReportService>(),
-            connectedChannels: () =>
-            [
-                new HilViewModel.ConnectedChannel(0x51, BaudRate.Can500kbps, Fd: false),
-                new HilViewModel.ConnectedChannel(0x52, BaudRate.Can125kbps, Fd: false),
-            ]);
+            Substitute.For<IHilAnalysisService>(), reports, connectedChannels: () => ports);
+        vm.DbcPath = "test.dbc";
         vm.SuitePath = suitePath;
         vm.SelectedMode = HilMode.Hardware;
         vm.HardwareChannel = "USB1";
         try
         {
+            vm.RefreshAvailableChannels();
+            vm.RunCommand.CanExecute(null).Should().BeFalse();
+            await vm.RunCommand.ExecuteAsync(null);
+            captured.Should().BeNull();
+            vm.StatusMessage.Should().Contain("确认");
+            vm.ChannelBindings[0].SelectedHandle = "USB1";
+            vm.ConfirmChannelBindingsCommand.Execute(null);
+            vm.ChannelBindingHint.Should().Contain("重复");
+            vm.RunCommand.CanExecute(null).Should().BeFalse();
+            vm.ChannelBindings[1].SelectedHandle = "USB2";
+            vm.ConfirmChannelBindingsCommand.Execute(null);
+            vm.RunCommand.CanExecute(null).Should().BeTrue();
+            ports = [a, b];
             await vm.RunCommand.ExecuteAsync(null);
 
             captured.Should().NotBeNull("RunAsync 应被调且捕获 request");
@@ -833,6 +851,19 @@ public sealed class HilViewModelTests
             captured.HardwareChannels[0].Fd.Should().BeFalse();
             captured.HardwareChannels[1].Name.Should().Be("bus-b");
             captured.HardwareChannels[1].BaudRate.Should().Be(BaudRate.Can125kbps);
+            captured.HardwareChannels.Select(c => c.Handle).Should().Equal("0x51", "0x52");
+            reports.Received(1).Generate(Arg.Any<TestSuiteResult>(),
+                Arg.Any<IReadOnlyDictionary<ChannelId, DbcDocument>?>(), null, captured.HardwareChannels);
+
+            captured = null;
+            ports = [a, b with { Name = "另一台设备" }];
+            await vm.RunCommand.ExecuteAsync(null);
+            captured.Should().BeNull();
+            vm.ChannelBindingHint.Should().Contain("bus-b");
+            vm.RunCommand.CanExecute(null).Should().BeFalse();
+            ports = [a];
+            vm.RefreshAvailableChannels();
+            vm.ChannelBindingHint.Should().Contain("bus-b");
         }
         finally
         {
@@ -841,9 +872,35 @@ public sealed class HilViewModelTests
     }
 
     [Fact]
-    public async Task RunAsync_SuiteChannelsMoreThanConnected_TruncatesAndWarns()
+    public void ReloadSuite_ChangingDeclaredDbc_RequiresNewConfirmation()
     {
-        // suite 声明 2 路，host 只连 1 路 → HardwareChannels 截断到 1 + 状态栏提示
+        var path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(path, MultiChannelSuiteJson);
+            using var vm = NewVm(() =>
+            [
+                new(0x51, BaudRate.Can500kbps, false),
+                new(0x52, BaudRate.Can125kbps, false),
+            ]);
+            vm.DbcPath = "global.dbc";
+            vm.SuitePath = path;
+            vm.SelectedMode = HilMode.Hardware;
+            vm.ConfirmChannelBindingsCommand.Execute(null);
+            vm.RunCommand.CanExecute(null).Should().BeTrue();
+            File.WriteAllText(path, MultiChannelSuiteWithPerChannelParamsJson);
+            vm.ReloadSuiteCommand.Execute(null);
+            vm.RunCommand.CanExecute(null).Should().BeFalse();
+            vm.ChannelBindings[0].Detail.Should().Contain("A.dbc");
+            vm.ChannelBindingHint.Should().Contain("重新确认");
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public async Task RunAsync_SuiteChannelsMoreThanConnected_BlocksExecution()
+    {
+        // 套件声明两路而只连接一路时，禁止截断后执行。
         var suitePath = Path.GetTempFileName();
         File.WriteAllText(suitePath, MultiChannelSuiteJson);
         HilRunRequest? captured = null;

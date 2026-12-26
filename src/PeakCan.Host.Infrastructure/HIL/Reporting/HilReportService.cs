@@ -31,12 +31,13 @@ public sealed class HilReportService : IHilReportService
     /// </summary>
     public HilReportResult Generate(TestSuiteResult result,
         IReadOnlyDictionary<ChannelId, DbcDocument>? dbcs,
-        DbcDocument? fallbackDbc = null)
+        DbcDocument? fallbackDbc = null,
+        IReadOnlyList<ChannelConfig>? hardwareChannels = null)
     {
         Directory.CreateDirectory(ReportDirectory);
         var trendsPath = Path.Combine(ReportDirectory, "hil-trends.json");
         var trends = TrendTracker.Load(trendsPath);
-        var html = HtmlReportGenerator.GenerateHtml(result, trends, dbcs, fallbackDbc: fallbackDbc);
+        var html = HtmlReportGenerator.GenerateHtml(result, trends, dbcs, fallbackDbc, hardwareChannels);
         // 单次捕获时间戳：文件名与趋势条目使用同一时刻（R4）。
         var now = DateTime.UtcNow;
         var filePath = Path.Combine(ReportDirectory, $"hil-report-{now:yyyyMMddHHmmssfff}.html");

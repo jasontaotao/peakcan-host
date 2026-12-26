@@ -22,6 +22,24 @@ public sealed class HilReportServiceTests
         });
 
     [Fact]
+    public void Generate_UsesRunMapping_AndEscapesLabels()
+    {
+        var dir = CreateTempDir();
+        try
+        {
+            var svc = new HilReportService(dir);
+            var report = svc.Generate(SampleResult(), null, null,
+                [new ChannelConfig("A<test>", "0xA900", null, true, Path.Combine("private", "bus.dbc"))]);
+            var html = File.ReadAllText(report.FilePath);
+            Assert.Contains("A&lt;test&gt;", html);
+            Assert.Contains("0xA900", html);
+            Assert.Contains("bus.dbc", html);
+            Assert.DoesNotContain("private" + Path.DirectorySeparatorChar + "bus.dbc", html);
+        }
+        finally { TryDelete(dir); }
+    }
+
+    [Fact]
     public void Generate_ReturnsHtmlAndFilePath()
     {
         var dir = CreateTempDir();

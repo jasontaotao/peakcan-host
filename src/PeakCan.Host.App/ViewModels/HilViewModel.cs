@@ -59,7 +59,7 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _tracePath = "";
     [ObservableProperty] private string _hardwareChannel = "";
 
-    /// <summary>G3: suite 声明多通道（declaredCount>1）→ Hardware 下拉置灰（通道由套件声明按序绑定）。</summary>
+    /// <summary>多通道套件需逐路核对物理端口。</summary>
     [ObservableProperty] private bool _isMultiChannelSuite;
     [ObservableProperty] private string _ecuScriptPath = "";
     [ObservableProperty] private string _matrixPath = "";
@@ -137,9 +137,21 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
     {
         StopCommand.NotifyCanExecuteChanged();
         RunCommand.NotifyCanExecuteChanged();
+        TrialRunEnvironmentCommand.NotifyCanExecuteChanged();
+        OnPropertyChanged(nameof(CanEditChannelBindings));
     }
 
-    partial void OnIsTrialingChanged(bool value) => TrialRunEnvironmentCommand.NotifyCanExecuteChanged();
+    partial void OnIsTrialingChanged(bool value)
+    {
+        TrialRunEnvironmentCommand.NotifyCanExecuteChanged();
+        OnPropertyChanged(nameof(CanEditChannelBindings));
+    }
+
+    partial void OnHardwareChannelChanged(string value)
+    {
+        RunCommand.NotifyCanExecuteChanged();
+        TrialRunEnvironmentCommand.NotifyCanExecuteChanged();
+    }
 
 
     partial void OnDbcPathChanged(string value) => QueuePreflight();
@@ -147,6 +159,7 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
     {
         QueuePreflight();
         StartSuiteWatcher(value);
+        RefreshAvailableChannels();
     }
     partial void OnTracePathChanged(string value) => QueuePreflight();
     partial void OnEcuScriptPathChanged(string value) => QueuePreflight();
@@ -200,6 +213,8 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
         LoadCaseList(SuitePath);
         SuiteChangedExternally = false;
         _suiteFingerprint = GetSuiteFingerprint(SuitePath);
+        RefreshAvailableChannels();
+        QueuePreflight();
     }
 
     private void StartRunTimer()
@@ -306,6 +321,7 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
         _runHistoryStore = runHistoryStore;
         if (connectedChannelsSource is not null)
         {
+            _connectedSource = connectedChannelsSource;
             connectedChannelsSource.Changed += OnConnectedChannelsChanged;
             RefreshAvailableChannels();
         }
@@ -317,6 +333,7 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        if (_connectedSource is not null) _connectedSource.Changed -= OnConnectedChannelsChanged;
         _suiteChangeTimer?.Dispose();
         _suiteChangeTimer = null;
         _runTimer?.Dispose();
@@ -329,12 +346,7 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
         _runCts = null;
     }
 
-    private void OnConnectedChannelsChanged()
-    {
-        RefreshAvailableChannels();
-        RunCommand.NotifyCanExecuteChanged();
-        TrialRunEnvironmentCommand.NotifyCanExecuteChanged();
-    }
+    private void OnConnectedChannelsChanged() => RefreshAvailableChannels();
 
     /// <summary>
     /// 已连接通道的快照（host 打开时配好的多路：handle/波特率/FD + 设备名）。
@@ -347,19 +359,9 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
     /// <summary>硬件通道下拉项（G3）：Handle = 绑定值（"USB{n}"，下游 ParseChannelHandle 语义不变），Display = 显示连接信息。</summary>
     public sealed record HardwareChannelOption(string Handle, string Display);
 
-    /// <summary>
-    /// 多通道映射清单行（产品 review 补）：suite 声明的通道 → 绑定到的物理硬件口（按索引顺序）。
-    /// 只读展示（维持 spec §4.2 "只展示不覆盖"裁决），消除"bus-a 到底对应哪块硬件"的黑盒。
-    /// </summary>
-    public sealed record ChannelBindingRow(string SuiteName, string Handle, string Detail);
-
-    /// <summary>多通道映射清单（IsMultiChannelSuite 时展示；单通道空）。</summary>
     public ObservableCollection<ChannelBindingRow> ChannelBindings { get; } = new();
-
-    private Func<IReadOnlyList<ConnectedChannel>>? _connectedChannels;
-
-    /// <summary>多通道绑定截断提示（Run 完成后拼接到 StatusMessage，防被结果覆盖）。</summary>
-    private string? _truncationWarning;
+    private readonly IConnectedChannelsSource? _connectedSource;
+    private readonly Func<IReadOnlyList<ConnectedChannel>>? _connectedChannels;
 
     // --- Browse commands ---
 
@@ -382,8 +384,6 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
         {
             SuitePath = path;
             LoadCaseList(path);
-            // G3（spec §4.2）: 换套件后重算多通道置灰态 + 刷新下拉——否则从多通道切单通道
-            // 下拉仍置灰（IsMultiChannelSuite 陈旧）直到下次 Run。
             RefreshAvailableChannels();
             QueuePreflight();
         }
@@ -488,12 +488,6 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
         _lastSuiteResourceId = id;
     }
 
-    /// <summary>
-    /// Spec v3 §3.4: suite 声明的通道名按索引顺序绑定到 host 已连接通道。
-    /// 返回 HardwareChannels（每项 ChannelConfig：Name=声明名、handle 空由 host
-    /// 顺序映射、BaudRate/Fd 取已连通道实际值）；数量不一致按少的截断并提示。
-    /// 无 suite.Channels、无提供者、或提供者空 → null（单通道零回归）。
-    /// </summary>
     /// <summary>suite 通道声明的弱解析结果（G2：per-channel DBC/UDS 三字段透传）。</summary>
     private sealed record ChannelDeclaration(string Name, string? DbcPath, uint? UdsRequestId, uint? UdsResponseId);
 
@@ -541,66 +535,7 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
         string.IsNullOrWhiteSpace(CaseFilter)
         || item.Name.Contains(CaseFilter, StringComparison.OrdinalIgnoreCase);
 
-    private IReadOnlyList<ChannelConfig>? BuildHardwareChannels()
-    {
-        if (string.IsNullOrEmpty(SuitePath) || _connectedChannels is null) return null;
-        // Review MEDIUM-4: provider 只取一次快照（防动态提供者两次调用间变化导致索引越界）。
-        var connected = _connectedChannels().ToList();
-        if (connected.Count == 0) return null;
-
-        // 读 suite.Channels 的声明（弱解析：失败时返回 null 走单通道）。
-        // G2: 读 name/dbcPath/udsRequestId/udsResponseId 四字段（dbcPath/ID 缺省 null 合法）。
-        // Review MEDIUM-1: 解析失败不静默——完整反序列化在 runner 兜底，记 warning 由调用方拼接。
-        // Review MEDIUM-2: 空名元素计入声明数（参与截断判断），重名预检防 runner ToDictionary 抛。
-        var declared = TryParseDeclaredChannels();
-        if (declared is null)
-        {
-            _truncationWarning = "（无法读取 suite 通道声明——按单通道执行）";
-            return null;
-        }
-        var declaredCount = declared.Count;
-        if (declaredCount == 0) return null;
-        if (declaredCount > connected.Count)
-        {
-            _truncationWarning = $"（suite 声明 {declaredCount} 路，已连接 {connected.Count} 路，不能执行）";
-            return null;
-        }
-
-        // 重名声明预检：studio 编辑器允许重复名，runner 按名 ToDictionary 会抛。
-        var dup = declared.GroupBy(d => d.Name, StringComparer.Ordinal)
-            .Where(g => g.Count() > 1).Select(g => g.Key).FirstOrDefault();
-        if (dup is not null)
-        {
-            _truncationWarning = $"（suite 通道名 '{dup}' 重复——请先在 studio 修正，本次按单通道执行）";
-            return null;
-        }
-
-        var count = Math.Min(declaredCount, connected.Count);
-        // G2: 状态栏提示各通道 DBC/UDS 绑定概况——明示 suite per-channel 配置覆盖界面全局 DBC（改配置回 studio）。
-        var bindingSummary = string.Join("; ", Enumerable.Range(0, count)
-            .Select(i => $"{declared[i].Name}:{FormatBindingDetail(declared[i])}"));
-        _truncationWarning = $" 绑定[{bindingSummary}]（界面 DBC 已被 suite per-channel 覆盖，改配置回 studio）";
-
-        var list = new List<ChannelConfig>(count);
-        for (int i = 0; i < count; i++)
-        {
-            var c = connected[i];
-            var d = declared[i];
-            list.Add(new ChannelConfig(
-                d.Name,
-                // 产品 review: 透传真实 handle（含厂商编码 raw hex）——不再设空串让 host 0x51+index 硬算，
-                // 否则连的 ZLG 口/非连续 USB 口会错开成 PEAK USB1..N。host ResolveChannelHandle 由 handle 反推厂商分派。
-                $"0x{c.Handle:X}",
-                c.BaudRate,           // 连接参数取 host 已连通道实际值
-                c.Fd,
-                d.DbcPath,            // G2: per-channel DBC 透传（不再丢弃）
-                d.UdsRequestId,       // G2: per-channel UDS ID 透传（suite 配了 → host 建独立 UDS 栈）
-                d.UdsResponseId));
-        }
-        return list;
-    }
-
-    /// <summary>弱解析 suite.Channels 声明（name/dbcPath/udsRequestId/udsResponseId）。无 channels 或解析失败 → null。</summary>
+    /// <summary>空列表表示单通道兼容格式，null 表示套件无法解析。</summary>
     private List<ChannelDeclaration>? TryParseDeclaredChannels()
     {
         try
@@ -616,21 +551,19 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
                         TryGetUdsId(e, "udsResponseId")))
                     .ToList();
             }
+            return [];
         }
-        catch
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException
+            or InvalidOperationException or ArgumentException or NotSupportedException or FormatException or OverflowException)
         {
-            // 弱解析失败：BuildHardwareChannels 记 warning；RefreshAvailableChannels 当无声明
+            _logger.LogDebug(ex, "Cannot read HIL channels from {Path}", SuitePath);
+            return null;
         }
-        return null;
     }
 
-    /// <summary>
-    /// G3: 刷新硬件通道下拉（已连接通道）+ 多通道置灰标记 + 保留上次选择。
-    /// 调用时机：HilView Loaded + 每次 Run 前（provider 是拉模式无通知，不做连接状态实时推送）。
-    /// </summary>
+    /// <summary>更新已连接端口并校验套件映射，保留仍有效的用户选择。</summary>
     public void RefreshAvailableChannels()
     {
-        // 解析 suite 通道声明数 → 多通道（declaredCount>1）置灰 Hardware 下拉（通道由套件声明按序绑定）
         var declared = string.IsNullOrEmpty(SuitePath) ? null : TryParseDeclaredChannels();
         IsMultiChannelSuite = (declared?.Count ?? 0) > 1;
 
@@ -641,7 +574,7 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
         {
             // provider 是外部注入回调，异常不阻塞 UI 初始化/运行（否则 OnLoaded 的
             // async-void 裸调会变成未处理异常崩进程——review LOW 加固）。
-            connected = _connectedChannels?.Invoke() ?? Array.Empty<ConnectedChannel>();
+            connected = _connectedChannels?.Invoke().ToArray() ?? [];
         }
         catch (Exception ex)
         {
@@ -650,59 +583,14 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
         }
         foreach (var c in connected)
         {
-            // 绑定值：PEAK 用 USB{n}（下游 ParseChannelHandle 语义不变）；非 PEAK（ZLG，高位 0x8000+）
-            // 用 raw hex（"0xA900"），host 单通道已走 CompositeChannelFactory 能解析。显示用设备名区分厂商。
-            var handle = (c.Handle & PcanHandleConstants.ZlgVendorFlag) != 0
-                ? $"0x{c.Handle:X}"
-                : $"USB{c.Handle - PcanHandleConstants.PeakUsbBase}";
+            var handle = PortKey(c);
             var displayName = string.IsNullOrEmpty(c.Name) ? handle : c.Name;
-            AvailableChannels.Add(new HardwareChannelOption(handle, $"{displayName}（已连接·{c.BaudRate.Name}）"));
+            var detail = $"{displayName} · 0x{c.Handle:X} · {c.BaudRate.Name}{(c.Fd ? " FD" : "")}";
+            AvailableChannels.Add(new HardwareChannelOption(handle, detail));
         }
-        // 产品 review: 多通道映射清单（suite 声明通道 → 物理口，按索引顺序）只读展示。
+        HardwareChannel = AvailableChannels.Any(o => o.Handle == previous)
+            ? previous : AvailableChannels.Count > 0 ? AvailableChannels[0].Handle : "";
         RefreshChannelBindings(declared, connected);
-        if (AvailableChannels.Count > 0)
-        {
-            // 保留上次选择（防连接顺序变化导致默认选中漂移）；记忆值不在当前列表才回退第一个
-            if (!AvailableChannels.Any(o => o.Handle == previous))
-                HardwareChannel = AvailableChannels[0].Handle;
-        }
-        else
-        {
-            // 无已连接通道：清空选择 → Hardware 模式 CanRun false + 状态提示
-            HardwareChannel = "";
-        }
-    }
-
-    /// <summary>
-    /// 刷新多通道映射清单（产品 review 补，只读展示）：suite 声明的第 i 路通道按索引顺序
-    /// 绑定到已连接的第 i 路物理口（与 BuildHardwareChannels 同一接线语义，见 spec v3 §3.4）。
-    /// 数量不一致按少的截断（同 Run 截断语义，下方提示补齐）。
-    /// </summary>
-    private void RefreshChannelBindings(List<ChannelDeclaration>? declared, IReadOnlyList<ConnectedChannel> connected)
-    {
-        ChannelBindings.Clear();
-        if (declared is null || declared.Count == 0) return;
-        // 重名声明与 Run 路径（BuildHardwareChannels 返 null 走单通道）对齐：重名时映射无法按名区分，
-        // 清空清单避免 UI 显示与 Run 实际行为不一致（studio 保存前已拦，此处为 host 兜底）。
-        var dup = declared.GroupBy(d => d.Name, StringComparer.Ordinal)
-            .Where(g => g.Count() > 1).Select(g => g.Key).FirstOrDefault();
-        if (dup is not null) return;
-        var count = Math.Min(declared.Count, connected.Count);
-        for (int i = 0; i < count; i++)
-        {
-            var d = declared[i];
-            var c = connected[i];
-            // 设备名区分厂商（"USB1" / "USBCAN 0-1"）；Name 为空（测试直构造）回退 USB{handle-0x50}。
-            var deviceName = string.IsNullOrEmpty(c.Name) ? $"USB{c.Handle - PcanHandleConstants.PeakUsbBase}" : c.Name;
-            var detail = $"{FormatBindingDetail(d).Trim()} · {c.BaudRate.Name}";
-            ChannelBindings.Add(new ChannelBindingRow(d.Name, deviceName, detail));
-        }
-        if (declared.Count > connected.Count)
-        {
-            // 声明多于已连：未被绑定的声明通道也展示（标注未绑定，揭示"为什么少一路"）。
-            for (int i = count; i < declared.Count; i++)
-                ChannelBindings.Add(new ChannelBindingRow(declared[i].Name, "未绑定", "(已连接通道不足)"));
-        }
     }
 
     /// <summary>per-channel DBC/UDS 绑定摘要（共享给映射清单 + Run 状态栏，防两处漂移）。</summary>
@@ -845,7 +733,7 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
         !_preflightHasCritical
         && !string.IsNullOrEmpty(SuitePath)
         && SelectedMode == HilMode.Hardware
-        && AvailableChannels.Count > 0
+        && AvailableChannels.Count > 0 && HardwareMappingReady
         && !IsRunning && !IsTrialing && !IsAnalyzing;
 
 
@@ -861,49 +749,6 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
         {
             _logger.LogWarning(ex, "Failed to load HIL trial DBC {Path}", path);
             return null;
-        }
-    }
-
-    private async Task<IReadOnlyList<TrialChannelContext>> BuildTrialChannelsAsync()
-    {
-        var connected = (_connectedChannels?.Invoke() ?? [])
-            .Where(c => c.Channel is not null)
-            .ToList();
-        if (connected.Count == 0) return [];
-
-        try
-        {
-            var suiteJson = await File.ReadAllTextAsync(SuitePath);
-            using var doc = JsonDocument.Parse(suiteJson);
-            if (!doc.RootElement.TryGetProperty("channels", out var channelsEl) ||
-                channelsEl.ValueKind != JsonValueKind.Array || channelsEl.GetArrayLength() == 0)
-            {
-                var fallbackDbc = await Task.Run(() => TryLoadDbc(DbcPath));
-                return [new TrialChannelContext(connected[0].Name, connected[0].Name, connected[0].Channel!, fallbackDbc)];
-            }
-
-            var globalDbc = await Task.Run(() => TryLoadDbc(DbcPath));
-            var logicalChannels = channelsEl.EnumerateArray()
-                .Select(e => new
-                {
-                    Name = e.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "",
-                    DbcPath = e.TryGetProperty("dbcPath", out var d) ? d.GetString() : null,
-                })
-                .Where(e => !string.IsNullOrEmpty(e.Name))
-                .Zip(connected, (logical, channel) => (logical.Name, logical.DbcPath, channel))
-                .ToList();
-
-            var channelTasks = logicalChannels.Select(async item =>
-            {
-                var dbc = await Task.Run(() => TryLoadDbc(item.DbcPath) ?? globalDbc);
-                return new TrialChannelContext(item.Name, item.channel.Name, item.channel.Channel!, dbc);
-            });
-            return await Task.WhenAll(channelTasks);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Failed to read HIL trial channel bindings from {SuitePath}", SuitePath);
-            return [];
         }
     }
 
@@ -926,19 +771,37 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
                 return;
             }
 
-            var channels = await BuildTrialChannelsAsync();
-            if (channels.Count == 0)
+            if (!TryPrepareHardware(out var targets, out var problem))
             {
-                TrialRunStatus = "请先连接通道";
+                TrialRunStatus = problem;
                 return;
             }
 
+            if (targets.Length > 0 && (SelectedMode != HilMode.Hardware || _preflightHasCritical))
+            {
+                TrialRunStatus = "请切换到硬件模式并解决预检问题。";
+                return;
+            }
             IsTrialing = true;
             TrialRunStatus = "试运行中...";
             TrialDiagnostics.Clear();
             try
             {
-                var result = await _trialRunService.RunAsync(SuitePath, channels, ct);
+                var suite = SuitePath;
+                var dbcPath = DbcPath;
+                var channels = await BuildTrialChannelsAsync(targets, ct);
+                if (channels.Length == 0)
+                {
+                    TrialRunStatus = "请先连接通道";
+                    return;
+                }
+                if (!TryPrepareHardware(out var current, out _) || suite != SuitePath || dbcPath != DbcPath
+                    || current.Length != targets.Length || !targets.Zip(current, SameTarget).All(same => same))
+                {
+                    TrialRunStatus = "设备或套件已变更，请重新确认后试运行。";
+                    return;
+                }
+                var result = await _trialRunService.RunAsync(suite, channels, ct);
                 foreach (var diagnostic in result.Diagnostics) TrialDiagnostics.Add(diagnostic);
                 TrialRunStatus = !result.IsFullHandshakeCheck
                     ? "试运行完成：preview（无法完整判定）"
@@ -1015,7 +878,8 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
     }
 
     private bool CanRerunFailed() =>
-        !IsRunning && !IsTrialing && !IsAnalyzing && _lastResult is { FailedCases: > 0 };
+        !IsRunning && !IsTrialing && !IsAnalyzing && _lastResult is { FailedCases: > 0 }
+        && (SelectedMode != HilMode.Hardware || HardwareMappingReady);
 
     [RelayCommand(CanExecute = nameof(CanRerunFailed))]
     private async Task RerunFailedAsync()
@@ -1063,6 +927,17 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
     /// <summary>HIL 运行主体（原 RunAsync 方法体）。由 <see cref="RunAsync"/> 负责租约生命周期。</summary>
     private async Task RunCoreAsync()
     {
+        BindingTarget[] targets = [];
+        if (SelectedMode == HilMode.Hardware && !TryPrepareHardware(out targets, out var problem))
+        {
+            _rerunSelectedCaseNames = null;
+            StatusMessage = problem;
+            return;
+        }
+        var hardwareChannels = BuildHardwareChannels(targets);
+        var bindingSummary = hardwareChannels is null ? "" : " 绑定[" +
+            string.Join("; ", targets.Select(t => $"{t.Declaration!.Name}:{FormatBindingDetail(t.Declaration)}")) +
+            "] " + string.Join("，", hardwareChannels.Select(c => $"{c.Name} → {c.Handle}"));
         IsRunning = true;
         StartRunTimer();
         StatusMessage = "Running...";
@@ -1085,16 +960,6 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
                 CompletedCases = p.CompletedCases;
                 CurrentCaseName = p.CurrentCaseName ?? CurrentCaseName;
             });
-            _truncationWarning = null; // 每次 Run 重置（防上一次残留）
-
-            // G3: Run 前刷新通道下拉（provider 是拉模式，Run 时取最新已连状态）
-            RefreshAvailableChannels();
-
-            // Spec v3 §3.4: 多通道执行接线——suite 声明的通道名按索引顺序绑定
-            // 到 host 已连接通道（连接参数在 AppShell 打开时配好）。
-            // 数量不一致按少的截断 + 状态栏提示。suite 无 Channels 或未连 → null（单通道零回归）。
-            var hardwareChannels = BuildHardwareChannels();
-
             request = BuildRunRequest(hardwareChannels);
 
             var result = await _runner.RunAsync(request, progress, _runCts.Token);
@@ -1121,9 +986,7 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
             // 2026-08-15: 每 case 报文 log 成功时在状态栏提示实际写入目录（case-log P11）。
             if (CaptureCaseLogs && _runner.LastCaseLogDirectory is { } caseLogDir)
                 StatusMessage += $" — case logs: {caseLogDir}";
-            // Spec v3 §3.4: 多通道截断警告拼到结果后（防被覆盖）。
-            if (_truncationWarning is not null)
-                StatusMessage += $" {_truncationWarning}";
+            StatusMessage += bindingSummary;
 
             // Phase 7 Unit C: 生成 HTML 报告。插入点在 StatusMessage 之后、Phase 7 A 的
             // AnalyzeAsync 之前 —— 报告是秒级本地 IO，不被 LLM 调用（最长 ~150s 超时）阻塞。
@@ -1134,11 +997,12 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
             {
                 // 多通道报告：取 per-channel DBC 字典（HeadlessHostBuilder 在 IAssertionContext
                 // 工厂中按 ChannelId 注册）。单通道/无 DBC 时回落单 DBC 重载。
-                var report = _runner.LastPerChannelDbcs is { Count: > 0 } dbcs
-                    ? _reportService.Generate(result, dbcs, fallbackDbc: _runner.LastDbcDocument)
+                var dbcs = _runner.LastPerChannelDbcs;
+                var report = request.HardwareChannels is { Count: > 0 } || dbcs is { Count: > 0 }
+                    ? _reportService.Generate(result, dbcs, _runner.LastDbcDocument, request.HardwareChannels)
                     : _reportService.Generate(result, _runner.LastDbcDocument);
                 LatestReportPath = report.FilePath;
-            RefreshEnvironmentStats(result);
+                RefreshEnvironmentStats(result);
                 ShowReportError = false;
                 ReportError = "";
             }
@@ -1169,9 +1033,7 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
             _logger.LogError(ex, "HIL test execution failed");
             StatusMessage = $"Error: {ex.Message}";
             RecordRunHistory(request, null, false, ex.Message, AvailableCases.Count);
-            // Review MEDIUM-3: 异常路径也带截断/预检警告（防信息丢失）。
-            if (_truncationWarning is not null)
-                StatusMessage += $" {_truncationWarning}";
+            StatusMessage += bindingSummary;
         }
         finally
         {
@@ -1249,7 +1111,8 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
     internal void ApplyPanelState(HilPanelStateDto? state)
     {
         if (state is null) return;
-        // 套件必须先恢复：后面的 LoadCaseList 与 SelectedCaseIds 都以它为前提。
+        // 工作区保存套件和用例选择，物理端口的确认只在当前连接中有效。
+        _confirmed = null;
         SuitePath = state.SuitePath;
         DbcPath = state.DbcPath;
         if (Enum.TryParse<HilMode>(state.SelectedMode, out var mode)) SelectedMode = mode;
@@ -1291,7 +1154,8 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
         return new HilRunRequest(
             DbcPath, SuitePath,
             SelectedMode == HilMode.TraceReplay ? TracePath : null,
-            SelectedMode == HilMode.Hardware ? HardwareChannel : null,
+            SelectedMode == HilMode.Hardware ? (hardwareChannels is { Count: > 0 }
+                ? hardwareChannels[0].Handle : HardwareChannel) : null,
             EcuScriptPath: SelectedMode == HilMode.VirtualEcu ? (string.IsNullOrEmpty(EcuScriptPath) ? null : EcuScriptPath) : null,
             MatrixPath: SelectedMode == HilMode.Matrix ? (string.IsNullOrEmpty(MatrixPath) ? null : MatrixPath) : null,
             EnableFaultInjection: EnableFaultInjection,
@@ -1332,12 +1196,11 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
         if (IsRunning || _preflightHasCritical || !_declaredChannelsValid) return false;
         if (string.IsNullOrEmpty(SuitePath) || string.IsNullOrEmpty(DbcPath)) return false;
         if (AvailableCases.Count > 0 && !AvailableCases.Any(c => c.IsSelected)) return false;
-        if (DeclaredChannelCount > (_connectedChannels?.Invoke().Count ?? 0)) return false;
 
         return SelectedMode switch
         {
             HilMode.TraceReplay => !string.IsNullOrEmpty(TracePath),
-            HilMode.Hardware => !string.IsNullOrEmpty(HardwareChannel),
+            HilMode.Hardware => HardwareMappingReady,
             HilMode.VirtualEcu => !string.IsNullOrEmpty(EcuScriptPath),
             HilMode.Matrix => !string.IsNullOrEmpty(MatrixPath),
             _ => false,

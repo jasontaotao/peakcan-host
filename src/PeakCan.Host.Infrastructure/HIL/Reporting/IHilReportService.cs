@@ -27,5 +27,6 @@ public interface IHilReportService
     /// </summary>
     HilReportResult Generate(TestSuiteResult result,
         IReadOnlyDictionary<ChannelId, DbcDocument>? dbcs,
-        DbcDocument? fallbackDbc = null);
+        DbcDocument? fallbackDbc = null,
+        IReadOnlyList<ChannelConfig>? hardwareChannels = null);
 }

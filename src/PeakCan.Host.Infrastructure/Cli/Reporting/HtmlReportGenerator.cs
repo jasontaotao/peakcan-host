@@ -29,7 +29,8 @@ public static class HtmlReportGenerator
         TestSuiteResult result,
         IReadOnlyList<TrendEntry>? trends = null,
         IReadOnlyDictionary<ChannelId, DbcDocument>? dbcs = null,
-        DbcDocument? fallbackDbc = null)
+        DbcDocument? fallbackDbc = null,
+        IReadOnlyList<ChannelConfig>? hardwareChannels = null)
     {
         var sb = new StringBuilder();
         sb.AppendLine("<!DOCTYPE html>");
@@ -55,6 +56,19 @@ public static class HtmlReportGenerator
 
         // Summary card
         sb.AppendLine(RenderSummaryCard(result));
+
+        // 只使用本次请求的已确认映射，报告生成时设备可能已经断开。
+        if (hardwareChannels is { Count: > 0 })
+        {
+            sb.AppendLine("<h3>Hardware channels</h3><table><thead><tr><th>Bus</th><th>Port</th><th>Bitrate</th><th>Mode</th><th>DBC</th></tr></thead><tbody>");
+            foreach (var channel in hardwareChannels)
+            {
+                var dbc = string.IsNullOrEmpty(channel.DbcPath) ? "Default" : System.IO.Path.GetFileName(channel.DbcPath);
+                sb.AppendLine(CultureInfo.InvariantCulture, $"<tr><td>{HtmlEncode(channel.Name)}</td><td>{HtmlEncode(channel.Handle)}</td>" +
+                    $"<td>{HtmlEncode(channel.BaudRate?.Name ?? "")}</td><td>{(channel.Fd ? "CAN FD" : "CAN")}</td><td>{HtmlEncode(dbc)}</td></tr>");
+            }
+            sb.AppendLine("</tbody></table>");
+        }
 
         // M2 gap: environment node stats section (spec §5.5)
         if (result.EnvironmentStats is { Count: > 0 })
