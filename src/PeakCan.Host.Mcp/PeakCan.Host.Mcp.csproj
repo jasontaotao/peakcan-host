@@ -5,6 +5,8 @@
     <TargetFramework>net10.0</TargetFramework>
     <RootNamespace>PeakCan.Host.Mcp</RootNamespace>
     <AssemblyName>peakcan-mcp</AssemblyName>
+    <!-- 与主程序共用品牌图标（scripts/build-brand-assets.py 生成）。 -->
+    <ApplicationIcon>..\PeakCan.Host.App\Assets\peakcan-host-logo.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>

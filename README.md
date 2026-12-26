@@ -1,6 +1,6 @@
 # PeakCan Host
 
-<img src="src/PeakCan.Host.App/Assets/peakcan-host-banner.png" alt="PeakCan Host 标志 — 连接器框架中的 CAN 总线波形风格，PEAK 橙色 + 深蓝 + 信号青色" width="640">
+<img src="src/PeakCan.Host.App/Assets/peakcan-host-banner.png" alt="PeakCan Host 标志 — 深蓝底板上的 CAN 总线比特流（隐性高电平 / 显性脉冲）与橙色 ACK 节点" width="640">
 
 Windows 专用 WPF 桌面主机，适配 **PEAK PCAN-USB FD / Pro FD** 与 **ZLG USBCAN FD 200U** —
 通用 CAN 总线监控工具，支持 DBC 解码、统一发送视图（Raw / DBC / J1939）、实时信号视图、

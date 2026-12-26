@@ -8,6 +8,9 @@
     <Nullable>enable</Nullable>
     <AssemblyName>peakcan-hil</AssemblyName>
     <RootNamespace>PeakCan.Host.Cli</RootNamespace>
+    <!-- 与主程序共用品牌图标（scripts/build-brand-assets.py 生成）。原先 CLI 没有任何
+         ApplicationIcon，资源管理器里显示白纸图标。 -->
+    <ApplicationIcon>..\PeakCan.Host.App\Assets\peakcan-host-logo.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>

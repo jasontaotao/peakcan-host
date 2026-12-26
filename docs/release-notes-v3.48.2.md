@@ -1,5 +1,11 @@
 # Release Notes v3.48.2 — Brand assets + ApplicationIcon (PATCH)
 
+> **勘误（2026-12-22）**：本文件描述的 `.ico` 规格与实际交付不符。`peakcan-host-logo.ico`
+> 实际只有 **1 帧 16×16（734 B）**，并非下文所写的"6 种分辨率 16/32/48/64/128/256"；
+> 因此任务栏 / Alt-Tab / 资源管理器在 16px 以上的所有尺寸都是系统拉伸放大，图标发虚。
+> 全部品牌资源（含 9 帧 `.ico`）已由 `scripts/build-brand-assets.py` 重新生成，
+> 设计与配色也一并更换（下文的"外框 + 衰减波形"已废弃）。下文保留原始记录未改动。
+
 **Released:** TBD (pending Tier-3 push to main + tag + GH release)
 **Tag:** v3.48.2
 **Branch**: `feature/v3-48-2-brand-assets`

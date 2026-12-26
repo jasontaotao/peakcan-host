@@ -21,11 +21,13 @@
 	</ItemGroup>
 
 	<ItemGroup>
-		<!-- App Icon -->
-		<MauiIcon Include="Resources\AppIcon\appicon.svg" ForegroundFile="Resources\AppIcon\appiconfg.svg" Color="#512BD4" />
+		<!-- App Icon。三个 SVG 与这里的 Color 都由 scripts/build-brand-assets.py 生成，
+		     Color 必须与 appicon.svg 的底色一致（#131C33），否则 MAUI 会按 Color
+		     重绘背景——原先这里和 SVG 都是 MAUI 模板的 #512BD4 + ".NET" 字样。 -->
+		<MauiIcon Include="Resources\AppIcon\appicon.svg" ForegroundFile="Resources\AppIcon\appiconfg.svg" Color="#131C33" />
 
-		<!-- Splash Screen -->
-		<MauiSplashScreen Include="Resources\Splash\splash.svg" Color="#512BD4" BaseSize="128,128" />
+		<!-- Splash Screen。splash.svg 是透明底前景，背景同样取 #131C33。 -->
+		<MauiSplashScreen Include="Resources\Splash\splash.svg" Color="#131C33" BaseSize="128,128" />
 
 		<!-- Images (the template's dotnet_bot.png was removed with the dead MainPage) -->
 		<MauiImage Include="Resources\Images\*" />

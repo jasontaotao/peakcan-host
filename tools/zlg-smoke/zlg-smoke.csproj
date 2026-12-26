@@ -8,6 +8,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>zlg-smoke</AssemblyName>
     <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
+    <ApplicationIcon>..\..\src\PeakCan.Host.App\Assets\peakcan-host-logo.ico</ApplicationIcon>
   </PropertyGroup>
 
   <!-- 直接链接生产代码里的 ABI/PInvoke 源文件：工具与 App 使用同一份声明，

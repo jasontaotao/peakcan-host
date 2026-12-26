@@ -15,6 +15,7 @@
     <RootNamespace>DockingProbe</RootNamespace>
     <!-- PerMonitorV2：验证多显示器 DPI 场景下 AvalonDock 的布局表现。 -->
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>..\..\src\PeakCan.Host.App\Assets\peakcan-host-logo.ico</ApplicationIcon>
     <!-- 探针只验证运行时兼容性，不承担生产代码风格门禁；关闭分析器避免
          Recommended 规则把一次性诊断代码的告警当错误。 -->
     <EnableNETAnalyzers>false</EnableNETAnalyzers>
