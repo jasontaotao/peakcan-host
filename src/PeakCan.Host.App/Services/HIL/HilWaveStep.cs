@@ -1,6 +1,7 @@
 using System.Globalization;
 using PeakCan.HIL.Core.HIL;
 using PeakCan.Host.Core.HIL;
+using PeakCan.Host.Core.HIL.Regression;
 
 namespace PeakCan.Host.App.Services.HilHistory;
 
@@ -51,21 +52,8 @@ internal sealed record HilWaveStep(HilReviewStep Step, long StartUs, long EndUs,
         _ => "步骤"
     };
 
-    internal static bool IsTimeout(HilReviewStep step)
-    {
-        if (step.Status != StepStatus.Failed || step.Message is not { } message) return false;
-        return step.Kind switch
-        {
-            TestCaseStepKind.WaitForFrame or TestCaseStepKind.WaitForSignal =>
-                message.StartsWith("timeout waiting for ", StringComparison.OrdinalIgnoreCase),
-            TestCaseStepKind.AssertResponseTime =>
-                message.StartsWith("No response from ", StringComparison.OrdinalIgnoreCase),
-            TestCaseStepKind.AssertDidValue or TestCaseStepKind.AssertVariable =>
-                message.Contains("not available within ", StringComparison.Ordinal),
-            _ => message.Contains("UDS response timeout", StringComparison.OrdinalIgnoreCase) ||
-                message.Contains("did not reconnect within ", StringComparison.Ordinal)
-        };
-    }
+    internal static bool IsTimeout(HilReviewStep step) =>
+        HilCiFailure.IsTimeout(step.Kind, step.Status, step.Message);
 
     internal string Title => $"{Event} {Step.Path ?? Step.Index.ToString(CultureInfo.InvariantCulture)}" +
         (Step.Iteration is { } n ? $" · 迭代 {n}" : "") + $" · {Step.Label ?? Step.Kind.ToString()}";

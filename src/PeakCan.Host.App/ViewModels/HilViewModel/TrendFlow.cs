@@ -9,21 +9,23 @@ public sealed partial class HilViewModel
     [ObservableProperty, NotifyPropertyChangedFor(nameof(IsTrendOpen)), NotifyPropertyChangedFor(nameof(ReviewBackLabel))]
     private HilFailureTrendsViewModel? _trends;
     public bool IsTrendOpen => Trends is not null;
-    public string ReviewBackLabel => IsTrendOpen ? "返回趋势" : Review?.IsRoundReview == true ? "返回轮次" : "返回 HIL";
+    public string ReviewBackLabel => IsCiOpen ? "返回 CI 诊断" : IsTrendOpen ? "返回趋势" :
+        Review?.IsRoundReview == true ? "返回轮次" : "返回 HIL";
 
     partial void OnTrendsChanged(HilFailureTrendsViewModel? value)
     {
         ShowRegressionCommand.NotifyCanExecuteChanged();
-        OpenEvidenceCommand.NotifyCanExecuteChanged();
+        RefreshEvidenceCommands();
         ReviewTrendCommand.NotifyCanExecuteChanged();
     }
 
-    private bool CanShowTrends() => !_disposed && CanReviewHistory() && Review is null && Regression is null && Timing is null;
+    private bool CanShowTrends() => !_disposed && CanReviewHistory() && Review is null && Regression is null && Timing is null && Ci is null;
 
     [RelayCommand(CanExecute = nameof(CanShowTrends))]
     private async Task ShowTrendsAsync(CancellationToken ct)
     {
         if (!CanShowTrends()) return;
+        OpenCiCommand.Cancel();
         OpenEvidenceCommand.Cancel();
         EvidenceStatus = "";
         var panel = new HilFailureTrendsViewModel();

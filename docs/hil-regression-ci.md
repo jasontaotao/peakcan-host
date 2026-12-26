@@ -1,6 +1,6 @@
 # HIL 回归准入
 
-`peakcan-hil` 可以在常规 HIL 测试后额外保存快照。`regression` 子命令只读取两份快照，生成 JSON 报告并用退出码给出准入结果。它和桌面端「HIL → 历史 → 版本对比」共用步骤匹配、脱敏和耗时判定逻辑。
+`peakcan-hil` 可以在常规 HIL 测试后额外保存快照。`regression` 子命令离线读取基线与目标快照，生成 JSON 报告并用退出码给出准入结果。它和桌面端「HIL → 历史 → 版本对比」共用步骤匹配、脱敏和耗时判定逻辑。
 
 | 退出码 | 常规运行 | `regression` 或流水线脚本 |
 |---|---|---|
@@ -42,9 +42,91 @@ $targetRun = $run + @('--software-version', '1.6.0')
 exit $LASTEXITCODE
 ```
 
-每次使用独立的结果目录。脚本管理 `--format`、`--output`、`--snapshot` 和 `--repeat`。单轮时保留 `junit.xml`、`target.snapshot.json` 和 `regression.json`，已有同名文件时退出 2。常规测试返回 1 且有本轮完整快照时，脚本继续比较。最后将回归判定的退出码传给流水线。
+每次使用独立的结果目录。脚本管理 `--format`、`--output`、`--snapshot` 和 `--repeat`。单轮时保留 `junit.xml`、`target.snapshot.json`、`regression.json`、`diagnosis.html` 和 `diagnosis.json`，已有同名文件时退出 2。常规测试返回 1 且有本轮完整快照时，脚本继续比较。最后将回归判定的退出码传给流水线。
 
 **默认允许已知的持续失败**。需要阻止任何持续失败时，加 `--max-still-failing 0`。如果 CI 平台把 JUnit 中的失败直接判为作业失败，需按项目要求配置 JUnit 发布步骤。需要在拦截时查阅报告，可以把归档步骤设为始终运行。快照包含测量值和用例文本，归档前先复核访问权限。
+
+## CI 自动诊断与跨批次趋势
+
+流水线脚本默认生成两份诊断报告。无论本次准入通过还是拦截，都可以归档并打开 `diagnosis.html`，或读取同目录的 `diagnosis.json`。原有 `regression.json`、准入规则和退出码保持不变。诊断文件只新建，同名文件已存在时脚本在运行套件前停止。
+
+历史输入使用以前作业的 **目标快照**。不传历史时仍会生成本次诊断。下面的例子按从早到晚的顺序传入两次历史目标，本次目标与它们均为多轮。将示例路径换成实际归档位置。
+
+```powershell
+$historyFiles = @(
+    'artifacts/build-101/target.snapshot.json',
+    'artifacts/build-102/target.snapshot.json'
+)
+$results = "artifacts/hil-$(New-Guid)"
+& ./scripts/Invoke-HilRegression.ps1 -Cli $cli -Baseline $baseline -OutputDirectory $results `
+    -RunArguments $targetRun -Repeat 3 -HistorySnapshots $historyFiles
+exit $LASTEXITCODE
+```
+
+已有目标快照可直接复算，不会再次执行测试。直接调用 `regression` 时使用 `--diagnosis-dir` 开启诊断，每份历史目标各用一次 `--history`。省略这两项时只生成原有准入报告。
+
+```powershell
+$folder = "artifacts/recheck-$(New-Guid)"
+& $cli regression --baseline $baseline --target "$results/target.snapshot.json" `
+    --diagnosis-dir $folder --output "$folder/regression.json" `
+    --history $historyFiles[0] --history $historyFiles[1] --min-ms 15 --min-percent 25
+$gate = $LASTEXITCODE
+if ($gate -in 0, 1) {
+    $diagnosis = Get-Content -Raw -LiteralPath "$folder/diagnosis.json" | ConvertFrom-Json
+    $diagnosis.findings | Where-Object trend -in 'new', 'returned', 'ongoing' |
+        Select-Object caseId, step, trend, current, hits
+}
+exit $gate
+```
+
+### 如何读趋势
+
+**相对基线**列沿用准入判定。**趋势**列比较本次与上一批。例如某步骤相对基线属于新增失败，如果上一批也在相同位置出现同类失败，趋势显示「持续」。排查清单同时显示准入允许的异常和耗时波动。展开命中轮次可核对本批每次失败或超阈所用的时间。
+
+| `trend` | 判定 |
+|---|---|
+| `observed` | 未提供历史，仅记录本次观察 |
+| `new`、`returned` | 上批正常，本批有异常。更早提供的历史中同一位置出现过同类异常时标为复现 |
+| `ongoing`、`changed` | 两批都有异常，分别表示同类持续、类型变化 |
+| `recovered` | 上批有异常，本批在同一位置有可比较的正常结果 |
+| `unverified` | 缺少可对照的结果、定位冲突、条件变化等，需要核对。缺测不会标为恢复 |
+
+`diagnosis.json` 使用独立的 `schema = 1`。其中 `passed` 和 `blockedBy` 与准入报告一致。`periods` 从最早历史排到本次目标，给出各批运行 ID、版本、轮数、完成时间、分类计数和耗时波动数。`trends` 只列非零项。`findings` 以用例 ID 和完整步骤位置匹配，包含 `previous`、`current` 和本批 `hits`。轮次从 1 开始，用例级失败无步骤耗时。报告省略期望值、实际测量值、失败消息、报文和本机文件路径，分享前仍需检查用例标识、步骤标签和版本。
+
+**可比条件**　最多提供 20 份历史目标，按基线、各历史、本次目标的顺序排列，时间不能倒序或交叉，运行 ID 不得重复。历史目标和本次目标须同组、输入指纹一致，且同为单轮或同为多轮。多轮的轮数可以不同。所有历史都用本次基线和阈值重算，不改变本次准入。即使设置 `--allow-input-changes`，也不能混用不同输入的历史目标。基线与本次目标指纹不同时，耗时超阈项保留准入判定，诊断标为待核对。
+
+**证据范围**　快照可识别失败、偶发失败、单轮性能退化、多轮持续退化和未过半的耗时波动。无法仅凭快照确认具体超时原因或接收间隔增长，需结合桌面端的[批量回归诊断](#批量回归诊断)核对原始记录。历史快照可能含测量值，应限制归档访问权限。参数、历史验证或报告写入出错时返回 2，不采用该目录内的报告。
+
+## 在桌面端复盘 CI 诊断
+
+1. 进入「HIL → 历史 → 导入 CI 诊断」，选择 `diagnosis.json`。单独这一份文件即可离线查阅。导入不会运行测试、连接设备或写入历史。
+2. 展开「各批次统计」查看历次结果，用趋势筛选或输入用例 ID、步骤、迭代号、通道。选中一项后可在「命中轮次」查看最慢的命中轮并切换到其他命中轮。恢复和待核对项没有可复盘的命中时仅显示摘要。
+3. 要查看原始记录，点「关联目标快照」，选择生成这份报告时使用的 `target.snapshot.json`。桌面端核对运行 ID 和顺序、完成时间、版本、套件分组、输入指纹以及命中的具体步骤、状态和耗时。只有与本机历史完全匹配，或随快照提供了配套日志，才能打开对应的复盘页。
+4. 失败项点「复盘失败」，选中已核对的帧后可在 Trace Viewer 定位。耗时项点「分析耗时」，查看具体步骤的接收窗口和报文间隔。对照只在同一目标快照内选取更早的完整通过轮，优先未超阈轮。返回 CI 诊断时保留搜索条件、选中项和轮次。
+
+### 在 CI 录制可携带的原始日志
+
+原始报文默认不录制。需要跨机器复盘时，给流水线脚本加 `-CaptureCaseLogs`。直接运行 CLI 时配合 `--snapshot` 使用 `--capture-case-logs`。示例沿用前文的虚拟 ECU、单轮基线和目标参数。
+
+```powershell
+$results = "artifacts/hil-$(New-Guid)"
+& ./scripts/Invoke-HilRegression.ps1 -Cli $cli -Baseline $baseline -OutputDirectory $results `
+    -RunArguments $targetRun -Repeat 3 -CaptureCaseLogs
+exit $LASTEXITCODE
+```
+
+归档时将下列内容保存在同一目录，解压到本地后再关联快照。已有同名日志目录时停止运行。自定义快照路径时，日志目录名为完整快照文件名加 `.logs`。
+
+| 文件 | 用途 |
+|---|---|
+| `diagnosis.json` | 桌面端导入入口。单轮和多轮共用诊断格式，不接受 `regression.json`、HTML 或证据 ZIP |
+| `target.snapshot.json` | 目标运行与步骤。保留原始字节，重新格式化也会导致日志索引校验失败 |
+| `target.snapshot.json.logs/index.json` | 快照摘要、每轮用例的 ASC 校验值、通道映射、步骤时间边界、失败帧摘要和超时标记 |
+| `target.snapshot.json.logs/*.asc` | 原始报文。文件按用例序号和运行 ID 命名，保留原名及目录结构 |
+
+**证据限制**　报告和日志索引各限 32 MiB。打开复盘时会重新核对 ASC 内容。索引只对附有日志的失败步骤保留最近最多 50 帧的匹配信息，使用通道、时间、ID、帧格式和内容摘要核对。多个候选完全一致时停止定位。未收到报文、日志不完整或边界不唯一时，部分步骤可能无法复盘。独立的 `--export-frames` 只导出失败附近的帧，缺少逐轮索引，不能用于关联。CLI 录制不打包 DBC，跨机器查看原始帧和耗时无需 DBC，信号波形对比仍需可核验的本机 DBC。
+
+**分享范围**　开启录制会将每个用例的原始 CAN 数据写入磁盘，包含通过的用例。限制快照、索引和 ASC 的访问与保留时间。校验值用于发现混用或变更，不能证明来源。只需分享结果时可单独提供诊断报告。
 
 ## 多轮执行与统计基线
 
@@ -68,7 +150,7 @@ exit $LASTEXITCODE
 ```
 
 - `--repeat` 取值 1–50，须搭配 `--snapshot`。默认单轮保留 v1 格式。多轮快照使用 `Schema = 2`，保存每轮脱敏结果，文件上限 32 MiB。文件需要保存在限制访问的目录，测量值和用例文本仍可能含敏感信息。
-- 每轮重新创建运行环境和通道连接，记录独立报告。示例产生 `baseline-001.xml` 至 `baseline-005.xml`，脚本目标目录中有 `junit-001.xml` 等、`target.snapshot.json` 和 `regression.json`。遇到已存在的分轮报告时，在开始运行前退出。若另行指定 `--export-frames`，各轮报文位于 `round-001` 等子目录。
+- 每轮重新创建运行环境和通道连接，记录独立报告。示例产生 `baseline-001.xml` 至 `baseline-005.xml`，脚本目标目录中有 `junit-001.xml` 等、`target.snapshot.json`、`regression.json` 及两份诊断报告。遇到已存在的分轮报告时，在开始运行前退出。若另行指定 `--export-frames`，各轮报文位于 `round-001` 等子目录。
 - CLI 任一轮失败时常规运行返回 1。脚本仍对完整批次进行回归判定。配置或运行错误返回 2，未完成的批次不会发布快照。只在确实需要反复执行测试时设置多轮，硬件模式每轮均会执行真实的总线操作。
 - 目标批次至少 2 轮，基线允许使用一份 v1 单轮快照或完整 v2 批次。两批轮数可以不同。同批次内版本、指纹必须一致，运行 ID 必须唯一，时间须按 UTC 排序。跨批次不允许共用运行或时间倒序。`--allow-input-changes` 仅放宽两批之间的指纹差异。
 

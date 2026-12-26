@@ -50,7 +50,7 @@ internal static class HilTimingWindowReader
     internal const int MaxFrames = 50_000;
 
     internal static async Task<HilTimingWindow> ReadAsync(string label, HilRunHistoryDto record, HilRunDetail detail,
-        HilStabilityRow row, ReplayOptions limits, CancellationToken ct)
+        HilRegressionKey row, ReplayOptions limits, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         var cases = detail.Cases.Where(c => c.Id == row.CaseId).Take(2).ToArray();

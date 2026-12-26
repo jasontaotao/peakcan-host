@@ -39,6 +39,7 @@ public sealed partial class HilViewModel
         if (IsRunning || IsTrialing)
         {
             OpenEvidenceCommand.Cancel();
+            CloseCi();
             CloseTrends();
             CloseRegression();
             Stability.CloseRounds();
@@ -74,6 +75,7 @@ public sealed partial class HilViewModel
 
     private void ShowReview(HilRunHistoryDto record, StepNode? target)
     {
+        CloseCi();
         var detail = ReferenceEquals(record, _currentRecord) ? _currentDetail : _runHistoryStore?.ReadDetail(record);
         var index = RunHistory.IndexOf(record);
         Review = BuildReview(record, detail, target, index < 0 ? [] : RunHistory.Skip(index + 1));
@@ -101,7 +103,7 @@ public sealed partial class HilViewModel
         if (point.IsTimedStep)
         {
             var limits = TraceNavigator?.Limits ?? ReplayOptions.Default;
-            var analysis = await Task.Run(() => HilTimingAnalysis.ReadAsync(row, panel.Policy, point.Label,
+            var analysis = await Task.Run(() => HilTimingAnalysis.ReadAsync(new(row.CaseId, row.Step), panel.Policy, point.Label,
                 record, detail, prior?.Label, prior?.Record, previous, limits, ct), ct);
             ct.ThrowIfCancellationRequested();
             if (CanOpenHistoryTool() && ReferenceEquals(Stability.Rounds, panel) &&

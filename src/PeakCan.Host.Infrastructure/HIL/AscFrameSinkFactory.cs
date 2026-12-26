@@ -12,17 +12,20 @@ internal sealed class AscFrameSinkFactory : IHilFrameSinkFactory
     private readonly Dictionary<int, HilCaseLog> _completedLogs = new();
     internal IReadOnlyDictionary<int, HilCaseLog> CompletedLogs => _completedLogs;
 
-    public AscFrameSinkFactory(string directory, string runTimestamp)
+    private readonly bool _includeCaseName;
+
+    public AscFrameSinkFactory(string directory, string runTimestamp, bool includeCaseName = true)
     {
         _directory = directory;
         _runTimestamp = runTimestamp;
+        _includeCaseName = includeCaseName;
     }
 
     public IHilFrameSink? Create(string caseName, int caseIndex)
     {
         try
         {
-            var safeName = AscFileFormat.SanitizeFileName(caseName, maxLength: 100);
+            var safeName = _includeCaseName ? AscFileFormat.SanitizeFileName(caseName, maxLength: 100) : "case";
             var fileName = $"{safeName}_{caseIndex}_{_runTimestamp}.asc";
             return new AscFrameSink(Path.Combine(_directory, fileName),
                 log => _completedLogs[caseIndex] = log);

@@ -13,12 +13,13 @@ public sealed partial class HilViewModel
     public bool IsRegressionOpen => Regression is not null;
 
     private bool CanOpenHistoryTool() => !_disposed && CanReviewHistory() && Review is null && Trends is null
-        && Regression is null && Timing is null;
+        && Regression is null && Timing is null && Ci is null;
 
     [RelayCommand(CanExecute = nameof(CanOpenHistoryTool))]
     private async Task ShowRegressionAsync()
     {
         if (!CanOpenHistoryTool()) return;
+        OpenCiCommand.Cancel();
         OpenEvidenceCommand.Cancel();
         EvidenceStatus = "";
         var panel = new HilRegressionViewModel(RunHistory, _runHistoryStore, _fileDialog);
@@ -31,7 +32,7 @@ public sealed partial class HilViewModel
         oldValue?.Dispose();
         ShowRegressionCommand.NotifyCanExecuteChanged();
         ShowTrendsCommand.NotifyCanExecuteChanged();
-        OpenEvidenceCommand.NotifyCanExecuteChanged();
+        RefreshEvidenceCommands();
     }
 
     [RelayCommand]

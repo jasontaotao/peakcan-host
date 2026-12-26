@@ -200,8 +200,9 @@ public static class Program
                 return 2;
             }
             var progress = cli.Format == "console" ? new ConsoleProgress() : null;
+            var logs = snapshot?.CreateLogFactory();
             var result = await engine.ExecuteAsync(suite, ctx, new TestSuiteConfig(),
-                progress, default);
+                progress, logs);
             var completedUtc = DateTime.UtcNow;
 
             // Report generation (after engine.ExecuteAsync).
@@ -256,7 +257,7 @@ public static class Program
                 Console.WriteLine($"Frame captures exported to {cli.ExportFramesDir}");
             }
 
-            if (snapshot is not null) await snapshot.CollectAsync(result, completedUtc);
+            if (snapshot is not null) await snapshot.CollectAsync(result, completedUtc, logs?.CompletedLogs);
             return result.AllPassed ? 0 : 1;
         }
         finally

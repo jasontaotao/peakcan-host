@@ -16,7 +16,7 @@ internal static class HilRegressionCommand
     };
 
     private sealed record Options(string Baseline, string Target, string Output, HilRegressionPolicy Policy,
-        HilStabilityPolicy? Stability);
+        HilStabilityPolicy? Stability, string? DiagnosisDir, string[] History);
 
     internal static int Run(string[] args)
     {
@@ -31,6 +31,8 @@ internal static class HilRegressionCommand
                   --max-review N             Allowed changed or unmatched rows (0)
                   --max-still-failing N      Allowed continuing failures (unlimited)
                   --allow-input-changes      Accept differing input fingerprints
+                  --diagnosis-dir DIR        Create diagnosis.html and diagnosis.json (no overwrite)
+                  --history SNAPSHOT         Earlier target, oldest first (up to 20, requires --diagnosis-dir)
                 For --repeat targets (2..50 rounds):
                   --max-intermittent N       Allowed rows with both passes and failures (unlimited)
                   --max-failure-rate P       Maximum failure percent per row (0..100, default unlimited)
@@ -77,8 +79,7 @@ internal static class HilRegressionCommand
                 row.DeltaMs
             })
         };
-        HilAtomicFile.Write(options.Output, s => JsonSerializer.Serialize(s, report, ReportOptions),
-            overwrite: true, default);
+        Publish(options, baseline, target, decision, report, () => HilCiScan.Single(diff));
         Console.WriteLine($"HIL regression {(decision.Passed ? "PASS" : "BLOCKED")} {string.Join(", ", decision.BlockedBy)}");
         Console.WriteLine(diff.Summary);
         Console.WriteLine($"Report: {options.Output}");
@@ -118,8 +119,7 @@ internal static class HilRegressionCommand
             diff.Worsened,
             diff.Rows
         };
-        HilAtomicFile.Write(options.Output, s => JsonSerializer.Serialize(s, report, ReportOptions),
-            overwrite: true, default);
+        Publish(options, baseline, target, decision, report, () => HilCiScan.Batch(diff));
         Console.WriteLine($"HIL stability {(decision.Passed ? "PASS" : "BLOCKED")} {string.Join(", ", decision.BlockedBy)}");
         Console.WriteLine($"Rounds {baseline.Runs.Length} -> {target.Runs.Length}, new failures {diff.Counts.NewFailures}, " +
             $"intermittent {diff.Intermittent}, worsened {diff.Worsened}, slower {diff.Counts.Slower}, review {diff.Counts.Review}");
@@ -135,16 +135,39 @@ internal static class HilRegressionCommand
         rounds = batch.Runs.Select(Describe)
     };
 
+    private static void Publish<T>(Options options, HilRegressionBatch baseline, HilRegressionBatch target,
+        HilRegressionDecision decision, T report, Func<HilCiScan> scan)
+    {
+        HilCiDiagnosis? diagnosis = null;
+        if (options.DiagnosisDir is { } directory)
+        {
+            diagnosis = HilCiDiagnosis.Create(baseline, target, options.Policy,
+                target.Runs.Length > 1 ? options.Stability ?? new HilStabilityPolicy() : null,
+                decision, scan(), options.History.Select(Load));
+            Directory.CreateDirectory(directory);
+        }
+
+        // 先写准入报告的临时文件，全部诊断产物成功后才发布准入结果。
+        HilAtomicFile.Write(options.Output, stream =>
+        {
+            JsonSerializer.Serialize(stream, report, ReportOptions);
+            if (diagnosis is not null) HilCiDiagnosisReport.Write(options.DiagnosisDir!, diagnosis, HilCiDiagnosisFile.Options);
+        }, overwrite: true, default);
+        if (diagnosis is not null)
+            Console.WriteLine($"Diagnosis: {options.DiagnosisDir} ({diagnosis.Periods.Length} targets)");
+    }
+
     private static Options Parse(string[] args)
     {
-        string? baseline = null, target = null, output = null;
+        string? baseline = null, target = null, output = null, diagnosisDir = null;
+        var history = new List<string>();
         var policy = HilRegressionPolicy.Default;
         HilStabilityPolicy? stability = null;
         var seen = new HashSet<string>(StringComparer.Ordinal);
         for (var i = 0; i < args.Length; i++)
         {
             var option = args[i];
-            if (!seen.Add(option)) throw new ArgumentException($"Duplicate {option}.");
+            if (option != "--history" && !seen.Add(option)) throw new ArgumentException($"Duplicate {option}.");
             if (option == "--allow-input-changes")
             {
                 policy = policy with { AllowInputChanges = true };
@@ -160,6 +183,11 @@ internal static class HilRegressionCommand
                 case "--baseline": baseline = Path.GetFullPath(value); break;
                 case "--target": target = Path.GetFullPath(value); break;
                 case "--output": output = Path.GetFullPath(value); break;
+                case "--diagnosis-dir": diagnosisDir = Path.GetFullPath(value); break;
+                case "--history":
+                    if (history.Count == 20) throw new ArgumentException("At most 20 history snapshots are supported.");
+                    history.Add(Path.GetFullPath(value));
+                    break;
                 case "--min-ms": policy = policy with { MinMs = Number() }; break;
                 case "--min-percent": policy = policy with { MinPercent = Number() }; break;
                 case "--max-new-failures": policy = policy with { MaxNewFailures = Number() }; break;
@@ -183,8 +211,12 @@ internal static class HilRegressionCommand
         }
         if (baseline is null || target is null || output is null)
             throw new ArgumentException("regression requires --baseline, --target and --output.");
-        if (output.Equals(baseline, StringComparison.OrdinalIgnoreCase) || output.Equals(target, StringComparison.OrdinalIgnoreCase))
-            throw new ArgumentException("Report path must be different from both input paths.");
-        return new(baseline, target, output, policy, stability);
+        if (history.Count > 0 && diagnosisDir is null)
+            throw new ArgumentException("--history requires --diagnosis-dir.");
+        if (output.Equals(baseline, StringComparison.OrdinalIgnoreCase) ||
+            output.Equals(target, StringComparison.OrdinalIgnoreCase) || history.Contains(output, StringComparer.OrdinalIgnoreCase))
+            throw new ArgumentException("Report path must be different from all input paths.");
+        if (diagnosisDir is not null) HilCiDiagnosisReport.CheckPaths(diagnosisDir, output);
+        return new(baseline, target, output, policy, stability, diagnosisDir, history.ToArray());
     }
 }

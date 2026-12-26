@@ -216,7 +216,9 @@ ASC/BLF 回放、UDS 诊断与 Flash 编程、HIL 测试执行。
   另有 JUnit 输出。
 - **[CI 回归准入](docs/hil-regression-ci.md)** — `--snapshot` 保存运行快照，`peakcan-hil regression` 离线对比两次运行，
   按新增失败、性能退化、持续失败和待核对项的上限返回退出码，输出可供流水线解析的 JSON。
-  [PowerShell 脚本](scripts/Invoke-HilRegression.ps1) 可一次完成运行、JUnit 导出和回归判定。 多轮运行可用 `-Repeat 5`，并限制偶发失败数量和失败率。
+  [PowerShell 脚本](scripts/Invoke-HilRegression.ps1) 可一次完成运行、JUnit 导出和回归判定。多轮运行可用 `-Repeat 5`，并限制偶发失败数量和失败率。
+  脚本自动输出[诊断 HTML 和 JSON](docs/hil-regression-ci.md#ci-自动诊断与跨批次趋势)。通过 `-HistorySnapshots` 传入以往目标快照，查看异常新增、持续、复现和恢复情况。
+  [桌面端复盘 CI 诊断](docs/hil-regression-ci.md#在桌面端复盘-ci-诊断)支持导入 `diagnosis.json`，定位命中步骤和轮次。跨机器复盘原始报文可选用 `-CaptureCaseLogs`，默认关闭。
 - **步骤校验框架** — AI 生成步骤的自动校验（多通道通道引用、DBC ID/信号存在性、
   Session 类型、SecurityAccess 顺序等），结果分级（High/Medium/Low）。
 

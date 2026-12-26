@@ -14,6 +14,12 @@ internal sealed class HilRunSnapshot
     private readonly string _path;
     private readonly string _fingerprint;
     private readonly List<HilRegressionSnapshot> _runs = [];
+    private readonly List<HilCaseLog?[]> _logs = [];
+    private readonly List<HilCiFailure[]> _failures = [];
+    private Guid _runId;
+
+    internal AscFrameSinkFactory? CreateLogFactory() => _cli.CaptureCaseLogs
+        ? new(_path + ".logs", _runId.ToString("N"), includeCaseName: false) : null;
 
     private HilRunSnapshot(CliArgs cli, HilRunRequest request, string path, string fingerprint)
         => (_cli, _request, _path, _fingerprint) = (cli, request, path, fingerprint);
@@ -61,6 +67,13 @@ internal sealed class HilRunSnapshot
                     throw new IOException($"Report path occupied for round {round}. Choose a new output prefix.");
             }
         }
+        if (cli.CaptureCaseLogs)
+        {
+            var logs = path + ".logs";
+            if (Path.Exists(logs)) throw new IOException("Case log directory already exists. Choose a new --snapshot path.");
+            Directory.CreateDirectory(logs);
+            Console.WriteLine($"Recording raw CAN data to {logs}");
+        }
         return batch;
     }
 
@@ -90,10 +103,12 @@ internal sealed class HilRunSnapshot
         if (round > 1 && await FingerprintAsync(_cli, _request) != _fingerprint)
             throw new InvalidDataException("HIL inputs changed between rounds. Batch stopped.");
         if (_cli.Repeat > 1) Console.WriteLine($"HIL round {round}/{_cli.Repeat}");
+        _runId = Guid.NewGuid();
         return RoundOptions(round);
     }
 
-    internal async Task CollectAsync(TestSuiteResult result, DateTime completedUtc)
+    internal async Task CollectAsync(TestSuiteResult result, DateTime completedUtc,
+        IReadOnlyDictionary<int, HilCaseLog>? logs)
     {
         // 最后一个用例被取消或超时时，后面没有待跳过用例，SkippedCases 仍可能为 0。
         if (result.CaseResults.Any(c => c.FailureReason?.StartsWith("套件超时", StringComparison.Ordinal) == true ||
@@ -106,11 +121,33 @@ internal sealed class HilRunSnapshot
         if (await FingerprintAsync(_cli, _request) != _fingerprint)
             throw new InvalidDataException("HIL inputs changed during the run. Snapshot not written.");
 
-        var cases = result.CaseResults.Select(c => HilRegressionCase.Capture(c.TestCaseId, c.TestCaseName, c.Passed,
-            c.StepResults.Select(s => new HilRegressionStep(
+        var cases = new HilRegressionCase[result.CaseResults.Count];
+        var captured = new HilCaseLog?[cases.Length];
+        var failures = new List<HilCiFailure>();
+        for (var i = 0; i < cases.Length; i++)
+        {
+            var c = result.CaseResults[i];
+            var steps = c.StepResults.Select(s => new HilRegressionStep(
                 new(s.StepIndex, s.Path, s.Iteration, s.Kind, s.Label, s.Channel, _request.HardwareChannel),
-                s.ExpectedValue, s.ActualValue, s.Status, s.ElapsedMs)).ToArray())).ToArray();
-        var snapshot = new HilRegressionSnapshot(Guid.NewGuid(), completedUtc, HilReportText.Safe(_cli.SoftwareVersion) ?? "",
+                s.ExpectedValue, s.ActualValue, s.Status, s.ElapsedMs)).ToArray();
+            cases[i] = HilRegressionCase.Capture(c.TestCaseId, c.TestCaseName, c.Passed, steps);
+            if (logs?.GetValueOrDefault(i) is not { } log) continue;
+            // 日志按原始结果编号，快照会去掉注释和容器。显式重排，避免嵌套步骤指向相邻窗口。
+            var windows = new Dictionary<int, HilStepTiming>();
+            foreach (var (leaf, source) in HilRegressionCase.LeafIndexes(steps).Index())
+            {
+                if (log.Steps?.TryGetValue(source, out var bounds) == true) windows.Add(leaf, bounds);
+                if (steps[source].Status == StepStatus.Failed && !cases[i].Steps[leaf].IsRedacted)
+                    failures.Add(HilCiFailure.From(i, leaf, c.StepResults[source]));
+            }
+            captured[i] = log with { Steps = windows };
+        }
+        if (_cli.CaptureCaseLogs)
+        {
+            _logs.Add(captured);
+            _failures.Add(failures.ToArray());
+        }
+        var snapshot = new HilRegressionSnapshot(_runId, completedUtc, HilReportText.Safe(_cli.SoftwareVersion) ?? "",
             _fingerprint, result.ElapsedMs, cases);
         snapshot.Validate();
         _runs.Add(snapshot);
@@ -122,7 +159,19 @@ internal sealed class HilRunSnapshot
         var suite = _cli.SuiteKey is null ? Path.GetFullPath(_cli.SuitePath) : "ci\0" + _cli.SuiteKey;
         var scope = HilRegressionFile.ScopeFor(suite, _request.Mode.ToString());
         var batch = new HilRegressionBatch(scope, _runs.ToArray());
-        HilAtomicFile.Write(_path, batch.Write, overwrite: false, default);
+        HilAtomicFile.Write(_path, output =>
+        {
+            if (!_cli.CaptureCaseLogs) { batch.Write(output); return; }
+            using var data = new MemoryStream();
+            batch.Write(data);
+            data.Position = 0;
+            var digest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(data));
+            data.Position = 0;
+            data.CopyTo(output);
+            var index = new HilCiCapture(1, digest, _logs.ToArray(), _failures.ToArray());
+            HilAtomicFile.Write(Path.Combine(_path + ".logs", HilCiCapture.IndexName), index.Write, overwrite: false, default);
+            Console.WriteLine($"Cases with completed ASC logs: {_logs.Sum(r => r.Count(log => log is not null))}/{_logs.Sum(r => r.Length)}");
+        }, overwrite: false, default);
         Console.WriteLine($"HIL snapshot written to {_path}");
         if (_runs.Count > 1)
         {

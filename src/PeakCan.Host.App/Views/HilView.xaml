@@ -40,6 +40,9 @@
                     <DataTrigger Binding="{Binding IsTrendOpen}" Value="True">
                         <Setter Property="Visibility" Value="Collapsed" />
                     </DataTrigger>
+                    <DataTrigger Binding="{Binding IsCiOpen}" Value="True">
+                        <Setter Property="Visibility" Value="Collapsed"/>
+                    </DataTrigger>
                     <DataTrigger Binding="{Binding IsRegressionOpen}" Value="True">
                         <Setter Property="Visibility" Value="Collapsed"/>
                     </DataTrigger>
@@ -446,6 +449,9 @@
                         <Button x:Name="OpenRegression" Content="版本对比" Command="{Binding ShowRegressionCommand}"
                                 Padding="12,4" MinHeight="28" Margin="0,0,8,0"
                                 ToolTip="锁定基线，对比两次运行的步骤与耗时，生成版本回归报告"/>
+                        <Button x:Name="OpenCi" Content="导入 CI 诊断" Command="{Binding OpenCiCommand}"
+                                Padding="12,4" MinHeight="28" Margin="0,0,8,0"
+                                ToolTip="打开 diagnosis.json 查看准入、趋势和命中轮次，可另行关联目标快照与原始日志。"/>
                         <Button x:Name="OpenEvidence" Content="导入证据包" Command="{Binding OpenEvidenceCommand}"
                                 Padding="12,4" MinHeight="28" Margin="0,0,12,0"
                                 ToolTip="打开 HIL 故障或耗时证据 ZIP，离线查看步骤、关联帧和已保存的波形"/>
@@ -457,7 +463,7 @@
                                     <Setter Property="Text" Value="{Binding EvidenceStatus}"/>
                                     <Style.Triggers>
                                         <DataTrigger Binding="{Binding EvidenceStatus}" Value="">
-                                            <Setter Property="Text" Value="离线查看 ZIP，不写入本机历史。"/>
+                                            <Setter Property="Text" Value="离线打开 CI 报告或证据包，不写入历史。"/>
                                         </DataTrigger>
                                     </Style.Triggers>
                                 </Style>
@@ -593,6 +599,23 @@
             </Style>
         </views:HilFailureTrendsView.Style>
     </views:HilFailureTrendsView>
+    <views:HilCiView x:Name="CiView">
+        <views:HilCiView.Style>
+            <Style TargetType="views:HilCiView">
+                <Setter Property="Visibility" Value="Collapsed"/>
+                <Style.Triggers>
+                    <MultiDataTrigger>
+                        <MultiDataTrigger.Conditions>
+                            <Condition Binding="{Binding IsCiOpen}" Value="True"/>
+                            <Condition Binding="{Binding IsReviewOpen}" Value="False"/>
+                            <Condition Binding="{Binding IsTimingOpen}" Value="False"/>
+                        </MultiDataTrigger.Conditions>
+                        <Setter Property="Visibility" Value="Visible"/>
+                    </MultiDataTrigger>
+                </Style.Triggers>
+            </Style>
+        </views:HilCiView.Style>
+    </views:HilCiView>
     <views:HilRegressionView x:Name="RegressionView" Visibility="{Binding IsRegressionOpen, Converter={StaticResource BoolToVis}}"/>
     <views:HilFailureReviewView x:Name="FailureReview" Visibility="{Binding IsReviewOpen, Converter={StaticResource BoolToVis}}" />
     <views:HilTimingReviewView x:Name="OfflineTiming" Visibility="{Binding IsTimingOpen, Converter={StaticResource BoolToVis}}"/>

@@ -59,7 +59,8 @@ public sealed record CliArgs(
     string? SnapshotPath = null,
     string? SoftwareVersion = null,
     string? SuiteKey = null,
-    int Repeat = 1);
+    int Repeat = 1,
+    bool CaptureCaseLogs = false);
 
 /// <summary>
 /// Simple CLI argument parser for peakcan-hil.
@@ -71,7 +72,7 @@ public static class CliArgsParser
         string? dbc = null, trace = null, suite = null, output = null, format = "console";
         string? hw = null, ecu = null, matrix = null;
         string? snapshot = null, version = null, suiteKey = null, rounds = null;
-        bool enableFaults = false;
+        bool enableFaults = false, captureLogs = false;
         uint udsReq = 0x7DF, udsResp = 0x7E8;
         // Phase 4 ODX import
         string? importOdx = null, importEcuName = null;
@@ -113,6 +114,10 @@ public static class CliArgsParser
                 case "--software-version": version = ReadOnce(version, ref i); break;
                 case "--suite-key": suiteKey = ReadOnce(suiteKey, ref i); break;
                 case "--repeat": rounds = ReadOnce(rounds, ref i); break;
+                case "--capture-case-logs":
+                    if (captureLogs) throw new ArgumentException("Duplicate --capture-case-logs.");
+                    captureLogs = true;
+                    break;
                 case "--ecu": ecu = NextArg(args, ref i, "--ecu"); break;
                 case "--matrix": matrix = NextArg(args, ref i, "--matrix"); break;
                 case "--enable-faults": enableFaults = true; break;
@@ -152,6 +157,8 @@ public static class CliArgsParser
         if (rounds is not null && (!int.TryParse(rounds, NumberStyles.None, CultureInfo.InvariantCulture, out repeat)
             || repeat is < 1 or > HilRegressionBatch.MaxRuns))
             throw new ArgumentException($"--repeat requires 1..{HilRegressionBatch.MaxRuns} rounds.");
+        if (snapshot is null && captureLogs)
+            throw new ArgumentException("--capture-case-logs requires --snapshot.");
         if (snapshot is null && (version is not null || suiteKey is not null || rounds is not null))
             throw new ArgumentException("--software-version, --suite-key and --repeat require --snapshot.");
         if (snapshot is not null && (importOdx is not null || simulate || secocKeyCommand is not null))
@@ -210,7 +217,7 @@ public static class CliArgsParser
         return new CliArgs(dbc, suite, trace, output, format, hw, udsReq, udsResp, ecu, enableFaults, matrix,
             importOdx, importEcuName, importReq, importResp, Simulate: false, exportFramesDir, GeneratorDir: generatorDir, GatewayPath: gatewayPath, KeyDllPath: keyDll, KeyAlgorithm: keyAlgorithm,
             SecOcConfigPath: secocConfigPath, SecOcStoreDir: secocStoreDir, SecOcEntropy: secocEntropy,
-            SnapshotPath: snapshot, SoftwareVersion: version, SuiteKey: suiteKey, Repeat: repeat);
+            SnapshotPath: snapshot, SoftwareVersion: version, SuiteKey: suiteKey, Repeat: repeat, CaptureCaseLogs: captureLogs);
     }
 
     /// <summary>
@@ -257,6 +264,7 @@ public static class CliArgsParser
         Console.WriteLine("  --repeat <1..50>  Run sequentially, saving all rounds to one --snapshot file");
         Console.WriteLine("  --software-version <label>  Optional snapshot version (64 characters)");
         Console.WriteLine("  --suite-key <id>   Stable snapshot scope across checkouts (default: full suite path)");
+        Console.WriteLine("  --capture-case-logs  Record raw case ASC files and step index in <snapshot>.logs (sensitive)");
         Console.WriteLine("  --export-frames <dir>  Export fault frames as .asc files (independent of format)");
         Console.WriteLine("  --hw <channel>    Hardware channel (USB1..USB16) for real PCAN");
         Console.WriteLine("  --ecu <path>      ECU simulator script JSON path");

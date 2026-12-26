@@ -352,6 +352,7 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        CloseCi();
         OpenEvidenceCommand.Cancel();
         CloseTrends();
         CloseRegression();
@@ -1153,6 +1154,7 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
 
     internal void LoadHistory()
     {
+        CloseCi();
         CloseTrends();
         CloseRegression();
         if (_runHistoryStore is null) return;

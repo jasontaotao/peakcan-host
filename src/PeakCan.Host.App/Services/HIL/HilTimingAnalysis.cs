@@ -17,7 +17,7 @@ internal sealed record HilTimingMessage(HilMessageKey Key, HilIntervalStats Curr
 internal sealed record HilTimingAnalysis(HilTimingWindow Current, HilTimingWindow? Reference,
     HilTimingMessage[] Messages, string? ReferenceIssue, bool SameRequest, bool SendIncreased, bool WaitIncreased)
 {
-    internal static async Task<HilTimingAnalysis> ReadAsync(HilStabilityRow row, HilRegressionPolicy policy,
+    internal static async Task<HilTimingAnalysis> ReadAsync(HilRegressionKey row, HilRegressionPolicy policy,
         string label, HilRunHistoryDto record, HilRunDetail detail, string? priorLabel,
         HilRunHistoryDto? previous, HilRunDetail? earlier, ReplayOptions limits, CancellationToken ct)
     {

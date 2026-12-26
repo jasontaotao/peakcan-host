@@ -6,7 +6,9 @@ param(
     [Parameter(Mandatory)] [string[]] $RunArguments,
     [string[]] $GateArguments = @(),
     [string] $Repeat = '1',
-    [string] $Cli = 'peakcan-hil'
+    [string] $Cli = 'peakcan-hil',
+    [string[]] $HistorySnapshots = @(),
+    [switch] $CaptureCaseLogs
 )
 
 $ErrorActionPreference = 'Stop'
@@ -21,10 +23,24 @@ try {
         throw '传入常规 HIL 参数。脚本负责设置 --format、--output、--snapshot 和 --repeat。'
     }
 
+    if ($GateArguments | Where-Object { $_ -in '--baseline', '--target', '--output', '--diagnosis-dir', '--history' }) {
+        throw '脚本管理准入输入和输出路径。通过 -HistorySnapshots 传入历史目标快照。'
+    }
+    if ($HistorySnapshots.Count -gt 20) { throw '最多支持 20 份历史快照。' }
+    $historyArguments = foreach ($historyPath in $HistorySnapshots) {
+        if (-not (Test-Path -LiteralPath $historyPath -PathType Leaf)) {
+            throw "找不到历史目标快照 $historyPath"
+        }
+        '--history'
+        $historyPath
+    }
+
     $snapshot = Join-Path $OutputDirectory 'target.snapshot.json'
     $junit = Join-Path $OutputDirectory 'junit.xml'
     $report = Join-Path $OutputDirectory 'regression.json'
-    foreach ($path in $snapshot, $junit, $report) {
+    $diagnosis = Join-Path $OutputDirectory 'diagnosis.json'
+    $html = Join-Path $OutputDirectory 'diagnosis.html'
+    foreach ($path in $snapshot, $junit, $report, $diagnosis, $html) {
         if (Test-Path -LiteralPath $path) { throw "结果已存在，请为本轮运行指定新目录 $OutputDirectory" }
     }
     if (-not (Test-Path -LiteralPath $OutputDirectory -PathType Container)) {
@@ -32,12 +48,17 @@ try {
     }
 
     # 常规运行的 1 包括已知失败。只要已得到本轮完整快照，仍需执行回归判定。
+    if ($CaptureCaseLogs) { $RunArguments += '--capture-case-logs' }
     & $Cli @RunArguments --format junit --output $junit --snapshot $snapshot --repeat $Repeat
     if ($LASTEXITCODE -notin 0, 1 -or -not (Test-Path -LiteralPath $snapshot -PathType Leaf)) { exit 2 }
 
-    & $Cli regression --baseline $Baseline --target $snapshot --output $report @GateArguments
-    if ($LASTEXITCODE -notin 0, 1 -or -not (Test-Path -LiteralPath $report -PathType Leaf)) { exit 2 }
-    exit $LASTEXITCODE
+    & $Cli regression --baseline $Baseline --target $snapshot --output $report --diagnosis-dir $OutputDirectory @historyArguments @GateArguments
+    $gateExit = $LASTEXITCODE
+    if ($gateExit -notin 0, 1) { exit 2 }
+    foreach ($path in $report, $diagnosis, $html) {
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { exit 2 }
+    }
+    exit $gateExit
 }
 catch {
     [Console]::Error.WriteLine($_.Exception.Message)

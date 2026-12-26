@@ -35,12 +35,12 @@ internal sealed record HilRegressionStep(HilStepPosition Position, string? Expec
 
 internal sealed record HilRegressionCase(string Id, string Name, bool Passed, HilRegressionStep[] Steps)
 {
-    internal static HilRegressionCase Capture(string id, string name, bool passed, HilRegressionStep[] steps)
-    {
-        var leaves = steps.Where((step, i) => step.Status != StepStatus.Comment &&
-            (i + 1 == steps.Length || !step.Position.IsContainerOf(steps[i + 1].Position)));
-        return new(Safe(id) ?? "", Safe(name) ?? "", passed, leaves.Select(step => step.Sanitize()).ToArray());
-    }
+    internal static IEnumerable<int> LeafIndexes(HilRegressionStep[] steps) =>
+        Enumerable.Range(0, steps.Length).Where(i => steps[i].Status != StepStatus.Comment &&
+            (i + 1 == steps.Length || !steps[i].Position.IsContainerOf(steps[i + 1].Position)));
+
+    internal static HilRegressionCase Capture(string id, string name, bool passed, HilRegressionStep[] steps) =>
+        new(Safe(id) ?? "", Safe(name) ?? "", passed, LeafIndexes(steps).Select(i => steps[i].Sanitize()).ToArray());
 }
 
 internal sealed record HilRegressionSnapshot(Guid Id, DateTime CompletedUtc, string Version, string Fingerprint,

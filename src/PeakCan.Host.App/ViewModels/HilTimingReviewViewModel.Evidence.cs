@@ -20,7 +20,8 @@ public sealed partial class HilTimingReviewViewModel
 
     public bool IsOffline => _offline is not null;
     public bool IsLocal => !IsOffline;
-    public string BackLabel => IsOffline ? "返回 HIL" : "返回轮次";
+    internal bool FromCi { get; init; }
+    public string BackLabel => FromCi ? "返回 CI 诊断" : IsOffline ? "返回 HIL" : "返回轮次";
     public string? ArchivedSignal => _offline?.Session.Wave?.Signal;
     public string? SignalUnit => _offline?.Session.Wave?.Unit ?? SelectedSignal?.Unit;
     public string OfflineSummary => _offline is null ? "" :

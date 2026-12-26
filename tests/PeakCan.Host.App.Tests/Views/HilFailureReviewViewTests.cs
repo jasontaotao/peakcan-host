@@ -766,6 +766,74 @@ public sealed class HilFailureReviewViewTests
         });
     }
 
+    [Fact]
+    public void Ci_report_links_a_snapshot_opens_the_hit_and_returns_to_the_same_list()
+    {
+        WorkspaceFileOffscreenTests.RunSta(() =>
+        {
+            using var fixture = new HilCiReviewTests();
+            using var host = fixture.Host();
+            var resources = Application.Current!.Resources;
+            resources["EmptyStringToVisibilityConverter"] = new PeakCan.Host.App.Composition.Converters.EmptyStringToVisibilityConverter();
+            resources["BoolToVis"] = new PeakCan.Host.App.Composition.Converters.BooleanToVisibilityConverter();
+            var view = new HilView { DataContext = host, FontSize = 13 };
+            view.Background = (Brush)view.FindResource("Surface");
+            view.Resources["DataGridRowHeight"] = 22d;
+            view.Resources.MergedDictionaries.Add(new ResourceDictionary
+            {
+                Source = new Uri($"/{typeof(HilView).Assembly.GetName().Name};component/Themes/Workbench.xaml", UriKind.Relative)
+            });
+            var window = new Window { Content = view, Width = 816, Height = 540, WindowStyle = WindowStyle.None,
+                Left = -32000, Top = -32000, ShowInTaskbar = false, ShowActivated = false };
+            try
+            {
+                window.Show();
+                WorkspaceFileOffscreenTests.PumpForTest();
+                var tabs = Find<TabControl>(view).First();
+                tabs.SelectedItem = tabs.Items.OfType<TabItem>().Single(t => Equals(t.Header, "历史"));
+                WorkspaceFileOffscreenTests.PumpForTest();
+                view.OpenCi.IsVisible.Should().BeTrue();
+                view.OpenCi.Command.Execute(null);
+                WaitFor(host.OpenCiCommand.ExecutionTask!);
+                var panel = host.Ci!;
+                panel.Should().NotBeNull(host.EvidenceStatus);
+                var ci = view.CiView;
+                ci.IsVisible.Should().BeTrue();
+                ci.Findings.Items.Count.Should().Be(2);
+                ci.Findings.ActualHeight.Should().BeGreaterThan(140);
+                ci.Findings.Columns.Sum(c => c.ActualWidth).Should().BeLessThanOrEqualTo(ci.Findings.ActualWidth);
+                ci.ReviewHit.IsEnabled.Should().BeFalse();
+                ci.LinkTarget.Command.Execute(null);
+                WaitFor(panel.LinkCommand.ExecutionTask!);
+                ci.Round.SelectedIndex = 1;
+                WorkspaceFileOffscreenTests.PumpForTest();
+                ci.ReviewHit.IsEnabled.Should().BeTrue(panel.Notice);
+                ci.ReviewHit.Command.Execute(null);
+                WaitFor(panel.ReviewCommand.ExecutionTask!);
+                view.FailureReview.IsVisible.Should().BeTrue(panel.Notice);
+                ci.IsVisible.Should().BeFalse();
+                host.Review!.Selected!.Reason.Should().Be("send failed");
+                host.CloseReviewCommand.Execute(null);
+                WorkspaceFileOffscreenTests.PumpForTest();
+                ci.Round.SelectedIndex.Should().Be(1);
+                ci.Findings.SelectedIndex = 1;
+                WorkspaceFileOffscreenTests.PumpForTest();
+                ci.ReviewHit.Command.Execute(null);
+                WaitFor(panel.ReviewCommand.ExecutionTask!);
+                view.OfflineTiming.IsVisible.Should().BeTrue(panel.Notice);
+                ci.IsVisible.Should().BeFalse();
+                view.OfflineTiming.Back.Command.Execute(null);
+                WorkspaceFileOffscreenTests.PumpForTest();
+                ci.Findings.SelectedIndex.Should().Be(1);
+                ci.Back.Command.Execute(null);
+                WorkspaceFileOffscreenTests.PumpForTest();
+                view.OpenCi.IsVisible.Should().BeTrue();
+                host.Ci.Should().BeNull();
+            }
+            finally { window.Close(); }
+        });
+    }
+
     private static void WaitFor(Task task)
     {
         var deadline = DateTime.UtcNow.AddSeconds(10);

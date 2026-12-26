@@ -18,14 +18,15 @@ namespace PeakCan.Host.App.Tests.ViewModels;
 public sealed class HilBatchDiagnosisTests : IDisposable
 {
     private readonly DirectoryInfo _dir = Directory.CreateTempSubdirectory("hil-investigate-");
+    internal IFileDialogService Dialogs { get; } = Substitute.For<IFileDialogService>();
     internal string Report => Path.Combine(_dir.FullName, "analysis.html");
     internal string Archive => Path.Combine(_dir.FullName, "analysis.zip");
     internal HilStabilityResult Result { get; private set; } = null!;
 
     internal HilViewModel Host(bool local = true, bool changed = false, bool withBaseline = true,
-        string timeout = "timeout waiting for 0x100", bool damage = false, bool repeat = false, string label = "转速响应")
+        string timeout = "timeout waiting for 0x100", bool damage = false, bool repeat = false, string label = "转速响应", int timedStepIndex = 2)
     {
-        var dialogs = Substitute.For<IFileDialogService>();
+        var dialogs = Dialogs;
         dialogs.ShowSaveDialog(Arg.Any<string>(), ".html", Arg.Any<string?>()).Returns(Report);
         dialogs.ShowSaveDialog(Arg.Any<string>(), ".zip", Arg.Any<string?>()).Returns(Archive);
         var store = new HilRunHistoryStore(NullLogger<HilRunHistoryStore>.Instance, Path.Combine(_dir.FullName, "history.json"));
@@ -44,7 +45,7 @@ public sealed class HilBatchDiagnosisTests : IDisposable
             var log = HilTraceNavigationTests.WriteLog(dir.FullName, data) with
             {
                 OriginUs = 100000, Channels = new Dictionary<ushort, ushort> { [0x52] = (ushort)(i == 0 ? 7 : 2) },
-                Steps = new Dictionary<int, HilStepTiming> { [2] = new(0x52, 100000, 180000) }
+                Steps = new Dictionary<int, HilStepTiming> { [timedStepIndex] = new(0x52, 100000, 180000) }
             };
             if (damage && i >= 2) File.AppendAllText(Path.Combine(dir.FullName, log.FileName), "\n");
             var passed = i < 2;

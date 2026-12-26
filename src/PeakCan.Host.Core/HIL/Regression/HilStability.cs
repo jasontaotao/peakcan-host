@@ -166,13 +166,17 @@ internal sealed record HilStabilityResult(HilRegressionBatch? Baseline, HilRegre
 
 internal sealed record HilStabilityPolicy(int? MaxIntermittent = null, decimal? MaxFailureRate = null, int MaxWorsened = 0)
 {
-    internal HilRegressionDecision Evaluate(HilStabilityResult result, HilRegressionPolicy policy)
+    internal HilRegressionDecision Evaluate(HilStabilityResult result, HilRegressionPolicy policy) =>
+        Evaluate(policy.Evaluate(result.Counts, result.ChangedInputs, result.Rows.Length), result.Worsened,
+            result.Intermittent, result.Rows.Select(r => (r.Target.Failed, r.Target.Executed)));
+
+    internal HilRegressionDecision Evaluate(HilRegressionDecision decision, int worsened, int intermittent,
+        IEnumerable<(int Failed, int Executed)> rows)
     {
-        var decision = policy.Evaluate(result.Counts, result.ChangedInputs, result.Rows.Length);
         var blocked = decision.BlockedBy.ToList();
-        if (result.Worsened > MaxWorsened) blocked.Add("worsened");
-        if (result.Intermittent > MaxIntermittent) blocked.Add("intermittent");
-        if (MaxFailureRate is { } max && result.Rows.Any(row => row.Target.Failed * 100m > max * row.Target.Executed))
+        if (worsened > MaxWorsened) blocked.Add("worsened");
+        if (intermittent > MaxIntermittent) blocked.Add("intermittent");
+        if (MaxFailureRate is { } max && rows.Any(row => row.Failed * 100m > max * row.Executed))
             blocked.Add("failureRate");
         return new(decision.Summary, blocked.ToArray());
     }
