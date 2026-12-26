@@ -25,6 +25,10 @@
             <Button x:Name="Back" Content="返回历史" Padding="12,4" MinHeight="28"
                     Command="{Binding DataContext.CloseRegressionCommand, ElementName=RegressionRoot}"/>
             <TextBlock Text="版本回归对比" FontWeight="SemiBold" FontSize="16" Margin="14,0,16,0" VerticalAlignment="Center"/>
+            <Button x:Name="Track" Content="异常跟踪…" DockPanel.Dock="Right" Margin="8,0,0,0" MinHeight="28" Padding="10,4"
+                    IsEnabled="{Binding CanTrackIssues}" CommandParameter="regression"
+                    Command="{Binding DataContext.ShowIssuesCommand, ElementName=RegressionRoot}"
+                    ToolTip="生成对比后，可用目标运行核对跟踪记录，或按本次阈值加入新异常。"/>
             <Label Content="套件与模式" Target="{Binding ElementName=Scope}" VerticalAlignment="Center"/>
             <ComboBox x:Name="Scope" ItemsSource="{Binding Scopes}" SelectedItem="{Binding SelectedScope}"
                       MinHeight="28" IsEnabled="{Binding IsReady}" ToolTip="{Binding SelectedScope.Path}">

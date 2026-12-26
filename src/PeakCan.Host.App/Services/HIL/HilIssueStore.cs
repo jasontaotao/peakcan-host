@@ -30,28 +30,49 @@ internal sealed class HilIssueStore(string path)
             var book = JsonSerializer.Deserialize<HilIssueBook>(input, Options);
             if (book is not { Schema: 1 } || book.Revision == Guid.Empty)
                 throw new InvalidDataException("异常跟踪文件版本或修订号无效。");
-            var keys = new HashSet<HilIssueKey>();
-            foreach (var item in book.Items)
-            {
-                if (item is null || !keys.Add(item.Key)) throw new InvalidDataException("异常跟踪项为空或重复。");
-                item.Validate();
-            }
+            ValidateItems(book.Items, default);
             return book;
         }
         catch (FileNotFoundException) { return new(1, Guid.Empty, []); }
     }
 
-    internal HilIssueBook Save(Guid revision, HilIssue issue, CancellationToken ct)
+    private static HashSet<HilIssueKey> ValidateItems(HilIssue[] items, CancellationToken ct)
+    {
+        var keys = new HashSet<HilIssueKey>();
+        foreach (var item in items)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (item is null || !keys.Add(item.Key)) throw new InvalidDataException("异常跟踪项为空或重复。");
+            item.Validate();
+        }
+        return keys;
+    }
+
+    internal HilIssueBook Save(Guid revision, HilIssue issue, CancellationToken ct) => SaveBatch(revision, [issue], ct);
+
+    internal HilIssueBook SaveBatch(Guid revision, HilIssue[] changes, CancellationToken ct)
+    {
+        if (changes.Length == 0) throw new InvalidDataException("未选择可写入的记录。");
+        var keys = ValidateItems(changes, ct);
+        return Write(revision, current => [.. changes, .. current.Where(i => !keys.Contains(i.Key))], ct);
+    }
+
+    internal HilIssueBook Restore(Guid revision, HilIssueBook before, CancellationToken ct)
+    {
+        ValidateItems(before.Items, ct);
+        return Write(revision, _ => before.Items, ct);
+    }
+
+    private HilIssueBook Write(Guid revision, Func<HilIssue[], HilIssue[]> update, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        issue.Validate();
         // 两个窗口不能用过期列表互相覆盖备注或验证结论。
         using var guard = new FileStream(path + ".lock", FileMode.CreateNew, FileAccess.Write, FileShare.None,
             1, FileOptions.DeleteOnClose);
         var current = Load();
         if (current.Revision != revision)
             throw new InvalidDataException("跟踪列表已在其他窗口更新，请保留备注并重新打开。");
-        var book = new HilIssueBook(1, Guid.NewGuid(), [issue, .. current.Items.Where(i => i.Key != issue.Key)]);
+        var book = new HilIssueBook(1, Guid.NewGuid(), update(current.Items));
         HilAtomicFile.Write(path, output =>
         {
             JsonSerializer.Serialize(output, book, Options);
@@ -61,7 +82,10 @@ internal sealed class HilIssueStore(string path)
     }
 
     // 验证只使用选中文件内的数据，不自动查找配套的 ASC 或本机历史。
-    internal static HilIssue VerifyFile(HilIssue issue, string file, CancellationToken ct)
+    internal static HilIssue VerifyFile(HilIssue issue, string file, CancellationToken ct) =>
+        issue.Verify(ReadSource(file, ct));
+
+    internal static HilIssueSource ReadSource(string file, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         using var input = File.OpenRead(file);
@@ -69,22 +93,14 @@ internal sealed class HilIssueStore(string path)
         {
             var (format, json) = HilEvidenceZip.Read(input, ct);
             if (format != HilEvidenceZip.CiFormat) throw new InvalidDataException("请选择 CI 诊断 ZIP。");
-            return issue.Verify(HilCiEvidence.Read(json, ct).Diagnosis);
+            return new(HilCiEvidence.Read(json, ct).Diagnosis);
         }
         if (input.Length is 0 or > 32 * 1024 * 1024) throw new InvalidDataException("验证文件为空或超过 32 MiB。");
-        using (var document = JsonDocument.Parse(input))
-        {
-            var root = document.RootElement;
-            if (root.ValueKind != JsonValueKind.Object) throw new InvalidDataException("请选择 CI 诊断或目标快照。");
-            if (root.TryGetProperty("findings", out _))
-            {
-                var report = root.Deserialize<HilCiDiagnosis>(HilCiDiagnosisFile.Options)
-                    ?? throw new InvalidDataException("CI 诊断为空。");
-                HilCiDiagnosisFile.Validate(root, report, ct);
-                return issue.Verify(report);
-            }
-        }
-        input.Position = 0;
-        return issue.Verify(HilRegressionBatch.Read(input));
+        using var document = JsonDocument.Parse(input);
+        var root = document.RootElement;
+        if (root.ValueKind != JsonValueKind.Object) throw new InvalidDataException("请选择 CI 诊断或目标快照。");
+        return root.TryGetProperty("findings", out _)
+            ? new HilIssueSource(HilCiDiagnosisFile.Read(root, ct))
+            : new HilIssueSource(HilRegressionBatch.Read(root, input.Length), ct: ct);
     }
 }

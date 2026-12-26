@@ -348,7 +348,9 @@ public sealed class HilCiReviewTests : IDisposable
         host.EvidenceStatus.Should().Contain("无法导入");
     }
 
-    internal async Task<string> WriteLaterAsync(string input, bool recur = false)
+    internal void SelectFile(string path) => _fixture.Dialogs.ShowOpenDialog(Arg.Any<string>()).Returns(path);
+
+    internal async Task<string> WriteLaterAsync(string input, bool recur = false, bool includeHistory = true)
     {
         var original = _fixture.Result.Target;
         var source = recur ? original : _fixture.Result.Baseline!;
@@ -364,8 +366,13 @@ public sealed class HilCiReviewTests : IDisposable
         var diff = HilStabilityResult.Analyze(baseline, target, policy);
         var gate = new HilStabilityPolicy();
         var report = HilCiDiagnosis.Create(baseline, target, policy, gate, gate.Evaluate(diff, policy),
-            HilCiScan.Batch(diff), [original]);
+            HilCiScan.Batch(diff), includeHistory ? [original] : []);
         var path = Path.Combine(Folder, input + (input == "zip" ? ".zip" : ".json"));
+        if (!includeHistory)
+        {
+            using var snapshot = File.Create(path + ".target.json");
+            target.Write(snapshot);
+        }
         using var file = File.Create(path);
         if (input == "snapshot") target.Write(file);
         else if (input == "zip")

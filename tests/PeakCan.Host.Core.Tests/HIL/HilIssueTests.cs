@@ -116,6 +116,92 @@ public sealed class HilIssueTests
         }));
     }
 
+    [Fact]
+    public void A_single_preview_separates_relapse_recovery_unresolved_and_incomparable_items()
+    {
+        var early = Batch(2, -50);
+        var open = Track(early) with { State = HilIssueState.Pending };
+        var port = Pump with { Port = "0x53" };
+        var second = Pump with { Index = 3, Path = "3" };
+        var third = Pump with { Index = 4, Path = "4" };
+        var old = open.Verify(Batch(3, 50)) with { Known = true, Archived = true, Note = "复查供电" };
+        var recovery = open with { Key = open.Key with { Step = second } };
+        var persists = open with { Key = open.Key with { Step = third } };
+        var missing = open with { Key = open.Key with { Step = port } };
+        var other = open with { Key = open.Key with { Fingerprint = new string('C', 64) } };
+        var next = Batch(4, -52, 50);
+        foreach (var run in next.Runs)
+        {
+            var test = run.Cases.Single();
+            var step = test.Steps.Single();
+            run.Cases[0] = test with
+            {
+                Passed = false,
+                Steps = [step, step with { Position = second, Status = StepStatus.Passed },
+                    step with { Position = third, Status = StepStatus.Failed }]
+            };
+        }
+        var source = new HilIssueSource(next);
+        var rows = source.Preview([old, recovery, persists, missing, other], default);
+        Assert.Equal([HilIssueOutcome.Reopened, HilIssueOutcome.Recovered, HilIssueOutcome.Persisting,
+            HilIssueOutcome.Blocked, HilIssueOutcome.Blocked], rows.Select(r => r.Outcome));
+        var reopened = rows[0].After!;
+        Assert.True(reopened.Known);
+        Assert.False(reopened.Archived);
+        Assert.Equal("复查供电", reopened.Note);
+        Assert.Equal([1], reopened.Latest.Hits);
+        Assert.Equal(HilIssueState.InProgress, rows[2].After!.State);
+        Assert.Equal([1, 2], rows[2].After!.Latest.Hits);
+        Assert.Contains("第 1 轮", rows[3].Reason);
+        Assert.Contains("指纹", rows[4].Reason);
+        Assert.All(rows.Skip(3), row => Assert.Null(row.After));
+        Assert.True(old.Archived);
+        Assert.Single(recovery.History);
+        Assert.Throws<OperationCanceledException>(() => source.Preview([old], new(true)));
+    }
+
+    [Fact]
+    public void Report_candidates_are_unique_and_a_linked_snapshot_can_fill_in_omitted_results()
+    {
+        var first = Batch(2, -55);
+        var issue = Track(first);
+        var initial = new HilIssueSource(Diagnose(first));
+        var added = Assert.Single(initial.Preview([], default));
+        Assert.Equal(HilIssueOutcome.New, added.Outcome);
+        Assert.Equal(issue.Key, added.After!.Key);
+        Assert.Null(added.Before);
+        var same = Assert.Single(initial.Preview([issue], default));
+        Assert.Equal(HilIssueOutcome.Blocked, same.Outcome);
+        Assert.Contains("已记录的运行", same.Reason);
+
+        var next = Batch(3, 51);
+        var sparse = Diagnose(next);
+        Assert.Empty(sparse.Findings);
+        Assert.Equal(HilIssueOutcome.Blocked, Assert.Single(new HilIssueSource(sparse).Preview([issue], default)).Outcome);
+        var withTarget = new HilIssueSource(next, sparse);
+        var verified = Assert.Single(withTarget.Preview([issue], default)).After!;
+        Assert.True(verified.Latest.FromSnapshot);
+        Assert.Equal(HilIssueState.Verified, verified.State);
+        var again = Assert.Single(new HilIssueSource(Batch(4, 49)).Preview([verified], default));
+        Assert.Equal(HilIssueOutcome.StillClear, again.Outcome);
+        Assert.Throws<InvalidDataException>(() => new HilIssueSource(Batch(3, 51), sparse));
+        var falseHit = Batch(2, 51);
+        falseHit.Runs[0] = falseHit.Runs[0] with { Id = first.Runs[0].Id };
+        Assert.Throws<InvalidDataException>(() => new HilIssueSource(falseHit, initial.Report));
+    }
+
+    [Fact]
+    public void Batch_rejects_ambiguous_cases_even_when_only_one_contains_the_expected_step()
+    {
+        var issue = Track(Batch(2, -40));
+        var next = Batch(3, 51);
+        var run = next.Runs[0];
+        next.Runs[0] = run with { Cases = [.. run.Cases, run.Cases[0] with { Steps = [] }] };
+        var row = Assert.Single(new HilIssueSource(next).Preview([issue], default));
+        Assert.Equal(HilIssueOutcome.Blocked, row.Outcome);
+        Assert.Null(row.After);
+    }
+
     [Theory]
     [InlineData("id")]
     [InlineData("overlap")]

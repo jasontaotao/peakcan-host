@@ -24,7 +24,17 @@ internal sealed record HilRegressionFile(int Schema, string Scope, HilRegression
     internal static HilRegressionFile Read(Stream stream)
     {
         if (stream.Length is 0 or > BaselineLimit) throw new InvalidDataException("回归快照文件大小无效。");
-        var file = JsonSerializer.Deserialize<HilRegressionFile>(stream, BaselineOptions);
+        return Validate(JsonSerializer.Deserialize<HilRegressionFile>(stream, BaselineOptions));
+    }
+
+    internal static HilRegressionFile Read(JsonElement root, long length)
+    {
+        if (length is 0 or > BaselineLimit) throw new InvalidDataException("回归快照文件大小无效。");
+        return Validate(root.Deserialize<HilRegressionFile>(BaselineOptions));
+    }
+
+    private static HilRegressionFile Validate(HilRegressionFile? file)
+    {
         if (file is not { Schema: 1, Snapshot: not null, Scope.Length: 64 } || !file.Scope.All(char.IsAsciiHexDigit))
             throw new InvalidDataException("回归快照格式或版本无效。");
         file.Snapshot.Validate();

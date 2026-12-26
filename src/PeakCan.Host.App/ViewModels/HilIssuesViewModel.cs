@@ -51,16 +51,19 @@ public sealed partial class HilIssuesViewModel : ObservableObject
 {
     private readonly HilIssueStore _store;
     private readonly IFileDialogService _dialogs;
-    private readonly HilCiDiagnosis? _report;
+    private readonly HilIssueContext? _current;
     private readonly Action _close;
     private HilIssueRow[] _all = [];
-    private Guid _revision;
+    private HilIssueBook? _book;
+    private const string FileFilter = "CI 诊断、证据包或目标快照|*.json;*.zip";
 
-    internal HilIssuesViewModel(HilIssueStore store, IFileDialogService dialogs, HilCiDiagnosis? report, Action close)
-        => (_store, _dialogs, _report, _close) = (store, dialogs, report, close);
+    internal HilIssuesViewModel(HilIssueStore store, IFileDialogService dialogs, HilIssueContext? current, Action close)
+        => (_store, _dialogs, _current, _close) = (store, dialogs, current, close);
 
-    public string BackLabel => _report is null ? "返回历史" : "返回 CI 诊断";
-    public bool HasReport => _report is not null;
+    public string BackLabel => "返回" + (_current?.Title ?? "历史");
+    public bool HasCurrent => _current is not null;
+    public string CurrentLabel => _current?.Report is null ? "用本次结果验证" : "用本次诊断验证";
+    public string BatchLabel => _current?.Report is null ? "批量验证本次结果" : "批量验证本次诊断";
     public IReadOnlyList<string> Filters { get; } = ["未归档", "待处理", "处理中", "待验证", "已验证", "已知问题", "已归档", "全部"];
     [ObservableProperty] private int _filter;
     [ObservableProperty] private string _search = "";
@@ -73,14 +76,14 @@ public sealed partial class HilIssuesViewModel : ObservableObject
     [ObservableProperty] private bool _busy;
     [ObservableProperty] private string _notice = "";
     public string Count => $"{Rows.Count}/{_all.Length}";
-    public string Empty => _all.Length == 0 ? "从 CI 诊断中选择异常，点击「异常跟踪」后保存。" : "没有匹配项，请更换筛选条件。";
+    public string Empty => _all.Length == 0 ? "可从 CI 诊断、版本对比或稳定性结果中加入异常。" : "没有匹配项，请更换筛选条件。";
     public bool HasSelection => Selected is not null;
     public bool CanChangeState => Selected is { Data.State: not HilIssueState.Verified };
     public string SaveLabel => Selected?.Draft == true ? "加入跟踪" : "保存修改";
     public bool Dirty => Selected?.Data is { } item &&
         ((int)item.State != StateIndex || item.Known != Known || item.Archived != Archived || item.Note != Note);
-    public bool CanBrowse => !Busy && !Dirty;
-    public bool CanEdit => !Busy && HasSelection;
+    public bool CanBrowse => !Busy && !Dirty && Preview is null;
+    public bool CanEdit => !Busy && HasSelection && Preview is null;
 
     internal async Task LoadAsync(HilCiFinding? finding, CancellationToken ct)
     {
@@ -90,10 +93,11 @@ public sealed partial class HilIssuesViewModel : ObservableObject
         {
             var book = await Task.Run(_store.Load, ct);
             ct.ThrowIfCancellationRequested();
-            var key = _report is not null && finding is not null ? HilIssueKey.For(_report, finding) : null;
+            var report = _current?.Report;
+            var key = report is not null && finding is not null ? HilIssueKey.For(report, finding) : null;
             SetBook(book);
             if (key is not null && finding?.Current?.Active == true && !_all.Any(r => r.Data.Key == key))
-                _all = [new(HilIssue.Track(_report!, finding), draft: true), .. _all];
+                _all = [new(HilIssue.Track(report!, finding), draft: true), .. _all];
             ApplyFilter(key, selectFirst: finding is null);
             Notice = finding is null ? "已知问题标记和备注仅保存在本机，不影响 CI 准入。" :
                 Selected is null ? "没有对应的跟踪记录。请从有命中轮次的异常加入跟踪。" :
@@ -107,7 +111,7 @@ public sealed partial class HilIssuesViewModel : ObservableObject
 
     private void SetBook(HilIssueBook book)
     {
-        _revision = book.Revision;
+        _book = book;
         _all = book.Items.Select(i => new HilIssueRow(i)).ToArray();
     }
 
@@ -182,6 +186,7 @@ public sealed partial class HilIssuesViewModel : ObservableObject
         ResetEditorCommand.NotifyCanExecuteChanged();
         SaveCommand.NotifyCanExecuteChanged();
         VerifyCommand.NotifyCanExecuteChanged();
+        RefreshBatchCommands();
     }
 
     private bool CanReset() => !Busy && Dirty;
@@ -208,13 +213,13 @@ public sealed partial class HilIssuesViewModel : ObservableObject
     {
         if (!CanVerify()) return;
         var item = Selected!.Data;
-        if (source == "report" && _report is not null)
-            await CommitAsync(() => item.Verify(_report), true, ct);
+        if (source == "report" && _current is not null)
+            await CommitAsync(() => item.Verify(_current.Read(ct)), true, ct);
         else if (source == "file")
         {
             try
             {
-                var path = _dialogs.ShowOpenDialog("CI 诊断、证据包或目标快照|*.json;*.zip");
+                var path = _dialogs.ShowOpenDialog(FileFilter);
                 if (!string.IsNullOrWhiteSpace(path) && !ct.IsCancellationRequested)
                     await CommitAsync(() => HilIssueStore.VerifyFile(item, path, ct), true, ct);
             }
@@ -228,8 +233,9 @@ public sealed partial class HilIssuesViewModel : ObservableObject
         Notice = verify ? "正在核对后续运行…" : "正在保存…";
         try
         {
-            var book = await Task.Run(() => _store.Save(_revision, change(), ct), ct);
+            var book = await Task.Run(() => _store.Save(_book!.Revision, change(), ct), ct);
             ct.ThrowIfCancellationRequested();
+            _undo = null;
             SetBook(book);
             ApplyFilter(book.Items[0].Key);
             Notice = verify ? "已记录验证 · " + Selected!.History[0].Replace('\n', ' ') : "已保存到本机。";
@@ -246,5 +252,8 @@ public sealed partial class HilIssuesViewModel : ObservableObject
     {
         SaveCommand.Cancel();
         VerifyCommand.Cancel();
+        PreviewBatchCommand.Cancel();
+        ApplyBatchCommand.Cancel();
+        UndoBatchCommand.Cancel();
     }
 }

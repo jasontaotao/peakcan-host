@@ -38,10 +38,25 @@ internal sealed record HilIssue(HilIssueKey Key, HilIssueState State, bool Known
 
     internal static HilIssue Track(HilCiDiagnosis report, HilCiFinding finding)
     {
-        if (finding.Current is not { Active: true, Issue: null } || finding.Hits.Length == 0 ||
-            !report.Findings.Contains(finding) || HilIssueKey.For(report, finding) is not { } key)
+        if (!report.Findings.Contains(finding) || finding.Current is not { Active: true, Issue: null } ||
+            finding.Hits.Length == 0 || HilIssueKey.For(report, finding) is not { } key)
             throw new InvalidDataException("只能跟踪本批有明确命中轮次的异常。");
-        var issue = new HilIssue(key, HilIssueState.Open, false, false, "", [FromReport(report, finding)]);
+        return Create(key, FromReport(report, finding));
+    }
+
+    internal static HilIssue Track(HilIssueSource source, HilIssueKey key)
+    {
+        if (source.Report is { } report && source.Find(key.CaseId, key.Step) is { } finding &&
+            HilIssueKey.For(report, finding) == key && finding.Current is { Active: true, Issue: null })
+            return Create(key, FromReport(report, finding));
+        if (source.Snapshot is { } batch && batch.Scope == key.Scope && batch.Fingerprint == key.Fingerprint)
+            return Create(key, ReadSnapshot(source, key));
+        throw new InvalidDataException("无法定位本批异常。");
+    }
+
+    private static HilIssue Create(HilIssueKey key, HilIssueCheck check)
+    {
+        var issue = new HilIssue(key, HilIssueState.Open, false, false, "", [check]);
         issue.Validate();
         return issue;
     }
@@ -52,10 +67,19 @@ internal sealed record HilIssue(HilIssueKey Key, HilIssueState State, bool Known
         return new(batch.Version, batch.CompletedUtc, batch.RunIds, item.Hits.Select(h => h.Round).ToArray(), false);
     }
 
-    internal HilIssue Verify(HilCiDiagnosis report)
+    internal HilIssue Verify(HilCiDiagnosis report) => Verify(new HilIssueSource(report));
+    internal HilIssue Verify(HilRegressionBatch batch) => Verify(new HilIssueSource(batch));
+
+    internal HilIssue Verify(HilIssueSource source)
     {
+        if (source.Snapshot is { } batch)
+        {
+            CheckScope(batch.Scope, batch.Fingerprint);
+            return Append(ReadSnapshot(source, Key), batch.Runs[0].CompletedUtc);
+        }
+        var report = source.Report!;
         CheckScope(report.Scope, report.TargetFingerprint);
-        var item = report.Findings.SingleOrDefault(f => f.CaseId == Key.CaseId && f.Step == Key.Step);
+        var item = source.Find(Key.CaseId, Key.Step);
         // 常规通过项可能没有写入精简报告。只有明示恢复且所有轮次均执行过，才能验证通过。
         if (item?.Current is not { Issue: null } current || current.Signal == HilCiSignal.Review ||
             current.Executed != report.Periods[^1].Rounds)
@@ -75,25 +99,20 @@ internal sealed record HilIssue(HilIssueKey Key, HilIssueState State, bool Known
         return Append(FromReport(report, item));
     }
 
-    internal HilIssue Verify(HilRegressionBatch batch)
+    private static HilIssueCheck ReadSnapshot(HilIssueSource source, HilIssueKey key)
     {
-        batch.Validate();
-        CheckScope(batch.Scope, batch.Fingerprint);
+        var batch = source.Snapshot!;
         var hits = new List<int>();
         string? expected = null;
-        foreach (var (index, run) in batch.Runs.Index())
+        for (var index = 0; index < batch.Runs.Length; index++)
         {
-            var cases = run.Cases.Where(c => c.Id == Key.CaseId).Take(2).ToArray();
-            if (cases.Length != 1) throw Mismatch(index);
-            var test = cases[0];
-            var sample = Key.Step is null ? HilStabilitySample.ForCase(test, false, false) :
-                HilStabilitySample.ForStep(test.Steps.Where(s => s.Position == Key.Step).Take(2).ToArray());
+            var sample = source.Sample(index, key);
             if (!sample.Executed) throw Mismatch(index);
             if (sample.Step is { } step)
             {
                 if (step.IsRedacted || index > 0 && expected != step.Expected) throw Mismatch(index);
                 expected = step.Expected;
-                if (Key.Timing is { } timing)
+                if (key.Timing is { } timing)
                 {
                     if (sample.State != HilRoundState.Passed) throw Mismatch(index);
                     if (timing.Exceeded(step.ElapsedMs)) hits.Add(index + 1);
@@ -102,8 +121,7 @@ internal sealed record HilIssue(HilIssueKey Key, HilIssueState State, bool Known
             }
             if (sample.State == HilRoundState.Failed) hits.Add(index + 1);
         }
-        return Append(new(batch.Version, batch.Runs[^1].CompletedUtc, batch.Runs.Select(r => r.Id).ToArray(),
-            hits.ToArray(), true), batch.Runs[0].CompletedUtc);
+        return new(batch.Version, batch.Runs[^1].CompletedUtc, source.RunIds, hits.ToArray(), true);
 
         static InvalidDataException Mismatch(int i) =>
             new($"第 {i + 1} 轮缺少唯一、已执行且可比较的用例或步骤，未记录验证结果。");
@@ -157,7 +175,7 @@ internal sealed record HilIssue(HilIssueKey Key, HilIssueState State, bool Known
                     n < 1 || n > check.RunIds.Length || i > 0 && n <= check.Hits[i - 1]).Any()) throw Invalid();
             last = check.CompletedUtc;
         }
-        if (History[0].FromSnapshot || History[0].Hits.Length == 0 ||
+        if (History[0].Hits.Length == 0 ||
             (State == HilIssueState.Verified) != (Latest.Hits.Length == 0)) throw Invalid();
         static InvalidDataException Invalid() => new("异常记录的定位、处理状态或验证历史无效。");
     }

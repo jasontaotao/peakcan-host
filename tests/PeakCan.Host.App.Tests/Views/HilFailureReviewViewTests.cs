@@ -423,8 +423,8 @@ public sealed class HilFailureReviewViewTests
                     Step(4, "温度反馈", latest, latest ? "100" : "77", 25),
                     Step(5, "目标转速", true, "100", 22)] };
             }
-            fixture.Add(false, edit: c => Case(c, false));
-            fixture.Add(false, edit: c => Case(c, true));
+            fixture.Add(false, new string('A', 64), edit: c => Case(c, false));
+            fixture.Add(false, new string('A', 64), edit: c => Case(c, true));
             using var host = fixture.Host();
             var view = new HilRegressionView { DataContext = host, FontSize = 13 };
             view.Background = (Brush)view.FindResource("Surface");
@@ -446,9 +446,17 @@ public sealed class HilFailureReviewViewTests
                 view.Results.Items.Count.Should().Be(4, panel.Notice);
                 view.Results.ActualHeight.Should().BeGreaterThan(180);
                 view.SaveReport.IsEnabled.Should().BeTrue();
+                view.Track.IsEnabled.Should().BeTrue();
+                view.Track.Command.Execute(view.Track.CommandParameter);
+                WaitFor(host.ShowIssuesCommand.ExecutionTask!);
+                host.Issues!.Preview!.Rows.Should().HaveCount(3);
+                host.Issues.CancelBatchCommand.Execute(null);
+                host.Issues.BackCommand.Execute(null);
+                WorkspaceFileOffscreenTests.PumpForTest();
                 view.PercentBox.Text = "90";
                 WorkspaceFileOffscreenTests.PumpForTest();
                 view.SaveReport.IsEnabled.Should().BeFalse();
+                view.Track.IsEnabled.Should().BeFalse();
                 view.Results.Items.Count.Should().Be(0);
                 WaitFor(panel.CompareCommand.ExecuteAsync(null));
                 view.Results.Items.Count.Should().Be(3);
@@ -724,6 +732,15 @@ public sealed class HilFailureReviewViewTests
                 var tabs = Find<TabControl>(view).First();
                 tabs.SelectedItem = tabs.Items.OfType<TabItem>().Single(t => Equals(t.Header, "稳定性"));
                 WorkspaceFileOffscreenTests.PumpForTest();
+                view.StabilityView.Track.IsEnabled.Should().BeTrue();
+                view.StabilityView.Track.Command.Execute(view.StabilityView.Track.CommandParameter);
+                WaitFor(host.ShowIssuesCommand.ExecutionTask!);
+                view.IssueView.BatchView.IsVisible.Should().BeTrue(host.Issues!.Notice);
+                view.IssueView.BatchView.List.Items.Count.Should().Be(2);
+                view.IssueView.BatchView.Cancel.Command.Execute(null);
+                WorkspaceFileOffscreenTests.PumpForTest();
+                view.IssueView.Back.Command.Execute(null);
+                WorkspaceFileOffscreenTests.PumpForTest();
                 view.StabilityView.Diagnose.IsVisible.Should().BeTrue();
                 view.StabilityView.Diagnose.Command.Execute(null);
                 WaitFor(panel.DiagnoseCommand.ExecutionTask!);
@@ -851,6 +868,38 @@ public sealed class HilFailureReviewViewTests
                     WorkspaceFileOffscreenTests.PumpForTest();
                     ci.Round.SelectedIndex.Should().Be(1);
                     ci.IsVisible.Should().BeTrue();
+
+                    ci.Batch.Command.Execute(ci.Batch.CommandParameter);
+                    WaitFor(host.ShowIssuesCommand.ExecutionTask!);
+                    var batch = page.BatchView;
+                    var pageVm = host.Issues!;
+                    batch.IsVisible.Should().BeTrue(pageVm.Notice);
+                    page.Note.IsVisible.Should().BeFalse();
+                    batch.List.Items.Count.Should().Be(2);
+                    batch.Supplement.IsVisible.Should().Be(package);
+                    batch.List.ActualHeight.Should().BeGreaterThan(145);
+                    batch.List.Columns.Sum(c => c.ActualWidth).Should().BeLessThanOrEqualTo(batch.List.ActualWidth);
+                    batch.Apply.IsEnabled.Should().BeFalse();
+                    var checks = Find<CheckBox>(batch.List).ToArray();
+                    checks.Should().HaveCount(2);
+                    checks.Single(c => c.IsEnabled).IsChecked = true;
+                    WorkspaceFileOffscreenTests.PumpForTest();
+                    batch.Apply.IsEnabled.Should().BeTrue();
+                    batch.Search.Text = "等待";
+                    WorkspaceFileOffscreenTests.PumpForTest();
+                    batch.Selection.Text.Should().Contain("筛选外 1 项");
+                    batch.Apply.Command.Execute(null);
+                    WaitFor(pageVm.ApplyBatchCommand.ExecutionTask!);
+                    batch.IsVisible.Should().BeFalse(pageVm.Notice);
+                    page.List.Items.Count.Should().Be(2);
+                    page.UndoBatch.IsVisible.Should().BeTrue();
+                    page.UndoBatch.Command.Execute(null);
+                    WaitFor(pageVm.UndoBatchCommand.ExecutionTask!);
+                    page.List.Items.Count.Should().Be(1);
+                    page.Note.Text.Should().Be("检查泵电源");
+                    page.Back.Command.Execute(null);
+                    WorkspaceFileOffscreenTests.PumpForTest();
+                    ci.Round.SelectedIndex.Should().Be(1);
                 }
                 ci.Findings.SelectedIndex = 1;
                 WorkspaceFileOffscreenTests.PumpForTest();

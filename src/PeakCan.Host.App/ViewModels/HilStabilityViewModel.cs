@@ -77,6 +77,10 @@ public sealed partial class HilStabilityViewModel : ObservableObject, IDisposabl
     private HilStabilityRoundsViewModel? _rounds;
     public bool IsInspecting => Rounds is not null;
     public bool HasBaseline => _analysis?.Baseline is not null;
+    public bool CanTrackIssues => HasTarget() && _history is not null;
+
+    internal HilIssueContext? IssueContext() => CanTrackIssues && _analysis is { } analysis
+        ? new("稳定性", ct => HilIssueSource.FromStability(analysis, ct)) : null;
 
     private bool Ready() => !_disposed && !IsBusy;
     private bool HasTarget() => Ready() && _analysis is not null;
@@ -91,6 +95,7 @@ public sealed partial class HilStabilityViewModel : ObservableObject, IDisposabl
     private void NotifyCommands()
     {
         OnPropertyChanged(nameof(HasBaseline));
+        OnPropertyChanged(nameof(CanTrackIssues));
         OpenBatchCommand.NotifyCanExecuteChanged();
         CompareCommand.NotifyCanExecuteChanged();
         SaveCommand.NotifyCanExecuteChanged();

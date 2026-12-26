@@ -16,24 +16,29 @@ internal sealed record HilRegressionBatch(string Scope, HilRegressionSnapshot[] 
     {
         if (stream.Length is 0 or > SizeLimit) throw new InvalidDataException("回归批次文件大小无效。");
         using var document = JsonDocument.Parse(stream);
-        if (document.RootElement.ValueKind != JsonValueKind.Object ||
-            !document.RootElement.TryGetProperty("Schema", out var version) || version.ValueKind != JsonValueKind.Number ||
+        return Read(document.RootElement, stream.Length);
+    }
+
+    internal static HilRegressionBatch Read(JsonElement root, long length)
+    {
+        if (length is 0 or > SizeLimit) throw new InvalidDataException("回归批次文件大小无效。");
+        if (root.ValueKind != JsonValueKind.Object ||
+            !root.TryGetProperty("Schema", out var version) || version.ValueKind != JsonValueKind.Number ||
             !version.TryGetInt32(out var schema))
             throw new InvalidDataException("缺少回归快照版本。");
 
         HilRegressionBatch batch;
         if (schema == 1)
         {
-            stream.Position = 0;
-            var single = HilRegressionFile.Read(stream);
+            var single = HilRegressionFile.Read(root, length);
             batch = new(single.Scope, [single.Snapshot]);
         }
         else
         {
-            if (schema != 2 || !document.RootElement.TryGetProperty(nameof(Runs), out var runs) ||
+            if (schema != 2 || !root.TryGetProperty(nameof(Runs), out var runs) ||
                 runs.ValueKind != JsonValueKind.Array || runs.GetArrayLength() is < 2 or > MaxRuns)
                 throw new InvalidDataException("回归批次版本或轮数无效。");
-            var payload = document.RootElement.Deserialize<Payload>(HilRegressionFile.BaselineOptions)!;
+            var payload = root.Deserialize<Payload>(HilRegressionFile.BaselineOptions)!;
             batch = new(payload.Scope, payload.Runs);
         }
         batch.Validate();

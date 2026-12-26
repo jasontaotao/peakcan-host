@@ -24,6 +24,10 @@
                     VerticalAlignment="Center" Command="{Binding LinkCommand}"
                     Visibility="{Binding CanLink, Converter={StaticResource BoolToVis}}"
                     ToolTip="选择本次 target.snapshot.json，核对本机历史或配套 .logs 文件夹中的报文索引。"/>
+            <Button x:Name="Batch" DockPanel.Dock="Right" Content="批量验证…" Padding="12,4" MinHeight="30"
+                    VerticalAlignment="Center" Margin="0,0,8,0" CommandParameter="batch"
+                    Command="{Binding DataContext.ShowIssuesCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                    ToolTip="用完整诊断核对全部跟踪记录，并选择要加入的新异常。写入前可预览。"/>
             <StackPanel Margin="14,0">
                 <TextBlock Text="CI 回归诊断" FontSize="16" FontWeight="SemiBold"/>
                 <TextBlock Text="{Binding Version}" Foreground="{StaticResource TextSecondary}"

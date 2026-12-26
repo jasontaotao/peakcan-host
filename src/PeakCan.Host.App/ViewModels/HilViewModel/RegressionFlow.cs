@@ -10,7 +10,7 @@ public sealed partial class HilViewModel
 
     [ObservableProperty, NotifyPropertyChangedFor(nameof(IsRegressionOpen))]
     private HilRegressionViewModel? _regression;
-    public bool IsRegressionOpen => Regression is not null;
+    public bool IsRegressionOpen => Regression is not null && !IsIssuesOpen;
 
     private bool CanOpenHistoryTool() => !_disposed && CanReviewHistory() && Review is null && Trends is null
         && Regression is null && Timing is null && Ci is null;

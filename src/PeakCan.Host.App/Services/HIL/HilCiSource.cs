@@ -1,5 +1,4 @@
 using System.IO;
-using PeakCan.HIL.Core.HIL;
 using PeakCan.Host.Core.HIL;
 using PeakCan.Host.Core.HIL.Regression;
 using PeakCan.Host.Core.Replay;
@@ -13,6 +12,7 @@ internal sealed record HilCiReview(HilCiRun Current, HilCiRun? Reference, HilTim
 internal sealed class HilCiSource
 {
     private readonly HilRegressionBatch _target;
+    internal HilRegressionBatch Target => _target;
     private readonly HilCiCapture? _capture;
     private readonly string _folder;
     private readonly HilRunHistoryDto?[] _local;
@@ -30,12 +30,7 @@ internal sealed class HilCiSource
     {
         ct.ThrowIfCancellationRequested();
         var (batch, folder, capture) = HilCiInput.Load(path, withLogs: true);
-        var target = report.Periods[^1];
-        if (batch.Scope != report.Scope || batch.Version != target.Version || batch.Fingerprint != report.TargetFingerprint ||
-            batch.Runs[^1].CompletedUtc != target.CompletedUtc || !batch.Runs.Select(r => r.Id).SequenceEqual(target.RunIds) ||
-            report.Periods.Length > 1 && batch.Runs[0].CompletedUtc < report.Periods[^2].CompletedUtc)
-            throw new InvalidDataException("请选择生成本报告的目标快照，套件、版本、输入或运行顺序不一致。");
-        VerifyHits(batch, report, ct);
+        HilCiTarget.Verify(batch, report, null, ct);
 
         var local = new HilRunHistoryDto?[batch.Runs.Length];
         for (var i = 0; i < batch.Runs.Length; i++)
@@ -46,46 +41,6 @@ internal sealed class HilCiSource
                 local[i] = candidates[0];
         }
         return new(batch, capture, folder, local, store);
-    }
-
-    private static void VerifyHits(HilRegressionBatch batch, HilCiDiagnosis report, CancellationToken ct)
-    {
-        var active = report.Findings.Where(f => f.Hits.Length > 0).ToArray();
-        var expected = new Dictionary<HilCiFinding, string?>();
-        for (var i = 0; i < batch.Runs.Length; i++)
-        {
-            ct.ThrowIfCancellationRequested();
-            var cases = batch.Runs[i].Cases.ToLookup(c => c.Id);
-            var steps = batch.Runs[i].Cases.SelectMany(c => c.Steps.Select(s => (c.Id, Step: s)))
-                .ToLookup(p => (p.Id, p.Step.Position), p => p.Step);
-            foreach (var item in active)
-            {
-                if (cases[item.CaseId].Take(2).Count() != 1) throw Mismatch();
-                var hit = item.Hits.FirstOrDefault(h => h.Round == i + 1);
-                var test = cases[item.CaseId].First();
-                if (item.Step is not { } position)
-                {
-                    if (test.Passed == (hit is not null) || test.Steps.Any(s => s.Status == StepStatus.Failed))
-                        throw Mismatch();
-                    continue;
-                }
-                var matches = steps[(item.CaseId, position)].Take(2).ToArray();
-                if (matches.Length != 1 || matches[0].IsRedacted ||
-                    matches[0].Status is not (StepStatus.Passed or StepStatus.Failed)) throw Mismatch();
-                var step = matches[0];
-                if (!expected.TryAdd(item, step.Expected) && expected[item] != step.Expected) throw Mismatch();
-                bool triggered;
-                if (item.Current!.Timing)
-                {
-                    if (step.Status != StepStatus.Passed || report.InputsChanged) throw Mismatch();
-                    triggered = HilRegressionResult.ExceedsThreshold(item.Current.BaselineP50Ms!.Value,
-                        step.ElapsedMs, report.Policy.MinMs, report.Policy.MinPercent);
-                }
-                else triggered = step.Status == StepStatus.Failed;
-                if (triggered != (hit is not null) || hit is not null && hit.ElapsedMs != step.ElapsedMs) throw Mismatch();
-            }
-        }
-        static InvalidDataException Mismatch() => new("目标快照的用例、步骤、状态或命中耗时与诊断不一致。");
     }
 
     internal bool Available(HilCiFinding item, int round)

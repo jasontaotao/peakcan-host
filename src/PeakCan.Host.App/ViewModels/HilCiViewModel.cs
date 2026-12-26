@@ -66,6 +66,11 @@ public sealed partial class HilCiViewModel : ObservableObject
     internal HilCiDocument? Package { get; }
     public bool CanLink => Package is null;
     internal HilCiDiagnosis Report { get; }
+    internal HilIssueContext IssueContext()
+    {
+        var target = _source?.Target;
+        return new("CI 诊断", ct => target is null ? new(Report) : new(target, Report, ct), Report);
+    }
     public string Version { get; }
     public string Summary { get; }
     public string BatchHistory { get; }

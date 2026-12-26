@@ -76,6 +76,13 @@ public sealed partial class HilRegressionViewModel : ObservableObject, IDisposab
     public string LockLabel => _invalidLock ? (_confirmUnlock ? "确认隔离" : "隔离损坏文件") :
         _confirmUnlock ? "确认解锁" : IsLocked ? "解除锁定" : "锁定基线";
     public bool IsReady => !IsBusy && !_disposed;
+    public bool CanTrackIssues => IsReady && _result is not null && Target?.Run is not null;
+
+    internal HilIssueContext? IssueContext() =>
+        CanTrackIssues && _result is { } result && Target?.Run is { } run
+            ? new("版本对比", ct => HilIssueSource.FromComparison(
+                HilRegressionFile.ScopeFor(Path.GetFullPath(run.SuitePath), run.Mode), result, ct))
+            : null;
 
     [ObservableProperty] private HilRegressionScope? _selectedScope;
     [ObservableProperty] private IReadOnlyList<HilRegressionChoice> _baselines = [];
@@ -178,6 +185,7 @@ public sealed partial class HilRegressionViewModel : ObservableObject, IDisposab
 
     private void NotifyCommands()
     {
+        OnPropertyChanged(nameof(CanTrackIssues));
         CompareCommand.NotifyCanExecuteChanged();
         SaveReportCommand.NotifyCanExecuteChanged();
         ToggleLockCommand.NotifyCanExecuteChanged();

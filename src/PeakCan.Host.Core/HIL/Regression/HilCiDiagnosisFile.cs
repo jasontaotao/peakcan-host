@@ -18,7 +18,11 @@ internal static class HilCiDiagnosisFile
         ct.ThrowIfCancellationRequested();
         if (stream.Length is 0 or > 32 * 1024 * 1024) throw new InvalidDataException("CI 诊断文件大小无效，最大支持 32 MiB。");
         using var doc = JsonDocument.Parse(stream);
-        var root = doc.RootElement;
+        return Read(doc.RootElement, ct);
+    }
+
+    internal static HilCiDiagnosis Read(JsonElement root, CancellationToken ct)
+    {
         if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("findings", out _))
             throw new InvalidDataException("请选择 CI 的 diagnosis.json，当前仅支持版本 1。");
         var report = root.Deserialize<HilCiDiagnosis>(Options) ?? throw new InvalidDataException("CI 诊断为空。");
