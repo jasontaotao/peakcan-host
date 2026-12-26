@@ -308,7 +308,7 @@ public sealed class AvalonDockLayoutSnapshotTests
         // 只测换算函数不够：换算结果必须真的落进“主区域 | 右栏”那条分屏，
         // 保存时也要能从树里读回来，否则旧宽度依旧是死字段。
         var shell = AppShellViewModelTests.NewVm();
-        var registry = WorkspaceViewCatalog.Build(shell);
+        var registry = TestViewCatalog.Build(shell);
         var model = WorkspaceDockLayoutBuilder.Build(registry);
 
         LegacyLayoutMigration.ApplyRightPanelRatio(model, registry, 0.25)
@@ -332,7 +332,7 @@ public sealed class AvalonDockLayoutSnapshotTests
         // Ratio = 0.75；若把右栏占比原样塞进 Ratio，方向就是反的（右栏会得到 75%）。
         // 这条断言的是 Ratio 的实际数值方向，不是往返——往返在读写同时反向时会假绿。
         var shell = AppShellViewModelTests.NewVm();
-        var registry = WorkspaceViewCatalog.Build(shell);
+        var registry = TestViewCatalog.Build(shell);
         var model = WorkspaceDockLayoutBuilder.Build(registry);
 
         LegacyLayoutMigration.ApplyRightPanelRatio(model, registry, 0.25)

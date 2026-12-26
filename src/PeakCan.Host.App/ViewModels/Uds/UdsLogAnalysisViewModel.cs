@@ -56,6 +56,12 @@ public sealed partial class UdsLogAnalysisViewModel : ObservableObject, IUdsOffl
     /// </summary>
     internal IViewPresenter? Presenter { get; set; }
 
+    /// <summary>
+    /// 来源版本解析（SourceId → Revision）。由壳在接线时回填；
+    /// 未接线时 Handoff 证据的 SourceRevision 为 0，保持旧测试路径兼容。
+    /// </summary>
+    internal Func<string, long>? SourceRevisionProvider { get; set; }
+
     // 分析进行中被推迟的地址同步；分析结束补上，避免这次更新永久丢失。
     private PeakCan.Host.App.Services.Uds.UdsTransportSettings? _pendingAddressSync;
 
@@ -711,6 +717,7 @@ public sealed partial class UdsLogAnalysisViewModel : ObservableObject, IUdsOffl
             ? tx.Responses[^1].LastTimestamp
             : tx.Request.LastTimestamp;
 
+        var sourceRevision = SourceRevisionProvider?.Invoke(report.SourceId) ?? 0;
         var evidence = HandoffCoordinator.CreateEvidence(
             HandoffOrigin.Uds,
             report.SourceId,
@@ -723,7 +730,8 @@ public sealed partial class UdsLogAnalysisViewModel : ObservableObject, IUdsOffl
             // 报告快照里没有 ODX 路径/指纹（UdsOfflineDiagnostics 只有 OdxLoaded 与
             // SnapshotId），伪造 ResourceRef 会让 AI 引用一个不存在的事实。
             resources: Array.Empty<ResourceRef>(),
-            anchor: BuildUdsAnchor(report, tx));
+            anchor: BuildUdsAnchor(report, tx, sourceRevision),
+            sourceRevision: sourceRevision);
 
         _aiConversation.AcceptChatHandoff(evidence,
             UdsOfflineAiPromptBuilder.BuildPrompt(report, tx),
@@ -738,7 +746,8 @@ public sealed partial class UdsLogAnalysisViewModel : ObservableObject, IUdsOffl
     /// 那不是结论帧，指过去会让用户以为定位到了最终结果。
     /// </para>
     /// </summary>
-    private static EvidenceRef? BuildUdsAnchor(UdsOfflineReport report, UdsOfflineTransaction tx)
+    private static EvidenceRef? BuildUdsAnchor(
+        UdsOfflineReport report, UdsOfflineTransaction tx, long sourceRevision = 0)
     {
         // AI Handoff 只锚结论帧：None / Suppressed 返回 null（与共享证据的
         // 「没有结论帧就用请求帧」不同用途，不能合并成一条规则）。
@@ -755,7 +764,10 @@ public sealed partial class UdsLogAnalysisViewModel : ObservableObject, IUdsOffl
             FrameIdRaw: coordinate.FrameIdRaw,
             FrameIsExtended: coordinate.IsExtended,
             Origin: EvidenceOrigin.UdsOffline,
-            TransactionIndex: tx.Index);
+            TransactionIndex: tx.Index)
+        {
+            SourceRevision = sourceRevision,
+        };
     }
 
     [RelayCommand]

@@ -482,7 +482,8 @@ public partial class AppHostBuilder
         builder.Services.AddSingleton<PeakCan.Host.App.ViewModels.Xcp.XcpConnectionPanelViewModel>(sp =>
             new PeakCan.Host.App.ViewModels.Xcp.XcpConnectionPanelViewModel(
                 loadA2l: PeakCan.Host.Core.Xcp.Capability.XcpA2lLoader.Load,
-                connectedChannels: sp.GetRequiredService<PeakCan.Host.App.Services.IConnectedChannelsSource>()));
+                connectedChannels: sp.GetRequiredService<PeakCan.Host.App.Services.IConnectedChannelsSource>(),
+                resources: sp.GetService<PeakCan.Host.Core.Resources.IProjectResources>()));
         // T6 归因面板：ctor 注入卡片面板即完成 GapObserved 接力订阅（Attach 幂等）。
         builder.Services.AddSingleton<PeakCan.Host.App.ViewModels.Xcp.XcpAttributionPanelViewModel>();
         // S4-T5（spec D4）：记录 sink singleton——MDF 记录文件落会话 recordings 目录。
@@ -647,7 +648,8 @@ public partial class AppHostBuilder
             trialRunService: sp.GetRequiredService<PeakCan.Host.Core.HIL.Contracts.ITrialRunService>(),
             preflightService: sp.GetRequiredService<PeakCan.Host.App.Services.HilPreflight.SuitePreflightService>(),
             runHistoryStore: sp.GetRequiredService<PeakCan.Host.App.Services.HilHistory.HilRunHistoryStore>(),
-            operationGate: sp.GetRequiredService<PeakCan.Host.App.Services.DiagnosticOperationGate>()));
+            operationGate: sp.GetRequiredService<PeakCan.Host.App.Services.DiagnosticOperationGate>(),
+            resources: sp.GetService<PeakCan.Host.Core.Resources.IProjectResources>()));
         builder.Services.AddSingleton<ViewModels.EcuScriptEditorViewModel>();
         // Phase 7 Unit C: HIL HTML report service (WPF 面板消费出口，单例无状态)。
         builder.Services.AddSingleton<Infrastructure.HIL.Reporting.IHilReportService,

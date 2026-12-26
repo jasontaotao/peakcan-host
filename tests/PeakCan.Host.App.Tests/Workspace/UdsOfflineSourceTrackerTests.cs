@@ -10,8 +10,11 @@ using PeakCan.Host.App.Tests.ViewModels;
 using PeakCan.Host.App.ViewModels;
 using PeakCan.Host.App.ViewModels.Uds;
 using PeakCan.Host.App.Workspace.Context;
+using PeakCan.Host.App.Workspace.Recovery;
 using PeakCan.Host.Core.Analysis.Uds;
+using PeakCan.Host.Core.DataSources;
 using PeakCan.Host.Core.Replay;
+using PeakCan.Host.Core.Resources;
 using PeakCan.Host.Core.Uds.Database;
 using Xunit;
 
@@ -64,6 +67,33 @@ public class UdsOfflineSourceTrackerTests
     {
         vm.FilePath = file;
         await vm.AnalyzeAsync();
+    }
+
+    [Fact]
+    public async Task Published_Source_Uses_WorkspaceResourceId_MatchedByPath_And_UnregisterInvalidatesIt()
+    {
+        var dataSources = new DataSourceRegistry();
+        var resources = new ProjectResources(dataSources);
+        using (var tx = resources.BeginTransaction())
+        {
+            tx.Stage(ResourceKind.Log, "r1", Path.GetFullPath("A.asc"),
+                UdsOfflineFixtures.FingerprintA, persistedKind: "asc");
+            tx.Commit();
+        }
+        var context = new WorkspaceContext();
+        var vm = NewVm(new MapLoader());
+        var tracker = new UdsOfflineSourceTracker(context, vm, dataSources, resources);
+        await AnalyzeAsync(vm, "A.asc");
+
+        var active = dataSources.Active.Should()
+            .ContainSingle(r => r.Key.SourceId == UdsOfflineFixtures.FingerprintA).Subject;
+        active.ResourceId.Should().Be("r1",
+            "UDS 离线来源必须关联工作区资源 id，而不是指纹派生的临时 id");
+
+        resources.Unregister("r1");
+        dataSources.IsCurrent(active.Key).Should().BeFalse(
+            "工作区资源卸载后，关联的 UDS 离线来源必须失效");
+        tracker.Dispose();
     }
 
     [Fact]
@@ -140,6 +170,47 @@ public class UdsOfflineSourceTrackerTests
         await AnalyzeAsync(vm, "A.asc");
         context.Unresolved.Should().NotContain(UdsOfflineFixtures.FingerprintA);
         tracker.Dispose();
+    }
+
+    [Fact]
+    public void Partial_Report_Then_Full_Report_Invalidates_All_Previous_Registry_Keys()
+    {
+        var context = new WorkspaceContext();
+        var registry = new DataSourceRegistry();
+        var vm = NewVm(new MapLoader());
+        using var tracker = new UdsOfflineSourceTracker(context, vm, registry);
+
+        tracker.Commit("A");
+        var keyA = registry.Active.Should()
+            .ContainSingle(r => r.Key.SourceId == "A").Subject.Key;
+        tracker.Commit("B", invalidatePrevious: false);
+        registry.Active.Should().HaveCount(2, "部分报告切换当前源但不失效旧源");
+
+        tracker.Commit("C");
+
+        registry.Active.Should().ContainSingle(r => r.Key.SourceId == "C");
+        registry.IsCurrent(keyA).Should().BeFalse("旧完整报告的 key 不能永久残留");
+        registry.IsCurrent(new DataSourceKey("B", 1)).Should().BeFalse();
+
+        tracker.OnSourceClosed();
+        registry.Active.Should().BeEmpty("关闭时所有已发布 key 都要失效");
+    }
+
+    [Fact]
+    public void Initial_Report_PublishesRegisteredSourceVersion()
+    {
+        var context = new WorkspaceContext();
+        var registry = new DataSourceRegistry();
+        var vm = NewVm(new MapLoader());
+        vm.Report = UdsOfflineFixtures.Report() with
+        {
+            SourceId = UdsOfflineFixtures.FingerprintA,
+        };
+        using var tracker = new UdsOfflineSourceTracker(context, vm, registry);
+
+        var active = registry.Active.Should()
+            .ContainSingle(r => r.Key.SourceId == UdsOfflineFixtures.FingerprintA).Subject;
+        active.Kind.Should().Be(DataSourceKind.OfflineReadOnly);
     }
 
     [Fact]

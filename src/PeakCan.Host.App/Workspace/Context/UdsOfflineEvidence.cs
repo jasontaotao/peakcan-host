@@ -16,7 +16,7 @@ public readonly record struct UdsOfflineCoordinate(
 /// </summary>
 public static class UdsOfflineEvidence
 {
-    /// <summary>单实例离线视图的固定实例 ID，与 WorkspaceViewCatalog 的注册一致。</summary>
+    /// <summary>单实例离线视图的固定实例 ID，与视图目录注册一致。</summary>
     public const string ViewInstanceId = "uds.logAnalysis";
 
     /// <summary>

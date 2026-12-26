@@ -408,7 +408,7 @@ public sealed class EntryBaselineReconciliationTests
         // D6：生产 DI（AppHostBuilder）一定注入 XCP 与 Bench，目录才是生产形状。
         // 不注入只能写成白名单例外——那正是本测试要避免的。
         using var bench = new PeakCan.Host.App.Tests.ViewModels.Bench.BenchPanelHarness();
-        var catalog = WorkspaceViewCatalog.Build(
+        var catalog = TestViewCatalog.Build(
             AppShellViewModelTests.NewVm(xcpVm: new XcpViewModel(), benchVm: bench.Vm),
             aiVm: AppShellViewModelTests.NewAiConversationVm());
         var known = catalog.All.Select(d => d.ViewTypeId).ToHashSet(StringComparer.Ordinal);
@@ -482,7 +482,7 @@ public sealed class EntryBaselineReconciliationTests
         // 守卫改为直接验证目录派生的分组覆盖全部视图——目录新增视图却不给分组，
         // 会在这里红，而不是等用户发现菜单里没有入口。
         using var bench = new PeakCan.Host.App.Tests.ViewModels.Bench.BenchPanelHarness();
-        var catalog = WorkspaceViewCatalog.Build(
+        var catalog = TestViewCatalog.Build(
             AppShellViewModelTests.NewVm(xcpVm: new XcpViewModel(), benchVm: bench.Vm),
             aiVm: AppShellViewModelTests.NewAiConversationVm());
 
@@ -617,7 +617,7 @@ public sealed class EntryBaselineReconciliationTests
     public void Command_Entries_Do_Not_Change_View_Catalog_Count()
     {
         using var bench = new BenchPanelHarness();
-        var catalog = WorkspaceViewCatalog.Build(
+        var catalog = TestViewCatalog.Build(
             AppShellViewModelTests.NewVm(xcpVm: new XcpViewModel(), benchVm: bench.Vm),
             aiVm: AppShellViewModelTests.NewAiConversationVm());
         catalog.All.Should().HaveCount(21, "工作区命令不得改变视图目录 id 统计（multiframe 已退役）");

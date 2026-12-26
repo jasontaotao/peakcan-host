@@ -11,7 +11,7 @@ namespace PeakCan.Host.App.Workspace.Registry;
 /// 把 AppShell 现有视图装配成目录（§4.1）。这是全应用唯一的注册点——
 /// 新增视图必须在这里登记，否则菜单、快捷键、布局预设都看不到它。
 /// </summary>
-public static class WorkspaceViewCatalog
+internal static class TestViewCatalog
 {
     public static WorkspaceViewRegistry Build(
         AppShellViewModel shell,
@@ -24,7 +24,7 @@ public static class WorkspaceViewCatalog
         ArgumentNullException.ThrowIfNull(shell);
         var registry = new WorkspaceViewRegistry();
         // 2c：多实例 Trace 的工厂由组合根注入；不注入时退回只服务主实例的退化工厂
-        // （既有调用点 WorkspaceViewCatalog.Build(shell) 因此无需改动）。
+        // （既有调用点 TestViewCatalog.Build(shell) 因此无需改动）。
         var trace = traceFactory ?? Services.Trace.TraceInstanceFactory.PrimaryOnly(shell.TraceViewModel);
 
         // ---- 主区域（左列）。顺序即默认 Tab 顺序，也是 Ctrl+1..5 的目标。----

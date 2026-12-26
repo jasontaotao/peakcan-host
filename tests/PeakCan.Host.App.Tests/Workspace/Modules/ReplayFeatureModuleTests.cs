@@ -59,6 +59,8 @@ public sealed class ReplayFeatureModuleTests
         meta.Views.Should().ContainSingle(v => v.ViewTypeId == "replay"
             && v.Capabilities == (ViewCapability.Offline | ViewCapability.Write)
             && v.DefaultPlacement == DefaultPlacement.Docked);
+        meta.DefaultDataSourceKind.Should().Be(PeakCan.Host.Core.DataSources.DataSourceKind.Replay);
+        meta.ResourceKinds.Should().Contain(PeakCan.Host.Core.Resources.ResourceKind.Log);
 
         var binding = module.Bind(context);
         var policy = binding.ClosePolicies.Single(c => c.ViewTypeId == "replay")

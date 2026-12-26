@@ -204,6 +204,9 @@ public sealed partial class AppShellViewModel : ObservableObject, IConnectSettin
     private readonly EcuScriptEditorViewModel _ecuScriptEditorViewModel;
     // P1-2（2026-09-06）: 已连接通道快照源（生产者：本类 publish；消费者 HilViewModel）
     private readonly IConnectedChannelsSource? _connectedChannelsSource;
+
+    /// <summary>当前连接快照 epoch（供实时数据来源版本发布读取）。</summary>
+    internal long ConnectedChannelsEpoch => _connectedChannelsSource?.Epoch ?? 0;
     // v3.6.0 MINOR T3: MRU list backing the File ▸ Open Recent menu.
     // Singleton so multiple consumers (AppShell today, future shortcuts)
     // observe the same ordering; persisted to

@@ -1,8 +1,28 @@
+using System;
+using System.IO;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using FluentAssertions;
+using Microsoft.Extensions.Logging.Abstractions;
+using NSubstitute;
+using PeakCan.HIL.Core;
+using PeakCan.HIL.Core.Uds.Database;
 using PeakCan.Host.Analysis.Evidence;
+using PeakCan.Host.App.Services;
+using PeakCan.Host.App.Services.Trace;
+using PeakCan.Host.App.Services.Uds;
+using PeakCan.Host.App.Tests.Services;
+using PeakCan.Host.App.Tests.ViewModels;
+using PeakCan.Host.App.ViewModels;
+using PeakCan.Host.App.ViewModels.Uds;
+using PeakCan.Host.App.Workspace.Context;
+using PeakCan.Host.Core.Analysis.Uds;
 using PeakCan.Host.Core.DataSources;
 using PeakCan.Host.Core.Evidence;
+using PeakCan.Host.Core.Replay;
+using PeakCan.Host.Core.Services;
+using PeakCan.Host.Core.Uds.Database;
 using Xunit;
 
 namespace PeakCan.Host.App.Tests.Workspace;
@@ -53,5 +73,158 @@ public sealed class EvidenceQueryTests
         page.Items.Should().ContainSingle(i => i.Label == "f1");
         page.TotalCount.Should().Be(1);
         page.HasMore.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task AppEvidenceQuery_QueriesTraceFrames_AndRejectsStaleRevision()
+    {
+        var dataSources = new DataSourceRegistry();
+        var current = dataSources.Publish("live", DataSourceKind.Realtime, null, null, null, 0);
+        var trace = Substitute.For<ITraceSessionRegistry>();
+        var source = new TraceSource(
+            "live", "live", "a.asc", new ScottPlot.Color(), new ScottPlot.LineStyle());
+        trace.Sources.Returns(new[] { source });
+        ReplayFrame[] frames =
+        [
+            new(1.5, 0x100, 1, new byte[] { 0x01 }, FrameFlags.None, false, 0x51),
+            new(2.0, 0x101, 1, new byte[] { 0x02 }, FrameFlags.None, false, 0x52),
+        ];
+        trace.GetFrames("live").Returns(frames);
+        var query = new AppEvidenceQuery(trace, dataSources);
+
+        var page = await query.QueryAsync(
+            new EvidenceQuery(EvidenceKind.Frame, current.Key), CancellationToken.None);
+
+        page.Items.Should().HaveCount(2);
+        page.Items[0].Source.Should().Be(current.Key);
+        page.Items[0].ChannelHandle.Should().Be(0x51);
+        page.Items[0].TimestampMicroseconds.Should().Be(1_500_000);
+        page.Items[0].Label.Should().Be("0x100");
+
+        var newer = dataSources.Publish("live", DataSourceKind.Realtime, null, null, null, 0);
+        var stale = await query.QueryAsync(
+            new EvidenceQuery(EvidenceKind.Frame, current.Key), CancellationToken.None);
+        stale.Items.Should().BeEmpty("旧来源版本不得返回当前文件/会话的摘要");
+        var fresh = await query.QueryAsync(
+            new EvidenceQuery(EvidenceKind.Frame, newer.Key), CancellationToken.None);
+        fresh.Items.Should().HaveCount(2);
+    }
+
+    [Fact]
+    public async Task AppEvidenceQuery_FiltersByChannelAndNonFrameKindReturnsEmpty()
+    {
+        var trace = Substitute.For<ITraceSessionRegistry>();
+        var source = new TraceSource(
+            "live", "live", "a.asc", new ScottPlot.Color(), new ScottPlot.LineStyle());
+        trace.Sources.Returns(new[] { source });
+        ReplayFrame[] frames =
+        [
+            new(1.5, 0x100, 1, new byte[] { 0x01 }, FrameFlags.None, false, 0x51),
+            new(2.0, 0x101, 1, new byte[] { 0x02 }, FrameFlags.None, false, 0x52),
+        ];
+        trace.GetFrames("live").Returns(frames);
+        var query = new AppEvidenceQuery(trace, new DataSourceRegistry());
+
+        var page = await query.QueryAsync(
+            new EvidenceQuery(EvidenceKind.Frame, ChannelHandle: 0x52), CancellationToken.None);
+        page.Items.Should().ContainSingle(i => i.Label == "0x101");
+
+        var signalPage = await query.QueryAsync(
+            new EvidenceQuery(EvidenceKind.Signal), CancellationToken.None);
+        signalPage.Items.Should().BeEmpty("未接入 Signal 视图时不伪造信号摘要");
+    }
+
+    [Fact]
+    public async Task AppEvidenceQuery_QueriesSignalSummaries_FromSignalViewModel()
+    {
+        var dataSources = new DataSourceRegistry();
+        var live = dataSources.Publish("live-1", DataSourceKind.Realtime, null, null, null, 0);
+        using var signals = new SignalViewModel();
+        signals.Latest.Add(new SignalEntry
+        {
+            Message = "Engine",
+            Signal = "Speed",
+            Channel = new ChannelId(0x51),
+            TimestampMicroseconds = 1_500_000,
+            FrameIdRaw = 0x100,
+            FrameIsExtended = false,
+            Raw = "0x0A",
+            Physical = "10",
+            Unit = "rpm",
+        });
+        var query = new AppEvidenceQuery(dataSources: dataSources, signals: signals);
+
+        var page = await query.QueryAsync(
+            new EvidenceQuery(EvidenceKind.Signal, live.Key, ChannelHandle: 0x51),
+            CancellationToken.None);
+
+        var item = page.Items.Should().ContainSingle().Subject;
+        item.Kind.Should().Be(EvidenceKind.Signal);
+        item.Source.Should().Be(live.Key);
+        item.ChannelHandle.Should().Be(0x51);
+        item.TimestampMicroseconds.Should().Be(1_500_000);
+        item.Label.Should().Be("Engine.Speed");
+        item.Detail.Should().Contain("10");
+    }
+
+    [Fact]
+    public async Task AppEvidenceQuery_QueriesUdsOfflineTransactions_FromReport()
+    {
+        var vm = new UdsLogAnalysisViewModel(
+            Substitute.For<IUdsOfflineTraceLoader>(),
+            new UdsOfflineAnalyzer(),
+            AppShellViewModelTests.NewAiConversationVm(),
+            Substitute.For<IFileDialogService>(),
+            Substitute.For<IUdsExportPrompt>(),
+            new DidDatabase(userJsonPath: null),
+            new RoutineDatabase(userJsonPath: null),
+            new OdxImportViewModel(Substitute.For<IOdxImportService>()));
+        vm.Report = UdsOfflineFixtures.Report();
+        var query = new AppEvidenceQuery(dataSources: new DataSourceRegistry(), udsOffline: vm);
+
+        var page = await query.QueryAsync(
+            new EvidenceQuery(EvidenceKind.UdsOfflineTransaction), CancellationToken.None);
+
+        var item = page.Items.Should().ContainSingle().Subject;
+        item.Kind.Should().Be(EvidenceKind.UdsOfflineTransaction);
+        item.Source.SourceId.Should().Be("src-1");
+        item.ChannelHandle.Should().Be(1);
+        item.Label.Should().Contain("ReadDataByIdentifier");
+    }
+
+    [Fact]
+    public async Task AppEvidenceQuery_QueriesReplayFrames_FromReplayViewModel()
+    {
+        var service = Substitute.For<IReplayService>();
+        service.Frames.Returns(new[]
+        {
+            new ReplayFrame(1.5, 0x200, 1, new byte[] { 0x01 }, FrameFlags.None, false, 0x52),
+        });
+        service.TotalDuration.Returns(2.0);
+        service.LoadAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(Task.CompletedTask);
+        var dialogs = Substitute.For<IFileDialogService>();
+        dialogs.ShowOpenDialog(Arg.Any<string>()).Returns("/tmp/replay.asc");
+        var libraryPath = Path.Combine(Path.GetTempPath(), $"evidence-replay-{Guid.NewGuid():N}.tmtrace");
+        var recentPath = Path.Combine(Path.GetTempPath(), $"evidence-recent-{Guid.NewGuid():N}.json");
+        var library = new TraceSessionLibrary(
+            libraryPath, NullLogger<TraceSessionLibrary>.Instance);
+        var recent = new RecentSessionsService(
+            NullLogger<RecentSessionsService>.Instance, recentPath);
+        var dataSources = new DataSourceRegistry();
+        using var replay = new ReplayViewModel(
+            service, dialogs, Substitute.For<IAscContentHasher>(),
+            Substitute.For<IAscLocator>(), library, recent, dataSources: dataSources);
+        await replay.OpenCommand.ExecuteAsync(null);
+        var query = new AppEvidenceQuery(dataSources: dataSources, replay: replay);
+
+        var page = await query.QueryAsync(
+            new EvidenceQuery(EvidenceKind.Frame), CancellationToken.None);
+
+        var item = page.Items.Should().ContainSingle().Subject;
+        item.Kind.Should().Be(EvidenceKind.Frame);
+        item.Source.SourceId.Should().Be("replay");
+        item.ChannelHandle.Should().Be(0x52);
+        item.TimestampMicroseconds.Should().Be(1_500_000);
+        item.Label.Should().Be("0x200");
     }
 }

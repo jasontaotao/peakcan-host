@@ -22,17 +22,20 @@ public sealed class UdsOfflineSelectionPublisher : IDisposable
     private readonly WorkspaceContext _context;
     private readonly UdsLogAnalysisViewModel _vm;
     private readonly ILogger<UdsOfflineSelectionPublisher> _logger;
+    private readonly Func<string, long>? _sourceRevisionProvider;
     private EvidenceRef? _lastPublished;
     private bool _disposed;
 
     public UdsOfflineSelectionPublisher(
         WorkspaceContext context,
         UdsLogAnalysisViewModel vm,
-        ILogger<UdsOfflineSelectionPublisher> logger)
+        ILogger<UdsOfflineSelectionPublisher> logger,
+        Func<string, long>? sourceRevisionProvider = null)
     {
         _context = context ?? throw new ArgumentNullException(nameof(context));
         _vm = vm ?? throw new ArgumentNullException(nameof(vm));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        _sourceRevisionProvider = sourceRevisionProvider;
         _vm.PropertyChanged += OnVmPropertyChanged;
     }
 
@@ -93,7 +96,10 @@ public sealed class UdsOfflineSelectionPublisher : IDisposable
             FrameIdRaw: coordinate.FrameIdRaw,
             FrameIsExtended: coordinate.IsExtended,
             Origin: EvidenceOrigin.UdsOffline,
-            TransactionIndex: transaction.Index);
+            TransactionIndex: transaction.Index)
+        {
+            SourceRevision = _sourceRevisionProvider?.Invoke(report.SourceId) ?? 0,
+        };
 
         if (!UdsOfflineEvidence.IsValid(candidate)) return false;
 

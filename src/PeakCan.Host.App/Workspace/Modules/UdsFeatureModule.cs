@@ -77,7 +77,7 @@ public sealed class UdsFeatureModule : IFeatureModule
                     services => MeasurementParticipantFactory.CreateUdsFlashParticipant(
                         services.GetRequiredService<FlashPanelViewModel>())),
             ],
-            Array.Empty<ResourceKind>());
+            [ResourceKind.Odx]);
 
     public FeatureModuleBinding Bind(FeatureModuleBindingContext context)
     {

@@ -1,5 +1,7 @@
 using FluentAssertions;
+using PeakCan.Host.App.Workspace.Context;
 using PeakCan.Host.App.Workspace.Recovery;
+using PeakCan.Host.Core.DataSources;
 using PeakCan.Host.Core.Resources;
 using Xunit;
 
@@ -75,6 +77,69 @@ public sealed class ProjectResourcesTests
 
         resources.TryGet("odx:1", out var updated).Should().BeTrue();
         updated.State.Should().Be(ResourceState.Missing);
+    }
+
+    [Fact]
+    public void Unregister_ReleasesResourceAndInvalidatesDependentSources()
+    {
+        var registry = new DataSourceRegistry();
+        var resources = new ProjectResources(registry);
+        using (var tx = resources.BeginTransaction())
+        {
+            tx.Stage(ResourceKind.Log, "log:1", "a.asc", "fp", persistedKind: "Asc");
+            tx.Commit();
+        }
+        var source = registry.Publish(
+            "replay", DataSourceKind.Replay, "log:1", null, null, 0);
+
+        resources.Unregister("log:1");
+
+        resources.All.Should().BeEmpty();
+        registry.IsCurrent(source.Key).Should().BeFalse("资源卸载后依赖它的来源版本必须失效");
+    }
+
+    [Fact]
+    public void Unregister_InvalidatesAllDependentSources_EvenWhenSubscriberThrows()
+    {
+        var registry = new DataSourceRegistry();
+        var resources = new ProjectResources(registry);
+        using (var tx = resources.BeginTransaction())
+        {
+            tx.Stage(ResourceKind.Log, "log:1", "a.asc", "fp", persistedKind: "asc");
+            tx.Commit();
+        }
+        var first = registry.Publish("a", DataSourceKind.Replay, "log:1", null, null, 0);
+        var second = registry.Publish("b", DataSourceKind.Replay, "log:1", null, null, 0);
+        var resourceChanged = 0;
+        resources.Changed += () => resourceChanged++;
+        registry.Changed += () => throw new InvalidOperationException("subscriber boom");
+
+        var act = () => resources.Unregister("log:1");
+
+        act.Should().NotThrow("订阅者异常不得阻断资源卸载与后续来源失效");
+        registry.IsCurrent(first.Key).Should().BeFalse();
+        registry.IsCurrent(second.Key).Should().BeFalse();
+        resourceChanged.Should().Be(1);
+        resources.All.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void Unregister_NotifiesEverySubscriber_WhenEarlierSubscriberThrows()
+    {
+        var resources = new ProjectResources();
+        using (var tx = resources.BeginTransaction())
+        {
+            tx.Stage(ResourceKind.Dbc, "dbc:1", "a.dbc", "fp", persistedKind: "dbc");
+            tx.Commit();
+        }
+        resources.Changed += () => throw new InvalidOperationException("first subscriber boom");
+        var secondCalled = 0;
+        resources.Changed += () => secondCalled++;
+
+        var act = () => resources.Unregister("dbc:1");
+
+        act.Should().NotThrow("单个订阅者异常不得让其他订阅者漏收 Changed");
+        secondCalled.Should().Be(1);
     }
 
     [Fact]

@@ -63,7 +63,7 @@ public class TraceHandoffTests
 
     private static (TraceViewModel Vm, FakePresenter Presenter) Build(
         AiConversationViewModel? ai = null, Func<string>? sourceId = null,
-        string instanceId = "trace")
+        string instanceId = "trace", Func<long>? currentSourceRevision = null)
     {
         var vm = new TraceViewModel();
         var presenter = new FakePresenter();
@@ -71,8 +71,27 @@ public class TraceHandoffTests
             ai ?? ChatVm(),
             sourceId ?? (() => "ses-001"),
             instanceId,
-            presenter);
+            presenter,
+            currentSourceRevision);
         return (vm, presenter);
+    }
+
+    [Fact]
+    public void Handoff_Carries_SourceRevision_From_Provider()
+    {
+        var ai = ChatVm();
+        var (vm, _) = Build(ai, sourceId: () => "ses-001", currentSourceRevision: () => 7);
+        vm.SelectedEntry = Entry();
+
+        vm.AnalyzeSelectedFrameInAiCommand.Execute(null);
+
+        var evidence = ai.PendingHandoffForTest!;
+        evidence.Anchor!.SourceRevision.Should().Be(7);
+        evidence.EvidenceId.Should().NotBe(
+            HandoffCoordinator.BuildId(
+                HandoffOrigin.Trace, "ses-001", 0x51,
+                new TraceSelected(0x7E8, false, 5_000_000UL, null, null), sourceRevision: 0),
+            "ID 必须纳入来源版本，旧版本快照不能与新版本撞同一个 ID");
     }
 
     [Fact]

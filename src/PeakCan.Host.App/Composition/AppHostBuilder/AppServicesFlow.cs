@@ -134,11 +134,17 @@ public partial class AppHostBuilder
         // v0.5.0: frame recording (ASC/CSV) and cyclic send.
         services.AddSingleton<RecordService>();
         // Phase 2A：工程资源运行时台账（带事务）；恢复/加载侧共用同一单例。
-        services.AddSingleton<PeakCan.Host.Core.Resources.IProjectResources,
-            PeakCan.Host.App.Workspace.Recovery.ProjectResources>();
+        services.AddSingleton<PeakCan.Host.Core.Resources.IProjectResources>(sp =>
+            new PeakCan.Host.App.Workspace.Recovery.ProjectResources(
+                sp.GetRequiredService<PeakCan.Host.Core.DataSources.IDataSourceRegistry>(),
+                sp.GetService<Microsoft.Extensions.Logging.ILogger<PeakCan.Host.App.Workspace.Recovery.ProjectResources>>()));
         services.AddSingleton<PeakCan.Host.Core.DataSources.IDataSourceRegistry>(sp =>
             new PeakCan.Host.App.Workspace.Context.DataSourceRegistry(
                 sp.GetRequiredService<PeakCan.Host.App.Services.IConnectedChannelsSource>()));
+        // Phase 2B：分析层摘要查询的桌面端适配器。当前只读 Trace 会话帧摘要，
+        // 其他来源的摘要随各自来源接入补齐；未注册时分析工具拿不到任何摘要。
+        services.AddSingleton<PeakCan.Host.Analysis.Evidence.IEvidenceQuery,
+            PeakCan.Host.App.Workspace.Context.AppEvidenceQuery>();
         // v1.2.12 PATCH Item 5: RecordService is a BackgroundService; its
         // writer thread + 1Hz flush need IHostedService registration.
         // Without this, ExecuteAsync never starts and frames never reach disk.
@@ -208,7 +214,8 @@ public partial class AppHostBuilder
                 replay,
                 sp.GetRequiredService<PeakCan.Host.App.Services.Trace.TraceSessionLibrary>(),
                 sp.GetRequiredService<PeakCan.Host.App.Workspace.Recovery.IWorkspaceContentHasher>(),
-                sp.GetRequiredService<PeakCan.Host.App.ViewModels.Uds.UdsLogAnalysisViewModel>());
+                sp.GetRequiredService<PeakCan.Host.App.ViewModels.Uds.UdsLogAnalysisViewModel>(),
+                sp.GetRequiredService<PeakCan.Host.Core.Resources.IProjectResources>());
         });
         // stateless DBC signal encoder；统一发送执行器（TransmitExecutor）消费。
         services.AddSingleton<DbcEncodeService>();

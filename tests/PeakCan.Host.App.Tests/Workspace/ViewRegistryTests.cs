@@ -108,7 +108,7 @@ public sealed class ViewRegistryTests
     [Fact]
     public void Catalog_Declares_Trace_Online_Only_And_Replay_Write()
     {
-        var registry = WorkspaceViewCatalog.Build(
+        var registry = TestViewCatalog.Build(
             AppShellViewModelTests.NewVm(xcpVm: new XcpViewModel()));
 
         registry.TryGet("trace", out var trace).Should().BeTrue();
@@ -131,7 +131,7 @@ public sealed class ViewRegistryTests
     public void Catalog_Registers_Signal_Graphics_And_Data_As_Separate_Views()
     {
         var shell = AppShellViewModelTests.NewVm(xcpVm: new XcpViewModel());
-        var catalog = WorkspaceViewCatalog.Build(shell);
+        var catalog = TestViewCatalog.Build(shell);
 
         catalog.TryGet("signal.data", out var data).Should().BeTrue();
         catalog.TryGet("signal.graphics", out var graphics).Should().BeTrue();
@@ -171,7 +171,7 @@ public sealed class ViewRegistryTests
     [Fact]
     public void The_Close_Policy_View_List_Matches_The_Catalog()
     {
-        var registry = WorkspaceViewCatalog.Build(
+        var registry = TestViewCatalog.Build(
             AppShellViewModelTests.NewVm(xcpVm: new XcpViewModel()));
 
         var catalogUdsIds = registry.All
@@ -189,7 +189,7 @@ public sealed class ViewRegistryTests
     public void Catalog_Contains_Unified_Send_But_Not_Multiframe()
     {
         using var bench = new BenchPanelHarness();
-        var catalog = WorkspaceViewCatalog.Build(
+        var catalog = TestViewCatalog.Build(
             AppShellViewModelTests.NewVm(xcpVm: new XcpViewModel(), benchVm: bench.Vm),
             aiVm: AppShellViewModelTests.NewAiConversationVm());
 
@@ -207,13 +207,13 @@ public sealed class ViewRegistryTests
     [Fact]
     public void Catalog_Registers_Bench_When_Injected()
     {
-        var withoutBench = WorkspaceViewCatalog.Build(AppShellViewModelTests.NewVm());
+        var withoutBench = TestViewCatalog.Build(AppShellViewModelTests.NewVm());
 
         withoutBench.TryGet("bench", out _).Should().BeFalse(
             "未注入 BenchPanelViewModel 时目录不注册 bench（与 xcp 同款可选注册）");
 
         using var bench = new BenchPanelHarness();
-        var withBench = WorkspaceViewCatalog.Build(
+        var withBench = TestViewCatalog.Build(
             AppShellViewModelTests.NewVm(benchVm: bench.Vm));
 
         withBench.TryGet("bench", out var benchView).Should().BeTrue(
@@ -227,7 +227,7 @@ public sealed class ViewRegistryTests
     public void Catalog_Registers_Record_As_A_Docked_Right_Panel_View_Reusing_The_Shell_Vm()
     {
         var shell = AppShellViewModelTests.NewVm();
-        var catalog = WorkspaceViewCatalog.Build(shell);
+        var catalog = TestViewCatalog.Build(shell);
 
         catalog.TryGet("record", out var record).Should().BeTrue(
             "录制必须成为工作区视图；底部 Expander 不再是宿主");
@@ -249,7 +249,7 @@ public sealed class ViewRegistryTests
     public void Catalog_Registers_Hil_And_EcuEditor_As_Floating_Main_Views_Reusing_The_Shell_Vms()
     {
         var shell = AppShellViewModelTests.NewVm();
-        var catalog = WorkspaceViewCatalog.Build(shell);
+        var catalog = TestViewCatalog.Build(shell);
 
         catalog.TryGet("script", out var script).Should().BeTrue();
         script!.DefaultPlacement.Should().Be(DefaultPlacement.Floating,
@@ -294,7 +294,7 @@ public sealed class ViewRegistryTests
     [Fact]
     public void Catalog_Registers_All_Six_Uds_Views()
     {
-        var registry = WorkspaceViewCatalog.Build(
+        var registry = TestViewCatalog.Build(
             AppShellViewModelTests.NewVm(xcpVm: new XcpViewModel()));
 
         foreach (var id in UdsViewIds)
@@ -309,7 +309,7 @@ public sealed class ViewRegistryTests
     [Fact]
     public void Uds_Views_Declare_The_Right_Capabilities()
     {
-        var registry = WorkspaceViewCatalog.Build(
+        var registry = TestViewCatalog.Build(
             AppShellViewModelTests.NewVm(xcpVm: new XcpViewModel()));
 
         foreach (var id in UdsViewIds.Where(i => i != "uds.logAnalysis"))
@@ -327,7 +327,7 @@ public sealed class ViewRegistryTests
     [Fact]
     public void Uds_Views_Have_Distinct_Menu_Orders_After_Existing_Views()
     {
-        var registry = WorkspaceViewCatalog.Build(
+        var registry = TestViewCatalog.Build(
             AppShellViewModelTests.NewVm(xcpVm: new XcpViewModel()));
 
         var udsOrders = UdsViewIds
@@ -368,7 +368,7 @@ public sealed class ViewRegistryTests
     public void Catalog_Registers_Trace_Viewer_As_A_Floating_Offline_Single_View()
     {
         var shell = AppShellViewModelTests.NewVm(traceViewerFactory: RealTraceViewerFactory());
-        var catalog = WorkspaceViewCatalog.Build(shell);
+        var catalog = TestViewCatalog.Build(shell);
 
         catalog.TryGet("traceviewer", out var d).Should().BeTrue(
             "窗口入口迁入工作区后目录必须有 traceviewer");
@@ -391,7 +391,7 @@ public sealed class ViewRegistryTests
     public void Production_Catalog_Labels_Every_View_With_A_Known_Menu_Group()
     {
         using var bench = new BenchPanelHarness();
-        var registry = WorkspaceViewCatalog.Build(
+        var registry = TestViewCatalog.Build(
             AppShellViewModelTests.NewVm(xcpVm: new XcpViewModel(), benchVm: bench.Vm),
             aiVm: AppShellViewModelTests.NewAiConversationVm());
 
@@ -412,7 +412,7 @@ public sealed class ViewRegistryTests
     public void Production_Catalog_Shortcut_Texts_Match_The_KeyBindings()
     {
         using var bench = new BenchPanelHarness();
-        var registry = WorkspaceViewCatalog.Build(
+        var registry = TestViewCatalog.Build(
             AppShellViewModelTests.NewVm(xcpVm: new XcpViewModel(), benchVm: bench.Vm),
             aiVm: AppShellViewModelTests.NewAiConversationVm());
 

@@ -7,12 +7,14 @@ using PeakCan.Host.App.Services;
 using PeakCan.Host.App.Services.Trace;
 using PeakCan.Host.App.Tests.Services;
 using PeakCan.Host.App.ViewModels;
+using PeakCan.Host.App.Workspace.Context;
 using PeakCan.Host.App.Workspace.Docking;
 using PeakCan.Host.App.Workspace.Layout;
 using PeakCan.Host.App.Workspace.Recovery;
 using PeakCan.Host.App.Workspace.Registry;
 using PeakCan.HIL.Core;
 using PeakCan.Host.Core.Replay;
+using PeakCan.Host.Core.Resources;
 using PeakCan.Host.Core.Services;
 using Xunit;
 using static PeakCan.Host.App.Tests.Workspace.WorkspaceTestData;
@@ -278,6 +280,192 @@ public sealed class WorkspaceStagingTests : IDisposable
             .NotBe(staging.RawSourceResults[1].RuntimeSourceId);
         staging.RawSourceResults[2].RuntimeSourceId.Should().BeNull();
         staging.RawSourceResults[2].Error.Should().NotBeNullOrEmpty();
+    }
+
+    [Fact]
+    public async Task StageAsync_StagesResources_CommitPublishes_DiscardLeavesUntouched()
+    {
+        var asc = Asc("resources.asc");
+        var (service, library, _) = MakeService();
+        var resources = new ProjectResources();
+        var host = new WorkspaceRecoveryHost(
+            service, MakeReplay(), library, Substitute.For<IWorkspaceContentHasher>(),
+            resources: resources);
+        var binding = NewBinding("r1", WorkspaceSourceDomain.TraceViewer, "src:a");
+        var plan = new WorkspaceRestorePlan(
+            [new WorkspaceResourceStatus("r1", WorkspaceResourceState.Ok, asc, "sha256:abc", null)],
+            [new WorkspaceBindingStatus(binding, WorkspaceLocatorOutcome.Unresolved, null, [])],
+            [], []);
+        var inspection = NewInspection(("r1", asc));
+
+        var staged = await host.StageAsync(
+            inspection, plan, WorkspaceDecisionSet.Empty, CancellationToken.None);
+        resources.All.Should().BeEmpty("暂存阶段不得污染当前工程资源台账");
+
+        host.Commit(staged);
+        staged.Dispose();
+
+        var resource = resources.All.Should().ContainSingle(r => r.Id == "r1").Subject;
+        resource.Kind.Should().Be(ResourceKind.Log);
+        resource.Path.Should().Be(asc);
+        resource.Fingerprint.Should().Be("sha256:abc");
+        resource.PersistedKind.Should().Be("asc");
+
+        var discarded = await host.StageAsync(
+            inspection,
+            new WorkspaceRestorePlan(
+                [new WorkspaceResourceStatus("r2", WorkspaceResourceState.Ok, asc, "sha256:def", null)],
+                [], [], []),
+            WorkspaceDecisionSet.Empty, CancellationToken.None);
+        discarded.Dispose();
+
+        resources.All.Should().ContainSingle(r => r.Id == "r1",
+            "未 Commit 的恢复事务必须丢弃，不得留下 r2");
+    }
+
+    [Fact]
+    public async Task Commit_SwapFailure_RollsBackResourceTransaction()
+    {
+        var asc = Asc("rollback.asc");
+        var (real, library, _) = MakeService();
+        var trace = Substitute.For<ITraceSessionService>();
+        trace.StageSourcesAsync(Arg.Any<IReadOnlyList<string>>(), Arg.Any<CancellationToken>())
+            .Returns(ci => real.StageSourcesAsync(
+                ci.ArgAt<IReadOnlyList<string>>(0), ci.ArgAt<CancellationToken>(1)));
+        trace.When(t => t.CommitStaged(Arg.Any<TraceSessionStaging>()))
+            .Do(_ => throw new InvalidOperationException("swap boom"));
+        var resources = new ProjectResources();
+        using (var seed = resources.BeginTransaction())
+        {
+            seed.Stage(ResourceKind.Log, "old", "old.asc", "sha256:old", persistedKind: "asc");
+            seed.Commit();
+        }
+        var host = new WorkspaceRecoveryHost(
+            trace, MakeReplay(), library, Substitute.For<IWorkspaceContentHasher>(),
+            resources: resources);
+        var binding = NewBinding("r1", WorkspaceSourceDomain.TraceViewer, "src:a");
+        var plan = new WorkspaceRestorePlan(
+            [new WorkspaceResourceStatus("r1", WorkspaceResourceState.Ok, asc, "sha256:abc", null)],
+            [new WorkspaceBindingStatus(binding, WorkspaceLocatorOutcome.Unresolved, null, [])],
+            [], []);
+        var inspection = NewInspection(("r1", asc));
+        var staged = await host.StageAsync(
+            inspection, plan, WorkspaceDecisionSet.Empty, CancellationToken.None);
+
+        var act = () => host.Commit(staged);
+
+        act.Should().Throw<InvalidOperationException>();
+        resources.All.Should().HaveCount(1,
+            "swap 失败时资源台账必须回滚到提交前，不得留下已提交的新资源");
+        resources.All[0].Id.Should().Be("old");
+    }
+
+    [Fact]
+    public async Task Commit_AssociatesRestoredSourceWithWorkspaceResourceId_AndUnloadClearsIt()
+    {
+        var asc = Asc("assoc.asc");
+        var dataSources = new DataSourceRegistry();
+        var resources = new ProjectResources(dataSources);
+        var liveRegistry = new TraceSessionRegistry(
+            Substitute.For<ITracePalette>(), NullLoggerFactory.Instance,
+            ReplayOptions.Default, secOcVerdicts: null,
+            dataSources: dataSources, resources: resources,
+            hasher: Substitute.For<IAscContentHasher>());
+        var (service, library, _) = MakeService(liveRegistry);
+        var host = new WorkspaceRecoveryHost(
+            service, MakeReplay(), library, Substitute.For<IWorkspaceContentHasher>(),
+            resources: resources);
+        var binding = NewBinding("r1", WorkspaceSourceDomain.TraceViewer, "src:a");
+        var plan = new WorkspaceRestorePlan(
+            [new WorkspaceResourceStatus("r1", WorkspaceResourceState.Ok, asc, "sha256:abc", null)],
+            [new WorkspaceBindingStatus(binding, WorkspaceLocatorOutcome.Unresolved, null, [])],
+            [], []);
+        var inspection = NewInspection(("r1", asc));
+
+        var staged = await host.StageAsync(
+            inspection, plan, WorkspaceDecisionSet.Empty, CancellationToken.None);
+        host.Commit(staged);
+        var runtimeSourceId = staged.BindingRuntimeSourceIds[binding.Key];
+        staged.Dispose();
+
+        var source = dataSources.Active.Should()
+            .ContainSingle(r => r.Key.SourceId == runtimeSourceId).Subject;
+        source.ResourceId.Should().Be("r1",
+            "恢复来源必须关联工作区资源 id，而不是路径派生的临时 id");
+
+        await liveRegistry.UnloadAsync(runtimeSourceId);
+        resources.TryGet("r1", out _).Should().BeFalse("卸载最后一个来源后资源台账应释放 r1");
+        dataSources.Active.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task StageAsync_RelocatedResource_StagesNewPathAndFingerprint()
+    {
+        var asc = Asc("relocated.asc");
+        var movedBundle = Path.Combine(_dir, "moved-res.tmtrace");
+        var library = new TraceSessionLibrary(movedBundle, NullLogger<TraceSessionLibrary>.Instance);
+        library.Save(Bundle(asc), movedBundle);
+        var (service, _, _) = MakeService();
+        var resources = new ProjectResources();
+        var host = new WorkspaceRecoveryHost(
+            service, MakeReplay(), library, new Sha256WorkspaceContentHasher(),
+            resources: resources);
+        var binding = NewBinding("r1", WorkspaceSourceDomain.TraceViewer,
+            "src:11111111-1111-1111-1111-111111111111", bundleSourceId: "bundle-A");
+        var plan = new WorkspaceRestorePlan(
+            [new WorkspaceResourceStatus("r1", WorkspaceResourceState.Missing,
+                Path.Combine(_dir, "missing-original.tmtrace"), null, null)],
+            [new WorkspaceBindingStatus(binding, WorkspaceLocatorOutcome.Unresolved, null, [])],
+            [], []);
+        var decisions = new WorkspaceDecisionSet(
+            [new WorkspaceResourceDecision("r1", WorkspaceDecisionKind.Relocate, movedBundle)],
+            []);
+
+        var staged = await host.StageAsync(
+            NewInspection(), plan, decisions, CancellationToken.None);
+        host.Commit(staged);
+        staged.Dispose();
+
+        var resource = resources.All.Should().ContainSingle(r => r.Id == "r1").Subject;
+        resource.Path.Should().Be(movedBundle, "Relocate 决策后的实际路径必须写回资源台账");
+        resource.Fingerprint.Should().NotBeNullOrWhiteSpace();
+    }
+
+    [Fact]
+    public async Task Commit_AssociatesBundleTraceSourceWithWorkspaceResourceId()
+    {
+        var asc = Asc("bundle-assoc.asc");
+        var bundlePath = Path.Combine(_dir, "bundle-assoc.tmtrace");
+        var bundleLibrary = new TraceSessionLibrary(bundlePath, NullLogger<TraceSessionLibrary>.Instance);
+        bundleLibrary.Save(Bundle(asc), bundlePath);
+        var dataSources = new DataSourceRegistry();
+        var resources = new ProjectResources(dataSources);
+        var liveRegistry = new TraceSessionRegistry(
+            Substitute.For<ITracePalette>(), NullLoggerFactory.Instance,
+            ReplayOptions.Default, secOcVerdicts: null,
+            dataSources: dataSources, resources: resources);
+        var (service, library, _) = MakeService(liveRegistry);
+        var host = new WorkspaceRecoveryHost(
+            service, MakeReplay(), bundleLibrary, Substitute.For<IWorkspaceContentHasher>(),
+            resources: resources);
+        var binding = NewBinding("r1", WorkspaceSourceDomain.TraceViewer,
+            "src:11111111-1111-1111-1111-111111111111", bundleSourceId: "bundle-A");
+        var plan = new WorkspaceRestorePlan(
+            [new WorkspaceResourceStatus("r1", WorkspaceResourceState.Ok, bundlePath, "sha256:abc", null)],
+            [new WorkspaceBindingStatus(binding, WorkspaceLocatorOutcome.Unresolved, null, [])],
+            [], []);
+        var inspection = NewInspection(("r1", bundlePath));
+
+        var staged = await host.StageAsync(
+            inspection, plan, WorkspaceDecisionSet.Empty, CancellationToken.None);
+        var runtimeSourceId = staged.BindingRuntimeSourceIds[binding.Key];
+        host.Commit(staged);
+        staged.Dispose();
+
+        var source = dataSources.Active.Should()
+            .ContainSingle(r => r.Key.SourceId == runtimeSourceId).Subject;
+        source.ResourceId.Should().Be("r1",
+            "bundle 内的 Trace 源也必须关联工作区资源 id，不能用内部 asc 路径重新派生");
     }
 
     [Fact]

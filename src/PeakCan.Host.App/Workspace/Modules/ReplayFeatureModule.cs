@@ -38,7 +38,7 @@ public sealed class ReplayFeatureModule : IFeatureModule
                     services => MeasurementParticipantFactory.CreateReplayParticipant(
                         services.GetRequiredService<ReplayViewModel>())),
             ],
-            Array.Empty<ResourceKind>(),
+            [ResourceKind.Log],
             DataSourceKind.Replay);
 
     public FeatureModuleBinding Bind(FeatureModuleBindingContext context)

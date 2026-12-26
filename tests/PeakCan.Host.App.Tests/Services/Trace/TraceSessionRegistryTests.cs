@@ -4,7 +4,11 @@ using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 using ScottPlot;
 using PeakCan.Host.App.Services.Trace;
+using PeakCan.Host.App.Workspace.Context;
+using PeakCan.Host.App.Workspace.Recovery;
+using PeakCan.Host.Core.DataSources;
 using PeakCan.Host.Core.Replay;
+using PeakCan.Host.Core.Resources;
 using Xunit;
 
 namespace PeakCan.Host.App.Tests.Services.Trace;
@@ -28,6 +32,54 @@ public class TraceSessionRegistryTests
         source.Path.Should().Be(path);
         source.Color.Should().Be(palette.PickColorFor(source.SourceId));
         registry.Sources.Should().ContainSingle().Which.Should().Be(source);
+    }
+
+    [Fact]
+    public async Task LoadAsync_PublishesOfflineSource_AndRegistersResource()
+    {
+        var palette = new TableauPalette();
+        var dataSources = new DataSourceRegistry();
+        var resources = new ProjectResources();
+        var registry = new TraceSessionRegistry(
+            palette, NullLoggerFactory.Instance, ReplayOptions.Default,
+            secOcVerdicts: null, dataSources: dataSources, resources: resources);
+        var path = WriteTwoFrameAsc(out _);
+
+        var source = await registry.LoadAsync(path);
+
+        var reference = dataSources.Active.Should()
+            .ContainSingle(r => r.Key.SourceId == source.SourceId).Subject;
+        reference.Kind.Should().Be(DataSourceKind.OfflineReadOnly);
+        reference.DisplayLabel.Should().Be(source.DisplayName);
+        var resource = resources.All.Should()
+            .ContainSingle(r => r.Path == path).Subject;
+        resource.Kind.Should().Be(ResourceKind.Log);
+        resource.PersistedKind.Should().Be("asc");
+        reference.ResourceId.Should().Be(resource.Id);
+
+        await registry.UnloadAsync(source.SourceId);
+        dataSources.IsCurrent(reference.Key).Should().BeFalse("卸载来源后旧版本必须失效");
+    }
+
+    [Fact]
+    public async Task UnloadAsync_KeepsSharedResource_WhenAnotherDomainStillUsesIt()
+    {
+        var dataSources = new DataSourceRegistry();
+        var resources = new ProjectResources(dataSources);
+        var registry = new TraceSessionRegistry(
+            new TableauPalette(), NullLoggerFactory.Instance, ReplayOptions.Default,
+            secOcVerdicts: null, dataSources: dataSources, resources: resources);
+        var path = WriteTwoFrameAsc(out _);
+        var source = await registry.LoadAsync(path);
+        var resourceId = "log:" + Path.GetFullPath(path);
+        var replay = dataSources.Publish(
+            "replay", DataSourceKind.Replay, resourceId, null, null, 0);
+
+        await registry.UnloadAsync(source.SourceId);
+
+        dataSources.IsCurrent(replay.Key).Should().BeTrue("另一域仍在使用该资源，不得失效它的来源");
+        resources.TryGet(resourceId, out _).Should().BeTrue(
+            "资源仍被 Replay 来源引用，不得因卸载 Trace 源而释放");
     }
 
     [Fact]

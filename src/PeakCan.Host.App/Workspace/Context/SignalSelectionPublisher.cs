@@ -45,7 +45,10 @@ public sealed class SignalSelectionPublisher : IDisposable
             FrameIsExtended: frame.FrameIsExtended,
             MessageName: frame.Message,
             SignalName: frame.Signal,
-            Origin: EvidenceOrigin.Signal);
+            Origin: EvidenceOrigin.Signal)
+        {
+            SourceRevision = _sourceId.CurrentRevision,
+        };
         _context.PublishSignalEvidence(evidence);
         if (ReferenceEquals(_context.SelectedEvidence, evidence))
             _lastPublished = evidence;
@@ -87,7 +90,10 @@ public sealed class SignalSelectionPublisher : IDisposable
             MessageName: key.Message,
             SignalName: key.Signal,
             // 显式标信号侧：默认值 Trace 会让定位器走「帧 → 信号」，方向反了。
-            Origin: EvidenceOrigin.Signal);
+            Origin: EvidenceOrigin.Signal)
+        {
+            SourceRevision = _sourceId.CurrentRevision,
+        };
         _context.PublishSignalEvidence(evidence);
         // 只有真正写入 context 的那次发布才算「我发布的」：定位器抑制期间的
         // 回环发布不能覆盖所有权，否则之后清空会拿一个 context 从未持有的实例去比。

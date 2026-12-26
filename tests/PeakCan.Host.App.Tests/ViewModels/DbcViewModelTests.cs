@@ -3,6 +3,8 @@ using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using PeakCan.Host.App.Services;
 using PeakCan.Host.App.ViewModels;
+using PeakCan.Host.App.Workspace.Recovery;
+using PeakCan.Host.Core.Resources;
 using PeakCan.HIL.Core;
 using PeakCan.HIL.Core.Dbc;
 
@@ -35,8 +37,11 @@ public class DbcViewModelTests
         public string? ShowSaveDialog(string filter, string? defaultExt, string? initialDirectory) => NextSaveResult;
     }
 
-    private static DbcViewModel NewVm(DbcService svc, IFileDialogService? fileDialog = null)
-        => new(svc, new SignalViewModel(), NullLogger<DbcViewModel>.Instance, fileDialog);
+    private static DbcViewModel NewVm(
+        DbcService svc, IFileDialogService? fileDialog = null,
+        IProjectResources? resources = null)
+        => new(svc, new SignalViewModel(), NullLogger<DbcViewModel>.Instance, fileDialog,
+            resources: resources);
 
     [Fact]
     public void Default_Status_Is_No_Dbc_Loaded()
@@ -78,6 +83,39 @@ public class DbcViewModelTests
         vm.Messages[0].Name.Should().Be("M1");
         vm.Messages[1].Name.Should().Be("M2");
         vm.Status.Should().Contain("已加载 2 条消息");
+    }
+
+    [Fact]
+    public void DbcLoaded_Event_RegistersProjectResource_WithPathAndFingerprint()
+    {
+        var svc = new DbcService(NullLogger<DbcService>.Instance);
+        var resources = new ProjectResources();
+        var path = Path.Combine(Path.GetTempPath(), $"dbc-{Guid.NewGuid():N}.dbc");
+        File.WriteAllText(path, "BO_ 256 M1: 8 ECU1");
+        try
+        {
+            var vm = NewVm(svc, resources: resources);
+            var doc = new DbcDocument(
+                Version: "",
+                Nodes: new List<Node>(),
+                Messages: new List<Message>(),
+                MessagesById: new Dictionary<uint, Message>(),
+                ValueTables: new Dictionary<string, ValueTable>(),
+                SourcePath: path);
+
+            svc.GetType().GetEvent(nameof(DbcService.DbcLoaded))!
+                .RaiseMethod(svc, doc);
+
+            var resource = resources.All.Should()
+                .ContainSingle(r => r.Kind == ResourceKind.Dbc).Subject;
+            resource.Path.Should().Be(path);
+            resource.PersistedKind.Should().Be("dbc");
+            resource.Fingerprint.Should().NotBeNullOrWhiteSpace();
+        }
+        finally
+        {
+            File.Delete(path);
+        }
     }
 
     [Fact]

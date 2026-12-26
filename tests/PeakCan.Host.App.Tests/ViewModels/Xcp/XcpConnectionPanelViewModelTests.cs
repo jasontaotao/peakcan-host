@@ -12,6 +12,8 @@ using PeakCan.HIL.Core;
 using PeakCan.Host.App.Services;
 using PeakCan.Host.App.ViewModels;
 using PeakCan.Host.App.ViewModels.Xcp;
+using PeakCan.Host.App.Workspace.Recovery;
+using PeakCan.Host.Core.Resources;
 using PeakCan.Host.Core.Xcp.Capability;
 using Xunit;
 // 本测试文件大量构造 A2L 最小模型，显式指回 System.IO.File/Path（repo 内有同名类型冲突先例）。
@@ -90,6 +92,24 @@ public class XcpConnectionPanelViewModelTests : IDisposable
         File.WriteAllText(path, "ASAP2_VERSION 1 40\n");
         _tempFiles.Add(path);
         return path;
+    }
+
+    [Fact]
+    public void LoadA2L_Success_RegistersA2lProjectResource()
+    {
+        var path = TempA2lFile();
+        var resources = new ProjectResources();
+        var vm = new XcpConnectionPanelViewModel(
+            DelegateReturning(LoadedResultWith()), resources: resources);
+        vm.A2lPath = path;
+
+        vm.LoadA2LCommand.Execute(null);
+
+        var resource = resources.All.Should().ContainSingle(r => r.Kind == ResourceKind.A2l).Subject;
+        resource.Id.Should().Be("a2l:" + Path.GetFullPath(path));
+        resource.Path.Should().Be(path);
+        resource.PersistedKind.Should().Be("a2l");
+        resource.Fingerprint.Should().StartWith("file:");
     }
 
     public void Dispose()

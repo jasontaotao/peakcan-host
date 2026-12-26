@@ -18,15 +18,19 @@ public sealed class UdsSelectionPublisher : IDisposable
 {
     private readonly WorkspaceContext _context;
     private readonly string _viewInstanceId;
+    private readonly Func<long>? _sourceRevisionProvider;
     /// <summary>本发布者最后一次真正写入 context 的证据实例（所有权凭证）。</summary>
     private EvidenceRef? _lastPublished;
     private bool _disposed;
 
-    public UdsSelectionPublisher(WorkspaceContext context, string viewInstanceId)
+    public UdsSelectionPublisher(
+        WorkspaceContext context, string viewInstanceId,
+        Func<long>? sourceRevisionProvider = null)
     {
         _context = context ?? throw new ArgumentNullException(nameof(context));
         ArgumentException.ThrowIfNullOrWhiteSpace(viewInstanceId);
         _viewInstanceId = viewInstanceId;
+        _sourceRevisionProvider = sourceRevisionProvider;
     }
 
     /// <summary>测试探针：释放后必须停止广播。</summary>
@@ -73,7 +77,10 @@ public sealed class UdsSelectionPublisher : IDisposable
             ViewInstanceId: _viewInstanceId,
             FrameIdRaw: frameId,
             FrameIsExtended: isExtended,
-            Origin: EvidenceOrigin.Uds);
+            Origin: EvidenceOrigin.Uds)
+        {
+            SourceRevision = _sourceRevisionProvider?.Invoke() ?? 0,
+        };
         _context.PublishUdsEvidence(evidence);
         // 只有真正写入 context 的那次发布才算「我发布的」：定位器抑制期间的
         // 回环发布不能覆盖所有权，否则之后清空会拿一个 context 从未持有的实例去比。

@@ -5,6 +5,8 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 using PeakCan.Host.App.ViewModels;
+using PeakCan.Host.App.Workspace.Recovery;
+using PeakCan.Host.Core.Resources;
 using PeakCan.HIL.Core;
 using PeakCan.HIL.Core.Dbc;
 using PeakCan.HIL.Core.HIL;
@@ -27,13 +29,15 @@ public sealed class HilViewModelTests
     private static HilViewModel CreateViewModel(
         IHilRunnerService? runner = null,
         IFileDialogService? fileDialog = null,
-        IHilReportService? reportService = null)
+        IHilReportService? reportService = null,
+        IProjectResources? resources = null)
     {
         var r = runner ?? Substitute.For<IHilRunnerService>();
         var log = NullLogger<HilViewModel>.Instance;
         var fd = fileDialog ?? Substitute.For<IFileDialogService>();
         return new HilViewModel(r, log, fd, Substitute.For<IHilAnalysisService>(),
-            reportService ?? Substitute.For<IHilReportService>());
+            reportService ?? Substitute.For<IHilReportService>(),
+            resources: resources);
     }
 
     private static TestSuiteResult AllPassedResult() => new(
@@ -747,6 +751,32 @@ public sealed class HilViewModelTests
 
         fd.Received().ShowOpenDialog(Arg.Is<string>(f =>
             f.Contains("*.matrix.json", StringComparison.OrdinalIgnoreCase)));
+    }
+
+    [Fact]
+    public void LoadCaseList_ValidSuite_RegistersTestSuiteResource()
+    {
+        var path = Path.GetTempFileName();
+        File.WriteAllText(path, """{ "cases": [ { "id": "tc1", "name": "Case1" } ] }""");
+        var fd = Substitute.For<IFileDialogService>();
+        fd.ShowOpenDialog(Arg.Any<string>()).Returns(path);
+        var resources = new ProjectResources();
+        var vm = CreateViewModel(fileDialog: fd, resources: resources);
+        try
+        {
+            vm.BrowseSuiteCommand.Execute(null);
+
+            var resource = resources.All
+                .Should().ContainSingle(r => r.Kind == ResourceKind.TestSuite).Subject;
+            resource.Id.Should().Be("testsuite:" + Path.GetFullPath(path));
+            resource.Path.Should().Be(path);
+            resource.PersistedKind.Should().Be("testsuite");
+            resource.Fingerprint.Should().StartWith("file:");
+        }
+        finally
+        {
+            File.Delete(path);
+        }
     }
 
     [Fact]

@@ -66,6 +66,15 @@ public interface ITraceSessionRegistry
     IReadOnlyList<ITraceViewerService> ReplaceAll(
         IReadOnlyList<(ITraceViewerService Service, TraceSource Meta)> entries);
 
+    /// <summary>
+    /// 原子替换并携带运行时 source id → 资源 id 映射（工作区恢复用，使新来源关联
+    /// 到原工作区资源而不是路径派生的临时 id）。未实现映射的旧实现保持原行为。
+    /// </summary>
+    IReadOnlyList<ITraceViewerService> ReplaceAll(
+        IReadOnlyList<(ITraceViewerService Service, TraceSource Meta)> entries,
+        IReadOnlyDictionary<string, string>? resourceIdByRuntimeSourceId)
+        => ReplaceAll(entries);
+
     /// <summary>Detach all entries without disposing them (staging commit path).</summary>
     IReadOnlyList<(ITraceViewerService Service, TraceSource Meta)> DetachAll();
 

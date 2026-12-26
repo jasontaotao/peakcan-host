@@ -21,7 +21,7 @@ namespace PeakCan.Host.App.Tests.Workspace;
 public class AiViewRegistrationTests
 {
     private static WorkspaceViewRegistry BuildWithAi()
-        => WorkspaceViewCatalog.Build(
+        => TestViewCatalog.Build(
             AppShellViewModelTests.NewVm(xcpVm: new XcpViewModel()),
             aiVm: AppShellViewModelTests.NewAiConversationVm());
 
@@ -41,7 +41,7 @@ public class AiViewRegistrationTests
     {
         // Build 的 aiVm 是可选参数：21 处既有调用点不关心 AI，
         // 不传时目录少一项——这是刻意的，避免一次性打断全部测试。
-        var registry = WorkspaceViewCatalog.Build(
+        var registry = TestViewCatalog.Build(
             AppShellViewModelTests.NewVm(xcpVm: new XcpViewModel()));
 
         registry.TryGet("ai", out _).Should().BeFalse();

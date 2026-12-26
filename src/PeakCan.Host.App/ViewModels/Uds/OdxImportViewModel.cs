@@ -1,7 +1,9 @@
+using System.IO;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Microsoft.Extensions.Logging;
 using PeakCan.Host.App.Services;
+using PeakCan.Host.Core.Resources;
 using PeakCan.HIL.Core.Uds.Odx;
 
 namespace PeakCan.Host.App.ViewModels.Uds;
@@ -16,6 +18,8 @@ public sealed partial class OdxImportViewModel : ObservableObject, IDisposable
 {
     private readonly IOdxImportService _service;
     private readonly ILogger<OdxImportViewModel>? _logger;
+    private readonly IProjectResources? _resources;
+    private string? _lastResourceId;
     // v3.9.0 MINOR P6: per-import CancellationTokenSource. Created
     // at the start of ImportAsync, disposed in the finally. CancelImport
     // calls Cancel() on it; the service's CT check (in
@@ -55,10 +59,14 @@ public sealed partial class OdxImportViewModel : ObservableObject, IDisposable
     /// <summary>测试接缝：模拟一次「导入完成」广播，不依赖文件 IO。</summary>
     internal void RaiseImportCompletedForTest() => ImportCompleted?.Invoke(this, EventArgs.Empty);
 
-    public OdxImportViewModel(IOdxImportService service, ILogger<OdxImportViewModel>? logger = null)
+    public OdxImportViewModel(
+        IOdxImportService service,
+        ILogger<OdxImportViewModel>? logger = null,
+        IProjectResources? resources = null)
     {
         _service = service;
         _logger = logger;
+        _resources = resources;
         ImportCommand = new AsyncRelayCommand<string>(
             ImportAsync, _ => !IsBusy);
     }
@@ -89,7 +97,10 @@ public sealed partial class OdxImportViewModel : ObservableObject, IDisposable
             {
                 completed = true;
                 if (!result.HasError)
+                {
                     HasSuccessfulImport = true;
+                    RegisterOdxResource(odxPath!);
+                }
 
                 LastStatus = result.HasError
                     ? $"ODX 加载失败：{result.ErrorCode} — {result.ErrorMessage}"
@@ -114,6 +125,47 @@ public sealed partial class OdxImportViewModel : ObservableObject, IDisposable
             // 被取消时不广播——库状态未定，订阅方不该按「已导入」处理。
             if (completed) ImportCompleted?.Invoke(this, EventArgs.Empty);
         }
+    }
+
+    private void RegisterOdxResource(string path)
+    {
+        if (_resources is null || string.IsNullOrWhiteSpace(path)) return;
+
+        string id;
+        try
+        {
+            id = "odx:" + Path.GetFullPath(path);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException
+            or PathTooLongException)
+        {
+            id = "odx:" + path;
+        }
+
+        var fingerprint = "";
+        try
+        {
+            var info = new FileInfo(path);
+            if (info.Exists)
+                fingerprint = $"file:{info.Length}:{info.LastWriteTimeUtc.Ticks}";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
+            or NotSupportedException or ArgumentException)
+        {
+            // 文件不可读时保留空指纹，不伪造。
+        }
+
+        using var transaction = _resources.BeginTransaction();
+        transaction.Stage(ResourceKind.Odx, id, path, fingerprint, persistedKind: "odx");
+        transaction.Commit();
+
+        if (_lastResourceId is { } previous
+            && !string.Equals(previous, id, StringComparison.Ordinal))
+        {
+            _resources.Unregister(previous);
+        }
+
+        _lastResourceId = id;
     }
 
     /// <summary>

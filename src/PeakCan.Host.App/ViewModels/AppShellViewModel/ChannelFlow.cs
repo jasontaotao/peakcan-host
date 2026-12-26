@@ -202,14 +202,16 @@ public sealed partial class AppShellViewModel
         //   count==0 且有失败槽 → 保留最后一个失败槽的诊断文本；
         //   count==0 且无失败槽（全 null 组）→ 不覆盖"正在连接..."。
         var count = result.ConnectedCount;
-        // 2b：连接成功起新会话，sourceId 因此与连接同生命周期。
-        UpdateEvidenceSession(count > 0);
         ConnectionState = count > 0 ? $"已连接 {count} 路" : "已断开";
         if (count > 0)
             StatusMessage = $"已连接 {count} 路";
         else if (result.LastFailureText is not null)
             StatusMessage = result.LastFailureText;
         NotifyConnectionStateChanged();
+        // 2b：连接成功起新会话，sourceId 因此与连接同生命周期。
+        // 必须在 PublishConnectedChannels 之后：实时来源版本记录的是新快照 epoch，
+        // 否则注册表会在下一次连接快照变化时把刚发布的来源判成旧 epoch 失效。
+        UpdateEvidenceSession(count > 0);
     }
 
     /// <summary>
@@ -234,6 +236,13 @@ public sealed partial class AppShellViewModel
         // 全局 Start 的可用性依赖 IsConnected（未连接时没有采集源，置灰）。
         RefreshMeasurementCommandState();
         PublishConnectedChannels();
+        if (!IsConnected)
+        {
+            // 逐槽断开（不经过整次 DisconnectAsync）导致全部通道归零时，
+            // 也要结束证据会话，避免旧 sourceId 带着已失效版本继续发布新证据。
+            UpdateEvidenceSession(false);
+        }
+
         // 缺口 3：连接/断开后刷新 SecOC 状态（断开即状态可能失效）。
         RefreshSecOcStatus();
     }

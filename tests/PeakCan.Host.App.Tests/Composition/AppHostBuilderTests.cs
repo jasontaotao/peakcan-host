@@ -68,6 +68,18 @@ public class AppHostBuilderTests
     }
 
     [Fact]
+    public void Build_Registers_IEvidenceQuery_As_Singleton()
+    {
+        using var host = new AppHostBuilder().Build();
+        var first = host.Services.GetService<PeakCan.Host.Analysis.Evidence.IEvidenceQuery>();
+        var second = host.Services.GetService<PeakCan.Host.Analysis.Evidence.IEvidenceQuery>();
+
+        first.Should().NotBeNull("摘要查询是分析层与桌面端之间的正式契约");
+        first.Should().BeOfType<PeakCan.Host.App.Workspace.Context.AppEvidenceQuery>();
+        first.Should().BeSameAs(second);
+    }
+
+    [Fact]
     public void Build_Registers_All_App_Services_As_Singletons()
     {
         using var host = new AppHostBuilder().Build();

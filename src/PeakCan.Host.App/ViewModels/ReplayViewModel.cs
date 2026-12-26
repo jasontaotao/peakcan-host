@@ -10,6 +10,7 @@ using PeakCan.Host.App.Services.Trace;
 using PeakCan.HIL.Core;
 using PeakCan.Host.Core.DataSources;
 using PeakCan.Host.Core.Replay;
+using PeakCan.Host.Core.Resources;
 using PeakCan.Host.Core.Services;
 
 namespace PeakCan.Host.App.ViewModels;
@@ -81,6 +82,7 @@ public sealed partial class ReplayViewModel : ObservableObject, IDisposable
     private readonly SynchronizationContext? _syncContext;
     private readonly ReplayOutputSession? _outputSession;
     private readonly IDataSourceRegistry? _dataSources;
+    private readonly IProjectResources? _resources;
 
     // v3.18.1 PATCH (BLF playback UI freeze fix): throttle the per-frame
     // UI marshal. High-frame-rate BLF (742 frames/s) made OnFrameEmitted
@@ -211,7 +213,8 @@ public sealed partial class ReplayViewModel : ObservableObject, IDisposable
         ILogger<ReplayViewModel>? logger = null,
         TraceSessionSnapshotBuilder? builder = null,
         ReplayOutputSession? outputSession = null,
-        IDataSourceRegistry? dataSources = null)
+        IDataSourceRegistry? dataSources = null,
+        IProjectResources? resources = null)
     {
         _service = service ?? throw new ArgumentNullException(nameof(service));
         _fileDialog = fileDialog ?? throw new ArgumentNullException(nameof(fileDialog));
@@ -222,6 +225,7 @@ public sealed partial class ReplayViewModel : ObservableObject, IDisposable
         _logger = logger ?? NullLogger<ReplayViewModel>.Instance;
         _outputSession = outputSession;
         _dataSources = dataSources;
+        _resources = resources;
         // v3.11.0 MINOR T2 (H7): default to a builder wrapping the same
         // hasher so existing test ctor calls (no builder arg) keep
         // compiling. Production DI wires a singleton builder; the
@@ -349,7 +353,7 @@ public sealed partial class ReplayViewModel : ObservableObject, IDisposable
     /// 零加载提交：停掉旧服务、退订旧事件、换入 staging 服务并只订阅一次。
     /// staging 服务已由 <see cref="StageReplayAsync"/> 加载完成。
     /// </summary>
-    internal void CommitStaged(ReplayStaging staging)
+    internal void CommitStaged(ReplayStaging staging, string? resourceId = null)
     {
         ArgumentNullException.ThrowIfNull(staging);
         RevokeOutputForPlanChange("工作区恢复，输出授权已解除");
@@ -358,7 +362,9 @@ public sealed partial class ReplayViewModel : ObservableObject, IDisposable
         _service = staging.Service;
         AttachServiceEvents(_service);
         LoadedFilePath = staging.LoadPath;
-        PublishReplaySource(staging.LoadPath);
+        // 工作区恢复路径的资源由恢复宿主事务统一登记，这里只发布来源版本。
+        PublishReplaySource(
+            staging.LoadPath, registerResource: false, resourceIdOverride: resourceId);
         TotalDuration = _service.TotalDuration;
         ScrubberMaxValue = TotalDuration;
         CurrentTimestamp = 0.0;

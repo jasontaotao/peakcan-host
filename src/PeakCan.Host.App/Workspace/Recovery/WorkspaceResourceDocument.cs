@@ -209,6 +209,21 @@ public static class WorkspaceResourceDocument
         return new WorkspaceResourceParseResult(resources, bindings, errors, warnings);
     }
 
+    /// <summary>资源类型 → 工作区 JSON 规范 kind 字符串（小写驼峰，与 KnownKinds 一致）。</summary>
+    public static string CanonicalKind(WorkspaceResourceKind kind) => kind switch
+    {
+        WorkspaceResourceKind.Dbc => "dbc",
+        WorkspaceResourceKind.Odx => "odx",
+        WorkspaceResourceKind.A2l => "a2l",
+        WorkspaceResourceKind.Asc => "asc",
+        WorkspaceResourceKind.Blf => "blf",
+        WorkspaceResourceKind.Mf4 => "mf4",
+        WorkspaceResourceKind.Tmtrace => "tmtrace",
+        WorkspaceResourceKind.ParameterSet => "parameterSet",
+        WorkspaceResourceKind.BenchCards => "benchCards",
+        _ => "unknown",
+    };
+
     private static WorkspaceResourceKind ParseKind(string raw) => raw switch
     {
         "dbc" => WorkspaceResourceKind.Dbc,

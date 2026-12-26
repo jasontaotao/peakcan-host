@@ -1,5 +1,6 @@
 using PeakCan.Host.App.Services.Trace;
 using PeakCan.Host.App.ViewModels;
+using PeakCan.Host.Core.Resources;
 
 namespace PeakCan.Host.App.Workspace.Recovery;
 
@@ -73,8 +74,15 @@ public sealed class WorkspaceStagedSession : IDisposable
     /// </summary>
     internal string? ReplayBundleResourceId { get; init; }
 
+    /// <summary>本次 Replay 恢复对应的原工作区资源 id（raw/bundle 均有）。</summary>
+    internal string? ReplayResourceId { get; init; }
+
+    /// <summary>本次恢复的工程资源事务；Commit 时提交，Dispose 未提交则丢弃。</summary>
+    internal IProjectResourceTransaction? ResourceTransaction { get; init; }
+
     public void Dispose()
     {
+        ResourceTransaction?.Dispose();
         Trace?.Dispose();
         Replay?.Dispose();
         GC.SuppressFinalize(this);

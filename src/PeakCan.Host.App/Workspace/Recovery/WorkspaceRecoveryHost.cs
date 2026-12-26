@@ -12,13 +12,21 @@ public sealed record WorkspaceRecoveryInspection(
     IReadOnlyDictionary<string, IReadOnlyList<WorkspaceLocatorCandidate>> CandidatesByBindingKey,
     IReadOnlyDictionary<string, TraceSessionBundleDto> BundlesByResourceId,
     IReadOnlyDictionary<string, string> BundlePathsByResourceId,
-    IReadOnlyDictionary<string, WorkspaceResourceKind>? ResourceKindsByResourceId = null)
+    IReadOnlyDictionary<string, WorkspaceResourceKind>? ResourceKindsByResourceId = null,
+    IReadOnlyDictionary<string, string>? ResourceRawKindsByResourceId = null)
 {
     public WorkspaceResourceKind KindOf(string resourceId)
         => ResourceKindsByResourceId is not null
            && ResourceKindsByResourceId.TryGetValue(resourceId, out var kind)
             ? kind
             : WorkspaceResourceKind.Unknown;
+
+    /// <summary>保留工作区 JSON 原始 kind；缺失时退回规范小写 kind 字符串。</summary>
+    public string RawKindOf(string resourceId)
+        => ResourceRawKindsByResourceId is not null
+           && ResourceRawKindsByResourceId.TryGetValue(resourceId, out var raw)
+            ? raw
+            : WorkspaceResourceDocument.CanonicalKind(KindOf(resourceId));
 }
 
 /// <summary>
@@ -54,6 +62,7 @@ public sealed class WorkspaceRecoveryHost : IWorkspaceRecoveryHost
     private readonly TraceSessionLibrary _library;
     private readonly IWorkspaceContentHasher _hasher;
     private readonly IUdsOfflineLiveSourceProvider? _udsOffline;
+    private readonly PeakCan.Host.Core.Resources.IProjectResources? _resources;
 
     /// <summary>
     /// Commit 成功后 bundle 加载源的运行时 id → 工作区资源 id。raw 源不在其中；
@@ -75,13 +84,15 @@ public sealed class WorkspaceRecoveryHost : IWorkspaceRecoveryHost
     public WorkspaceRecoveryHost(
         ITraceSessionService trace, ReplayViewModel replay,
         TraceSessionLibrary library, IWorkspaceContentHasher hasher,
-        IUdsOfflineLiveSourceProvider? udsOffline = null)
+        IUdsOfflineLiveSourceProvider? udsOffline = null,
+        PeakCan.Host.Core.Resources.IProjectResources? resources = null)
     {
         _trace = trace ?? throw new ArgumentNullException(nameof(trace));
         _replay = replay ?? throw new ArgumentNullException(nameof(replay));
         _library = library ?? throw new ArgumentNullException(nameof(library));
         _hasher = hasher ?? throw new ArgumentNullException(nameof(hasher));
         _udsOffline = udsOffline;
+        _resources = resources;
     }
 
     public async Task<WorkspaceRecoveryInspection> InspectAsync(
@@ -93,10 +104,14 @@ public sealed class WorkspaceRecoveryHost : IWorkspaceRecoveryHost
         var bundles = new Dictionary<string, TraceSessionBundleDto>(StringComparer.Ordinal);
         var paths = new Dictionary<string, string>(StringComparer.Ordinal);
         var kinds = new Dictionary<string, WorkspaceResourceKind>(StringComparer.Ordinal);
+        var rawKinds = new Dictionary<string, string>(StringComparer.Ordinal);
         var dir = Path.GetDirectoryName(Path.GetFullPath(workspacePath)) ?? ".";
 
         foreach (var resource in parsed.Resources)
+        {
             kinds[resource.Id] = resource.Kind;
+            rawKinds[resource.Id] = resource.RawKind;
+        }
 
         foreach (var resource in parsed.Resources)
         {
@@ -162,7 +177,7 @@ public sealed class WorkspaceRecoveryHost : IWorkspaceRecoveryHost
             }
         }
 
-        return new WorkspaceRecoveryInspection(candidates, bundles, paths, kinds);
+        return new WorkspaceRecoveryInspection(candidates, bundles, paths, kinds, rawKinds);
     }
 
     public async Task<WorkspaceStagedSession> StageAsync(
@@ -175,9 +190,11 @@ public sealed class WorkspaceRecoveryHost : IWorkspaceRecoveryHost
         var warnings = new List<string>();
         TraceSessionStaging? traceStaging = null;
         ReplayStaging? replayStaging = null;
+        PeakCan.Host.Core.Resources.IProjectResourceTransaction? resourceTransaction = null;
 
         try
         {
+            resourceTransaction = _resources?.BeginTransaction();
             ct.ThrowIfCancellationRequested();
 
             // 资源级决策在选组之前生效：Skip 的资源不参与 staging；Relocate/UseNew
@@ -186,6 +203,7 @@ public sealed class WorkspaceRecoveryHost : IWorkspaceRecoveryHost
             var skippedResources = new HashSet<string>(StringComparer.Ordinal);
             var effectivePaths = new Dictionary<string, string>(
                 inspection.BundlePathsByResourceId, StringComparer.Ordinal);
+            var actualFingerprints = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (var decision in decisions.Resources)
             {
                 switch (decision.Kind)
@@ -220,6 +238,7 @@ public sealed class WorkspaceRecoveryHost : IWorkspaceRecoveryHost
             var unresolved = new List<string>();
             string? stagedTraceBundleResourceId = null;
             string? stagedReplayBundleResourceId = null;
+            string? stagedReplayResourceId = null;
 
             // TraceViewer：Tmtrace 走 bundle staging；ASC/BLF 收集所有已决策路径后
             // 一次性 StageSourcesAsync。多个 raw 源合法；MultipleTraceViewerBundles
@@ -376,6 +395,7 @@ public sealed class WorkspaceRecoveryHost : IWorkspaceRecoveryHost
                     if (!isRawFile) stagedReplayBundleResourceId = supported.Key;
                     warnings.AddRange(replayStaging.Warnings);
                     restoredResourceIds.Add(supported.Key);
+                    stagedReplayResourceId = supported.Key;
                     // Replay 会话只有一个 live 源，运行时 id 固定为 "replay"。
                     foreach (var status in supported)
                     {
@@ -439,6 +459,7 @@ public sealed class WorkspaceRecoveryHost : IWorkspaceRecoveryHost
                     }
 
                     restoredResourceIds.Add(resourceId);
+                    actualFingerprints[resourceId] = actual;
                     foreach (var item in group)
                     {
                         restoredBindingKeys.Add(item.Binding.Key);
@@ -487,6 +508,65 @@ public sealed class WorkspaceRecoveryHost : IWorkspaceRecoveryHost
                 }
             }
 
+            if (traceStaging is not null)
+            {
+                var resourceIdByRuntimeSource = new Dictionary<string, string>(StringComparer.Ordinal);
+                foreach (var binding in bindings)
+                {
+                    if (binding.Domain == WorkspaceSourceDomain.TraceViewer
+                        && binding.ResourceId is { } resourceId
+                        && bindingRuntime.TryGetValue(binding.Key, out var runtimeSourceId))
+                    {
+                        resourceIdByRuntimeSource[runtimeSourceId] = resourceId;
+                    }
+                }
+
+                traceStaging.ResourceIdByRuntimeSourceId = resourceIdByRuntimeSource;
+            }
+
+            if (resourceTransaction is not null)
+            {
+                foreach (var status in plan.Resources)
+                {
+                    if (!fullyRestoredResourceIds.Contains(status.ResourceId)) continue;
+                    var resolvedPath = effectivePaths.TryGetValue(status.ResourceId, out var effectivePath)
+                        && !string.IsNullOrWhiteSpace(effectivePath)
+                            ? effectivePath
+                            : status.ResolvedPath;
+                    if (string.IsNullOrWhiteSpace(resolvedPath)) continue;
+
+                    var fingerprint = actualFingerprints.TryGetValue(status.ResourceId, out var actual)
+                        ? actual
+                        : status.ActualFingerprint;
+                    var pathChanged = !string.Equals(
+                        resolvedPath, status.ResolvedPath, StringComparison.OrdinalIgnoreCase);
+                    if (pathChanged || string.IsNullOrEmpty(fingerprint))
+                    {
+                        try
+                        {
+                            fingerprint = await _hasher.ComputeAsync(resolvedPath, ct)
+                                .ConfigureAwait(true);
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            throw;
+                        }
+                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                        {
+                            // 资源文件不可读时沿用计划指纹（可能为空），不伪造。
+                        }
+                    }
+
+                    var kind = inspection.KindOf(status.ResourceId);
+                    resourceTransaction.Stage(
+                        MapResourceKind(kind),
+                        status.ResourceId,
+                        resolvedPath,
+                        fingerprint,
+                        persistedKind: inspection.RawKindOf(status.ResourceId));
+                }
+            }
+
             return new WorkspaceStagedSession(
                 traceStaging, replayStaging, warnings, bindings,
                 fullyRestoredResourceIds.ToList(), restoredBindingKeys,
@@ -494,17 +574,35 @@ public sealed class WorkspaceRecoveryHost : IWorkspaceRecoveryHost
             {
                 TraceBundleResourceId = stagedTraceBundleResourceId,
                 ReplayBundleResourceId = stagedReplayBundleResourceId,
+                ReplayResourceId = stagedReplayResourceId,
+                ResourceTransaction = resourceTransaction,
             };
         }
         catch
         {
             // 任一域 staging 失败：已 stage 的另一个域必须当场释放，不能等 GC 或
             // 交给未返回的 WorkspaceStagedSession。
+            resourceTransaction?.Dispose();
             traceStaging?.Dispose();
             replayStaging?.Dispose();
             throw;
         }
     }
+
+    private static PeakCan.Host.Core.Resources.ResourceKind MapResourceKind(
+        WorkspaceResourceKind kind)
+        => kind switch
+        {
+            WorkspaceResourceKind.Dbc => PeakCan.Host.Core.Resources.ResourceKind.Dbc,
+            WorkspaceResourceKind.Odx => PeakCan.Host.Core.Resources.ResourceKind.Odx,
+            WorkspaceResourceKind.A2l => PeakCan.Host.Core.Resources.ResourceKind.A2l,
+            WorkspaceResourceKind.Asc or WorkspaceResourceKind.Blf
+                or WorkspaceResourceKind.Mf4 or WorkspaceResourceKind.Tmtrace
+                => PeakCan.Host.Core.Resources.ResourceKind.Log,
+            WorkspaceResourceKind.ParameterSet
+                => PeakCan.Host.Core.Resources.ResourceKind.ChannelConfig,
+            _ => PeakCan.Host.Core.Resources.ResourceKind.Other,
+        };
 
     /// <summary>
     /// bundle 内某个 source 是否真的加载成功：映射存在，且（若 DTO 可查）其记录
@@ -524,23 +622,37 @@ public sealed class WorkspaceRecoveryHost : IWorkspaceRecoveryHost
     public void Commit(WorkspaceStagedSession staged)
     {
         ArgumentNullException.ThrowIfNull(staged);
-        if (staged.Trace is not null)
+        // 资源事务必须先提交：trace/replay 的 swap 会发布来源并按路径查询台账里的
+        // 资源 id，未提交时查不到工作区资源，会把来源关联到路径派生的临时 id。
+        staged.ResourceTransaction?.Commit();
+
+        try
         {
-            _trace.CommitStaged(staged.Trace);
-            // 成功 swap 后才更新资源身份：raw staging（id 为 null）会清空旧 bundle 映射。
-            _traceResourceIdByRuntimeSource.Clear();
-            if (staged.TraceBundleResourceId is { } traceResourceId)
+            if (staged.Trace is not null)
             {
-                foreach (var runtimeSourceId in staged.Trace.BundleToRuntimeSourceIds.Values)
-                    _traceResourceIdByRuntimeSource[runtimeSourceId] = traceResourceId;
+                _trace.CommitStaged(staged.Trace);
+                // 成功 swap 后才更新资源身份：raw staging（id 为 null）会清空旧 bundle 映射。
+                _traceResourceIdByRuntimeSource.Clear();
+                if (staged.TraceBundleResourceId is { } traceResourceId)
+                {
+                    foreach (var runtimeSourceId in staged.Trace.BundleToRuntimeSourceIds.Values)
+                        _traceResourceIdByRuntimeSource[runtimeSourceId] = traceResourceId;
+                }
+            }
+
+            if (staged.Replay is not null)
+            {
+                _replay.CommitStaged(staged.Replay, staged.ReplayResourceId);
+                _replayBundleResourceId = staged.ReplayBundleResourceId;
+                _replayBundleLoadPath = staged.Replay.LoadPath;
             }
         }
-
-        if (staged.Replay is not null)
+        catch
         {
-            _replay.CommitStaged(staged.Replay);
-            _replayBundleResourceId = staged.ReplayBundleResourceId;
-            _replayBundleLoadPath = staged.Replay.LoadPath;
+            // swap 失败：live 会话由 TraceSessionService 自身回滚；资源台账必须同步
+            // 回滚，否则会留下本次恢复已提交的资源。
+            staged.ResourceTransaction?.Rollback();
+            throw;
         }
     }
 

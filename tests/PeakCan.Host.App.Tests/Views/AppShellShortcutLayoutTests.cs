@@ -366,7 +366,7 @@ public sealed class AppShellShortcutLayoutTests
     public void Catalog_Shortcut_Texts_Are_Backed_By_KeyBindings()
     {
         using var bench = new PeakCan.Host.App.Tests.ViewModels.Bench.BenchPanelHarness();
-        var catalog = PeakCan.Host.App.Workspace.Registry.WorkspaceViewCatalog.Build(
+        var catalog = PeakCan.Host.App.Workspace.Registry.TestViewCatalog.Build(
             AppShellViewModelTests.NewVm(
                 xcpVm: new PeakCan.Host.App.ViewModels.Xcp.XcpViewModel(), benchVm: bench.Vm),
             aiVm: AppShellViewModelTests.NewAiConversationVm());

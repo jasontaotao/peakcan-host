@@ -8,6 +8,7 @@ using A2lEditor.Core.Parsing;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using PeakCan.Host.App.Services;
+using PeakCan.Host.Core.Resources;
 using PeakCan.Host.Core.Xcp.Capability;
 
 namespace PeakCan.Host.App.ViewModels.Xcp;
@@ -66,18 +67,23 @@ public partial class XcpConnectionPanelViewModel : ObservableObject
 
     private readonly Func<string, XcpA2lLoadResult> _loadA2l;
     private readonly IConnectedChannelsSource? _connectedChannels;
+    private readonly IProjectResources? _resources;
+    private string? _lastResourceId;
 
     /// <summary>
     /// 可空注入构造（保既有 VM 测试构造模式：无参可建、测试点零回归）。
     /// </summary>
     /// <param name="loadA2l">A2L 加载委托；缺省用 Core 的 XcpA2lLoader.Load（D4 单源）。</param>
     /// <param name="connectedChannels">已连接通道快照源（Q2）；缺省 = 无快照，通道列表恒空。</param>
+    /// <param name="resources">工程资源台账；缺省不登记（测试构造零回归）。</param>
     public XcpConnectionPanelViewModel(
         Func<string, XcpA2lLoadResult>? loadA2l = null,
-        IConnectedChannelsSource? connectedChannels = null)
+        IConnectedChannelsSource? connectedChannels = null,
+        IProjectResources? resources = null)
     {
         _loadA2l = loadA2l ?? XcpA2lLoader.Load;
         _connectedChannels = connectedChannels;
+        _resources = resources;
         if (_connectedChannels is not null)
         {
             _connectedChannels.Changed += RefreshChannels;
@@ -234,6 +240,7 @@ public partial class XcpConnectionPanelViewModel : ObservableObject
                 HasStatusError = loaded.ValidationNotes
                     .Any(n => n.Severity is ErrorSeverity.Error or ErrorSeverity.Fatal);
                 ConnectionState = XcpConnectionState.Loaded;
+                RegisterA2lResource(path);
                 // P2-5：Loaded→Loaded 重载不触发 PropertyChanged——显式事件通知
                 // MAP 清单重装（XcpViewModel 订阅）。
                 A2lLoaded?.Invoke();
@@ -259,6 +266,48 @@ public partial class XcpConnectionPanelViewModel : ObservableObject
 
     // T10：LoadA2L 的 CanExecute 门（Connected 态禁用，防归因格说谎窗口期）。
     private bool CanLoadA2l() => ConnectionState != XcpConnectionState.Connected;
+
+    /// <summary>A2L 加载成功后登记工程资源（路径 + 文件元数据指纹）；换文件时卸载旧资源。</summary>
+    private void RegisterA2lResource(string path)
+    {
+        if (_resources is null || string.IsNullOrWhiteSpace(path)) return;
+
+        string id;
+        try
+        {
+            id = "a2l:" + Path.GetFullPath(path);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException
+            or PathTooLongException)
+        {
+            id = "a2l:" + path;
+        }
+
+        var fingerprint = "";
+        try
+        {
+            var info = new FileInfo(path);
+            if (info.Exists)
+                fingerprint = $"file:{info.Length}:{info.LastWriteTimeUtc.Ticks}";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
+            or NotSupportedException or ArgumentException)
+        {
+            // 文件不可读时保留空指纹，不伪造。
+        }
+
+        using var transaction = _resources.BeginTransaction();
+        transaction.Stage(ResourceKind.A2l, id, path, fingerprint, persistedKind: "a2l");
+        transaction.Commit();
+
+        if (_lastResourceId is { } previous
+            && !string.Equals(previous, id, StringComparison.Ordinal))
+        {
+            _resources.Unregister(previous);
+        }
+
+        _lastResourceId = id;
+    }
 
     /// <summary>
     /// 断开回调（T7 Stop / 通道快照清空时驱动）。A2L 仍有效（LoadedResult 非空）→

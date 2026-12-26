@@ -32,7 +32,7 @@ public sealed class WorkspaceDockLayoutBuilderTests
     public void Catalog_Registers_All_Eight_Docked_Views()
     {
         var shell = AppShellViewModelTests.NewVm();
-        var registry = WorkspaceViewCatalog.Build(shell);
+        var registry = TestViewCatalog.Build(shell);
 
         registry.All.Select(d => d.ViewTypeId).Should().BeEquivalentTo(
             ExpectedRegisteredIds,
@@ -44,7 +44,7 @@ public sealed class WorkspaceDockLayoutBuilderTests
     {
         // 评审 B1：基线里已是 signal.data，不得用 signal 这种中间 ID。
         var shell = AppShellViewModelTests.NewVm();
-        var registry = WorkspaceViewCatalog.Build(shell);
+        var registry = TestViewCatalog.Build(shell);
 
         registry.TryGet("signal", out _).Should().BeFalse("signal 不是最终 ID，子 spec 定为 signal.data");
         registry.TryGet("signal.data", out _).Should().BeTrue();
@@ -55,7 +55,7 @@ public sealed class WorkspaceDockLayoutBuilderTests
     {
         // 2c：扇出（TraceInstanceHub）已落地，注册 Multiple 不再是假实现。
         var shell = AppShellViewModelTests.NewVm();
-        var registry = WorkspaceViewCatalog.Build(shell);
+        var registry = TestViewCatalog.Build(shell);
 
         registry.TryGet("trace", out var trace).Should().BeTrue();
         trace!.InstancePolicy.Should().Be(ViewInstancePolicy.Multiple,
@@ -66,7 +66,7 @@ public sealed class WorkspaceDockLayoutBuilderTests
     public void Catalog_Factories_Return_The_Shells_Own_ViewModels()
     {
         var shell = AppShellViewModelTests.NewVm();
-        var registry = WorkspaceViewCatalog.Build(shell);
+        var registry = TestViewCatalog.Build(shell);
         registry.TryGet("trace", out var trace).Should().BeTrue();
 
         // 工厂会实例化 WPF UserControl，必须在 STA + 生产资源字典的线程上调用
@@ -81,7 +81,7 @@ public sealed class WorkspaceDockLayoutBuilderTests
     public void Build_Produces_Tree_Containing_Every_Docked_View_Id()
     {
         var shell = AppShellViewModelTests.NewVm();
-        var registry = WorkspaceViewCatalog.Build(shell);
+        var registry = TestViewCatalog.Build(shell);
 
         var model = WorkspaceDockLayoutBuilder.Build(registry);
 
@@ -95,7 +95,7 @@ public sealed class WorkspaceDockLayoutBuilderTests
         // §9.2 的「总线发送」是布局预设，不是默认骨架；本批不实现预设，
         // 因此 MultiFrame 不应在每次启动时弹出一个空的浮动窗。
         var shell = AppShellViewModelTests.NewVm();
-        var registry = WorkspaceViewCatalog.Build(shell);
+        var registry = TestViewCatalog.Build(shell);
 
         var model = WorkspaceDockLayoutBuilder.Build(registry);
 
@@ -112,7 +112,7 @@ public sealed class WorkspaceDockLayoutBuilderTests
     {
         // 启动只 Materialize 首个视图（Review Focus #5）；首项必须是默认视图。
         var shell = AppShellViewModelTests.NewVm();
-        var registry = WorkspaceViewCatalog.Build(shell);
+        var registry = TestViewCatalog.Build(shell);
 
         var model = WorkspaceDockLayoutBuilder.Build(registry);
 
@@ -126,7 +126,7 @@ public sealed class WorkspaceDockLayoutBuilderTests
         // 用户在真实应用里看到的是「追踪 / DBC / 回放 / 脚本」，MenuOrder 10/20/30/40
         // 就是这个顺序；顺序漂移会让 Ctrl+2 之类的肌肉记忆指向别的页。
         var shell = AppShellViewModelTests.NewVm();
-        var registry = WorkspaceViewCatalog.Build(shell);
+        var registry = TestViewCatalog.Build(shell);
 
         var model = WorkspaceDockLayoutBuilder.Build(registry);
         var split = model.Root.Should().BeOfType<DockSplit>().Which;
@@ -150,7 +150,7 @@ public sealed class WorkspaceDockLayoutBuilderTests
         // 默认树里主区域四项叠成一个 Tab 组，DockModel.FindLeaf 对组内成员按设计
         // 返回 null（见 DockModel.FindLeaf 注释），所以从 FlattenIds 取实例 ID。
         var shell = AppShellViewModelTests.NewVm();
-        var registry = WorkspaceViewCatalog.Build(shell);
+        var registry = TestViewCatalog.Build(shell);
 
         var model = WorkspaceDockLayoutBuilder.Build(registry);
         var instanceIds = WorkspaceDockLayoutBuilder.FlattenIds(model.Root);

@@ -41,7 +41,7 @@ public sealed class TraceInstanceFactory
     }
 
     /// <summary>
-    /// 只支持主实例的退化工厂：给不测多实例的既有调用点用（<c>WorkspaceViewCatalog.Build(shell)</c>）。
+    /// 只支持主实例的退化工厂：给不测多实例的既有调用点用（测试目录装配 <c>TestViewCatalog.Build(shell)</c>）。
     /// 申请 <c>trace#2</c> 时**显式抛错**，不静默返回主实例——那会让两个视图共享一个行缓冲，
     /// 而界面看起来完全正常（假多实例，与总 spec §5.1 的 A2 缺陷同类）。
     /// </summary>

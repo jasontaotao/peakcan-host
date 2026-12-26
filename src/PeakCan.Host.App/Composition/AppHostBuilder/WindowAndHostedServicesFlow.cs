@@ -113,6 +113,8 @@ public partial class AppHostBuilder
                 AiConversationViewModel = sp.GetRequiredService<AiConversationViewModel>(),
                 DataSources = sp.GetRequiredService<
                     PeakCan.Host.Core.DataSources.IDataSourceRegistry>(),
+                ProjectResources = sp.GetRequiredService<
+                    PeakCan.Host.Core.Resources.IProjectResources>(),
                 ChatToolContext = sp.GetRequiredService<
                     PeakCan.Host.App.Services.ChatTools.TraceChatToolContext>(),
                 UdsLogAnalysis = udsLogAnalysis,

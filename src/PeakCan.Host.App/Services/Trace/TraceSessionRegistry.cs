@@ -1,6 +1,10 @@
+using System.IO;
 using Microsoft.Extensions.Logging;
 using ScottPlot;
+using PeakCan.Host.Core.DataSources;
 using PeakCan.Host.Core.Replay;
+using PeakCan.Host.Core.Resources;
+using PeakCan.Host.Core.Services;
 
 namespace PeakCan.Host.App.Services.Trace;
 
@@ -25,8 +29,15 @@ public sealed class TraceSessionRegistry : ITraceSessionRegistry
     // M2.4b（spec §5-D6.7）：保留注入点（Phase 3 App 侧 SecOC 接线时使用）。
     // 注意：离线源不产 verdict，UnloadAsync 不做全局 Clear（见 UnloadAsync 注释）。
     private readonly PeakCan.Host.Infrastructure.Channel.SecOc.SecOcVerdictTable? _secOcVerdicts;
+    private readonly IDataSourceRegistry? _dataSources;
+    private readonly IProjectResources? _resources;
+    private readonly IAscContentHasher? _hasher;
 
     private readonly Dictionary<string, Entry> _sources = new(StringComparer.Ordinal);
+    // 离线来源 SourceId → 当前登记的 DataSourceKey；卸载/替换时使旧版本失效。
+    private readonly Dictionary<string, DataSourceKey> _sourceKeys = new(StringComparer.Ordinal);
+    // 离线来源 SourceId → 关联的资源 id；卸载时按真实 id 清理，不能重新按路径推导。
+    private readonly Dictionary<string, string> _sourceResourceIds = new(StringComparer.Ordinal);
     // 加载代数计数器：每次 LoadAsync 递增，写入 TraceSource.LoadVersion。
     private int _loadCounter;
 
@@ -36,12 +47,18 @@ public sealed class TraceSessionRegistry : ITraceSessionRegistry
     }
 
     public TraceSessionRegistry(ITracePalette palette, ILoggerFactory loggerFactory, ReplayOptions options,
-        PeakCan.Host.Infrastructure.Channel.SecOc.SecOcVerdictTable? secOcVerdicts = null)
+        PeakCan.Host.Infrastructure.Channel.SecOc.SecOcVerdictTable? secOcVerdicts = null,
+        IDataSourceRegistry? dataSources = null,
+        IProjectResources? resources = null,
+        IAscContentHasher? hasher = null)
     {
         _palette = palette ?? throw new ArgumentNullException(nameof(palette));
         _loggerFactory = loggerFactory ?? throw new ArgumentNullException(nameof(loggerFactory));
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _secOcVerdicts = secOcVerdicts;
+        _dataSources = dataSources;
+        _resources = resources;
+        _hasher = hasher;
     }
 
     public IReadOnlyList<TraceSource> Sources =>
@@ -113,7 +130,25 @@ public sealed class TraceSessionRegistry : ITraceSessionRegistry
         // （registry 是单例），重复代数会让两份不同内容的 trace 撞同一个 key。
         var loadVersion = Interlocked.Increment(ref _loadCounter);
         var meta = new TraceSource(sourceId, displayName, path, color, stroke, loadVersion);
+        PublishedSource? published;
+        try
+        {
+            published = await PublishOfflineSourceAsync(meta, ct).ConfigureAwait(true);
+        }
+        catch
+        {
+            // 发布阶段失败（含取消/哈希异常）时不能留下无主来源或泄漏服务。
+            service.Dispose();
+            throw;
+        }
+
         _sources[sourceId] = new Entry(service, meta);
+        if (published is { } p)
+        {
+            if (p.Key is { } key) _sourceKeys[sourceId] = key;
+            _sourceResourceIds[sourceId] = p.ResourceId;
+        }
+
         SourcesChanged?.Invoke();
         return meta;
     }
@@ -124,6 +159,17 @@ public sealed class TraceSessionRegistry : ITraceSessionRegistry
             return;
 
         _sources.Remove(sourceId);
+        _sourceKeys.Remove(sourceId, out var sourceKey);
+        _sourceResourceIds.Remove(sourceId, out var resourceId);
+        if (sourceKey is { } key)
+            _dataSources?.Invalidate(key);
+        if (_resources is not null && resourceId is not null
+            && !_sourceResourceIds.Values.Contains(resourceId, StringComparer.Ordinal)
+            && !HasOtherActiveDataSourceForResource(resourceId, sourceId))
+        {
+            _resources.Unregister(resourceId);
+        }
+
         if (entry.Service is IDisposable disposable)
             disposable.Dispose();
         // M2.4b（spec §5-D6.7）：离线 trace 源本身不产 verdict（离线不验），且
@@ -160,12 +206,49 @@ public sealed class TraceSessionRegistry : ITraceSessionRegistry
     /// <inheritdoc />
     public IReadOnlyList<ITraceViewerService> ReplaceAll(
         IReadOnlyList<(ITraceViewerService Service, TraceSource Meta)> entries)
+        => ReplaceAll(entries, resourceIdByRuntimeSourceId: null);
+
+    /// <inheritdoc />
+    public IReadOnlyList<ITraceViewerService> ReplaceAll(
+        IReadOnlyList<(ITraceViewerService Service, TraceSource Meta)> entries,
+        IReadOnlyDictionary<string, string>? resourceIdByRuntimeSourceId)
     {
         ArgumentNullException.ThrowIfNull(entries);
         var old = _sources.Values.Select(e => e.Service).ToList();
+        var oldKeys = _sourceKeys.ToList();
+        var oldResourceIds = _sourceResourceIds.Values.Distinct(StringComparer.Ordinal).ToList();
         _sources.Clear();
+        _sourceKeys.Clear();
+        _sourceResourceIds.Clear();
         foreach (var (service, meta) in entries)
             _sources[meta.SourceId] = new Entry(service, meta);
+        foreach (var (_, key) in oldKeys)
+            _dataSources?.Invalidate(key);
+        foreach (var (_, meta) in entries)
+        {
+            string? resourceIdOverride = null;
+            if (resourceIdByRuntimeSourceId is not null
+                && resourceIdByRuntimeSourceId.TryGetValue(meta.SourceId, out var mapped))
+            {
+                resourceIdOverride = mapped;
+            }
+
+            var published = PublishOfflineSource(
+                meta, FileFingerprint(meta.Path), registerResource: false, resourceIdOverride);
+            if (published.Key is { } key) _sourceKeys[meta.SourceId] = key;
+            _sourceResourceIds[meta.SourceId] = published.ResourceId;
+        }
+
+        if (_resources is not null)
+        {
+            foreach (var oldResourceId in oldResourceIds)
+            {
+                if (_sourceResourceIds.Values.Contains(oldResourceId, StringComparer.Ordinal)) continue;
+                if (HasAnyActiveDataSourceForResource(oldResourceId)) continue;
+                _resources.Unregister(oldResourceId);
+            }
+        }
+
         SourcesChanged?.Invoke();
         return old;
     }
@@ -183,7 +266,169 @@ public sealed class TraceSessionRegistry : ITraceSessionRegistry
     {
         foreach (var entry in _sources.Values)
             (entry.Service as IDisposable)?.Dispose();
+        foreach (var key in _sourceKeys.Values)
+            _dataSources?.Invalidate(key);
         _sources.Clear();
+        _sourceKeys.Clear();
+    }
+
+    private async Task<PublishedSource?> PublishOfflineSourceAsync(
+        TraceSource meta, CancellationToken ct)
+    {
+        if (_resources is null && _dataSources is null) return null;
+
+        string? fingerprint = null;
+        if (_hasher is not null)
+        {
+            try
+            {
+                var hashing = _hasher.ComputeAsync(meta.Path, ct);
+                var hash = hashing is null ? "" : await hashing.ConfigureAwait(true);
+                if (!string.IsNullOrWhiteSpace(hash)) fingerprint = "sha256:" + hash;
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // 哈希失败不阻断加载；退回文件元数据指纹。
+            }
+        }
+
+        return PublishOfflineSource(meta, fingerprint ?? FileFingerprint(meta.Path));
+    }
+
+    private PublishedSource PublishOfflineSource(
+        TraceSource meta, string? fingerprint, bool registerResource = true,
+        string? resourceIdOverride = null)
+    {
+        var resourceId = resourceIdOverride
+            ?? FindResourceIdByPath(meta.Path)
+            ?? ResourceIdOf(meta.Path);
+        if (_resources is not null && registerResource)
+        {
+            using var transaction = _resources.BeginTransaction();
+            transaction.Stage(
+                ResourceKind.Log,
+                resourceId,
+                meta.Path,
+                fingerprint ?? FileFingerprint(meta.Path),
+                persistedKind: PersistedKindOf(meta.Path));
+            transaction.Commit();
+        }
+
+        DataSourceKey? key = null;
+        if (_dataSources is not null)
+        {
+            key = _dataSources.Publish(
+                meta.SourceId,
+                DataSourceKind.OfflineReadOnly,
+                resourceId: resourceId,
+                channelHandle: null,
+                parseConfigFingerprint: null,
+                epoch: 0,
+                displayLabel: meta.DisplayName).Key;
+        }
+
+        return new PublishedSource(key, resourceId);
+    }
+
+    private bool HasAnyActiveDataSourceForResource(string resourceId)
+    {
+        if (_dataSources is null) return false;
+        foreach (var reference in _dataSources.Active)
+        {
+            if (string.Equals(reference.ResourceId, resourceId, StringComparison.Ordinal))
+                return true;
+        }
+
+        return false;
+    }
+
+    private bool HasOtherActiveDataSourceForResource(string resourceId, string sourceId)
+    {
+        if (_dataSources is null) return false;
+        foreach (var reference in _dataSources.Active)
+        {
+            if (string.Equals(reference.ResourceId, resourceId, StringComparison.Ordinal)
+                && !string.Equals(reference.Key.SourceId, sourceId, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private readonly record struct PublishedSource(DataSourceKey? Key, string ResourceId);
+
+    private string? FindResourceIdByPath(string path)
+    {
+        if (_resources is null) return null;
+        var fullPath = SafeFullPath(path);
+        foreach (var resource in _resources.All)
+        {
+            if (resource.Path is { Length: > 0 } existing
+                && string.Equals(SafeFullPath(existing), fullPath, StringComparison.OrdinalIgnoreCase))
+            {
+                return resource.Id;
+            }
+        }
+
+        return null;
+    }
+
+    private static string SafeFullPath(string path)
+    {
+        try
+        {
+            return Path.GetFullPath(path);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException
+            or PathTooLongException)
+        {
+            return path;
+        }
+    }
+
+    private static string FileFingerprint(string path)
+    {
+        try
+        {
+            var info = new FileInfo(path);
+            if (info.Exists)
+                return $"file:{info.Length}:{info.LastWriteTimeUtc.Ticks}";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
+            or NotSupportedException or ArgumentException)
+        {
+            // 不可读时返回空指纹，不伪造。
+        }
+
+        return "";
+    }
+
+    private static string PersistedKindOf(string path)
+        => Path.GetExtension(path).ToLowerInvariant() switch
+        {
+            ".asc" => "asc",
+            ".blf" => "blf",
+            ".tmtrace" => "tmtrace",
+            _ => "unknown",
+        };
+
+    private static string ResourceIdOf(string path)
+    {
+        try
+        {
+            return "log:" + Path.GetFullPath(path);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException
+            or PathTooLongException)
+        {
+            return "log:" + path;
+        }
     }
 
     private readonly record struct Entry(ITraceViewerService Service, TraceSource Meta);

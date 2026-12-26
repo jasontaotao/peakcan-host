@@ -18,6 +18,7 @@ using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 using PeakCan.Host.App;
+using PeakCan.Host.App.Workspace.Controllers;
 using PeakCan.Host.App.Services;
 using PeakCan.Host.App.Services.HilPanel;
 using PeakCan.Host.App.Services.Scripting;
@@ -240,11 +241,13 @@ public sealed class AppShellDockShellTests
             // "TRS" = 只显示 追踪/回放/脚本，隐藏 DBC（key "D"）。
             store.Set(new LayoutStateDto(300, 0, 0, CompactTables: false, VisibleMainTabs: "TRS"));
 
+            var hiddenVm = AppShellViewModelTests.NewVm();
             var shell = new AppShell
             {
                 WindowStateStore = null,
                 LayoutStateStore = store,
-                DataContext = AppShellViewModelTests.NewVm(),
+                DataContext = hiddenVm,
+                TestViewRegistry = TestViewCatalog.Build(hiddenVm),
             };
 
             try
@@ -333,6 +336,10 @@ public sealed class AppShellDockShellTests
             xcpVm: xcpVm, hilVm: hilVm, hilPanelStateStore: hilPanelStateStore);
         var hub = new PeakCan.Host.App.Services.Trace.TraceInstanceHub();
         hub.Register(shellVm.TraceViewModel);
+        var aiVm = withAiView ? AppShellViewModelTests.NewAiConversationVm() : null;
+        var traceFactory = new PeakCan.Host.App.Services.Trace.TraceInstanceFactory(
+            new PeakCan.Host.Analysis.Dbc.DbcService(NullLogger<PeakCan.Host.Analysis.Dbc.DbcService>.Instance),
+            secOcJoiner: null, hub, shellVm.TraceViewModel);
         return new AppShell
         {
             WindowStateStore = null,
@@ -341,12 +348,9 @@ public sealed class AppShellDockShellTests
             TraceInstanceHub = hub,
             // 4e-2：默认不注入（既有测试的目录是 15 项，断言依赖它）。
             // 需要验证 Hidden 恢复语义的用例显式传 true。
-            AiConversationViewModel = withAiView
-                ? AppShellViewModelTests.NewAiConversationVm()
-                : null,
-            TraceInstanceFactory = new PeakCan.Host.App.Services.Trace.TraceInstanceFactory(
-                new PeakCan.Host.Analysis.Dbc.DbcService(NullLogger<PeakCan.Host.Analysis.Dbc.DbcService>.Instance),
-                secOcJoiner: null, hub, shellVm.TraceViewModel),
+            AiConversationViewModel = aiVm,
+            TraceInstanceFactory = traceFactory,
+            TestViewRegistry = TestViewCatalog.Build(shellVm, traceFactory, aiVm),
             // 4e-4：离线报告源生命周期测试需要壳与目录拿到同一个 LogAnalysis。
             UdsLogAnalysis = udsLogAnalysis,
             WorkspaceRuntime = workspaceRuntime,

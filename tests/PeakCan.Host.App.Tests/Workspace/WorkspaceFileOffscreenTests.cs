@@ -300,12 +300,14 @@ public sealed class WorkspaceFileOffscreenTests
         var recent = new WorkspaceRecentStore(paths.Recent);
         var prompt = Substitute.For<IMessageBoxPrompt>();
         prompt.Confirm(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<Window?>()).Returns(true);
+        var shellVm = vm ?? AppShellViewModelTests.NewVm(
+            // 生产目录只有注入 LogAnalysis 才能构造 uds.logAnalysis 视图；
+            // 默认骨架保存后重开会物化全部可见条目，测试 VM 必须同生产形状。
+            udsVm: AppShellViewModelTests.NewUdsVmWithLogAnalysisForTests());
         var shell = new AppShell
         {
-            DataContext = vm ?? AppShellViewModelTests.NewVm(
-                // 生产目录只有注入 LogAnalysis 才能构造 uds.logAnalysis 视图；
-                // 默认骨架保存后重开会物化全部可见条目，测试 VM 必须同生产形状。
-                udsVm: AppShellViewModelTests.NewUdsVmWithLogAnalysisForTests()),
+            DataContext = shellVm,
+            TestViewRegistry = TestViewCatalog.Build(shellVm),
             WorkspaceRuntime = new WorkspaceRuntimeServices(
                 store, paths, recent, new WorkspaceViewStateCodecRegistry(),
                 coordinatorLogger ?? NullLogger<WorkspaceCoordinator>.Instance,

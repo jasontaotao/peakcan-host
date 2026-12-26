@@ -142,6 +142,22 @@ public sealed class UdsLogHandoffTests
     }
 
     [Fact]
+    public async Task Handoff_Carries_SourceRevision_FromProvider()
+    {
+        var (vm, ai, _) = NewVm(PositiveTransaction());
+        vm.FilePath = "fake.asc";
+        await vm.AnalyzeAsync();
+        var reportId = vm.Report!.SourceId;
+        vm.SourceRevisionProvider = id => id == reportId ? 5 : 0;
+        vm.SelectedTransaction = vm.Report.Transactions[0];
+
+        vm.InterpretSelectedCommand.Execute(null);
+
+        var evidence = ai.PendingHandoffForTest!;
+        evidence.Anchor!.SourceRevision.Should().Be(5);
+    }
+
+    [Fact]
     public async Task A_Transaction_Without_A_Response_Has_No_Anchor()
     {
         var (vm, ai, _) = NewVm(OpenRequestOnly());

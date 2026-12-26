@@ -5,6 +5,7 @@ using CommunityToolkit.Mvvm.Input;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using PeakCan.Host.App.Services;
+using PeakCan.Host.Core.Resources;
 using PeakCan.HIL.Core;
 using PeakCan.HIL.Core.Dbc;
 
@@ -46,6 +47,7 @@ public sealed partial class DbcViewModel : ObservableObject, IHostedService, IDi
 {
     private readonly DbcService _svc;
     private readonly SignalViewModel _signals;
+    private readonly IProjectResources? _resources;
     private readonly ILogger<DbcViewModel> _logger;
     private readonly IFileDialogService _fileDialog;
     private readonly IShellLauncher _shell;
@@ -123,11 +125,13 @@ public sealed partial class DbcViewModel : ObservableObject, IHostedService, IDi
                         Func<string>? logDirectoryProvider = null,
                         LiveFrameSlot? liveSlot = null,
                         IConnectedChannelsSource? connectedChannels = null,
-                        IChannelLabelResolver? channelLabels = null)
+                        IChannelLabelResolver? channelLabels = null,
+                        IProjectResources? resources = null)
     {
         _svc = svc ?? throw new ArgumentNullException(nameof(svc));
         _signals = signals ?? throw new ArgumentNullException(nameof(signals));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        _resources = resources;
         // v0.7.0: optional file dialog service. When null, OpenAsync
         // falls back to the legacy WPF OpenFileDialog path (backwards
         // compatible with existing tests that don't inject one).

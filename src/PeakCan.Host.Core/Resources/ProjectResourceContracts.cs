@@ -22,7 +22,7 @@ public enum ResourceState
 }
 
 /// <summary>
-/// 运行时资源引用。<see cref="PersistedKind"/> 保留工作区 JSON 原始 kind（如 Asc/Blf），
+/// 运行时资源引用。<see cref="PersistedKind"/> 保留工作区 JSON 原始 kind（规范小写如 asc/blf），
 /// 不由运行时聚合 Kind 反推。
 /// </summary>
 public sealed record ProjectResourceRef(
@@ -60,4 +60,10 @@ public interface IProjectResourceTransaction : IDisposable
     void UpdateState(string id, ResourceState state);
 
     void Commit();
+
+    /// <summary>
+    /// 撤销最近一次 <see cref="Commit"/>：把台账恢复为提交前状态（新增的移除、覆盖的还原）。
+    /// 仅用于工作区恢复提交后 swap 失败等需要补偿的场景；未提交或已回滚时调用抛异常。
+    /// </summary>
+    void Rollback();
 }

@@ -1,6 +1,9 @@
+using System.IO;
 using FluentAssertions;
 using PeakCan.Host.App.Services;
 using PeakCan.Host.App.ViewModels.Uds;
+using PeakCan.Host.App.Workspace.Recovery;
+using PeakCan.Host.Core.Resources;
 using PeakCan.HIL.Core.Uds.Odx;
 
 namespace PeakCan.Host.App.Tests.ViewModels.Uds;
@@ -20,6 +23,30 @@ public class OdxImportViewModelTests
         // Assert — busy rose during and cleared; status set.
         vm.IsBusy.Should().BeFalse();
         vm.LastStatus.Should().NotBeNullOrEmpty();
+    }
+
+    [Fact]
+    public async Task ImportAsync_Success_RegistersOdxResource()
+    {
+        var resources = new ProjectResources();
+        var path = Path.Combine(Path.GetTempPath(), $"odx-{Guid.NewGuid():N}.odx");
+        File.WriteAllText(path, "odx");
+        try
+        {
+            var vm = new OdxImportViewModel(new StubOdxImportService(), resources: resources);
+
+            await vm.ImportAsync(path);
+
+            var resource = resources.All.Should()
+                .ContainSingle(r => r.Kind == ResourceKind.Odx).Subject;
+            resource.Path.Should().Be(path);
+            resource.PersistedKind.Should().Be("odx");
+            resource.Fingerprint.Should().NotBeNullOrWhiteSpace();
+        }
+        finally
+        {
+            File.Delete(path);
+        }
     }
 
     [Fact]

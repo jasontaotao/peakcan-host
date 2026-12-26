@@ -54,7 +54,10 @@ public sealed class TraceSelectionPublisher : IDisposable
             entry.Timestamp.TotalMicroseconds,
             _viewInstanceId,
             FrameIdRaw: entry.Id.Raw,
-            FrameIsExtended: entry.Id.Format == PeakCan.HIL.Core.FrameFormat.Extended);
+            FrameIsExtended: entry.Id.Format == PeakCan.HIL.Core.FrameFormat.Extended)
+        {
+            SourceRevision = _sourceId.CurrentRevision,
+        };
         _context.PublishTraceEvidence(evidence);
         // 只有真正写入 context 的那次发布才算「我发布的」：定位器抑制期间的
         // 回环发布不能覆盖所有权，否则之后清空会拿一个 context 从未持有的实例去比。

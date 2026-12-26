@@ -119,7 +119,15 @@ public partial class AppHostBuilder
             new PeakCan.Host.App.Services.Trace.TraceSessionRegistry(
                 sp.GetRequiredService<PeakCan.Host.App.Services.Trace.ITracePalette>(),
                 sp.GetRequiredService<ILoggerFactory>(),
-                sp.GetRequiredService<ReplayOptions>()));
+                sp.GetRequiredService<ReplayOptions>(),
+                secOcVerdicts: sp.GetService<
+                    PeakCan.Host.Infrastructure.Channel.SecOc.SecOcVerdictTable>(),
+                dataSources: sp.GetRequiredService<
+                    PeakCan.Host.Core.DataSources.IDataSourceRegistry>(),
+                resources: sp.GetRequiredService<
+                    PeakCan.Host.Core.Resources.IProjectResources>(),
+                hasher: sp.GetRequiredService<
+                    PeakCan.Host.Core.Services.IAscContentHasher>()));
         services.AddSingleton<PeakCan.Host.App.Services.Trace.ITraceSessionRegistry>(sp =>
             sp.GetRequiredService<PeakCan.Host.App.Services.Trace.TraceSessionRegistry>());
         // Task 6 (工作区 staged 恢复): 隔离 staging registry 的工厂。每次调用都

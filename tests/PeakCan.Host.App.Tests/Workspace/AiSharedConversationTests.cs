@@ -48,7 +48,7 @@ public class AiSharedConversationTests
     }
 
     private static WorkspaceViewRegistry BuildRegistry(AiConversationViewModel aiVm)
-        => WorkspaceViewCatalog.Build(
+        => TestViewCatalog.Build(
             AppShellViewModelTests.NewVm(xcpVm: new XcpViewModel()), aiVm: aiVm);
 
     [Fact]

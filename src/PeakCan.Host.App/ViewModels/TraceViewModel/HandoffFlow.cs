@@ -18,6 +18,7 @@ public sealed partial class TraceViewModel
 {
     private AiConversationViewModel? _ai;
     private Func<string>? _currentSourceId;
+    private Func<long>? _currentSourceRevision;
     private string _viewInstanceId = "trace";
     private IViewPresenter? _presenter;
 
@@ -34,12 +35,14 @@ public sealed partial class TraceViewModel
         AiConversationViewModel ai,
         Func<string> currentSourceId,
         string viewInstanceId,
-        IViewPresenter presenter)
+        IViewPresenter presenter,
+        Func<long>? currentSourceRevision = null)
     {
         _ai = ai ?? throw new ArgumentNullException(nameof(ai));
         _currentSourceId = currentSourceId ?? throw new ArgumentNullException(nameof(currentSourceId));
         _viewInstanceId = viewInstanceId ?? throw new ArgumentNullException(nameof(viewInstanceId));
         _presenter = presenter ?? throw new ArgumentNullException(nameof(presenter));
+        _currentSourceRevision = currentSourceRevision;
         AnalyzeSelectedFrameInAiCommand.NotifyCanExecuteChanged();
     }
 
@@ -82,6 +85,7 @@ public sealed partial class TraceViewModel
             messageName,
             SignalName: null);
 
+        var sourceRevision = _currentSourceRevision?.Invoke() ?? 0;
         var evidence = HandoffCoordinator.CreateEvidence(
             HandoffOrigin.Trace,
             sourceId,
@@ -96,7 +100,11 @@ public sealed partial class TraceViewModel
                 sourceId, entry.Channel.Handle, entry.Timestamp.TotalMicroseconds,
                 ViewInstanceId: _viewInstanceId,
                 FrameIdRaw: entry.Id.Raw,
-                FrameIsExtended: entry.Id.Format == FrameFormat.Extended));
+                FrameIsExtended: entry.Id.Format == FrameFormat.Extended)
+            {
+                SourceRevision = sourceRevision,
+            },
+            sourceRevision: sourceRevision);
 
         // 可见落点：ai 视图默认 Hidden，只预填用户看不到（子 spec §4.1.1）。
         // 激活失败由壳写状态栏；证据已构造，用户手动打开 ai 后仍能看到预填。

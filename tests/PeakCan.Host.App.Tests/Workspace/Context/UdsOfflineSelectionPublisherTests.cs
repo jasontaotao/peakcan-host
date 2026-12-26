@@ -86,12 +86,27 @@ public sealed class UdsOfflineSelectionPublisherTests
     }
 
     private static (WorkspaceContext Context, UdsOfflineSelectionPublisher Publisher,
-        RecordingLogger<UdsOfflineSelectionPublisher> Logger) Rig(UdsLogAnalysisViewModel vm)
+        RecordingLogger<UdsOfflineSelectionPublisher> Logger) Rig(
+        UdsLogAnalysisViewModel vm, Func<string, long>? sourceRevisionProvider = null)
     {
         var context = new WorkspaceContext();
         var logger = new RecordingLogger<UdsOfflineSelectionPublisher>();
-        var publisher = new UdsOfflineSelectionPublisher(context, vm, logger);
+        var publisher = new UdsOfflineSelectionPublisher(
+            context, vm, logger, sourceRevisionProvider);
         return (context, publisher, logger);
+    }
+
+    [Fact]
+    public async Task Publish_SelectedTransaction_StampsProvidedSourceRevision()
+    {
+        var vm = await AnalyzedAsync();
+        var reportId = vm.Report!.SourceId;
+        var (context, publisher, _) = Rig(vm, id => id == reportId ? 4 : 0);
+
+        vm.SelectedTransaction = vm.Report.Transactions[0];
+
+        context.SelectedEvidence!.SourceRevision.Should().Be(4);
+        publisher.Dispose();
     }
 
     [Fact]

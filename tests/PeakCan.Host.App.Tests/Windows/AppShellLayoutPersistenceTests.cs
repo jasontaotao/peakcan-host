@@ -1,3 +1,4 @@
+using PeakCan.Host.App.Workspace.Registry;
 using System;
 using System.IO;
 using System.Threading;
@@ -203,11 +204,13 @@ public class AppShellLayoutPersistenceTests
         // 触发 OnClosing → SaveLayout → store.Set(...)（右栏宽 + 主右 tab）。
         RunSta(() =>
         {
+            var shellVm = NewVm();
             var shell = new AppShell
             {
                 WindowStateStore = null,
                 LayoutStateStore = store,
-                DataContext = NewVm(),
+                DataContext = shellVm,
+                TestViewRegistry = TestViewCatalog.Build(shellVm),
             };
             Application.Current!.MainWindow = shell;
             shell.Show();
@@ -227,11 +230,13 @@ public class AppShellLayoutPersistenceTests
         // RestoreLayout（在 ShowTrace 之后执行）把右栏宽 + 主/右 tab 全部恢复。
         RunSta(() =>
         {
+            var shellVm = NewVm();
             var shell = new AppShell
             {
                 WindowStateStore = null,
                 LayoutStateStore = store,
-                DataContext = NewVm(),
+                DataContext = shellVm,
+                TestViewRegistry = TestViewCatalog.Build(shellVm),
             };
             Application.Current!.MainWindow = shell;
             shell.Show();

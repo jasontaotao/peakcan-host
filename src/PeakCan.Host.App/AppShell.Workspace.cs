@@ -282,10 +282,9 @@ public partial class AppShell
     /// <summary>骨架整体替换后重挂标题/脏标记/激活订阅，并清掉指向旧树的运行时槽位。</summary>
     private void RewireDockSkeleton()
     {
-        _skeletonSlots.Clear();
-        _restoredActiveAnchorIds.Clear();
-        if (DataContext is AppShellViewModel vm && _dockModel is not null)
-            WireDockSkeleton(vm);
+        DockLayout.ClearRuntimeSlots();
+        if (DataContext is AppShellViewModel vm && DockLayout.HasModel)
+            _tabStateBinder?.WireDockSkeleton(vm);
     }
 
     /// <summary>
@@ -302,7 +301,7 @@ public partial class AppShell
 
         return new LegacyImportContext(
             _viewRegistry!,
-            DockTotalWidth(),
+            DockLayout.DockTotalWidth(),
             mainKeyToType,
             shell.MainTabs.Select(t => t.ViewTypeId).ToList(),
             shell.RightTabs.Select(t => t.ViewTypeId).ToList());
@@ -531,7 +530,7 @@ public partial class AppShell
         public WorkspaceLayoutApplyResult ApplyLayout(WorkspaceDockTree layout)
         {
             var result = _shell.DockHost!.ApplyLayout(layout);
-            _shell._dockModel = WorkspaceDockTreeFactory.ToDockModel(layout);
+            _shell.DockLayout.Model = WorkspaceDockTreeFactory.ToDockModel(layout);
             _shell.RewireDockSkeleton();
             return result;
         }
@@ -540,7 +539,7 @@ public partial class AppShell
         {
             var layout = WorkspaceDockLayoutBuilder.BuildWorkspaceTree(_shell._viewRegistry!);
             _shell.DockHost!.ApplyLayout(layout);
-            _shell._dockModel = WorkspaceDockTreeFactory.ToDockModel(layout);
+            _shell.DockLayout.Model = WorkspaceDockTreeFactory.ToDockModel(layout);
             _shell.RewireDockSkeleton();
         }
 
@@ -641,7 +640,7 @@ public partial class AppShell
             // 并拒绝已有附件）。重建结果必须对真实停靠树可观察。
             var warnings = ((AvalonDockWorkspaceHost)_shell.DockHost!)
                 .RebuildLayoutWithWarnings(layout);
-            _shell._dockModel = WorkspaceDockTreeFactory.ToDockModel(layout);
+            _shell.DockLayout.Model = WorkspaceDockTreeFactory.ToDockModel(layout);
             _shell.RewireDockSkeleton();
             return warnings;
         }

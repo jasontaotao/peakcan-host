@@ -20,6 +20,7 @@ using PeakCan.Host.App.Services.HilPreflight;
 using PeakCan.Host.App.Services.HilPanel;
 using PeakCan.Host.App.Services.HilHistory;
 using PeakCan.Host.Core.HIL;
+using PeakCan.Host.Core.Resources;
 
 namespace PeakCan.Host.App.ViewModels;
 
@@ -35,6 +36,8 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
     /// 故与刷写共用的互斥由这只 App 层门禁提供。生产 DI 注入与 FlashPanelViewModel 相同的单例。
     /// </summary>
     private readonly DiagnosticOperationGate _operationGate;
+    private readonly IProjectResources? _resources;
+    private string? _lastSuiteResourceId;
 
     private CancellationTokenSource? _runCts;
     private readonly ITrialRunService? _trialRunService;
@@ -284,7 +287,8 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
         ITrialRunService? trialRunService = null,
         SuitePreflightService? preflightService = null,
         HilRunHistoryStore? runHistoryStore = null,
-        DiagnosticOperationGate? operationGate = null)
+        DiagnosticOperationGate? operationGate = null,
+        IProjectResources? resources = null)
     {
         _runner = runner;
         FilteredCases = CollectionViewSource.GetDefaultView(AvailableCases);
@@ -294,6 +298,7 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
         _analysisService = analysisService;
         _reportService = reportService;
         _operationGate = operationGate ?? new DiagnosticOperationGate();
+        _resources = resources;
         _connectedChannels = connectedChannels ??
             (connectedChannelsSource is null ? null : () => connectedChannelsSource.Current);
         _trialRunService = trialRunService;
@@ -423,6 +428,7 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
                 selection.IsSelectedChanged += (_, _) => RunCommand.NotifyCanExecuteChanged();
                 AvailableCases.Add(selection);
             }
+            RegisterSuiteResource(suitePath);
         }
         catch (Exception ex)
         {
@@ -438,6 +444,48 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
             NotifyCaseEmptyState();
             RunCommand.NotifyCanExecuteChanged();
         }
+    }
+
+    /// <summary>套件解析成功后登记工程资源（路径 + 文件元数据指纹）；换套件时卸载旧资源。</summary>
+    private void RegisterSuiteResource(string suitePath)
+    {
+        if (_resources is null || string.IsNullOrWhiteSpace(suitePath)) return;
+
+        string id;
+        try
+        {
+            id = "testsuite:" + Path.GetFullPath(suitePath);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException
+            or PathTooLongException)
+        {
+            id = "testsuite:" + suitePath;
+        }
+
+        var fingerprint = "";
+        try
+        {
+            var info = new FileInfo(suitePath);
+            if (info.Exists)
+                fingerprint = $"file:{info.Length}:{info.LastWriteTimeUtc.Ticks}";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
+            or NotSupportedException or ArgumentException)
+        {
+            // 文件不可读时保留空指纹，不伪造。
+        }
+
+        using var transaction = _resources.BeginTransaction();
+        transaction.Stage(ResourceKind.TestSuite, id, suitePath, fingerprint, persistedKind: "testsuite");
+        transaction.Commit();
+
+        if (_lastSuiteResourceId is { } previous
+            && !string.Equals(previous, id, StringComparison.Ordinal))
+        {
+            _resources.Unregister(previous);
+        }
+
+        _lastSuiteResourceId = id;
     }
 
     /// <summary>

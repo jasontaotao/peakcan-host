@@ -4,8 +4,12 @@ using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 using PeakCan.Host.App.Services.Trace;
 using PeakCan.Host.App.ViewModels;
+using PeakCan.Host.App.Workspace.Context;
+using PeakCan.Host.App.Workspace.Recovery;
 using PeakCan.HIL.Core;
+using PeakCan.Host.Core.DataSources;
 using PeakCan.Host.Core.Replay;
+using PeakCan.Host.Core.Resources;
 using PeakCan.Host.Core.Services;
 using Xunit;
 
@@ -59,7 +63,9 @@ public class ReplayViewModelTests : IDisposable
         IAscContentHasher? hasher = null,
         IAscLocator? ascLocator = null,
         TraceSessionLibrary? library = null,
-        RecentSessionsService? recentSessions = null)
+        RecentSessionsService? recentSessions = null,
+        IDataSourceRegistry? dataSources = null,
+        IProjectResources? resources = null)
     {
         hasher ??= Substitute.For<IAscContentHasher>();
         ascLocator ??= Substitute.For<IAscLocator>();
@@ -69,7 +75,9 @@ public class ReplayViewModelTests : IDisposable
         recentSessions ??= new RecentSessionsService(
             NullLogger<RecentSessionsService>.Instance,
             Path.Combine(Path.GetTempPath(), $"recent-replay-{Guid.NewGuid():N}.json"));
-        return new ReplayViewModel(svc, dlg, hasher, ascLocator, library, recentSessions);
+        return new ReplayViewModel(
+            svc, dlg, hasher, ascLocator, library, recentSessions,
+            dataSources: dataSources, resources: resources);
     }
 
     public void Dispose()
@@ -101,6 +109,134 @@ public class ReplayViewModelTests : IDisposable
         _sut.IsLoaded.Should().BeTrue();
         _sut.CurrentTimestamp.Should().Be(0.0);
         await _service.Received(1).LoadAsync("/tmp/test.asc", Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public void CommitStaged_UsesWorkspaceResourceIdOverride()
+    {
+        var dataSources = new DataSourceRegistry();
+        var resources = new ProjectResources();
+        using var vm = NewVm(
+            _service, _fileDialog, _hasher, _ascLocator, _library, _recentSessions,
+            dataSources, resources);
+        using var staging = new ReplayStaging(
+            _service, new TraceSessionBundleDto(), "/tmp/restore.asc");
+
+        vm.CommitStaged(staging, resourceId: "r1");
+
+        var source = dataSources.Active.Should()
+            .ContainSingle(r => r.Key.SourceId == "replay").Subject;
+        source.ResourceId.Should().Be("r1");
+        resources.All.Should().BeEmpty("恢复资源由宿主事务登记，VM 不重复登记");
+    }
+
+    [Fact]
+    public async Task OpenAsync_AfterSuccess_ThenFailure_InvalidatesPublishedSource()
+    {
+        var dataSources = new DataSourceRegistry();
+        var resources = new ProjectResources();
+        var path = Path.Combine(Path.GetTempPath(), $"replay-{Guid.NewGuid():N}.asc");
+        await File.WriteAllTextAsync(path, "sample");
+        _hasher.ComputeAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns("abc123");
+        _fileDialog.ShowOpenDialog(Arg.Any<string>()).Returns(path);
+        _service.LoadAsync(path, Arg.Any<CancellationToken>()).Returns(Task.CompletedTask);
+        using var vm = NewVm(
+            _service, _fileDialog, _hasher, _ascLocator, _library, _recentSessions,
+            dataSources, resources);
+        try
+        {
+            await vm.OpenCommand.ExecuteAsync(null);
+            dataSources.Active.Should().Contain(r => r.Kind == DataSourceKind.Replay);
+
+            _fileDialog.ShowOpenDialog(Arg.Any<string>()).Returns("/tmp/bad.asc");
+            _service.LoadAsync("/tmp/bad.asc", Arg.Any<CancellationToken>())
+                .Returns(_ => throw new ReplayFormatException("bad"));
+
+            await vm.OpenCommand.ExecuteAsync(null);
+
+            vm.IsLoaded.Should().BeFalse();
+            vm.CurrentSourceRevision.Should().Be(0);
+            dataSources.Active.Should().NotContain(r => r.Kind == DataSourceKind.Replay,
+                "失败后 VM 报未加载，已发布的来源版本不得继续有效");
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    /// <summary>
+    /// Phase 2B：打开回放文件时登记工程资源（含指纹）并把来源版本发布到注册表，
+    /// 证据与 Handoff 才能带 SourceRevision。
+    /// </summary>
+    [Fact]
+    public async Task OpenAsync_RegistersResourceAndPublishesReplaySource()
+    {
+        var dataSources = new DataSourceRegistry();
+        var resources = new ProjectResources();
+        var path = Path.Combine(Path.GetTempPath(), $"replay-{Guid.NewGuid():N}.asc");
+        await File.WriteAllTextAsync(path, "sample");
+        _hasher.ComputeAsync(path, Arg.Any<CancellationToken>()).Returns("abc123");
+        _fileDialog.ShowOpenDialog(Arg.Any<string>()).Returns(path);
+        _service.LoadAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(Task.CompletedTask);
+        using var vm = NewVm(
+            _service, _fileDialog, _hasher, _ascLocator, _library, _recentSessions,
+            dataSources, resources);
+
+        try
+        {
+            await vm.OpenCommand.ExecuteAsync(null);
+
+            var resource = resources.All.Should()
+                .ContainSingle(r => r.Kind == ResourceKind.Log).Subject;
+            resource.Path.Should().Be(path);
+            resource.Fingerprint.Should().Be("sha256:abc123");
+            resource.PersistedKind.Should().Be("asc");
+
+            var source = dataSources.Active.Should()
+                .ContainSingle(r => r.Kind == DataSourceKind.Replay).Subject;
+            source.ResourceId.Should().Be(resource.Id);
+            source.Key.SourceId.Should().Be("replay");
+            vm.CurrentSourceRevision.Should().Be(source.Key.Revision);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public async Task OpenAsync_SamePathTwice_AdvancesRevisionAndKeepsSingleResource()
+    {
+        var dataSources = new DataSourceRegistry();
+        var resources = new ProjectResources();
+        var path = Path.Combine(Path.GetTempPath(), $"replay-{Guid.NewGuid():N}.asc");
+        await File.WriteAllTextAsync(path, "sample");
+        _hasher.ComputeAsync(path, Arg.Any<CancellationToken>()).Returns("abc123");
+        _fileDialog.ShowOpenDialog(Arg.Any<string>()).Returns(path);
+        _service.LoadAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(Task.CompletedTask);
+        using var vm = NewVm(
+            _service, _fileDialog, _hasher, _ascLocator, _library, _recentSessions,
+            dataSources, resources);
+
+        try
+        {
+            await vm.OpenCommand.ExecuteAsync(null);
+            var firstKey = new DataSourceKey("replay", vm.CurrentSourceRevision);
+
+            await vm.OpenCommand.ExecuteAsync(null);
+
+            vm.CurrentSourceRevision.Should().Be(firstKey.Revision + 1);
+            dataSources.IsCurrent(firstKey).Should().BeFalse("重载后旧证据版本必须失效");
+            resources.All.Should().ContainSingle(r => r.Kind == ResourceKind.Log,
+                "同路径重载更新同一资源条目，不产生重复资源");
+        }
+        finally
+        {
+            File.Delete(path);
+        }
     }
 
     /// <summary>
@@ -835,6 +971,56 @@ public class ReplayViewModelTests : IDisposable
     }
 
     // ---------- v3.7.0 MINOR Chunk 1: T10 edge cases ----------
+
+    /// <summary>
+    /// 多源 bundle 部分失败时会话整体不加载成功：不能留下已发布的 Replay 来源版本
+    /// 或资源台账条目，否则 VM 报未加载而注册表认为来源当前有效。
+    /// </summary>
+    [Fact]
+    public async Task OpenSessionAsync_PartialFailure_LeavesNoReplaySourceOrResource()
+    {
+        var dataSources = new DataSourceRegistry();
+        var resources = new ProjectResources();
+        var goodAsc = Path.Combine(Path.GetTempPath(), $"good-{Guid.NewGuid():N}.asc");
+        var missingAsc = Path.Combine(Path.GetTempPath(), $"missing-{Guid.NewGuid():N}.asc");
+        File.WriteAllText(goodAsc, "x");
+        try
+        {
+            var snapshot = new TraceSessionBundleDto
+            {
+                Version = 1,
+                Schema = TraceSessionLibrary.CurrentSchema,
+                SavedAt = DateTimeOffset.UtcNow,
+                Sources = new List<BundleSourceDto>
+                {
+                    new() { SourceId = "s1", DisplayName = "good", Path = goodAsc, ContentHash = "" },
+                    new() { SourceId = "s2", DisplayName = "missing", Path = missingAsc, ContentHash = "" },
+                },
+                Playback = new BundlePlaybackDto(),
+                Viewports = new List<BundleViewportDto>(),
+            };
+            var bundlePath = Path.Combine(Path.GetTempPath(), $"partial-{Guid.NewGuid():N}.tmtrace");
+            _library.Save(snapshot, bundlePath);
+            _service.LoadAsync(goodAsc, Arg.Any<CancellationToken>()).Returns(Task.CompletedTask);
+            _service.LoadAsync(missingAsc, Arg.Any<CancellationToken>())
+                .Returns(_ => throw new FileNotFoundException("missing", missingAsc));
+            using var vm = NewVm(
+                _service, _fileDialog, _hasher, _ascLocator, _library, _recentSessions,
+                dataSources, resources);
+
+            var missing = await vm.OpenSessionAsync(bundlePath);
+
+            missing.Should().ContainSingle().Which.Should().Be(missingAsc);
+            vm.IsLoaded.Should().BeFalse();
+            vm.CurrentSourceRevision.Should().Be(0);
+            dataSources.Active.Should().NotContain(r => r.Kind == DataSourceKind.Replay);
+            resources.All.Should().BeEmpty("失败会话不得遗留资源");
+        }
+        finally
+        {
+            File.Delete(goodAsc);
+        }
+    }
 
     /// <summary>
     /// v3.7.0 MINOR Chunk 1 T10: when a bundle has no contentHash and

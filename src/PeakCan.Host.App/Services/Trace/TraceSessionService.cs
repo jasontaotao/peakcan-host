@@ -514,7 +514,7 @@ public sealed partial class TraceSessionService : ObservableObject, ITraceSessio
         LastCommitRollbackDisposedForTest = 0;
         try
         {
-            old = _registry.ReplaceAll(entries);
+            old = _registry.ReplaceAll(entries, staging.ResourceIdByRuntimeSourceId);
             _dbcService.AdoptForWorkspace(staging.Dbc.Current);
             AfterCommitSourcesForTest?.Invoke();   // 故障注入点：swap 后、状态提交前
 
@@ -627,6 +627,8 @@ public sealed class TraceSessionStaging : IDisposable
     /// <summary>raw 源的逐输入结果，顺序与 <c>StageSourcesAsync</c> 输入一一对应。</summary>
     internal List<TraceSourceStagingResult> RawSourceResults { get; } = [];
     internal string? MigratedMasterSourceId { get; set; }
+    /// <summary>工作区恢复来源：运行时 source id → 原工作区资源 id。</summary>
+    internal IReadOnlyDictionary<string, string>? ResourceIdByRuntimeSourceId { get; set; }
     internal List<WatchedSignalRow> WatchedSignals { get; init; } = [];
     internal List<WatchedSignalGroup> SignalGroups { get; init; } = [];
     internal List<XcpWatchRow> XcpWatch { get; init; } = [];

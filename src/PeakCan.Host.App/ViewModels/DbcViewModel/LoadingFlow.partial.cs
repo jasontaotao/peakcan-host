@@ -1,6 +1,7 @@
 using System.IO;
 using CommunityToolkit.Mvvm.Input;
 using PeakCan.Host.App.Services;
+using PeakCan.Host.Core.Resources;
 using PeakCan.HIL.Core;
 using PeakCan.HIL.Core.Dbc;
 
@@ -134,6 +135,9 @@ public sealed partial class DbcViewModel
         // DispatcherExtensions.cs class doc-comment for the regression.
         ((Action)(() =>
         {
+            // 资源台账登记放到 UI 线程：Changed 订阅者可能在 UI 线程上，且
+            // LoadedPath fallback 与界面加载并发读写。
+            RegisterDocumentResource(doc);
             // 重载换文档：单槽里的旧帧不能点亮新文档同 ID 消息
             //（为将来“重载后按 Id+Name 恢复选中”留的正确性保障）。
             _liveSlot?.Clear();
@@ -161,6 +165,47 @@ public sealed partial class DbcViewModel
             // 成功即撤销错误条：留着会让用户以为还坏着。
             LoadError = null;
         })).RunOnUi();
+    }
+
+    /// <summary>
+    /// DBC 加载成功后在资源台账登记（含路径与指纹）。脚本侧直接调用 DbcService
+    /// 也会触发 OnLoaded，因此不依赖界面打开路径。
+    /// </summary>
+    private void RegisterDocumentResource(DbcDocument doc)
+    {
+        if (_resources is null) return;
+        var path = !string.IsNullOrWhiteSpace(doc.SourcePath)
+            ? doc.SourcePath
+            : !string.IsNullOrWhiteSpace(LoadedPath) ? LoadedPath : null;
+        if (string.IsNullOrWhiteSpace(path)) return;
+
+        string id;
+        try
+        {
+            id = "dbc:" + Path.GetFullPath(path);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException
+            or PathTooLongException)
+        {
+            id = "dbc:" + path;
+        }
+
+        var fingerprint = "";
+        try
+        {
+            var info = new FileInfo(path);
+            if (info.Exists)
+                fingerprint = $"file:{info.Length}:{info.LastWriteTimeUtc.Ticks}";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
+            or NotSupportedException or ArgumentException)
+        {
+            // 文件不可读时保留空指纹，不伪造。
+        }
+
+        using var transaction = _resources.BeginTransaction();
+        transaction.Stage(ResourceKind.Dbc, id, path, fingerprint, persistedKind: "dbc");
+        transaction.Commit();
     }
 
     private void OnLoadFailed(PeakCan.HIL.Core.Error error)

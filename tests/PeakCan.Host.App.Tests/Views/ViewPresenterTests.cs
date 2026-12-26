@@ -150,17 +150,20 @@ public sealed class ViewPresenterTests
         var store = new LayoutStateStore(
             NullLogger<LayoutStateStore>.Instance,
             Path.Combine(Path.GetTempPath(), $"presenter-{Guid.NewGuid():N}.json"));
+        var aiVm = AppShellViewModelTests.NewAiConversationVm();
+        var traceFactory = new PeakCan.Host.App.Services.Trace.TraceInstanceFactory(
+            new PeakCan.Host.Analysis.Dbc.DbcService(
+                NullLogger<PeakCan.Host.Analysis.Dbc.DbcService>.Instance),
+            secOcJoiner: null, hub, vm.TraceViewModel);
         return new AppShell
         {
             WindowStateStore = null,
             LayoutStateStore = store,
             DataContext = vm,
             TraceInstanceHub = hub,
-            AiConversationViewModel = AppShellViewModelTests.NewAiConversationVm(),
-            TraceInstanceFactory = new PeakCan.Host.App.Services.Trace.TraceInstanceFactory(
-                new PeakCan.Host.Analysis.Dbc.DbcService(
-                    NullLogger<PeakCan.Host.Analysis.Dbc.DbcService>.Instance),
-                secOcJoiner: null, hub, vm.TraceViewModel),
+            AiConversationViewModel = aiVm,
+            TraceInstanceFactory = traceFactory,
+            TestViewRegistry = TestViewCatalog.Build(vm, traceFactory, aiVm),
         };
     }
 

@@ -98,7 +98,7 @@ public sealed partial class ReplayViewModel
             if (path is null) return; // user cancelled
             await _service.LoadAsync(path).ConfigureAwait(true);
             LoadedFilePath = path;
-            PublishReplaySource(path);
+            await PublishReplaySourceAsync(path).ConfigureAwait(true);
             TotalDuration = _service.TotalDuration;
             ScrubberMaxValue = TotalDuration;
             CurrentTimestamp = 0.0;
@@ -126,6 +126,7 @@ public sealed partial class ReplayViewModel
             LoadedFilePath = null;
             TotalDuration = 0.0;
             ScrubberMaxValue = 0.0;
+            InvalidateReplaySource();
             // 失败时服务可能仍持有上一次的帧——热力条必须清空，避免误导。
             TimelineHeat.Clear();
         }
@@ -137,6 +138,7 @@ public sealed partial class ReplayViewModel
             LoadedFilePath = null;
             TotalDuration = 0.0;
             ScrubberMaxValue = 0.0;
+            InvalidateReplaySource();
             TimelineHeat.Clear();
         }
     }
@@ -166,6 +168,7 @@ public sealed partial class ReplayViewModel
         if (dto is null) return Array.Empty<string>();
 
         var missing = new List<string>();
+        string? publishedPath = null;
         // Each bundle is expected to be single-source. We iterate the
         // list defensively in case a hand-edited bundle (or a future
         // multi-source Replay tab) supplies > 1.
@@ -192,7 +195,7 @@ public sealed partial class ReplayViewModel
                 // Mirror the successful load into the bindable surface
                 // — same fields OpenAsync populates.
                 LoadedFilePath = loadPath;
-                PublishReplaySource(loadPath);
+                publishedPath = loadPath;
                 TotalDuration = _service.TotalDuration;
                 ScrubberMaxValue = TotalDuration;
                 IsLoaded = true;
@@ -232,8 +235,15 @@ public sealed partial class ReplayViewModel
             LoadedFilePath = null;
             TotalDuration = 0.0;
             ScrubberMaxValue = 0.0;
+            // 部分源失败时整个会话未加载成功：不得留下已发布的版本/资源。
+            InvalidateReplaySource();
         }
-        else if (dto.Playback is { } pb)
+        else if (publishedPath is not null)
+        {
+            await PublishReplaySourceAsync(publishedPath).ConfigureAwait(true);
+        }
+
+        if (missing.Count == 0 && dto.Playback is { } pb)
         {
             // v3.8.2 PATCH: CurrentTimestamp (playback cursor) used
             // to be restored inside the per-source loop above. When a
