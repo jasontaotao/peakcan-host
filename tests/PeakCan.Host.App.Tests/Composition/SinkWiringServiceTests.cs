@@ -87,6 +87,7 @@ public class SinkWiringServiceTests
                 ResponseId = 0x7E8
             },
             _ => { }));
+        builder.Services.AddSingleton(DiagnosticRouteFixture.Create(0x51));
         builder.Services.AddSingleton<PeakCan.Host.App.Composition.IsoTpSinkAdapter>();
         // Task 9: SinkWiringService now also wires the J1939TpSinkAdapter.
         // Real OFFLINE layer instance (J1939TpLayer is sealed like IsoTpLayer,
