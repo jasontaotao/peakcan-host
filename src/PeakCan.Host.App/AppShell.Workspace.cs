@@ -241,9 +241,9 @@ public partial class AppShell
             registry.SourcesChanged += OnTraceSourcesChanged;
         }
 
-        if (DataContext is AppShellViewModel liveVm)
+        if (DomainServices is { } domains)
         {
-            _dirtyReplayViewModel = liveVm.ReplayViewModel;
+            _dirtyReplayViewModel = domains.Replay;
             _dirtyReplayViewModel.PropertyChanged += OnReplayViewModelPropertyChanged;
         }
 
@@ -607,10 +607,11 @@ public partial class AppShell
         {
             if (_shell.DataContext is AppShellViewModel vm
                 && vm.HilPanelStateStore is { } hil
+                && _shell.DomainServices is { } domains
                 && _shell._viewController is { } vc
                 && vc.StateOf("hil") is ViewInstanceState.Visible or ViewInstanceState.Hidden)
             {
-                hil.Set(vm.HilPanel.CapturePanelState());
+                hil.Set(domains.Hil.CapturePanelState());
             }
 
             _shell.WindowStateStore?.Remove(WindowKey.MultiFrame);

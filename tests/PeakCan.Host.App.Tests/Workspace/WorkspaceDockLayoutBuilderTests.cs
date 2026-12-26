@@ -66,6 +66,7 @@ public sealed class WorkspaceDockLayoutBuilderTests
     public void Catalog_Factories_Return_The_Shells_Own_ViewModels()
     {
         var shell = AppShellViewModelTests.NewVm();
+        var domains = AppShellViewModelTests.DomainsOf(shell);
         var registry = TestViewCatalog.Build(shell);
         registry.TryGet("trace", out var trace).Should().BeTrue();
 
@@ -73,7 +74,7 @@ public sealed class WorkspaceDockLayoutBuilderTests
         // （与 ScriptViewTests 同先例）。
         var instance = RunStaWithViewResources(() => trace!.Factory("trace"));
 
-        instance.ViewModel.Should().BeSameAs(shell.TraceViewModel,
+        instance.ViewModel.Should().BeSameAs(domains.Trace,
             "目录工厂必须复用 AppShell 的 VM 单例，不得新建（§5.3 不得重建实例）");
     }
 

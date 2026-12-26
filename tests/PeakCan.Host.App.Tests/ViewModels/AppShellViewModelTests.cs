@@ -151,6 +151,24 @@ public class AppShellViewModelTests
         return new AiConversationViewModel(ctx, ctx, NullLogger<AiConversationViewModel>.Instance);
     }
 
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<
+        AppShellViewModel, ShellDomainViewModels> DomainMap = new();
+
+    /// <summary>
+    /// 取回 <see cref="NewVm"/> / <see cref="NewVmWithDomains"/> 创建 VM 时一并装配的
+    /// 领域 VM 集合。测试通过它访问与 VM 相同的领域实例（不再从 AppShellViewModel 透传投影）。
+    /// </summary>
+    internal static ShellDomainViewModels DomainsOf(AppShellViewModel vm)
+    {
+        if (!DomainMap.TryGetValue(vm, out var domains))
+        {
+            throw new InvalidOperationException(
+                "测试 VM 未注册领域服务：请用 AppShellViewModelTests.NewVm/NewVmWithDomains 创建");
+        }
+
+        return domains;
+    }
+
     internal static AppShellViewModel NewVm(
         PeakCan.Host.Core.IChannelProbe? probe = null,
         TraceViewModel? traceVm = null,
@@ -184,6 +202,28 @@ public class AppShellViewModelTests
         EcuScriptEditorViewModel? ecuEditorVm = null,
         PeakCan.Host.App.Services.HilPanel.HilPanelStateStore? hilPanelStateStore = null,
         ReplayViewModel? replayVm = null)
+        => NewVmWithDomains(
+            probe, traceVm, udsVm, recordVm, prompt, scriptVm, shellDialogs, xcpVm, benchVm,
+            traceViewerFactory, measurementCoordinator, dbcVm, hilVm, ecuEditorVm,
+            hilPanelStateStore, replayVm).Vm;
+
+    internal static (AppShellViewModel Vm, ShellDomainViewModels Domains) NewVmWithDomains(
+        PeakCan.Host.Core.IChannelProbe? probe = null,
+        TraceViewModel? traceVm = null,
+        UdsViewModel? udsVm = null,
+        RecordViewModel? recordVm = null,
+        PeakCan.Host.App.Services.Trace.IMessageBoxPrompt? prompt = null,
+        ScriptViewModel? scriptVm = null,
+        IFileDialogService? shellDialogs = null,
+        XcpViewModel? xcpVm = null,
+        BenchPanelViewModel? benchVm = null,
+        Func<TraceViewerViewModel>? traceViewerFactory = null,
+        PeakCan.Host.App.Services.Measurement.GlobalMeasurementCoordinator? measurementCoordinator = null,
+        DbcViewModel? dbcVm = null,
+        HilViewModel? hilVm = null,
+        EcuScriptEditorViewModel? ecuEditorVm = null,
+        PeakCan.Host.App.Services.HilPanel.HilPanelStateStore? hilPanelStateStore = null,
+        ReplayViewModel? replayVm = null)
     {
         // v3.6.0 MINOR T3: RecentSessionsService + IFileDialogService
         // added to AppShellViewModel ctor. Both have no on-disk side
@@ -196,31 +236,40 @@ public class AppShellViewModelTests
         var recentTemp = System.IO.Path.Combine(
             System.IO.Path.GetTempPath(),
             $"recent-{System.Guid.NewGuid():N}.json");
-        return new AppShellViewModel(
-            new ChannelRouter(),
-            NullLogger<AppShellViewModel>.Instance,
-            traceVm ?? new TraceViewModel(),
-            new SendService(NullLogger<SendService>.Instance),
-            probe ?? new FakeChannelProbe(),
-            new FakeChannelFactory(),
-            dbcVm ?? new DbcViewModel(new FakeDbcService(),
+        var trace = traceVm ?? new TraceViewModel();
+        var dbc = dbcVm ?? new DbcViewModel(new FakeDbcService(),
                              new SignalViewModel(),
-                             NullLogger<DbcViewModel>.Instance),
-            TestTransmit.CreateVm(),
-            new SignalViewModel(),
-            new StatsViewModel(),
-            scriptVm ?? new ScriptViewModel(NullLogger<ScriptViewModel>.Instance,
-                                new ScriptEngine(NullLogger<ScriptEngine>.Instance, null, null, null)),
-            udsVm ?? NewUdsVmForTests(),
-                // v3.50.1 PATCH-A: RecordViewModel arg restored.
-                recordVm ?? new RecordViewModel(new RecordService(NullLogger<RecordService>.Instance), NullLogger<RecordViewModel>.Instance),
-                replayVm ?? new ReplayViewModel(
+                             NullLogger<DbcViewModel>.Instance);
+        var transmit = TestTransmit.CreateVm();
+        var signal = new SignalViewModel();
+        var stats = new StatsViewModel();
+        var script = scriptVm ?? new ScriptViewModel(NullLogger<ScriptViewModel>.Instance,
+                                new ScriptEngine(NullLogger<ScriptEngine>.Instance, null, null, null));
+        var replay = replayVm ?? new ReplayViewModel(
                     Substitute.For<IReplayService>(),
                     Substitute.For<IFileDialogService>(),
                     Substitute.For<IAscContentHasher>(),
                     Substitute.For<IAscLocator>(),
                     new TraceSessionLibrary(Path.Combine(Path.GetTempPath(), $"tmtrace-{Guid.NewGuid():N}.tmtrace"), NullLogger<TraceSessionLibrary>.Instance),
-                    new RecentSessionsService(NullLogger<RecentSessionsService>.Instance, Path.Combine(Path.GetTempPath(), $"recent-{Guid.NewGuid():N}.json"))),
+                    new RecentSessionsService(NullLogger<RecentSessionsService>.Instance, Path.Combine(Path.GetTempPath(), $"recent-{Guid.NewGuid():N}.json")));
+        var hil = hilVm ?? new HilViewModel(Substitute.For<IHilRunnerService>(), NullLogger<HilViewModel>.Instance, Substitute.For<IFileDialogService>(), Substitute.For<IHilAnalysisService>(), Substitute.For<IHilReportService>());
+        var ecuEditor = ecuEditorVm ?? new EcuScriptEditorViewModel(Substitute.For<IFileDialogService>(), Substitute.For<IMessageBoxPrompt>(), NullLogger<EcuScriptEditorViewModel>.Instance);
+        var vm = new AppShellViewModel(
+            new ChannelRouter(),
+            NullLogger<AppShellViewModel>.Instance,
+            trace,
+            new SendService(NullLogger<SendService>.Instance),
+            probe ?? new FakeChannelProbe(),
+            new FakeChannelFactory(),
+            dbc,
+            transmit,
+            signal,
+            stats,
+            script,
+            udsVm ?? NewUdsVmForTests(),
+                // v3.50.1 PATCH-A: RecordViewModel arg restored.
+                recordVm ?? new RecordViewModel(new RecordService(NullLogger<RecordService>.Instance), NullLogger<RecordViewModel>.Instance),
+                replay,
                 Substitute.For<ITraceSessionService>(),
                 traceViewerFactory ?? (() => Substitute.For<TraceViewerViewModel>()),
                 new PeakCan.Host.App.Services.Trace.RecentSessionsService(
@@ -231,12 +280,17 @@ public class AppShellViewModelTests
                 // (the 2 missing-.asc call sites route through this).
                 prompt ?? Substitute.For<PeakCan.Host.App.Services.Trace.IMessageBoxPrompt>(),
                 // Phase 4: HilViewModel ctor arg
-                hilVm ?? new HilViewModel(Substitute.For<IHilRunnerService>(), NullLogger<HilViewModel>.Instance, Substitute.For<IFileDialogService>(), Substitute.For<IHilAnalysisService>(), Substitute.For<IHilReportService>()),
-                ecuEditorVm ?? new EcuScriptEditorViewModel(Substitute.For<IFileDialogService>(), Substitute.For<IMessageBoxPrompt>(), NullLogger<EcuScriptEditorViewModel>.Instance),
+                hil,
+                ecuEditor,
                 xcpViewModel: xcpVm,
                 benchPanelViewModel: benchVm,
                 hilPanelStateStore: hilPanelStateStore,
                 measurementCoordinator: measurementCoordinator);
+        var domains = new ShellDomainViewModels(
+            trace, dbc, replay, script, transmit, signal, stats, hil, ecuEditor, benchVm, xcpVm);
+        DomainMap.Remove(vm);
+        DomainMap.Add(vm, domains);
+        return (vm, domains);
     }
 
     /// <summary>
@@ -1998,7 +2052,7 @@ public class AppShellViewModelTests
         string? activated = null;
         shell.ViewActivatedForTest += id => activated = id;
 
-        shell.HilPanel.OpenEcuEditorCommand.Execute(null);
+        DomainsOf(shell).Hil.OpenEcuEditorCommand.Execute(null);
 
         activated.Should().Be("ecu.editor",
             "HIL 按钮与菜单必须汇合到同一个工作区视图入口");

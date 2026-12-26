@@ -1,3 +1,4 @@
+using PeakCan.Host.App.Tests.ViewModels;
 using PeakCan.Host.App.ViewModels;
 using PeakCan.Host.App.Views;
 using PeakCan.Host.App.Views.Bench;
@@ -19,13 +20,16 @@ internal static class TestViewCatalog
         // 单例 AI 对话 VM（子 spec §3.4）。可选参数：Build 有 21 处调用点，
         // 绝大多数测试不关心 AI。null 时不注册 ai 视图——目录少一项，
         // 只有生产组合根传非 null 时它才存在。
-        AiConversationViewModel? aiVm = null)
+        AiConversationViewModel? aiVm = null,
+        // 领域 VM 集合；省略时从测试夹具注册表取与 shell 同一批实例。
+        ShellDomainViewModels? domains = null)
     {
         ArgumentNullException.ThrowIfNull(shell);
         var registry = new WorkspaceViewRegistry();
+        var domainVms = domains ?? AppShellViewModelTests.DomainsOf(shell);
         // 2c：多实例 Trace 的工厂由组合根注入；不注入时退回只服务主实例的退化工厂
         // （既有调用点 TestViewCatalog.Build(shell) 因此无需改动）。
-        var trace = traceFactory ?? Services.Trace.TraceInstanceFactory.PrimaryOnly(shell.TraceViewModel);
+        var trace = traceFactory ?? Services.Trace.TraceInstanceFactory.PrimaryOnly(domainVms.Trace);
 
         // ---- 主区域（左列）。顺序即默认 Tab 顺序，也是 Ctrl+1..5 的目标。----
         registry.Register(new ViewDescriptor(
@@ -47,7 +51,7 @@ internal static class TestViewCatalog
             "dbc", "DBC", WorkspaceDockLayoutBuilder.MainCategory,
             ViewCapability.Offline | ViewCapability.ReadOnly,
             ViewInstancePolicy.Single, DefaultPlacement.Docked,
-            _ => new ViewInstance(new DbcView { DataContext = shell.DbcViewModel }, shell.DbcViewModel),
+            _ => new ViewInstance(new DbcView { DataContext = domainVms.Dbc }, domainVms.Dbc),
             MenuOrder: 20,
             MenuGroup: "离线分析",
             ShortcutText: "Ctrl+2"));
@@ -57,7 +61,7 @@ internal static class TestViewCatalog
             // 子 spec §5：Replay 回放会驱动总线（写），能力位必须允许 Write。
             ViewCapability.Offline | ViewCapability.Write,
             ViewInstancePolicy.Single, DefaultPlacement.Docked,
-            _ => new ViewInstance(new ReplayView { DataContext = shell.ReplayViewModel }, shell.ReplayViewModel),
+            _ => new ViewInstance(new ReplayView { DataContext = domainVms.Replay }, domainVms.Replay),
             MenuOrder: 30,
             MenuGroup: "发送与台架",
             ShortcutText: "Ctrl+3"));
@@ -67,7 +71,7 @@ internal static class TestViewCatalog
             ViewCapability.Offline | ViewCapability.Write,
             // 第 7 批：总 spec §9.3 要求 Script 默认浮动；首次打开时由控制器 Detach。
             ViewInstancePolicy.Single, DefaultPlacement.Floating,
-            _ => new ViewInstance(new ScriptView { DataContext = shell.ScriptViewModel }, shell.ScriptViewModel),
+            _ => new ViewInstance(new ScriptView { DataContext = domainVms.Script }, domainVms.Script),
             MenuOrder: 40,
             MenuGroup: "自动化",
             ShortcutText: "Ctrl+4"));
@@ -80,10 +84,10 @@ internal static class TestViewCatalog
             _ => new ViewInstance(
                 new HilView
                 {
-                    DataContext = shell.HilPanel,
+                    DataContext = domainVms.Hil,
                     PanelStateStore = shell.HilPanelStateStore,
                 },
-                shell.HilPanel),
+                domainVms.Hil),
             MenuOrder: 46,
             MenuGroup: "自动化"));
 
@@ -92,8 +96,8 @@ internal static class TestViewCatalog
             ViewCapability.Offline | ViewCapability.ReadOnly,
             ViewInstancePolicy.Single, DefaultPlacement.Floating,
             _ => new ViewInstance(
-                new EcuScriptEditorView { DataContext = shell.EcuEditor },
-                shell.EcuEditor),
+                new EcuScriptEditorView { DataContext = domainVms.EcuEditor },
+                domainVms.EcuEditor),
             MenuOrder: 47,
             MenuGroup: "自动化"));
 
@@ -128,7 +132,7 @@ internal static class TestViewCatalog
             "send", "发送", WorkspaceDockLayoutBuilder.RightCategory,
             ViewCapability.Online | ViewCapability.Write,
             ViewInstancePolicy.Single, DefaultPlacement.Docked,
-            _ => new ViewInstance(new TransmitView { DataContext = shell.Transmit }, shell.Transmit),
+            _ => new ViewInstance(new TransmitView { DataContext = domainVms.Transmit }, domainVms.Transmit),
             MenuOrder: 50,
             MenuGroup: "发送与台架",
             ShortcutText: "Ctrl+Shift+1"));
@@ -139,7 +143,7 @@ internal static class TestViewCatalog
             "signal.data", "信号数据", WorkspaceDockLayoutBuilder.RightCategory,
             ViewCapability.Offline | ViewCapability.ReadOnly,
             ViewInstancePolicy.Single, DefaultPlacement.Docked,
-            _ => new ViewInstance(new SignalDataView { DataContext = shell.SignalViewModel }, shell.SignalViewModel),
+            _ => new ViewInstance(new SignalDataView { DataContext = domainVms.Signal }, domainVms.Signal),
             MenuOrder: 60,
             MenuGroup: "实时测量"));
 
@@ -149,7 +153,7 @@ internal static class TestViewCatalog
             "signal.graphics", "信号曲线", WorkspaceDockLayoutBuilder.RightCategory,
             ViewCapability.Offline | ViewCapability.ReadOnly,
             ViewInstancePolicy.Single, DefaultPlacement.Docked,
-            _ => new ViewInstance(new SignalGraphicsView { DataContext = shell.SignalViewModel }, shell.SignalViewModel),
+            _ => new ViewInstance(new SignalGraphicsView { DataContext = domainVms.Signal }, domainVms.Signal),
             MenuOrder: 65,
             MenuGroup: "实时测量"));
 
@@ -157,7 +161,7 @@ internal static class TestViewCatalog
             "stats", "统计", WorkspaceDockLayoutBuilder.RightCategory,
             ViewCapability.Offline | ViewCapability.ReadOnly,
             ViewInstancePolicy.Single, DefaultPlacement.Docked,
-            _ => new ViewInstance(new StatsView { DataContext = shell.StatsViewModel }, shell.StatsViewModel),
+            _ => new ViewInstance(new StatsView { DataContext = domainVms.Stats }, domainVms.Stats),
             MenuOrder: 70,
             MenuGroup: "实时测量",
             ShortcutText: "Ctrl+Shift+3"));
@@ -174,7 +178,7 @@ internal static class TestViewCatalog
 
         // 第 6 批：Bench 从独立窗口迁为主区域停靠视图。只有注入 VM 时才注册，
         // 与 XCP 同款可选注册——既有测试不注入时目录少一项，生产组合根必须注入。
-        if (shell.BenchPanel is { } bench)
+        if (domainVms.Bench is { } bench)
         {
             registry.Register(new ViewDescriptor(
                 "bench", "台架", WorkspaceDockLayoutBuilder.MainCategory,
@@ -186,7 +190,7 @@ internal static class TestViewCatalog
         }
 
         // XCP 仅在注入时存在（与 MainTabs 的追加条件一致）。
-        if (shell.XcpViewModel is { } xcp)
+        if (domainVms.Xcp is { } xcp)
         {
             registry.Register(new ViewDescriptor(
                 "xcp.realtime", "XCP", WorkspaceDockLayoutBuilder.MainCategory,

@@ -304,10 +304,12 @@ public sealed class WorkspaceFileOffscreenTests
             // 生产目录只有注入 LogAnalysis 才能构造 uds.logAnalysis 视图；
             // 默认骨架保存后重开会物化全部可见条目，测试 VM 必须同生产形状。
             udsVm: AppShellViewModelTests.NewUdsVmWithLogAnalysisForTests());
+        var domains = AppShellViewModelTests.DomainsOf(shellVm);
         var shell = new AppShell
         {
             DataContext = shellVm,
-            TestViewRegistry = TestViewCatalog.Build(shellVm),
+            DomainServices = domains,
+            TestViewRegistry = TestViewCatalog.Build(shellVm, domains: domains),
             WorkspaceRuntime = new WorkspaceRuntimeServices(
                 store, paths, recent, new WorkspaceViewStateCodecRegistry(),
                 coordinatorLogger ?? NullLogger<WorkspaceCoordinator>.Instance,

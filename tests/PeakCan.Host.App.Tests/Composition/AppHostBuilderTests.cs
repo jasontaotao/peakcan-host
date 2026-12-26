@@ -182,6 +182,25 @@ public class AppHostBuilderTests
             shell.TraceSessionRegistry.Should().NotBeNull(
                 "Trace 源变化是工作区脏源；漏注入时关闭保存不会提示，源引用会丢失");
 
+            // 壳编排领域集合必须由组合根注入，且与 AppShellViewModel/目录共用同一批 DI 单例。
+            shell.DomainServices.Should().NotBeNull(
+                "生产壳必须注入 ShellDomainViewModels，否则停靠壳初始化会显式抛错");
+            var domains = shell.DomainServices!;
+            domains.Trace.Should().BeSameAs(host.Services.GetRequiredService<TraceViewModel>());
+            domains.Dbc.Should().BeSameAs(host.Services.GetRequiredService<DbcViewModel>());
+            domains.Replay.Should().BeSameAs(host.Services.GetRequiredService<ReplayViewModel>());
+            domains.Script.Should().BeSameAs(host.Services.GetRequiredService<ScriptViewModel>());
+            domains.Transmit.Should().BeSameAs(host.Services.GetRequiredService<TransmitViewModel>());
+            domains.Signal.Should().BeSameAs(host.Services.GetRequiredService<SignalViewModel>());
+            domains.Stats.Should().BeSameAs(host.Services.GetRequiredService<StatsViewModel>());
+            domains.Hil.Should().BeSameAs(host.Services.GetRequiredService<HilViewModel>());
+            domains.EcuEditor.Should().BeSameAs(
+                host.Services.GetRequiredService<EcuScriptEditorViewModel>());
+            domains.Bench.Should().BeSameAs(host.Services.GetRequiredService<
+                PeakCan.Host.App.ViewModels.Bench.BenchPanelViewModel>());
+            domains.Xcp.Should().BeSameAs(host.Services.GetRequiredService<
+                PeakCan.Host.App.ViewModels.Xcp.XcpViewModel>());
+
             // 9c Task 17（Ruling P33）：AutoSaver / 协调器 / 用户 Open 必须共用
             // 同一个门闩实例。接口回退成第二实例或漏转发时这里变红。
             var gateConcrete = host.Services.GetRequiredService<WorkspaceRestoreGate>();

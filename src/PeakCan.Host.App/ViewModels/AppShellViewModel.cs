@@ -244,9 +244,6 @@ public sealed partial class AppShellViewModel : ObservableObject, IConnectSettin
     // Task 18：台架面板 VM（DI singleton——卡片/武装/布局跨窗口开关保持）。
     // 可选注入：既有测试构造不传即 null，ShowBenchPanelCommand 安全空转。
     private readonly BenchPanelViewModel? _benchPanelViewModel;
-    // S3-T8（D1）：XCP 主 tab VM。可选注入——未注入时为 null，
-    // 与 MainTabs 的条件追加保持一致（不传就不出现 XCP 视图）。
-    private readonly XcpViewModel? _xcpViewModel;
 
     // Task 18: Nodes tab VM（DI singleton——运行状态跨 tab 切换保持）。可选注入：
     // 既有测试构造（AppShellViewModelTests 等）不传即 null，MainTabs 不追加"节点" tab。
@@ -403,33 +400,10 @@ public sealed partial class AppShellViewModel : ObservableObject, IConnectSettin
     /// </summary>
     public UdsViewModel Uds => _udsViewModel;
 
-    // ---- 视图目录装配用的只读 VM 投影（§4.1）----
-    // 目录是唯一注册点，工厂必须拿到与 AppShell 相同的 VM 单例，不得新建实例（§5.3）。
-
-    /// <summary>供视图目录装配工厂使用（§4.1）。</summary>
-    internal TraceViewModel TraceViewModel => _traceViewModel;
-    internal DbcViewModel DbcViewModel => _dbcViewModel;
-    internal ReplayViewModel ReplayViewModel => _replayViewModel;
-    internal ScriptViewModel ScriptViewModel => _scriptViewModel;
-    /// <summary>统一发送视图的 VM 单例（发送 + 批量发送合并后，view:send 的唯一数据源）。</summary>
-    internal TransmitViewModel Transmit => _transmit;
-    internal SignalViewModel SignalViewModel => _signalViewModel;
-    internal StatsViewModel StatsViewModel => _statsViewModel;
-
-    /// <summary>HIL 工作区视图复用的 VM 单例（§4.1；第 7 批）。</summary>
-    internal HilViewModel HilPanel => _hilViewModel;
-
-    /// <summary>ECU 脚本编辑器工作区视图复用的 VM 单例（第 7 批）。</summary>
-    internal EcuScriptEditorViewModel EcuEditor => _ecuScriptEditorViewModel;
+    // ---- 视图目录装配不再从这里读领域 VM：由组合根经 ShellDomainViewModels 注入。----
 
     /// <summary>HIL 面板状态的独立持久化（不属于工作区布局）。</summary>
     internal HilPanelStateStore? HilPanelStateStore => _hilPanelStateStore;
-
-    /// <summary>台架面板可能未注入；未注入时目录不注册 bench（与 XCP 同款可选注册）。</summary>
-    internal BenchPanelViewModel? BenchPanel => _benchPanelViewModel;
-
-    /// <summary>XCP 可能未注入（与 MainTabs 的条件追加一致），未注入时为 null。</summary>
-    internal XcpViewModel? XcpViewModel => _xcpViewModel;
 
     public AppShellViewModel(
         ChannelRouter router,
@@ -573,8 +547,7 @@ public sealed partial class AppShellViewModel : ObservableObject, IConnectSettin
         // P1-2: device providers for the connection-settings panel.
         _deviceProviders = deviceProviders ?? Array.Empty<ICanDeviceProvider>();
         _benchPanelViewModel = benchPanelViewModel;
-        // XCP 是否出现由注入与否决定，MainTabs 追加逻辑与目录装配读同一字段。
-        _xcpViewModel = xcpViewModel;
+        // XCP 是否出现由注入与否决定，MainTabs 追加逻辑直接读构造参数。
         // Task 18: Nodes tab VM（null 安全——测试构造不传即不追加 tab）。
         // v1.5.0 MINOR: persist SelectedHandle across app restarts.
         // Configuration is optional for backwards compatibility with

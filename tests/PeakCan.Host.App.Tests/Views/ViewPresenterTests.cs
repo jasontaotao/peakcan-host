@@ -145,8 +145,9 @@ public sealed class ViewPresenterTests
     {
         var vm = AppShellViewModelTests.NewVm(
             udsVm: AppShellViewModelTests.NewUdsVmWithLogAnalysisForTests());
+        var domains = AppShellViewModelTests.DomainsOf(vm);
         var hub = new PeakCan.Host.App.Services.Trace.TraceInstanceHub();
-        hub.Register(vm.TraceViewModel);
+        hub.Register(domains.Trace);
         var store = new LayoutStateStore(
             NullLogger<LayoutStateStore>.Instance,
             Path.Combine(Path.GetTempPath(), $"presenter-{Guid.NewGuid():N}.json"));
@@ -154,16 +155,17 @@ public sealed class ViewPresenterTests
         var traceFactory = new PeakCan.Host.App.Services.Trace.TraceInstanceFactory(
             new PeakCan.Host.Analysis.Dbc.DbcService(
                 NullLogger<PeakCan.Host.Analysis.Dbc.DbcService>.Instance),
-            secOcJoiner: null, hub, vm.TraceViewModel);
+            secOcJoiner: null, hub, domains.Trace);
         return new AppShell
         {
             WindowStateStore = null,
             LayoutStateStore = store,
             DataContext = vm,
+            DomainServices = domains,
             TraceInstanceHub = hub,
             AiConversationViewModel = aiVm,
             TraceInstanceFactory = traceFactory,
-            TestViewRegistry = TestViewCatalog.Build(vm, traceFactory, aiVm),
+            TestViewRegistry = TestViewCatalog.Build(vm, traceFactory, aiVm, domains),
         };
     }
 

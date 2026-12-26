@@ -29,9 +29,9 @@ public sealed class TransmitWiringTests
         using var host = new AppHostBuilder().Build();
         var sp = host.Services;
 
-        sp.GetRequiredService<AppShellViewModel>().Transmit
+        sp.GetRequiredService<ShellDomainViewModels>().Transmit
             .Should().BeSameAs(sp.GetRequiredService<TransmitViewModel>(),
-                "目录与右栏必须复用壳持有的同一个 VM 单例");
+                "壳编排领域集合与右栏必须复用同一个 VM 单例");
     }
 
     [Fact]

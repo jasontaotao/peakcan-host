@@ -101,19 +101,20 @@ public sealed class AppShellViewMenuTests
     public void OpenView_Ecu_Editor_Seeds_From_Hil_Path_And_Activates()
     {
         var vm = AppShellViewModelTests.NewVm();
+        var domains = AppShellViewModelTests.DomainsOf(vm);
         var path = Path.Combine(Path.GetTempPath(), $"ecu-{Guid.NewGuid():N}.json");
         File.WriteAllText(path, "{}");
         try
         {
-            vm.HilPanel.EcuScriptPath = path;
+            domains.Hil.EcuScriptPath = path;
             var activated = new List<string>();
             vm.ViewActivated += activated.Add;
 
             vm.OpenViewCommand.Execute("ecu.editor");
 
             activated.Should().Equal("ecu.editor");
-            vm.EcuEditor.FilePath.Should().Be(path, "菜单打开必须先把 HIL 当前脚本种进编辑器");
-            vm.EcuEditor.EditorText.Should().NotBeEmpty();
+            domains.EcuEditor.FilePath.Should().Be(path, "菜单打开必须先把 HIL 当前脚本种进编辑器");
+            domains.EcuEditor.EditorText.Should().NotBeEmpty();
         }
         finally
         {

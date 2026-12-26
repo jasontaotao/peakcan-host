@@ -45,26 +45,30 @@ public static class ClosePolicyResolver
 /// <summary>关闭视图时的领域停止动作：按视图类型停止 Bench/Script/UDS 领域服务。</summary>
 public sealed class CloseDomainController
 {
+    private readonly ShellDomainViewModels _domains;
     private readonly Action _onUdsOfflineSourceClosed;
 
-    public CloseDomainController(Action? onUdsOfflineSourceClosed = null)
+    public CloseDomainController(
+        ShellDomainViewModels domains,
+        Action? onUdsOfflineSourceClosed = null)
     {
+        _domains = domains ?? throw new ArgumentNullException(nameof(domains));
         _onUdsOfflineSourceClosed = onUdsOfflineSourceClosed ?? (static () => { });
     }
 
     public void StopForClose(
         string viewInstanceId,
-        AppShellViewModel? shell,
+        UdsViewModel? uds,
         Func<string, string?> resolveTypeId)
     {
         ArgumentNullException.ThrowIfNull(resolveTypeId);
         var typeId = resolveTypeId(viewInstanceId);
-        if (typeId is null || shell is null) return;
+        if (typeId is null) return;
 
         // 第 6 批：Bench 关闭走旧窗口的领域停止入口（停表 + 清武装 + 锁回）。
         if (string.Equals(typeId, "bench", StringComparison.Ordinal))
         {
-            shell.BenchPanel?.OnWindowClosed();
+            _domains.Bench?.OnWindowClosed();
             return;
         }
 
@@ -72,13 +76,13 @@ public sealed class CloseDomainController
         // 引擎真正结束前顶部状态仍按 IsRunning 显示。
         if (string.Equals(typeId, "script", StringComparison.Ordinal))
         {
-            shell.ScriptViewModel.RequestStop();
+            _domains.Script.RequestStop();
             return;
         }
 
-        if (!typeId.StartsWith("uds.", StringComparison.Ordinal)) return;
+        if (!typeId.StartsWith("uds.", StringComparison.Ordinal) || uds is null) return;
 
-        StopUdsDomain(shell.Uds);
+        StopUdsDomain(uds);
         // 4e-4：真正的关闭/丢弃。StopForWindowClose 产生的 Report=null 被 tracker
         // 忽略，这里显式把已提交的离线源标成 unresolved（重开新报告会 MarkResolved）。
         _onUdsOfflineSourceClosed();

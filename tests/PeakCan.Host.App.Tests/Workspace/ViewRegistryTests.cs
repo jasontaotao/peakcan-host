@@ -131,6 +131,7 @@ public sealed class ViewRegistryTests
     public void Catalog_Registers_Signal_Graphics_And_Data_As_Separate_Views()
     {
         var shell = AppShellViewModelTests.NewVm(xcpVm: new XcpViewModel());
+        var domains = AppShellViewModelTests.DomainsOf(shell);
         var catalog = TestViewCatalog.Build(shell);
 
         catalog.TryGet("signal.data", out var data).Should().BeTrue();
@@ -153,7 +154,7 @@ public sealed class ViewRegistryTests
 
         dataVm.Should().BeSameAs(graphicsVm,
             "§4.2：两个视图共享同一 SignalViewModel 单例");
-        dataVm.Should().BeSameAs(shell.SignalViewModel);
+        dataVm.Should().BeSameAs(domains.Signal);
     }
 
     // ========================================================================
@@ -249,6 +250,7 @@ public sealed class ViewRegistryTests
     public void Catalog_Registers_Hil_And_EcuEditor_As_Floating_Main_Views_Reusing_The_Shell_Vms()
     {
         var shell = AppShellViewModelTests.NewVm();
+        var domains = AppShellViewModelTests.DomainsOf(shell);
         var catalog = TestViewCatalog.Build(shell);
 
         catalog.TryGet("script", out var script).Should().BeTrue();
@@ -283,11 +285,11 @@ public sealed class ViewRegistryTests
                 new PeakCan.Host.App.Composition.Converters.BooleanToVisibilityConverter();
             return hil.Factory("hil");
         });
-        hilInstance.ViewModel.Should().BeSameAs(shell.HilPanel,
+        hilInstance.ViewModel.Should().BeSameAs(domains.Hil,
             "视图工厂必须复用 DI 的 HilViewModel 单例");
 
         var editorInstance = RunStaWithViewResources(() => editor.Factory("ecu.editor"));
-        editorInstance.ViewModel.Should().BeSameAs(shell.EcuEditor,
+        editorInstance.ViewModel.Should().BeSameAs(domains.EcuEditor,
             "视图工厂必须复用 DI 的 EcuScriptEditorViewModel 单例");
     }
 

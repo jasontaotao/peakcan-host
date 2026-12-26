@@ -84,6 +84,12 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
     /// <summary>Phase 2A：工程资源运行时台账（来源关联工作区资源 id、卸载联动失效）。</summary>
     public PeakCan.Host.Core.Resources.IProjectResources? ProjectResources { get; set; }
 
+    /// <summary>
+    /// 壳编排所需的领域 ViewModel 集合。生产组合根必须注入（与 AppShellViewModel 共用同一批
+    /// DI 单例）；测试壳须显式提供。领域 VM 不再从 <see cref="AppShellViewModel"/> 透传投影。
+    /// </summary>
+    public PeakCan.Host.App.ViewModels.ShellDomainViewModels? DomainServices { get; set; }
+
     /// <summary>2c：扇出中枢。移除实例时要在这里注销。</summary>
     public Services.Trace.TraceInstanceHub? TraceInstanceHub { get; set; }
 
@@ -154,24 +160,8 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
     /// <summary>测试挂钩：停靠宿主初始化完成后回调，供用例注入 internal 故障接缝。</summary>
     internal Action<AvalonDockWorkspaceHost>? DockHostInitializedForTest { get; set; }
 
-    // 2b：共享上下文与双向定位的接线。VM 不认识 context，适配器在这里订阅。
-    private WorkspaceContext? _workspaceContext;
-    // 2c：每个 Trace 实例各自一个发布者——证据里的 viewInstanceId 必须区分实例（§3.9）。
-    private readonly Dictionary<string, TraceSelectionPublisher> _tracePublishers = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, TraceViewModel> _traceInstances = new(StringComparer.Ordinal);
-    private SignalSelectionPublisher? _signalPublisher;
-    // 4d：UDS 事务选中 → 证据。绑 shell 生命周期而非 uds.session 视图生命周期：
-    // UdsViewModel 是单例，SelectedTransaction 在视图关闭后仍存在；视图重开只需
-    // 重新挂载，无需重建发布者（见 ledger Ruling）。
-    private UdsSelectionPublisher? _udsPublisher;
-    // 订阅时存下 UdsViewModel 引用：Dispose 时刻 DataContext 可能已被清空，
-    // 靠它退订会静默跳过、泄漏照旧。存字段后不依赖 Dispose 时的 DataContext。
-    private UdsViewModel? _subscribedUds;
-    // 4e-4：UDS 离线报告 → 源生命周期。只在报告提交时比较 SourceId；
-    // Report=null 是分析起点/失败/取消，不是卸载。
-    private UdsOfflineSourceTracker? _udsOfflineSourceTracker;
-    // 9d：离线选中 → 共享证据。绑壳生命周期，与 tracker 同建同释。
-    private UdsOfflineSelectionPublisher? _udsOfflinePublisher;
+    // 2b：共享上下文与双向定位的接线，由独立编排服务承载（不再由壳直接持有发布器字典）。
+    private ShellEvidenceCoordinator? _evidenceCoordinator;
 
     /// <summary>
     /// 9d：组合根注入的日志器；测试壳不注入时回退 <c>NullLogger</c>。
@@ -183,21 +173,26 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
     public Microsoft.Extensions.Logging.ILogger<UdsOfflineSelectionPublisher>?
         OfflineEvidenceLogger { get; set; }
 
-    private EvidenceLocator? _evidenceLocator;
     private EvidenceSourceIdProvider _sourceIdProvider = new();
 
+    /// <summary>退出/关闭确认所需的领域风险事实（领域服务未注入时为 null）。</summary>
+    private ShellExitRiskService? ExitRiskService
+        => DomainServices is { } domains && DataContext is AppShellViewModel shell
+            ? new ShellExitRiskService(domains, shell.Uds)
+            : null;
+
     /// <summary>测试探针：共享上下文；接线前为 null。</summary>
-    internal WorkspaceContext? WorkspaceContext => _workspaceContext;
+    internal WorkspaceContext? WorkspaceContext => _evidenceCoordinator?.Context;
 
     /// <summary>测试探针：主 Trace 实例的发布者；接线前或被移除后为 null。</summary>
     internal TraceSelectionPublisher? TraceSelectionPublisher
-        => _tracePublishers.TryGetValue("trace", out var publisher) ? publisher : null;
+        => _evidenceCoordinator?.PrimaryTracePublisher;
 
     /// <summary>测试探针：Signal 侧发布者；接线前或被移除后为 null。</summary>
-    internal SignalSelectionPublisher? SignalSelectionPublisher => _signalPublisher;
+    internal SignalSelectionPublisher? SignalSelectionPublisher => _evidenceCoordinator?.SignalPublisher;
 
     /// <summary>测试探针：反向定位器；接线前为 null。</summary>
-    internal EvidenceLocator? EvidenceLocator => _evidenceLocator;
+    internal EvidenceLocator? EvidenceLocator => _evidenceCoordinator?.Locator;
 
     public AppShell()
     {
@@ -404,10 +399,11 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
         // 只在该视图已物化（Visible/Hidden）时写，避免用空字段覆盖用户配置。
         if (DataContext is AppShellViewModel hilShell
             && hilShell.HilPanelStateStore is { } hilStateStore
+            && DomainServices is { } domains
             && _viewController is { } vc
             && vc.StateOf("hil") is ViewInstanceState.Visible or ViewInstanceState.Hidden)
         {
-            hilStateStore.Set(hilShell.HilPanel.CapturePanelState());
+            hilStateStore.Set(domains.Hil.CapturePanelState());
         }
 
         // 退出级联会接着关闭二级窗口；先置位，让它们跳过"关窗会中断刷写"的确认
@@ -491,50 +487,24 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
     {
         // 9b：registry/Replay VM 是 DI 单例，必须退订，否则它们持有已关闭的壳。
         UnwireLiveSourceDirtyTracking();
-        _evidenceLocator?.Dispose();
-        _evidenceLocator = null;
-        foreach (var publisher in _tracePublishers.Values) publisher.Dispose();
-        _tracePublishers.Clear();
-        _traceInstances.Clear();
-        _signalPublisher?.Dispose();
-        _signalPublisher = null;
-        // UdsViewModel 是 DI 单例，生命周期长于本窗口：不退订的话，它会一直持有
-        // 已关闭的 AppShell 实例（PropertyChanged 委托链 → 泄漏）。
-        // 用订阅时存下的引用退订，不依赖 Dispose 时刻的 DataContext。
-        _subscribedUds?.PropertyChanged -= OnUdsSelectionChanged;
-        _subscribedUds = null;
-        _udsPublisher?.Dispose();
-        _udsPublisher = null;
-        // 9d：发布器先于 tracker 释放。两者都订阅同一离线 VM，先退发布器可保证
-        // 「释放开始后不再有新证据」；且必须在 _workspaceContext 置空之前完成。
-        // Dispose 幂等（DisposeWorkspaceContext 可能被 Close 与显式 Dispose 各触发一次）。
-        _udsOfflinePublisher?.Dispose();
-        _udsOfflinePublisher = null;
-        // 4e-4：必须在 context 置空之前退订；否则离线报告仍持有旧 context。
-        _udsOfflineSourceTracker?.Dispose();
-        _udsOfflineSourceTracker = null;
-        _workspaceContext = null;
+        // 幂等（DisposeWorkspaceContext 可能被 Close 与显式 Dispose 各触发一次）。
+        _evidenceCoordinator?.Dispose();
+        _evidenceCoordinator = null;
     }
 
-    /// <summary>当前是否正在刷写。DataContext 不是真实 VM（设计器/测试 shim）时视为否。</summary>
-    private bool IsFlashingNow()
-        => DataContext is AppShellViewModel shell && shell.IsFlashing;
+    /// <summary>当前是否正在刷写。领域服务缺失时视为否。</summary>
+    private bool IsFlashingNow() => ExitRiskService?.IsFlashing ?? false;
 
-    /// <summary>脚本页是否有未保存的改动。DataContext 不是真实 VM 时视为否。</summary>
-    private bool HasUnsavedScriptNow()
-        => DataContext is AppShellViewModel shell && shell.HasUnsavedScript;
+    /// <summary>脚本页是否有未保存的改动。领域服务缺失时视为否。</summary>
+    private bool HasUnsavedScriptNow() => ExitRiskService?.HasUnsavedScript ?? false;
 
-    private bool IsScriptRunningNow()
-        => DataContext is AppShellViewModel shell && shell.ScriptViewModel.IsEngineRunning;
+    private bool IsScriptRunningNow() => ExitRiskService?.IsScriptRunning ?? false;
 
-    private bool IsHilRunningNow()
-        => DataContext is AppShellViewModel shell && shell.HilPanel.IsRunning;
+    private bool IsHilRunningNow() => ExitRiskService?.IsHilRunning ?? false;
 
-    private bool IsHilTrialingNow()
-        => DataContext is AppShellViewModel shell && shell.HilPanel.IsTrialing;
+    private bool IsHilTrialingNow() => ExitRiskService?.IsHilTrialing ?? false;
 
-    private bool HasUnsavedEcuEditorNow()
-        => DataContext is AppShellViewModel shell && shell.EcuEditor.HasUnsavedChanges;
+    private bool HasUnsavedEcuEditorNow() => ExitRiskService?.HasUnsavedEcuEditor ?? false;
 
     /// <summary>退出风险集合（第 7 批把参数从两个扩成显式集合）。</summary>
     internal sealed record ExitRisks(
@@ -638,6 +608,8 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
     private void InitializeDockShell()
     {
         if (DataContext is not AppShellViewModel shell) return;
+        var domains = DomainServices ?? throw new InvalidOperationException(
+            "领域服务未注入：生产路径必须注入 ShellDomainViewModels，测试须显式提供 DomainServices");
         AttachCommandRouter();
         // Phase 2A：实时会话来源登记到版本注册表；epoch 读取连接快照，保证重连后
         // 旧来源版本随 epoch 失效。DataSources 可能为 null（既有测试壳）。
@@ -662,96 +634,34 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
         var host = new AvalonDockWorkspaceHost(MainDock, WorkspaceScreenGeometry);
         DockHost = host;
         _closeDomainController = new CloseDomainController(
-            () => _udsOfflineSourceTracker?.OnSourceClosed());
+            domains,
+            () => _evidenceCoordinator?.OnSourceClosed());
         _viewController = new WorkspaceViewController(
             _viewRegistry,
             host,
             ResolveClosePolicy,
             viewInstanceId => _closeDomainController.StopForClose(
                 viewInstanceId,
-                DataContext as AppShellViewModel,
+                shell.Uds,
                 id => _viewController?.ResolveTypeId(id)));
         // 浮动窗 X 走与标签关闭相同的策略（Hide/Remove/DomainStop），
         // 不再被 AvalonDock 的 CanClose=false 静默吞掉。
         host.CloseRequested += OnFloatingCloseRequested;
 
-        // 2b：共享上下文与双向定位的接线点。VM 不认识 context，适配器在这里订阅。
-        _workspaceContext = new WorkspaceContext();
-        // 4e-4：离线报告的源生命周期必须独立于 AI 是否注入——AI 分支只装 resolver。
-        // 9d：离线选中 → 共享证据的发布器与 tracker 同建，同绑壳生命周期。
-        if (UdsLogAnalysis is { } logAnalysis)
-        {
-            logAnalysis.SourceRevisionProvider = id => EvidenceSourceVersion.Resolve(DataSources, id);
-            _udsOfflineSourceTracker = new UdsOfflineSourceTracker(
-                _workspaceContext, logAnalysis, DataSources, ProjectResources);
-            // Report 只用于清空；发布由 SelectedTransaction 驱动（spec §3.3）。
-            // NullLogger 是测试壳的测试友好兜底，不是吞异常——生产组合根已注入真实 logger。
-            _udsOfflinePublisher = new UdsOfflineSelectionPublisher(
-                _workspaceContext, logAnalysis,
-                OfflineEvidenceLogger
-                ?? Microsoft.Extensions.Logging.Abstractions
-                    .NullLogger<UdsOfflineSelectionPublisher>.Instance,
-                id => EvidenceSourceVersion.Resolve(DataSources, id));
-        }
-        // 2c：主实例的发布者；其余实例在 EnsureInstanceWiring 里按需补建。
-        _tracePublishers["trace"] = new TraceSelectionPublisher(
-            _workspaceContext, shell.TraceViewModel, _sourceIdProvider, "trace");
-        _traceInstances["trace"] = shell.TraceViewModel;
-        _signalPublisher = new SignalSelectionPublisher(
-            _workspaceContext, shell.SignalViewModel, _sourceIdProvider, "signal.data");
-        // 4d：UDS 事务选中 → 证据。UdsViewModel 是单例，发布者随 shell 生命周期，
-        // 订阅它的 SelectedTransaction 变化（DataGrid 选中驱动，UI 线程）。
-        _udsPublisher = new UdsSelectionPublisher(
-            _workspaceContext, "uds.session", () => _sourceIdProvider.CurrentRevision);
-        _subscribedUds = shell.Uds;
-        _subscribedUds.PropertyChanged -= OnUdsSelectionChanged;
-        _subscribedUds.PropertyChanged += OnUdsSelectionChanged;
-        // 4d §4.7：定位器按实例解析目标——`_traceInstances` 是唯一同时持有 ID 与 VM 的
-        // 登记处（`TraceInstanceHub` 只有 VM 没有 ID）。活动视图可能不是 Trace，
-        // 定位器内部会回退到第一个存在的实例。
-        _evidenceLocator = new EvidenceLocator(
-            _workspaceContext,
-            id => _traceInstances.TryGetValue(id, out var vm) ? vm : null,
-            () => _traceInstances.Keys.ToArray(),
+        // 2b：共享上下文与双向定位的接线点。独立服务承载发布器/定位器/AI 链接解析器。
+        _evidenceCoordinator = new ShellEvidenceCoordinator(
+            domains,
+            shell.Uds,
+            UdsLogAnalysis,
+            _sourceIdProvider,
+            DataSources,
+            ProjectResources,
+            OfflineEvidenceLogger,
+            AiConversationViewModel,
+            ChatToolContext,
             () => DockHost?.ActiveViewInstanceId,
-            shell.SignalViewModel,
-            // 4e-3：AI 证据链接的「让用户看见」——激活失败必须能上报给定位器，
-            // 否则「选中了后台行」会被当成 Located。
             TryActivateMainView,
-            // 9d：离线证据只在这里定位；null 时定位器对 UdsOffline 证据明确失败，
-            // 不会回落到实时 Trace。
-            udsOffline: UdsLogAnalysis,
-            replay: shell.ReplayViewModel,
-            dataSources: DataSources);
-
-        // 4e-3：工作台 Trace 视图的「在 AI 中分析」依赖（唯一安装入口）。
-        // AI 未注入（既有测试构造路径）时保持命令禁用，不静默退化。
-        if (AiConversationViewModel is { } aiVm)
-        {
-            shell.TraceViewModel.ConfigureHandoff(
-                aiVm, () => _sourceIdProvider.Current, "trace", this,
-                () => _sourceIdProvider.CurrentRevision);
-
-            // 4e-3：证据链接解析器。依赖壳内 locator 与工具上下文。
-            // 9d：离线 VM 不再是 resolver 的构造前提——定位器持有的离线 VM 可为 null，
-            // UdsOffline 证据会得到明确失败文案；Trace/NM 链接不得被离线页存在与否
-            // 拖累（Task 7 评审：原先的 UdsLogAnalysis 判空是过度门控）。
-            // 只有工具上下文缺失才无法构造（它是 NM 链接的宿主访问器）。
-            if (ChatToolContext is null)
-            {
-                Log.Warning("Evidence links unavailable: ChatToolContext not injected");
-            }
-            else
-            {
-                if (UdsLogAnalysis is null)
-                {
-                    Log.Warning(
-                        "UDS offline evidence links unavailable: UdsLogAnalysis not injected");
-                }
-                aiVm.LinkResolver = new EvidenceLinkResolver(
-                    _workspaceContext, _evidenceLocator, ChatToolContext);
-            }
-        }
+            this);
 
         // 实例移除 → 发布者 Dispose。挂在控制器的移除事件上，不挂 Loaded/Unloaded。
         _viewController.ViewInstanceRemoved += OnViewInstanceRemoved;
@@ -768,7 +678,7 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
         // 标成 unresolved——这是 §9.1#12 在产品里唯一的触发点。
         shell.AttachEvidenceSourceIdProvider(
             _sourceIdProvider,
-            endedSourceId => _workspaceContext?.MarkUnresolved(endedSourceId));
+            endedSourceId => _evidenceCoordinator?.MarkUnresolved(endedSourceId));
 
         // §5.2：先建骨架，再解析首个视图，Materialize，最后激活。
         DockLayout.Model = WorkspaceDockLayoutBuilder.Build(_viewRegistry);
@@ -830,15 +740,14 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
         // 会在 Close 抛错但视图仍附着时提前清空内容（§2.4）。
         if (string.Equals(typeId, "ecu.editor", StringComparison.Ordinal))
         {
-            if (DataContext is AppShellViewModel shellVm)
-                shellVm.EcuEditor.Reset();
+            DomainServices?.EcuEditor.Reset();
             return;
         }
 
         if (string.Equals(typeId, "trace", StringComparison.Ordinal))
         {
-            if (_tracePublishers.Remove(viewInstanceId, out var publisher)) publisher.Dispose();
-            if (_traceInstances.Remove(viewInstanceId, out var vm))
+            var vm = _evidenceCoordinator?.RemoveTraceInstance(viewInstanceId);
+            if (vm is not null)
             {
                 vm.DetachDbc();
                 TraceInstanceHub?.Unregister(vm);
@@ -856,8 +765,7 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
 
         if (string.Equals(typeId, "signal.data", StringComparison.Ordinal))
         {
-            _signalPublisher?.Dispose();
-            _signalPublisher = null;
+            _evidenceCoordinator?.RemoveSignalPublisher();
         }
     }
 
@@ -925,44 +833,16 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
     }
 
     /// <summary>
-    /// 4d §4.6：UDS 事务选中 → 证据。只在 <c>SelectedTransaction</c> 变化时处理；
-    /// 其余属性变化与本发布者无关。sourceId 与实时会话同生命周期。
-    /// </summary>
-    private void OnUdsSelectionChanged(object? sender, PropertyChangedEventArgs e)
-    {
-        if (e.PropertyName != nameof(UdsViewModel.SelectedTransaction)) return;
-        if (DataContext is not AppShellViewModel shell) return;
-
-        _udsPublisher?.Publish(shell.Uds.SelectedTransaction, _sourceIdProvider.Current);
-    }
-
-    /// <summary>
     /// 2c §3.9：每个 Trace 实例各自一个发布者（证据里的 viewInstanceId 必须区分实例）。
     /// 订阅挂在实例生命周期上，不挂 Loaded/Unloaded——浮动/停回会重复订阅。
     /// </summary>
     private void EnsureInstanceWiring(string viewInstanceId)
     {
-        if (_workspaceContext is null) return;
+        if (_evidenceCoordinator is null) return;
         if (!string.Equals(
                 _viewController?.ResolveTypeId(viewInstanceId), "trace", StringComparison.Ordinal)) return;
         if (DockHost?.GetViewModel(viewInstanceId) is not TraceViewModel vm) return;
-
-        if (!_tracePublishers.ContainsKey(viewInstanceId))
-        {
-            _tracePublishers[viewInstanceId] = new TraceSelectionPublisher(
-                _workspaceContext, vm, _sourceIdProvider, viewInstanceId);
-        }
-
-        _traceInstances[viewInstanceId] = vm;
-
-        // 4e-3：每个实例的「在 AI 中分析」——视图实例 ID 参与证据锚点，
-        // 链接据此回到产生证据的原实例。AI 未注入时保持命令禁用。
-        if (AiConversationViewModel is { } ai)
-        {
-            vm.ConfigureHandoff(
-                ai, () => _sourceIdProvider.Current, viewInstanceId, this,
-                () => _sourceIdProvider.CurrentRevision);
-        }
+        _evidenceCoordinator.EnsureInstanceWiring(viewInstanceId, vm);
     }
 
     /// <summary>
@@ -1525,20 +1405,21 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
     /// </summary>
     private bool ConfirmClose(string viewInstanceId, ViewClosePolicy policy)
     {
-        if (DataContext is not AppShellViewModel shell) return true;
+        if (DataContext is not AppShellViewModel) return true;
 
         var typeId = _viewController?.ResolveTypeId(viewInstanceId);
         var isUdsView = typeId?.StartsWith("uds.", StringComparison.Ordinal) == true;
+        var risks = ExitRiskService;
 
         var reason = ClosePromptReasonForView(
             typeId,
-            isScriptRunning: shell.ScriptViewModel.IsEngineRunning,
-            hasUnsavedScript: shell.ScriptViewModel.HasUnsavedChanges,
-            hasUnsavedEcuEditor: shell.EcuEditor.HasUnsavedChanges,
+            isScriptRunning: risks?.IsScriptRunning ?? false,
+            hasUnsavedScript: risks?.HasUnsavedScript ?? false,
+            hasUnsavedEcuEditor: risks?.HasUnsavedEcuEditor ?? false,
             isUdsView: isUdsView,
             isLastLiveUds: isUdsView && IsLastLiveUdsInstance(viewInstanceId),
-            isFlashing: shell.Uds.Flash.IsFlashing,
-            hasUnsavedTransportEdits: shell.Uds.Params.HasUnsavedEdits);
+            isFlashing: risks?.IsFlashing ?? false,
+            hasUnsavedTransportEdits: risks?.HasUnsavedTransportEdits ?? false);
 
         if (reason is null) return true;
 
@@ -1546,7 +1427,7 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
         {
             "script" => "关闭脚本视图",
             "ecu.editor" => "关闭 ECU 编辑器",
-            _ => shell.Uds.Flash.IsFlashing ? "刷写进行中" : "有未保存的编辑",
+            _ => risks?.IsFlashing == true ? "刷写进行中" : "有未保存的编辑",
         };
         return Prompt.Confirm(title, reason, this);
     }

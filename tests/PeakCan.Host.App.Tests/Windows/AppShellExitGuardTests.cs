@@ -12,6 +12,7 @@ using PeakCan.Host.App.Services.Ui;
 using PeakCan.Host.App.Tests.Collections;
 using PeakCan.Host.App.Tests.ViewModels;
 using PeakCan.Host.App.ViewModels;
+using PeakCan.Host.App.Workspace.Registry;
 using PeakCan.HIL.Core;
 using PeakCan.Host.Core.HIL;
 using PeakCan.Host.Core.HIL.Analysis;
@@ -196,10 +197,12 @@ public sealed class AppShellExitGuardTests
             var prompt = Substitute.For<IMessageBoxPrompt>();
             prompt.Confirm(default!, default!, default).ReturnsForAnyArgs(false);
 
+            var shellVm = AppShellViewModelTests.NewVm(ecuEditorVm: editor, prompt: prompt);
             var shell = new AppShell
             {
-                DataContext = AppShellViewModelTests.NewVm(
-                    ecuEditorVm: editor, prompt: prompt),
+                DataContext = shellVm,
+                DomainServices = AppShellViewModelTests.DomainsOf(shellVm),
+                TestViewRegistry = TestViewCatalog.Build(shellVm),
                 Prompt = prompt,
                 WindowStateStore = null,
                 LayoutStateStore = null,
@@ -239,9 +242,12 @@ public sealed class AppShellExitGuardTests
             var prompt = Substitute.For<IMessageBoxPrompt>();
             prompt.Confirm(default!, default!, default).ReturnsForAnyArgs(false);
 
+            var shellVm = AppShellViewModelTests.NewVm(hilVm: hil, prompt: prompt);
             var shell = new AppShell
             {
-                DataContext = AppShellViewModelTests.NewVm(hilVm: hil, prompt: prompt),
+                DataContext = shellVm,
+                DomainServices = AppShellViewModelTests.DomainsOf(shellVm),
+                TestViewRegistry = TestViewCatalog.Build(shellVm),
                 Prompt = prompt,
                 WindowStateStore = null,
                 LayoutStateStore = null,
@@ -281,9 +287,12 @@ public sealed class AppShellExitGuardTests
             var prompt = Substitute.For<IMessageBoxPrompt>();
             prompt.Confirm(default!, default!, default).ReturnsForAnyArgs(false);
 
+            var shellVm = AppShellViewModelTests.NewVm(hilVm: hil, prompt: prompt);
             var shell = new AppShell
             {
-                DataContext = AppShellViewModelTests.NewVm(hilVm: hil, prompt: prompt),
+                DataContext = shellVm,
+                DomainServices = AppShellViewModelTests.DomainsOf(shellVm),
+                TestViewRegistry = TestViewCatalog.Build(shellVm),
                 Prompt = prompt,
                 WindowStateStore = null,
                 LayoutStateStore = null,
@@ -357,9 +366,12 @@ public sealed class AppShellExitGuardTests
             var prompt = Substitute.For<IMessageBoxPrompt>();
             prompt.Confirm(default!, default!, default).ReturnsForAnyArgs(false);
 
+            var shellVm = AppShellViewModelTests.NewVm(udsVm: udsVm, prompt: prompt);
             var shell = new AppShell
             {
-                DataContext = AppShellViewModelTests.NewVm(udsVm: udsVm, prompt: prompt),
+                DataContext = shellVm,
+                DomainServices = AppShellViewModelTests.DomainsOf(shellVm),
+                TestViewRegistry = TestViewCatalog.Build(shellVm),
                 Prompt = prompt,
                 WindowStateStore = null,
                 LayoutStateStore = null,
@@ -401,9 +413,12 @@ public sealed class AppShellExitGuardTests
                 var prompt = Substitute.For<IMessageBoxPrompt>();
                 prompt.Confirm(default!, default!, default).ReturnsForAnyArgs(false);
 
+                var shellVm = AppShellViewModelTests.NewVm(scriptVm: scriptVm, prompt: prompt);
                 var shell = new AppShell
                 {
-                    DataContext = AppShellViewModelTests.NewVm(scriptVm: scriptVm, prompt: prompt),
+                    DataContext = shellVm,
+                    DomainServices = AppShellViewModelTests.DomainsOf(shellVm),
+                    TestViewRegistry = TestViewCatalog.Build(shellVm),
                     Prompt = prompt,
                     WindowStateStore = null,
                     LayoutStateStore = null,
@@ -461,9 +476,12 @@ public sealed class AppShellExitGuardTests
                 prompt.Confirm(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<Window?>())
                       .Returns(true, false);
 
+                var shellVm = AppShellViewModelTests.NewVm(scriptVm: scriptVm, prompt: prompt);
                 var shell = new AppShell
                 {
-                    DataContext = AppShellViewModelTests.NewVm(scriptVm: scriptVm, prompt: prompt),
+                    DataContext = shellVm,
+                    DomainServices = AppShellViewModelTests.DomainsOf(shellVm),
+                    TestViewRegistry = TestViewCatalog.Build(shellVm),
                     Prompt = prompt,
                     WindowStateStore = null,
                     LayoutStateStore = null,

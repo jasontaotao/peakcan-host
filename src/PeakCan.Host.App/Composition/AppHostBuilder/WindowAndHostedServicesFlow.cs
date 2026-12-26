@@ -24,6 +24,21 @@ public partial class AppHostBuilder
         // 会话状态；9a 没有生产 codec，注册空目录让壳与协调器共用同一实例。
         services.AddSingleton<WorkspaceViewStateCodecRegistry>();
 
+        // 壳编排所需的领域 VM 集合：与 AppShellViewModel 共用同一批 DI 单例。
+        // 壳、控制器与测试目录通过它访问领域状态，不再从 AppShellViewModel 透传投影。
+        services.AddSingleton(sp => new ShellDomainViewModels(
+            sp.GetRequiredService<TraceViewModel>(),
+            sp.GetRequiredService<DbcViewModel>(),
+            sp.GetRequiredService<ReplayViewModel>(),
+            sp.GetRequiredService<ScriptViewModel>(),
+            sp.GetRequiredService<TransmitViewModel>(),
+            sp.GetRequiredService<SignalViewModel>(),
+            sp.GetRequiredService<StatsViewModel>(),
+            sp.GetRequiredService<HilViewModel>(),
+            sp.GetRequiredService<EcuScriptEditorViewModel>(),
+            sp.GetRequiredService<PeakCan.Host.App.ViewModels.Bench.BenchPanelViewModel>(),
+            sp.GetRequiredService<PeakCan.Host.App.ViewModels.Xcp.XcpViewModel>()));
+
         // Phase 1A：两阶段模块目录。元数据在 Shell 之前收集，运行时绑定在 Shell 构造后完成。
         services.AddSingleton<IFeatureModule, RemainingViewsFeatureModule>();
         services.AddSingleton<IFeatureModule, ReplayFeatureModule>();
@@ -79,6 +94,8 @@ public partial class AppHostBuilder
             var shell = new AppShell
             {
                 DataContext = sp.GetRequiredService<AppShellViewModel>(),
+                // 壳编排领域 VM 集合：漏注入会在停靠壳初始化时显式抛错，不静默退化。
+                DomainServices = sp.GetRequiredService<ShellDomainViewModels>(),
                 // P0-5: window-geometry persistence for the main shell.
                 WindowStateStore = windowStateStore,
                 // P2-6: legacy layout persistence. 工作区路径不读取；保留注入只为

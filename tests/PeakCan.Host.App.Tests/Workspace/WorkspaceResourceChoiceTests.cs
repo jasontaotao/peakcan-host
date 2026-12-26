@@ -338,7 +338,7 @@ public sealed class WorkspaceResourceChoiceTests : IDisposable
                 coordinator.Session.SetUntitled(dirty: false);
                 coordinator.Session.IsDirty.Should().BeFalse();
 
-                vm.ReplayViewModel.LoadedFilePath = @"C:\traces\live.asc";
+                AppShellViewModelTests.DomainsOf(vm).Replay.LoadedFilePath = @"C:\traces\live.asc";
 
                 coordinator.Session.IsDirty.Should().BeTrue(
                     "Replay 载入文件同样改变工作区资源投影，必须置脏");

@@ -247,6 +247,7 @@ public sealed class AppShellDockShellTests
                 WindowStateStore = null,
                 LayoutStateStore = store,
                 DataContext = hiddenVm,
+                DomainServices = AppShellViewModelTests.DomainsOf(hiddenVm),
                 TestViewRegistry = TestViewCatalog.Build(hiddenVm),
             };
 
@@ -334,23 +335,25 @@ public sealed class AppShellDockShellTests
     {
         var shellVm = vm ?? AppShellViewModelTests.NewVm(
             xcpVm: xcpVm, hilVm: hilVm, hilPanelStateStore: hilPanelStateStore);
+        var domains = AppShellViewModelTests.DomainsOf(shellVm);
         var hub = new PeakCan.Host.App.Services.Trace.TraceInstanceHub();
-        hub.Register(shellVm.TraceViewModel);
+        hub.Register(domains.Trace);
         var aiVm = withAiView ? AppShellViewModelTests.NewAiConversationVm() : null;
         var traceFactory = new PeakCan.Host.App.Services.Trace.TraceInstanceFactory(
             new PeakCan.Host.Analysis.Dbc.DbcService(NullLogger<PeakCan.Host.Analysis.Dbc.DbcService>.Instance),
-            secOcJoiner: null, hub, shellVm.TraceViewModel);
+            secOcJoiner: null, hub, domains.Trace);
         return new AppShell
         {
             WindowStateStore = null,
             LayoutStateStore = store,
             DataContext = shellVm,
+            DomainServices = domains,
             TraceInstanceHub = hub,
             // 4e-2：默认不注入（既有测试的目录是 15 项，断言依赖它）。
             // 需要验证 Hidden 恢复语义的用例显式传 true。
             AiConversationViewModel = aiVm,
             TraceInstanceFactory = traceFactory,
-            TestViewRegistry = TestViewCatalog.Build(shellVm, traceFactory, aiVm),
+            TestViewRegistry = TestViewCatalog.Build(shellVm, traceFactory, aiVm, domains),
             // 4e-4：离线报告源生命周期测试需要壳与目录拿到同一个 LogAnalysis。
             UdsLogAnalysis = udsLogAnalysis,
             WorkspaceRuntime = workspaceRuntime,
@@ -3811,7 +3814,7 @@ public sealed class AppShellDockShellTests
             try
             {
                 ShowShell(shell);
-                var stats = shellVm.StatsViewModel;
+                var stats = AppShellViewModelTests.DomainsOf(shellVm).Stats;
                 var pointsBefore = stats.FpsSeries.Count;
                 stats.FpsSeries.Add(12.5);
                 stats.FpsSeries.Add(13.5);

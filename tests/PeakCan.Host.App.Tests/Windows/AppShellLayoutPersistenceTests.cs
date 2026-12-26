@@ -84,49 +84,61 @@ public class AppShellLayoutPersistenceTests
     /// <c>DataContext is AppShellViewModel</c>, so a bare shim would silently
     /// skip the persistence path.
     /// </summary>
-    private static AppShellViewModel NewVm()
+    private static (AppShellViewModel Vm, ShellDomainViewModels Domains) NewVm()
     {
         var isoTp = new IsoTpLayer(new CanIdConfig { RequestId = 0x7E0, ResponseId = 0x7E8 }, _ => { });
         var udsClient = new UdsClient(isoTp);
         var recentTemp = Path.Combine(
             Path.GetTempPath(),
             $"recent-uds-{Guid.NewGuid():N}.json");
-        return new AppShellViewModel(
+        var trace = new TraceViewModel();
+        var dbc = new DbcViewModel(new FakeDbcService(),
+                             new SignalViewModel(),
+                             NullLogger<DbcViewModel>.Instance);
+        var transmit = TestTransmit.CreateVm();
+        var signal = new SignalViewModel();
+        var stats = new StatsViewModel();
+        var script = new ScriptViewModel(NullLogger<ScriptViewModel>.Instance,
+                                new ScriptEngine(NullLogger<ScriptEngine>.Instance, null, null, null));
+        var replay = new ReplayViewModel(
+                Substitute.For<IReplayService>(),
+                Substitute.For<IFileDialogService>(),
+                Substitute.For<IAscContentHasher>(),
+                Substitute.For<IAscLocator>(),
+                new TraceSessionLibrary(Path.Combine(Path.GetTempPath(), $"uds-tmtrace-{Guid.NewGuid():N}.tmtrace"), NullLogger<TraceSessionLibrary>.Instance),
+                new RecentSessionsService(NullLogger<RecentSessionsService>.Instance, recentTemp));
+        var hil = new HilViewModel(Substitute.For<IHilRunnerService>(), NullLogger<HilViewModel>.Instance, Substitute.For<IFileDialogService>(), Substitute.For<IHilAnalysisService>(), Substitute.For<IHilReportService>());
+        var ecuEditor = new EcuScriptEditorViewModel(Substitute.For<IFileDialogService>(), Substitute.For<PeakCan.Host.App.Services.Trace.IMessageBoxPrompt>(), NullLogger<EcuScriptEditorViewModel>.Instance);
+        var vm = new AppShellViewModel(
             new ChannelRouter(),
             NullLogger<AppShellViewModel>.Instance,
-            new TraceViewModel(),
+            trace,
             new SendService(NullLogger<SendService>.Instance),
             new FakeChannelProbe(),
             new FakeChannelFactory(),
-            new DbcViewModel(new FakeDbcService(),
-                             new SignalViewModel(),
-                             NullLogger<DbcViewModel>.Instance),
-            TestTransmit.CreateVm(),
-            new SignalViewModel(),
-            new StatsViewModel(),
-            new ScriptViewModel(NullLogger<ScriptViewModel>.Instance,
-                                new ScriptEngine(NullLogger<ScriptEngine>.Instance, null, null, null)),
+            dbc,
+            transmit,
+            signal,
+            stats,
+            script,
             new UdsViewModel(
                 new SessionPanelViewModel(udsClient, NullLogger<SessionPanelViewModel>.Instance),
                 new DidPanelViewModel(udsClient, new DidDatabase(NullLogger<DidDatabase>.Instance)),
                 new RoutinePanelViewModel(udsClient, new RoutineDatabase(NullLogger<RoutineDatabase>.Instance)),
                 new DtcPanelViewModel(udsClient)),
             new RecordViewModel(new RecordService(NullLogger<RecordService>.Instance), NullLogger<RecordViewModel>.Instance),
-            new ReplayViewModel(
-                Substitute.For<IReplayService>(),
-                Substitute.For<IFileDialogService>(),
-                Substitute.For<IAscContentHasher>(),
-                Substitute.For<IAscLocator>(),
-                new TraceSessionLibrary(Path.Combine(Path.GetTempPath(), $"uds-tmtrace-{Guid.NewGuid():N}.tmtrace"), NullLogger<TraceSessionLibrary>.Instance),
-                new RecentSessionsService(NullLogger<RecentSessionsService>.Instance, recentTemp)),
+            replay,
 
             Substitute.For<ITraceSessionService>(),
             () => Substitute.For<TraceViewerViewModel>(),
             new RecentSessionsService(NullLogger<RecentSessionsService>.Instance, recentTemp),
             Substitute.For<IFileDialogService>(),
             Substitute.For<PeakCan.Host.App.Services.Trace.IMessageBoxPrompt>(),
-            new HilViewModel(Substitute.For<IHilRunnerService>(), NullLogger<HilViewModel>.Instance, Substitute.For<IFileDialogService>(), Substitute.For<IHilAnalysisService>(), Substitute.For<IHilReportService>()),
-            new EcuScriptEditorViewModel(Substitute.For<IFileDialogService>(), Substitute.For<PeakCan.Host.App.Services.Trace.IMessageBoxPrompt>(), NullLogger<EcuScriptEditorViewModel>.Instance));
+            hil,
+            ecuEditor);
+        var domains = new ShellDomainViewModels(
+            trace, dbc, replay, script, transmit, signal, stats, hil, ecuEditor);
+        return (vm, domains);
     }
 
     private sealed class FakeChannelFactory : PeakCan.Host.Core.IChannelFactory
@@ -204,13 +216,14 @@ public class AppShellLayoutPersistenceTests
         // 触发 OnClosing → SaveLayout → store.Set(...)（右栏宽 + 主右 tab）。
         RunSta(() =>
         {
-            var shellVm = NewVm();
+            var (shellVm, domains) = NewVm();
             var shell = new AppShell
             {
                 WindowStateStore = null,
                 LayoutStateStore = store,
                 DataContext = shellVm,
-                TestViewRegistry = TestViewCatalog.Build(shellVm),
+                DomainServices = domains,
+                TestViewRegistry = TestViewCatalog.Build(shellVm, domains: domains),
             };
             Application.Current!.MainWindow = shell;
             shell.Show();
@@ -230,13 +243,14 @@ public class AppShellLayoutPersistenceTests
         // RestoreLayout（在 ShowTrace 之后执行）把右栏宽 + 主/右 tab 全部恢复。
         RunSta(() =>
         {
-            var shellVm = NewVm();
+            var (shellVm, domains) = NewVm();
             var shell = new AppShell
             {
                 WindowStateStore = null,
                 LayoutStateStore = store,
                 DataContext = shellVm,
-                TestViewRegistry = TestViewCatalog.Build(shellVm),
+                DomainServices = domains,
+                TestViewRegistry = TestViewCatalog.Build(shellVm, domains: domains),
             };
             Application.Current!.MainWindow = shell;
             shell.Show();

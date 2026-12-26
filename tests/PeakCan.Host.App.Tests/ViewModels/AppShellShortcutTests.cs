@@ -204,9 +204,10 @@ public class AppShellShortcutTests
 
     private static ShellCommandRouter InstallReplayRouter(AppShellViewModel vm)
     {
+        var domains = AppShellViewModelTests.DomainsOf(vm);
         using var services = new ServiceCollection()
-            .AddSingleton(vm.ReplayViewModel)
-            .AddSingleton(vm.ScriptViewModel)
+            .AddSingleton(domains.Replay)
+            .AddSingleton(domains.Script)
             .BuildServiceProvider();
         IFeatureModule[] modules = [new ReplayFeatureModule(), new ScriptFeatureModule()];
         var context = new FeatureModuleBindingContext
@@ -227,7 +228,7 @@ public class AppShellShortcutTests
         var vm = AppShellViewModelTests.NewVm();
         var router = InstallReplayRouter(vm);
         vm.SelectedMainTabIndex = AppShellViewModel.ReplayTabIndex;
-        vm.ReplayViewModel.IsLoaded = true;
+        AppShellViewModelTests.DomainsOf(vm).Replay.IsLoaded = true;
         vm.SetActivePageView("uds.logAnalysis", "日志分析");
 
         router.Resolve("replay.bookmark", vm.CurrentCommandContext).CanExecute.Should().BeFalse(
@@ -441,7 +442,7 @@ public class AppShellShortcutTests
                 Path.GetFileName(scriptPath), "脚本绑定路径后菜单应立即显示实际文件名");
 
             vm.SetActivePageView("replay", "回放", "replay");
-            vm.ReplayViewModel.LoadedFilePath = Path.Combine(Path.GetTempPath(), "replay-run.asc");
+            AppShellViewModelTests.DomainsOf(vm).Replay.LoadedFilePath = Path.Combine(Path.GetTempPath(), "replay-run.asc");
             vm.SaveMenuHeader.Should().Contain(
                 "replay-run.asc", "回放加载文件后菜单应立即显示实际文件名");
         }
@@ -461,7 +462,7 @@ public class AppShellShortcutTests
         vm.PropertyChanged += (_, e) => raised.Add(e.PropertyName);
 
         vm.SetActiveViewInstance("replay", PeakCan.Host.App.Workspace.Context.ViewDataSource.Replay, "回放", null);
-        vm.ReplayViewModel.LoadedFilePath = Path.Combine(Path.GetTempPath(), "first-run.asc");
+        AppShellViewModelTests.DomainsOf(vm).Replay.LoadedFilePath = Path.Combine(Path.GetTempPath(), "first-run.asc");
         vm.ActiveSourceText.Should().Contain("first-run.asc");
         raised.Should().Contain(nameof(AppShellViewModel.ActiveSourceText));
 
