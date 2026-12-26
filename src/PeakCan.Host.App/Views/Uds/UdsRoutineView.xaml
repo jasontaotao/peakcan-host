@@ -1,26 +1,64 @@
 <UserControl x:Class="PeakCan.Host.App.Views.Uds.UdsRoutineView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="clr-namespace:PeakCan.Host.App.Views.Controls"
+             xmlns:conv="clr-namespace:PeakCan.Host.App.Composition.Converters"
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-             mc:Ignorable="d"
-             d:DataContext="{d:DesignInstance Type=d:Object}">
-    <DockPanel IsEnabled="{Binding IsDiagnosticsEnabled}">
-        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="8">
-            <Button Content="启动" Command="{Binding Routine.StartRoutineCommand}" Padding="8,3" MinWidth="72" Margin="0,0,6,0"/>
-            <Button Content="停止" Command="{Binding Routine.StopRoutineCommand}"  Padding="8,3" MinWidth="72" Margin="0,0,6,0"/>
-            <Button Content="查询" Command="{Binding Routine.QueryRoutineCommand}" Padding="8,3" MinWidth="72" Margin="0,0,12,0"/>
-            <TextBlock Text="{Binding Routine.SelectedRoutine.LastResult, StringFormat='最近结果：{0}'}"
-                       Margin="4,0,0,0" VerticalAlignment="Center" FontFamily="Consolas"/>
-        </StackPanel>
-        <DataGrid ItemsSource="{Binding Routine.Routines}" SelectedItem="{Binding Routine.SelectedRoutine}"
-                  AutoGenerateColumns="False" IsReadOnly="True">
-            <DataGrid.Columns>
-                <DataGridTextColumn Header="ID"     Binding="{Binding Id, StringFormat=0x{0:X4}}"/>
-                <DataGridTextColumn Header="名称"   Binding="{Binding Name}"/>
-                <DataGridTextColumn Header="状态"   Binding="{Binding StatusDisplay}"/>
-                <DataGridTextColumn Header="结果"   Binding="{Binding LastResult}"/>
-            </DataGrid.Columns>
-        </DataGrid>
+             mc:Ignorable="d" d:DataContext="{d:DesignInstance Type=d:Object}">
+    <UserControl.Resources>
+        <conv:NullToVisibilityConverter x:Key="HasValue" />
+        <conv:BooleanToVisibilityConverter x:Key="BoolToVis" />
+    </UserControl.Resources>
+    <DockPanel Margin="9,5,9,9" IsEnabled="{Binding IsDiagnosticsEnabled}">
+        <TextBlock DockPanel.Dock="Top" Margin="0,0,0,8" Padding="9,5" Background="{StaticResource WarnBg}"
+                   Foreground="{StaticResource WarnText}" Text="刷写中，例程操作已锁定。"
+                   Visibility="{Binding Flash.IsFlashing, Converter={StaticResource BoolToVis}}" />
+        <WrapPanel DockPanel.Dock="Top">
+            <Button Content="查询状态" Command="{Binding Routine.QueryRoutineCommand}" Padding="11,5" Margin="0,0,8,8" />
+            <Button Content="启动例程" Command="{Binding Routine.StartRoutineCommand}" Padding="11,5" Margin="0,0,6,8" />
+            <Button Content="停止例程" Command="{Binding Routine.StopRoutineCommand}" Padding="11,5" Margin="0,0,10,8" />
+            <TextBlock Text="{Binding Routine.Routines.Count, StringFormat='共 {0} 项'}" VerticalAlignment="Center"
+                       Foreground="{StaticResource TextSecondary}" Margin="0,0,0,8" />
+        </WrapPanel>
+        <TextBlock DockPanel.Dock="Bottom" Text="{Binding OdxImport.LastStatus}" ToolTip="{Binding OdxImport.LastStatus}"
+                   Margin="0,6,0,0" TextTrimming="CharacterEllipsis" Foreground="{StaticResource TextSecondary}"
+                   Visibility="{Binding OdxImport.LastStatus, Converter={StaticResource HasValue}}" />
+        <DockPanel DockPanel.Dock="Bottom" Margin="0,8,0,0"
+                   Visibility="{Binding Routine.SelectedRoutine.LastResult, Converter={StaticResource HasValue}, FallbackValue=Collapsed}">
+            <TextBlock Text="最近结果" VerticalAlignment="Center" Foreground="{StaticResource TextSecondary}" Margin="0,0,10,0" />
+            <TextBox Text="{Binding Routine.SelectedRoutine.LastResult, Mode=OneWay}" IsReadOnly="True"
+                     FontFamily="{StaticResource FontMono}" Padding="7,4" MaxHeight="80"
+                     TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" />
+        </DockPanel>
+        <Grid>
+            <DataGrid ItemsSource="{Binding Routine.Routines}" SelectedItem="{Binding Routine.SelectedRoutine}"
+                      HeadersVisibility="Column" SelectionMode="Single" AutomationProperties.Name="例程目录"
+                      AutoGenerateColumns="False" IsReadOnly="True" AlternatingRowBackground="{StaticResource RowAlternate}">
+                <DataGrid.Columns>
+                    <DataGridTextColumn Header="例程 ID" Width="92" Binding="{Binding Id, StringFormat=0x{0:X4}}" FontFamily="{StaticResource FontMono}" />
+                    <DataGridTextColumn Header="名称" Width="2*" MinWidth="115" Binding="{Binding Name}" />
+                    <DataGridTextColumn Header="状态" Width="100" Binding="{Binding StatusDisplay}" />
+                    <DataGridTextColumn Header="结果" Width="*" MinWidth="86" Binding="{Binding LastResult}" />
+                </DataGrid.Columns>
+            </DataGrid>
+            <controls:EmptyStatePanel Title="还没有例程定义" Margin="0,28,0,0"
+                                      Description="加载包含例程的 ODX 或 PDX 文件，再选中例程查询状态。"
+                                      ActionText="加载 ODX…" ActionCommand="{Binding LoadOdxCommand}">
+                <controls:EmptyStatePanel.Style>
+                    <Style TargetType="controls:EmptyStatePanel">
+                        <Setter Property="Visibility" Value="Collapsed" />
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding Routine.Routines.Count}" Value="0">
+                                <Setter Property="Visibility" Value="Visible" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding OdxImport.IsBusy}" Value="True">
+                                <Setter Property="IsEnabled" Value="False" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </controls:EmptyStatePanel.Style>
+            </controls:EmptyStatePanel>
+        </Grid>
     </DockPanel>
 </UserControl>

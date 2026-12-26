@@ -15,13 +15,26 @@ public sealed partial class DidRow : ObservableObject
 {
     public ushort Id          { get; init; }
     public string Name        { get; init; } = "";
+    public string Description { get; init; } = "";
     public int    LengthBytes { get; init; }
     public bool   Writable    { get; init; }
+
+    public string IdText => $"0x{Id:X4}";
+    public string ReadRequest => $"22 {Id >> 8:X2} {Id & 0xFF:X2}";
+    public string LengthDisplay => LengthBytes > 0 ? $"{LengthBytes} 字节" : "长度未指定";
+    public string DataFormat => Fields.Count == 0 ? "原始字节" : TypeDisplay;
 
     /// <summary>可写显示"读/写"，只读显示"只读"。</summary>
     public string WritableDisplay => Writable ? "读/写" : "只读";
 
-    [ObservableProperty] private string? _readValue;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(DecodedSummary))]
+    private string? _readValue;
+
+    // 将上次读取与最近操作分开。写入应答不能当作 ECU 回读值。
+    [ObservableProperty] private DateTime? _readAt;
+    [ObservableProperty] private string? _feedback;
+    [ObservableProperty] private bool _hasError;
     [ObservableProperty] private bool    _isReading;
     [ObservableProperty] private bool    _isWriting;
 
@@ -54,7 +67,10 @@ public sealed partial class DidRow : ObservableObject
     public string DecodedSummary => ComputeDecodedSummary();
 
     partial void OnFieldsChanged(IReadOnlyList<DidField> value)
-        => OnPropertyChanged(nameof(TypeDisplay));
+    {
+        OnPropertyChanged(nameof(TypeDisplay));
+        OnPropertyChanged(nameof(DataFormat));
+    }
 
     partial void OnDecodedFieldsChanged(IReadOnlyList<DecodedField> value)
     {

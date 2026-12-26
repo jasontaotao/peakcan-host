@@ -5,9 +5,13 @@ using System.Linq;
 using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Threading;
 using System.Xml.Linq;
 using FluentAssertions;
 using PeakCan.Host.App.Tests.Collections;
+using PeakCan.Host.App.Tests.ViewModels;
+using PeakCan.Host.App.ViewModels.Uds.Rows;
 using PeakCan.Host.App.Views;
 using PeakCan.Host.App.Views.Uds;
 using AppShell = PeakCan.Host.App.AppShell;
@@ -50,6 +54,70 @@ public sealed class UdsViewStructuralTests
             .Select(b => (string?)b.Attribute("Command"))
             .Should().Contain("{Binding Did.ReadDidCommand}",
                 "读 DID 的入口必须在视图里，否则用户没有触发方式");
+    }
+
+    [Fact]
+    public void Did_Filter_Only_Exposes_Visible_Targets_And_Narrow_Docks_Keep_The_Read_Action()
+    {
+        OnSta(() =>
+        {
+            var uds = AppShellViewModelTests.NewUdsVmWithRealParamsForTests();
+            var did = uds.Did;
+            var view = new UdsDidView { DataContext = uds };
+            var editor = new DidRow { Id = 0xFE01, Name = "Coding", Writable = true, LengthBytes = 2 };
+            did.Dids.Add(editor);
+            var shell = new Window
+            {
+                Content = view, Width = 760, Height = 510,
+                ShowActivated = false, ShowInTaskbar = false, Left = -3000, Top = -3000,
+            };
+            void Pump() => shell.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            try
+            {
+                shell.Show();
+                Pump();
+                var grid = (DataGrid)view.FindName("DidGrid");
+                var search = (TextBox)view.FindName("SearchBox");
+                var access = (CheckBox)view.FindName("WritableOnly");
+                var writePanel = (StackPanel)view.FindName("WritePanel");
+                var read = (Button)view.FindName("ReadButton");
+                writePanel.IsVisible.Should().BeFalse();
+                access.IsChecked = true;
+                Pump();
+                grid.Items.Count.Should().Be(1);
+                did.SelectedDid.Should().BeSameAs(editor);
+                writePanel.IsVisible.Should().BeTrue();
+                did.WriteValue = "AA BB";
+                search.Text = "f190";
+                Pump();
+                grid.Items.Count.Should().Be(0);
+                did.Dids.Should().Contain(editor);
+                did.SelectedDid.Should().BeNull();
+                did.ReadDidCommand.CanExecute(null).Should().BeFalse();
+                did.WriteDidCommand.CanExecute(null).Should().BeFalse();
+                // 刷新会重建目录，若筛选后依然为空，不得把隐藏的首行当作请求目标。
+                uds.OdxImport.RaiseImportCompletedForTest();
+                Pump();
+                grid.SelectedIndex.Should().Be(-1);
+                did.SelectedDid.Should().BeNull();
+                did.ReadDidCommand.CanExecute(null).Should().BeFalse();
+                access.IsChecked = false;
+                Pump();
+                did.SelectedDid!.Name.Should().Be("VIN");
+                did.WriteValue.Should().BeEmpty();
+                search.Text = "vehicle";
+                shell.Width = 490;
+                Pump();
+                grid.Items.Count.Should().Be(1);
+                read.IsVisible.Should().BeTrue();
+                var origin = read.TranslatePoint(new Point(), view);
+                origin.Y.Should().BeGreaterThan(grid.ActualHeight);
+                (origin.X + read.ActualWidth).Should().BeLessThanOrEqualTo(view.ActualWidth);
+                (origin.Y + read.ActualHeight).Should().BeLessThanOrEqualTo(view.ActualHeight);
+            }
+            finally { shell.Close(); }
+            return true;
+        });
     }
 
     [Fact]

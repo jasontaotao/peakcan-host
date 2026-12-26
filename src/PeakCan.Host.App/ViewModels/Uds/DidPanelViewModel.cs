@@ -23,7 +23,15 @@ public sealed partial class DidPanelViewModel : ObservableObject, IUdsPanel
 
     [ObservableProperty] private DidRow? _selectedDid;
     [ObservableProperty] private string  _writeValue = "";
-    [ObservableProperty] private string? _lastResult;
+    public string? LastResult => SelectedDid?.ReadValue is null ? null : SelectedDid.DecodedSummary;
+
+    // 切换选中行不应解除在途请求的互斥。
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(ReadDidCommand))]
+    [NotifyCanExecuteChangedFor(nameof(WriteDidCommand))]
+    private bool _isBusy;
+
+    [ObservableProperty] private string? _writeError;
 
     public DidPanelViewModel(UdsClient udsClient, DidDatabase didDb)
     {
@@ -55,6 +63,7 @@ public sealed partial class DidPanelViewModel : ObservableObject, IUdsPanel
         {
             Id          = d.Id,
             Name        = d.Name,
+            Description = d.Description ?? "",
             LengthBytes = d.LengthBytes,
             Writable    = d.Writable,
         };
@@ -71,10 +80,11 @@ public sealed partial class DidPanelViewModel : ObservableObject, IUdsPanel
     /// </summary>
     public void RefreshFromDatabase()
     {
+        var previousId = SelectedDid?.Id;
         Dids.Clear();
         foreach (var d in _didDb.All)
             Dids.Add(BuildRow(d));
-        if (Dids.Count > 0) SelectedDid = Dids[0];
+        SelectedDid = Dids.FirstOrDefault(d => d.Id == previousId) ?? Dids.FirstOrDefault();
     }
 
     public void AttachLog(ObservableCollection<UdsLogLine> log)
@@ -87,9 +97,11 @@ public sealed partial class DidPanelViewModel : ObservableObject, IUdsPanel
     private async Task ReadDidAsync()
     {
         var row = SelectedDid;
-        if (row is null) return;
+        if (row is null || IsBusy) return;
+        IsBusy = true;
         row.IsReading = true;
-        ReadDidCommand.NotifyCanExecuteChanged();
+        row.HasError = false;
+        row.Feedback = null;
         try
         {
             AppendLog("Info", $"正在读取 DID 0x{row.Id:X4}…");
@@ -106,7 +118,6 @@ public sealed partial class DidPanelViewModel : ObservableObject, IUdsPanel
             // ConfigureAwait(false) internally (correct for Core-layer code
             // with no UI dependency); the re-capture happens at this await.
             var data = await _udsClient.ReadDataByIdentifierAsync(row.Id);
-            row.ReadValue = BitConverter.ToString(data).Replace("-", " ");
             // v3.49.0 MINOR T4.3: 若行带 ODX 字段类型表,用 DidValueDecoder
             // 把 raw bytes 解码为物理值/枚举文本/字符串,填 DecodedFields;
             // UI 的"Value"列(DecodedSummary)与详情面板字段表据此刷新。
@@ -116,36 +127,37 @@ public sealed partial class DidPanelViewModel : ObservableObject, IUdsPanel
                 var decoded = DidValueDecoder.Decode(data, row.Fields);
                 row.SetDecoded(decoded);
             }
-            LastResult    = string.IsNullOrEmpty(row.DecodedSummary)
-                ? row.ReadValue : row.DecodedSummary;
-            AppendLog("Info", $"DID 0x{row.Id:X4} = {LastResult}");
+            row.ReadValue = BitConverter.ToString(data).Replace("-", " ");
+            row.ReadAt = DateTime.Now;
+            if (row == SelectedDid) OnPropertyChanged(nameof(LastResult));
+            AppendLog("Info", $"DID 0x{row.Id:X4} = {row.DecodedSummary}");
         }
         catch (UdsNegativeResponseException ex)
         {
-            AppendLog("Warn", $"读取 DID 0x{row.Id:X4} 失败：NRC 0x{(byte)ex.ResponseCode:X2}");
+            ReportError(row, "Warn", $"读取 DID 0x{row.Id:X4} 失败，NRC 0x{(byte)ex.ResponseCode:X2}");
         }
         catch (FormatException ex)
         {
-            AppendLog("Error", $"读取 DID 0x{row.Id:X4}：输入格式无效 — {ex.Message}");
+            ReportError(row, "Error", $"读取 DID 0x{row.Id:X4} 时格式无效，{ex.Message}");
         }
         catch (Exception ex)
         {
-            AppendLog("Error", $"读取 DID 0x{row.Id:X4} 出错：{ex.Message}");
+            ReportError(row, "Error", $"读取 DID 0x{row.Id:X4} 失败，{ex.Message}");
         }
         finally
         {
             row.IsReading = false;
-            ReadDidCommand.NotifyCanExecuteChanged();
+            IsBusy = false;
         }
     }
 
-    private bool CanReadDid() => SelectedDid is { IsReading: false };
+    private bool CanReadDid() => !IsBusy && SelectedDid is { IsReading: false };
 
     [RelayCommand(CanExecute = nameof(CanWriteDid))]
     private async Task WriteDidAsync()
     {
         var row = SelectedDid;
-        if (row is null) return;
+        if (row is null || IsBusy) return;
 
         // 后端兜底：即使 CanExecute 被绕过（例如代码直接调 ExecuteAsync），
         // 也只读行 / 空值 / 长度不符一律不得发出 0x2E。
@@ -160,31 +172,17 @@ public sealed partial class DidPanelViewModel : ObservableObject, IUdsPanel
             return;
         }
 
-        byte[] data;
-        try
+        if (ValidateWrite(row, WriteValue, out var hex) is { } error)
         {
-            data = ParseHexString(WriteValue);
-        }
-        catch (FormatException ex)
-        {
-            AppendLog("Error", $"写入 DID 0x{row.Id:X4}：hex 输入无效 — {ex.Message}");
+            ReportError(row, "Error", $"写入 DID 0x{row.Id:X4}，{error}");
             return;
         }
 
-        if (data.Length == 0)
-        {
-            AppendLog("Warn", $"DID 0x{row.Id:X4} 写入值为零字节，已阻止写入。");
-            return;
-        }
-        if (row.LengthBytes > 0 && data.Length != row.LengthBytes)
-        {
-            AppendLog("Warn",
-                $"DID 0x{row.Id:X4} 写入长度 {data.Length} 字节，与定义的 {row.LengthBytes} 字节不符，已阻止写入。");
-            return;
-        }
-
+        var data = Convert.FromHexString(hex);
+        IsBusy = true;
         row.IsWriting = true;
-        WriteDidCommand.NotifyCanExecuteChanged();
+        row.HasError = false;
+        row.Feedback = null;
         try
         {
             AppendLog("Info", $"正在写入 DID 0x{row.Id:X4}（{data.Length} 字节）…");
@@ -192,39 +190,50 @@ public sealed partial class DidPanelViewModel : ObservableObject, IUdsPanel
             // ConfigureAwait(false) so the surrounding try/catch runs on the
             // UI dispatcher when AppendLog writes to the ObservableCollection.
             await _udsClient.WriteDataByIdentifierAsync(row.Id, data);
+            row.Feedback = $"{row.IdText} 写入成功，请重新读取以核对。";
             AppendLog("Info", $"DID 0x{row.Id:X4} 写入成功");
         }
         catch (UdsNegativeResponseException ex)
         {
-            AppendLog("Warn", $"写入 DID 0x{row.Id:X4} 失败：NRC 0x{(byte)ex.ResponseCode:X2}");
+            ReportError(row, "Warn", $"写入 DID 0x{row.Id:X4} 失败，NRC 0x{(byte)ex.ResponseCode:X2}");
         }
         catch (FormatException ex)
         {
-            AppendLog("Error", $"写入 DID 0x{row.Id:X4}：hex 输入无效 — {ex.Message}");
+            ReportError(row, "Error", $"写入 DID 0x{row.Id:X4}，hex 输入无效，{ex.Message}");
         }
         catch (Exception ex)
         {
-            AppendLog("Error", $"写入 DID 0x{row.Id:X4} 出错：{ex.Message}");
+            ReportError(row, "Error", $"写入 DID 0x{row.Id:X4} 失败，{ex.Message}");
         }
         finally
         {
             row.IsWriting = false;
-            WriteDidCommand.NotifyCanExecuteChanged();
+            IsBusy = false;
         }
     }
 
     private bool CanWriteDid() =>
-        SelectedDid is { Writable: true, IsWriting: false } &&
+        !IsBusy && WriteError is null && SelectedDid is { Writable: true, IsWriting: false } &&
         !string.IsNullOrWhiteSpace(WriteValue);
 
-    private static byte[] ParseHexString(string hex)
+    // 输入提示和命令执行共用同一个判据，禁止对半个字节静默补零。
+    private static string? ValidateWrite(DidRow row, string value, out string hex)
     {
-        hex = (hex ?? "").Replace(" ", "").Replace("-", "");
-        if (hex.Length % 2 != 0) hex = "0" + hex;
-        var bytes = new byte[hex.Length / 2];
-        for (int i = 0; i < bytes.Length; i++)
-            bytes[i] = Convert.ToByte(hex.Substring(i * 2, 2), 16);
-        return bytes;
+        hex = value.Replace(" ", "").Replace("-", "");
+        if (hex.Length == 0 || !hex.All(char.IsAsciiHexDigit))
+            return "hex 输入无效，请输入 0–9 或 A–F。";
+        if (value.Split([' ', '-'], StringSplitOptions.RemoveEmptyEntries).Any(part => part.Length % 2 != 0))
+            return "每个字节需要两位十六进制数。";
+        return row.LengthBytes > 0 && hex.Length / 2 != row.LengthBytes
+            ? $"已输入 {hex.Length / 2} 字节，需 {row.LengthBytes} 字节。"
+            : null;
+    }
+
+    private void ReportError(DidRow row, string level, string message)
+    {
+        row.HasError = true;
+        row.Feedback = message;
+        AppendLog(level, message);
     }
 
     private void AppendLog(string level, string message)
@@ -232,10 +241,17 @@ public sealed partial class DidPanelViewModel : ObservableObject, IUdsPanel
 
     partial void OnSelectedDidChanged(DidRow? value)
     {
+        WriteValue = "";
+        OnPropertyChanged(nameof(LastResult));
         ReadDidCommand.NotifyCanExecuteChanged();
         WriteDidCommand.NotifyCanExecuteChanged();
     }
 
     partial void OnWriteValueChanged(string value)
-        => WriteDidCommand.NotifyCanExecuteChanged();
+    {
+        WriteError = SelectedDid is { Writable: true } row && !string.IsNullOrWhiteSpace(value)
+            ? ValidateWrite(row, value, out _)
+            : null;
+        WriteDidCommand.NotifyCanExecuteChanged();
+    }
 }

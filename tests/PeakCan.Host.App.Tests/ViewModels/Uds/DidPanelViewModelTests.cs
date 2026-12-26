@@ -26,6 +26,7 @@ public sealed class DidPanelViewModelTests
         public Dictionary<ushort, byte[]> ReadsByDid { get; } = new();
         public List<(ushort Did, byte[] Data)> Writes { get; } = new();
         public bool ThrowNrcOnRead { get; set; }
+        public Task<byte[]>? PendingRead { get; init; }
 
         public RecordingUdsClient() : base(
             new IsoTpLayer(new CanIdConfig { RequestId = 0x7E0, ResponseId = 0x7E8 }, _ => { }),
@@ -36,6 +37,7 @@ public sealed class DidPanelViewModelTests
         {
             if (ThrowNrcOnRead)
                 throw new UdsNegativeResponseException(0x22, UdsNegativeResponseCode.RequestOutOfRange);
+            if (PendingRead is not null) return PendingRead;
             return Task.FromResult(ReadsByDid.TryGetValue(did, out var v) ? v : new byte[] { 0xAA, 0xBB });
         }
 
@@ -44,6 +46,93 @@ public sealed class DidPanelViewModelTests
             Writes.Add((did, data));
             return Task.CompletedTask;
         }
+    }
+
+    [Fact]
+    public async Task Delayed_Read_Stays_On_The_Original_Row_And_Blocks_Overlapping_Write()
+    {
+        var pending = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fake = new RecordingUdsClient { PendingRead = pending.Task };
+        var vm = new DidPanelViewModel(fake, new DidDatabase(userJsonPath: null));
+        var original = vm.SelectedDid!;
+        var request = vm.ReadDidCommand.ExecuteAsync(null);
+        vm.SelectedDid = new DidRow { Id = 0xFE02, Writable = true, LengthBytes = 2 };
+        vm.WriteValue = "F0 12";
+        vm.WriteDidCommand.CanExecute(null).Should().BeFalse();
+        await vm.WriteDidCommand.ExecuteAsync(null);
+        fake.Writes.Should().BeEmpty();
+        pending.SetResult([0x12, 0x34]);
+        await request;
+        original.ReadValue.Should().Be("12 34");
+        vm.LastResult.Should().BeNull();
+        vm.WriteDidCommand.CanExecute(null).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task Switching_Dids_Clears_Write_Input_And_Shows_Only_The_Selected_Response()
+    {
+        var fake = new RecordingUdsClient();
+        var vm = new DidPanelViewModel(fake, new DidDatabase(userJsonPath: null));
+        var a = new DidRow { Id = 0xFE01, Writable = true, LengthBytes = 2 };
+        var b = new DidRow { Id = 0xFE02, Writable = true, LengthBytes = 2 };
+        vm.SelectedDid = a;
+        vm.WriteValue = "12 34";
+        vm.WriteDidCommand.CanExecute(null).Should().BeTrue();
+        await vm.ReadDidCommand.ExecuteAsync(null);
+        vm.LastResult.Should().Be("AA BB");
+
+        vm.SelectedDid = b;
+        vm.LastResult.Should().BeNull();
+        vm.WriteValue.Should().BeEmpty();
+        vm.WriteDidCommand.CanExecute(null).Should().BeFalse();
+        fake.ThrowNrcOnRead = true;
+        await vm.ReadDidCommand.ExecuteAsync(null);
+        b.Feedback.Should().Contain("NRC").And.Contain("FE02");
+        b.HasError.Should().BeTrue();
+        vm.SelectedDid = a;
+        vm.LastResult.Should().Be("AA BB");
+        a.HasError.Should().BeFalse();
+        a.ReadAt.Should().NotBeNull();
+        fake.Writes.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("F")]
+    [InlineData("ABC")]
+    [InlineData("A BC D")]
+    [InlineData("QQ 44")]
+    [InlineData("00")]
+    [InlineData("00 11 22")]
+    public async Task Invalid_Write_Shows_Inline_Hint_And_Cannot_Be_Sent(string text)
+    {
+        var fake = new RecordingUdsClient();
+        var vm = new DidPanelViewModel(fake, new DidDatabase(userJsonPath: null))
+        {
+            SelectedDid = new DidRow { Id = 0xFE01, Writable = true, LengthBytes = 2 },
+            WriteValue = text,
+        };
+        vm.WriteDidCommand.CanExecute(null).Should().BeFalse();
+        vm.WriteError.Should().NotBeNullOrWhiteSpace();
+        await vm.WriteDidCommand.ExecuteAsync(null);
+        fake.Writes.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Write_Acknowledgement_Does_Not_Replace_The_Last_Read_Value()
+    {
+        var fake = new RecordingUdsClient();
+        var vm = new DidPanelViewModel(fake, new DidDatabase(userJsonPath: null))
+        {
+            SelectedDid = new DidRow { Id = 0xFE01, Writable = true, LengthBytes = 2 },
+            WriteValue = "01-02",
+        };
+        await vm.ReadDidCommand.ExecuteAsync(null);
+        vm.WriteError.Should().BeNull();
+        vm.WriteDidCommand.CanExecute(null).Should().BeTrue();
+        await vm.WriteDidCommand.ExecuteAsync(null);
+        fake.Writes.Should().ContainSingle().Which.Data.Should().Equal(1, 2);
+        vm.SelectedDid.Feedback.Should().Contain("写入成功");
+        vm.SelectedDid.ReadValue.Should().Be("AA BB");
     }
 
     [Fact]

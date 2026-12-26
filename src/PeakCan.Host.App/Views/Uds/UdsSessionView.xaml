@@ -14,37 +14,37 @@
     </UserControl.Resources>
 
     <DockPanel>
-        <!-- 1. 会话条（从 UdsWindow 的顶部工具条搬）。这是独立视图，不存在
-                「切到离线页要隐藏」这种可见性开关；只保留刷写锁 IsEnabled。 -->
-        <Border DockPanel.Dock="Top" Padding="8" Background="{StaticResource SurfaceSubtle}"
+        <!-- 将会话、保活和安全访问分别成组，避免窄窗口截断授予状态。 -->
+        <Border DockPanel.Dock="Top" Padding="9,5" Background="{StaticResource SurfaceSubtle}"
                 IsEnabled="{Binding IsDiagnosticsEnabled}">
-            <StackPanel Orientation="Horizontal">
-                <Button Content="默认" Command="{Binding Session.SetDefaultSessionCommand}"     Padding="6,2" Margin="0,0,4,0"/>
-                <Button Content="扩展" Command="{Binding Session.SetExtendedSessionCommand}"    Padding="6,2" Margin="0,0,4,0"/>
-                <Button Content="编程" Command="{Binding Session.SetProgrammingSessionCommand}" Padding="6,2" Margin="0,0,12,0"/>
-                <Separator/>
-                <!-- ODX 导入：uds.session 与 uds.logAnalysis 各有一个入口（后者用自己 VM 的命令）。 -->
-                <Button Content="加载 ODX…" Command="{Binding LoadOdxCommand}" Padding="6,2" Margin="0,0,12,0"/>
-                <CheckBox Content="TesterPresent" IsChecked="{Binding Session.TesterPresentActive, Mode=OneWay}"
-                          Command="{Binding Session.ToggleTesterPresentCommand}"
-                          VerticalAlignment="Center" Margin="0,0,12,0"/>
-                <Separator/>
-                <TextBlock Text="等级：" VerticalAlignment="Center" Margin="0,0,4,0"/>
-                <TextBox Text="{Binding Session.SecurityLevel, Converter={StaticResource HexConverter}, ConverterParameter=2, UpdateSourceTrigger=PropertyChanged}" Width="40" Margin="0,0,4,0"/>
-                <Button Content="SecurityAccess"
-                        Command="{Binding Session.SecurityAccessCommand}"
-                        Padding="6,2" Margin="0,0,12,0"/>
-                <TextBlock Text="{Binding Session.CurrentSession, StringFormat='会话：{0}'}"
-                           VerticalAlignment="Center" Margin="0,0,12,0"/>
-                <!-- 与主窗口徽章同一个口径：显示**已授予**的等级，不是输入框里的请求值。 -->
-                <TextBlock Text="{Binding Session.SecurityLevelText, StringFormat='安全：{0}'}"
-                           VerticalAlignment="Center"/>
-                <!-- 非默认会话间切换后 ECU 是否保留安全等级未知：显式提示需复核，
-                     备注为空时由转换器收起，不留空行。 -->
-                <TextBlock Text="{Binding Session.SecurityStateNote, StringFormat='（{0}）'}"
-                           Foreground="{StaticResource WarnText}"
-                           Visibility="{Binding Session.SecurityStateNote, Converter={StaticResource SecurityNoteToVis}}"
-                           VerticalAlignment="Center" Margin="8,0,0,0"/>
+            <StackPanel>
+                <WrapPanel>
+                    <StackPanel Orientation="Horizontal" Margin="0,3,12,3">
+                        <TextBlock Text="切换会话" VerticalAlignment="Center" Foreground="{StaticResource GridHeading}" Margin="0,0,7,0" />
+                        <Button Content="默认" Command="{Binding Session.SetDefaultSessionCommand}" Padding="8,4" Margin="0,0,4,0" />
+                        <Button Content="扩展" Command="{Binding Session.SetExtendedSessionCommand}" Padding="8,4" Margin="0,0,4,0" />
+                        <Button Content="编程" Command="{Binding Session.SetProgrammingSessionCommand}" Padding="8,4" />
+                    </StackPanel>
+                    <Button Content="加载 ODX…" Command="{Binding LoadOdxCommand}" Padding="8,4" Margin="0,3,12,3" />
+                    <CheckBox Content="TesterPresent" IsChecked="{Binding Session.TesterPresentActive, Mode=OneWay}"
+                              Command="{Binding Session.ToggleTesterPresentCommand}" ToolTip="保持当前诊断会话"
+                              VerticalAlignment="Center" VerticalContentAlignment="Center" Margin="0,3,14,3" />
+                    <StackPanel Orientation="Horizontal" Margin="0,3,12,3">
+                        <TextBlock Text="请求等级" VerticalAlignment="Center" Foreground="{StaticResource GridHeading}" Margin="0,0,6,0" />
+                        <TextBox Text="{Binding Session.SecurityLevel, Converter={StaticResource HexConverter}, ConverterParameter=2, UpdateSourceTrigger=PropertyChanged}"
+                                 Width="51" Margin="0,0,5,0" Padding="5,3" VerticalContentAlignment="Center"
+                                 FontFamily="{StaticResource FontMono}" AutomationProperties.Name="请求的安全等级" />
+                        <Button Content="安全访问" ToolTip="SecurityAccess" Command="{Binding Session.SecurityAccessCommand}" Padding="8,4" />
+                    </StackPanel>
+                    <!-- 当前授予等级和输入的请求值必须分开显示。 -->
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,4">
+                        <TextBlock Text="{Binding Session.CurrentSession, StringFormat='当前会话  {0}'}" Foreground="{StaticResource GridHeading}" />
+                        <Border Style="{DynamicResource ToolDivider}" />
+                        <TextBlock Text="{Binding Session.SecurityLevelText, StringFormat='安全  {0}'}" Foreground="{StaticResource GridHeading}" />
+                    </StackPanel>
+                </WrapPanel>
+                <TextBlock Text="{Binding Session.SecurityStateNote}" Foreground="{StaticResource WarnText}" TextWrapping="Wrap"
+                           Visibility="{Binding Session.SecurityStateNote, Converter={StaticResource SecurityNoteToVis}}" Margin="0,3" />
             </StackPanel>
         </Border>
 
