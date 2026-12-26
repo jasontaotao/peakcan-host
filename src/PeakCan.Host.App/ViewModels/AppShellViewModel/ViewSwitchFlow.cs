@@ -36,6 +36,64 @@ public sealed partial class AppShellViewModel
     [ObservableProperty]
     private IReadOnlyList<ViewMenuGroup> _viewMenuGroups = [];
 
+    /// <summary>Ctrl+K 快速切换入口，由壳负责创建短生命周期窗口。</summary>
+    internal event Action? CommandPaletteRequested;
+
+    [RelayCommand]
+    private void OpenCommandPalette() => CommandPaletteRequested?.Invoke();
+
+    /// <summary>
+    /// 构建当前壳可发现的视图、窗口和高频动作。命令面板只持有 ICommand，
+    /// 不复制业务执行逻辑，菜单与快捷键仍共享原有命令。
+    /// </summary>
+    internal IReadOnlyList<CommandPaletteItem> BuildCommandPaletteItems()
+    {
+        var items = new List<CommandPaletteItem>();
+
+        foreach (var group in ViewMenuGroups)
+        {
+            foreach (var view in group.Views)
+            {
+                items.Add(new CommandPaletteItem(
+                    $"view:{view.ViewTypeId}",
+                    view.Title,
+                    group.Title,
+                    view.ShortcutText ?? "",
+                    OpenViewCommand,
+                    view.ViewTypeId));
+            }
+        }
+
+        foreach (var entry in _windowHost.KnownWindows)
+        {
+            items.Add(new CommandPaletteItem(
+                $"window:{entry.Key}",
+                entry.DisplayName,
+                "窗口",
+                "",
+                entry.ActivateCommand,
+                Detail: entry.StateText));
+        }
+
+        items.Add(new CommandPaletteItem(
+            "action:connection-settings", "设备设置", "工具", "",
+            OpenConnectionSettingsCommand));
+        items.Add(new CommandPaletteItem(
+            "action:connect", "连接设备", "连接", "",
+            ConnectCommand));
+        items.Add(new CommandPaletteItem(
+            "action:disconnect", "断开设备", "连接", "",
+            DisconnectCommand));
+        items.Add(new CommandPaletteItem(
+            "action:recording", "显示或隐藏录制", "采集", "Ctrl+R",
+            ToggleRecordingPanelCommand));
+        items.Add(new CommandPaletteItem(
+            "action:secoc", "SecOC 设置", "工具", "",
+            OpenSecOcSettingsCommand));
+
+        return items;
+    }
+
     /// <summary>dock 初始化后由壳写入；非空时用于把未知 ID 从静默失败变成状态栏上报。</summary>
     internal IReadOnlySet<string> KnownViewTypeIds { get; set; } =
         new HashSet<string>(StringComparer.Ordinal);

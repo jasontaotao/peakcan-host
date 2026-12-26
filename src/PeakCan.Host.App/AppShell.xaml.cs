@@ -17,6 +17,7 @@ using PeakCan.Host.App.Workspace.Layout;
 using PeakCan.Host.App.Workspace.Modules;
 using PeakCan.Host.App.Workspace.Registry;
 using PeakCan.Host.App.Workspace.Wpf;
+using PeakCan.Host.App.Windows;
 
 namespace PeakCan.Host.App;
 
@@ -134,6 +135,8 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
     private ActivationController? _activationController;
     private DockLayoutController? _dockLayout;
     private TabStateBinder? _tabStateBinder;
+    private CommandPaletteWindow? _commandPalette;
+    private WorkspaceRestoreDetailsWindow? _restoreDetailsWindow;
 
     private DockLayoutController DockLayout => _dockLayout ??= new DockLayoutController(this);
 
@@ -259,22 +262,33 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
                             : "工作区已恢复";
                         workspaceVm.StatusMessage =
                             $"{prefix}（{warnings.Count} 条提示：{warnings[0]}）";
+                        workspaceVm.SetWorkspaceRestoreDetails(
+                            startupResolution.Message, warnings);
                     }
                 }
                 else
                 {
-                    (DataContext as AppShellViewModel)?.SetWorkspacePath(null);
-                    (DataContext as AppShellViewModel)?.StatusMessage =
-                        $"工作区加载失败：{startupResolution.Message}";
+                    if (DataContext is AppShellViewModel failedVm)
+                    {
+                        failedVm.SetWorkspacePath(null);
+                        failedVm.StatusMessage = $"工作区加载失败：{startupResolution.Message}";
+                        failedVm.SetWorkspaceRestoreDetails(
+                            startupResolution.Message, startupResolution.Warnings);
+                    }
                 }
             }
             else
             {
-                (DataContext as AppShellViewModel)?.SetWorkspacePath(null);
-                if (importResolution.Error is not null)
+                if (DataContext is AppShellViewModel importVm)
                 {
-                    (DataContext as AppShellViewModel)?.StatusMessage =
-                        $"工作区加载失败：{importResolution.Error} {importResolution.Message}";
+                    importVm.SetWorkspacePath(null);
+                    if (importResolution.Error is not null)
+                    {
+                        importVm.StatusMessage =
+                            $"工作区加载失败：{importResolution.Error} {importResolution.Message}";
+                        importVm.SetWorkspaceRestoreDetails(
+                            importResolution.Message, importResolution.Warnings);
+                    }
                 }
             }
 
@@ -698,6 +712,8 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
         // §3.7：VM 发激活意图，壳执行。多目标命令（ShowSignals）需要打开两个视图，
         // 单靠 SelectedRightTabIndex 只能激活一个。
         SubscribeViewActivation(shell);
+        SubscribeCommandPalette(shell);
+        SubscribeWorkspaceRestoreDetails(shell);
         // 6b：录制工具栏/Ctrl+R 只切换视图可见性。VM 发意图，壳读控制器状态执行。
         shell.ToggleRecordingPanelRequested -= OnToggleRecordingPanelRequested;
         shell.ToggleRecordingPanelRequested += OnToggleRecordingPanelRequested;
@@ -858,6 +874,66 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
         shell.CloseActiveViewRequested += OnCloseActiveViewRequested;
     }
 
+    /// <summary>接入 Ctrl+K 命令面板。重复初始化时先退订，避免恢复布局时打开多个窗口。</summary>
+    private void SubscribeCommandPalette(AppShellViewModel shell)
+    {
+        shell.CommandPaletteRequested -= OnCommandPaletteRequested;
+        shell.CommandPaletteRequested += OnCommandPaletteRequested;
+    }
+
+    private void OnCommandPaletteRequested()
+    {
+        if (DataContext is not AppShellViewModel shell) return;
+        if (_commandPalette is { IsVisible: true })
+        {
+            _commandPalette.Activate();
+            return;
+        }
+
+        var palette = new CommandPaletteWindow(shell.BuildCommandPaletteItems())
+        {
+            Owner = this,
+        };
+        _commandPalette = palette;
+        palette.Closed += (_, _) =>
+        {
+            if (ReferenceEquals(_commandPalette, palette))
+                _commandPalette = null;
+        };
+        palette.Show();
+        palette.Activate();
+    }
+
+    private void SubscribeWorkspaceRestoreDetails(AppShellViewModel shell)
+    {
+        shell.WorkspaceRestoreDetailsRequested -= OnWorkspaceRestoreDetailsRequested;
+        shell.WorkspaceRestoreDetailsRequested += OnWorkspaceRestoreDetailsRequested;
+    }
+
+    private void OnWorkspaceRestoreDetailsRequested()
+    {
+        if (DataContext is not AppShellViewModel shell
+            || !shell.HasWorkspaceRestoreDetails) return;
+        if (_restoreDetailsWindow is { IsVisible: true })
+        {
+            _restoreDetailsWindow.Activate();
+            return;
+        }
+
+        var details = new WorkspaceRestoreDetailsWindow(shell.WorkspaceRestoreDetails)
+        {
+            Owner = this,
+        };
+        _restoreDetailsWindow = details;
+        details.Closed += (_, _) =>
+        {
+            if (ReferenceEquals(_restoreDetailsWindow, details))
+                _restoreDetailsWindow = null;
+        };
+        details.Show();
+        details.Activate();
+    }
+
     /// <summary>
     /// §5.2a：产品级关闭入口。承载库的 Close/Hide 被禁用（AvalonDockWorkspaceHost.cs:183-211），
     /// 没有这个命令，§9.2 的真实 WPF 验收根本执行不了。
@@ -984,7 +1060,7 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
         ActivateMainView(viewTypeId);
     }
 
-    /// <summary>浮动窗标题栏 X：按类型关闭策略执行，失败写状态栏、不静默。</summary>
+    /// <summary>视图标题栏关闭入口：按类型关闭策略执行，失败写状态栏、不静默。</summary>
     private void OnFloatingCloseRequested(string viewInstanceId)
     {
         // 主窗退出时 owned 浮动窗会被级联关闭，不能再弹一次关闭确认。
@@ -999,19 +1075,79 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
                 if (DataContext is AppShellViewModel shellVm
                     && _viewController.FailureReasonOf(viewInstanceId) is { } reason)
                 {
-                    shellVm.StatusMessage = $"关闭浮动视图失败：{reason}";
+                    shellVm.StatusMessage = $"关闭视图失败：{reason}";
                 }
                 return;
             }
         }
         catch (Exception ex) when (DataContext is AppShellViewModel shell)
         {
-            shell.StatusMessage = $"关闭浮动视图失败：{ex.Message}";
+            shell.StatusMessage = $"关闭视图失败：{ex.Message}";
             // 失败路径到此为止：不能继续跑成功路径的镜像同步。
             return;
         }
 
         SyncRecordingPanelOpenFromController();
+    }
+
+    private void OnDockHeaderFloat(object sender, RoutedEventArgs e)
+        => SetDockHeaderPlacement(sender, floating: true);
+
+    private void OnDockHeaderDock(object sender, RoutedEventArgs e)
+        => SetDockHeaderPlacement(sender, floating: false);
+
+    private void OnDockHeaderClose(object sender, RoutedEventArgs e)
+    {
+        if (ResolveDockHeaderId(sender) is { } id)
+            OnFloatingCloseRequested(id);
+    }
+
+    /// <summary>
+    /// AvalonDock 的标题模板只提供 LayoutContent，不把停靠操作暴露给 VM。
+    /// 这里把上下文菜单动作收敛到壳的停靠契约，保持实例和 ViewModel 不变。
+    /// </summary>
+    private void SetDockHeaderPlacement(object sender, bool floating)
+    {
+        var id = ResolveDockHeaderId(sender);
+        if (id is null || DockHost is null) return;
+
+        try
+        {
+            if (ResolveDockHeader(sender) is { } anchorable)
+            {
+                if (floating && !anchorable.IsFloating)
+                    DockHost.Detach(id);
+                else if (!floating && anchorable.IsFloating)
+                    DockHost.Reattach(id);
+            }
+            WorkspaceCoordinator?.MarkLayoutDirty();
+        }
+        catch (Exception ex)
+        {
+            if (DataContext is AppShellViewModel shell)
+                shell.StatusMessage = floating
+                    ? $"视图浮动失败：{ex.Message}"
+                    : $"视图重新停靠失败：{ex.Message}";
+        }
+    }
+
+    private static string? ResolveDockHeaderId(object source)
+        => ResolveDockHeader(source)?.ContentId;
+
+    private static LayoutAnchorable? ResolveDockHeader(object source)
+    {
+        if (source is not MenuItem menuItem) return null;
+        if (menuItem.Tag is LayoutAnchorable tagged) return tagged;
+        if (menuItem.Tag is LayoutContent content)
+            return content as LayoutAnchorable;
+
+        if (menuItem.Parent is ContextMenu contextMenu
+            && contextMenu.PlacementTarget is FrameworkElement target)
+        {
+            return target.DataContext as LayoutAnchorable;
+        }
+
+        return null;
     }
 
     /// <summary>测试接缝：浮动窗 X 的真实事件源在库内部，测试无法直接触发。</summary>

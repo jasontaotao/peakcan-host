@@ -51,6 +51,20 @@ public sealed class CommandPaletteViewModelTests
     }
 
     [Fact]
+    public void ExecuteSelected_DefaultsToTheFirstVisibleItem()
+    {
+        var executed = 0;
+        var item = new CommandPaletteItem(
+            "trace", "追踪", "工作区", "", new RelayCommand(() => executed++));
+        var vm = new CommandPaletteViewModel(new[] { item });
+
+        vm.SelectedItem.Should().BeSameAs(item);
+        vm.ExecuteSelectedCommand.Execute(null);
+
+        executed.Should().Be(1);
+    }
+
+    [Fact]
     public void ExecuteSelected_WithoutSelection_IsNoOp()
     {
         var vm = new CommandPaletteViewModel(Array.Empty<CommandPaletteItem>());

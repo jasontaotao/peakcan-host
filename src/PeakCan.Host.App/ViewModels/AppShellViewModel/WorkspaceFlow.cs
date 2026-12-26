@@ -52,6 +52,37 @@ public sealed partial class AppShellViewModel
     [ObservableProperty]
     private string? _workspacePath;
 
+    /// <summary>最近一次工作区恢复/打开的结构化诊断摘要。</summary>
+    [ObservableProperty]
+    private string _workspaceRestoreDetails = "";
+
+    [ObservableProperty]
+    private bool _hasWorkspaceRestoreDetails;
+
+    /// <summary>由壳创建恢复详情窗口，VM 不直接依赖 WPF Window。</summary>
+    internal event Action? WorkspaceRestoreDetailsRequested;
+
+    [RelayCommand]
+    private void ShowWorkspaceRestoreDetails() => WorkspaceRestoreDetailsRequested?.Invoke();
+
+    /// <summary>
+    /// 更新恢复详情入口。空消息且无警告时清除旧详情，避免状态栏一直显示过期诊断。
+    /// </summary>
+    internal void SetWorkspaceRestoreDetails(string? message, IEnumerable<string>? warnings)
+    {
+        var lines = new List<string>();
+        if (!string.IsNullOrWhiteSpace(message)) lines.Add(message.Trim());
+        if (warnings is not null)
+        {
+            lines.AddRange(warnings
+                .Where(warning => !string.IsNullOrWhiteSpace(warning))
+                .Select(warning => $"• {warning.Trim()}"));
+        }
+
+        WorkspaceRestoreDetails = string.Join(Environment.NewLine, lines);
+        HasWorkspaceRestoreDetails = lines.Count > 0;
+    }
+
     /// <summary>是否已绑定到某个工作区文件。</summary>
     public bool HasWorkspacePath => !string.IsNullOrWhiteSpace(WorkspacePath);
 

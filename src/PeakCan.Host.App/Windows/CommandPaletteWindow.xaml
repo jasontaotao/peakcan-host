@@ -1,0 +1,61 @@
+<Window x:Class="PeakCan.Host.App.Windows.CommandPaletteWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="快速切换"
+        Width="680" Height="430" MinWidth="520" MinHeight="300"
+        WindowStartupLocation="CenterOwner"
+        ShowInTaskbar="False" ResizeMode="NoResize"
+        FontFamily="{DynamicResource WorkbenchFont}" FontSize="13"
+        Background="{DynamicResource CanvasBg}"
+        AutomationProperties.Name="快速切换和命令面板">
+    <Border Margin="10" Padding="14" Background="{DynamicResource Surface}"
+            BorderBrush="{DynamicResource Border}" BorderThickness="1" CornerRadius="4">
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+            <TextBlock Text="快速切换" FontSize="17" FontWeight="SemiBold"
+                       Foreground="{DynamicResource TextPrimary}" />
+            <TextBlock Grid.Row="1" Margin="0,4,0,10"
+                       Text="搜索窗口、视图和常用命令，按 Enter 执行，Esc 关闭"
+                       Foreground="{DynamicResource TextSecondary}" />
+            <TextBox x:Name="SearchBox" Grid.Row="1" Margin="0,31,0,0" Height="32"
+                     Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}"
+                     Padding="9,5" AutomationProperties.Name="搜索命令" />
+            <ListBox x:Name="ItemsList" Grid.Row="2" Margin="0,12,0,10"
+                     ItemsSource="{Binding FilteredItems}"
+                     SelectedItem="{Binding SelectedItem, Mode=TwoWay}"
+                     BorderBrush="{DynamicResource Border}" BorderThickness="1"
+                     Background="{DynamicResource CanvasBg}"
+                     AutomationProperties.Name="命令结果">
+                <ListBox.ItemTemplate>
+                    <DataTemplate>
+                        <Grid Margin="6,5">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="90" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="{Binding Group}" Foreground="{DynamicResource TextSecondary}"
+                                       TextTrimming="CharacterEllipsis" />
+                            <StackPanel Grid.Column="1">
+                                <TextBlock Text="{Binding Title}" Foreground="{DynamicResource TextPrimary}"
+                                           FontWeight="SemiBold" />
+                                <TextBlock Text="{Binding Detail}" Foreground="{DynamicResource TextSecondary}"
+                                           TextTrimming="CharacterEllipsis" />
+                            </StackPanel>
+                            <TextBlock Grid.Column="2" Text="{Binding Shortcut}"
+                                       Foreground="{DynamicResource Accent}" Margin="12,0,2,0"
+                                       VerticalAlignment="Center" />
+                        </Grid>
+                    </DataTemplate>
+                </ListBox.ItemTemplate>
+            </ListBox>
+            <TextBlock Grid.Row="3" Text="Ctrl+K 打开面板 · ↑↓ 选择 · Enter 执行 · Esc 关闭"
+                       Foreground="{DynamicResource TextSecondary}" />
+        </Grid>
+    </Border>
+</Window>

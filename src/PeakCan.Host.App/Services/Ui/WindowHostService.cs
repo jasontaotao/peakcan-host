@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Runtime.CompilerServices;
 using System.Windows;
 
 namespace PeakCan.Host.App.Services.Ui;
@@ -11,13 +12,13 @@ namespace PeakCan.Host.App.Services.Ui;
 /// vs SendView entries).
 /// <para>
 /// <c>Show(key, factory)</c> owns cache + factory + Closed-reset + the
-/// OpenWindows registry + Owner assignment. It does <b>not</b> call
-/// <c>Show()</c>/<c>Activate()</c> — the caller owns WPF presentation
-/// (same split as the legacy <c>ViewSwitcher.ShowWindow</c> caller), so the
-/// service stays testable without an Application. The window entry's
+/// OpenWindows registry + Owner assignment. It preserves the legacy split
+/// where callers decide when to show a newly-created window, while
+/// <see cref="Open(WindowKey, Func{Window})"/> provides an atomic show-and-activate
+/// path for new call sites. The window entry's
 /// <see cref="WindowEntry.ActivateCommand"/> routes back through
 /// <see cref="Activate(WindowKey)"/>, which re-shows/activates the cached
-/// window (safe there because a menu click implies it was shown before).
+/// window without duplicating lifecycle logic.
 /// </para>
 /// </summary>
 public sealed partial class WindowHostService
@@ -25,6 +26,7 @@ public sealed partial class WindowHostService
     private readonly Dictionary<WindowKey, Window> _cache = new();
     private readonly Dictionary<WindowKey, Func<Window>> _factories = new();
     private readonly Dictionary<WindowKey, WindowEntry> _entries = new();
+    private readonly ConditionalWeakTable<Window, ClosedMarker> _closedWindows = new();
     private readonly ObservableCollection<WindowEntry> _openWindows = new();
     private readonly ObservableCollection<WindowEntry> _knownWindows = new();
     private readonly ObservableCollection<WindowEntry> _recentWindows = new();
@@ -56,7 +58,7 @@ public sealed partial class WindowHostService
     /// Return the cached window for <paramref name="key"/> if it is still
     /// alive; otherwise build one via <paramref name="factory"/>, cache it,
     /// wire Closed/Activated/Deactivated, assign Owner (MainWindow), and
-    /// register a Window menu entry. Caller then does Show/Activate.
+    /// register a Window menu entry. The caller decides when to show it.
     /// </summary>
     public Window? Show(WindowKey key, Func<Window> factory)
     {
@@ -66,9 +68,13 @@ public sealed partial class WindowHostService
 
         if (_cache.TryGetValue(key, out var cached) && IsAlive(cached))
         {
-            EnsureEntry(key).SetState(cached.IsVisible
-                ? WindowEntryState.Visible
-                : WindowEntryState.Hidden);
+            var cachedEntry = EnsureEntry(key);
+            if (cached.IsActive)
+                cachedEntry.SetState(WindowEntryState.Active);
+            else
+                cachedEntry.SetState(cached.IsVisible
+                    ? WindowEntryState.Visible
+                    : WindowEntryState.Hidden);
             return cached;
         }
 
@@ -83,6 +89,15 @@ public sealed partial class WindowHostService
 
         win.Closed += (_, _) =>
         {
+            _closedWindows.GetValue(win, static _ => new ClosedMarker());
+            if (!_cache.TryGetValue(key, out var current)
+                || !ReferenceEquals(current, win))
+            {
+                // A stale window can finish its close callback after a new
+                // instance has already replaced it. Never let the old event
+                // tear down the new entry.
+                return;
+            }
             if (_stateStore is not null && _stateStore.IsPersisted(key))
             {
                 SaveState(win, key, _stateStore);
@@ -103,11 +118,10 @@ public sealed partial class WindowHostService
             ApplyStoredState(win, key, _stateStore);
         }
 
-        // No IsAlive check on a freshly-built window — a brand-new window is
-        // not yet in Application.Windows, so a Contains() check would reject
-        // every first open. If a factory ever returns an already-closed
-        // window, the stale cache entry self-heals on the next Show: the
-        // cached-window branch above (IsAlive) misses and rebuilds.
+        // No IsAlive check on a freshly-built window. A factory may return a
+        // window that has not entered the WPF window collection yet. If a
+        // factory ever returns an already-closed window, the stale cache entry
+        // self-heals on the next Show because the weak Closed marker is set.
 
         // Owner is centralized here so closing AppShell cascade-closes the
         // secondary window (v3.9.1 Bug #1 pattern). Defensive null/self
@@ -267,18 +281,14 @@ public sealed partial class WindowHostService
         win.Activate();
     }
 
-    /// <summary>WPF has no public IsClosed; "still alive" is membership in
-    /// <c>Application.Current.Windows</c>. In Application-less test threads
-    /// we trust the cache (Closed-reset still runs there).</summary>
-    private static bool IsAlive(Window win)
-    {
-        var app = Application.Current;
-        if (app is null)
-        {
-            return true;
-        }
-        return app.Windows.Cast<Window>().Any(w => ReferenceEquals(w, win));
-    }
+    /// <summary>
+    /// WPF has no public IsClosed. Closed events mark the instance in a weak
+    /// table, so a not-yet-shown window is still treated as alive and closed
+    /// windows do not remain strongly referenced by the host.
+    /// </summary>
+    private bool IsAlive(Window win) => !_closedWindows.TryGetValue(win, out _);
+
+    private sealed class ClosedMarker { }
 
     private static string DisplayNameOf(WindowKey key) => key switch
     {
@@ -290,9 +300,9 @@ public sealed partial class WindowHostService
 
     private static string IconGlyphOf(WindowKey key) => key switch
     {
-        WindowKey.AppShell => "\uE80F",
-        WindowKey.MultiFrame => "\uE8A1",
-        WindowKey.BenchPanel => "\uE950",
+        WindowKey.AppShell => "\uE713",
+        WindowKey.MultiFrame => "\uE710",
+        WindowKey.BenchPanel => "\uE8A5",
         _ => "",
     };
 }

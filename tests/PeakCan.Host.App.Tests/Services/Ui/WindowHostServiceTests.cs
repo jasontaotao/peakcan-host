@@ -20,21 +20,10 @@ namespace PeakCan.Host.App.Tests.Services.Ui;
 /// </list>
 /// WPF Window construction + events require an STA thread; the per-test
 /// helper runs the body on one. The class joins <see cref="WpfAppTestCollection"/>
-/// and <see cref="RunSta"/> clears any leaked <c>Application.Current</c> before
-/// each body, because these cases assume the Application-less form of
-/// <see cref="WindowHostService.IsAlive"/> (with an <c>Application.Current</c>
-/// present it takes the strict <c>Application.Windows</c> branch, under which a
-/// freshly built window — not yet in any Application — is treated as dead and
-/// <c>Activate</c> silently no-ops).
-/// <para>
-/// The regression this guards is measured, not theorised: solo green, red once
-/// WPF test classes have run first. <b>The mechanism is not fully established</b> —
-/// <c>xunit.runner.json</c> sets <c>parallelizeTestCollections: false</c>, so there
-/// is no parallel overlap for the collection attribute to remove; execution is
-/// sequential and the failure depends on ordering plus leaked Application state.
-/// Treat "join the collection + clear the leak" as the empirically green
-/// configuration, not as a proof of the causal chain.
-/// </para>
+/// so its windows share the same serialized WPF test lane. The helper still
+/// clears leaked application state because other WPF tests can leave global
+/// dispatcher objects behind, but lifecycle liveness itself is tracked by the
+/// host's weak Closed marker and does not depend on Application.Windows.
 /// </summary>
 [Collection(WpfAppTestCollection.Name)]
 public sealed class WindowHostServiceTests : IDisposable
@@ -172,6 +161,22 @@ public sealed class WindowHostServiceTests : IDisposable
             win.IsVisible.Should().BeTrue();
             host.OpenWindows.Single().State.Should().Be(WindowEntryState.Active);
             win.Close();
+        });
+    }
+
+    [Fact]
+    public void Open_Twice_PreservesTheActiveMenuState()
+    {
+        RunSta(() =>
+        {
+            var host = new WindowHostService();
+
+            host.Open(WindowKey.MultiFrame, () => new Window());
+            host.Open(WindowKey.MultiFrame, () => new Window());
+
+            host.OpenWindows.Single().State.Should().Be(WindowEntryState.Active);
+            host.OpenWindows.Single().IsActive.Should().BeTrue();
+            host.OpenWindows.Single().CloseCommand.Execute(null);
         });
     }
 

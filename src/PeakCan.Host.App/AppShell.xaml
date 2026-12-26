@@ -45,6 +45,7 @@
         <!-- 全局动作 -->
         <KeyBinding Key="R" Modifiers="Control" Command="{Binding ToggleRecordingPanelCommand}" />
         <KeyBinding Key="O" Modifiers="Control" Command="{Binding OpenSessionCommand}" />
+        <KeyBinding Key="K" Modifiers="Control" Command="{Binding OpenCommandPaletteCommand}" />
         <!-- Ctrl+S 按当前页分流：脚本页存脚本，其它页存会话（包装命令见 ShortcutFlow）。
              编辑器内的 Ctrl+S 由页面自己发消息，因为 WebView2 是独立 HWND。 -->
         <KeyBinding Key="S" Modifiers="Control" Command="{Binding RouteCommand}" CommandParameter="file.save" />
@@ -190,17 +191,72 @@
                     <MenuItem Header="紧凑表格(_D)" IsCheckable="True"
                               IsChecked="{Binding IsCompactTables, Mode=TwoWay}" />
                 </MenuItem>
-                <!-- P0-4: Window 菜单 —— 列出已打开的二级窗口，点击唤回/打开。
-                     ItemsSource 绑 WindowHostService.OpenWindows（WindowEntry），
-                     每项 Header=DisplayName + Checked=IsActive + Command=ActivateCommand。 -->
-                <MenuItem Header="窗口(_W)" ItemsSource="{Binding WindowHost.OpenWindows}">
-                    <MenuItem.ItemContainerStyle>
-                        <Style TargetType="MenuItem">
-                            <Setter Property="Header" Value="{Binding DisplayName}" />
-                            <Setter Property="IsChecked" Value="{Binding IsActive}" />
-                            <Setter Property="Command" Value="{Binding ActivateCommand}" />
-                        </Style>
-                    </MenuItem.ItemContainerStyle>
+                <!-- P1：窗口菜单同时覆盖独立窗口、最近关闭窗口和工作区视图，
+                     避免用户只能回到视图菜单寻找已经关闭的页面。 -->
+                <MenuItem Header="窗口(_W)">
+                    <MenuItem Header="快速切换..." Command="{Binding OpenCommandPaletteCommand}" InputGestureText="Ctrl+K" />
+                    <Separator />
+                    <MenuItem Header="已打开的窗口" ItemsSource="{Binding WindowHost.OpenWindows}">
+                        <MenuItem.ItemContainerStyle>
+                            <Style TargetType="MenuItem">
+                                <Setter Property="Header" Value="{Binding DisplayName}" />
+                                <Setter Property="Icon">
+                                    <Setter.Value>
+                                        <TextBlock Text="{Binding IconGlyph}" FontFamily="Segoe Fluent Icons"
+                                                   FontSize="14" Width="18" HorizontalAlignment="Center" />
+                                    </Setter.Value>
+                                </Setter>
+                                <Setter Property="IsCheckable" Value="True" />
+                                <Setter Property="IsChecked" Value="{Binding IsActive}" />
+                                <Setter Property="ToolTip" Value="{Binding StateText}" />
+                                <Setter Property="Command" Value="{Binding ActivateCommand}" />
+                                <Setter Property="ContextMenu">
+                                    <Setter.Value>
+                                        <ContextMenu DataContext="{Binding PlacementTarget.DataContext,
+                                                                    RelativeSource={RelativeSource Self}}">
+                                            <MenuItem Header="关闭窗口" Command="{Binding CloseCommand}" />
+                                        </ContextMenu>
+                                    </Setter.Value>
+                                </Setter>
+                            </Style>
+                        </MenuItem.ItemContainerStyle>
+                    </MenuItem>
+                    <MenuItem Header="最近关闭的窗口" ItemsSource="{Binding WindowHost.RecentWindows}">
+                        <MenuItem.ItemContainerStyle>
+                            <Style TargetType="MenuItem">
+                                <Setter Property="Header" Value="{Binding DisplayName}" />
+                                <Setter Property="Icon">
+                                    <Setter.Value>
+                                        <TextBlock Text="{Binding IconGlyph}" FontFamily="Segoe Fluent Icons"
+                                                   FontSize="14" Width="18" HorizontalAlignment="Center" />
+                                    </Setter.Value>
+                                </Setter>
+                                <Setter Property="ToolTip" Value="重新打开窗口" />
+                                <Setter Property="Command" Value="{Binding ActivateCommand}" />
+                            </Style>
+                        </MenuItem.ItemContainerStyle>
+                    </MenuItem>
+                    <Separator />
+                    <MenuItem Header="工作区视图" ItemsSource="{Binding ViewMenuGroups}">
+                        <MenuItem.ItemContainerStyle>
+                            <Style TargetType="MenuItem">
+                                <Setter Property="Header" Value="{Binding Title}" />
+                                <Setter Property="ItemsSource" Value="{Binding Views}" />
+                                <Setter Property="ItemContainerStyle">
+                                    <Setter.Value>
+                                        <Style TargetType="MenuItem">
+                                            <Setter Property="Header" Value="{Binding Title}" />
+                                            <Setter Property="InputGestureText" Value="{Binding ShortcutText}" />
+                                            <Setter Property="Command"
+                                                    Value="{Binding DataContext.OpenViewCommand,
+                                                                    RelativeSource={RelativeSource AncestorType=Menu}}" />
+                                            <Setter Property="CommandParameter" Value="{Binding ViewTypeId}" />
+                                        </Style>
+                                    </Setter.Value>
+                                </Setter>
+                            </Style>
+                        </MenuItem.ItemContainerStyle>
+                    </MenuItem>
                 </MenuItem>
             </Menu>
             <TextBlock Grid.Column="2" Text="{Binding ActiveSourceText}" ToolTip="{Binding ActiveSourceText}"
@@ -235,6 +291,8 @@
                     </Border>
                 </ControlTemplate>
             </ToolBar.Template>
+            <TextBlock Text="连接" Foreground="{StaticResource TextSecondary}" FontWeight="SemiBold"
+                       VerticalAlignment="Center" Margin="3,0,2,0" />
             <Button Command="{Binding OpenConnectionSettingsCommand}" Style="{DynamicResource PrimaryAction}"
                     ToolTip="选择设备、通道和波特率" AutomationProperties.Name="设备设置">
                 <StackPanel Orientation="Horizontal">
@@ -252,6 +310,8 @@
             <Button Content="断开" Command="{Binding DisconnectCommand}" Style="{DynamicResource ToolAction}"
                     AutomationProperties.Name="断开设备" />
             <Border Style="{DynamicResource ToolDivider}" />
+            <TextBlock Text="采集" Foreground="{StaticResource TextSecondary}" FontWeight="SemiBold"
+                       VerticalAlignment="Center" Margin="3,0,2,0" />
             <Button Command="{Binding StartMeasurementCommand}" Style="{DynamicResource ToolAction}"
                     AutomationProperties.Name="开始采集" ToolTip="按当前配置开始 CAN / XCP 采集与已武装的记录">
                 <StackPanel Orientation="Horizontal">
@@ -270,6 +330,8 @@
                        MaxWidth="260" TextTrimming="CharacterEllipsis" Foreground="{StaticResource TextSecondary}"
                        Margin="6,0" VerticalAlignment="Center" />
             <Border Style="{DynamicResource ToolDivider}" />
+            <TextBlock Text="录制" Foreground="{StaticResource TextSecondary}" FontWeight="SemiBold"
+                       VerticalAlignment="Center" Margin="3,0,2,0" />
             <!-- 显示录制面板与开始录制是独立操作，红点只在实际录制时点亮。 -->
             <ToggleButton IsChecked="{Binding IsRecordingPanelOpen, Mode=OneWay}"
                           Command="{Binding ToggleRecordingPanelCommand}" Style="{DynamicResource PanelToggle}"
@@ -301,6 +363,8 @@
                     Visibility="{Binding RecordingPanel.IsRecording, Converter={StaticResource BoolToVis}}"
                     IsEnabled="{Binding RecordingPanel.IsRecording}" AutomationProperties.Name="停止录制" />
             <Border Style="{DynamicResource ToolDivider}" />
+            <TextBlock Text="安全" Foreground="{StaticResource TextSecondary}" FontWeight="SemiBold"
+                       VerticalAlignment="Center" Margin="3,0,2,0" />
             <Button Command="{Binding OpenSecOcSettingsCommand}" Style="{DynamicResource ToolAction}"
                     AutomationProperties.Name="SecOc 设置" ToolTip="打开 SecOC 设置，检查 PDU 和密钥配置">
                 <StackPanel Orientation="Horizontal">
@@ -333,6 +397,11 @@
                            TextTrimming="CharacterEllipsis" MaxWidth="270" VerticalAlignment="Center"
                            Foreground="{StaticResource GridHeading}" />
                 <Border DockPanel.Dock="Left" Style="{DynamicResource ToolDivider}" />
+                <Button DockPanel.Dock="Left" Content="恢复详情" Command="{Binding ShowWorkspaceRestoreDetailsCommand}"
+                        Style="{DynamicResource PanelToggle}" Margin="0,0,10,0"
+                        Visibility="{Binding HasWorkspaceRestoreDetails, Converter={StaticResource BoolToVis}}"
+                        ToolTip="查看工作区恢复警告和诊断信息"
+                        AutomationProperties.Name="查看工作区恢复详情" />
                 <TextBlock Text="{Binding StatusMessage}" ToolTip="{Binding StatusMessage}"
                            Margin="0,0,12,0" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
                            AutomationProperties.LiveSetting="Polite" Foreground="{StaticResource TextSecondary}" />
@@ -393,6 +462,14 @@
             <avalonDock:DockingManager.AnchorableTitleTemplate>
                 <DataTemplate>
                     <StackPanel Orientation="Horizontal" Margin="6,4">
+                        <StackPanel.ContextMenu>
+                            <ContextMenu>
+                                <MenuItem Header="浮动窗口" Tag="{Binding}" Click="OnDockHeaderFloat" />
+                                <MenuItem Header="重新停靠" Tag="{Binding}" Click="OnDockHeaderDock" />
+                                <Separator />
+                                <MenuItem Header="关闭视图" Tag="{Binding}" Click="OnDockHeaderClose" />
+                            </ContextMenu>
+                        </StackPanel.ContextMenu>
                         <Border Width="3" Height="13" CornerRadius="1" Background="{StaticResource Accent}" />
                         <TextBlock Text="{Binding Title}" Foreground="{StaticResource ShellInk}"
                                    FontSize="13" FontWeight="SemiBold" Margin="7,0,0,0" />
@@ -408,6 +485,14 @@
             <avalonDock:DockingManager.AnchorableHeaderTemplate>
                 <DataTemplate>
                     <StackPanel Orientation="Horizontal" Margin="5,5">
+                        <StackPanel.ContextMenu>
+                            <ContextMenu>
+                                <MenuItem Header="浮动窗口" Tag="{Binding}" Click="OnDockHeaderFloat" />
+                                <MenuItem Header="重新停靠" Tag="{Binding}" Click="OnDockHeaderDock" />
+                                <Separator />
+                                <MenuItem Header="关闭视图" Tag="{Binding}" Click="OnDockHeaderClose" />
+                            </ContextMenu>
+                        </StackPanel.ContextMenu>
                         <TextBlock Text="{Binding Title}" ToolTip="{Binding Title}" FontSize="12" TextTrimming="CharacterEllipsis">
                             <TextBlock.Style>
                                 <Style TargetType="TextBlock">

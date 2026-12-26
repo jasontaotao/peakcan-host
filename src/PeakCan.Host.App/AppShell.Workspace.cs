@@ -130,10 +130,12 @@ public partial class AppShell
                     ? completion.Message ?? "工作区仅部分恢复"
                     : $"工作区仅部分恢复：{completion.Message}";
             vm.StatusMessage = WithWarnings(message, completion.Warnings.Count);
+            vm.SetWorkspaceRestoreDetails(message, completion.Warnings);
         }
         else if (completion.Warnings.Count > 0)
         {
             vm.StatusMessage = WithWarnings("工作区已恢复", completion.Warnings.Count);
+            vm.SetWorkspaceRestoreDetails("工作区已恢复", completion.Warnings);
         }
     }
 
@@ -404,12 +406,14 @@ public partial class AppShell
         if (result.Ok)
         {
             vm.StatusMessage = WithWarnings(successMessage, result.Warnings.Count);
+            vm.SetWorkspaceRestoreDetails(successMessage, result.Warnings);
             return;
         }
 
         vm.StatusMessage = result.Error is { } error
             ? $"{error}: {result.Message}"
             : result.Message ?? "工作区操作未完成";
+        vm.SetWorkspaceRestoreDetails(vm.StatusMessage, result.Warnings);
     }
 
     private void ApplySaveResult(WorkspaceSaveResult result)
@@ -419,6 +423,7 @@ public partial class AppShell
         if (result.Ok)
         {
             vm.StatusMessage = WithWarnings("工作区已保存", result.Warnings.Count);
+            vm.SetWorkspaceRestoreDetails("工作区已保存", result.Warnings);
             return;
         }
 
@@ -432,6 +437,7 @@ public partial class AppShell
         if (result.Ok)
         {
             vm.StatusMessage = WithWarnings("工作区已另存为", result.Warnings.Count);
+            vm.SetWorkspaceRestoreDetails("工作区已另存为", result.Warnings);
             return;
         }
 
@@ -445,10 +451,12 @@ public partial class AppShell
         if (result.Ok)
         {
             vm.StatusMessage = WithWarnings(successMessage, result.Warnings.Count);
+            vm.SetWorkspaceRestoreDetails(successMessage, result.Warnings);
             return;
         }
 
         vm.StatusMessage = result.Message ?? "工作区布局重置失败";
+        vm.SetWorkspaceRestoreDetails(vm.StatusMessage, Array.Empty<string>());
     }
 
     /// <summary>保存失败文案：用户取消（无错误码）不算分类失败，不伪造错误码。</summary>
