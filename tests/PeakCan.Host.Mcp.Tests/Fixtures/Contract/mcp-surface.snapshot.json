@@ -1,5 +1,5 @@
 {
-  "instructions": "PeakCan trace analysis server.\n\nUsage order:\n1. load_dbc(path)            - absolute path; replaces any previously loaded DBC\n2. load_trace(path)          - absolute path; first trace becomes master\n3. list_loaded_sources()     - confirm source_id, channels, DBC path and counts\n4. Analysis tools: NM tools take source_id / channel; signal tools (sample_signals_at, get_signal_overview, search_signal_trace) accept optional channels pin arrays and refuse to mix channels when unpinned.\n\nRules:\n- Paths must be absolute; load_trace responses include the resolved path and cwd.\n- NM tools (get_nm_*) take an explicit channel when the trace has more than one; NM analysis never mixes channels.\n- Non-NM analysis tools aggregate every loaded source. Signal tools (sample_signals_at, get_signal_overview, search_signal_trace) never mix channels: pass the optional channels array (parallel to signal_keys) to pin a channel; without a pin, a key whose matched frames span multiple channels returns an error. With multiple sources sample_signals_at also requires each key to carry a .\u003Csource_id\u003E suffix.\n- Multiple sources: NM tools require an explicit source_id.\n- reset_session() clears everything.",
+  "instructions": "PeakCan trace analysis server.\n\nUsage order:\n1. load_dbc(path)            - absolute path; replaces any previously loaded DBC\n2. load_trace(path)          - absolute path; first trace becomes master\n3. list_loaded_sources()     - confirm source_id, channels, DBC path and counts\n4. Analysis tools: NM tools take source_id / channel; signal tools (sample_signals_at, get_signal_overview, search_signal_trace) accept optional channels pin arrays and refuse to mix channels when unpinned.\n5. query_evidence(kind, ...) - paginated evidence summaries (frames etc.); pass source_id \u002B revision together for a specific source version (headless sources always use revision 0).\n\nRules:\n- Paths must be absolute; load_trace responses include the resolved path and cwd.\n- NM tools (get_nm_*) take an explicit channel when the trace has more than one; NM analysis never mixes channels.\n- Non-NM analysis tools aggregate every loaded source. Signal tools (sample_signals_at, get_signal_overview, search_signal_trace) never mix channels: pass the optional channels array (parallel to signal_keys) to pin a channel; without a pin, a key whose matched frames span multiple channels returns an error. With multiple sources sample_signals_at also requires each key to carry a .\u003Csource_id\u003E suffix.\n- Multiple sources: NM tools require an explicit source_id.\n- reset_session() clears everything.",
   "tools": [
     {
       "name": "analyze_timing_sequence",
@@ -327,6 +327,68 @@
         },
         "required": [
           "path"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "query_evidence",
+      "description": "Query paginated evidence summaries (frames, latest signal values, UDS offline transactions) by kind, source version, channel and time window. Use for listing, searching or citing evidence; raw data decoding stays in specialized tools.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "frame",
+              "signal",
+              "uds_transaction",
+              "uds_offline_transaction",
+              "anomaly",
+              "test_step"
+            ],
+            "description": "Evidence category to query."
+          },
+          "source_id": {
+            "type": "string",
+            "description": "Optional data source id. Must be paired with revision."
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Optional data source revision. Must be paired with source_id; stale revisions yield an empty page."
+          },
+          "channel_handle": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 65535,
+            "description": "Optional CAN channel handle filter."
+          },
+          "from_microseconds": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Optional inclusive lower timestamp bound (microseconds)."
+          },
+          "to_microseconds": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Optional inclusive upper timestamp bound (microseconds)."
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 0,
+            "description": "Pagination offset (default 0)."
+          },
+          "max_results": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 200,
+            "description": "Page size (default 200, capped at 1000)."
+          }
+        },
+        "required": [
+          "kind"
         ],
         "additionalProperties": false
       }

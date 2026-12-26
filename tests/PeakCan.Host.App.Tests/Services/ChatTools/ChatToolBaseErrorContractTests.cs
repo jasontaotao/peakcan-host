@@ -10,7 +10,7 @@ namespace PeakCan.Host.App.Tests.Services.ChatTools;
 /// <summary>
 /// spec §8.1：ChatToolBase 的所有失败路径必须返回
 /// <c>{"error":..., "hint":...}</c>，让模型能按结构化提示自救。
-/// 22 个工具都是 sealed，这里用测试内子类直接验证基类契约。
+/// 23 个工具都是 sealed，这里用测试内子类直接验证基类契约。
 /// </summary>
 public class ChatToolBaseErrorContractTests
 {

@@ -9,6 +9,7 @@ using PeakCan.Host.App.Services.Nm;
 using PeakCan.Host.App.Services.Trace;
 using PeakCan.Host.App.ViewModels;
 using PeakCan.Host.Analysis.Dbc;
+using PeakCan.Host.Analysis.Evidence;
 using PeakCan.Host.Analysis.Nm;
 using PeakCan.Host.Mcp;
 using PeakCan.Host.Mcp.Context;
@@ -59,14 +60,15 @@ public sealed class ToolCatalogReconciliationTests
         var dbc = new DbcService(NullLogger<DbcService>.Instance);
         var nm = new NmAnalysisService(store, dbc);
         using var mcpCtx = new HeadlessChatToolContext(store, dbc, nm);
-        var catalog = ToolCatalog.Build(mcpCtx, new SessionTools(store, dbc, mcpCtx));
+        var catalog = ToolCatalog.Build(
+            mcpCtx, new SessionTools(store, dbc, mcpCtx), new HeadlessEvidenceQuery(store));
         var mcp = catalog.Tools.Select(t => t.Name).OrderBy(n => n).ToArray();
 
-        desktop.Should().HaveCount(22, "桌面 BuildChatTools 的清单规模变了；先分类再改断言");
-        mcp.Should().HaveCount(19, "MCP ToolCatalog 的清单规模变了；先分类再改断言");
+        desktop.Should().HaveCount(23, "桌面 BuildChatTools 的清单规模变了；先分类再改断言");
+        mcp.Should().HaveCount(20, "MCP ToolCatalog 的清单规模变了；先分类再改断言");
 
-        desktop.Intersect(mcp).Should().HaveCount(13,
-            "两端共享的 Analysis 工具应保持 13 个");
+        desktop.Intersect(mcp).Should().HaveCount(14,
+            "两端共享的 Analysis 工具应保持 14 个");
 
         desktop.Except(mcp).OrderBy(n => n).Should().BeEquivalentTo(
             DesktopOnly,
@@ -93,7 +95,8 @@ public sealed class ToolCatalogReconciliationTests
         // 私有 BuildChatTools 本身，而不是另一份手工清单。
         using var vm = new AiConversationViewModel(
             ctx, ctx, NullLogger<AiConversationViewModel>.Instance,
-            chatTools: Array.Empty<IChatTool>());
+            chatTools: Array.Empty<IChatTool>(),
+            evidenceQuery: Substitute.For<IEvidenceQuery>());
         var method = typeof(AiConversationViewModel).GetMethod(
             "BuildChatTools", BindingFlags.Instance | BindingFlags.NonPublic);
         method.Should().NotBeNull("AiConversationViewModel.BuildChatTools 仍是桌面工具的唯一装配点");

@@ -26,7 +26,7 @@
 然后**重启 Claude Code**，执行 `/mcp`，应看到：
 
 - `peakcan` 状态为 connected；
-- 19 个工具（14 个分析 + 5 个会话）。
+- 20 个工具（15 个分析 + 5 个会话）。
 
 未安装 Claude Code CLI 时，脚本会打印手工命令。Codex 用户把下面内容加到
 `%USERPROFILE%\.codex\config.toml`：
@@ -67,7 +67,7 @@ load_dbc(path)
 |---|---|
 | `/mcp` 看不到 peakcan | 重启 Claude Code；用 `claude mcp get peakcan` 检查路径 |
 | 状态 failed | 确认 `mcp\` 目录完整（dll、runtimeconfig.json、profiles 都在） |
-| 工具数不是 19 | 注册到了旧的 exe；先 `claude mcp remove peakcan`（会从它所在的 scope 删除）再重跑注册脚本 |
+| 工具数不是 20 | 注册到了旧的 exe；先 `claude mcp remove peakcan`（会从它所在的 scope 删除）再重跑注册脚本 |
 | 启动报 `The application to execute does not exist` | 只复制了 exe；必须整目录复制 |
 | NM 企业标准不生效 | `mcp\profiles\` 下的 `base` 或 `oem` 缺失 |
 | 设备相关功能不可用 | MCP 只做离线 DBC/Trace 分析，不连硬件 |

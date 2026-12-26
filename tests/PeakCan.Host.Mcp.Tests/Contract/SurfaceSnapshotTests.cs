@@ -67,7 +67,7 @@ public sealed class SurfaceSnapshotTests
         };
         using var ctx = new HeadlessChatToolContext(store, dbc, nm);
         var session = new SessionTools(store, dbc, ctx);
-        var catalog = ToolCatalog.Build(ctx, session);
+        var catalog = ToolCatalog.Build(ctx, session, new HeadlessEvidenceQuery(store));
 
         var tools = new JsonArray();
         foreach (var tool in catalog.Tools.OrderBy(t => t.Name, StringComparer.Ordinal))

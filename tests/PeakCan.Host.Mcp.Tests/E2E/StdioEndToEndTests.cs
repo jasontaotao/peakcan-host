@@ -37,8 +37,9 @@ public sealed class StdioEndToEndTests
         await server.NotifyAsync("notifications/initialized");
 
         var tools = Result(await server.RequestAsync("tools/list", new { }))["tools"]!.AsArray();
-        tools.Count.Should().Be(19);
-        tools.Select(t => t!["name"]!.GetValue<string>()).Distinct().Count().Should().Be(19);
+        tools.Count.Should().Be(20);
+        tools.Select(t => t!["name"]!.GetValue<string>()).Distinct().Count().Should().Be(20);
+        tools.Select(t => t!["name"]!.GetValue<string>()).Should().Contain("query_evidence");
 
         // 未知工具必须给出可执行的下一步，而不是空结果或协议错误。
         var unknownTool = Result(await server.RequestAsync("tools/call", new

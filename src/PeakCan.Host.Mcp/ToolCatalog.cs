@@ -4,6 +4,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using ModelContextProtocol.Protocol;
 using PeakCan.HIL.Core.Analysis.Chat;
 using PeakCan.Host.Analysis.ChatTools;
+using PeakCan.Host.Analysis.Evidence;
 using PeakCan.Host.Mcp.Adapter;
 using PeakCan.Host.Mcp.Tools;
 
@@ -15,7 +16,8 @@ public sealed record ToolCatalogResult(
 
 public static class ToolCatalog
 {
-    public static ToolCatalogResult Build(IChatToolContext ctx, SessionTools session)
+    public static ToolCatalogResult Build(
+        IChatToolContext ctx, SessionTools session, IEvidenceQuery evidenceQuery)
     {
         var nf = NullLoggerFactory.Instance;
         // get_trace_info 在 MCP 层加 dbc_id_coverage（spec §5.4），内层工具保持共享实现不变。
@@ -36,6 +38,7 @@ public static class ToolCatalog
             new GetNmProfileTool(ctx, nf.CreateLogger<GetNmProfileTool>()),
             new GetNmOverviewTool(ctx, nf.CreateLogger<GetNmOverviewTool>()),
             new GetNmEventsTool(ctx, nf.CreateLogger<GetNmEventsTool>()),
+            new QueryEvidenceTool(evidenceQuery, nf.CreateLogger<QueryEvidenceTool>()),
         };
 
         var sessionTools = new IChatTool[]

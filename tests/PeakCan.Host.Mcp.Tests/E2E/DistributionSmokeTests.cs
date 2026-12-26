@@ -63,8 +63,9 @@ public sealed class DistributionSmokeTests
                 await server.NotifyAsync("notifications/initialized");
 
                 var tools = Result(await server.RequestAsync("tools/list", new { }))["tools"]!.AsArray();
-                tools.Count.Should().Be(19);
-                tools.Select(t => t!["name"]!.GetValue<string>()).Distinct().Count().Should().Be(19);
+                tools.Count.Should().Be(20);
+                tools.Select(t => t!["name"]!.GetValue<string>()).Distinct().Count().Should().Be(20);
+                tools.Select(t => t!["name"]!.GetValue<string>()).Should().Contain("query_evidence");
 
                 var dbcReply = Result(await server.RequestAsync("tools/call", new
                 {

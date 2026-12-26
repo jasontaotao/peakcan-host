@@ -1099,6 +1099,27 @@ public class AppHostBuilderTests
     }
 
     /// <summary>
+    /// 12-17 spec Phase 3.3：桌面端聊天工具必须接上 DI 注册的
+    /// <c>IEvidenceQuery</c>（AppEvidenceQuery）。漏传会让 query_evidence
+    /// 从聊天工具清单里静默消失。
+    /// </summary>
+    [Fact]
+    public void Ai_Conversation_Wires_QueryEvidenceTool_With_Di_EvidenceQuery()
+    {
+        using var host = new AppHostBuilder().Build();
+        var aiVm = host.Services.GetRequiredService<AiConversationViewModel>();
+
+        var field = typeof(AiConversationViewModel).GetField(
+            "_chatTools",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+        field.Should().NotBeNull();
+
+        var tools = (IReadOnlyList<PeakCan.HIL.Core.Analysis.Chat.IChatTool>)field!.GetValue(aiVm)!;
+        tools.Select(t => t.Name).Should().Contain("query_evidence",
+            "组合根必须把 IEvidenceQuery 传给 AiConversationViewModel");
+    }
+
+    /// <summary>
     /// 4e-1：显式工厂必须补齐 ctor 的**全部**可选参数。
     /// <para>
     /// 漏传不会报错——只会落回 null 兜底，功能静默退化。最典型的是

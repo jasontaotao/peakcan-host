@@ -165,7 +165,7 @@ public partial class AppHostBuilder
         services.AddSingleton<PeakCan.Host.Analysis.Session.ISessionSources,
                               PeakCan.Host.App.Services.Trace.SessionSourcesAdapter>();
         services.AddSingleton<PeakCan.Host.Analysis.Nm.NmAnalysisService>();
-        // 4e-1：单例工具上下文。对话 VM 用它跑 22 个工具；TraceViewer 窗口把自己
+        // 4e-1：单例工具上下文。对话 VM 用它跑 23 个工具；TraceViewer 窗口把自己
         // 注册成它的宿主（窗口级副作用），关窗后工具降级但集合操作仍可用。
         services.AddSingleton<PeakCan.Host.App.Services.ChatTools.TraceChatToolContext>(sp =>
             new PeakCan.Host.App.Services.ChatTools.TraceChatToolContext(
@@ -181,7 +181,9 @@ public partial class AppHostBuilder
                 sp.GetRequiredService<PeakCan.Host.App.Services.ChatTools.TraceChatToolContext>(),
                 sp.GetRequiredService<ILogger<AiConversationViewModel>>(),
                 chatProvider: sp.GetService<PeakCan.HIL.Core.Analysis.Chat.IChatProvider>(),
-                credentialStore: sp.GetService<PeakCan.HIL.Core.Analysis.ICredentialStore>());
+                credentialStore: sp.GetService<PeakCan.HIL.Core.Analysis.ICredentialStore>(),
+                evidenceQuery: new PeakCan.Host.App.Workspace.Context.DeferredEvidenceQuery(
+                    () => sp.GetRequiredService<PeakCan.Host.Analysis.Evidence.IEvidenceQuery>()));
             // 草稿确认由组合根一次性安装（子 spec §8.3）。
             // **不能**只在 UDS Handoff 打开窗口时 `??=` 装：那样 `ai` 停靠视图
             // 永远没有确认对话框，未来 Trace 入口遇到草稿会被静默拒绝

@@ -5,6 +5,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Microsoft.Extensions.Logging;
 using PeakCan.Host.App.Services.ChatTools;
+using PeakCan.Host.Analysis.Evidence;
 using PeakCan.Host.Core.Analysis;
 using PeakCan.Host.App.Workspace.Context;
 using PeakCan.HIL.Core.Analysis;
@@ -34,6 +35,7 @@ public sealed partial class AiConversationViewModel : ObservableObject, IDisposa
     // 多厂商 Key 的凭据存储。测试路径可为 null（设置面板功能不可用，不崩溃）。
     private readonly ICredentialStore? _credentialStore;
     private readonly IChatProvider? _chatProvider;
+    private readonly IEvidenceQuery? _evidenceQuery;
     private readonly IReadOnlyList<IChatTool> _chatTools;
     private readonly IReadOnlyList<ChatToolDefinition> _chatToolDefs;
 
@@ -100,13 +102,15 @@ public sealed partial class AiConversationViewModel : ObservableObject, IDisposa
         ILogger<AiConversationViewModel> logger,
         IChatProvider? chatProvider = null,
         IEnumerable<IChatTool>? chatTools = null,
-        ICredentialStore? credentialStore = null)
+        ICredentialStore? credentialStore = null,
+        IEvidenceQuery? evidenceQuery = null)
     {
         _toolContext = toolContext ?? throw new ArgumentNullException(nameof(toolContext));
         _hostAccessor = hostAccessor ?? throw new ArgumentNullException(nameof(hostAccessor));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _credentialStore = credentialStore;
         _chatProvider = chatProvider;
+        _evidenceQuery = evidenceQuery;
         _chatTools = (chatTools ?? BuildChatTools()).ToList();
         _chatToolDefs = _chatTools.Select(t => t.Definition).ToList();
 
@@ -123,14 +127,15 @@ public sealed partial class AiConversationViewModel : ObservableObject, IDisposa
     }
 
     /// <summary>
-    /// 22 个聊天工具，绑在单例工具上下文上。生产 DI 不注入 <c>chatTools</c>，
-    /// 走这条路径；测试注入 fake 覆盖。
+    /// 23 个聊天工具，绑在单例工具上下文上。生产 DI 不注入 <c>chatTools</c>，
+    /// 走这条路径；测试注入 fake 覆盖。证据摘要查询工具依赖注入的
+    /// <see cref="IEvidenceQuery"/>，未提供时跳过（仅影响不关心证据工具的旧单测）。
     /// </summary>
     private IReadOnlyList<IChatTool> BuildChatTools()
     {
         var ctx = _toolContext;
         var lf = Microsoft.Extensions.Logging.Abstractions.NullLoggerFactory.Instance;
-        return new IChatTool[]
+        var tools = new List<IChatTool>
         {
             new SearchSignalsTool(ctx, lf.CreateLogger<SearchSignalsTool>()),
             new GetSignalOverviewTool(ctx, lf.CreateLogger<GetSignalOverviewTool>()),
@@ -155,6 +160,9 @@ public sealed partial class AiConversationViewModel : ObservableObject, IDisposa
             new GetNmOverviewTool(ctx, lf.CreateLogger<GetNmOverviewTool>()),
             new GetNmEventsTool(ctx, lf.CreateLogger<GetNmEventsTool>()),
         };
+        if (_evidenceQuery is not null)
+            tools.Add(new QueryEvidenceTool(_evidenceQuery, lf.CreateLogger<QueryEvidenceTool>()));
+        return tools;
     }
 
     // ==================================================================
@@ -491,12 +499,14 @@ public sealed partial class AiConversationViewModel : ObservableObject, IDisposa
         sb.AppendLine("- 图表 X 轴与工具返回的 *_label 字段统一使用秒数（保留4位小数，如 158340.5101）");
         sb.AppendLine("- 向用户提及任何时间戳时，必须引用 *_label 字段或本消息已格式化的时间字符串，禁止自行换算成 Xd hh:mm:ss 等其他形式");
         sb.AppendLine();
-        sb.AppendLine("可用工具（22 个）：");
+        sb.AppendLine(FormattableString.Invariant($"可用工具（{_chatTools.Count} 个）："));
         sb.AppendLine("发现类: search_signals, get_signal_overview, anomaly_scan");
         sb.AppendLine("查询类: get_dbc_signal, get_dbc_message, find_related_signals");
         sb.AppendLine("操作类: propose_to_watch_list, remove_from_watch_list, seek_to");
         sb.AppendLine("分析类: search_signal_trace, get_anchor_info, analyze_timing_sequence");
-        sb.AppendLine("上下文类: get_trace_info, get_dbc_info");
+        sb.AppendLine(_chatTools.Any(t => t.Name == "query_evidence")
+            ? "上下文类: get_trace_info, get_dbc_info, query_evidence"
+            : "上下文类: get_trace_info, get_dbc_info");
         sb.AppendLine("组织类: create_group, add_to_group, remove_from_group, set_group_notes, set_signal_alias");
         sb.AppendLine("网络管理: get_nm_profile, get_nm_overview, get_nm_events");
         sb.AppendLine();

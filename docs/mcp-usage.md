@@ -91,7 +91,7 @@ Codex 不做 `${VAR}` 展开，必须写绝对路径。
 在 Claude Code 中执行 `/mcp`：
 
 - `peakcan` 应显示为 connected；
-- 工具列表应有 19 个工具（14 个分析工具 + 5 个会话工具）；
+- 工具列表应有 20 个工具（15 个分析工具 + 5 个会话工具）；
 - 若显示 failed，先确认注册时填的 exe 路径存在（`claude mcp get peakcan` 可查看），再手工运行一次该 exe 确认能启动（进程会等待 stdin，Ctrl+C 退出）。
 
 `initialize` 响应里的 `instructions` 字段会返回推荐调用顺序，客户端通常会自动带给模型。
@@ -112,7 +112,7 @@ load_dbc(path)
 1. `load_dbc`：加载或替换 DBC。失败返回 `ok:false`，旧 DBC 保留（`previous_retained:true`）。
 2. `load_trace`：加载 ASC/BLF。首个 trace 自动成为 master；重复加载同一路径返回原 `source_id` 且 `duplicate:true`。
 3. `list_loaded_sources`：确认 `source_id`、通道、master 与当前 DBC；上下文被压缩后可用它恢复会话状态。
-4. 分析工具：`channel` / `source_id` 只有 NM 工具（`get_nm_*`）使用。非 NM 分析工具聚合全部已加载源；其中信号类工具（`sample_signals_at`、`get_signal_overview`、`search_signal_trace`）不混合通道，可用可选 `channels` 平行数组钉住通道，未钉且匹配帧跨多通道时该 key 报 `ambiguous channels` 错误（`sample_signals_at` 详见第 5 条）。依赖 DBC 的分析工具在未加载 DBC 时返回明确的 `no DBC loaded` 错误，不是空结果；`get_trace_info` 不需要 DBC，`get_dbc_info` 在无 DBC 时返回零计数。
+4. 分析工具：`channel` / `source_id` 由 NM 工具（`get_nm_*`，多源/多通道时必须显式给出）与 `query_evidence`（`source_id`+`revision` 成对，`channel_handle` 可选，headless `revision` 恒为 0）使用。其余非 NM 分析工具聚合全部已加载源；其中信号类工具（`sample_signals_at`、`get_signal_overview`、`search_signal_trace`）不混合通道，可用可选 `channels` 平行数组钉住通道，未钉且匹配帧跨多通道时该 key 报 `ambiguous channels` 错误（`sample_signals_at` 详见第 5 条）。依赖 DBC 的分析工具在未加载 DBC 时返回明确的 `no DBC loaded` 错误，不是空结果；`get_trace_info` 不需要 DBC，`get_dbc_info` 在无 DBC 时返回零计数。
 5. `sample_signals_at`：按绝对时间戳采样一组信号；先用 `search_signals` 找 key。需要时间窗曲线用 `search_signal_trace`，需要全 trace 统计用 `get_signal_overview`（分工见第 8 节）。
 
 会话工具：`load_dbc`、`load_trace`、`remove_trace`、`reset_session`、`list_loaded_sources`。
@@ -131,9 +131,10 @@ load_dbc(path)
 - 通道：`sample_signals_at`、`get_signal_overview`、`search_signal_trace` 均可用可选 `channels` 平行数组钉住通道；未钉且同 ID 匹配帧跨多通道时该 key 报 `ambiguous channels` 错误，不静默混采。`anomaly_scan` / `analyze_timing_sequence` 仍跨通道聚合。
 - 例外：`sample_signals_at` 不按源聚合。多 source 时每个 key 必须带 `.SourceId`；单 source 可省略。
 - 要针对某个具体信号，用 `signal_key`（携带 source/id 消歧）定位。
-- NM 工具（`get_nm_*`）是唯一接受 `source_id` / `channel` 的分析工具：多源时必须显式传 `source_id`；多通道 trace 必须显式传 `channel`，NM 分析不混合通道。
+- NM 工具（`get_nm_*`）要求显式 `source_id` / `channel`（多源/多通道时）；`query_evidence` 另接受 `source_id`+`revision`（成对）与 `channel_handle`（headless `revision` 恒为 0）。NM 分析不混合通道。
 - `remove_trace` 删除 master 时，master 回退到剩余源中的第一个；删除后该源的 J1939 重组缓存失效。
 - `reset_session` 清空全部 trace、DBC 与分析缓存。
+- `query_evidence` 提供摘要查询（`kind`、可选成对的 `source_id`+`revision`、通道、时间窗、`offset`/`max_results` 分页）；MCP 端仅产出 Frame 摘要（`revision` 恒为 0），其余 kind 返回空页。
 
 ## 7. DBC 覆盖率诊断
 
@@ -251,7 +252,7 @@ load_dbc(path)
 
 ## 9. 限制
 
-- **工具面**：只暴露 19 个工具。不提供 watch list、分组、别名、`seek_to`、`get_anchor_info`（headless 下没有读回路径）。
+- **工具面**：只暴露 20 个工具。不提供 watch list、分组、别名、`seek_to`、`get_anchor_info`（headless 下没有读回路径）。
 - **无 HIL**：不提供 HIL 套件工具、脚本引擎或测试报告能力。
 - **无硬件**：不提供 CAN 收发、ECU 模拟或在线标定；所有分析都基于已加载的离线 trace。
 - **stdio only**：单会话、单客户端；不支持 HTTP 传输或多客户端共享。

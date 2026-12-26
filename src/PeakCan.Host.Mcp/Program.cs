@@ -24,7 +24,8 @@ var dbc = new DbcService(NullLoggerFactory.Instance.CreateLogger<DbcService>());
 var nm = new NmAnalysisService(store, dbc);
 var ctx = new HeadlessChatToolContext(store, dbc, nm);
 var session = new SessionTools(store, dbc, ctx);
-var catalog = ToolCatalog.Build(ctx, session);
+var evidence = new HeadlessEvidenceQuery(store);
+var catalog = ToolCatalog.Build(ctx, session, evidence);
 var gate = new SerialGate();
 
 builder.Services

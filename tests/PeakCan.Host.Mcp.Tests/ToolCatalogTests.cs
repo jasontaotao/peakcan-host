@@ -15,7 +15,7 @@ namespace PeakCan.Host.Mcp.Tests;
 public sealed class ToolCatalogTests
 {
     [Fact]
-    public void Catalog_Has19ToolsWithValidSchemas()
+    public void Catalog_Has20ToolsWithValidSchemas()
     {
         // SessionTools 需要与 store/dbc 同源的 HeadlessChatToolContext（R15）；
         // 分析工具的上下文只需满足 IChatToolContext 契约，与清单无关。
@@ -27,7 +27,7 @@ public sealed class ToolCatalogTests
 
         var ctx = Substitute.For<IChatToolContext>();
 
-        var catalog = ToolCatalog.Build(ctx, session);
+        var catalog = ToolCatalog.Build(ctx, session, new HeadlessEvidenceQuery(store));
 
         var expected = new[]
         {
@@ -36,16 +36,17 @@ public sealed class ToolCatalogTests
             "search_signal_trace", "analyze_timing_sequence",
             "get_trace_info", "get_dbc_info",
             "get_nm_profile", "get_nm_overview", "get_nm_events",
+            "query_evidence",
             "sample_signals_at",
             "load_trace", "remove_trace", "load_dbc",
             "reset_session", "list_loaded_sources",
         };
 
-        catalog.Tools.Should().HaveCount(19);
-        catalog.Tools.Select(t => t.Name).Distinct().Should().HaveCount(19);
+        catalog.Tools.Should().HaveCount(20);
+        catalog.Tools.Select(t => t.Name).Distinct().Should().HaveCount(20);
         catalog.Tools.Select(t => t.Name).Should().BeEquivalentTo(expected);
         catalog.Tools.Should().OnlyContain(
             t => t.InputSchema.ValueKind == System.Text.Json.JsonValueKind.Object);
-        catalog.Executors.Count.Should().Be(19);
+        catalog.Executors.Count.Should().Be(20);
     }
 }
