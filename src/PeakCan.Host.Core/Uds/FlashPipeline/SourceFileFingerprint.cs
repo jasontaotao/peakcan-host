@@ -6,7 +6,7 @@ namespace PeakCan.Host.Core.Uds.FlashPipeline;
 /// <summary>
 /// Content fingerprint captured when a firmware or driver source is loaded.
 /// The hash is the authoritative identity. Length and last-write time provide
-/// a safe fast path for reusing a snapshot during UI refreshes.
+/// useful diagnostics only. Every consistency check reads the source content again.
 /// </summary>
 public sealed record SourceFileFingerprint(
     long Length,
@@ -30,27 +30,12 @@ public sealed record SourceFileFingerprint(
     /// caller can surface a user-facing stale/unavailable state without throwing from UI refresh.
     /// </summary>
     public static SourceFileFingerprint? TryCapture(string path)
-        => TryCapture(path, null);
-
-    /// <summary>
-    /// Reuse a fingerprint captured during the load operation when the file metadata is still
-    /// unchanged. Preflight must call <see cref="TryCapture(string)"/> to force a fresh hash.
-    /// </summary>
-    public static SourceFileFingerprint? TryCapture(
-        string path,
-        SourceFileFingerprint? knownFingerprint)
     {
         if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
             return null;
 
         try
         {
-            var before = new FileInfo(path);
-            if (knownFingerprint is not null
-                && knownFingerprint.Length == before.Length
-                && knownFingerprint.LastWriteTimeUtc == before.LastWriteTimeUtc)
-                return knownFingerprint;
-
             using var stream = new FileStream(
                 path,
                 FileMode.Open,

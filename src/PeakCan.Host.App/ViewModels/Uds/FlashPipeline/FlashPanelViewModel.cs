@@ -104,6 +104,7 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
     [NotifyCanExecuteChangedFor(nameof(RefreshFirmwareInventoryStateCommand))]
     [NotifyCanExecuteChangedFor(nameof(RefreshFlashDriverInventoryStateCommand))]
     [NotifyCanExecuteChangedFor(nameof(ReloadFirmwareFileCommand))]
+    [NotifyCanExecuteChangedFor(nameof(ReloadAllFirmwareFilesCommand))]
     [NotifyCanExecuteChangedFor(nameof(ReloadFlashDriverCommand))]
     private bool _isFlashing;
     [ObservableProperty] private FlashStatus _status = FlashStatus.Idle;
@@ -436,6 +437,7 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
             ClearPreflightResult();
         OnPropertyChanged(nameof(HasFirmwareFiles));
         OnPropertyChanged(nameof(ConfigurationSummaryText));
+        ReloadAllFirmwareFilesCommand.NotifyCanExecuteChanged();
     }
 
     /// <summary>
@@ -674,6 +676,7 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
         if (SelectedFirmwareFile is not null && !CurrentProfile.FirmwareFiles.Contains(SelectedFirmwareFile))
             SelectedFirmwareFile = null;
         ReloadFirmwareFileCommand.NotifyCanExecuteChanged();
+        ReloadAllFirmwareFilesCommand.NotifyCanExecuteChanged();
         ReloadFlashDriverCommand.NotifyCanExecuteChanged();
         ClearPreflightResult();
     }
@@ -842,6 +845,7 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
     {
         RefreshFirmwareInventory();
         ReloadFirmwareFileCommand.NotifyCanExecuteChanged();
+        ReloadAllFirmwareFilesCommand.NotifyCanExecuteChanged();
     }
 
     /// <summary>重新读取刷写驱动源文件状态。已加载到内存的数据不受源文件变化影响。</summary>
@@ -885,6 +889,60 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
         => CanEditSteps()
            && SelectedFirmwareFile is { } file
            && File.Exists(file.Path);
+
+    /// <summary>重新解析当前 profile 中全部可访问的固件，保留文件顺序和裸二进制地址。</summary>
+    [RelayCommand(CanExecute = nameof(CanReloadAllFirmwareFiles))]
+    private void ReloadAllFirmwareFiles()
+    {
+        var files = CurrentProfile.FirmwareFiles;
+        if (files.Count == 0)
+            return;
+
+        var selectedIndex = SelectedFirmwareFile is { } selected
+            ? files.IndexOf(selected)
+            : -1;
+        var replacements = new List<(int Index, FirmwareFile File)>();
+        var failures = new List<string>();
+
+        for (var index = 0; index < files.Count; index++)
+        {
+            var current = files[index];
+            try
+            {
+                var reloaded = FirmwareFileParser.ParseFile(current.Path);
+                replacements.Add((index, PreserveRawBinaryAddress(current, reloaded)));
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to reload firmware file {Path}", current.Path);
+                failures.Add($"{IOPath.GetFileName(current.Path)}：{ex.Message}");
+            }
+        }
+
+        foreach (var (index, replacement) in replacements)
+            files[index] = replacement;
+
+        if (selectedIndex >= 0 && selectedIndex < files.Count)
+            SelectedFirmwareFile = files[selectedIndex];
+
+        if (replacements.Count == 0)
+        {
+            ClearPreflightResult();
+            Status = FlashStatus.Failed;
+            StatusMessage = $"固件全部重新加载失败：{string.Join("；", failures)}";
+            return;
+        }
+
+        ClearPreflightResult();
+        Status = FlashStatus.Idle;
+        StatusMessage = failures.Count == 0
+            ? $"已重新加载全部固件（{replacements.Count}/{files.Count}）"
+            : $"已重新加载 {replacements.Count}/{files.Count} 个固件，{failures.Count} 个失败：{string.Join("；", failures)}";
+    }
+
+    private bool CanReloadAllFirmwareFiles()
+        => CanEditSteps()
+           && CurrentProfile.FirmwareFiles.Any(file => File.Exists(file.Path));
 
     /// <summary>重新解析当前刷写驱动，并保留裸二进制驱动已设置的 RAM 地址。</summary>
     [RelayCommand(CanExecute = nameof(CanReloadFlashDriver))]

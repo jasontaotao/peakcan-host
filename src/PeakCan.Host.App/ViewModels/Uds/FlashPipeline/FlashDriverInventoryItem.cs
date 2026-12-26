@@ -17,7 +17,7 @@ public sealed class FlashDriverInventoryItem
         PayloadBytes = driver.Segments.Aggregate<Segment, ulong>(0, (sum, segment) => sum + segment.Length);
         SourceBytes = ReadSourceLength(driver.Path);
         IsSourcePresent = File.Exists(driver.Path);
-        CurrentSourceFingerprint = SourceFileFingerprint.TryCapture(driver.Path, driver.SourceFingerprint);
+        CurrentSourceFingerprint = SourceFileFingerprint.TryCapture(driver.Path);
     }
 
     public FlashDriver SourceDriver { get; }

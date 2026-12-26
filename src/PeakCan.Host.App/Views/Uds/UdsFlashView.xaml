@@ -233,6 +233,9 @@
                                     <Button Content="重新加载" Padding="4,2" Margin="4,0,0,0"
                                             Command="{Binding Flash.ReloadFirmwareFileCommand}"
                                             ToolTip="重新解析选中的固件源文件，裸二进制地址保持不变"/>
+                                    <Button Content="全部重载" Padding="4,2" Margin="4,0,0,0"
+                                            Command="{Binding Flash.ReloadAllFirmwareFilesCommand}"
+                                            ToolTip="重新解析当前配置中的全部固件，保留文件顺序和裸二进制地址"/>
                                 </StackPanel>
                                 <Grid Height="112">
                                     <ListBox ItemsSource="{Binding Flash.FirmwareInventory}"

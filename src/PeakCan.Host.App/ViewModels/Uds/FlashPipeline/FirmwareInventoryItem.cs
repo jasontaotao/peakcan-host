@@ -27,7 +27,7 @@ public sealed class FirmwareInventoryItem
         IsSourcePresent = System.IO.File.Exists(file.Path);
         CurrentSourceFingerprint = useProvidedFingerprint
             ? currentSourceFingerprint
-            : SourceFileFingerprint.TryCapture(file.Path, file.SourceFingerprint);
+            : SourceFileFingerprint.TryCapture(file.Path);
     }
 
     public FirmwareFile SourceFile { get; }
