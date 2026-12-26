@@ -5,6 +5,8 @@ namespace PeakCan.Host.Core.HIL.Contracts;
 /// Write 内部不得向调用方抛异常（会杀 consumer loop）。</summary>
 public interface IHilFrameSink : IDisposable
 {
+    HilStepTimeline? Timeline => null;
+
     void Write(CanFrame frame);
 }
 
@@ -18,6 +20,9 @@ public interface IHilFrameSinkFactory
 /// <summary>IAssertionContext 的可选扩展：挂载/摘除帧 sink。</summary>
 public interface IHasFrameSink
 {
+    /// <summary>Physical handle for step timing. A single-channel context can infer it from received frames.</summary>
+    ushort? GetStepHandle(string? channelName) => null;
+
     void SetFrameSink(IHilFrameSink? sink);
 
     /// <summary>按逻辑名挂载/摘除帧 sink（channelName null/空 = 默认/唯一通道）。</summary>

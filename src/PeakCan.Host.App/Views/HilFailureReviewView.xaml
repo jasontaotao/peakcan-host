@@ -142,9 +142,11 @@
                     <StackPanel Orientation="Horizontal" Margin="0,0,12,6">
                         <Label Content="对齐" Target="{Binding ElementName=WaveAlignment}"/>
                         <ComboBox x:Name="WaveAlignment" MinWidth="116" MinHeight="28" SelectedIndex="{Binding Alignment, Mode=TwoWay}"
-                                  ToolTip="按两个用例各自的首帧，或所选端口同一 CAN ID 的首帧对齐">
+                                  ToolTip="优先按两次执行同一步骤时的接收时刻对齐，也可按日志或同报文首帧对齐">
                             <ComboBoxItem Content="用例首帧"/>
                             <ComboBoxItem Content="同报文首帧"/>
+                            <ComboBoxItem Content="步骤起点" IsEnabled="{Binding CanAlignStep}"
+                                          ToolTipService.ShowOnDisabled="True" ToolTip="{Binding TimelineHint}"/>
                         </ComboBox>
                     </StackPanel>
                     <StackPanel Orientation="Horizontal" Margin="0,0,12,6">
@@ -172,7 +174,36 @@
                     <TextBlock Text="{Binding FocusText}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
                                ToolTip="{Binding FocusText}" AutomationProperties.LiveSetting="Polite"/>
                 </DockPanel>
-                <TextBlock DockPanel.Dock="Bottom" Text="{Binding Readout}" Margin="0,8,0,0" TextWrapping="Wrap"/>
+                <TextBlock DockPanel.Dock="Bottom" Text="{Binding NavigationHint}" Margin="0,4,0,0"
+                           TextTrimming="CharacterEllipsis" ToolTip="{Binding NavigationHint}" AutomationProperties.LiveSetting="Polite">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock">
+                            <Style.Triggers>
+                                <Trigger Property="Text" Value="">
+                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                </Trigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+                <TextBlock DockPanel.Dock="Bottom" Text="{Binding Readout}" Margin="0,8,0,0" TextWrapping="Wrap"
+                           Visibility="{Binding Evidence, Converter={StaticResource WhenMissing}}"/>
+                <DockPanel DockPanel.Dock="Bottom" Margin="0,6,0,0"
+                           Visibility="{Binding Evidence, Converter={StaticResource WhenPresent}}">
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button x:Name="LocateFailedSample" Content="{Binding Evidence.FailedText}" Padding="8,4"
+                                Command="{Binding LocateSampleCommand}" CommandParameter="failed" Margin="8,0,6,0"
+                                ToolTip="在 Trace Viewer 定位超差起点的失败样本。时间为失败 ASC 原始时间，将切换主日志并清除筛选。"/>
+                        <Button x:Name="LocatePassedSample" Content="{Binding Evidence.PassedText}" Padding="8,4"
+                                Command="{Binding LocateSampleCommand}" CommandParameter="passed"
+                                ToolTip="在 Trace Viewer 定位超差起点的通过样本。时间为通过 ASC 原始时间，将切换主日志并清除筛选。"/>
+                    </StackPanel>
+                    <StackPanel VerticalAlignment="Center">
+                        <TextBlock Text="{Binding Evidence.Values}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Evidence.Values}"/>
+                        <TextBlock Text="{Binding Evidence.StepText}" Foreground="{StaticResource TextSecondary}"
+                                   TextTrimming="CharacterEllipsis" ToolTip="{Binding Evidence.StepText}" AutomationProperties.LiveSetting="Polite"/>
+                    </StackPanel>
+                </DockPanel>
                 <Border BorderThickness="1" BorderBrush="{StaticResource Divider}" CornerRadius="4" Padding="10">
                     <DockPanel>
                         <WrapPanel DockPanel.Dock="Top">
@@ -182,10 +213,11 @@
                             <TextBlock Text="上次通过" Margin="6,0,18,0"/>
                             <Rectangle Width="18" Height="12" Fill="#FFEDD0" Stroke="#E9B65E"/>
                             <TextBlock Text="超差区间" Margin="6,0,18,0"/>
-                            <TextBlock Text="以所选失败帧为 0 ms，仅比较重叠段，采样间按阶梯保持"
-                                       Foreground="{StaticResource TextSecondary}"/>
+                            <TextBlock Text="所选帧为 0 ms · " Foreground="{StaticResource TextSecondary}"/>
+                            <TextBlock Text="{Binding TimelineHint}" Foreground="{StaticResource TextSecondary}"/>
                         </WrapPanel>
-                        <views:HilWavePlot Chart="{Binding Chart}" Margin="0,8,0,0" AutomationProperties.Name="失败与通过信号波形对比"/>
+                        <views:HilWavePlot Chart="{Binding Chart}" DifferenceCommand="{Binding FocusDifferenceCommand}"
+                                           Margin="0,8,0,0" AutomationProperties.Name="失败与通过信号波形及步骤时间轴"/>
                     </DockPanel>
                 </Border>
             </DockPanel>

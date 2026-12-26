@@ -179,13 +179,15 @@ public sealed class HilFailureReviewViewTests
         });
     }
 
-    [Fact]
-    public void Wave_panel_compares_the_selected_frame_and_returns_without_losing_the_selection()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Wave_panel_compares_the_selected_frame_and_returns_without_losing_the_selection(bool timed)
     {
         WorkspaceFileOffscreenTests.RunSta(() =>
         {
             using var fixture = new HilWaveComparisonTests();
-            using var host = fixture.OpenReview();
+            using var host = fixture.OpenReview(timings: timed ? HilWaveComparisonTests.Timings : null);
             var view = new HilFailureReviewView { DataContext = host, FontSize = 13 };
             view.Background = (Brush)view.FindResource("Surface");
             var window = new Window { Content = view, Width = 816, Height = 540, WindowStyle = WindowStyle.None,
@@ -208,13 +210,26 @@ public sealed class HilFailureReviewViewTests
                 plot.ActualHeight.Should().BeGreaterThan(160);
                 view.FailureFrames.IsVisible.Should().BeFalse();
                 view.WaveSignal.SelectedItem.Should().Be("Speed");
-                view.WaveAlignment.SelectedIndex.Should().Be(0);
+                view.WaveAlignment.SelectedIndex.Should().Be(timed ? 2 : 0);
+                ((ComboBoxItem)view.WaveAlignment.Items[2]).IsEnabled.Should().Be(timed);
+                var chart = plot.Chart;
+                var span = chart.Result.Differences[0];
+                var t = (span.StartUs + span.EndUs) / 2.0;
+                var area = plot.PlotArea;
+                var x = area.Left + (t - chart.LeftUs) / (chart.RightUs - chart.LeftUs) * area.Width;
+                plot.SelectDifferenceAt(new Point(x, area.Top + 10)).Should().BeTrue();
+                WorkspaceFileOffscreenTests.PumpForTest();
+                view.LocateFailedSample.IsEnabled.Should().BeTrue();
+                view.LocatePassedSample.IsEnabled.Should().BeTrue();
+                view.LocateFailedSample.Content.Should().Be("定位失败 ASC · 11 ms");
+                waves.FocusText.Should().StartWith("1/2");
                 Find<Button>(view).Single(b => b.Command == waves.NextDifferenceCommand).Command.Execute(null);
                 WorkspaceFileOffscreenTests.PumpForTest();
-                waves.FocusText.Should().StartWith("1/2");
+                waves.FocusText.Should().StartWith("2/2");
                 view.WaveTolerance.Text = "12";
                 WorkspaceFileOffscreenTests.PumpForTest();
                 plot.Chart.Should().BeNull();
+                view.LocateFailedSample.IsVisible.Should().BeFalse();
                 Find<Button>(view).Single(b => b.Command == waves.ApplyCommand).Command.Execute(null);
                 WaitFor(waves.ApplyCommand.ExecutionTask!);
                 plot.Chart!.Result.Differences.Should().BeEmpty();

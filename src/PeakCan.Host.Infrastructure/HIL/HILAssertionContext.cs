@@ -258,6 +258,7 @@ internal sealed class HILAssertionContext : IAssertionContext, IFaultInjectionCo
     private void OnFrame(CanFrame frame)
     {
         // 按接收时刻归入用例，避免上一用例排队待解码的帧在复位后重新进入失败现场。
+        Volatile.Read(ref _frameSink)?.Timeline?.Observe(frame);
         _recentFrames.Add(frame);
         _currentTimestamp = frame.Timestamp.TotalMicroseconds;
         // DropOldest 满载时静默丢最旧一帧（仍返回 true）→ 显式记账

@@ -57,17 +57,25 @@ internal sealed class HilWaveReader(DbcService dbc, ReplayOptions limits)
             await using var file = await target.OpenVerifiedAsync(limits, ct).ConfigureAwait(false);
             using var reader = new StreamReader(file);
             var points = new List<HilSample>();
+            // 只存待核对的边界，避免为整份 ASC 建时间戳索引。边界帧可以是该总线的其他 ID。
+            var missing = new HashSet<long>();
+            foreach (var step in target.Steps)
+            {
+                missing.Add(step.StartUs);
+                missing.Add(step.EndUs);
+            }
             var anchors = 0;
             var ordered = true;
             // 逐行解码，仅保留选定信号，避免在 32 位宿主中同时保留两个完整帧表。
             while (await reader.ReadLineAsync(ct).ConfigureAwait(false) is { } line)
             {
                 ct.ThrowIfCancellationRequested();
-                if (!AscFormat.TryParseDataLine(line, out var frame, out _) || frame.Channel != channel ||
-                    frame.Id != target.Frame.Id || frame.IsExtended != target.Frame.Extended) continue;
+                if (!AscFormat.TryParseDataLine(line, out var frame, out _) || frame.Channel != channel) continue;
+                var us = checked((long)Math.Round(frame.Timestamp * 1_000_000));
+                if (missing.Count > 0) missing.Remove(us);
+                if (frame.Id != target.Frame.Id || frame.IsExtended != target.Frame.Extended) continue;
                 if (isFailure && target.Matches(frame, channel)) anchors++;
                 if ((frame.Flags & (FrameFlags.ErrFrame | FrameFlags.Rtr)) != 0) continue;
-                var us = checked((long)Math.Round(frame.Timestamp * 1_000_000));
                 var value = ValidPayload(message, frame.Flags, frame.Data) && IsActive(message, signal, frame.Data)
                     ? SignalDecoder.Decode(frame.Data, signal) : double.NaN;
                 if (points.Count > 0 && points[^1].Us > us) ordered = false;
@@ -79,7 +87,10 @@ internal sealed class HilWaveReader(DbcService dbc, ReplayOptions limits)
             var series = Normalize(points, message.GenMsgCycleTimeMs, ct);
             if (isFailure && series.ValueAt(target.AnchorUs) is null)
                 throw new InvalidDataException("所选时刻存在冲突或无有效值。");
-            return series;
+            return series with
+            {
+                Steps = target.Steps.Where(s => !missing.Contains(s.StartUs) && !missing.Contains(s.EndUs)).ToArray()
+            };
         }
         catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException)
         {

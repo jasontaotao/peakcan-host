@@ -46,7 +46,9 @@ public sealed class HilWaveComparisonTests : IDisposable
     }
 
     internal HilViewModel OpenReview(bool hasBaselineLog = true, string failed = Failed, string passed = Passed,
-        string dbcText = HilTraceNavigationTests.DbcText)
+        string dbcText = HilTraceNavigationTests.DbcText,
+        Func<bool, IReadOnlyDictionary<int, HilStepTiming>>? timings = null,
+        Func<TraceViewerViewModel?>? present = null)
     {
         string FileIn(string name) => Path.Combine(_folder.FullName, name);
         var dbcPath = FileIn("motor.dbc");
@@ -61,6 +63,7 @@ public sealed class HilWaveComparisonTests : IDisposable
             var dir = _folder.CreateSubdirectory(pass ? "passed" : "failed");
             var log = HilTraceNavigationTests.WriteLog(dir.FullName, pass ? passed : failed);
             if (pass) log = log with { Channels = new Dictionary<ushort, ushort> { [0x52] = 7 }, OriginUs = 870000 };
+            log = log with { Steps = timings?.Invoke(pass) };
             var sample = HilFailureReviewTests.RunResult(pass, pass ? 12 : 42, pass ? "100" : "80");
             var record = new HilRunHistoryDto(DateTime.UtcNow.AddMinutes(pass ? -5 : 0), request.SuitePath,
                 "Hardware", pass, 1, sample.PassedCases, sample.FailedCases, 0, 120, false, null, null, dir.FullName);
@@ -73,7 +76,7 @@ public sealed class HilWaveComparisonTests : IDisposable
             Substitute.For<IHilReportService>(), runHistoryStore: Store())
         {
             TraceNavigator = new HilTraceNavigator(_registry, _dbc,
-                () => throw new InvalidOperationException("不得打开 Trace Viewer"), () => false)
+                present ?? (() => throw new InvalidOperationException("不得打开 Trace Viewer")), () => false)
         };
         host.ReviewHistoryCommand.Execute(host.RunHistory[0]);
         return host;
@@ -87,6 +90,82 @@ public sealed class HilWaveComparisonTests : IDisposable
         review.CompareWavesCommand.CanExecute(null).Should().BeTrue();
         await review.CompareWavesCommand.ExecuteAsync(null);
         return review.WaveComparison!;
+    }
+
+    internal static IReadOnlyDictionary<int, HilStepTiming> Timings(bool pass) => pass
+        ? new Dictionary<int, HilStepTiming> { [1] = new(0x52, 870000, 888000), [2] = new(0x52, 888000, 906000) }
+        : new Dictionary<int, HilStepTiming> { [1] = new(0x52, 106000, 115000), [2] = new(0x52, 115000, 130000) };
+
+    [Fact]
+    public async Task Same_iteration_aligns_on_verified_step_boundaries_and_links_the_two_contributing_frames()
+    {
+        using var viewer = HilTraceNavigationTests.Viewer(_registry, _dbc, Path.Combine(_folder.FullName, "lib.tmtrace"));
+        using var host = OpenReview(timings: Timings, present: () => viewer);
+        var vm = await CompareAsync(host);
+        host.Review!.Selected!.Location.Should().Contain("ASC 接收边界 15 至 30 ms");
+        vm.CanAlignStep.Should().BeTrue(vm.Status);
+        vm.Alignment.Should().Be(2);
+        var result = vm.Chart!.Result;
+        result.BaselineShiftUs.Should().Be(-3000);
+        result.Failed.Steps.Should().HaveCount(2);
+        result.Failed.Steps.Single(s => s.Selected).StartUs.Should().Be(15000);
+        vm.OffsetMs = "1.234";
+        await vm.ApplyCommand.ExecuteAsync(null);
+        vm.Chart!.Result.BaselineShiftUs.Should().Be(-1766);
+        vm.FocusDifferenceCommand.Execute(0);
+        vm.FocusText.Should().StartWith("1/2");
+        vm.Evidence!.StepText.Should().Contain("迭代 0");
+        vm.LocateSampleCommand.CanExecute("failed").Should().BeTrue();
+        await vm.LocateSampleCommand.ExecuteAsync("failed");
+        vm.NavigationHint.Should().Contain("已定位");
+        viewer.RawFrameRows[viewer.SelectedRawFrameIndex].DataHex.Should().Be("1F 0A");
+        viewer.AnchorTimestampSeconds.Should().BeApproximately(0.011, 1e-9);
+        vm.FocusDifferenceCommand.Execute(1);
+        vm.Evidence!.StepText.Should().Contain("迭代 1");
+        await vm.LocateSampleCommand.ExecuteAsync("passed");
+        viewer.PickerChannel.Should().Be(new ChannelId(7));
+        viewer.AnchorTimestampSeconds.Should().BeApproximately(0.018, 1e-9);
+        vm.ShowAllCommand.Execute(null);
+        vm.Evidence.Should().BeNull();
+        vm.LocateSampleCommand.CanExecute("passed").Should().BeFalse();
+        host.Review!.SelectedFrame!.Microseconds.Should().Be(123456);
+    }
+
+    [Theory]
+    [InlineData(0x51, 888000, 906000)]
+    [InlineData(0x52, 888001, 906000)]
+    [InlineData(0x52, 888000, 906001)]
+    [InlineData(0x52, 906000, 888000)]
+    public async Task Invalid_or_unrecorded_bounds_cannot_shift_the_baseline(int handle, int start, int end)
+    {
+        using var host = OpenReview(timings: pass => pass
+            ? new Dictionary<int, HilStepTiming> { [2] = new((ushort)handle, (ulong)start, (ulong)end) }
+            : Timings(false));
+        var vm = await CompareAsync(host);
+        vm.CanAlignStep.Should().BeFalse();
+        vm.Alignment.Should().Be(0);
+        vm.Chart!.Result.BaselineShiftUs.Should().Be(0);
+        vm.Alignment = 2;
+        await vm.ApplyCommand.ExecuteAsync(null);
+        vm.Chart.Should().BeNull();
+        vm.Status.Should().Contain("步骤");
+    }
+
+    [Fact]
+    public async Task Ambiguous_or_changed_signal_sources_never_open_an_arbitrary_sample()
+    {
+        using var host = OpenReview(failed: Failed + "\n0.011000 02 100x 2 1F0B fd");
+        var vm = await CompareAsync(host);
+        vm.NextDifferenceCommand.Execute(null);
+        await vm.LocateSampleCommand.ExecuteAsync("failed");
+        vm.NavigationHint.Should().Contain("唯一");
+        File.AppendAllText(Directory.GetFiles(Path.Combine(_folder.FullName, "passed"), "*.asc").Single(), "\n");
+        await vm.LocateSampleCommand.ExecuteAsync("passed");
+        vm.NavigationHint.Should().Contain("不一致");
+        _registry.Sources.Should().BeEmpty();
+        vm.Tolerance = "5";
+        vm.Evidence.Should().BeNull();
+        vm.NavigationHint.Should().BeEmpty();
     }
 
     [Fact]

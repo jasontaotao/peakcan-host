@@ -174,6 +174,8 @@ internal sealed class MultiChannelAssertionContext : IAssertionContext, IHasFram
             ctx.ResetPerCase();
     }
 
+    public ushort? GetStepHandle(string? channelName) => ResolveChannelId(channelName).Handle;
+
     // ── ResolveChannelId ──
 
     /// <summary>

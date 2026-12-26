@@ -38,6 +38,7 @@ public sealed class TestSuiteEngine
     private sealed class ChannelContext
     {
         public string? Current;
+        public HilStepTimeline? Timeline;
         public Func<string?> Provider => () => Current;
     }
 
@@ -213,6 +214,7 @@ public sealed class TestSuiteEngine
         if (failure.Reason is null && ctx is Contracts.IHasFrameSink hasSink && sinkFactory is not null)
         {
             sink = sinkFactory.Create(testCase.Name, caseIndex);
+            channelCtx.Timeline = sink?.Timeline;
             hasSink.SetFrameSink(sink);
         }
 
@@ -259,6 +261,8 @@ public sealed class TestSuiteEngine
                 await hasSink2.WaitForFrameDrainAsync(CancellationToken.None);
                 hasSink2.SetFrameSink(null);
             }
+            channelCtx.Timeline?.Complete(stepResults);
+            channelCtx.Timeline = null;
             sink?.Dispose();
         }
 
@@ -359,6 +363,8 @@ public sealed class TestSuiteEngine
                 continue;
             }
 
+            var boundary = channelCtx?.Timeline?.Begin((ctx as IHasFrameSink)?.GetStepHandle(channelCtx.Current));
+
             // ── Assign：求值 Expression → 写 Variables[Assign]（无 CAN I/O）──
             if (step.Kind == TestCaseStepKind.Assign)
             {
@@ -384,6 +390,7 @@ public sealed class TestSuiteEngine
                         $"Assign expression error: {eval.Error.Message}", null, null, 0)
                     { Path = recordedPath, Iteration = iteration };
                 }
+                boundary?.End(assignResult);
                 stepResults.Add(assignResult);
                 // Assign 写入后刷新 scope.Variables，使后续 ${name} 引用能读到（§7 读穿透）
                 scope = RefreshScope(scope, ctx);
@@ -444,6 +451,7 @@ public sealed class TestSuiteEngine
                     stepResults.Insert(childrenStart, ifContainer);
                 }
 
+                boundary?.End(ifContainer);
                 // 容器失败 + StopCase：
                 // - containerOwnFailure（condition error）→ 跳过剩余兄弟（容器自身失败该跳）
                 // - body 子失败传播 → 不跳过（§6.5 M2：If body 内失败 → If 之后继续，不上跳）
@@ -537,6 +545,7 @@ public sealed class TestSuiteEngine
                 var repeatContainer = BuildContainerResult(stepIndex, step.Kind, step.Label,
                     stepResults, childrenStart, "repeat", recordedPath, iteration,
                     error: repeatError);
+                boundary?.End(repeatContainer);
                 stepResults.Insert(childrenStart, repeatContainer);
 
                 // §6.5 M2：区分容器自身失败（repeatError≠null：count error / MaxIterations / guard undefined）
@@ -605,6 +614,7 @@ public sealed class TestSuiteEngine
                 var loopContainer = BuildContainerResult(stepIndex, step.Kind, step.Label,
                     stepResults, childrenStart, "loop", recordedPath, iteration,
                     error: loopError);
+                boundary?.End(loopContainer);
                 stepResults.Insert(childrenStart, loopContainer);
 
                 // §6.5 M2：区分容器自身失败（loopError≠null：from/to/step error / non-numeric / step≤0 / 硬上限）
@@ -627,6 +637,7 @@ public sealed class TestSuiteEngine
             {
                 stepResults.Add(new StepResult(stepIndex, step.Kind, step.Label,
                     StepStatus.Failed, $"Interpolation error: {interpError}", null, null, 0));
+                boundary?.End(stepResults[^1]);
                 if (config.FailurePolicy == FailurePolicy.StopCaseOnFailure)
                 {
                     if (failure.Reason is null) failure.Reason = $"Step {stepIndex} interpolation failed: {interpError}";
@@ -639,6 +650,7 @@ public sealed class TestSuiteEngine
 
             // ── 叶步骤（executor 分派）── 逐字保留原 for 循环体（executed/负测试两分支/帧捕获）
             var result = await ExecuteLeafAsync(step, ctx, stepIndex, recordedPath, iteration, ct);
+            boundary?.End(result);
             stepResults.Add(result);
             // 叶步骤可能写入 Variables（如 ReadDid）→ 刷新 scope，使后续 ${name} 可读
             scope = RefreshScope(scope, ctx);

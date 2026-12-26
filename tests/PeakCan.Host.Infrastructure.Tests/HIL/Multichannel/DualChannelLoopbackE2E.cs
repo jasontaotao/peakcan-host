@@ -131,6 +131,26 @@ public sealed class DualChannelLoopbackE2E : IDisposable
     }
 
     [Fact]
+    public async Task Asc_timeline_uses_each_port_clock_even_when_the_response_precedes_the_wait()
+    {
+        var dir = Directory.CreateTempSubdirectory("hil-timing-");
+        try
+        {
+            _chA.FrameReceived += f => _chB.SimulateFrame(f with { Channel = _chB.Id, Timestamp = new Timestamp(76_543) });
+            await _ctx.ConnectAllAsync(_ => (BaudRate.Can500kbps, false), default);
+            var suite = TwoStepSuite(SendFrameStep(0x100, [1], "bus-a"), ExpectFrameStep(0x100, "bus-b"));
+            var factory = new AscFrameSinkFactory(dir.FullName, "timed");
+            var result = await CreateEngine().ExecuteAsync(suite, _ctx, new TestSuiteConfig(), null, factory);
+            Assert.True(result.CaseResults[0].Passed);
+            var log = Assert.Single(factory.CompletedLogs).Value;
+            Assert.Equal(_chA.Id.Handle, log.Steps![0].Handle);
+            Assert.Equal(new HilStepTiming(_chB.Id.Handle, 76_543, 76_543), log.Steps[1]);
+            Assert.True(File.Exists(Path.Combine(dir.FullName, log.FileName)));
+        }
+        finally { dir.Delete(true); }
+    }
+
+    [Fact]
     public async Task DualChannel_SendFrameOnBusA_ExpectFrameOnBusB_Passes()
     {
         // Arrange：桥接 A→B + 连通道 + 构造 suite（bus-a 发 0x100，bus-b 等 0x100）

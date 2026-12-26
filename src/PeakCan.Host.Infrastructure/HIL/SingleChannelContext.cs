@@ -275,6 +275,7 @@ internal sealed class SingleChannelContext : IAssertionContext, IHasRecentFrames
     private void OnFrame(CanFrame frame)
     {
         // 按接收时刻归入用例，避免上一用例排队待解码的帧在复位后重新进入失败现场。
+        Volatile.Read(ref _frameSink)?.Timeline?.Observe(frame);
         _recentFrames.Add(frame);
         _currentTimestamp = frame.Timestamp.TotalMicroseconds;
         // 满载 → 本次写入会丢弃最旧一帧（SingleWriter=true，仅此线程写）

@@ -1,5 +1,6 @@
 using System.IO;
 using System.Security.Cryptography;
+using PeakCan.HIL.Core;
 using PeakCan.Host.App.Services.Trace;
 using PeakCan.Host.Core.HIL;
 using PeakCan.Host.Core.Replay;
@@ -9,6 +10,9 @@ namespace PeakCan.Host.App.Services.HilHistory;
 /// <summary>复盘定位和双日志对比共用同一份用例日志、通道映射和帧身份核对规则。</summary>
 internal sealed record HilTraceTarget(string Directory, HilCaseLog Log, HilReviewFrame Frame, HilReviewDbc[]? Dbcs)
 {
+    internal IReadOnlyList<HilWaveStep> Steps { get; init; } = [];
+    internal long? SampleUs { get; init; }
+
     internal string LogPath()
     {
         var name = Log.FileName;
@@ -69,7 +73,7 @@ internal sealed record HilTraceTarget(string Directory, HilCaseLog Log, HilRevie
     internal int FindFrame(IReadOnlyList<ReplayFrame> frames)
     {
         var channel = RequireChannel();
-        var micros = AnchorUs;
+        var micros = SampleUs ?? AnchorUs;
         // ASC 以微秒为精度，解析器按时间排序。同一微秒内的报文还需核对完整内容。
         var lo = 0;
         var hi = frames.Count;
@@ -82,8 +86,15 @@ internal sealed record HilTraceTarget(string Directory, HilCaseLog Log, HilRevie
         var index = -1;
         for (var i = lo; i < frames.Count && Math.Round(frames[i].Timestamp * 1_000_000) == micros; i++)
         {
-            if (!Matches(frames[i], channel)) continue;
-            if (index >= 0) throw new InvalidDataException("同一微秒有多条完全相同的报文，无法唯一定位。");
+            var frame = frames[i];
+            // 波形采样来自已核验的 ASC。取保持值的源帧，拒绝同一微秒内的多条候选。
+            if (SampleUs is not null)
+            {
+                if (frame.Channel != channel || frame.Id != Frame.Id || frame.IsExtended != Frame.Extended ||
+                    (frame.Flags & (FrameFlags.Rtr | FrameFlags.ErrFrame)) != 0) continue;
+            }
+            else if (!Matches(frame, channel)) continue;
+            if (index >= 0) throw new InvalidDataException("同一微秒有多条匹配报文，无法唯一定位。");
             index = i;
         }
         return index >= 0 ? index : throw new InvalidDataException("该帧未在本用例的 ASC 中找到，请核对录制范围。");

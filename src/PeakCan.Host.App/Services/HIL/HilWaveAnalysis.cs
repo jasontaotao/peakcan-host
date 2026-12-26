@@ -3,9 +3,14 @@ namespace PeakCan.Host.App.Services.HilHistory;
 internal readonly record struct HilSample(long Us, double Value);
 internal readonly record struct HilDifference(long StartUs, long EndUs, double Peak);
 
+internal enum HilWaveAlignment { Case, Message, Step }
+
 /// <summary>保留 ASC 原始坐标。改变对齐方式时只平移时间轴，不重新采样。</summary>
 internal sealed record HilWaveSeries(IReadOnlyList<HilSample> Points, long ShiftUs = 0)
 {
+    internal IReadOnlyList<HilWaveStep> Steps { get; init; } = [];
+    internal HilWaveStep? Target => Steps.FirstOrDefault(s => s.Selected);
+
     internal long Time(int i) => checked(Points[i].Us + ShiftUs);
     internal long First => Time(0);
     internal long Last => Time(Points.Count - 1);
@@ -33,10 +38,20 @@ internal sealed record HilWaveSeries(IReadOnlyList<HilSample> Points, long Shift
 
 internal sealed record HilWavePair(string Signal, long AnchorUs, HilWaveSeries Failed, HilWaveSeries Passed)
 {
-    internal HilWaveResult Compare(bool alignMessage, long offsetUs, double tolerance, CancellationToken ct)
+    internal bool CanAlignStep => Failed.Target is not null && Passed.Target is not null;
+
+    internal HilWaveResult Compare(HilWaveAlignment alignment, long offsetUs, double tolerance, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        var shift = checked((alignMessage ? Failed.First - Passed.First : 0L) + offsetUs);
+        var origin = alignment switch
+        {
+            HilWaveAlignment.Case => 0L,
+            HilWaveAlignment.Message => checked(Failed.First - Passed.First),
+            HilWaveAlignment.Step when Failed.Target is { } aStep && Passed.Target is { } bStep =>
+                checked(aStep.StartUs - bStep.StartUs),
+            _ => throw new InvalidOperationException("两次运行缺少可核验的同一步骤起点，请改用首帧对齐。")
+        };
+        var shift = checked(origin + offsetUs);
         var a = Failed with { ShiftUs = checked(-AnchorUs) };
         var b = Passed with { ShiftUs = checked(shift - AnchorUs) };
         // 横轴零点为用户选中的失败帧。只在两条阶梯曲线共同覆盖的部分比较，

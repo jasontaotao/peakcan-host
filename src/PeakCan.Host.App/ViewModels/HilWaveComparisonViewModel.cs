@@ -7,6 +7,8 @@ namespace PeakCan.Host.App.ViewModels;
 
 public sealed partial class HilWaveComparisonViewModel : ObservableObject
 {
+    private readonly HilTraceNavigator _navigator;
+    private bool _initialAlignment = true;
     private readonly HilWaveReader _reader;
     private readonly HilTraceTarget _failed;
     private readonly HilTraceTarget _passed;
@@ -14,10 +16,11 @@ public sealed partial class HilWaveComparisonViewModel : ObservableObject
     private Dictionary<string, string> _units = [];
     private int _focus = -1;
 
-    internal HilWaveComparisonViewModel(HilWaveReader reader, HilTraceTarget failed, HilTraceTarget passed,
+    internal HilWaveComparisonViewModel(HilTraceNavigator navigator, HilTraceTarget failed, HilTraceTarget passed,
         string title, string baseline)
     {
-        _reader = reader;
+        _navigator = navigator;
+        _reader = navigator.WaveReader;
         _failed = failed;
         _passed = passed;
         Title = $"{title}  ·  {failed.Frame.Port}  ·  {failed.Frame.Identifier}";
@@ -38,6 +41,10 @@ public sealed partial class HilWaveComparisonViewModel : ObservableObject
     [ObservableProperty] private string _readout = "";
     [ObservableProperty] private string _focusText = "";
     [ObservableProperty] private HilWaveChart? _chart;
+    [ObservableProperty] private bool _canAlignStep;
+    [ObservableProperty] private HilWaveEvidence? _evidence;
+    [ObservableProperty] private string _navigationHint = "";
+    [ObservableProperty] private string _timelineHint = "";
 
     partial void OnSelectedSignalChanged(string? value)
     {
@@ -60,13 +67,16 @@ public sealed partial class HilWaveComparisonViewModel : ObservableObject
         Readout = "";
     }
 
-    internal void Cancel() => ApplyCommand.Cancel();
+    internal void Cancel()
+    {
+        ApplyCommand.Cancel();
+        LocateSampleCommand.Cancel();
+    }
 
     [RelayCommand]
     private async Task ApplyAsync(CancellationToken ct)
     {
         var signal = SelectedSignal;
-        var alignMessage = Alignment == 1;
         Display(null, -1);
         Readout = "";
         if (!decimal.TryParse(OffsetMs, NumberStyles.Float, CultureInfo.InvariantCulture, out var ms) ||
@@ -102,8 +112,16 @@ public sealed partial class HilWaveComparisonViewModel : ObservableObject
                 SelectedSignal = selected.Name;
                 pair = await Task.Run(() => _reader.ReadAsync(_failed, _passed, message, selected, ct), ct);
             }
+            ct.ThrowIfCancellationRequested();
+            CanAlignStep = pair.CanAlignStep;
+            if (_initialAlignment)
+            {
+                if (CanAlignStep) Alignment = (int)HilWaveAlignment.Step;
+                _initialAlignment = false;
+            }
             // 仅改时间或容差时复用已经核验的样本。
-            var result = await Task.Run(() => pair.Compare(alignMessage, offsetUs, limit, ct), ct);
+            var alignment = (HilWaveAlignment)Alignment;
+            var result = await Task.Run(() => pair.Compare(alignment, offsetUs, limit, ct), ct);
             ct.ThrowIfCancellationRequested();
             _pair = pair;
             Display(result, -1);
@@ -137,6 +155,34 @@ public sealed partial class HilWaveComparisonViewModel : ObservableObject
     [RelayCommand(CanExecute = nameof(IsFocused))]
     private void ShowAll() => Display(Chart?.Result, -1);
 
+    [RelayCommand]
+    private void FocusDifference(int index)
+    {
+        if (Chart?.Result is { } result && index >= 0 && index < result.Differences.Count)
+            Display(result, index);
+    }
+
+    private bool CanLocateSample(string? run) => Evidence is not null && run is "failed" or "passed";
+
+    [RelayCommand(CanExecute = nameof(CanLocateSample))]
+    private async Task LocateSampleAsync(string? run, CancellationToken ct)
+    {
+        if (!CanLocateSample(run) || Evidence is not { } evidence) return;
+        var target = run == "failed" ? _failed with { SampleUs = evidence.FailedUs }
+            : _passed with { SampleUs = evidence.PassedUs };
+        NavigationHint = "正在核对原始帧…";
+        try
+        {
+            var status = await _navigator.OpenAsync(target, ct);
+            if (!ct.IsCancellationRequested) NavigationHint = status;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            if (!ct.IsCancellationRequested) NavigationHint = $"无法定位 · {ex.Message}";
+        }
+    }
+
     private void Move(int direction)
     {
         if (Chart?.Result is not { Differences.Count: > 0 } data) return;
@@ -147,17 +193,26 @@ public sealed partial class HilWaveComparisonViewModel : ObservableObject
 
     private void Display(HilWaveResult? data, int focus)
     {
+        LocateSampleCommand.Cancel();
+        NavigationHint = "";
         _focus = focus;
         Chart = data is null ? null : new HilWaveChart(data, focus);
-        FocusText = data?.Differences.Count > 0 ? "使用「上一处」「下一处」放大查看超差区间。" : "";
+        Evidence = null;
+        TimelineHint = data is null ? "" : !CanAlignStep ? "缺少两侧可核验的步骤边界，可按首帧对齐。" :
+            data.Failed.Target!.FromFirstFrame || data.Passed.Target!.FromFirstFrame
+                ? "步骤开始前未收到报文，起点取步骤内首帧。"
+                : "步骤边界取执行开始、结束时同通道最近的接收帧。";
+        FocusText = data?.Differences.Count > 0 ? "点击超差区间，或用「上一处」「下一处」查看报文与步骤。" : "";
         if (data is not null && focus >= 0)
         {
             var d = data.Differences[focus];
+            Evidence = new HilWaveEvidence(data, d.StartUs, Unit);
             FocusText = $"{focus + 1}/{data.Differences.Count}   ·   {d.StartUs / 1000.0:0.###} 至 {d.EndUs / 1000.0:0.###} ms   ·   峰值差 {d.Peak:G6} {Unit}";
         }
         NextDifferenceCommand.NotifyCanExecuteChanged();
         PreviousDifferenceCommand.NotifyCanExecuteChanged();
         ShowAllCommand.NotifyCanExecuteChanged();
+        LocateSampleCommand.NotifyCanExecuteChanged();
     }
 }
 
@@ -172,6 +227,14 @@ public sealed class HilWaveChart
         Result = result;
         double left = Math.Min(result.Failed.First, result.Passed.First);
         double right = Math.Max(result.Failed.Last, result.Passed.Last);
+        foreach (var series in new[] { result.Failed, result.Passed })
+        {
+            foreach (var step in series.Steps)
+            {
+                left = Math.Min(left, step.StartUs + series.ShiftUs);
+                right = Math.Max(right, step.EndUs + series.ShiftUs);
+            }
+        }
         var padding = Math.Max(1, (right - left) * 0.035);
         if (focus >= 0)
         {

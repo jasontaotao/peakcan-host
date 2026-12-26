@@ -6,7 +6,7 @@ using PeakCan.Host.App.ViewModels;
 
 namespace PeakCan.Host.App.Views;
 
-public sealed class HilWavePlot : FrameworkElement
+public sealed partial class HilWavePlot : FrameworkElement
 {
     public static readonly DependencyProperty ChartProperty = DependencyProperty.Register(
         nameof(Chart), typeof(HilWaveChart), typeof(HilWavePlot),
@@ -21,9 +21,13 @@ public sealed class HilWavePlot : FrameworkElement
     protected override void OnRender(DrawingContext drawingContext)
     {
         base.OnRender(drawingContext);
+        PlotArea = Rect.Empty;
+        _markers.Clear();
         if (Chart is not { } chart || ActualWidth < 170 || ActualHeight < 70) return;
 
-        var plot = new Rect(68, 16, ActualWidth - 104, ActualHeight - 42);
+        var lanes = ActualHeight > 130 && (chart.Result.Failed.Steps.Count > 0 || chart.Result.Passed.Steps.Count > 0)
+            ? 44 : 0;
+        var plot = new Rect(68, 16 + lanes, ActualWidth - 104, ActualHeight - 42 - lanes);
         var labels = TryFindResource("TextSecondary") as Brush ?? Brushes.DimGray;
         var grid = new Pen(TryFindResource("Divider") as Brush ?? Brushes.LightGray, 1);
         var font = new Typeface("Segoe UI");
@@ -59,6 +63,16 @@ public sealed class HilWavePlot : FrameworkElement
         double X(double us) => plot.Left + (us - left) / (right - left) * plot.Width;
         double Y(double v) => plot.Bottom - (v - low) / (high - low) * plot.Height;
 
+        PlotArea = plot;
+        var orange = Color.FromRgb(191, 74, 22);
+        var blue = Color.FromRgb(24, 108, 193);
+        drawingContext.DrawRectangle(Brushes.Transparent, null, plot);
+        if (lanes > 0)
+        {
+            DrawLane(drawingContext, data.Failed, 0, orange, X, Label, "本次步骤");
+            DrawLane(drawingContext, data.Passed, 22, blue, X, Label, "通过步骤");
+        }
+
         foreach (var value in Ticks(low, high, plot.Height / 36))
         {
             var y = Y(value);
@@ -72,7 +86,7 @@ public sealed class HilWavePlot : FrameworkElement
             Label($"{time / 1000:0.###}", x, plot.Bottom + 5, TextAlignment.Center);
         }
         Label("ms", ActualWidth, plot.Bottom + 5, TextAlignment.Right);
-        if (left <= 0 && right >= 0) Label("0 ms", X(0), 0, TextAlignment.Center);
+        if (left <= 0 && right >= 0) Label("0 ms", X(0), lanes, TextAlignment.Center);
 
         drawingContext.PushClip(new RectangleGeometry(plot));
         var shade = new SolidColorBrush(Color.FromArgb(95, 255, 198, 98));
@@ -91,8 +105,8 @@ public sealed class HilWavePlot : FrameworkElement
         }
         if (left <= 0 && right >= 0)
             drawingContext.DrawLine(new Pen(labels, 1) { DashStyle = DashStyles.Dot }, new(X(0), plot.Top), new(X(0), plot.Bottom));
-        DrawSeries(data.Failed, new Pen(new SolidColorBrush(Color.FromRgb(191, 74, 22)), 2.4));
-        DrawSeries(data.Passed, new Pen(new SolidColorBrush(Color.FromRgb(24, 108, 193)), 2) { DashStyle = DashStyles.Dash });
+        DrawSeries(data.Failed, new Pen(new SolidColorBrush(orange), 2.4));
+        DrawSeries(data.Passed, new Pen(new SolidColorBrush(blue), 2) { DashStyle = DashStyles.Dash });
         drawingContext.Pop();
 
         void DrawSeries(HilWaveSeries series, Pen pen)

@@ -27,8 +27,12 @@ public sealed class HilFailedStep
         : $"{Test.Name}  ·  用例级失败";
     public string Location => Step is { } s
         ? $"用例 {Test.Id}  ·  {s.Kind}  ·  {s.Channel ?? "默认通道"}" +
-          (s.Port is null ? "" : $" → {s.Port}")
+          (s.Port is null ? "" : $" → {s.Port}") + TimeRange
         : $"用例 {Test.Id}";
+    private string TimeRange => HilWaveStep.ForStep(Test, StepIndex) is { } span
+        ? $"  ·  ASC 接收边界 {span.StartUs / 1000.0:0.###} 至 {span.EndUs / 1000.0:0.###} ms" +
+          (span.FromFirstFrame ? "（步骤内首帧起）" : "")
+        : "";
     public string Reason => Step?.Message ?? Test.Reason ?? "未记录失败原因";
     public string Actual => Step?.Actual ?? "—";
     public string Expected => Step?.Expected ?? "—";
@@ -48,6 +52,7 @@ public sealed partial class HilFailureReviewViewModel : ObservableObject
     private readonly string? _directory;
     private readonly string? _baselineDirectory;
     private HilReviewCase? _matchedCase;
+    private HilReviewStep? _matchedStep;
     private string? _waveIssue;
 
     internal HilFailureReviewViewModel(HilRunHistoryDto record, HilRunDetail? detail,
@@ -181,9 +186,16 @@ public sealed partial class HilFailureReviewViewModel : ObservableObject
     {
         if (!CanCompareWaves()) return;
         LocateFrameCommand.Cancel();
-        var failed = new HilTraceTarget(_directory!, Selected!.Test.Log!, SelectedFrame!, _current!.Inputs.Dbcs);
-        var passed = new HilTraceTarget(_baselineDirectory!, _matchedCase!.Log!, SelectedFrame!, _previous!.Inputs.Dbcs);
-        var vm = new HilWaveComparisonViewModel(_navigator!.WaveReader, failed, passed, Selected.Title, Baseline);
+        var frame = SelectedFrame!;
+        var failed = new HilTraceTarget(_directory!, Selected!.Test.Log!, frame, _current!.Inputs.Dbcs)
+        {
+            Steps = HilWaveStep.ForCase(Selected.Test, Selected.Step!, frame.Handle)
+        };
+        var passed = new HilTraceTarget(_baselineDirectory!, _matchedCase!.Log!, frame, _previous!.Inputs.Dbcs)
+        {
+            Steps = HilWaveStep.ForCase(_matchedCase, _matchedStep!, frame.Handle)
+        };
+        var vm = new HilWaveComparisonViewModel(_navigator!, failed, passed, Selected.Title, Baseline);
         WaveComparison = vm;
         await vm.ApplyCommand.ExecuteAsync(null);
     }
@@ -204,8 +216,9 @@ public sealed partial class HilFailureReviewViewModel : ObservableObject
     partial void OnSelectedChanged(HilFailedStep? value)
     {
         _matchedCase = null;
-        HilReviewStep? previous = null;
-        var issue = value is null ? null : Match(value, out previous);
+        _matchedStep = null;
+        var issue = value is null ? null : Match(value);
+        var previous = _matchedStep;
         if (SelectedFrame is null) UpdateFrameTarget();
         else SelectedFrame = null;
         PreviousActual = PreviousExpected = PreviousDuration = "—";
@@ -219,12 +232,14 @@ public sealed partial class HilFailureReviewViewModel : ObservableObject
         PreviousExpected = previous.Expected ?? "—";
         PreviousDuration = $"{previous.ElapsedMs} ms";
         long delta = (long)value.Step!.ElapsedMs - previous.ElapsedMs;
-        Comparison = $"步骤耗时变化 {delta:+0;-0;0} ms  ·  仅比较同一步骤，未对齐两次运行的总线时钟";
+        Comparison = $"步骤耗时变化 {delta:+0;-0;0} ms  ·  " +
+            (value.Test.Log?.Steps is not null && _matchedCase?.Log?.Steps is not null
+                ? "选中报文后可在波形对比中核验步骤边界"
+                : "仅比较同一步骤，未对齐两次运行的总线时钟");
     }
 
-    private string? Match(HilFailedStep failure, out HilReviewStep? match)
+    private string? Match(HilFailedStep failure)
     {
-        match = null;
         if (failure.Step is not { } step) return "用例没有失败步骤记录";
         if (_blocked is not null) return _blocked;
         var id = failure.Test.Id;
@@ -238,7 +253,7 @@ public sealed partial class HilFailureReviewViewModel : ObservableObject
         if (candidates[0].Status != StepStatus.Passed) return "基线步骤未执行或未通过";
         if (candidates[0].Expected != step.Expected) return "两次步骤的期望值不同";
         _matchedCase = cases[0];
-        match = candidates[0];
+        _matchedStep = candidates[0];
         return null;
     }
 }

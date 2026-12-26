@@ -20,6 +20,8 @@ internal sealed class AscFrameSink : IHilFrameSink
     private bool _failed;
     private ulong? _originUs;
 
+    public HilStepTimeline Timeline { get; } = new();
+
     public AscFrameSink(string path, Action<HilCaseLog>? completed = null)
         : this(new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.Read))
     {
@@ -69,7 +71,10 @@ internal sealed class AscFrameSink : IHilFrameSink
             {
                 _writer.Dispose();
                 if (!_failed && _originUs is { } origin && _hash.Hash is { } hash)
-                    _completed?.Invoke(new(_fileName, Convert.ToHexString(hash), origin, _channels));
+                    _completed?.Invoke(new(_fileName, Convert.ToHexString(hash), origin, _channels)
+                    {
+                        Steps = Timeline.Steps
+                    });
             }
             catch (Exception) { /* 关闭失败时沿用录制降级策略，跳过发布。 */ }
             finally { _hash.Dispose(); }
