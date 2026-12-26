@@ -379,7 +379,8 @@ public partial class AppHostBuilder
                 // 同寻址守卫要读诊断栈「当前」的 ResponseId——诊断 CAN ID 已可运行时重配，
                 // 写死 0x7E8 会让守卫在用户改过地址后失效。
                 () => sp.GetRequiredService<PeakCan.Host.Core.Uds.IsoTp.IsoTpLayer>().Config.ResponseId,
-                sp.GetRequiredService<PeakCan.Host.App.Services.DiagnosticOperationGate>()));
+                sp.GetRequiredService<PeakCan.Host.App.Services.DiagnosticOperationGate>(),
+                sp.GetRequiredService<PeakCan.Host.App.Services.Trace.IMessageBoxPrompt>()));
         // Communication-parameters panel: polls the diagnostic IsoTpLayer/UdsClient
         // singletons + the FlashPanelViewModel's in-flight secondary stack, and hosts the
         // editable form. Attach the settings store so the form starts from the persisted

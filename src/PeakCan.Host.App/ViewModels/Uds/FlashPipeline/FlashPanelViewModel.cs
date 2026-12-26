@@ -11,6 +11,7 @@ using PeakCan.HIL.Core;
 using PeakCan.Host.Core.Uds;
 using PeakCan.Host.Core.Uds.FlashPipeline;
 using PeakCan.Host.App.Services;
+using PeakCan.Host.App.Services.Trace;
 
 namespace PeakCan.Host.App.ViewModels.Uds.FlashPipeline;
 
@@ -63,6 +64,7 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
     private readonly IFileDialogService _fileDialog;
     private readonly IHostApplicationLifetime _lifetime;
     private readonly FlashConfigurationService? _flashConfig;
+    private readonly IMessageBoxPrompt? _messageBoxPrompt;
 
     private CancellationTokenSource? _runCts;
     private CancellationTokenSource? _linkedLifetimeCts;
@@ -134,6 +136,14 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
 
     [ObservableProperty]
     private bool _hasPreflightRun;
+
+    /// <summary>最近一次通过配置检查生成的运行计划。</summary>
+    [ObservableProperty]
+    private FlashRunPlan? _runPlan;
+
+    public bool HasRunPlan => RunPlan is not null;
+    public string RunPlanSummaryText => RunPlan?.SummaryText ?? string.Empty;
+    public string RunPlanDetailText => RunPlan?.DetailText ?? string.Empty;
 
     public int PreflightBlockerCount => PreflightIssues.Count(i => i.Severity == PreflightSeverity.Blocker);
     public int PreflightWarningCount => PreflightIssues.Count(i => i.Severity == PreflightSeverity.Warning);
@@ -345,6 +355,10 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
     /// 跨 host 的刷写/HIL 启动门禁（可选）。生产 DI 必须注入与 HilViewModel 相同的单例；
     /// 默认新建一只仅供单个 VM 的实例，仅为让既有测试/调用点继续编译。
     /// </param>
+    /// <param name="messageBoxPrompt">
+    /// 开始刷写前的最终确认提示。生产环境注入 WPF 实现；为空时保留无窗口测试和宿主场景的
+    /// 兼容行为，启动流程仍会先完成预检并生成运行计划。
+    /// </param>
     internal FlashPanelViewModel(
         ISecondaryFlashStackFactory stackFactory,
         ILogger<FlashPanelViewModel> logger,
@@ -352,13 +366,15 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
         IHostApplicationLifetime? lifetime = null,
         FlashConfigurationService? flashConfig = null,
         Func<uint>? diagnosticResponseIdProvider = null,
-        DiagnosticOperationGate? operationGate = null)
+        DiagnosticOperationGate? operationGate = null,
+        IMessageBoxPrompt? messageBoxPrompt = null)
     {
         ArgumentNullException.ThrowIfNull(stackFactory);
         ArgumentNullException.ThrowIfNull(logger);
         _stackFactory = stackFactory;
         _logger = logger;
         _operationGate = operationGate ?? new DiagnosticOperationGate();
+        _messageBoxPrompt = messageBoxPrompt;
         _diagnosticResponseIdProvider = diagnosticResponseIdProvider
             ?? (static () => DefaultDiagnosticResponseId);
         // Phase 1.1: fileDialog is defaulted for back-compat with pre-existing tests that
@@ -410,6 +426,8 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
         RefreshAllSegments();
         if (SelectedFirmwareFile is not null && !CurrentProfile.FirmwareFiles.Contains(SelectedFirmwareFile))
             SelectedFirmwareFile = null;
+        if (!IsFlashing)
+            ClearPreflightResult();
         OnPropertyChanged(nameof(HasFirmwareFiles));
         OnPropertyChanged(nameof(ConfigurationSummaryText));
     }
@@ -504,10 +522,18 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
     }
 
     private void OnFlashStepsChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
-        => SubscribeFlashSteps();
+    {
+        SubscribeFlashSteps();
+        if (!IsFlashing)
+            ClearPreflightResult();
+    }
 
     private void OnFlashStepPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
-        => OnPropertyChanged(nameof(ConfigurationSummaryText));
+    {
+        if (!IsFlashing)
+            ClearPreflightResult();
+        OnPropertyChanged(nameof(ConfigurationSummaryText));
+    }
 
     partial void OnSelectedFirmwareFileChanged(FirmwareFile? value)
     {
@@ -621,6 +647,8 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
         OnPropertyChanged(nameof(FlashDriverSegments));
         OnPropertyChanged(nameof(FlashDriverSegmentCount));
         RefreshFlashDriverInventory();
+        if (!IsFlashing)
+            ClearPreflightResult();
     }
 
     /// <summary>
@@ -639,10 +667,43 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
         PreflightIssues.Clear();
         HasPreflightRun = false;
         SelectedPreflightIssue = null;
+        RunPlan = null;
         OnPropertyChanged(nameof(PreflightBlockerCount));
         OnPropertyChanged(nameof(PreflightWarningCount));
         OnPropertyChanged(nameof(HasPreflightIssues));
         OnPropertyChanged(nameof(PreflightSummaryText));
+    }
+
+    private void ApplyRunPlan(IReadOnlyList<FlashStep> enabledSteps, PreflightResult result)
+    {
+        RunPlan = result.Issues.Any(issue => issue.Severity == PreflightSeverity.Blocker)
+            ? null
+            : FlashRunPlan.Create(CurrentProfile, enabledSteps, result);
+    }
+
+    private bool? ConfirmRunPlan(FlashRunPlan plan)
+    {
+        if (_messageBoxPrompt is null)
+            return true;
+
+        try
+        {
+            return _messageBoxPrompt.Confirm("确认开始刷写", plan.ConfirmationText, null);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to show the flash run-plan confirmation dialog.");
+            Status = FlashStatus.Failed;
+            StatusMessage = "无法显示刷写确认对话框，未开始刷写。";
+            return null;
+        }
+    }
+
+    partial void OnRunPlanChanged(FlashRunPlan? value)
+    {
+        OnPropertyChanged(nameof(HasRunPlan));
+        OnPropertyChanged(nameof(RunPlanSummaryText));
+        OnPropertyChanged(nameof(RunPlanDetailText));
     }
 
     /// <summary>
@@ -748,6 +809,7 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
         RefreshFirmwareInventory();
         var preflight = EvaluatePreflight();
         ApplyPreflightResult(preflight);
+        ApplyRunPlan(CurrentProfile.Steps.Where(step => step.IsEnabled).ToList(), preflight);
         Status = FlashStatus.Idle;
         StatusMessage = PreflightBlockerCount > 0
             ? "配置检查未通过，请先修复阻断项。"
@@ -957,6 +1019,7 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
             var enabled = CurrentProfile.Steps.Where(s => s.IsEnabled).ToList();
             var preflight = EvaluatePreflight();
             ApplyPreflightResult(preflight);
+            ApplyRunPlan(enabled, preflight);
             var blockers = preflight.Issues
                 .Where(i => i.Severity == PreflightSeverity.Blocker).ToList();
             if (blockers.Count > 0)
@@ -976,6 +1039,25 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
             {
                 _logger.LogWarning("Flash preflight warnings: {Warnings}",
                     string.Join("；", warnings.Select(w => w.Message)));
+            }
+
+            if (RunPlan is not { } runPlan)
+            {
+                Status = FlashStatus.Failed;
+                StatusMessage = "无法生成刷写运行计划，未开始刷写。";
+                return Task.CompletedTask;
+            }
+
+            StatusMessage = "等待确认运行计划…";
+            var confirmation = ConfirmRunPlan(runPlan);
+            if (confirmation is not true)
+            {
+                if (confirmation is false)
+                {
+                    Status = FlashStatus.Idle;
+                    StatusMessage = "已取消启动，运行计划已保留。";
+                }
+                return Task.CompletedTask;
             }
 
             // 建栈之后的每一步（AttachToRouter / _activeStack 发布 / CTS 创建）都可能抛异常。
@@ -1495,6 +1577,7 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
             OnPropertyChanged(nameof(FlashDriverSegmentCount));
             OnPropertyChanged(nameof(HasFlashDriver));
             RefreshFlashDriverInventory();
+            ClearPreflightResult();
             StatusMessage = $"已加载刷写驱动：{IOPath.GetFileName(path)}（{bytes.Length} 字节，{segments.Count} 个段）";
         }
         catch (Exception ex)
@@ -1517,6 +1600,7 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
         OnPropertyChanged(nameof(FlashDriverSegmentCount));
         OnPropertyChanged(nameof(HasFlashDriver));
         RefreshFlashDriverInventory();
+        ClearPreflightResult();
     }
 
     // ---- step add/remove (Phase 1.1) ----

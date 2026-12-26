@@ -41,7 +41,7 @@ public sealed class FlashRunPlanTests
     [Fact]
     public async Task Start_Declined_By_Operator_Does_Not_Build_Stack_And_Keeps_Plan()
     {
-        var factory = Substitute.For<ISecondaryFlashStackFactory>();
+        var factory = new RecordingFactory();
         var prompt = Substitute.For<IMessageBoxPrompt>();
         string? confirmation = null;
         prompt.Confirm(
@@ -70,6 +70,19 @@ public sealed class FlashRunPlanTests
         vm.HasRunPlan.Should().BeTrue();
         vm.StatusMessage.Should().Contain("取消");
         vm.IsFlashing.Should().BeFalse();
-        factory.DidNotReceive().Build(Arg.Any<FlashStepSnapshot>(), Arg.Any<PeakCan.HIL.Core.Uds.IsoTp.CanIdConfig>());
+        factory.BuildCalls.Should().Be(0);
+    }
+
+    private sealed class RecordingFactory : ISecondaryFlashStackFactory
+    {
+        public int BuildCalls { get; private set; }
+
+        public ISecondaryFlashStack Build(
+            FlashStepSnapshot securityStep,
+            PeakCan.HIL.Core.Uds.IsoTp.CanIdConfig programmingCanId)
+        {
+            BuildCalls++;
+            throw new InvalidOperationException("The confirmation test must not build a stack.");
+        }
     }
 }

@@ -113,6 +113,23 @@
                         </StackPanel>
                     </Border>
 
+                    <!-- 配置通过后把真正会执行的步骤、寻址和资源集中呈现，点击启动仍会弹出最终确认。 -->
+                    <Border Margin="8,0,8,8" Padding="8" BorderBrush="{StaticResource Border}"
+                            BorderThickness="1" CornerRadius="2"
+                            Visibility="{Binding Flash.HasRunPlan, Converter={StaticResource BooleanToVisibilityConverter}}">
+                        <StackPanel>
+                            <TextBlock Text="运行计划（开始前确认）" FontWeight="SemiBold"/>
+                            <TextBlock Text="{Binding Flash.RunPlanSummaryText}"
+                                       Foreground="{StaticResource TextSecondary}"
+                                       Margin="0,2,0,6" TextWrapping="Wrap"/>
+                            <TextBlock Text="{Binding Flash.RunPlanDetailText}"
+                                       FontFamily="Consolas" TextWrapping="Wrap"/>
+                            <TextBlock Text="点击“启动”会重新检查当前配置并弹出最终确认，确认前不会建立刷写副栈。"
+                                       Foreground="{StaticResource TextSecondary}" Margin="0,6,0,0"
+                                       TextWrapping="Wrap"/>
+                        </StackPanel>
+                    </Border>
+
                     <!-- 执行阶段使用时间线承载步骤状态，结果阶段继续保留自动复位和资源释放结果。 -->
                     <Border Margin="8,0,8,8" Padding="8" BorderBrush="{StaticResource Border}"
                             BorderThickness="1" CornerRadius="2"
