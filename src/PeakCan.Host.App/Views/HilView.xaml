@@ -411,6 +411,25 @@
 
             <TabItem Header="历史">
                 <DockPanel>
+                    <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+                        <Button x:Name="OpenEvidence" Content="导入证据包" Command="{Binding OpenEvidenceCommand}"
+                                Padding="12,4" MinHeight="28" Margin="0,0,12,0"
+                                ToolTip="打开 HIL 故障证据 ZIP，离线查看步骤、关联帧和已保存的波形"/>
+                        <TextBlock TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                                   ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
+                                   Foreground="{StaticResource TextSecondary}" AutomationProperties.LiveSetting="Polite">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="Text" Value="{Binding EvidenceStatus}"/>
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding EvidenceStatus}" Value="">
+                                            <Setter Property="Text" Value="离线查看 ZIP，不写入本机历史。"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                    </DockPanel>
                     <Grid>
                         <DataGrid ItemsSource="{Binding RunHistory}" AutoGenerateColumns="False" IsReadOnly="True"
                                   CanUserAddRows="False" CanUserDeleteRows="False" HeadersVisibility="Column">

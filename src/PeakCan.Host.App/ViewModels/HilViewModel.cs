@@ -336,6 +336,7 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        OpenEvidenceCommand.Cancel();
         Review = null;
         if (_connectedSource is not null) _connectedSource.Changed -= OnConnectedChannelsChanged;
         _suiteChangeTimer?.Dispose();

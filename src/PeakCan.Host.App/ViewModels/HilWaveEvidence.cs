@@ -20,6 +20,8 @@ public sealed class HilWaveEvidence
         StepText = left == right ? left : $"失败 {left}  /  通过 {right}";
     }
 
+    public string SourceTimes => $"失败帧 {FailedUs / 1000.0:0.###} ms  ·  通过帧 {PassedUs / 1000.0:0.###} ms";
+
     internal long FailedUs { get; }
     internal long PassedUs { get; }
     public string FailedText => $"定位失败 ASC · {FailedUs / 1000.0:0.###} ms";

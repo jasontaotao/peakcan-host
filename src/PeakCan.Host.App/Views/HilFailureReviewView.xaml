@@ -6,6 +6,7 @@
     <UserControl.Resources>
         <conv:NullToVisibilityConverter x:Key="WhenPresent" />
         <conv:InverseNullToVisibilityConverter x:Key="WhenMissing" />
+        <BooleanToVisibilityConverter x:Key="WhenTrue" />
         <Style x:Key="ReviewCell" TargetType="TextBlock">
             <Setter Property="Margin" Value="8,5" />
             <Setter Property="TextTrimming" Value="CharacterEllipsis" />
@@ -15,10 +16,59 @@
     <DockPanel Margin="12">
         <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10">
             <Button Content="返回 HIL" Command="{Binding CloseReviewCommand}" Padding="12,4" MinHeight="28" />
-            <TextBlock Text="失败复盘" FontSize="16" FontWeight="SemiBold" Margin="14,0" VerticalAlignment="Center"/>
+            <TextBlock FontSize="16" FontWeight="SemiBold" Margin="14,0" VerticalAlignment="Center">
+                <TextBlock.Style>
+                    <Style TargetType="TextBlock">
+                        <Setter Property="Text" Value="失败复盘"/>
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding Review.IsOffline}" Value="True">
+                                <Setter Property="Text" Value="离线复盘 · 只读"/>
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </TextBlock.Style>
+            </TextBlock>
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="8,0,0,0">
+                <StackPanel.Style>
+                    <Style TargetType="StackPanel">
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding Review.IsOffline}" Value="True">
+                                <Setter Property="Visibility" Value="Collapsed"/>
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding Review.Selected}" Value="{x:Null}">
+                                <Setter Property="Visibility" Value="Collapsed"/>
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </StackPanel.Style>
+                <CheckBox x:Name="IncludeFrameData" Content="含报文 HEX" IsChecked="{Binding IncludeFrameData}"
+                          VerticalAlignment="Center" Margin="0,0,10,0"
+                          ToolTip="仅本次保留原始载荷，可能含敏感数据。默认仍包含用例文本、测量值和已显示的信号样本。"/>
+                <Button x:Name="SaveEvidenceHtml" Content="另存 HTML" Command="{Binding SaveEvidenceCommand}"
+                        CommandParameter="html" Padding="10,4" MinHeight="28" Margin="0,0,6,0"
+                        ToolTip="生成独立报告，包含全部失败项和当前显示的波形"/>
+                <Button x:Name="SaveEvidence" Content="导出证据包" Command="{Binding SaveEvidenceCommand}"
+                        CommandParameter="zip" Padding="10,4" MinHeight="28"
+                        ToolTip="包含 HTML、全部失败项和关联帧。打开波形对比后可一并保存当前信号。"/>
+            </StackPanel>
+            <TextBlock x:Name="OfflineSummary" DockPanel.Dock="Right" Text="{Binding Review.OfflineSummary}"
+                       ToolTip="{Binding Review.OfflineConfiguration}" Margin="8,0,0,0" VerticalAlignment="Center"
+                       Visibility="{Binding Review.IsOffline, Converter={StaticResource WhenTrue}}"/>
             <TextBlock Text="{Binding Review.Source}" ToolTip="{Binding Review.Source}" TextTrimming="CharacterEllipsis"
                        VerticalAlignment="Center" Foreground="{StaticResource TextSecondary}" />
         </DockPanel>
+        <TextBlock DockPanel.Dock="Top" Text="{Binding EvidenceStatus}" TextTrimming="CharacterEllipsis"
+                   Margin="0,0,0,6" ToolTip="{Binding EvidenceStatus}" AutomationProperties.LiveSetting="Polite">
+            <TextBlock.Style>
+                <Style TargetType="TextBlock">
+                    <Style.Triggers>
+                        <Trigger Property="Text" Value="">
+                            <Setter Property="Visibility" Value="Collapsed"/>
+                        </Trigger>
+                    </Style.Triggers>
+                </Style>
+            </TextBlock.Style>
+        </TextBlock>
         <Grid x:Name="ReviewRoot" DataContext="{Binding Review}">
             <TextBlock Text="{Binding EmptyReason}" TextWrapping="Wrap" Margin="12"
                        Visibility="{Binding Selected, Converter={StaticResource WhenMissing}}" />
@@ -78,6 +128,7 @@
                     <TextBlock Text="{Binding Comparison}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
                     <DockPanel Margin="0,10,0,6">
                         <Button x:Name="LocateFrame" DockPanel.Dock="Right" Content="在 Trace Viewer 定位"
+                                Visibility="{Binding IsLocal, Converter={StaticResource WhenTrue}}"
                                 Command="{Binding LocateFrameCommand}" Padding="10,4" MinHeight="28"
                                 Margin="10,0,0,0" VerticalAlignment="Center"
                                 ToolTip="核验 ASC 文件，切换主日志并清除原始帧筛选"/>
@@ -124,7 +175,11 @@
                     <TextBlock Text="{Binding Title}" ToolTip="{Binding Title}" FontWeight="SemiBold"
                                TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
                 </DockPanel>
-                <WrapPanel DockPanel.Dock="Top">
+                <TextBlock x:Name="OfflineWaveSettings" DockPanel.Dock="Top" Margin="0,0,0,6"
+                           Text="{Binding OfflineParameters}" TextTrimming="CharacterEllipsis"
+                           ToolTip="{Binding OfflineParameters}" Foreground="{StaticResource TextSecondary}"
+                           Visibility="{Binding IsOffline, Converter={StaticResource WhenTrue}}"/>
+                <WrapPanel DockPanel.Dock="Top" Visibility="{Binding IsLocal, Converter={StaticResource WhenTrue}}">
                     <WrapPanel.Style>
                         <Style TargetType="WrapPanel">
                             <Style.Triggers>
@@ -190,7 +245,11 @@
                            Visibility="{Binding Evidence, Converter={StaticResource WhenMissing}}"/>
                 <DockPanel DockPanel.Dock="Bottom" Margin="0,6,0,0"
                            Visibility="{Binding Evidence, Converter={StaticResource WhenPresent}}">
-                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock DockPanel.Dock="Right" Text="{Binding Evidence.SourceTimes}" Margin="8,0,0,0"
+                               VerticalAlignment="Center" Foreground="{StaticResource TextSecondary}"
+                               Visibility="{Binding IsOffline, Converter={StaticResource WhenTrue}}"/>
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center"
+                                Visibility="{Binding IsLocal, Converter={StaticResource WhenTrue}}">
                         <Button x:Name="LocateFailedSample" Content="{Binding Evidence.FailedText}" Padding="8,4"
                                 Command="{Binding LocateSampleCommand}" CommandParameter="failed" Margin="8,0,6,0"
                                 ToolTip="在 Trace Viewer 定位超差起点的失败样本。时间为失败 ASC 原始时间，将切换主日志并清除筛选。"/>

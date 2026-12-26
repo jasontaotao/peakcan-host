@@ -9,12 +9,14 @@ namespace PeakCan.Host.App.ViewModels;
 
 public sealed class HilFailedStep
 {
-    internal HilFailedStep(int caseIndex, int stepIndex, HilReviewCase test, HilReviewStep? step)
+    internal HilFailedStep(int caseIndex, int stepIndex, HilReviewCase test, HilReviewStep? step,
+        HilEvidenceBoundary? boundary = null)
     {
         CaseIndex = caseIndex;
         StepIndex = stepIndex;
         Test = test;
         Step = step;
+        Boundary = boundary ?? HilEvidenceBoundary.From(HilWaveStep.ForStep(test, stepIndex));
     }
 
     internal int CaseIndex { get; }
@@ -29,7 +31,8 @@ public sealed class HilFailedStep
         ? $"用例 {Test.Id}  ·  {s.Kind}  ·  {s.Channel ?? "默认通道"}" +
           (s.Port is null ? "" : $" → {s.Port}") + TimeRange
         : $"用例 {Test.Id}";
-    private string TimeRange => HilWaveStep.ForStep(Test, StepIndex) is { } span
+    internal HilEvidenceBoundary? Boundary { get; }
+    private string TimeRange => Boundary is { } span
         ? $"  ·  ASC 接收边界 {span.StartUs / 1000.0:0.###} 至 {span.EndUs / 1000.0:0.###} ms" +
           (span.FromFirstFrame ? "（步骤内首帧起）" : "")
         : "";
@@ -58,6 +61,8 @@ public sealed partial class HilFailureReviewViewModel : ObservableObject
     internal HilFailureReviewViewModel(HilRunHistoryDto record, HilRunDetail? detail,
         HilRunHistoryDto? baseline, HilRunDetail? previous, StepNode? target, HilTraceNavigator? navigator = null)
     {
+        _record = record;
+        _baselineRecord = baseline;
         _navigator = navigator;
         _directory = record.CaseLogDirectory;
         _baselineDirectory = baseline?.CaseLogDirectory;
@@ -132,6 +137,7 @@ public sealed partial class HilFailureReviewViewModel : ObservableObject
         LocateFrameCommand.NotifyCanExecuteChanged();
         UpdateWaveTarget();
         TraceHint = Selected?.Frames.Count is not > 0 ? "" :
+            IsOffline ? _waveIssue ?? "证据包含当前信号，可重新打开离线波形。" :
             string.IsNullOrWhiteSpace(_directory) ? "没有用例日志。运行前请勾选「记录每 case 报文」。" :
             Selected.Test.Log is null ? "本条历史没有可核验的 ASC 记录。" :
             _navigator is null ? "Trace Viewer 暂不可用。" :
@@ -171,7 +177,8 @@ public sealed partial class HilFailureReviewViewModel : ObservableObject
     private void UpdateWaveTarget()
     {
         CloseWaves();
-        _waveIssue = !CanLocateFrame() ? "请选择有用例日志的失败帧。" :
+        _waveIssue = IsOffline ? OfflineWaveIssue() :
+            !CanLocateFrame() ? "请选择有用例日志的失败帧。" :
             _matchedCase is null ? "当前步骤没有可比较的通过基线。" :
             _matchedCase.Log is null || string.IsNullOrWhiteSpace(_baselineDirectory)
                 ? "上次通过没有可核验的 ASC。请在开启报文记录后保留一次完整通过结果。" : null;
@@ -179,13 +186,19 @@ public sealed partial class HilFailureReviewViewModel : ObservableObject
         CompareWavesCommand.NotifyCanExecuteChanged();
     }
 
-    private bool CanCompareWaves() => _waveIssue is null && CanLocateFrame() && _matchedCase?.Log is not null;
+    private bool CanCompareWaves() => _waveIssue is null &&
+        (IsOffline ? OfflineWaveIssue() is null : CanLocateFrame() && _matchedCase?.Log is not null);
 
     [RelayCommand(CanExecute = nameof(CanCompareWaves))]
     private async Task CompareWavesAsync()
     {
         if (!CanCompareWaves()) return;
         LocateFrameCommand.Cancel();
+        if (IsOffline)
+        {
+            OpenOfflineWaves();
+            return;
+        }
         var frame = SelectedFrame!;
         var failed = new HilTraceTarget(_directory!, Selected!.Test.Log!, frame, _current!.Inputs.Dbcs)
         {
@@ -217,7 +230,7 @@ public sealed partial class HilFailureReviewViewModel : ObservableObject
     {
         _matchedCase = null;
         _matchedStep = null;
-        var issue = value is null ? null : Match(value);
+        var issue = value is null ? null : Match(value, out _matchedCase, out _matchedStep);
         var previous = _matchedStep;
         if (SelectedFrame is null) UpdateFrameTarget();
         else SelectedFrame = null;
@@ -233,13 +246,22 @@ public sealed partial class HilFailureReviewViewModel : ObservableObject
         PreviousDuration = $"{previous.ElapsedMs} ms";
         long delta = (long)value.Step!.ElapsedMs - previous.ElapsedMs;
         Comparison = $"步骤耗时变化 {delta:+0;-0;0} ms  ·  " +
-            (value.Test.Log?.Steps is not null && _matchedCase?.Log?.Steps is not null
+            (IsOffline ? "离线复盘，时间以证据包中的记录为准" :
+             value.Test.Log?.Steps is not null && _matchedCase?.Log?.Steps is not null
                 ? "选中报文后可在波形对比中核验步骤边界"
                 : "仅比较同一步骤，未对齐两次运行的总线时钟");
     }
 
-    private string? Match(HilFailedStep failure)
+    private string? Match(HilFailedStep failure, out HilReviewCase? matchedCase, out HilReviewStep? matchedStep)
     {
+        matchedCase = null;
+        matchedStep = null;
+        if (_offline is not null)
+        {
+            var item = _offline.Session.Failures[failure.CaseIndex];
+            matchedStep = item.Previous;
+            return item.Issue;
+        }
         if (failure.Step is not { } step) return "用例没有失败步骤记录";
         if (_blocked is not null) return _blocked;
         var id = failure.Test.Id;
@@ -252,8 +274,8 @@ public sealed partial class HilFailureReviewViewModel : ObservableObject
             return "步骤路径、迭代或通道不能唯一匹配";
         if (candidates[0].Status != StepStatus.Passed) return "基线步骤未执行或未通过";
         if (candidates[0].Expected != step.Expected) return "两次步骤的期望值不同";
-        _matchedCase = cases[0];
-        _matchedStep = candidates[0];
+        matchedCase = cases[0];
+        matchedStep = candidates[0];
         return null;
     }
 }

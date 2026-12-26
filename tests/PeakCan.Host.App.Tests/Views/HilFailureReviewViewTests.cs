@@ -67,6 +67,8 @@ public sealed class HilFailureReviewViewTests
                 var tabs = Find<TabControl>(view).First();
                 tabs.SelectedItem = tabs.Items.OfType<TabItem>().Single(t => Equals(t.Header, "历史"));
                 WorkspaceFileOffscreenTests.PumpForTest();
+                view.OpenEvidence.IsVisible.Should().BeTrue();
+                view.OpenEvidence.IsEnabled.Should().BeTrue();
                 var open = Find<Button>(view).Single(b => b.Command == vm.ReviewHistoryCommand &&
                     ReferenceEquals(b.CommandParameter, vm.RunHistory[0]));
                 open.Command.Execute(open.CommandParameter);
@@ -251,14 +253,73 @@ public sealed class HilFailureReviewViewTests
             }
             finally { window.Close(); }
         });
+    }
 
-        static void WaitFor(Task task)
+    [Fact]
+    public void Evidence_toolbar_saves_and_reopens_the_same_interval_read_only_at_compact_width()
+    {
+        WorkspaceFileOffscreenTests.RunSta(() =>
         {
-            var deadline = DateTime.UtcNow.AddSeconds(10);
-            while (!task.IsCompleted && DateTime.UtcNow < deadline) WorkspaceFileOffscreenTests.PumpForTest();
-            WorkspaceFileOffscreenTests.PumpForTest();
-            task.IsCompletedSuccessfully.Should().BeTrue();
-        }
+            var folder = Directory.CreateTempSubdirectory("peakcan-package-view-");
+            var path = Path.Combine(folder.FullName, "evidence.zip");
+            var dialogs = Substitute.For<IFileDialogService>();
+            dialogs.ShowSaveDialog(HilEvidenceFile.Filter, ".zip", null).Returns(path);
+            dialogs.ShowOpenDialog(HilEvidenceFile.Filter).Returns(path);
+            using var fixture = new HilWaveComparisonTests();
+            using var host = fixture.OpenReview(timings: HilWaveComparisonTests.Timings, dialogs: dialogs);
+            var view = new HilFailureReviewView { DataContext = host, FontSize = 13 };
+            view.Background = (Brush)view.FindResource("Surface");
+            var window = new Window { Content = view, Width = 816, Height = 540, WindowStyle = WindowStyle.None,
+                Left = -32000, Top = -32000, ShowInTaskbar = false, ShowActivated = false };
+            try
+            {
+                window.Show();
+                WorkspaceFileOffscreenTests.PumpForTest();
+                view.FailureFrames.SelectedIndex = 0;
+                WorkspaceFileOffscreenTests.PumpForTest();
+                view.CompareWaves.Command.Execute(null);
+                WaitFor(host.Review!.CompareWavesCommand.ExecutionTask!);
+                host.Review.WaveComparison!.NextDifferenceCommand.Execute(null);
+                WorkspaceFileOffscreenTests.PumpForTest();
+                view.SaveEvidence.IsEnabled.Should().BeTrue();
+                view.SaveEvidenceHtml.IsEnabled.Should().BeTrue();
+                view.IncludeFrameData.IsChecked.Should().BeFalse();
+                view.SaveEvidence.Command.Execute(view.SaveEvidence.CommandParameter);
+                WaitFor(host.SaveEvidenceCommand.ExecutionTask!);
+                File.Exists(path).Should().BeTrue(host.EvidenceStatus);
+                host.CloseReviewCommand.Execute(null);
+                WorkspaceFileOffscreenTests.PumpForTest();
+                WaitFor(host.OpenEvidenceCommand.ExecuteAsync(null));
+                host.Review.Should().NotBeNull(host.EvidenceStatus);
+                view.SaveEvidence.IsVisible.Should().BeFalse();
+                view.OfflineSummary.Text.Should().Contain("HEX 已隐藏");
+                view.OfflineSummary.ToolTip.ToString().Should().Contain("bus-b");
+                view.WaveSignal.IsVisible.Should().BeFalse();
+                view.OfflineWaveSettings.Text.Should().Contain("Speed").And.Contain("步骤起点");
+                view.LocateFailedSample.IsVisible.Should().BeFalse();
+                host.Review!.WaveComparison!.FocusText.Should().StartWith("1/2");
+                var plot = Find<HilWavePlot>(view).Single();
+                plot.ActualHeight.Should().BeGreaterThan(160);
+                host.Review.CloseWavesCommand.Execute(null);
+                WorkspaceFileOffscreenTests.PumpForTest();
+                view.FailureFrames.SelectedIndex.Should().Be(0);
+                view.CompareWaves.IsEnabled.Should().BeTrue();
+                view.LocateFrame.IsVisible.Should().BeFalse();
+            }
+            finally
+            {
+                window.Close();
+                folder.Delete(true);
+            }
+        });
+    }
+
+    private static void WaitFor(Task task)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (!task.IsCompleted && DateTime.UtcNow < deadline) WorkspaceFileOffscreenTests.PumpForTest();
+        WorkspaceFileOffscreenTests.PumpForTest();
+        task.IsCompletedSuccessfully.Should().BeTrue();
     }
 
     private static IEnumerable<T> Find<T>(DependencyObject root) where T : DependencyObject

@@ -122,12 +122,31 @@ internal sealed record HilReviewStep(
 internal sealed record HilReviewCase(string Id, string Name, bool Passed, string? Reason, HilReviewStep[] Steps,
     HilCaseLog? Log = null);
 
-internal sealed record HilRunDetail(Guid Id, HilReviewInputs Inputs, HilReviewCase[] Cases)
+internal sealed record HilReviewBus(string Name, string Handle, bool? Fd, string? BaudRate)
+{
+    internal string Protocol => Fd switch { true => "CAN FD", false => "CAN", null => "未记录帧格式" };
+}
+
+internal sealed record HilReviewSettings(bool CaptureCaseLogs, bool FaultInjection, HilReviewBus[] Channels)
+{
+    internal static HilReviewSettings Capture(HilRunRequest request)
+    {
+        // 只保留复核需要的通道参数，不持久化请求中的安全配置与凭据。
+        HilReviewBus[] buses = request.HardwareChannels is { Count: > 0 } channels
+            ? channels.Select(c => new HilReviewBus(c.Name, c.Handle, c.Fd, c.BaudRate?.Name)).ToArray()
+            : request.HardwareChannel is { Length: > 0 } handle ? [new("默认通道", handle, null, null)] : [];
+        return new(request.CaptureCaseLogs, request.EnableFaultInjection, buses);
+    }
+}
+
+internal sealed record HilRunDetail(Guid Id, HilReviewInputs Inputs, HilReviewCase[] Cases,
+    HilReviewSettings? Settings = null)
 {
     public static HilRunDetail Capture(HilRunRequest request, TestSuiteResult result, HilReviewInputs inputs,
         IReadOnlyDictionary<int, HilCaseLog>? logs = null)
         => new(Guid.NewGuid(), inputs, result.CaseResults.Select((c, index) =>
             new HilReviewCase(c.TestCaseId, c.TestCaseName, c.Passed, c.FailureReason,
                 c.StepResults.Select(s => HilReviewStep.Capture(s, request)).ToArray(),
-                request.CaptureCaseLogs ? logs?.GetValueOrDefault(index) : null)).ToArray());
+                request.CaptureCaseLogs ? logs?.GetValueOrDefault(index) : null)).ToArray(),
+            HilReviewSettings.Capture(request));
 }

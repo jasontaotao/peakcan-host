@@ -11,7 +11,16 @@ public sealed partial class HilViewModel
     internal HilTraceNavigator? TraceNavigator { get; set; }
 
     partial void OnReviewChanging(HilFailureReviewViewModel? oldValue, HilFailureReviewViewModel? newValue)
-        => oldValue?.CancelPending();
+    {
+        oldValue?.CancelPending();
+        if (oldValue is not null) SaveEvidenceCommand.Cancel();
+        if (newValue is { IsOffline: false }) OpenEvidenceCommand.Cancel();
+        IncludeFrameData = false;
+        EvidenceStatus = "";
+    }
+
+    partial void OnReviewChanged(HilFailureReviewViewModel? value)
+        => RefreshEvidenceCommands();
 
     [ObservableProperty, NotifyPropertyChangedFor(nameof(IsReviewOpen))]
     private HilFailureReviewViewModel? _review;
@@ -19,7 +28,13 @@ public sealed partial class HilViewModel
 
     private void RefreshReviewCommands()
     {
-        if (IsRunning || IsTrialing) Review = null;
+        if (IsRunning || IsTrialing)
+        {
+            OpenEvidenceCommand.Cancel();
+            EvidenceStatus = "";
+            Review = null;
+        }
+        RefreshEvidenceCommands();
         ReviewLastFailureCommand.NotifyCanExecuteChanged();
         ReviewHistoryCommand.NotifyCanExecuteChanged();
     }

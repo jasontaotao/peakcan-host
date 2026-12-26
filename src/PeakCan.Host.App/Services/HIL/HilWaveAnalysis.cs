@@ -5,6 +5,16 @@ internal readonly record struct HilDifference(long StartUs, long EndUs, double P
 
 internal enum HilWaveAlignment { Case, Message, Step }
 
+internal static class HilWaveAlignmentExtensions
+{
+    internal static string Caption(this HilWaveAlignment alignment) => alignment switch
+    {
+        HilWaveAlignment.Step => "步骤起点",
+        HilWaveAlignment.Message => "同报文首帧",
+        _ => "用例首帧"
+    };
+}
+
 /// <summary>保留 ASC 原始坐标。改变对齐方式时只平移时间轴，不重新采样。</summary>
 internal sealed record HilWaveSeries(IReadOnlyList<HilSample> Points, long ShiftUs = 0)
 {

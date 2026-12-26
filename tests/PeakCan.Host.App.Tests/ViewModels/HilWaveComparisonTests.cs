@@ -48,7 +48,7 @@ public sealed class HilWaveComparisonTests : IDisposable
     internal HilViewModel OpenReview(bool hasBaselineLog = true, string failed = Failed, string passed = Passed,
         string dbcText = HilTraceNavigationTests.DbcText,
         Func<bool, IReadOnlyDictionary<int, HilStepTiming>>? timings = null,
-        Func<TraceViewerViewModel?>? present = null)
+        Func<TraceViewerViewModel?>? present = null, IFileDialogService? dialogs = null)
     {
         string FileIn(string name) => Path.Combine(_folder.FullName, name);
         var dbcPath = FileIn("motor.dbc");
@@ -72,7 +72,7 @@ public sealed class HilWaveComparisonTests : IDisposable
             Store().AppendWithDetail(record, detail);
         }
         var host = new HilViewModel(Substitute.For<IHilRunnerService>(), NullLogger<HilViewModel>.Instance,
-            Substitute.For<IFileDialogService>(), Substitute.For<IHilAnalysisService>(),
+            dialogs ?? Substitute.For<IFileDialogService>(), Substitute.For<IHilAnalysisService>(),
             Substitute.For<IHilReportService>(), runHistoryStore: Store())
         {
             TraceNavigator = new HilTraceNavigator(_registry, _dbc,

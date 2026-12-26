@@ -7,11 +7,12 @@ namespace PeakCan.Host.App.ViewModels;
 
 public sealed partial class HilWaveComparisonViewModel : ObservableObject
 {
-    private readonly HilTraceNavigator _navigator;
+    private readonly HilTraceNavigator? _navigator;
     private bool _initialAlignment = true;
-    private readonly HilWaveReader _reader;
-    private readonly HilTraceTarget _failed;
-    private readonly HilTraceTarget _passed;
+    private readonly HilTraceTarget? _failed;
+    private readonly HilTraceTarget? _passed;
+    private long _appliedOffsetUs;
+    private double _appliedTolerance;
     private HilWavePair? _pair;
     private Dictionary<string, string> _units = [];
     private int _focus = -1;
@@ -20,16 +21,47 @@ public sealed partial class HilWaveComparisonViewModel : ObservableObject
         string title, string baseline)
     {
         _navigator = navigator;
-        _reader = navigator.WaveReader;
         _failed = failed;
         _passed = passed;
         Title = $"{title}  ·  {failed.Frame.Port}  ·  {failed.Frame.Identifier}";
         Baseline = baseline;
     }
 
+    internal HilWaveComparisonViewModel(HilEvidenceDocument document, string title, HilReviewFrame frame, string baseline)
+    {
+        var wave = document.Session.Wave!;
+        Title = $"{title}  ·  {frame.Port}  ·  {frame.Identifier}";
+        Baseline = baseline;
+        IsBusy = true;
+        Signals = [wave.Signal];
+        SelectedSignal = wave.Signal;
+        Unit = wave.Unit;
+        CanAlignStep = document.Result!.Failed.Target is not null && document.Result.Passed.Target is not null;
+        Alignment = (int)wave.Alignment;
+        OffsetMs = (wave.OffsetUs / 1000m).ToString(CultureInfo.InvariantCulture);
+        Tolerance = wave.Tolerance.ToString(CultureInfo.InvariantCulture);
+        IsBusy = false;
+        Present(document.Result!, wave.Focus);
+    }
+
+    internal HilEvidenceWave CaptureEvidence()
+    {
+        if (IsBusy || Chart is null || _pair is null || SelectedSignal != _pair.Signal)
+            throw new InvalidOperationException("请先应用波形设置，或返回报文后只导出步骤和关联帧。");
+        return new(HilEvidenceSession.Safe(_pair.Signal)!, HilEvidenceSession.Safe(Unit)!, _pair.AnchorUs,
+            (HilWaveAlignment)Alignment, _appliedOffsetUs, _appliedTolerance, _focus,
+            HilEvidenceSeries.Capture(_pair.Failed), HilEvidenceSeries.Capture(_pair.Passed));
+    }
+
+    public bool IsOffline => _navigator is null;
+    public bool IsLocal => !IsOffline;
+    public string? OfflineParameters => IsOffline
+        ? $"{SelectedSignal} {Unit}  ·  {((HilWaveAlignment)Alignment).Caption()}对齐  ·  通过偏移 {OffsetMs} ms  ·  容差 {Tolerance} {Unit}"
+        : null;
     public string Title { get; }
     public string Baseline { get; }
-    public string Logs => $"失败  {_failed.Log.FileName}\n通过  {_passed.Log.FileName}";
+    public string Logs => IsOffline ? "离线样本，不依赖原始日志" :
+        $"失败  {_failed!.Log.FileName}\n通过  {_passed!.Log.FileName}";
     [ObservableProperty] private IReadOnlyList<string> _signals = [];
     [ObservableProperty] private string? _selectedSignal;
     [ObservableProperty] private int _alignment;
@@ -73,9 +105,11 @@ public sealed partial class HilWaveComparisonViewModel : ObservableObject
         LocateSampleCommand.Cancel();
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(IsLocal))]
     private async Task ApplyAsync(CancellationToken ct)
     {
+        if (_navigator is null || _failed is null || _passed is null) return;
+        var reader = _navigator.WaveReader;
         var signal = SelectedSignal;
         Display(null, -1);
         Readout = "";
@@ -101,7 +135,7 @@ public sealed partial class HilWaveComparisonViewModel : ObservableObject
             {
                 _pair = null;
                 // 先列出可选信号。即使通过日志没有当前复用分支，仍能切到其他信号。
-                var (message, signals) = await _reader.ResolveAsync(_failed, _passed, ct);
+                var (message, signals) = await reader.ResolveAsync(_failed, _passed, ct);
                 ct.ThrowIfCancellationRequested();
                 if (Signals.Count == 0)
                 {
@@ -110,7 +144,7 @@ public sealed partial class HilWaveComparisonViewModel : ObservableObject
                 }
                 var selected = signal is null ? signals[0] : signals.Single(s => s.Name == signal);
                 SelectedSignal = selected.Name;
-                pair = await Task.Run(() => _reader.ReadAsync(_failed, _passed, message, selected, ct), ct);
+                pair = await Task.Run(() => reader.ReadAsync(_failed, _passed, message, selected, ct), ct);
             }
             ct.ThrowIfCancellationRequested();
             CanAlignStep = pair.CanAlignStep;
@@ -124,16 +158,9 @@ public sealed partial class HilWaveComparisonViewModel : ObservableObject
             var result = await Task.Run(() => pair.Compare(alignment, offsetUs, limit, ct), ct);
             ct.ThrowIfCancellationRequested();
             _pair = pair;
-            Display(result, -1);
-            var suffix = string.IsNullOrEmpty(Unit) ? "" : " " + Unit;
-            var shift = result.BaselineShiftUs / 1000.0;
-            Status = result.MaxDelta is { } peak
-                ? $"超差 {result.Differences.Count} 处  ·  最大绝对差 {peak:G6}{suffix}  ·  通过曲线总偏移 {shift:+0.###;-0.###;0} ms"
-                : "没有重叠的有效样本，请调整对齐方式或通过偏移。";
-            static string Format(double? value) => value?.ToString("G6", CultureInfo.CurrentCulture) ?? "—";
-            var a = result.Failed.ValueAt(0);
-            var b = result.Passed.ValueAt(0);
-            Readout = $"所选帧 0 ms   ·   失败 {Format(a)}   ·   通过 {Format(b)}   ·   失败 − 通过 {Format(a - b)}{suffix}";
+            _appliedOffsetUs = offsetUs;
+            _appliedTolerance = limit;
+            Present(result, -1);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         catch (Exception ex)
@@ -141,6 +168,20 @@ public sealed partial class HilWaveComparisonViewModel : ObservableObject
             if (!ct.IsCancellationRequested) Status = $"无法比较 · {ex.Message}";
         }
         finally { IsBusy = false; }
+    }
+
+    private void Present(HilWaveResult result, int focus)
+    {
+        Display(result, focus);
+        var suffix = string.IsNullOrEmpty(Unit) ? "" : " " + Unit;
+        var shift = result.BaselineShiftUs / 1000.0;
+        Status = result.MaxDelta is { } peak
+            ? $"超差 {result.Differences.Count} 处  ·  最大绝对差 {peak:G6}{suffix}  ·  通过曲线总偏移 {shift:+0.###;-0.###;0} ms"
+            : "没有重叠的有效样本，请调整对齐方式或通过偏移。";
+        static string Format(double? value) => value?.ToString("G6", CultureInfo.CurrentCulture) ?? "—";
+        var a = result.Failed.ValueAt(0);
+        var b = result.Passed.ValueAt(0);
+        Readout = $"所选帧 0 ms   ·   失败 {Format(a)}   ·   通过 {Format(b)}   ·   失败 − 通过 {Format(a - b)}{suffix}";
     }
 
     private bool HasDifferences() => Chart?.Result.Differences.Count > 0;
@@ -162,12 +203,13 @@ public sealed partial class HilWaveComparisonViewModel : ObservableObject
             Display(result, index);
     }
 
-    private bool CanLocateSample(string? run) => Evidence is not null && run is "failed" or "passed";
+    private bool CanLocateSample(string? run) => !IsOffline && Evidence is not null && run is "failed" or "passed";
 
     [RelayCommand(CanExecute = nameof(CanLocateSample))]
     private async Task LocateSampleAsync(string? run, CancellationToken ct)
     {
-        if (!CanLocateSample(run) || Evidence is not { } evidence) return;
+        if (!CanLocateSample(run) || Evidence is not { } evidence ||
+            _navigator is null || _failed is null || _passed is null) return;
         var target = run == "failed" ? _failed with { SampleUs = evidence.FailedUs }
             : _passed with { SampleUs = evidence.PassedUs };
         NavigationHint = "正在核对原始帧…";
