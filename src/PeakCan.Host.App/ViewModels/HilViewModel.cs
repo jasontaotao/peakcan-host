@@ -324,7 +324,10 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
         {
             RunCommand.NotifyCanExecuteChanged();
             RerunFailedCommand.NotifyCanExecuteChanged();
-        }, runHistoryStore, ReviewRoundAsync);
+        }, runHistoryStore, ReviewRoundAsync)
+        {
+            GetReplayLimits = () => TraceNavigator?.Limits ?? PeakCan.Host.Core.Replay.ReplayOptions.Default
+        };
         _analysisService = analysisService;
         _reportService = reportService;
         _operationGate = operationGate ?? new DiagnosticOperationGate();
@@ -352,6 +355,7 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
         OpenEvidenceCommand.Cancel();
         CloseTrends();
         CloseRegression();
+        CloseTiming();
         Review = null;
         if (_connectedSource is not null) _connectedSource.Changed -= OnConnectedChannelsChanged;
         _suiteChangeTimer?.Dispose();

@@ -37,7 +37,7 @@ internal sealed record HilWaveStep(HilReviewStep Step, long StartUs, long EndUs,
     // 标签说明实际执行的步骤及其结果，不把任意同通道报文当作诊断响应。
     internal string Event => Step.Kind switch
     {
-        _ when IsTimeout() => "超时",
+        _ when IsTimeout(Step) => "超时",
         TestCaseStepKind.SendFrame or TestCaseStepKind.SendSequence => "发送",
         TestCaseStepKind.WaitForFrame or TestCaseStepKind.WaitForSignal =>
             Step.Status == StepStatus.Passed ? "等待命中" : "等待",
@@ -51,10 +51,10 @@ internal sealed record HilWaveStep(HilReviewStep Step, long StartUs, long EndUs,
         _ => "步骤"
     };
 
-    private bool IsTimeout()
+    internal static bool IsTimeout(HilReviewStep step)
     {
-        if (Step.Status != StepStatus.Failed || Step.Message is not { } message) return false;
-        return Step.Kind switch
+        if (step.Status != StepStatus.Failed || step.Message is not { } message) return false;
+        return step.Kind switch
         {
             TestCaseStepKind.WaitForFrame or TestCaseStepKind.WaitForSignal =>
                 message.StartsWith("timeout waiting for ", StringComparison.OrdinalIgnoreCase),

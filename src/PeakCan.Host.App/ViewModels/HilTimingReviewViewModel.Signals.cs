@@ -9,6 +9,8 @@ namespace PeakCan.Host.App.ViewModels;
 public sealed partial class HilTimingReviewViewModel
 {
     private Message? _message;
+    private double _appliedTolerance;
+    private HilWaveResult? _archivedResult;
     public string CurrentLabel => _analysis.Current.Label;
     public string? ReferenceLabel => _analysis.Reference?.Label;
     [ObservableProperty] private bool _signalsOpen;
@@ -18,10 +20,14 @@ public sealed partial class HilTimingReviewViewModel
     [ObservableProperty] private string _signalStatus = "";
     [ObservableProperty] private HilWaveChart? _chart;
 
-    public string SignalHint => SignalIssue() ?? "按步骤接收起点对齐，只比较当前窗口内的同名信号。";
+    public string SignalHint => SignalIssue() ?? (IsOffline ? $"重新查看已保存的 {ArchivedSignal}" :
+        "按步骤接收起点对齐，只比较当前窗口内的同名信号。");
 
     private string? SignalIssue()
     {
+        if (_offline is { } doc)
+            return doc.Result is null ? "此包未附信号波形。" : doc.Message == SelectedMessage?.Data
+                ? null : $"已保存的信号位于 {doc.Message!.Key}。";
         if (_navigator is null || _analysis.Reference is not { } prior) return "需要可核验的对照轮。";
         if (SelectedFrame is not { Primary: true } anchor) return "请选择本轮帧，以确定信号复用分支。";
         if (SelectedMessage?.Data is not { Current.Frames.Length: >= 2, Reference.Frames.Length: >= 2 } message)
@@ -38,7 +44,9 @@ public sealed partial class HilTimingReviewViewModel
     [RelayCommand(CanExecute = nameof(CanOpenSignals))]
     private async Task OpenSignalsAsync(CancellationToken ct)
     {
-        if (!CanOpenSignals() || _navigator is null || SelectedFrame is not { } frame ||
+        if (!CanOpenSignals()) return;
+        if (IsOffline) { OpenArchivedWave(); return; }
+        if (_navigator is null || SelectedFrame is not { } frame ||
             _analysis.Reference is not { } prior || SelectedMessage is not { } message) return;
         LocateCommand.Cancel();
         Navigation = "正在核对通道 DBC…";
@@ -63,6 +71,7 @@ public sealed partial class HilTimingReviewViewModel
 
     partial void OnSelectedSignalChanged(Signal? value)
     {
+        OnPropertyChanged(nameof(SignalUnit));
         Tolerance = "0";
         ClearChart();
     }
@@ -79,8 +88,7 @@ public sealed partial class HilTimingReviewViewModel
     [RelayCommand]
     private async Task ApplySignalAsync(CancellationToken ct)
     {
-        if (!SignalsOpen || SelectedSignal is not { } signal || _message is not { } message ||
-            SelectedMessage is not { } frames || _analysis.Reference is not { } prior) return;
+        if (!SignalsOpen || SelectedMessage is not { } frames || _analysis.Reference is not { } prior) return;
         if (!double.TryParse(Tolerance, NumberStyles.Float, CultureInfo.InvariantCulture, out var tolerance) ||
             !double.IsFinite(tolerance) || tolerance < 0)
         {
@@ -90,20 +98,35 @@ public sealed partial class HilTimingReviewViewModel
         SignalStatus = "正在比较窗口内的信号…";
         try
         {
-            var result = await Task.Run(() => HilWaveReader.CompareWindows(_analysis.Current, prior, frames.Data,
-                message, signal, tolerance, ct), ct);
+            HilWaveResult result;
+            if (_offline?.Result is { } saved)
+            {
+                var pair = new HilWavePair(ArchivedSignal!, 0, saved.Failed, saved.Passed);
+                result = await Task.Run(() => pair.Compare(HilWaveAlignment.Step, 0, tolerance, ct), ct);
+            }
+            else if (SelectedSignal is { } signal && _message is { } message)
+                result = await Task.Run(() => HilWaveReader.CompareWindows(_analysis.Current, prior, frames.Data,
+                    message, signal, tolerance, ct), ct);
+            else throw new InvalidOperationException("请选择要比较的信号。");
             ct.ThrowIfCancellationRequested();
-            Chart = new HilWaveChart(result, -1);
-            SignalStatus = result.MaxDelta is { } peak
-                ? $"最大绝对差 {peak:G6} {signal.Unit} · 超差 {result.Differences.Count} 处" +
-                    (result.Differences.Count > 0 ? " · 点击超差区间可返回本轮源帧。" : "")
-                : "窗口内没有重叠的有效信号样本。";
+            ShowChart(result, tolerance);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         catch (Exception ex)
         {
             if (!ct.IsCancellationRequested) SignalStatus = $"无法比较 · {ex.Message}";
         }
+    }
+
+    private void ShowChart(HilWaveResult result, double tolerance)
+    {
+        _appliedTolerance = tolerance;
+        if (IsOffline) _archivedResult = result;
+        Chart = new HilWaveChart(result, -1);
+        SignalStatus = result.MaxDelta is { } peak
+            ? $"最大绝对差 {peak:G6} {SignalUnit} · 超差 {result.Differences.Count} 处" +
+                (result.Differences.Count > 0 ? " · 点击超差区间可返回本轮源帧。" : "")
+            : "窗口内没有重叠的有效信号样本。";
     }
 
     [RelayCommand]

@@ -1,6 +1,6 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
-using PeakCan.HIL.Core.HIL;
+using PeakCan.HIL.Core;
 using PeakCan.Host.App.Services.HilHistory;
 using PeakCan.Host.Core.HIL.Regression;
 
@@ -27,16 +27,13 @@ public sealed class HilTimingFrameViewModel
     internal HilTimedFrame Item { get; }
     public bool Primary { get; }
     public string Run => Window.Label;
-    public string Offset => HilTimingReviewViewModel.Time(Item.OffsetUs);
-    public string Interval => HilTimingReviewViewModel.Time(Item.IntervalUs);
+    public string Offset => HilTimingMetrics.Time(Item.OffsetUs);
+    public string Interval => HilTimingMetrics.Time(Item.IntervalUs);
     public double RelativeInterval { get; }
     public string Event => ReferenceEquals(Window.ResponseFrame, Item) ? "响应回调" : Item.IntervalUs is null ? "首帧" : "";
     public string Data => Item.Frame.Hex;
     public string Details => $"{Item.Key} · {Item.Frame.Port} · {Item.Frame.Flags} · {Item.Frame.Time}\n{Data}";
 }
-
-public sealed record HilTimingMetrics(string Label, string Duration, string Send, string Response,
-    string Wait, string Maximum, string Count);
 
 public sealed partial class HilTimingReviewViewModel : ObservableObject
 {
@@ -56,51 +53,25 @@ public sealed partial class HilTimingReviewViewModel : ObservableObject
     [ObservableProperty] private string _navigation = "";
 
     internal HilTimingReviewViewModel(string title, string location, HilTimingAnalysis analysis,
-        HilRegressionPolicy policy, HilTraceNavigator? navigator)
+        HilRegressionPolicy policy, HilTraceNavigator? navigator, IFileDialogService? dialogs)
     {
+        _dialogs = dialogs;
+        _policy = policy;
+        _location = location;
         _navigator = navigator;
         _analysis = analysis;
         Title = title;
         var current = analysis.Current;
         var prior = analysis.Reference;
         Location = $"{location} · {current.Step.Kind}";
-        var findings = new List<string>();
-        if (analysis.SendIncreased) findings.Add("发送调用变慢");
-        if (analysis.WaitIncreased) findings.Add("发送返回后等待变长");
-        var gaps = analysis.Messages.Count(m => m.Increased);
-        if (gaps > 0) findings.Add($"{gaps} 组报文最大间隔增长");
-        Summary = analysis.ReferenceIssue is { } issue ? $"仅显示本轮 · {issue}" :
-            findings.Count > 0 ? string.Join("  ·  ", findings) : "当前证据未显示超过阈值的分项增幅";
+        Summary = HilTimingMetrics.Summary(analysis);
         Explanation = $"相对所选对照轮同时增加至少 {policy.MinMs} ms 和 {policy.MinPercent}% 时标记。" +
             "间隔按相同 ID、帧格式和端口统计，两侧各需至少 3 帧。间隔增长只表示观测到的差异。";
-        ClockHint = DescribeClocks(current, prior, analysis.SameRequest);
+        ClockHint = HilTimingMetrics.DescribeClocks(current, prior, analysis.SameRequest);
         Messages = analysis.Messages.Select(m => new HilTimingMessageViewModel(m)).ToArray();
         if (Messages.Count == 0) Display(null);
         else SelectedMessage = Messages[0];
     }
-
-    private static string DescribeClocks(HilTimingWindow current, HilTimingWindow? prior, bool same)
-    {
-        var timing = new[] { current, prior }.OfType<HilTimingWindow>().ToArray();
-        var text = current.Step.Kind switch
-        {
-            TestCaseStepKind.AssertResponseTime or TestCaseStepKind.SendFrame when timing.Any(w => w.SendUs is null)
-                => "未记录有效的发送调用耗时，不能从接收间隔推算。",
-            TestCaseStepKind.AssertResponseTime when timing.Any(w => w.ResponseUs is null)
-                => "响应帧缺失或不唯一，无法核对相应回调时间。",
-            TestCaseStepKind.AssertResponseTime or TestCaseStepKind.SendFrame when prior is not null && !same
-                => "两轮请求或报文标识不一致，不比较调用耗时。",
-            TestCaseStepKind.AssertResponseTime when timing.Any(w => w.ResponseUs < w.SendUs)
-                => "响应回调早于发送返回，两者有重叠，不计算该轮返回后等待。",
-            TestCaseStepKind.AssertResponseTime => "调用至响应包含发送、主机调度与解码时间，不能与发送耗时相加。",
-            TestCaseStepKind.SendFrame => "发送调用计时到接口返回，无法据此确定真实上总线时刻。",
-            _ => "此步骤没有独立的发送与响应计时。"
-        };
-        return text + (timing.Any(w => w.Bounds.FromFirstFrame) ? " 部分窗口从步骤内首帧起算。" : "");
-    }
-
-    internal static string Time(long? us) => us is { } t ? $"{t / 1000m:0.###}" : "—";
-    private static string Delta(long? a, long? b) => a - b is { } d ? $"{d / 1000m:+0.###;-0.###;0}" : "—";
 
     partial void OnSelectedMessageChanged(HilTimingMessageViewModel? value) => Display(value?.Data);
 
@@ -108,19 +79,7 @@ public sealed partial class HilTimingReviewViewModel : ObservableObject
     {
         var a = _analysis.Current;
         var b = _analysis.Reference;
-        var same = _analysis.SameRequest;
-        static HilTimingMetrics Row(HilTimingWindow w, HilIntervalStats? stats) =>
-            new(w.Label, Time(w.Step.ElapsedMs * 1000L), Time(w.SendUs), Time(w.ResponseUs), Time(w.WaitUs),
-                Time(stats?.MaxUs), $"{stats?.Frames.Length ?? 0}");
-        var rows = new List<HilTimingMetrics> { Row(a, message?.Current) };
-        if (b is not null)
-        {
-            rows.Add(Row(b, message?.Reference));
-            rows.Add(new("本轮 − 对照", Delta(a.Step.ElapsedMs * 1000L, b.Step.ElapsedMs * 1000L),
-                same ? Delta(a.SendUs, b.SendUs) : "—", same ? Delta(a.ResponseUs, b.ResponseUs) : "—",
-                same ? Delta(a.WaitUs, b.WaitUs) : "—", Delta(message?.Current.MaxUs, message?.Reference.MaxUs), "—"));
-        }
-        Metrics = rows;
+        Metrics = HilTimingMetrics.Rows(_analysis, message);
         MessageHint = message is null ? "步骤内没有新增的有效数据帧。" :
             b is null ? "缺少对照，仅展示本轮间隔。" :
             !message.Current.Comparable || !message.Reference.Comparable ? "样本不足或时间戳重复，不判定间隔增长。" :
@@ -183,6 +142,7 @@ public sealed partial class HilTimingReviewViewModel : ObservableObject
 
     internal void Cancel()
     {
+        SaveEvidenceCommand.Cancel();
         LocateCommand.Cancel();
         CloseSignals();
     }

@@ -34,6 +34,9 @@
                     <DataTrigger Binding="{Binding IsReviewOpen}" Value="True">
                         <Setter Property="Visibility" Value="Collapsed" />
                     </DataTrigger>
+                    <DataTrigger Binding="{Binding IsTimingOpen}" Value="True">
+                        <Setter Property="Visibility" Value="Collapsed"/>
+                    </DataTrigger>
                     <DataTrigger Binding="{Binding IsTrendOpen}" Value="True">
                         <Setter Property="Visibility" Value="Collapsed" />
                     </DataTrigger>
@@ -41,6 +44,9 @@
                         <Setter Property="Visibility" Value="Collapsed"/>
                     </DataTrigger>
                     <DataTrigger Binding="{Binding Stability.IsInspecting}" Value="True">
+                        <Setter Property="Visibility" Value="Collapsed"/>
+                    </DataTrigger>
+                    <DataTrigger Binding="{Binding Stability.IsDiagnosisVisible}" Value="True">
                         <Setter Property="Visibility" Value="Collapsed"/>
                     </DataTrigger>
                 </Style.Triggers>
@@ -442,7 +448,7 @@
                                 ToolTip="锁定基线，对比两次运行的步骤与耗时，生成版本回归报告"/>
                         <Button x:Name="OpenEvidence" Content="导入证据包" Command="{Binding OpenEvidenceCommand}"
                                 Padding="12,4" MinHeight="28" Margin="0,0,12,0"
-                                ToolTip="打开 HIL 故障证据 ZIP，离线查看步骤、关联帧和已保存的波形"/>
+                                ToolTip="打开 HIL 故障或耗时证据 ZIP，离线查看步骤、关联帧和已保存的波形"/>
                         <TextBlock TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
                                    ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
                                    Foreground="{StaticResource TextSecondary}" AutomationProperties.LiveSetting="Polite">
@@ -553,6 +559,8 @@
                  VerticalScrollBarVisibility="Auto" Margin="0,8,0,0"
                  ToolTip="LLM 失败分析结果" />
     </DockPanel>
+    <views:HilBatchDiagnosisView x:Name="DiagnosisView" DataContext="{Binding Stability}"
+                                 Visibility="{Binding IsDiagnosisVisible, Converter={StaticResource BoolToVis}}"/>
     <views:HilStabilityRoundsView x:Name="RoundView" DataContext="{Binding Stability}">
         <views:HilStabilityRoundsView.Style>
             <Style TargetType="views:HilStabilityRoundsView">
@@ -587,6 +595,7 @@
     </views:HilFailureTrendsView>
     <views:HilRegressionView x:Name="RegressionView" Visibility="{Binding IsRegressionOpen, Converter={StaticResource BoolToVis}}"/>
     <views:HilFailureReviewView x:Name="FailureReview" Visibility="{Binding IsReviewOpen, Converter={StaticResource BoolToVis}}" />
+    <views:HilTimingReviewView x:Name="OfflineTiming" Visibility="{Binding IsTimingOpen, Converter={StaticResource BoolToVis}}"/>
     </Grid>
 </UserControl>
 

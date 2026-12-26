@@ -18,7 +18,7 @@ public sealed partial class HilViewModel
         ReviewTrendCommand.NotifyCanExecuteChanged();
     }
 
-    private bool CanShowTrends() => !_disposed && CanReviewHistory() && Review is null && Regression is null;
+    private bool CanShowTrends() => !_disposed && CanReviewHistory() && Review is null && Regression is null && Timing is null;
 
     [RelayCommand(CanExecute = nameof(CanShowTrends))]
     private async Task ShowTrendsAsync(CancellationToken ct)

@@ -46,14 +46,14 @@ internal sealed record HilTimingAnalysis(HilTimingWindow Current, HilTimingWindo
         return Compare(current, reference, policy, issue);
     }
 
-    private static HilTimingAnalysis Compare(HilTimingWindow current, HilTimingWindow? prior, HilRegressionPolicy policy,
-        string? issue)
-    {
-        // 沿用稳定性页的双阈值，按微秒计算，避免先舍入到整数毫秒改变判定。
-        bool Increased(long? before, long? after) =>
+    // 统一用微秒比较，避免四舍五入让临界值跨过阈值。
+    internal static bool Increased(long? before, long? after, HilRegressionPolicy policy) =>
             before is { } a && after is { } b && b > a && (a > 0 || policy.MinPercent == 0) &&
             b - a >= policy.MinMs * 1000L && (b - a) * 100m >= a * (decimal)policy.MinPercent;
 
+    internal static HilTimingAnalysis Compare(HilTimingWindow current, HilTimingWindow? prior, HilRegressionPolicy policy,
+        string? issue)
+    {
         var target = current.Traffic;
         var baseline = prior?.Traffic;
         var same = target is not null && baseline is not null && target.Id == baseline.Id &&
@@ -67,7 +67,7 @@ internal sealed record HilTimingAnalysis(HilTimingWindow Current, HilTimingWindo
             var now = new HilIntervalStats(a[key].ToArray());
             var previous = new HilIntervalStats(b[key].ToArray());
             return new HilTimingMessage(key, now, previous,
-                now.Comparable && previous.Comparable && Increased(previous.MaxUs, now.MaxUs),
+                now.Comparable && previous.Comparable && Increased(previous.MaxUs, now.MaxUs, policy),
                 target is not null && target.Id == key.Id && target.Extended == key.Extended);
         }).OrderByDescending(m => m.Key == current.ResponseFrame?.Key)
           .ThenByDescending(m => m.IsTarget).ThenByDescending(m => m.Increased)
@@ -75,6 +75,6 @@ internal sealed record HilTimingAnalysis(HilTimingWindow Current, HilTimingWindo
           .ThenByDescending(m => m.Current.Frames.Length).ThenBy(m => m.Key.Id).ToArray();
 
         return new(current, prior, messages, issue, same,
-            same && Increased(prior?.SendUs, current.SendUs), same && Increased(prior?.WaitUs, current.WaitUs));
+            same && Increased(prior?.SendUs, current.SendUs, policy), same && Increased(prior?.WaitUs, current.WaitUs, policy));
     }
 }

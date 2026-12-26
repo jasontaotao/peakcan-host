@@ -27,18 +27,46 @@
     </UserControl.Resources>
     <DockPanel Margin="16" DataContext="{Binding Timing}">
         <DockPanel DockPanel.Dock="Top" Margin="0,0,0,9">
-            <Button x:Name="Back" Content="返回轮次" Padding="12,4" MinHeight="29" VerticalAlignment="Center"
+            <Button x:Name="Back" Content="{Binding BackLabel}" Padding="12,4" MinHeight="29" VerticalAlignment="Center"
                     Command="{Binding DataContext.CloseTimingCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"/>
-            <TextBlock DockPanel.Dock="Right" Text="时间单位 ms" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center"/>
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center"
+                        Visibility="{Binding IsLocal, Converter={StaticResource VisibleWhenTrue}}">
+                <CheckBox x:Name="SaveHex" Content="附 HEX" VerticalAlignment="Center" Margin="0,0,12,0"
+                          IsChecked="{Binding IncludeFrameData}" ToolTip="包含两轮步骤窗口内所有报文的原始数据。仅本次有效，分享前请复核。"/>
+                <Button x:Name="SavePackage" Content="导出证据包" Padding="10,4" MinHeight="29" Margin="0,0,6,0"
+                        Command="{Binding SaveEvidenceCommand}" CommandParameter="zip"
+                        ToolTip="保存步骤窗口内全部报文的时间与标识。打开波形后导出还会包含当前信号值。"/>
+                <Button x:Name="SaveReport" Content="HTML 报告" Padding="10,4" MinHeight="29"
+                        Command="{Binding SaveEvidenceCommand}" CommandParameter="html"
+                        ToolTip="生成包含耗时、选中报文及当前波形的独立报告。"/>
+            </StackPanel>
+            <TextBlock DockPanel.Dock="Right" Text="离线证据" FontWeight="SemiBold" VerticalAlignment="Center"
+                       Foreground="{StaticResource TextSecondary}" Visibility="{Binding IsOffline, Converter={StaticResource VisibleWhenTrue}}"/>
             <StackPanel Margin="14,0,10,0">
                 <TextBlock Text="{Binding Title}" FontSize="16" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" ToolTip="{Binding Title}"/>
                 <TextBlock Text="{Binding Location}" Foreground="{StaticResource TextSecondary}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Location}"/>
             </StackPanel>
         </DockPanel>
+        <TextBlock DockPanel.Dock="Top" Text="{Binding ExportStatus}" TextTrimming="CharacterEllipsis" ToolTip="{Binding ExportStatus}"
+                   AutomationProperties.LiveSetting="Polite">
+            <TextBlock.Style>
+                <Style TargetType="TextBlock">
+                    <Setter Property="Margin" Value="0,0,0,6"/>
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding ExportStatus}" Value=""><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </TextBlock.Style>
+        </TextBlock>
         <Border DockPanel.Dock="Top" CornerRadius="4" Padding="10,7" Margin="0,0,0,7" Background="#10527896" ToolTip="{Binding Explanation}">
             <StackPanel>
-                <TextBlock x:Name="Finding" Text="{Binding Summary}" TextWrapping="Wrap" FontWeight="SemiBold"/>
+                <DockPanel>
+                    <TextBlock DockPanel.Dock="Right" Text="时间单位 ms" Foreground="{StaticResource TextSecondary}" Margin="8,0,0,0"/>
+                    <TextBlock x:Name="Finding" Text="{Binding Summary}" TextWrapping="Wrap" FontWeight="SemiBold"/>
+                </DockPanel>
                 <TextBlock Text="{Binding ClockHint}" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap"/>
+                <TextBlock Text="{Binding OfflineSummary}" TextTrimming="CharacterEllipsis" ToolTip="{Binding OfflineSummary}"
+                           Visibility="{Binding IsOffline, Converter={StaticResource VisibleWhenTrue}}"/>
             </StackPanel>
         </Border>
         <Grid>
@@ -71,6 +99,7 @@
                     <Button x:Name="CompareSignals" Content="对比信号" Command="{Binding OpenSignalsCommand}" ToolTip="{Binding SignalHint}"
                             ToolTipService.ShowOnDisabled="True" Padding="10,4" MinHeight="30" Margin="0,0,6,0"/>
                     <Button x:Name="LocateFrame" Content="在 Trace Viewer 定位" Command="{Binding LocateCommand}" Style="{DynamicResource PrimaryAction}"
+                            Visibility="{Binding IsLocal, Converter={StaticResource VisibleWhenTrue}}"
                             ToolTip="重新校验对应轮次的 ASC 并定位选中帧，将切换主日志并清除筛选。" Padding="10,4" MinHeight="30"/>
                 </WrapPanel>
                 <TextBlock DockPanel.Dock="Top" Text="{Binding MessageHint}" Foreground="{StaticResource TextSecondary}" Margin="0,5,0,6"
@@ -133,11 +162,15 @@
                     <Button Content="返回报文" Command="{Binding CloseSignalsCommand}" Padding="12,4" MinHeight="29" Margin="0,0,12,0"/>
                     <Label Content="信号" Target="{Binding ElementName=WindowSignal}"/>
                     <ComboBox x:Name="WindowSignal" ItemsSource="{Binding Signals}" DisplayMemberPath="Name" Width="172"
+                              Visibility="{Binding IsLocal, Converter={StaticResource VisibleWhenTrue}}"
                               SelectedItem="{Binding SelectedSignal, Mode=TwoWay}" MinHeight="29" VerticalContentAlignment="Center"/>
+                    <TextBlock x:Name="SavedSignal" Text="{Binding ArchivedSignal}" FontWeight="SemiBold" MaxWidth="190"
+                               TextTrimming="CharacterEllipsis" VerticalAlignment="Center" ToolTip="{Binding ArchivedSignal}"
+                               Visibility="{Binding IsOffline, Converter={StaticResource VisibleWhenTrue}}"/>
                     <Label Content="容差" Target="{Binding ElementName=Tolerance}" Margin="10,0,0,0"/>
                     <TextBox x:Name="Tolerance" Width="70" MinHeight="29" VerticalContentAlignment="Center"
                              Text="{Binding Tolerance, UpdateSourceTrigger=PropertyChanged}"/>
-                    <TextBlock Text="{Binding SelectedSignal.Unit}" VerticalAlignment="Center" Margin="5,0,10,0"/>
+                    <TextBlock Text="{Binding SignalUnit}" VerticalAlignment="Center" Margin="5,0,10,0"/>
                     <Button Content="应用" Command="{Binding ApplySignalCommand}" MinHeight="29" Padding="12,4"/>
                 </WrapPanel>
                 <TextBlock DockPanel.Dock="Top" TextWrapping="Wrap" Text="{Binding SignalStatus}" FontWeight="SemiBold"

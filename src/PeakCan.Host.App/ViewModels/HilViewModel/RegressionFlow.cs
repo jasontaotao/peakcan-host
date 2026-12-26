@@ -13,7 +13,7 @@ public sealed partial class HilViewModel
     public bool IsRegressionOpen => Regression is not null;
 
     private bool CanOpenHistoryTool() => !_disposed && CanReviewHistory() && Review is null && Trends is null
-        && Regression is null;
+        && Regression is null && Timing is null;
 
     [RelayCommand(CanExecute = nameof(CanOpenHistoryTool))]
     private async Task ShowRegressionAsync()

@@ -16,7 +16,7 @@
     <Grid DataContext="{Binding Rounds}">
         <DockPanel Margin="16" Visibility="{Binding Timing, Converter={StaticResource WhenMissing}}">
             <DockPanel DockPanel.Dock="Top" Margin="0,0,0,12">
-                <Button x:Name="Back" Padding="12,4" MinHeight="29" VerticalAlignment="Center" Content="返回稳定性"
+                <Button x:Name="Back" Padding="12,4" MinHeight="29" VerticalAlignment="Center" Content="{Binding BackLabel}"
                         Command="{Binding DataContext.CloseRoundsCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"/>
                 <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" Margin="10,0,0,0">
                     <Button x:Name="PreviousIssue" Padding="12,4" MinHeight="29" VerticalAlignment="Center" Content="上一异常" Command="{Binding PreviousIssueCommand}"/>

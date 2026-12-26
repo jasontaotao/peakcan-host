@@ -631,6 +631,141 @@ public sealed class HilFailureReviewViewTests
         });
     }
 
+    [Fact]
+    public void Timing_panel_exports_current_wave_and_imports_into_history_without_local_trace_actions()
+    {
+        WorkspaceFileOffscreenTests.RunSta(() =>
+        {
+            using var export = new HilTimingEvidenceTests();
+            using var fixture = new HilTimingReviewTests();
+            using var host = fixture.Open(dialogs: export.Dialogs);
+            using var receiver = export.Receiver();
+            var resources = Application.Current!.Resources;
+            resources["EmptyStringToVisibilityConverter"] = new PeakCan.Host.App.Composition.Converters.EmptyStringToVisibilityConverter();
+            resources["BoolToVis"] = new PeakCan.Host.App.Composition.Converters.BooleanToVisibilityConverter();
+            var view = new HilView { DataContext = host, FontSize = 13 };
+            view.Background = (Brush)view.FindResource("Surface");
+            view.Resources["DataGridRowHeight"] = 22d;
+            view.Resources.MergedDictionaries.Add(new ResourceDictionary
+            {
+                Source = new Uri($"/{typeof(HilView).Assembly.GetName().Name};component/Themes/Workbench.xaml", UriKind.Relative)
+            });
+            var window = new Window { Content = view, Width = 816, Height = 540, WindowStyle = WindowStyle.None,
+                Left = -32000, Top = -32000, ShowInTaskbar = false, ShowActivated = false };
+            try
+            {
+                window.Show();
+                WorkspaceFileOffscreenTests.PumpForTest();
+                var panel = host.Stability.Rounds!;
+                WaitFor(panel.ReviewCommand.ExecuteAsync(null));
+                var local = view.RoundView.TimingView;
+                local.SaveHex.IsChecked.Should().BeFalse();
+                local.SavePackage.IsEnabled.Should().BeTrue();
+                local.SaveReport.IsEnabled.Should().BeTrue();
+                WaitFor(panel.Timing!.OpenSignalsCommand.ExecuteAsync(null));
+                local.SavePackage.Command.Execute(local.SavePackage.CommandParameter);
+                WaitFor(panel.Timing.SaveEvidenceCommand.ExecutionTask!);
+                File.Exists(export.Package).Should().BeTrue(panel.Timing.ExportStatus);
+
+                view.DataContext = receiver;
+                WorkspaceFileOffscreenTests.PumpForTest();
+                var tabs = Find<TabControl>(view).First();
+                tabs.SelectedItem = tabs.Items.OfType<TabItem>().Single(t => Equals(t.Header, "历史"));
+                WorkspaceFileOffscreenTests.PumpForTest();
+                view.OpenEvidence.Command.Execute(null);
+                WaitFor(receiver.OpenEvidenceCommand.ExecutionTask!);
+                var offline = view.OfflineTiming;
+                offline.IsVisible.Should().BeTrue(receiver.EvidenceStatus);
+                offline.Back.Content.Should().Be("返回 HIL");
+                offline.SavePackage.IsVisible.Should().BeFalse();
+                offline.SavedSignal.Text.Should().Be("Speed");
+                offline.SignalPlot.IsVisible.Should().BeTrue();
+                offline.SignalPlot.ActualHeight.Should().BeGreaterThan(145);
+                receiver.Timing!.LocateDifferenceCommand.Execute(0);
+                WorkspaceFileOffscreenTests.PumpForTest();
+                offline.FrameGrid.IsVisible.Should().BeTrue();
+                offline.FrameGrid.SelectedItem.Should().BeSameAs(receiver.Timing.SelectedFrame);
+                offline.LocateFrame.IsVisible.Should().BeFalse();
+                offline.CompareSignals.IsEnabled.Should().BeTrue();
+                offline.Back.Command.Execute(null);
+                WorkspaceFileOffscreenTests.PumpForTest();
+                view.OpenEvidence.IsVisible.Should().BeTrue();
+                view.OpenEvidence.IsEnabled.Should().BeTrue();
+                view.OfflineTiming.IsVisible.Should().BeFalse();
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Fact]
+    public void Batch_diagnosis_filters_reports_and_returns_from_the_matching_gap_to_the_same_filter()
+    {
+        WorkspaceFileOffscreenTests.RunSta(() =>
+        {
+            using var fixture = new HilBatchDiagnosisTests();
+            using var host = fixture.Host();
+            var resources = Application.Current!.Resources;
+            resources["EmptyStringToVisibilityConverter"] = new PeakCan.Host.App.Composition.Converters.EmptyStringToVisibilityConverter();
+            resources["BoolToVis"] = new PeakCan.Host.App.Composition.Converters.BooleanToVisibilityConverter();
+            var view = new HilView { DataContext = host, FontSize = 13 };
+            view.Background = (Brush)view.FindResource("Surface");
+            view.Resources["DataGridRowHeight"] = 22d;
+            view.Resources.MergedDictionaries.Add(new ResourceDictionary
+            {
+                Source = new Uri($"/{typeof(HilView).Assembly.GetName().Name};component/Themes/Workbench.xaml", UriKind.Relative)
+            });
+            var window = new Window { Content = view, Width = 816, Height = 540, WindowStyle = WindowStyle.None,
+                Left = -32000, Top = -32000, ShowInTaskbar = false, ShowActivated = false };
+            try
+            {
+                window.Show();
+                WorkspaceFileOffscreenTests.PumpForTest();
+                var panel = host.Stability;
+                var tabs = Find<TabControl>(view).First();
+                tabs.SelectedItem = tabs.Items.OfType<TabItem>().Single(t => Equals(t.Header, "稳定性"));
+                WorkspaceFileOffscreenTests.PumpForTest();
+                view.StabilityView.Diagnose.IsVisible.Should().BeTrue();
+                view.StabilityView.Diagnose.Command.Execute(null);
+                WaitFor(panel.DiagnoseCommand.ExecutionTask!);
+                var diagnosis = view.DiagnosisView;
+                diagnosis.IsVisible.Should().BeTrue(panel.Feedback);
+                diagnosis.Findings.Items.Count.Should().Be(3);
+                diagnosis.Findings.ActualHeight.Should().BeGreaterThan(165);
+                diagnosis.Findings.Columns.Sum(c => c.ActualWidth).Should().BeLessThanOrEqualTo(diagnosis.Findings.ActualWidth);
+                diagnosis.ExportHtml.Command.Execute(diagnosis.ExportHtml.CommandParameter);
+                WaitFor(panel.Diagnosis!.ExportCommand.ExecutionTask!);
+                diagnosis.ExportZip.Command.Execute(diagnosis.ExportZip.CommandParameter);
+                WaitFor(panel.Diagnosis.ExportCommand.ExecutionTask!);
+                File.Exists(fixture.Report).Should().BeTrue(panel.Diagnosis.Feedback);
+                File.Exists(fixture.Archive).Should().BeTrue(panel.Diagnosis.Feedback);
+                diagnosis.Filter.SelectedIndex = 3;
+                WorkspaceFileOffscreenTests.PumpForTest();
+                diagnosis.Findings.Items.Count.Should().Be(1);
+                var open = Find<Button>(diagnosis.Findings).Single(b => b.Command == panel.Diagnosis.InspectCommand);
+                open.Command.Execute(open.CommandParameter);
+                WorkspaceFileOffscreenTests.PumpForTest();
+                view.RoundView.IsVisible.Should().BeTrue();
+                diagnosis.IsVisible.Should().BeFalse();
+                panel.Rounds!.Selected!.Number.Should().Be(3);
+                view.RoundView.Back.Content.Should().Be("返回批量诊断");
+                view.RoundView.ReviewRound.Command.Execute(null);
+                WaitFor(panel.Rounds.ReviewCommand.ExecutionTask!);
+                panel.Rounds.Timing!.SelectedFrame!.Interval.Should().Be("45");
+                view.RoundView.TimingView.Back.Command.Execute(null);
+                WorkspaceFileOffscreenTests.PumpForTest();
+                view.RoundView.Back.Command.Execute(null);
+                WorkspaceFileOffscreenTests.PumpForTest();
+                diagnosis.Filter.SelectedIndex.Should().Be(3);
+                diagnosis.IsVisible.Should().BeTrue();
+                diagnosis.Back.Command.Execute(null);
+                WorkspaceFileOffscreenTests.PumpForTest();
+                view.StabilityView.IsVisible.Should().BeTrue();
+                panel.Diagnosis.Should().BeNull();
+            }
+            finally { window.Close(); }
+        });
+    }
+
     private static void WaitFor(Task task)
     {
         var deadline = DateTime.UtcNow.AddSeconds(10);

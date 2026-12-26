@@ -76,7 +76,7 @@ internal sealed record HilEvidenceSession(int Version, HilEvidenceRun Run, HilEv
         return true;
     }
 
-    private static bool ValidHex(string hex)
+    internal static bool ValidHex(string hex)
     {
         if (hex.Length == 0) return true;
         if (hex.Length > 191 || hex.Length % 3 != 2) return false;
@@ -108,7 +108,9 @@ internal sealed record HilEvidenceSession(int Version, HilEvidenceRun Run, HilEv
     }
 }
 
-internal sealed record HilEvidenceDocument(HilEvidenceSession Session, HilWaveResult? Result);
+internal abstract record HilImportedEvidence;
+
+internal sealed record HilEvidenceDocument(HilEvidenceSession Session, HilWaveResult? Result) : HilImportedEvidence;
 
 // JSON null 明确表示信号缺口，离线重算不能把它补成零。
 internal readonly record struct HilEvidencePoint(long Us, double? Value);

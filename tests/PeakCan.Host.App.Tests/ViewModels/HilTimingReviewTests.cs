@@ -49,7 +49,7 @@ public sealed class HilTimingReviewTests : IDisposable
         current ? "slow" : "normal"), "*.asc").Single();
 
     internal HilViewModel Open(Func<bool, HilStepTiming, HilStepTiming>? edit = null,
-        string slow = Slow, bool alias = false)
+        string slow = Slow, bool alias = false, IFileDialogService? dialogs = null)
     {
         var store = new HilRunHistoryStore(NullLogger<HilRunHistoryStore>.Instance, Path.Combine(_folder.FullName, "history.json"));
         var suite = Path.Combine(_folder.FullName, "bench.suite.json");
@@ -82,7 +82,7 @@ public sealed class HilTimingReviewTests : IDisposable
         }
 
         var host = new HilViewModel(Substitute.For<IHilRunnerService>(), NullLogger<HilViewModel>.Instance,
-            Substitute.For<IFileDialogService>(), Substitute.For<IHilAnalysisService>(), Substitute.For<IHilReportService>(),
+            dialogs ?? Substitute.For<IFileDialogService>(), Substitute.For<IHilAnalysisService>(), Substitute.For<IHilReportService>(),
             runHistoryStore: store)
         {
             TraceNavigator = new HilTraceNavigator(_registry, _dbc, () => Viewer, () => false)

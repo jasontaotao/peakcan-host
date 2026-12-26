@@ -1,0 +1,120 @@
+<UserControl x:Class="PeakCan.Host.App.Views.HilBatchDiagnosisView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <UserControl.Resources>
+        <BooleanToVisibilityConverter x:Key="VisibleWhenTrue"/>
+        <Style x:Key="Cell" TargetType="TextBlock">
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="Margin" Value="7,0"/>
+            <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+            <Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+        </Style>
+    </UserControl.Resources>
+    <DockPanel Margin="16" DataContext="{Binding Diagnosis}">
+        <DockPanel DockPanel.Dock="Top" Margin="0,0,0,12">
+            <Button x:Name="Back" Content="返回稳定性" Command="{Binding DataContext.CloseDiagnosisCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                    VerticalAlignment="Center" MinHeight="30" Padding="12,4"/>
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                <Button Content="取消导出" MinHeight="30" Padding="10,4" Margin="0,0,6,0"
+                        Visibility="{Binding ExportCommand.IsRunning, Converter={StaticResource VisibleWhenTrue}}" Command="{Binding ExportCancelCommand}"/>
+                <Button x:Name="ExportHtml" Content="汇总 HTML" MinHeight="30" Padding="11,4" Margin="0,0,6,0"
+                        Command="{Binding ExportCommand}" CommandParameter="html" ToolTip="将当前筛选下的全部问题和命中轮次写入一份 HTML 报告。"/>
+                <Button x:Name="ExportZip" Content="分项 ZIP" MinHeight="30" Padding="12,4" Style="{DynamicResource PrimaryAction}"
+                        Command="{Binding ExportCommand}" CommandParameter="zip" ToolTip="批量导出索引和每项独立 HTML。解压后打开 index.html，不能作为证据包导入。"/>
+            </StackPanel>
+            <StackPanel Margin="12,0">
+                <TextBlock Text="批量回归诊断" FontWeight="SemiBold" FontSize="16"/>
+                <TextBlock Text="{Binding Title}" Foreground="{StaticResource TextSecondary}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Title}"/>
+            </StackPanel>
+        </DockPanel>
+        <Border DockPanel.Dock="Top" Padding="10,8" Background="#10527896" CornerRadius="4" Margin="0,0,0,10">
+            <StackPanel>
+                <TextBlock Text="{Binding Coverage}" TextWrapping="Wrap" FontWeight="SemiBold" Margin="0,0,0,2"
+                           ToolTip="核对范围只统计位置明确的本批步骤。报文对照按步骤、轮次、端口和报文格式分别计数。"/>
+                <TextBlock Text="{Binding Notice}" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap"/>
+            </StackPanel>
+        </Border>
+        <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+            <Label Content="异常类型" Target="{Binding ElementName=Filter}" VerticalAlignment="Center" Padding="0,0,8,0"/>
+            <ComboBox x:Name="Filter" ItemsSource="{Binding Filters}" SelectedItem="{Binding SelectedFilter, Mode=TwoWay}"
+                      DisplayMemberPath="Text" Width="142" MinHeight="30" VerticalContentAlignment="Center"/>
+            <TextBlock Text="{Binding Rules}" TextWrapping="Wrap" Margin="14,0,0,0" VerticalAlignment="Center"
+                       FontSize="12" Foreground="{StaticResource TextSecondary}"/>
+        </DockPanel>
+        <TextBlock DockPanel.Dock="Bottom" Text="{Binding Feedback}" ToolTip="{Binding Feedback}" TextTrimming="CharacterEllipsis"
+                   AutomationProperties.LiveSetting="Polite" Margin="0,6,0,0"/>
+        <Border DockPanel.Dock="Bottom" BorderThickness="0,1,0,0" BorderBrush="{StaticResource Divider}" Padding="0,9,0,0">
+            <StackPanel>
+                <TextBlock Text="{Binding Selected.Suggestion}" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                <TextBlock Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,3,0,0"
+                           Text="命中分母为实际执行轮数，间隔增长仅计有有效对照的轮次。影响为超时步骤耗时或最大增量。"/>
+            </StackPanel>
+        </Border>
+        <Grid>
+            <DataGrid x:Name="Findings" ItemsSource="{Binding Items}" SelectedItem="{Binding Selected, Mode=TwoWay}"
+                      AutomationProperties.Name="按影响排列的回归诊断结果" HeadersVisibility="Column" IsReadOnly="True"
+                      AutoGenerateColumns="False" CanUserAddRows="False" SelectionMode="Single" CanUserSortColumns="False"
+                      RowHeight="53" ColumnHeaderHeight="29" EnableRowVirtualization="True" GridLinesVisibility="Horizontal"
+                      HorizontalGridLinesBrush="{StaticResource Divider}" BorderBrush="{StaticResource Divider}"
+                      Background="{StaticResource Surface}">
+                <DataGrid.Columns>
+                    <DataGridTextColumn Header="异常类型" Width="90" Binding="{Binding Category}">
+                        <DataGridTextColumn.ElementStyle>
+                            <Style TargetType="TextBlock" BasedOn="{StaticResource Cell}">
+                                <Setter Property="FontWeight" Value="SemiBold"/>
+                                <Setter Property="Foreground" Value="#286598"/>
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding Category}" Value="偶发超时"><Setter Property="Foreground" Value="{StaticResource Error}"/></DataTrigger>
+                                    <DataTrigger Binding="{Binding Category}" Value="持续退化"><Setter Property="Foreground" Value="#AC580C"/></DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </DataGridTextColumn.ElementStyle>
+                    </DataGridTextColumn>
+                    <DataGridTemplateColumn Header="用例与步骤" Width="1.1*" MinWidth="142">
+                        <DataGridTemplateColumn.CellTemplate>
+                            <DataTemplate>
+                                <StackPanel VerticalAlignment="Center">
+                                    <TextBlock Text="{Binding Title}" Style="{StaticResource Cell}" FontWeight="SemiBold"/>
+                                    <TextBlock Text="{Binding Location}" Style="{StaticResource Cell}" Foreground="{StaticResource TextSecondary}" FontSize="12"/>
+                                </StackPanel>
+                            </DataTemplate>
+                        </DataGridTemplateColumn.CellTemplate>
+                    </DataGridTemplateColumn>
+                    <DataGridTextColumn Header="命中" Width="65" Binding="{Binding Frequency}" ElementStyle="{StaticResource Cell}"/>
+                    <DataGridTemplateColumn Header="最大影响" Width="1.2*" MinWidth="163">
+                        <DataGridTemplateColumn.CellTemplate>
+                            <DataTemplate>
+                                <StackPanel VerticalAlignment="Center">
+                                    <TextBlock Text="{Binding Impact}" FontWeight="SemiBold" Style="{StaticResource Cell}"/>
+                                    <TextBlock Text="{Binding Detail}" Style="{StaticResource Cell}" Foreground="{StaticResource TextSecondary}" FontSize="12"/>
+                                </StackPanel>
+                            </DataTemplate>
+                        </DataGridTemplateColumn.CellTemplate>
+                    </DataGridTemplateColumn>
+                    <DataGridTextColumn Header="对应轮次" Width="89" Binding="{Binding Round}" ElementStyle="{StaticResource Cell}"/>
+                    <DataGridTemplateColumn Header="明细" Width="90">
+                        <DataGridTemplateColumn.CellTemplate>
+                            <DataTemplate>
+                                <Button Content="查看轮次" Padding="6,3" MinHeight="28" Margin="4,0"
+                                        VerticalAlignment="Center" AutomationProperties.HelpText="{Binding Title}"
+                                        Command="{Binding DataContext.InspectCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}"
+                                        CommandParameter="{Binding}"/>
+                            </DataTemplate>
+                        </DataGridTemplateColumn.CellTemplate>
+                    </DataGridTemplateColumn>
+                </DataGrid.Columns>
+            </DataGrid>
+            <TextBlock IsHitTestVisible="False" Text="当前筛选范围内没有可确认的异常，请结合上方核对范围判断。"
+                       Foreground="{StaticResource TextSecondary}" HorizontalAlignment="Center" VerticalAlignment="Center" TextWrapping="Wrap">
+                <TextBlock.Style>
+                    <Style TargetType="TextBlock">
+                        <Setter Property="Visibility" Value="Collapsed"/>
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding Items.Count}" Value="0"><Setter Property="Visibility" Value="Visible"/></DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </TextBlock.Style>
+            </TextBlock>
+        </Grid>
+    </DockPanel>
+</UserControl>

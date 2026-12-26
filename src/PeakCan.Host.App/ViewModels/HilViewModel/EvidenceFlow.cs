@@ -10,6 +10,21 @@ public sealed partial class HilViewModel
 {
     [ObservableProperty] private bool _includeFrameData;
     [ObservableProperty] private string _evidenceStatus = "";
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(IsTimingOpen))]
+    private HilTimingReviewViewModel? _timing;
+    public bool IsTimingOpen => Timing is not null;
+
+    [RelayCommand]
+    private void CloseTiming() => Timing = null;
+
+    partial void OnTimingChanged(HilTimingReviewViewModel? oldValue, HilTimingReviewViewModel? newValue)
+    {
+        oldValue?.Cancel();
+        EvidenceStatus = "";
+        RefreshEvidenceCommands();
+        ShowTrendsCommand.NotifyCanExecuteChanged();
+        ShowRegressionCommand.NotifyCanExecuteChanged();
+    }
 
     private void RefreshEvidenceCommands()
     {
@@ -52,16 +67,17 @@ public sealed partial class HilViewModel
     [RelayCommand(CanExecute = nameof(CanOpenHistoryTool))]
     private async Task OpenEvidenceAsync(CancellationToken ct)
     {
-        if (!CanOpenHistoryTool()) return;
+        if (!CanOpenHistoryTool() || Stability.IsInspecting || Stability.IsDiagnosisVisible) return;
         try
         {
             var path = _fileDialog.ShowOpenDialog(HilEvidenceFile.Filter);
             if (string.IsNullOrWhiteSpace(path) || ct.IsCancellationRequested) return;
             EvidenceStatus = "正在校验证据包…";
-            var document = await HilEvidenceFile.ReadAsync(path, ct);
+            var document = await HilEvidenceFile.ReadPackageAsync(path, ct);
             // 校验期间可能已开始新的运行或切换到本地复盘，不能覆盖新的界面。
-            if (ct.IsCancellationRequested || !CanOpenHistoryTool()) return;
-            Review = new HilFailureReviewViewModel(document);
+            if (ct.IsCancellationRequested || !CanOpenHistoryTool() || Stability.IsInspecting || Stability.IsDiagnosisVisible) return;
+            if (document is HilTimingDocument timing) Timing = new HilTimingReviewViewModel(timing);
+            else if (document is HilEvidenceDocument failure) Review = new HilFailureReviewViewModel(failure);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         catch (Exception ex)

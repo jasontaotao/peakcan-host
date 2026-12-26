@@ -42,6 +42,8 @@ public sealed partial class HilViewModel
             CloseTrends();
             CloseRegression();
             Stability.CloseRounds();
+            Stability.CloseDiagnosis();
+            CloseTiming();
             EvidenceStatus = "";
             Review = null;
         }
@@ -104,7 +106,11 @@ public sealed partial class HilViewModel
             ct.ThrowIfCancellationRequested();
             if (CanOpenHistoryTool() && ReferenceEquals(Stability.Rounds, panel) &&
                 point == panel.Selected && prior == panel.Reference)
-                panel.Timing = new(panel.Row.Title, panel.Location, analysis, panel.Policy, TraceNavigator);
+            {
+                var timing = new HilTimingReviewViewModel(panel.Row.Title, panel.Location, analysis, panel.Policy, TraceNavigator, _fileDialog);
+                panel.FocusMessage(timing);
+                panel.Timing = timing;
+            }
             return;
         }
 

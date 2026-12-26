@@ -73,7 +73,7 @@ public sealed partial class HilStabilityViewModel : ObservableObject, IDisposabl
     [ObservableProperty] private string _feedback = "";
     [ObservableProperty] private bool _isBusy;
     [ObservableProperty] private IReadOnlyList<HilStabilityRowViewModel> _rows = [];
-    [ObservableProperty, NotifyPropertyChangedFor(nameof(IsInspecting))]
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(IsInspecting)), NotifyPropertyChangedFor(nameof(IsDiagnosisVisible))]
     private HilStabilityRoundsViewModel? _rounds;
     public bool IsInspecting => Rounds is not null;
     public bool HasBaseline => _analysis?.Baseline is not null;
@@ -96,6 +96,7 @@ public sealed partial class HilStabilityViewModel : ObservableObject, IDisposabl
         SaveCommand.NotifyCanExecuteChanged();
         ClearCommand.NotifyCanExecuteChanged();
         InspectCommand.NotifyCanExecuteChanged();
+        DiagnoseCommand.NotifyCanExecuteChanged();
     }
 
     [RelayCommand(CanExecute = nameof(HasTarget))]
@@ -113,6 +114,7 @@ public sealed partial class HilStabilityViewModel : ObservableObject, IDisposabl
 
     internal void Reset()
     {
+        CloseDiagnosis();
         CloseRounds();
         _analysis = null;
         Rows = [];
@@ -124,6 +126,7 @@ public sealed partial class HilStabilityViewModel : ObservableObject, IDisposabl
 
     internal void Display(HilStabilityResult result)
     {
+        CloseDiagnosis();
         CloseRounds();
         _analysis = result;
         var target = result.Target;
@@ -195,6 +198,7 @@ public sealed partial class HilStabilityViewModel : ObservableObject, IDisposabl
     {
         if (_disposed) return;
         _disposed = true;
+        CloseDiagnosis();
         CloseRounds();
         _lifetime.Cancel();
         _lifetime.Dispose();

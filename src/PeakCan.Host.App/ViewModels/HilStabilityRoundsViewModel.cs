@@ -60,6 +60,8 @@ public sealed partial class HilStabilityRoundsViewModel : ObservableObject
     private readonly Func<HilStabilityRoundsViewModel, CancellationToken, Task> _review;
     private readonly HilStabilityRoundViewModel[] _issues;
     private readonly bool _changedInputs;
+    private readonly HilDiagnosisItem? _diagnosis;
+    public string BackLabel => _diagnosis is null ? "返回稳定性" : "返回批量诊断";
     public HilStabilityRowViewModel Row { get; }
     internal HilRegressionPolicy Policy { get; }
     public string ReviewLabel => Selected?.IsTimedStep == true ? "分析耗时" : "复盘失败";
@@ -73,8 +75,10 @@ public sealed partial class HilStabilityRoundsViewModel : ObservableObject
     [ObservableProperty] private string _hint = "";
 
     internal HilStabilityRoundsViewModel(HilStabilityResult analysis, HilStabilityRowViewModel row,
-        IReadOnlyList<HilRunHistoryDto> history, Func<HilStabilityRoundsViewModel, CancellationToken, Task> review)
+        IReadOnlyList<HilRunHistoryDto> history, Func<HilStabilityRoundsViewModel, CancellationToken, Task> review,
+        HilDiagnosisItem? diagnosis = null)
     {
+        _diagnosis = diagnosis;
         Row = row;
         Policy = analysis.Policy;
         Location = row.Location + (analysis.Target.Version.Length > 0 ? $"  ·  本批 {analysis.Target.Version}" : "") +
@@ -84,12 +88,28 @@ public sealed partial class HilStabilityRoundsViewModel : ObservableObject
         Points = analysis.Inspect(row.Data).Select(p => new HilStabilityRoundViewModel(p, analysis.Target.Scope, history)).ToArray();
         if (Points.Max(p => p.Elapsed) is > 0 and { } max)
             foreach (var point in Points) point.RelativeDuration = (point.Elapsed ?? 0) / (double)max;
-        _issues = Points.Where(p => p.IsIssue).ToArray();
-        Selected = _issues.FirstOrDefault(p => !p.Point.IsBaseline && p.IsFailure)
+        _issues = Points.Where(p => diagnosis is null ? p.IsIssue : Hit(p) is not null).ToArray();
+        Selected = _issues.FirstOrDefault(p => p.Number == diagnosis?.WorstRound)
+            ?? _issues.FirstOrDefault(p => !p.Point.IsBaseline && p.IsFailure)
             ?? _issues.FirstOrDefault(p => p.Point.Slower) ?? _issues.FirstOrDefault() ?? Points[0];
     }
 
-    public string Summary => $"{Row.Status} · {Row.Reason}" +
+    private HilBatchHit? Hit(HilStabilityRoundViewModel? point) => point is null || point.Point.IsBaseline
+        ? null : _diagnosis?.Data.Hits.FirstOrDefault(hit => hit.Round == point.Number);
+
+    internal void FocusMessage(HilTimingReviewViewModel review)
+    {
+        if (_diagnosis?.Data.Message is not { } key || Hit(Selected) is not { } hit || Reference is null ||
+            Reference.Number != hit.Reference || Reference.Point.IsBaseline != hit.IsBaseline) return;
+        if (review.Messages.FirstOrDefault(m => m.Data.Key == key) is { } message)
+        {
+            review.SelectedMessage = message;
+            if (review.PeakCommand.CanExecute(null)) review.PeakCommand.Execute(null);
+        }
+    }
+
+    public string Summary => (_diagnosis is null ? "" : $"{_diagnosis.Category} · {_diagnosis.Detail} · ") +
+        $"{Row.Status} · {Row.Reason}" +
         (Row.Reference is { } ms ? $" · 基线 P50 {ms} ms" : "") +
         (Row.Data.SlowerRuns.HasValue ? $" · 本批超阈 {Row.Slower}" : "") +
         (_changedInputs ? " · 输入指纹不同，不能跨批对照" : "");
@@ -102,7 +122,9 @@ public sealed partial class HilStabilityRoundsViewModel : ObservableObject
         // 同批按轮号倒序。查看超阈轮时优先使用未超阈的完整通过轮。
         References = value is null ? [] : Points.Where(value.CanCompareTo)
             .OrderBy(p => p.Point.Slower).ThenBy(p => p.Point.IsBaseline).ThenByDescending(p => p.Number).ToArray();
-        Reference = References.FirstOrDefault();
+        Reference = Hit(value) is { Reference: > 0 } hit
+            ? References.FirstOrDefault(r => r.Number == hit.Reference && r.Point.IsBaseline == hit.IsBaseline)
+            : References.FirstOrDefault();
         UpdateDetail();
         ReviewCommand.NotifyCanExecuteChanged();
         PreviousIssueCommand.NotifyCanExecuteChanged();
@@ -164,7 +186,7 @@ public sealed partial class HilStabilityRoundsViewModel : ObservableObject
     {
         if (!CanMove()) return;
         var points = direction > 0 ? Points : Points.Reverse();
-        Selected = points.SkipWhile(p => p != Selected).Skip(1).FirstOrDefault(p => p.IsIssue)
+        Selected = points.SkipWhile(p => p != Selected).Skip(1).FirstOrDefault(p => _issues.Contains(p))
             ?? (direction > 0 ? _issues[0] : _issues[^1]);
     }
 

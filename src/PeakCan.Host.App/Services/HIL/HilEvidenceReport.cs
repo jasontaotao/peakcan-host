@@ -5,7 +5,7 @@ using System.Text;
 namespace PeakCan.Host.App.Services.HilHistory;
 
 /// <summary>静态分享页只依赖证据快照，不引用运行目录、外部样式、脚本或网络资源。</summary>
-internal static class HilEvidenceReport
+internal static partial class HilEvidenceReport
 {
     private const string Header = """
         <!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
@@ -103,35 +103,40 @@ internal static class HilEvidenceReport
             .Append(result.MaxDelta is { } max ? $"最大绝对差 {max:G6}　·　超差 {result.Differences.Count} 处" : "没有重叠的有效样本")
             .Append("</p><strong>失败</strong>　<b>通过</b>　阴影表示超差区间，横轴为相对选中帧的时间（ms）。");
         AppendPlot(html, result);
+        AppendIntervals(html, result, wave.Focus, "失败", "通过");
+        html.Append("</section>");
+    }
+
+    private static void AppendIntervals(StringBuilder html, HilWaveResult result, int focus, string current, string reference)
+    {
         if (result.Differences.Count > 0)
         {
-            html.Append("<div><table><tr><th>#</th><th>起止 (ms)</th><th>失败起点值</th><th>通过起点值</th><th>峰值差</th></tr>");
+            html.Append(CultureInfo.InvariantCulture, $"<div><table><tr><th>#</th><th>起止 (ms)</th><th>{current}起点值</th><th>{reference}起点值</th><th>峰值差</th></tr>");
             for (var i = 0; i < result.Differences.Count; i++)
             {
-                if (i >= 100 && i != wave.Focus) continue;
+                if (i >= 100 && i != focus) continue;
                 var d = result.Differences[i];
-                html.Append(wave.Focus == i ? "<tr class=on>" : "<tr>")
+                html.Append(focus == i ? "<tr class=on>" : "<tr>")
                     .Append(CultureInfo.InvariantCulture, $"<td>{i + 1}</td><td>{Ms(d.StartUs)} 至 {Ms(d.EndUs)}</td>")
                     .Append(CultureInfo.InvariantCulture, $"<td>{result.Failed.ValueAt(d.StartUs):G6}</td><td>{result.Passed.ValueAt(d.StartUs):G6}</td><td>{d.Peak:G6}</td></tr>");
             }
             html.Append("</table></div>");
             if (result.Differences.Count > 100) html.Append("<p>表格只列前 100 处和当前选中项。导入 ZIP 可逐项查看。</p>");
         }
-        html.Append("</section>");
     }
 
-    private static void AppendPlot(StringBuilder html, HilWaveResult result)
+    private static void AppendPlot(StringBuilder html, HilWaveResult result, bool fromStart = false)
     {
         var a = result.Failed;
         var b = result.Passed;
-        var left = Math.Min(a.First, b.First);
+        var left = fromStart ? 0L : Math.Min(a.First, b.First);
         var right = Math.Max(a.Last, b.Last);
         var values = a.Points.Concat(b.Points).Select(p => p.Value).Where(double.IsFinite);
         var low = values.Min();
         var high = values.Max();
         int X(long us) => 70 + (int)Math.Round(800d * (us - left) / Math.Max(1L, right - left));
         int Y(double value) => high == low ? 98 : 174 - (int)Math.Round(152 * ((value - low) / (high - low)));
-        html.Append("<svg viewBox='0 0 940 218' role='img' aria-label='失败与通过的信号波形'>")
+        html.Append("<svg viewBox='0 0 940 218' role='img' aria-label='两轮信号波形对比'>")
             .Append("<rect x='70' y='14' width='800' height='168' fill='#f3f6f9'/>");
         var end = -1;
         foreach (var d in result.Differences)
