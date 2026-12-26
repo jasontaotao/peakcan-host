@@ -341,6 +341,11 @@ public sealed class UdsViewStructuralTests
         doc.Descendants(P + "StackPanel")
             .Select(s => (string?)s.Attribute("Visibility"))
             .Should().Contain("{Binding Flash.IsSelectedRawBinaryDriver, Converter={StaticResource BooleanToVisibilityConverter}}");
+
+        doc.Descendants(P + "TextBlock")
+            .Select(t => (string?)t.Attribute("Text"))
+            .Should().Contain("{Binding Flash.RunPlanSummaryText}")
+            .And.Contain("{Binding Flash.RunPlanDetailText}");
     }
 
     /// <summary>
