@@ -1,0 +1,102 @@
+using System.IO;
+using FluentAssertions;
+using Microsoft.Extensions.Logging.Abstractions;
+using PeakCan.Host.App.ViewModels.Uds.FlashPipeline;
+using PeakCan.Host.Core.Uds.FlashPipeline;
+using Xunit;
+
+namespace PeakCan.Host.App.Tests.ViewModels.Uds.FlashPipeline;
+
+public sealed class FlashSourceConsistencyTests
+{
+    [Fact]
+    public void Fingerprint_Changes_When_Source_Bytes_Change()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"flashfingerprint_{Guid.NewGuid():N}.bin");
+        File.WriteAllBytes(path, [1, 2, 3]);
+        try
+        {
+            var first = SourceFileFingerprint.TryCapture(path);
+            File.WriteAllBytes(path, [1, 2, 4]);
+            var second = SourceFileFingerprint.TryCapture(path);
+
+            first.Should().NotBeNull();
+            second.Should().NotBeNull();
+            first!.Matches(second).Should().BeFalse();
+            first.ShortHash.Should().HaveLength(12);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void FirmwareInventory_Marks_Source_As_Changed()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"flashinventory_{Guid.NewGuid():N}.bin");
+        File.WriteAllBytes(path, [1, 2, 3]);
+        try
+        {
+            var file = FirmwareFileParser.ParseRawBinary(path);
+            new FirmwareInventoryItem(file).IsSourceStale.Should().BeFalse();
+
+            File.WriteAllBytes(path, [1, 2, 4]);
+            var refreshed = new FirmwareInventoryItem(file);
+
+            refreshed.IsSourceStale.Should().BeTrue();
+            refreshed.StatusText.Should().Contain("变更");
+            refreshed.MetadataText.Should().Contain("SHA-256");
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void CheckConfiguration_Reports_Changed_Profile_Source()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"flashpreflight_{Guid.NewGuid():N}.bin");
+        File.WriteAllBytes(path, [1, 2, 3]);
+        try
+        {
+            var vm = new FlashPanelViewModel(
+                new NoopFactory(),
+                NullLogger<FlashPanelViewModel>.Instance)
+            {
+                CurrentProfile = FlashProfile.CreateDefault(),
+            };
+            foreach (var step in vm.CurrentProfile.Steps.Where(step =>
+                         step.Kind is not (FlashStepKind.SecurityAccess or FlashStepKind.DownloadTransfer)))
+                step.IsEnabled = false;
+            vm.CurrentProfile.Steps.Single(step => step.Kind == FlashStepKind.SecurityAccess)
+                .SecurityAccess!.ManualKeyHex = "AABBCCDD";
+            var firmware = FirmwareFileParser.ParseRawBinary(path);
+            vm.CurrentProfile.FirmwareFiles.Add(firmware);
+            vm.CurrentProfile.Steps.Single(step => step.Kind == FlashStepKind.DownloadTransfer)
+                .Download!.SegmentIndex = 0;
+
+            vm.CheckConfigurationCommand.Execute(null);
+            vm.PreflightIssues.Should().NotContain(issue => issue.Message.Contains("已变更"));
+
+            File.WriteAllBytes(path, [1, 2, 4]);
+            vm.CheckConfigurationCommand.Execute(null);
+
+            vm.PreflightIssues.Should().Contain(issue =>
+                issue.Severity == PreflightSeverity.Warning && issue.Message.Contains("已变更"));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    private sealed class NoopFactory : ISecondaryFlashStackFactory
+    {
+        public ISecondaryFlashStack Build(
+            FlashStepSnapshot securityStep,
+            PeakCan.HIL.Core.Uds.IsoTp.CanIdConfig programmingCanId)
+            => throw new InvalidOperationException("The consistency test must not build a stack.");
+    }
+}
