@@ -3391,9 +3391,9 @@ public sealed class AppShellDockShellTests
                 Pump();
                 var view = shell.DockHost!.GetView("script")
                     .Should().BeOfType<ScriptView>().Which;
-                // 等首次页面导航完成再记录基线；否则会测到“初次加载尚未完成”
-                // 而不是“移动导致重新导航”。
-                WaitUntil(() => view.NavigationCountForTest > 0, 10_000);
+                // 计数在发起导航前已递增。等到页面加载成功，才能检查浮动是否重建了编辑器。
+                WaitUntil(() => view.NavigationCountForTest > 0 &&
+                    view.DataContext is ScriptViewModel { IsEditorReady: true }, 10_000);
                 var navigations = view.NavigationCountForTest;
 
                 shell.DockHost.Detach("script");

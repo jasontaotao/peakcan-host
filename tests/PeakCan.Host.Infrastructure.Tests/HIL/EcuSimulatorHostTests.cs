@@ -9,6 +9,8 @@ using Xunit;
 
 namespace PeakCan.Host.Infrastructure.Tests.HIL;
 
+// InstanceCount 是进程级计数，检查创建和释放时需要隔离其他测试的虚拟 ECU。
+[Collection(HILIntegrationCollection.Name)]
 public class EcuSimulatorHostTests
 {
     private static CanIdConfig CreateEcuCanIds() => new()
