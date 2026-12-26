@@ -34,17 +34,21 @@ public sealed class FlashSourceConsistencyTests
     }
 
     [Fact]
-    public void Fingerprint_Reuses_Load_Snapshot_When_Source_Metadata_Is_Unchanged()
+    public void Fingerprint_Detects_Content_Change_When_Metadata_Is_Unchanged()
     {
         var path = Path.Combine(Path.GetTempPath(), $"flashfingerprint_cache_{Guid.NewGuid():N}.bin");
         File.WriteAllBytes(path, [1, 2, 3]);
         try
         {
             var first = SourceFileFingerprint.TryCapture(path);
-            var reused = SourceFileFingerprint.TryCapture(path, first);
+            var originalWriteTime = File.GetLastWriteTimeUtc(path);
+            File.WriteAllBytes(path, [1, 2, 4]);
+            File.SetLastWriteTimeUtc(path, originalWriteTime);
+            var second = SourceFileFingerprint.TryCapture(path);
 
             first.Should().NotBeNull();
-            reused.Should().BeSameAs(first);
+            second.Should().NotBeNull();
+            first!.Matches(second).Should().BeFalse();
         }
         finally
         {
@@ -181,6 +185,101 @@ public sealed class FlashSourceConsistencyTests
         finally
         {
             File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void ReloadAllFirmwareFilesCommand_Reparses_All_And_Preserves_Order()
+    {
+        var firstPath = Path.Combine(Path.GetTempPath(), $"flashreload_all_a_{Guid.NewGuid():N}.bin");
+        var secondPath = Path.Combine(Path.GetTempPath(), $"flashreload_all_b_{Guid.NewGuid():N}.bin");
+        File.WriteAllBytes(firstPath, [1, 2]);
+        File.WriteAllBytes(secondPath, [3, 4]);
+        try
+        {
+            var vm = new FlashPanelViewModel(
+                new NoopFactory(),
+                NullLogger<FlashPanelViewModel>.Instance)
+            {
+                CurrentProfile = FlashProfile.CreateDefault(),
+            };
+            var firstParsed = FirmwareFileParser.ParseRawBinary(firstPath);
+            var first = firstParsed with
+            {
+                Segments = new[]
+                {
+                    firstParsed.Segments[0] with { StartAddress = 0x1000 },
+                },
+            };
+            var secondParsed = FirmwareFileParser.ParseRawBinary(secondPath);
+            var second = secondParsed with
+            {
+                Segments = new[]
+                {
+                    secondParsed.Segments[0] with { StartAddress = 0x2000 },
+                },
+            };
+            vm.CurrentProfile.FirmwareFiles.Add(first);
+            vm.CurrentProfile.FirmwareFiles.Add(second);
+            vm.SelectedFirmwareFile = second;
+
+            File.WriteAllBytes(firstPath, [1, 2, 5]);
+            File.WriteAllBytes(secondPath, [3, 4, 6]);
+            vm.ReloadAllFirmwareFilesCommand.CanExecute(null).Should().BeTrue();
+            vm.ReloadAllFirmwareFilesCommand.Execute(null);
+
+            var files = vm.CurrentProfile.FirmwareFiles;
+            files.Should().HaveCount(2);
+            files[0].Path.Should().Be(firstPath);
+            files[0].Segments[0].StartAddress.Should().Be(0x1000);
+            files[0].Segments[0].Data.Should().Equal(1, 2, 5);
+            files[1].Path.Should().Be(secondPath);
+            files[1].Segments[0].StartAddress.Should().Be(0x2000);
+            files[1].Segments[0].Data.Should().Equal(3, 4, 6);
+            vm.SelectedFirmwareFile.Should().BeSameAs(files[1]);
+            vm.Status.Should().Be(FlashStatus.Idle);
+            vm.StatusMessage.Should().Contain("2/2");
+        }
+        finally
+        {
+            File.Delete(firstPath);
+            File.Delete(secondPath);
+        }
+    }
+
+    [Fact]
+    public void ReloadAllFirmwareFilesCommand_Keeps_Old_Snapshot_When_One_File_Fails()
+    {
+        var validPath = Path.Combine(Path.GetTempPath(), $"flashreload_partial_a_{Guid.NewGuid():N}.bin");
+        var missingPath = Path.Combine(Path.GetTempPath(), $"flashreload_partial_b_{Guid.NewGuid():N}.bin");
+        File.WriteAllBytes(validPath, [1, 2]);
+        File.WriteAllBytes(missingPath, [3, 4]);
+        try
+        {
+            var vm = new FlashPanelViewModel(
+                new NoopFactory(),
+                NullLogger<FlashPanelViewModel>.Instance)
+            {
+                CurrentProfile = FlashProfile.CreateDefault(),
+            };
+            var valid = FirmwareFileParser.ParseRawBinary(validPath);
+            var missing = FirmwareFileParser.ParseRawBinary(missingPath);
+            vm.CurrentProfile.FirmwareFiles.Add(valid);
+            vm.CurrentProfile.FirmwareFiles.Add(missing);
+            File.WriteAllBytes(validPath, [1, 2, 5]);
+            File.Delete(missingPath);
+
+            vm.ReloadAllFirmwareFilesCommand.Execute(null);
+
+            vm.CurrentProfile.FirmwareFiles[0].Segments[0].Data.Should().Equal(1, 2, 5);
+            vm.CurrentProfile.FirmwareFiles[1].Should().BeSameAs(missing);
+            vm.Status.Should().Be(FlashStatus.Idle);
+            vm.StatusMessage.Should().Contain("1/2").And.Contain("1 个失败");
+        }
+        finally
+        {
+            File.Delete(validPath);
+            File.Delete(missingPath);
         }
     }
 
