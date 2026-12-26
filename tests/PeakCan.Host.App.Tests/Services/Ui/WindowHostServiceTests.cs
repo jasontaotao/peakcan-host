@@ -161,6 +161,64 @@ public sealed class WindowHostServiceTests : IDisposable
     }
 
     [Fact]
+    public void Open_ShowsAndActivates_TheWindowInOneOperation()
+    {
+        RunSta(() =>
+        {
+            var host = new WindowHostService();
+
+            var win = host.Open(WindowKey.MultiFrame, () => new Window());
+
+            win.IsVisible.Should().BeTrue();
+            host.OpenWindows.Single().State.Should().Be(WindowEntryState.Active);
+            win.Close();
+        });
+    }
+
+    [Fact]
+    public void Activate_AfterClose_ReopensUsingTheLastFactory()
+    {
+        RunSta(() =>
+        {
+            var host = new WindowHostService();
+            var factoryCalls = 0;
+            var first = host.Open(WindowKey.MultiFrame, () =>
+            {
+                factoryCalls++;
+                return new Window();
+            });
+
+            first.Close();
+            host.KnownWindows.Single().State.Should().Be(WindowEntryState.Closed);
+
+            host.KnownWindows.Single().ActivateCommand.Execute(null);
+
+            factoryCalls.Should().Be(2);
+            host.OpenWindows.Should().ContainSingle();
+            host.OpenWindows[0].State.Should().Be(WindowEntryState.Active);
+            host.GetCachedForTest(WindowKey.MultiFrame).Should().NotBeSameAs(first);
+            host.GetCachedForTest(WindowKey.MultiFrame)!.Close();
+        });
+    }
+
+    [Fact]
+    public void CloseCommand_ClosesTheCachedWindow()
+    {
+        RunSta(() =>
+        {
+            var host = new WindowHostService();
+            var win = host.Open(WindowKey.MultiFrame, () => new Window());
+            var entry = host.OpenWindows.Single();
+
+            entry.CloseCommand.Execute(null);
+
+            win.IsVisible.Should().BeFalse();
+            host.OpenWindows.Should().BeEmpty();
+            entry.State.Should().Be(WindowEntryState.Closed);
+        });
+    }
+
+    [Fact]
     public void SetActive_UpdatesEntryIsActive()
     {
         RunSta(() =>

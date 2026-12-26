@@ -82,6 +82,16 @@ public sealed class WindowStateStoreTests : IDisposable
     }
 
     [Fact]
+    public void IsPersisted_DeclaresTheGlobalWindowBoundary()
+    {
+        var store = NewStore(NewPath());
+
+        store.IsPersisted(WindowKey.AppShell).Should().BeTrue();
+        store.IsPersisted(WindowKey.MultiFrame).Should().BeFalse();
+        store.IsPersisted(WindowKey.BenchPanel).Should().BeFalse();
+    }
+
+    [Fact]
     public async Task Load_WhenFileMissing_LeavesStoreEmpty()
     {
         // Arrange / Act
