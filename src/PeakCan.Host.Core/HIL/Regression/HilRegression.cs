@@ -1,58 +1,60 @@
 using System.Globalization;
-using System.IO;
 using PeakCan.HIL.Core.HIL;
-using static PeakCan.Host.App.Services.HilHistory.HilEvidenceSession;
+using static PeakCan.Host.Core.HIL.Regression.HilReportText;
 
-namespace PeakCan.Host.App.Services.HilHistory;
+namespace PeakCan.Host.Core.HIL.Regression;
+
+internal readonly record struct HilStepPosition(int Index, string? Path, int? Iteration, TestCaseStepKind Kind,
+    string? Label, string? Channel, string? Port)
+{
+    internal bool IsContainerOf(HilStepPosition next) =>
+        Kind is TestCaseStepKind.If or TestCaseStepKind.Repeat or TestCaseStepKind.Loop
+        && next.Index == Index && next.Path is { } path &&
+        path.StartsWith((Path ?? Index.ToString(CultureInfo.InvariantCulture)) + ".", StringComparison.Ordinal);
+}
 
 // 基线只保留可用于对照的标量，不复制日志、报文、文件路径或运行请求。
 internal sealed record HilRegressionStep(HilStepPosition Position, string? Expected, string? Actual,
     StepStatus Status, int ElapsedMs)
 {
-    internal static HilRegressionStep From(HilReviewStep step)
+    internal HilRegressionStep Sanitize()
     {
-        var sensitive = step.Kind == TestCaseStepKind.SecurityAccess;
-        return new(new(step.Index, Safe(step.Path), step.Iteration, step.Kind, Safe(step.Label),
-                Safe(step.Channel), Safe(step.Port)),
-            sensitive ? Hidden : Safe(step.Expected), sensitive ? Hidden : Safe(step.Actual),
-            step.Status, step.ElapsedMs);
+        var p = Position;
+        var sensitive = p.Kind == TestCaseStepKind.SecurityAccess;
+        return this with
+        {
+            Position = p with { Path = Safe(p.Path), Label = Safe(p.Label), Channel = Safe(p.Channel), Port = Safe(p.Port) },
+            Expected = sensitive ? Hidden : Safe(Expected),
+            Actual = sensitive ? Hidden : Safe(Actual)
+        };
     }
 
     internal bool IsRedacted => Expected == Hidden || Position is { Path: Hidden } or { Label: Hidden }
         or { Channel: Hidden } or { Port: Hidden };
 }
 
-internal sealed record HilRegressionCase(string Id, string Name, bool Passed, HilRegressionStep[] Steps);
+internal sealed record HilRegressionCase(string Id, string Name, bool Passed, HilRegressionStep[] Steps)
+{
+    internal static HilRegressionCase Capture(string id, string name, bool passed, HilRegressionStep[] steps)
+    {
+        var leaves = steps.Where((step, i) => step.Status != StepStatus.Comment &&
+            (i + 1 == steps.Length || !step.Position.IsContainerOf(steps[i + 1].Position)));
+        return new(Safe(id) ?? "", Safe(name) ?? "", passed, leaves.Select(step => step.Sanitize()).ToArray());
+    }
+}
 
 internal sealed record HilRegressionSnapshot(Guid Id, DateTime CompletedUtc, string Version, string Fingerprint,
     int ElapsedMs, HilRegressionCase[] Cases)
 {
-    internal static bool Eligible(HilRunHistoryDto run) => run.DetailId is not null && !run.Cancelled &&
-        run.ErrorMessage is null && !string.IsNullOrWhiteSpace(run.SuitePath) && !string.IsNullOrWhiteSpace(run.Mode) &&
-        run.TotalCases > 0 && run.SkippedCases == 0 && run.TotalCases == run.PassedCases + run.FailedCases;
-
-    internal static HilRegressionSnapshot Capture(HilRunHistoryDto run, HilRunDetail? detail, string version)
-    {
-        if (!Eligible(run) || detail is null || run.DetailId != detail.Id || detail.Inputs.Issue is not null ||
-            string.IsNullOrWhiteSpace(detail.Inputs.Fingerprint) || detail.Cases.Length != run.TotalCases ||
-            detail.Cases.Count(c => c.Passed) != run.PassedCases)
-            throw new InvalidDataException("运行未完成、步骤明细缺失或输入指纹不可用，请重选运行。");
-        var cases = detail.Cases.Select(c => new HilRegressionCase(Safe(c.Id) ?? "", Safe(c.Name) ?? "", c.Passed,
-            c.Steps.Where((step, i) => step.Status != StepStatus.Comment && !c.IsContainerSummary(i))
-                .Select(HilRegressionStep.From).ToArray())).ToArray();
-        var snapshot = new HilRegressionSnapshot(detail.Id, run.CompletedAtUtc, Safe(version.Trim())!,
-            detail.Inputs.Fingerprint, run.ElapsedMs, cases);
-        snapshot.Validate();
-        return snapshot;
-    }
-
     internal void Validate()
     {
-        if (Id == Guid.Empty || Version is null or { Length: > 64 } || string.IsNullOrWhiteSpace(Fingerprint) ||
-            ElapsedMs < 0 || Cases is not { Length: > 0 } || Cases.Any(c => c?.Id is null || c.Name is null ||
-                c.Steps is null || c.Steps.Any(s => s is null || !Enum.IsDefined(s.Position.Kind) ||
+        if (Id == Guid.Empty || CompletedUtc == default || Version is null or { Length: > 64 } ||
+            Version != Safe(Version) || string.IsNullOrWhiteSpace(Fingerprint) || ElapsedMs < 0 ||
+            Cases is not { Length: > 0 } || Cases.Any(c => c?.Id is null || c.Name is null ||
+                c.Id != Safe(c.Id) || c.Name != Safe(c.Name) || c.Steps is null ||
+                c.Steps.Any(s => s is null || !Enum.IsDefined(s.Position.Kind) ||
                     !Enum.IsDefined(s.Status) || s.Status == StepStatus.Comment || s.ElapsedMs < 0 ||
-                    c.Passed && s.Status == StepStatus.Failed)))
+                    c.Passed && s.Status == StepStatus.Failed || s != s.Sanitize())))
             throw new InvalidDataException("基线或运行数据无效。");
     }
 }
@@ -62,7 +64,7 @@ internal enum HilRegressionKind { NewFailure, Slower, StillFailing, Fixed, Chang
 public sealed class HilRegressionRow
 {
     internal HilRegressionRow(HilRegressionKind kind, string title, string location, string before,
-        string after, int? delta, string reason)
+        string after, int? delta, string reason, string caseId, HilStepPosition? position = null)
     {
         Kind = kind;
         Title = title;
@@ -71,8 +73,14 @@ public sealed class HilRegressionRow
         After = after;
         DeltaMs = delta;
         Reason = reason;
+        CaseId = caseId;
+        Position = position;
     }
 
+    internal string CaseId { get; }
+    internal HilStepPosition? Position { get; }
+    internal HilRegressionStep? BaselineStep { get; init; }
+    internal HilRegressionStep? TargetStep { get; init; }
     internal HilRegressionKind Kind { get; }
     public string Status => Kind switch
     {
@@ -97,10 +105,9 @@ internal sealed record HilRegressionResult(HilRegressionSnapshot Baseline, HilRe
     int MinimumMs, int MinimumPercent, HilRegressionRow[] Rows)
 {
     internal bool ChangedInputs => Baseline.Fingerprint != Target.Fingerprint;
-    internal string Summary => $"新增失败 {Count(HilRegressionKind.NewFailure)}　已修复 {Count(HilRegressionKind.Fixed)}" +
-        $"　持续失败 {Count(HilRegressionKind.StillFailing)}　性能退化 {Count(HilRegressionKind.Slower)}" +
-        $"　待核对 {Count(HilRegressionKind.Changed) + Count(HilRegressionKind.Unmatched)}";
-    private int Count(HilRegressionKind kind) => Rows.Count(r => r.Kind == kind);
+    internal HilRegressionSummary Counts { get; } = HilRegressionSummary.From(Rows);
+    internal string Summary => $"新增失败 {Counts.NewFailures}　已修复 {Counts.Fixed}" +
+        $"　持续失败 {Counts.StillFailing}　性能退化 {Counts.Slower}　待核对 {Counts.Review}";
 
     internal static HilRegressionResult Compare(HilRegressionSnapshot baseline, HilRegressionSnapshot target,
         int minimumMs, int minimumPercent, CancellationToken ct)
@@ -119,13 +126,13 @@ internal sealed record HilRegressionResult(HilRegressionSnapshot Baseline, HilRe
             var name = (b ?? a!).Name;
             if (string.IsNullOrWhiteSpace(id) || id == Hidden || left[id].Skip(1).Any() || right[id].Skip(1).Any())
             {
-                rows.Add(new(HilRegressionKind.Unmatched, name, id, "—", "—", null, "用例 ID 缺失、隐藏或重复"));
+                rows.Add(new(HilRegressionKind.Unmatched, name, id, "—", "—", null, "用例 ID 缺失、隐藏或重复", id));
                 continue;
             }
             if (a is null || b is null)
             {
                 rows.Add(new(HilRegressionKind.Unmatched, name, id, CaseStatus(a), CaseStatus(b), null,
-                    a is null ? "仅目标运行包含此用例" : "仅基线包含此用例"));
+                    a is null ? "仅目标运行包含此用例" : "仅基线包含此用例", id));
                 continue;
             }
             var caseFailureA = !a.Passed && !a.Steps.Any(s => s.Status == StepStatus.Failed);
@@ -136,7 +143,7 @@ internal sealed record HilRegressionResult(HilRegressionSnapshot Baseline, HilRe
                 var kind = caseFailureA && caseFailureB ? HilRegressionKind.StillFailing :
                     caseFailureA && Executed(b) ? HilRegressionKind.Fixed :
                     caseFailureB && Executed(a) ? HilRegressionKind.NewFailure : HilRegressionKind.Unmatched;
-                rows.Add(new(kind, name, id, CaseStatus(a), CaseStatus(b), null, "用例级结果，缺少可对照的失败步骤"));
+                rows.Add(new(kind, name, id, CaseStatus(a), CaseStatus(b), null, "用例级结果，缺少可对照的失败步骤", id));
             }
 
             var oldSteps = a.Steps.ToLookup(s => s.Position);
@@ -152,11 +159,12 @@ internal sealed record HilRegressionResult(HilRegressionSnapshot Baseline, HilRe
                     (key.Channel ?? "默认通道") + (key.Port is null ? "" : $" → {key.Port}");
                 if (oldSteps[key].Skip(1).Any() || newSteps[key].Skip(1).Any())
                 {
-                    rows.Add(new(HilRegressionKind.Unmatched, title, location, "—", "—", null, "步骤定位重复"));
+                    rows.Add(new(HilRegressionKind.Unmatched, title, location, "—", "—", null, "步骤定位重复", id, key));
                     continue;
                 }
                 var (kind, reason, delta) = Classify(x, y, minimumMs, minimumPercent);
-                rows.Add(new(kind, title, location, Describe(x), Describe(y), delta, reason));
+                rows.Add(new(kind, title, location, Describe(x), Describe(y), delta, reason, id, key)
+                    { BaselineStep = x, TargetStep = y });
             }
         }
         return new(baseline, target, minimumMs, minimumPercent, rows.OrderBy(row => row.Kind).ToArray());

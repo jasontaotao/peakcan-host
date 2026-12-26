@@ -3,6 +3,7 @@ using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using PeakCan.Host.Infrastructure.HIL;
 
 namespace PeakCan.Host.App.Services.HilHistory;
 

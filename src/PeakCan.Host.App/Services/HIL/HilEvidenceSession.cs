@@ -1,4 +1,5 @@
 using System.IO;
+using PeakCan.Host.Core.HIL.Regression;
 using PeakCan.HIL.Core.HIL;
 
 namespace PeakCan.Host.App.Services.HilHistory;
@@ -22,8 +23,8 @@ internal sealed record HilEvidenceSession(int Version, HilEvidenceRun Run, HilEv
 {
     internal const int CurrentVersion = 1;
     internal const int MaxFailures = 2000;
-    internal const int MaxText = 2048;
-    internal const string Hidden = "已隐藏";
+    internal const int MaxText = HilReportText.MaxText;
+    internal const string Hidden = HilReportText.Hidden;
 
     internal HilEvidenceDocument Review(CancellationToken ct)
     {
@@ -84,12 +85,7 @@ internal sealed record HilEvidenceSession(int Version, HilEvidenceRun Run, HilEv
         return true;
     }
 
-    // 消息可能来自测试脚本或异常。遇到路径、凭据标记时整段隐藏，避免遗漏多行值。
-    private static readonly string[] Sensitive = [@"\", ":/", "//", "password", "secret", "token", "key=",
-        "key:", "key =", "key :", "api_key", "api-key", "entropy", "authorization", "密码", "密钥", "口令", "凭据"];
-    internal static string? Safe(string? text) => text is null ? null :
-        text.Length > MaxText || text.StartsWith('/') || text.Contains(" /", StringComparison.Ordinal) || Sensitive.Any(s => text.Contains(s, StringComparison.OrdinalIgnoreCase))
-            ? Hidden : text;
+    internal static string? Safe(string? text) => HilReportText.Safe(text);
 
     internal static HilReviewSettings? SafeSettings(HilReviewSettings? settings) => settings is null ? null :
         settings with { Channels = settings.Channels.Select(c => new HilReviewBus(

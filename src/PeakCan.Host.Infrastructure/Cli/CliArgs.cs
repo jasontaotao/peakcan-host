@@ -53,7 +53,10 @@ public sealed record CliArgs(
     // M3.4（spec 2026-09-07 Phase 3）：--key-algorithm 选择入口。当前唯一取值 builtin
     // = 内置 XOR-0xAA（与虚拟 ECU seed 算法一致，无需 DLL）；与 KeyDllPath 互斥，
     // KeyDllPath 优先。两者皆空 = 占位算法（SecurityAccess fail-fast）。
-    string? KeyAlgorithm = null);
+    string? KeyAlgorithm = null,
+    string? SnapshotPath = null,
+    string? SoftwareVersion = null,
+    string? SuiteKey = null);
 
 /// <summary>
 /// Simple CLI argument parser for peakcan-hil.
@@ -64,6 +67,7 @@ public static class CliArgsParser
     {
         string? dbc = null, trace = null, suite = null, output = null, format = "console";
         string? hw = null, ecu = null, matrix = null;
+        string? snapshot = null, version = null, suiteKey = null;
         bool enableFaults = false;
         uint udsReq = 0x7DF, udsResp = 0x7E8;
         // Phase 4 ODX import
@@ -102,6 +106,9 @@ public static class CliArgsParser
                 case "--output": output = NextArg(args, ref i, "--output"); break;
                 case "--format": format = NextArg(args, ref i, "--format"); break;
                 case "--hw": hw = NextArg(args, ref i, "--hw"); break;
+                case "--snapshot": snapshot = ReadOnce(snapshot, ref i); break;
+                case "--software-version": version = ReadOnce(version, ref i); break;
+                case "--suite-key": suiteKey = ReadOnce(suiteKey, ref i); break;
                 case "--ecu": ecu = NextArg(args, ref i, "--ecu"); break;
                 case "--matrix": matrix = NextArg(args, ref i, "--matrix"); break;
                 case "--enable-faults": enableFaults = true; break;
@@ -123,8 +130,26 @@ public static class CliArgsParser
                     PrintHelp();
                     System.Environment.Exit(0);
                     break;
+                default:
+                    throw new ArgumentException($"Unknown argument at position {i + 1}. Use --help.");
             }
         }
+
+        string ReadOnce(string? previous, ref int index)
+        {
+            var option = args[index];
+            if (previous is not null) throw new ArgumentException($"Duplicate {option}.");
+            var value = NextArg(args, ref index, option).Trim();
+            if (value.Length == 0) throw new ArgumentException($"Missing value for {option}.");
+            return value;
+        }
+
+        if (snapshot is null && (version is not null || suiteKey is not null))
+            throw new ArgumentException("--software-version and --suite-key require --snapshot.");
+        if (snapshot is not null && (importOdx is not null || simulate || secocKeyCommand is not null))
+            throw new ArgumentException("--snapshot requires a normal HIL run.");
+        if (version?.Length > 64 || suiteKey?.Length > 128)
+            throw new ArgumentException("Maximum lengths: --software-version 64, --suite-key 128.");
 
         var allowedFormats = new[] { "console", "trx", "junit", "html", "html+junit", "json" };
         if (!allowedFormats.Contains(format))
@@ -176,7 +201,8 @@ public static class CliArgsParser
 
         return new CliArgs(dbc, suite, trace, output, format, hw, udsReq, udsResp, ecu, enableFaults, matrix,
             importOdx, importEcuName, importReq, importResp, Simulate: false, exportFramesDir, GeneratorDir: generatorDir, GatewayPath: gatewayPath, KeyDllPath: keyDll, KeyAlgorithm: keyAlgorithm,
-            SecOcConfigPath: secocConfigPath, SecOcStoreDir: secocStoreDir, SecOcEntropy: secocEntropy);
+            SecOcConfigPath: secocConfigPath, SecOcStoreDir: secocStoreDir, SecOcEntropy: secocEntropy,
+            SnapshotPath: snapshot, SoftwareVersion: version, SuiteKey: suiteKey);
     }
 
     /// <summary>
@@ -184,7 +210,7 @@ public static class CliArgsParser
     /// </summary>
     private static string NextArg(string[] args, ref int i, string option)
     {
-        if (i + 1 >= args.Length)
+        if (i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal))
             throw new ArgumentException($"Missing value for {option}.");
         i++;
         return args[i];
@@ -213,10 +239,15 @@ public static class CliArgsParser
         Console.WriteLine("       peakcan-hil --dbc <path.dbc> --hw USB1 --suite <tests.json> [options]");
         Console.WriteLine("       peakcan-hil --dbc <path.dbc> --ecu <script.json> --hw USB1 --simulate");
         Console.WriteLine("       peakcan-hil --import-odx <path.odx> --ecu-name <name> [options]");
+        Console.WriteLine("       peakcan-hil regression --baseline <file> --target <file> --output <report.json> [options]");
+        Console.WriteLine("       peakcan-hil regression --help");
         Console.WriteLine();
         Console.WriteLine("Options:");
         Console.WriteLine("  --output <path>    Output file path (TRX or JUnit XML, or HTML report)");
         Console.WriteLine("  --format <format>  Output format: console (default), trx, junit, html, html+junit, json");
+        Console.WriteLine("  --snapshot <path>  Create a new regression snapshot alongside the regular report");
+        Console.WriteLine("  --software-version <label>  Optional snapshot version (64 characters)");
+        Console.WriteLine("  --suite-key <id>   Stable snapshot scope across checkouts (default: full suite path)");
         Console.WriteLine("  --export-frames <dir>  Export fault frames as .asc files (independent of format)");
         Console.WriteLine("  --hw <channel>    Hardware channel (USB1..USB16) for real PCAN");
         Console.WriteLine("  --ecu <path>      ECU simulator script JSON path");

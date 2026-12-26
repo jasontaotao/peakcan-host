@@ -205,6 +205,9 @@ ASC/BLF 回放、UDS 诊断与 Flash 编程、HIL 测试执行。
 - **HTML 报告** — DBC 信号解码、否定断言 badge、SVG 时序图、按 Path/Iteration 分组、
   趋势记录（trends.json）；`--format json` CLI 输出供 peakcan-studio Copilot 分析，
   另有 JUnit 输出。
+- **[CI 回归准入](docs/hil-regression-ci.md)** — `--snapshot` 保存运行快照，`peakcan-hil regression` 离线对比两次运行，
+  按新增失败、性能退化、持续失败和待核对项的上限返回退出码，输出可供流水线解析的 JSON。
+  [PowerShell 脚本](scripts/Invoke-HilRegression.ps1) 可一次完成运行、JUnit 导出和回归判定。
 - **步骤校验框架** — AI 生成步骤的自动校验（多通道通道引用、DBC ID/信号存在性、
   Session 类型、SecurityAccess 顺序等），结果分级（High/Medium/Low）。
 
@@ -321,7 +324,7 @@ src/PeakCan.Host.Infrastructure  PEAK / ZLG 驱动适配器、HIL 引擎（HilRu
                                  HeadlessHostBuilder / 断言上下文）、报告、CLI 输出
 src/PeakCan.Host.Core            DOM 层（CanFrame、DBC、UDS 会话、HIL run 请求契约、
                                  TestSuiteEngine、表达式/校验）、引用 PeakCan.HIL.Core 包
-src/PeakCan.Host.Cli             独立于 slnx 的 CLI 入口（HIL --format json / JUnit）
+src/PeakCan.Host.Cli             HIL 命令行入口（JSON / JUnit / 快照与 CI 回归判定）
 tests/                           每层一个测试项目 + Cli.Tests
 ```
 

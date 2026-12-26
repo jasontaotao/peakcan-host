@@ -38,7 +38,7 @@ public class CliReportIntegrationTests
     // --- Inc 1: Program report switch + frame export ---
 
     /// <summary>Write minimal DBC + ECU script + suite to temp files.</summary>
-    private static (string Dbc, string Ecu, string Suite) WriteTempE2E(bool failingCase)
+    internal static (string Dbc, string Ecu, string Suite) WriteTempE2E(bool failingCase)
     {
         var dbc = Path.Combine(Path.GetTempPath(), $"cli_{Guid.NewGuid():N}.dbc");
         File.WriteAllText(dbc, """

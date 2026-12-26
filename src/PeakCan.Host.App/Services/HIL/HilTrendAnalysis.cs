@@ -1,4 +1,5 @@
 using PeakCan.HIL.Core.HIL;
+using PeakCan.Host.Core.HIL.Regression;
 
 namespace PeakCan.Host.App.Services.HilHistory;
 

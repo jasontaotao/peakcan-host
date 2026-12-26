@@ -1,7 +1,7 @@
 using System.Globalization;
 using System.IO;
-using System.Security.Cryptography;
-using System.Text.Json;
+using PeakCan.Host.Core.HIL.Regression;
+using PeakCan.Host.Infrastructure.HIL;
 using PeakCan.HIL.Core;
 using PeakCan.HIL.Core.HIL;
 using PeakCan.Host.Core.HIL;
@@ -15,49 +15,26 @@ internal sealed record HilReviewInputs(string? Fingerprint, string? Issue, HilRe
 {
     internal static async Task<HilReviewInputs> CaptureAsync(HilRunRequest request, CancellationToken ct)
     {
-        var paths = new List<string?> { request.SuitePath, request.DbcPath, request.TracePath,
-            request.EcuScriptPath, request.MatrixPath, request.SecOcConfigPath };
-        var channels = request.HardwareChannels ?? [];
-        var firstChannelPath = paths.Count;
-        paths.AddRange(channels.Select(c => c.DbcPath));
-
         try
         {
-            var hashes = new List<string?>();
-            foreach (var path in paths)
-            {
-                if (string.IsNullOrWhiteSpace(path))
-                {
-                    hashes.Add(null);
-                    continue;
-                }
-                if (!File.Exists(path)) return new(null, $"缺少输入文件 {Path.GetFileName(path)}");
-                await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
-                    FileShare.ReadWrite | FileShare.Delete, 65536, FileOptions.Asynchronous | FileOptions.SequentialScan);
-                var hash = await SHA256.HashDataAsync(stream, ct).ConfigureAwait(false);
-                hashes.Add(Convert.ToHexString(hash));
-            }
-
-            // 声明顺序决定默认通道。仅勾选失败用例重跑不改变步骤身份。
-            var identity = new
-            {
-                request.Mode, request.HardwareChannel, request.EnableFaultInjection,
-                request.UdsRequestId, request.UdsResponseId, hashes,
-                Channels = channels.Select(c => new { c.Name, c.Handle, c.BaudRate, c.Fd, c.UdsRequestId, c.UdsResponseId })
-            };
+            var inputs = await HilInputFingerprint.CaptureAsync(request, ct).ConfigureAwait(false);
+            var channels = request.HardwareChannels ?? [];
             // 与运行器使用相同的通道配置。复用输入核对得到的哈希，不再读一次文件。
             var dbcs = new List<HilReviewDbc>();
-            if (channels.Count == 0 && hashes[1] is { } single)
+            if (channels.Count == 0 && inputs.DbcHash is { } single)
                 dbcs.Add(new(null, Path.GetFullPath(request.DbcPath), single));
             for (var i = 0; i < channels.Count; i++)
             {
                 var config = channels[i];
-                var hash = hashes[config.DbcPath is null ? 1 : firstChannelPath + i];
+                var hash = config.DbcPath is null ? inputs.DbcHash : inputs.ChannelDbcHashes[i];
                 if (hash is not null && HilReviewStep.ParseHandle(config.Handle) is { } handle)
                     dbcs.Add(new(handle, Path.GetFullPath(config.DbcPath ?? request.DbcPath), hash));
             }
-            return new(Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(identity))), null,
-                dbcs.ToArray());
+            return new(inputs.Value, null, dbcs.ToArray());
+        }
+        catch (FileNotFoundException ex)
+        {
+            return new(null, $"缺少输入文件 {Path.GetFileName(ex.FileName)}");
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -118,20 +95,11 @@ internal sealed record HilReviewStep(
     internal bool SamePosition(HilReviewStep step) => Position == step.Position;
 }
 
-internal readonly record struct HilStepPosition(int Index, string? Path, int? Iteration, TestCaseStepKind Kind,
-    string? Label, string? Channel, string? Port);
-
 internal sealed record HilReviewCase(string Id, string Name, bool Passed, string? Reason, HilReviewStep[] Steps,
     HilCaseLog? Log = null)
 {
-    internal bool IsContainerSummary(int i)
-    {
-        var step = Steps[i];
-        return step.Kind is TestCaseStepKind.If or TestCaseStepKind.Repeat or TestCaseStepKind.Loop
-            && i + 1 < Steps.Length && Steps[i + 1].Index == step.Index
-            && Steps[i + 1].Path is { } next &&
-            next.StartsWith((step.Path ?? step.Index.ToString(CultureInfo.InvariantCulture)) + ".", StringComparison.Ordinal);
-    }
+    internal bool IsContainerSummary(int i) =>
+        i + 1 < Steps.Length && Steps[i].Position.IsContainerOf(Steps[i + 1].Position);
 
     // 趋势和复盘使用同一组叶步骤，避免把容器汇总重复计算成另一处故障。
     internal IEnumerable<int> FailureOrdinals()

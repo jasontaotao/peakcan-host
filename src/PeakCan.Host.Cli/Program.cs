@@ -23,6 +23,9 @@ public static class Program
     {
         try
         {
+            if (args.Length > 0 && args[0].Equals("regression", StringComparison.OrdinalIgnoreCase))
+                return HilRegressionCommand.Run(args[1..]);
+
             // D3: xcp-probe 子命令 —— 早于 CliArgsParser 分发（探针参数独立解析，
             // 与 --dbc/--suite 常规 HIL 流程互不相干）。
             if (args.Length > 0 && args[0].Equals("xcp-probe", StringComparison.OrdinalIgnoreCase))
@@ -118,6 +121,7 @@ public static class Program
             }
 
             // Normal HIL test mode
+            var snapshot = cli.SnapshotPath is null ? null : await HilRunSnapshot.PrepareAsync(cli);
             using var host2 = HeadlessHostBuilder.Build(cli);
 
             var engine = host2.Services.GetRequiredService<TestSuiteEngine>();
@@ -163,10 +167,16 @@ public static class Program
             try
             {
                 // M1: source connect 移入 try —— connect 抛异常时 finally 仍清理 gateway/target（对齐 spec H1 异常路径）。
-                await channel2.ConnectAsync(BaudRate.CanFd1Mbps, fd: true);
+                var connected = await channel2.ConnectAsync(BaudRate.CanFd1Mbps, fd: true);
+                if (!connected.IsSuccess)
+                {
+                    Console.Error.WriteLine($"Error: HIL channel connect failed: {connected.Error?.Message}");
+                    return 2;
+                }
                 var progress = cli.Format == "console" ? new ConsoleProgress() : null;
                 var result = await engine.ExecuteAsync(suite, ctx, new TestSuiteConfig(),
                     progress, default);
+                var completedUtc = DateTime.UtcNow;
 
                 // Report generation (after engine.ExecuteAsync).
                 // console 模式下，engine.ExecuteAsync 运行期间已通过 ConsoleProgress 输出逐条进度（ProgressBar）；
@@ -220,6 +230,7 @@ public static class Program
                     Console.WriteLine($"Frame captures exported to {cli.ExportFramesDir}");
                 }
 
+                if (snapshot is not null) await snapshot.SaveAsync(result, completedUtc);
                 return result.AllPassed ? 0 : 1;
             }
             finally

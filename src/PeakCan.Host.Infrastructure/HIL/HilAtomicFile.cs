@@ -1,10 +1,8 @@
-using System.IO;
+namespace PeakCan.Host.Infrastructure.HIL;
 
-namespace PeakCan.Host.App.Services.HilHistory;
-
-internal static class HilAtomicFile
+public static class HilAtomicFile
 {
-    internal static void Write(string path, Action<Stream> write, bool overwrite, CancellationToken ct)
+    public static void Write(string path, Action<Stream> write, bool overwrite, CancellationToken ct)
     {
         var destination = Path.GetFullPath(path);
         var temp = Path.Combine(Path.GetDirectoryName(destination)!, Path.GetRandomFileName());

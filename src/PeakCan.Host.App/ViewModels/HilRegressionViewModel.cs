@@ -5,6 +5,8 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using PeakCan.HIL.Core;
 using PeakCan.Host.App.Services.HilHistory;
+using PeakCan.Host.Core.HIL.Regression;
+using PeakCan.Host.Infrastructure.HIL;
 
 namespace PeakCan.Host.App.ViewModels;
 
@@ -58,7 +60,7 @@ public sealed partial class HilRegressionViewModel : ObservableObject, IDisposab
     {
         _store = store;
         _dialogs = dialogs;
-        Scopes = history.Where(HilRegressionSnapshot.Eligible)
+        Scopes = history.Where(HilRunHistoryStore.EligibleForRegression)
             .GroupBy(r => (r.SuitePath.ToUpperInvariant(), r.Mode))
             .Select(g => new HilRegressionScope(g.ToArray())).ToArray();
         if (Scopes.Count == 0 || store is null)
@@ -82,8 +84,8 @@ public sealed partial class HilRegressionViewModel : ObservableObject, IDisposab
     [ObservableProperty] private HilRegressionChoice? _target;
     [ObservableProperty] private string _baselineVersion = "";
     [ObservableProperty] private string _targetVersion = "";
-    [ObservableProperty] private string _minimumMs = "10";
-    [ObservableProperty] private string _minimumPercent = "20";
+    [ObservableProperty] private string _minimumMs = HilRegressionPolicy.Default.MinMs.ToString(CultureInfo.InvariantCulture);
+    [ObservableProperty] private string _minimumPercent = HilRegressionPolicy.Default.MinPercent.ToString(CultureInfo.InvariantCulture);
     [ObservableProperty] private string _notice = "";
     [ObservableProperty] private string _summary = "";
     [ObservableProperty] private bool _showAll;
@@ -260,8 +262,8 @@ public sealed partial class HilRegressionViewModel : ObservableObject, IDisposab
         {
             var (result, html) = await Task.Run(() =>
             {
-                var a = locked ?? HilRegressionSnapshot.Capture(baseline.Run!, _store.ReadDetail(baseline.Run!), from);
-                var b = HilRegressionSnapshot.Capture(target, _store.ReadDetail(target), to);
+                var a = locked ?? _store.CaptureSnapshot(baseline.Run!, from);
+                var b = _store.CaptureSnapshot(target, to);
                 var diff = HilRegressionResult.Compare(a, b, ms, percent, ct);
                 return (diff, HilRegressionReport.Render(diff, target.SuiteName, target.Mode, ct));
             }, ct);
