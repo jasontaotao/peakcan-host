@@ -1,0 +1,115 @@
+using System.Globalization;
+using System.IO;
+using System.Security.Cryptography;
+using System.Text.Json;
+using PeakCan.HIL.Core;
+using PeakCan.HIL.Core.HIL;
+using PeakCan.Host.Core.HIL;
+
+namespace PeakCan.Host.App.Services.HilHistory;
+
+/// <summary>用运行输入指纹核对资源版本，不序列化诊断密钥或设备配置文件。</summary>
+internal sealed record HilReviewInputs(string? Fingerprint, string? Issue)
+{
+    internal static async Task<HilReviewInputs> CaptureAsync(HilRunRequest request, CancellationToken ct)
+    {
+        var paths = new List<string?> { request.SuitePath, request.DbcPath, request.TracePath,
+            request.EcuScriptPath, request.MatrixPath, request.SecOcConfigPath };
+        var channels = request.HardwareChannels ?? [];
+        paths.AddRange(channels.Select(c => c.DbcPath));
+
+        try
+        {
+            var hashes = new List<string?>();
+            foreach (var path in paths)
+            {
+                if (string.IsNullOrWhiteSpace(path))
+                {
+                    hashes.Add(null);
+                    continue;
+                }
+                if (!File.Exists(path)) return new(null, $"缺少输入文件 {Path.GetFileName(path)}");
+                await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
+                    FileShare.ReadWrite | FileShare.Delete, 65536, FileOptions.Asynchronous | FileOptions.SequentialScan);
+                var hash = await SHA256.HashDataAsync(stream, ct).ConfigureAwait(false);
+                hashes.Add(Convert.ToHexString(hash));
+            }
+
+            // 声明顺序决定默认通道。仅勾选失败用例重跑不改变步骤身份。
+            var identity = new
+            {
+                request.Mode, request.HardwareChannel, request.EnableFaultInjection,
+                request.UdsRequestId, request.UdsResponseId, hashes,
+                Channels = channels.Select(c => new { c.Name, c.Handle, c.BaudRate, c.Fd, c.UdsRequestId, c.UdsResponseId })
+            };
+            return new(Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(identity))), null);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return new(null, "运行取消，未完成输入核对");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return new(null, "无法读取运行输入，不能核对版本");
+        }
+    }
+}
+
+public sealed record HilReviewFrame(int Number, ulong Microseconds, ushort Handle, uint Id,
+    bool Extended, string Flags, string Hex)
+{
+    public string Port => Handle == 0 ? "未标记" : $"0x{Handle:X}";
+    public string Identifier => Extended ? $"0x{Id:X8} EXT" : $"0x{Id:X3} STD";
+    public string Time => new Timestamp(Microseconds).ToString();
+}
+
+internal sealed record HilReviewStep(
+    int Index, string? Path, int? Iteration, TestCaseStepKind Kind, string? Label, StepStatus Status,
+    string? Channel, string? Port, int ElapsedMs, string? Expected, string? Actual, string? Message,
+    HilReviewFrame[] Frames, bool FramesExcluded)
+{
+    internal static HilReviewStep Capture(StepResult step, HilRunRequest request)
+    {
+        var channels = request.HardwareChannels;
+        var binding = string.IsNullOrEmpty(step.Channel)
+            ? (channels is { Count: > 0 } ? channels[0] : null)
+            : channels?.FirstOrDefault(c => c.Name == step.Channel);
+        var port = binding?.Handle ?? (channels is not { Count: > 0 } ? request.HardwareChannel : null);
+        var frames = step.Status == StepStatus.Failed ? step.FramesAroundFailure : null;
+        var recent = frames?.TakeLast(50).ToArray() ?? [];
+        var handle = ParseHandle(port);
+        var routed = channels is { Count: > 0 } && binding is null ? [] :
+            recent.Where(f => handle is null || f.Channel.Handle == handle).ToArray();
+
+        return new(step.StepIndex, step.Path, step.Iteration, step.Kind, step.Label, step.Status,
+            binding?.Name ?? step.Channel, port, step.ElapsedMs, step.ExpectedValue, step.ActualValue,
+            step.Status == StepStatus.Failed ? step.Message : null,
+            routed.Select((f, i) => new HilReviewFrame(i + 1,
+                f.Timestamp.TotalMicroseconds, f.Channel.Handle, f.Id.Raw, f.Id.IsExtended, f.Flags.ToString(),
+                BitConverter.ToString(f.Data.ToArray()).Replace('-', ' '))).ToArray(), routed.Length != recent.Length);
+    }
+
+    private static ushort? ParseHandle(string? port)
+    {
+        if (string.IsNullOrEmpty(port)) return null;
+        if (port.StartsWith("USB", StringComparison.OrdinalIgnoreCase))
+            return int.TryParse(port.AsSpan(3), NumberStyles.None, CultureInfo.InvariantCulture, out var number)
+                && number is >= 1 and <= 16 ? (ushort)(0x50 + number) : null;
+        var hex = port.StartsWith("0x", StringComparison.OrdinalIgnoreCase) ? port.AsSpan(2) : port.AsSpan();
+        return ushort.TryParse(hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var handle) ? handle : null;
+    }
+
+    internal bool SamePosition(HilReviewStep step) =>
+        Index == step.Index && Path == step.Path && Iteration == step.Iteration && Kind == step.Kind &&
+        Channel == step.Channel && Port == step.Port && Label == step.Label;
+}
+
+internal sealed record HilReviewCase(string Id, string Name, bool Passed, string? Reason, HilReviewStep[] Steps);
+
+internal sealed record HilRunDetail(Guid Id, HilReviewInputs Inputs, HilReviewCase[] Cases)
+{
+    public static HilRunDetail Capture(HilRunRequest request, TestSuiteResult result, HilReviewInputs inputs)
+        => new(Guid.NewGuid(), inputs, result.CaseResults.Select(c =>
+            new HilReviewCase(c.TestCaseId, c.TestCaseName, c.Passed, c.FailureReason,
+                c.StepResults.Select(s => HilReviewStep.Capture(s, request)).ToArray())).ToArray());
+}

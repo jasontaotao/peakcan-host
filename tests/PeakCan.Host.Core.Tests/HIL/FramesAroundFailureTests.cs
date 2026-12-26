@@ -40,6 +40,13 @@ internal sealed class FakeAssertionContextWithRecent : IAssertionContext, IHasRe
 
     public IReadOnlyList<CanFrame> GetRecentFrames() => _recentFrames.AsReadOnly();
 
+    public string? RequestedChannel { get; private set; }
+    public IReadOnlyList<CanFrame> GetRecentFrames(string? channelName)
+    {
+        RequestedChannel = channelName;
+        return GetRecentFrames();
+    }
+
     public void PushFrame(CanFrame frame)
     {
         _recentFrames.Add(frame);
@@ -58,6 +65,19 @@ internal sealed class FakeAssertionContextWithRecent : IAssertionContext, IHasRe
 
 public class FramesAroundFailureTests
 {
+    [Fact]
+    public async Task Failure_uses_declared_channel_when_executor_did_not_set_result_channel()
+    {
+        var ctx = new FakeAssertionContextWithRecent();
+        var engine = new TestSuiteEngine(Substitute.For<IFixtureResolver>(), [new FailingStepExecutor(TestCaseStepKind.AssertDtc)]);
+        var step = TestCaseStep.Create(new AssertDtcStep(null, true) { TargetChannel = "bus-b" });
+        var suite = new TestSuite("S", [new TestCase("id", "case", "", null, [step], null, [])],
+            [], [], new TestSuiteConfig());
+        var result = await engine.ExecuteAsync(suite, ctx, new TestSuiteConfig(), null, default);
+        Assert.Equal("bus-b", ctx.RequestedChannel);
+        Assert.Equal("bus-b", result.CaseResults.Single().StepResults.Single().Channel);
+    }
+
     [Fact]
     public async Task StepFailure_CapturesRecentFrames()
     {
@@ -125,9 +145,9 @@ public class FramesAroundFailureTests
     /// <summary>
     /// Step executor that always fails.
     /// </summary>
-    private sealed class FailingStepExecutor : IStepExecutor
+    private sealed class FailingStepExecutor(TestCaseStepKind kind = TestCaseStepKind.AssertSignal) : IStepExecutor
     {
-        public TestCaseStepKind Kind => TestCaseStepKind.AssertSignal;
+        public TestCaseStepKind Kind => kind;
         public Task<StepResult> ExecuteAsync(TestCaseStep step, IAssertionContext ctx, CancellationToken ct) =>
             Task.FromResult(new StepResult(0, step.Kind, step.Label, StepStatus.Failed,
                 "always fails", null, null, 0));

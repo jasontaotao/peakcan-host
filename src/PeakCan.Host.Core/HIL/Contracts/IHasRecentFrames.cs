@@ -9,4 +9,7 @@ public interface IHasRecentFrames
 {
     /// <summary>Snapshot of the ring buffer (copy). Thread-safe.</summary>
     IReadOnlyList<CanFrame> GetRecentFrames();
+
+    /// <summary>Single-channel implementations share one buffer. Multi-channel contexts route by logical name.</summary>
+    IReadOnlyList<CanFrame> GetRecentFrames(string? channelName) => GetRecentFrames();
 }

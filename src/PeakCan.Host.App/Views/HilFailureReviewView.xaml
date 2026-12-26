@@ -1,0 +1,93 @@
+<UserControl x:Class="PeakCan.Host.App.Views.HilFailureReviewView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:conv="clr-namespace:PeakCan.Host.App.Composition.Converters">
+    <UserControl.Resources>
+        <conv:NullToVisibilityConverter x:Key="WhenPresent" />
+        <conv:InverseNullToVisibilityConverter x:Key="WhenMissing" />
+        <Style x:Key="ReviewCell" TargetType="TextBlock">
+            <Setter Property="Margin" Value="8,5" />
+            <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+            <Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}}" />
+        </Style>
+    </UserControl.Resources>
+    <DockPanel Margin="12">
+        <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10">
+            <Button Content="返回 HIL" Command="{Binding CloseReviewCommand}" Padding="12,4" MinHeight="28" />
+            <TextBlock Text="失败复盘" FontSize="16" FontWeight="SemiBold" Margin="14,0" VerticalAlignment="Center"/>
+            <TextBlock Text="{Binding Review.Source}" ToolTip="{Binding Review.Source}" TextTrimming="CharacterEllipsis"
+                       VerticalAlignment="Center" Foreground="{StaticResource TextSecondary}" />
+        </DockPanel>
+        <Grid DataContext="{Binding Review}">
+            <TextBlock Text="{Binding EmptyReason}" TextWrapping="Wrap" Margin="12"
+                       Visibility="{Binding Selected, Converter={StaticResource WhenMissing}}" />
+            <DockPanel Visibility="{Binding Selected, Converter={StaticResource WhenPresent}}">
+                <StackPanel DockPanel.Dock="Top">
+                    <DockPanel>
+                        <Label Content="失败步骤" Target="{Binding ElementName=FailureSelector}" VerticalAlignment="Center" />
+                        <ComboBox x:Name="FailureSelector" ItemsSource="{Binding Failures}" SelectedItem="{Binding Selected}"
+                                  DisplayMemberPath="Title" MinHeight="28" Margin="6,0,0,0" ToolTip="{Binding Selected.Title}"/>
+                    </DockPanel>
+                    <TextBlock Text="{Binding Selected.Location}" Margin="0,6,0,4" TextWrapping="Wrap"/>
+                    <Border Background="{StaticResource WarnBg}" BorderBrush="{StaticResource WarnBorder}"
+                            BorderThickness="1" Padding="8,5" CornerRadius="3">
+                        <TextBlock Text="{Binding Selected.Reason}" Foreground="{StaticResource WarnText}" MaxHeight="50"
+                                   TextTrimming="CharacterEllipsis" TextWrapping="Wrap" ToolTip="{Binding Selected.Reason}"/>
+                    </Border>
+
+                    <Border Margin="0,10,0,4" BorderThickness="1" BorderBrush="{StaticResource Divider}">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="2*" MinWidth="112"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="0.8*"/>
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
+                            <Border Grid.ColumnSpan="4" Background="{StaticResource GridHeader}"/>
+                            <TextBlock Grid.Column="0" Style="{StaticResource ReviewCell}" Text="运行"/>
+                            <TextBlock Grid.Column="1" Style="{StaticResource ReviewCell}" Text="期望值"/>
+                            <TextBlock Grid.Column="2" Style="{StaticResource ReviewCell}" Text="实际值"/>
+                            <TextBlock Grid.Column="3" Style="{StaticResource ReviewCell}" Text="步骤耗时"/>
+                            <TextBlock Grid.Row="1" Style="{StaticResource ReviewCell}" FontWeight="SemiBold" Text="本次失败"/>
+                            <TextBlock Grid.Row="1" Grid.Column="1" Style="{StaticResource ReviewCell}" Text="{Binding Selected.Expected}"/>
+                            <TextBlock Grid.Row="1" Grid.Column="2" Style="{StaticResource ReviewCell}" FontWeight="SemiBold"
+                                       Foreground="{StaticResource Error}" Text="{Binding Selected.Actual}"/>
+                            <TextBlock Grid.Row="1" Grid.Column="3" Style="{StaticResource ReviewCell}" Text="{Binding Selected.Duration}"/>
+                            <TextBlock Grid.Row="2" Style="{StaticResource ReviewCell}" Text="{Binding Baseline}"/>
+                            <TextBlock Grid.Row="2" Grid.Column="1" Style="{StaticResource ReviewCell}" Text="{Binding PreviousExpected}"/>
+                            <TextBlock Grid.Row="2" Grid.Column="2" Style="{StaticResource ReviewCell}" Text="{Binding PreviousActual}"/>
+                            <TextBlock Grid.Row="2" Grid.Column="3" Style="{StaticResource ReviewCell}" Text="{Binding PreviousDuration}"/>
+                        </Grid>
+                    </Border>
+                    <TextBlock Text="{Binding Comparison}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+                    <TextBlock Text="{Binding Selected.FramesHint}" TextWrapping="Wrap" FontWeight="SemiBold" Margin="0,14,0,5"/>
+                </StackPanel>
+                <DataGrid x:Name="FailureFrames" ItemsSource="{Binding Selected.Frames}"
+                          AutoGenerateColumns="False" CanUserSortColumns="False" HeadersVisibility="Column"
+                          IsReadOnly="True" EnableRowVirtualization="True" AutomationProperties.Name="失败步骤最近报文">
+                    <DataGrid.Columns>
+                        <DataGridTextColumn Header="#" Binding="{Binding Number}" Width="40"/>
+                        <DataGridTextColumn Header="时间" Binding="{Binding Time}" Width="138"/>
+                        <DataGridTextColumn Header="端口" Binding="{Binding Port}" Width="76"/>
+                        <DataGridTextColumn Header="CAN ID" Binding="{Binding Identifier}" Width="128"/>
+                        <DataGridTextColumn Header="标志" Binding="{Binding Flags}" Width="92"/>
+                        <DataGridTextColumn Header="原始数据 (HEX)" Binding="{Binding Hex}" Width="*" MinWidth="190">
+                            <DataGridTextColumn.ElementStyle>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="FontFamily" Value="Consolas"/>
+                                    <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+                                    <Setter Property="ToolTip" Value="{Binding Hex}"/>
+                                </Style>
+                            </DataGridTextColumn.ElementStyle>
+                        </DataGridTextColumn>
+                    </DataGrid.Columns>
+                </DataGrid>
+            </DockPanel>
+        </Grid>
+    </DockPanel>
+</UserControl>

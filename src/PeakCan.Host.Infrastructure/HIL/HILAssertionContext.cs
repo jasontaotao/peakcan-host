@@ -178,7 +178,10 @@ internal sealed class HILAssertionContext : IAssertionContext, IFaultInjectionCo
     // --- IPerCaseReset (spec Rev7) ---
     // 引擎在每个 case 开头调用：清空 per-canId 验签统计，防跨 case 累计导致攻击断言假通过。
     public void ResetPerCase()
-        => global::PeakCan.Host.Infrastructure.Channel.SecOc.SecOcStatsReset.ResetPerCase(_secOcStats);
+    {
+        _recentFrames.Clear();
+        global::PeakCan.Host.Infrastructure.Channel.SecOc.SecOcStatsReset.ResetPerCase(_secOcStats);
+    }
 
     // --- IHasFrameSink ---
     // 跨线程：sink 由引擎线程 SetFrameSink 挂载/摘除，consumer 线程读；用 Volatile 保证可见性。
@@ -254,6 +257,8 @@ internal sealed class HILAssertionContext : IAssertionContext, IFaultInjectionCo
 
     private void OnFrame(CanFrame frame)
     {
+        // 按接收时刻归入用例，避免上一用例排队待解码的帧在复位后重新进入失败现场。
+        _recentFrames.Add(frame);
         _currentTimestamp = frame.Timestamp.TotalMicroseconds;
         // DropOldest 满载时静默丢最旧一帧（仍返回 true）→ 显式记账
         if (_frameChannel.Reader.Count >= FrameChannelCapacity)
@@ -271,8 +276,6 @@ internal sealed class HILAssertionContext : IAssertionContext, IFaultInjectionCo
             {
                 // 逐帧检查取消信号，确保 Cancel 后立即停止调用 subscriber
                 ct.ThrowIfCancellationRequested();
-
-                _recentFrames.Add(frame);
 
                 // 所有帧都写 sink（无论 DBC 解码是否成功），G1 约束
                 Volatile.Read(ref _frameSink)?.Write(frame);

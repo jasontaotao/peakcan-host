@@ -22,6 +22,15 @@ internal sealed class CircularBuffer<T> where T : struct
         }
     }
 
+    public void Clear()
+    {
+        lock (_lock)
+        {
+            Array.Clear(_buffer);
+            _head = _count = 0;
+        }
+    }
+
     public IReadOnlyList<T> Snapshot()
     {
         lock (_lock)

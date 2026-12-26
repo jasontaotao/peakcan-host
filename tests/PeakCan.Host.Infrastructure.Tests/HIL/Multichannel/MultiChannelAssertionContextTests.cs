@@ -300,6 +300,24 @@ public class MultiChannelAssertionContextTests
 
     // ── GetSignalValue channel routing (G1) ──
 
+    [Fact]
+    public async Task Failure_capture_is_scoped_to_channel_and_case_even_for_identical_ids()
+    {
+        var (multi, a, b) = CreateTwoChannelContext();
+        using var context = multi;
+        var id = new CanId(0x123, FrameFormat.Standard);
+        a.SimulateFrame(new CanFrame(id, new byte[] { 16 }, FrameFlags.None, new ChannelId(0x51), new Timestamp(1)));
+        b.SimulateFrame(new CanFrame(id, new byte[] { 32 }, FrameFlags.None, new ChannelId(0x52), new Timestamp(1)));
+        await multi.WaitForFrameDrainAsync(default);
+        IHasRecentFrames recent = multi;
+        recent.GetRecentFrames("bus-b").Single().Data.ToArray().Should().Equal((byte)32);
+        recent.GetRecentFrames(null).Single().Data.ToArray().Should().Equal((byte)16);
+        recent.GetRecentFrames("not-connected").Should().BeEmpty();
+        multi.ResetPerCase();
+        recent.GetRecentFrames("bus-b").Should().BeEmpty();
+        recent.GetRecentFrames().Should().BeEmpty();
+    }
+
     private static (MultiChannelAssertionContext Multi, FakeCanChannel ChA, FakeCanChannel ChB) CreateTwoChannelContextWithDbc()
     {
         // 同名信号 "Msg.Sig" 两通道不同值：bus-a=100 (0x64)、bus-b=200 (0xC8)

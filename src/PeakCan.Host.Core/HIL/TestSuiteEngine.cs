@@ -721,12 +721,14 @@ public sealed class TestSuiteEngine
             };
         }
 
-        // Capture FramesAroundFailure on step failure（在两负测试分支之后、依赖 ctx is IHasRecentFrames）
-        if (!result.Passed && result.FramesAroundFailure is null && ctx is Contracts.IHasRecentFrames hasRecent)
+        // 异常和部分执行器不回填通道，仍需按步骤声明定位，避免误拿默认通道的报文。
+        if (string.IsNullOrEmpty(result.Channel) && GetStepTargetChannel(step) is { Length: > 0 } target)
+            result = result with { Channel = target };
+        if (result.Status == StepStatus.Failed && result.FramesAroundFailure is null && ctx is Contracts.IHasRecentFrames hasRecent)
         {
             result = result with
             {
-                FramesAroundFailure = hasRecent.GetRecentFrames().ToList()
+                FramesAroundFailure = hasRecent.GetRecentFrames(result.Channel).ToList()
             };
         }
 

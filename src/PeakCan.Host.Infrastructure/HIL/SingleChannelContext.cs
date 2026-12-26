@@ -53,7 +53,10 @@ internal sealed class SingleChannelContext : IAssertionContext, IHasRecentFrames
         => AcceptsChannelName(channelName) ? _secOcStats : null;
 
     public void ResetPerCase()
-        => global::PeakCan.Host.Infrastructure.Channel.SecOc.SecOcStatsReset.ResetPerCase(_secOcStats);
+    {
+        _recentFrames.Clear();
+        global::PeakCan.Host.Infrastructure.Channel.SecOc.SecOcStatsReset.ResetPerCase(_secOcStats);
+    }
 
     /// <summary>
     /// 连接底层通道（多通道模式由 MultiChannelAssertionContext.ConnectAllAsync 转发）。
@@ -271,6 +274,8 @@ internal sealed class SingleChannelContext : IAssertionContext, IHasRecentFrames
 
     private void OnFrame(CanFrame frame)
     {
+        // 按接收时刻归入用例，避免上一用例排队待解码的帧在复位后重新进入失败现场。
+        _recentFrames.Add(frame);
         _currentTimestamp = frame.Timestamp.TotalMicroseconds;
         // 满载 → 本次写入会丢弃最旧一帧（SingleWriter=true，仅此线程写）
         if (_frameChannel.Reader.Count >= FrameChannelCapacity)
@@ -288,8 +293,6 @@ internal sealed class SingleChannelContext : IAssertionContext, IHasRecentFrames
             {
                 // 逐帧检查取消信号，确保 Cancel 后立即停止调用 subscriber
                 ct.ThrowIfCancellationRequested();
-
-                _recentFrames.Add(frame);
 
                 // 所有帧都写 sink（无论 DBC 解码是否成功），G1 约束
                 Volatile.Read(ref _frameSink)?.Write(frame);

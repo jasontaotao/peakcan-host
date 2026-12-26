@@ -139,6 +139,9 @@ internal sealed class MultiChannelAssertionContext : IAssertionContext, IHasFram
     public IReadOnlyList<CanFrame> GetRecentFrames()
         => ResolveChannel(null).GetRecentFrames();
 
+    public IReadOnlyList<CanFrame> GetRecentFrames(string? channelName)
+        => ResolveChannel(channelName, allowMissing: true)?.GetRecentFrames() ?? [];
+
     // ── IStepVariableStore ──
 
     /// <summary>共享步骤变量（跨所有通道）。</summary>

@@ -25,6 +25,9 @@ public sealed partial class TestCaseNode : HilResultNode
 /// </summary>
 public sealed partial class StepNode : HilResultNode
 {
+    internal int CaseOrdinal { get; init; }
+    internal int StepOrdinal { get; init; }
+    internal int RootStepIndex { get; init; }
     [ObservableProperty] private string _status = "";
     [ObservableProperty] private string _message = "";
     [ObservableProperty] private string _channel = "";

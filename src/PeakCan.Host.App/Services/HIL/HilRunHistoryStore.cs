@@ -22,7 +22,10 @@ public sealed record HilRunHistoryDto(
     [property: JsonPropertyName("caseLogDirectory")] string? CaseLogDirectory)
 {
     public string SuiteName => Path.GetFileName(SuitePath);
+    [JsonIgnore] public DateTime CompletedLocal => CompletedAtUtc.ToLocalTime();
     public string ResultText => $"{PassedCases}/{TotalCases} 通过";
+    [JsonPropertyName("detailId")] public Guid? DetailId { get; init; }
+    [JsonPropertyName("detailIssue")] public string? DetailIssue { get; init; }
 }
 
 public sealed partial class HilRunHistoryStore
@@ -47,40 +50,61 @@ public sealed partial class HilRunHistoryStore
         }
     }
 
-    public IReadOnlyList<HilRunHistoryDto> Get() => _history.AsReadOnly();
+    private bool _loaded;
+
+    public IReadOnlyList<HilRunHistoryDto> Get()
+    {
+        EnsureLoaded();
+        return _history.AsReadOnly();
+    }
+
+    private void EnsureLoaded()
+    {
+        if (!_loaded) Load();
+    }
 
     public void Append(HilRunHistoryDto record)
     {
+        EnsureLoaded();
         _history.Add(record);
-        if (_history.Count > MaxRecords)
-            _history = _history.Skip(_history.Count - MaxRecords).ToList();
-        Persist();
+        var expired = _history.Count > MaxRecords ? _history[0].DetailId : null;
+        if (_history.Count > MaxRecords) _history.RemoveAt(0);
+        if (Persist() && expired is { } id && !_history.Any(r => r.DetailId == id))
+            DeleteDetailFile(DetailPath(id), id);
     }
 
     public Task LoadAsync(CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
+        Load();
+        return Task.CompletedTask;
+    }
+
+    private void Load()
+    {
+        _loaded = true;
         _history = [];
-        if (!File.Exists(_path)) return Task.CompletedTask;
-        var info = new FileInfo(_path);
-        if (info.Length > MaxLoadFileBytes)
-        {
-            LogOversized(_logger, _path, info.Length, MaxLoadFileBytes);
-            return Task.CompletedTask;
-        }
+        if (!File.Exists(_path)) return;
         try
         {
+            var info = new FileInfo(_path);
+            if (info.Length == 0) return;
+            if (info.Length > MaxLoadFileBytes)
+            {
+                LogOversized(_logger, _path, info.Length, MaxLoadFileBytes);
+                return;
+            }
             var json = File.ReadAllText(_path);
-            _history = JsonSerializer.Deserialize<Envelope>(json, JsonOpts)?.History ?? [];
+            _history = JsonSerializer.Deserialize<Envelope>(json, JsonOpts)?.History?
+                .Where(r => r is not null).TakeLast(MaxRecords).ToList() ?? [];
         }
         catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
         {
             LogCorrupt(_logger, _path, ex);
         }
-        return Task.CompletedTask;
     }
 
-    private void Persist()
+    private bool Persist()
     {
         var json = JsonSerializer.Serialize(new Envelope { History = _history }, JsonOpts);
         var tmp = _path + ".tmp";
@@ -88,11 +112,13 @@ public sealed partial class HilRunHistoryStore
         {
             File.WriteAllText(tmp, json, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
             File.Move(tmp, _path, overwrite: true);
+            return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
         {
             try { File.Delete(tmp); } catch { }
             LogSaveFailed(_logger, ex, _path);
+            return false;
         }
     }
 

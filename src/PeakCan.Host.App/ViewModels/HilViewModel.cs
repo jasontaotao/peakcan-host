@@ -135,6 +135,7 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
 
     partial void OnIsRunningChanged(bool value)
     {
+        RefreshReviewCommands();
         StopCommand.NotifyCanExecuteChanged();
         RunCommand.NotifyCanExecuteChanged();
         TrialRunEnvironmentCommand.NotifyCanExecuteChanged();
@@ -143,6 +144,7 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
 
     partial void OnIsTrialingChanged(bool value)
     {
+        RefreshReviewCommands();
         TrialRunEnvironmentCommand.NotifyCanExecuteChanged();
         OnPropertyChanged(nameof(CanEditChannelBindings));
     }
@@ -319,6 +321,7 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
         _trialRunService = trialRunService;
         _preflightService = preflightService;
         _runHistoryStore = runHistoryStore;
+        LoadHistory();
         if (connectedChannelsSource is not null)
         {
             _connectedSource = connectedChannelsSource;
@@ -941,6 +944,9 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
         IsRunning = true;
         StartRunTimer();
         StatusMessage = "Running...";
+        _lastResult = null;
+        _currentRecord = null;
+        _currentDetail = null;
         Results.Clear();
         ResultsTree.Clear();
         ProgressPercent = 0;
@@ -961,8 +967,21 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
                 CurrentCaseName = p.CurrentCaseName ?? CurrentCaseName;
             });
             request = BuildRunRequest(hardwareChannels);
-
+            // 运行前后分别核对文件内容。指纹不可用时仍允许执行，但不产出比较结论。
+            var inputs = await HilReviewInputs.CaptureAsync(request, _runCts.Token);
+            _runCts.Token.ThrowIfCancellationRequested();
+            if (request.Mode == HilMode.Hardware &&
+                (!TryPrepareHardware(out var currentTargets, out _) || currentTargets.Length != targets.Length ||
+                 !targets.Zip(currentTargets, SameTarget).All(same => same)))
+            {
+                StatusMessage = "准备期间设备或通道已变化，请核对后再运行。";
+                return;
+            }
             var result = await _runner.RunAsync(request, progress, _runCts.Token);
+            var cancelled = _runCts.IsCancellationRequested;
+            if (inputs.Fingerprint is not null && !cancelled &&
+                inputs != await HilReviewInputs.CaptureAsync(request, _runCts.Token))
+                inputs = new(null, "运行期间输入发生变化或无法核验");
 
             _lastResult = result;
             RerunFailedCommand.NotifyCanExecuteChanged();
@@ -974,7 +993,7 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
             BuildResultsTree(result);
 
             var suiteTimeout = result.CaseResults.Any(c => c.FailureReason == "套件超时");
-            StatusMessage = _runCts.IsCancellationRequested
+            StatusMessage = cancelled
                 ? $"已取消（完成 {result.CaseResults.Count}/{result.TotalCases}）"
                 : suiteTimeout
                     ? $"套件超时（完成 {result.CaseResults.Count}/{result.TotalCases}）"
@@ -984,7 +1003,7 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
             StatusMessage += $" · {result.ElapsedMs / 1000.0:0.0}s";
 
             // 2026-08-15: 每 case 报文 log 成功时在状态栏提示实际写入目录（case-log P11）。
-            if (CaptureCaseLogs && _runner.LastCaseLogDirectory is { } caseLogDir)
+            if (request.CaptureCaseLogs && _runner.LastCaseLogDirectory is { } caseLogDir)
                 StatusMessage += $" — case logs: {caseLogDir}";
             StatusMessage += bindingSummary;
 
@@ -1013,8 +1032,9 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
                 ShowReportError = true;
             }
 
-            RecordRunHistory(request, result, cancelled: _runCts.IsCancellationRequested,
-                error: result.CaseResults.Any(c => c.FailureReason == "套件超时") ? "套件超时" : null);
+            _currentDetail = HilRunDetail.Capture(request, result, inputs);
+            RecordRunHistory(request, result, cancelled, suiteTimeout ? "套件超时" : (result.SetupFailures.Count > 0 ? result.SetupFailures[0] : null));
+            if (_currentRecord?.DetailIssue is { } issue) StatusMessage += $" · {issue}";
 
             // Phase 7 Unit A: EnableAnalyze=true 且有失败 -> 自动分析（复用 AnalyzeAsync）。
             // 插入点在结果填充和 StatusMessage 之后，确保 UI 先渲染测试结果。
@@ -1060,11 +1080,11 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
     private void RecordRunHistory(HilRunRequest? request, TestSuiteResult? result, bool cancelled, string? error, int? totalCases = null)
     {
         var parsedTotal = totalCases ?? 0;
-        _runHistoryStore?.Append(new HilRunHistoryDto(
+        var record = new HilRunHistoryDto(
             DateTime.UtcNow,
             request?.SuitePath ?? "",
             request?.Mode.ToString() ?? "",
-            result?.AllPassed ?? false,
+            result?.AllPassed == true && !cancelled && error is null,
             result?.TotalCases ?? parsedTotal,
             result?.PassedCases ?? 0,
             result?.FailedCases ?? (result is null ? parsedTotal : 0),
@@ -1073,7 +1093,13 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
             cancelled,
             error,
             string.IsNullOrEmpty(LatestReportPath) ? null : LatestReportPath,
-            request?.CaseLogDirectory));
+            result is not null && request?.CaptureCaseLogs == true ? _runner.LastCaseLogDirectory : null);
+        _currentRecord = record;
+        if (_runHistoryStore is null) return;
+        if (result is not null && _currentDetail is not null)
+            _currentRecord = _runHistoryStore.AppendWithDetail(record, _currentDetail);
+        else
+            _runHistoryStore.Append(record);
         LoadHistory();
     }
 
@@ -1221,6 +1247,9 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
             {
                 var stepNode = new StepNode
                 {
+                    CaseOrdinal = ResultsTree.Count,
+                    StepOrdinal = caseNode.Steps.Count,
+                    RootStepIndex = step.StepIndex,
                     Name = step.Label ?? $"Step {step.StepIndex}",
                     Status = step.Status.ToString(),
                     Message = step.Message ?? "",
