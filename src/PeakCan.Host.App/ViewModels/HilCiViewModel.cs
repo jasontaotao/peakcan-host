@@ -72,6 +72,9 @@ public sealed partial class HilCiViewModel : ObservableObject
         return new("CI 诊断", ct => target is null ? new(Report) : new(target, Report, ct), Report);
     }
     public string Version { get; }
+    public string ContextText => Package is null
+        ? "离线诊断 · 可关联目标快照核对本机明细"
+        : "证据包 · 只读复盘";
     public string Summary { get; }
     public string BatchHistory { get; }
     public IReadOnlyList<string> Filters { get; }

@@ -78,6 +78,7 @@ public sealed partial class HilStabilityViewModel : ObservableObject, IDisposabl
     public bool IsInspecting => Rounds is not null;
     public bool HasBaseline => _analysis?.Baseline is not null;
     public bool CanTrackIssues => HasTarget() && _history is not null;
+    public string ContextText => "多轮运行 · 平均值和 P95 只统计可比样本";
 
     internal HilIssueContext? IssueContext() => CanTrackIssues && _analysis is { } analysis
         ? new("稳定性", ct => HilIssueSource.FromStability(analysis, ct)) : null;

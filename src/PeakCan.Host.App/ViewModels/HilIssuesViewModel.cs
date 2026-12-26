@@ -61,6 +61,9 @@ public sealed partial class HilIssuesViewModel : ObservableObject
         => (_store, _dialogs, _current, _close) = (store, dialogs, current, close);
 
     public string BackLabel => "返回" + (_current?.Title ?? "历史");
+    public string ContextText => _current is null
+        ? "本机异常记录 · 不改变 CI 准入结果"
+        : $"来源：{_current.Title} · 本机记录 · 不改变 CI 准入结果";
     public bool HasCurrent => _current is not null;
     public string CurrentLabel => _current?.Report is null ? "用本次结果验证" : "用本次诊断验证";
     public string BatchLabel => _current?.Report is null ? "批量验证本次结果" : "批量验证本次诊断";

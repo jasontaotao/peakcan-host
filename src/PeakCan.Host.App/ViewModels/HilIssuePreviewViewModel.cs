@@ -18,6 +18,9 @@ public sealed class HilIssuePreviewRow : ObservableObject
     public string Detail { get; }
     public string Criteria { get; }
     public string Identity { get; }
+    public string IncludeHint => CanInclude
+        ? (Included ? "已选择写入本机跟踪记录" : "可选写入本机跟踪记录")
+        : (Change.Reason ?? "缺少可核对的数据，不能写入");
     public bool CanInclude => Change.After is not null;
     public bool Included
     {

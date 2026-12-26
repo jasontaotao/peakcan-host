@@ -1,6 +1,6 @@
 <UserControl x:Class="PeakCan.Host.App.Views.HilStabilityView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-             xmlns:views="clr-namespace:PeakCan.Host.App.Views"
+             xmlns:controls="clr-namespace:PeakCan.Host.App.Views.Controls"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <UserControl.Resources>
         <BooleanToVisibilityConverter x:Key="VisibleWhenTrue"/>
@@ -12,25 +12,29 @@
         </Style>
     </UserControl.Resources>
     <DockPanel Margin="8">
-        <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,6">
-            <Button x:Name="OpenBatch" Content="打开批次" Command="{Binding OpenBatchCommand}" Padding="12,4" Margin="0,0,6,0" MinHeight="28"/>
-            <Button x:Name="SaveBatch" Content="保存本批" Command="{Binding SaveCommand}" Padding="12,4" Margin="0,0,6,0" MinHeight="28"
-                    ToolTip="保存多轮快照供下次或 CI 使用。文件包含用例和测量值，已有文件不会被覆盖。"/>
-            <Button x:Name="CompareBatch" Content="选择基线" Command="{Binding CompareCommand}" Padding="12,4" Margin="0,0,6,0" MinHeight="28"/>
-            <Button x:Name="ClearBatch" Content="清除对比" Command="{Binding ClearCommand}" Padding="12,4" Margin="0,0,6,0" MinHeight="28"/>
-            <Button x:Name="Diagnose" Content="批量诊断" Command="{Binding DiagnoseCommand}" Style="{DynamicResource PrimaryAction}"
-                    MinHeight="28" Padding="12,4" ToolTip="核对持续退化、偶发超时和报文间隔，按影响排序并导出报告。"/>
-            <Button x:Name="Track" Content="异常跟踪…" Margin="6,0,0,0" MinHeight="28" Padding="10,4"
-                    IsEnabled="{Binding CanTrackIssues}" CommandParameter="stability"
-                    Command="{Binding DataContext.ShowIssuesCommand, RelativeSource={RelativeSource AncestorType=views:HilView}}"
-                    ToolTip="用本批运行逐轮验证已有异常，并选择要加入跟踪的失败或耗时异常。"/>
-            <Button Content="取消诊断" Command="{Binding DiagnoseCancelCommand}" Padding="10,4" MinHeight="28" Margin="6,0,0,0"
-                    Visibility="{Binding DiagnoseCommand.IsRunning, Converter={StaticResource VisibleWhenTrue}}"/>
-            <TextBlock VerticalAlignment="Center" Foreground="{StaticResource TextSecondary}" Margin="8,0,0,0"
-                       Text="耗时只统计通过样本，单位 ms"
-                       ToolTip="目标超过半数的轮次比基线 P50 多至少 10 ms 且增幅至少 20%，判为持续退化。"/>
-        </WrapPanel>
-        <Border DockPanel.Dock="Top" Padding="8,5" CornerRadius="4" Background="#10527896" Margin="0,0,0,5">
+        <controls:HilContextHeader DockPanel.Dock="Top" Margin="0,0,0,6" AutomationId="HilStability.Back" Title="多轮稳定性" Subtitle="{Binding Summary}" Context="{Binding ContextText}">
+            <controls:HilContextHeader.Actions>
+                <WrapPanel>
+                    <Button AutomationProperties.AutomationId="HilStability.OpenBatch" Content="打开批次" Command="{Binding OpenBatchCommand}" Padding="12,4" Margin="0,0,6,0" MinHeight="28"/>
+                    <Button AutomationProperties.AutomationId="HilStability.SaveBatch" Content="保存本批" Command="{Binding SaveCommand}" Padding="12,4" Margin="0,0,6,0" MinHeight="28"
+                            ToolTip="保存多轮快照供下次或 CI 使用。文件包含用例和测量值，已有文件不会被覆盖。"/>
+                    <Button AutomationProperties.AutomationId="HilStability.CompareBatch" Content="选择基线" Command="{Binding CompareCommand}" Padding="12,4" Margin="0,0,6,0" MinHeight="28"/>
+                    <Button AutomationProperties.AutomationId="HilStability.ClearBatch" Content="清除对比" Command="{Binding ClearCommand}" Padding="12,4" Margin="0,0,6,0" MinHeight="28"/>
+                    <Button AutomationProperties.AutomationId="HilStability.Diagnose" Content="批量诊断" Command="{Binding DiagnoseCommand}" Style="{DynamicResource PrimaryAction}"
+                            MinHeight="28" Padding="12,4" ToolTip="核对持续退化、偶发超时和报文间隔，按影响排序并导出报告。"/>
+                    <Button AutomationProperties.AutomationId="HilStability.Track" Content="异常跟踪…" Margin="6,0,0,0" MinHeight="28" Padding="10,4"
+                            IsEnabled="{Binding CanTrackIssues}" CommandParameter="stability" Loaded="OnTrackLoaded"
+                            Command="{Binding DataContext.ShowIssuesCommand, RelativeSource={RelativeSource AncestorType=UserControl, AncestorLevel=2}}"
+                            ToolTip="用本批运行逐轮验证已有异常，并选择要加入跟踪的失败或耗时异常。"/>
+                    <Button Content="取消诊断" Command="{Binding DiagnoseCancelCommand}" Padding="10,4" MinHeight="28" Margin="6,0,0,0"
+                            Visibility="{Binding DiagnoseCommand.IsRunning, Converter={StaticResource VisibleWhenTrue}}"/>
+                </WrapPanel>
+            </controls:HilContextHeader.Actions>
+        </controls:HilContextHeader>
+        <TextBlock DockPanel.Dock="Top" VerticalAlignment="Center" Foreground="{StaticResource TextSecondary}" Margin="8,0,0,6"
+                   Text="耗时只统计通过样本，单位 ms"
+                   ToolTip="目标超过半数的轮次比基线 P50 多至少 10 ms 且增幅至少 20%，判为持续退化。"/>
+        <Border DockPanel.Dock="Top" Padding="8,5" CornerRadius="4" Background="{StaticResource InfoBg}" Margin="0,0,0,5">
             <StackPanel>
                 <TextBlock Text="{Binding Summary}" FontWeight="SemiBold" TextWrapping="Wrap"/>
                 <TextBlock Text="{Binding Notice}" TextWrapping="Wrap"/>
@@ -47,12 +51,13 @@
                 </TextBlock>
             </StackPanel>
         </Border>
+        <Grid>
         <DataGrid x:Name="Metrics" ItemsSource="{Binding Rows}" IsReadOnly="True" CanUserAddRows="False"
                   CanUserDeleteRows="False" AutoGenerateColumns="False" HeadersVisibility="Column" RowHeight="43"
-                  SelectionUnit="FullRow" SelectionMode="Single" GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="#22527896"
+                  SelectionUnit="FullRow" SelectionMode="Single" GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="{StaticResource Divider}"
                   ColumnHeaderHeight="29" EnableRowVirtualization="True">
             <DataGrid.Columns>
-                <DataGridTextColumn Header="判定" Binding="{Binding Status}" Width="86">
+                <DataGridTextColumn Header="判定" Binding="{Binding Status}" SortMemberPath="Status" Width="86">
                     <DataGridTextColumn.ElementStyle>
                         <Style TargetType="TextBlock" BasedOn="{StaticResource Value}">
                             <Setter Property="FontWeight" Value="SemiBold"/>
@@ -60,8 +65,8 @@
                                 <DataTrigger Binding="{Binding Status}" Value="新增失败"><Setter Property="Foreground" Value="{StaticResource Error}"/></DataTrigger>
                                 <DataTrigger Binding="{Binding Status}" Value="失败率上升"><Setter Property="Foreground" Value="{StaticResource Error}"/></DataTrigger>
                                 <DataTrigger Binding="{Binding Status}" Value="持续失败"><Setter Property="Foreground" Value="{StaticResource Error}"/></DataTrigger>
-                                <DataTrigger Binding="{Binding Status}" Value="持续退化"><Setter Property="Foreground" Value="#BA650B"/></DataTrigger>
-                                <DataTrigger Binding="{Binding Status}" Value="偶发失败"><Setter Property="Foreground" Value="#BA650B"/></DataTrigger>
+                                <DataTrigger Binding="{Binding Status}" Value="持续退化"><Setter Property="Foreground" Value="{StaticResource WarnText}"/></DataTrigger>
+                                <DataTrigger Binding="{Binding Status}" Value="偶发失败"><Setter Property="Foreground" Value="{StaticResource WarnText}"/></DataTrigger>
                             </Style.Triggers>
                         </Style>
                     </DataGridTextColumn.ElementStyle>
@@ -88,12 +93,30 @@
                     </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>
                 <DataGridTextColumn Header="失败 / 执行" Binding="{Binding Failures}" Width="115" SortMemberPath="FailureRate" ElementStyle="{StaticResource Value}"/>
-                <DataGridTextColumn Header="平均" Binding="{Binding Mean, StringFormat={}{0:0.##}, TargetNullValue=—}" Width="68" ElementStyle="{StaticResource Value}"/>
-                <DataGridTextColumn Header="P95" Binding="{Binding P95, TargetNullValue=—}" Width="55" ElementStyle="{StaticResource Value}"/>
-                <DataGridTextColumn Header="最短–最长" Binding="{Binding Span}" Width="88" ElementStyle="{StaticResource Value}"/>
-                <DataGridTextColumn Header="基线 P50" Binding="{Binding Reference, TargetNullValue=—}" Width="82" ElementStyle="{StaticResource Value}"/>
-                <DataGridTextColumn Header="超阈轮次" Binding="{Binding Slower}" Width="76" ElementStyle="{StaticResource Value}"/>
+                <DataGridTextColumn Header="平均" Binding="{Binding Mean, StringFormat={}{0:0.##}, TargetNullValue=—}" SortMemberPath="Mean" Width="68" ElementStyle="{StaticResource Value}"/>
+                <DataGridTextColumn Header="P95" Binding="{Binding P95, TargetNullValue=—}" SortMemberPath="P95" Width="55" ElementStyle="{StaticResource Value}"/>
+                <DataGridTextColumn Header="最短–最长" Binding="{Binding Span}" SortMemberPath="Span" Width="88" ElementStyle="{StaticResource Value}"/>
+                <DataGridTextColumn Header="基线 P50" Binding="{Binding Reference, TargetNullValue=—}" SortMemberPath="Reference" Width="82" ElementStyle="{StaticResource Value}"/>
+                <DataGridTextColumn Header="超阈轮次" Binding="{Binding Slower}" SortMemberPath="Slower" Width="76" ElementStyle="{StaticResource Value}"/>
             </DataGrid.Columns>
         </DataGrid>
+        <Border Panel.ZIndex="20" Background="{StaticResource Surface}" Opacity="0.92">
+            <Border.Style>
+                <Style TargetType="Border">
+                    <Setter Property="Visibility" Value="Collapsed" />
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding IsBusy}" Value="True">
+                            <Setter Property="Visibility" Value="Visible" />
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </Border.Style>
+            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Width="280">
+                <ProgressBar IsIndeterminate="True" Height="4" />
+                <TextBlock Text="{Binding Notice}" Margin="0,10,0,0" TextAlignment="Center"
+                           Foreground="{StaticResource TextPrimary}" TextWrapping="Wrap" />
+            </StackPanel>
+        </Border>
+        </Grid>
     </DockPanel>
 </UserControl>

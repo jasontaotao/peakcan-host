@@ -1,5 +1,6 @@
 <UserControl x:Class="PeakCan.Host.App.Views.HilBatchDiagnosisView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:controls="clr-namespace:PeakCan.Host.App.Views.Controls"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <UserControl.Resources>
         <BooleanToVisibilityConverter x:Key="VisibleWhenTrue"/>
@@ -11,23 +12,22 @@
         </Style>
     </UserControl.Resources>
     <DockPanel Margin="16" DataContext="{Binding Diagnosis}">
-        <DockPanel DockPanel.Dock="Top" Margin="0,0,0,12">
-            <Button x:Name="Back" Content="返回稳定性" Command="{Binding DataContext.CloseDiagnosisCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                    VerticalAlignment="Center" MinHeight="30" Padding="12,4"/>
-            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                <Button Content="取消导出" MinHeight="30" Padding="10,4" Margin="0,0,6,0"
-                        Visibility="{Binding ExportCommand.IsRunning, Converter={StaticResource VisibleWhenTrue}}" Command="{Binding ExportCancelCommand}"/>
-                <Button x:Name="ExportHtml" Content="汇总 HTML" MinHeight="30" Padding="11,4" Margin="0,0,6,0"
-                        Command="{Binding ExportCommand}" CommandParameter="html" ToolTip="将当前筛选下的全部问题和命中轮次写入一份 HTML 报告。"/>
-                <Button x:Name="ExportZip" Content="分项 ZIP" MinHeight="30" Padding="12,4" Style="{DynamicResource PrimaryAction}"
-                        Command="{Binding ExportCommand}" CommandParameter="zip" ToolTip="批量导出索引和每项独立 HTML。解压后打开 index.html，不能作为证据包导入。"/>
-            </StackPanel>
-            <StackPanel Margin="12,0">
-                <TextBlock Text="批量回归诊断" FontWeight="SemiBold" FontSize="16"/>
-                <TextBlock Text="{Binding Title}" Foreground="{StaticResource TextSecondary}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Title}"/>
-            </StackPanel>
-        </DockPanel>
-        <Border DockPanel.Dock="Top" Padding="10,8" Background="#10527896" CornerRadius="4" Margin="0,0,0,10">
+        <controls:HilContextHeader DockPanel.Dock="Top" Margin="0,0,0,12" AutomationId="HilBatchDiagnosis.Back" Title="批量回归诊断" Subtitle="{Binding Title}"
+                                   Context="按影响排序 · 可导出汇总 HTML 或分项 ZIP"
+                                   BackLabel="返回稳定性"
+                                   BackCommand="{Binding DataContext.CloseDiagnosisCommand, RelativeSource={RelativeSource AncestorType=UserControl}}">
+            <controls:HilContextHeader.Actions>
+                <StackPanel Orientation="Horizontal">
+                    <Button AutomationProperties.AutomationId="HilBatchDiagnosis.CancelExport" Content="取消导出" MinHeight="30" Padding="10,4" Margin="0,0,6,0"
+                            Visibility="{Binding ExportCommand.IsRunning, Converter={StaticResource VisibleWhenTrue}}" Command="{Binding ExportCancelCommand}"/>
+                    <Button AutomationProperties.AutomationId="HilBatchDiagnosis.ExportHtml" Content="汇总 HTML" MinHeight="30" Padding="11,4" Margin="0,0,6,0"
+                            Command="{Binding ExportCommand}" CommandParameter="html" ToolTip="将当前筛选下的全部问题和命中轮次写入一份 HTML 报告。"/>
+                    <Button AutomationProperties.AutomationId="HilBatchDiagnosis.ExportZip" Content="分项 ZIP" MinHeight="30" Padding="12,4" Style="{DynamicResource PrimaryAction}"
+                            Command="{Binding ExportCommand}" CommandParameter="zip" ToolTip="批量导出索引和每项独立 HTML。解压后打开 index.html，不能作为证据包导入。"/>
+                </StackPanel>
+            </controls:HilContextHeader.Actions>
+        </controls:HilContextHeader>
+        <Border DockPanel.Dock="Top" Padding="10,8" Background="{StaticResource InfoBg}" CornerRadius="4" Margin="0,0,0,10">
             <StackPanel>
                 <TextBlock Text="{Binding Coverage}" TextWrapping="Wrap" FontWeight="SemiBold" Margin="0,0,0,2"
                            ToolTip="核对范围只统计位置明确的本批步骤。报文对照按步骤、轮次、端口和报文格式分别计数。"/>
@@ -53,24 +53,24 @@
         <Grid>
             <DataGrid x:Name="Findings" ItemsSource="{Binding Items}" SelectedItem="{Binding Selected, Mode=TwoWay}"
                       AutomationProperties.Name="按影响排列的回归诊断结果" HeadersVisibility="Column" IsReadOnly="True"
-                      AutoGenerateColumns="False" CanUserAddRows="False" SelectionMode="Single" CanUserSortColumns="False"
+                      AutoGenerateColumns="False" CanUserAddRows="False" SelectionMode="Single" CanUserSortColumns="True"
                       RowHeight="53" ColumnHeaderHeight="29" EnableRowVirtualization="True" GridLinesVisibility="Horizontal"
                       HorizontalGridLinesBrush="{StaticResource Divider}" BorderBrush="{StaticResource Divider}"
                       Background="{StaticResource Surface}">
                 <DataGrid.Columns>
-                    <DataGridTextColumn Header="异常类型" Width="90" Binding="{Binding Category}">
+                    <DataGridTextColumn Header="异常类型" Width="90" Binding="{Binding Category}" SortMemberPath="Category">
                         <DataGridTextColumn.ElementStyle>
                             <Style TargetType="TextBlock" BasedOn="{StaticResource Cell}">
                                 <Setter Property="FontWeight" Value="SemiBold"/>
-                                <Setter Property="Foreground" Value="#286598"/>
+                                <Setter Property="Foreground" Value="{StaticResource Info}"/>
                                 <Style.Triggers>
                                     <DataTrigger Binding="{Binding Category}" Value="偶发超时"><Setter Property="Foreground" Value="{StaticResource Error}"/></DataTrigger>
-                                    <DataTrigger Binding="{Binding Category}" Value="持续退化"><Setter Property="Foreground" Value="#AC580C"/></DataTrigger>
+                                    <DataTrigger Binding="{Binding Category}" Value="持续退化"><Setter Property="Foreground" Value="{StaticResource WarnText}"/></DataTrigger>
                                 </Style.Triggers>
                             </Style>
                         </DataGridTextColumn.ElementStyle>
                     </DataGridTextColumn>
-                    <DataGridTemplateColumn Header="用例与步骤" Width="1.1*" MinWidth="142">
+                    <DataGridTemplateColumn Header="用例与步骤" Width="1.1*" MinWidth="142" SortMemberPath="Title">
                         <DataGridTemplateColumn.CellTemplate>
                             <DataTemplate>
                                 <StackPanel VerticalAlignment="Center">
@@ -80,8 +80,8 @@
                             </DataTemplate>
                         </DataGridTemplateColumn.CellTemplate>
                     </DataGridTemplateColumn>
-                    <DataGridTextColumn Header="命中" Width="65" Binding="{Binding Frequency}" ElementStyle="{StaticResource Cell}"/>
-                    <DataGridTemplateColumn Header="最大影响" Width="1.2*" MinWidth="163">
+                    <DataGridTextColumn Header="命中" Width="65" Binding="{Binding Frequency}" SortMemberPath="Frequency" ElementStyle="{StaticResource Cell}"/>
+                    <DataGridTemplateColumn Header="最大影响" Width="1.2*" MinWidth="163" SortMemberPath="Impact">
                         <DataGridTemplateColumn.CellTemplate>
                             <DataTemplate>
                                 <StackPanel VerticalAlignment="Center">
@@ -91,7 +91,7 @@
                             </DataTemplate>
                         </DataGridTemplateColumn.CellTemplate>
                     </DataGridTemplateColumn>
-                    <DataGridTextColumn Header="对应轮次" Width="89" Binding="{Binding Round}" ElementStyle="{StaticResource Cell}"/>
+                    <DataGridTextColumn Header="对应轮次" Width="89" Binding="{Binding Round}" SortMemberPath="Round" ElementStyle="{StaticResource Cell}"/>
                     <DataGridTemplateColumn Header="明细" Width="90">
                         <DataGridTemplateColumn.CellTemplate>
                             <DataTemplate>
@@ -115,6 +115,23 @@
                     </Style>
                 </TextBlock.Style>
             </TextBlock>
+            <Border Panel.ZIndex="20" Background="{StaticResource Surface}" Opacity="0.92">
+                <Border.Style>
+                    <Style TargetType="Border">
+                        <Setter Property="Visibility" Value="Collapsed" />
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding ExportCommand.IsRunning}" Value="True">
+                                <Setter Property="Visibility" Value="Visible" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </Border.Style>
+                <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Width="280">
+                    <ProgressBar IsIndeterminate="True" Height="4" />
+                    <TextBlock Text="{Binding Feedback}" Margin="0,10,0,0" TextAlignment="Center"
+                               Foreground="{StaticResource TextPrimary}" TextWrapping="Wrap" />
+                </StackPanel>
+            </Border>
         </Grid>
     </DockPanel>
 </UserControl>

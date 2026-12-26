@@ -1,5 +1,6 @@
 <UserControl x:Class="PeakCan.Host.App.Views.HilStabilityRoundsView"
              xmlns:views="clr-namespace:PeakCan.Host.App.Views"
+             xmlns:controls="clr-namespace:PeakCan.Host.App.Views.Controls"
              xmlns:conv="clr-namespace:PeakCan.Host.App.Composition.Converters"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
@@ -15,21 +16,18 @@
     </UserControl.Resources>
     <Grid DataContext="{Binding Rounds}">
         <DockPanel Margin="16" Visibility="{Binding Timing, Converter={StaticResource WhenMissing}}">
-            <DockPanel DockPanel.Dock="Top" Margin="0,0,0,12">
-                <Button x:Name="Back" Padding="12,4" MinHeight="29" VerticalAlignment="Center" Content="{Binding BackLabel}"
-                        Command="{Binding DataContext.CloseRoundsCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"/>
-                <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" Margin="10,0,0,0">
-                    <Button x:Name="PreviousIssue" Padding="12,4" MinHeight="29" VerticalAlignment="Center" Content="上一异常" Command="{Binding PreviousIssueCommand}"/>
-                    <Button x:Name="NextIssue" Padding="12,4" MinHeight="29" VerticalAlignment="Center" Content="下一异常" Command="{Binding NextIssueCommand}" Margin="6,0,0,0"/>
-                </StackPanel>
-                <StackPanel Margin="14,0,0,0">
-                    <TextBlock Text="{Binding Row.Title}" FontSize="16" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
-                               ToolTip="{Binding Row.Title}"/>
-                    <TextBlock Text="{Binding Location}" Foreground="{StaticResource TextSecondary}"
-                               TextTrimming="CharacterEllipsis" ToolTip="{Binding Location}"/>
-                </StackPanel>
-            </DockPanel>
-            <Border DockPanel.Dock="Top" CornerRadius="4" Background="#10527896" Margin="0,0,0,8" Padding="10,7">
+            <controls:HilContextHeader DockPanel.Dock="Top" Margin="0,0,0,12" AutomationId="HilStabilityRounds.Back" Title="{Binding Row.Title}" Subtitle="{Binding Location}"
+                                       Context="逐轮步骤结果 · 可切换相邻异常"
+                                       BackLabel="{Binding BackLabel}"
+                                       BackCommand="{Binding DataContext.CloseRoundsCommand, RelativeSource={RelativeSource AncestorType=UserControl}}">
+                <controls:HilContextHeader.Actions>
+                    <StackPanel Orientation="Horizontal" Margin="10,0,0,0">
+                        <Button AutomationProperties.AutomationId="HilStabilityRounds.PreviousIssue" Padding="12,4" MinHeight="29" Content="上一异常" Command="{Binding PreviousIssueCommand}"/>
+                        <Button AutomationProperties.AutomationId="HilStabilityRounds.NextIssue" Padding="12,4" MinHeight="29" Content="下一异常" Command="{Binding NextIssueCommand}" Margin="6,0,0,0"/>
+                    </StackPanel>
+                </controls:HilContextHeader.Actions>
+            </controls:HilContextHeader>
+            <Border DockPanel.Dock="Top" CornerRadius="4" Background="{StaticResource InfoBg}" Margin="0,0,0,8" Padding="10,7">
                 <TextBlock Text="{Binding Summary}" TextWrapping="Wrap" FontWeight="SemiBold"/>
             </Border>
             <Border DockPanel.Dock="Bottom" BorderBrush="{StaticResource Divider}" BorderThickness="0,1,0,0" Padding="0,12,0,0">
@@ -51,9 +49,9 @@
             </Border>
             <DataGrid x:Name="RoundGrid" ItemsSource="{Binding Points}" SelectedItem="{Binding Selected, Mode=TwoWay}"
                       AutoGenerateColumns="False" HeadersVisibility="Column" IsReadOnly="True" CanUserAddRows="False"
-                      CanUserSortColumns="False" CanUserDeleteRows="False" EnableRowVirtualization="True" Margin="0,0,0,10"
+                      CanUserSortColumns="True" CanUserDeleteRows="False" EnableRowVirtualization="True" Margin="0,0,0,10"
                       SelectionMode="Single" SelectionUnit="FullRow" RowHeight="39" ColumnHeaderHeight="30"
-                      GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="#22527896" AutomationProperties.Name="逐轮步骤结果"
+                      GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="{StaticResource Divider}" AutomationProperties.Name="逐轮步骤结果"
                       SelectionChanged="OnSelectionChanged" IsVisibleChanged="OnVisibilityChanged">
                 <DataGrid.Columns>
                     <DataGridTextColumn Header="轮次" Width="104" Binding="{Binding Label}">
@@ -70,7 +68,7 @@
                                 <Setter Property="FontWeight" Value="SemiBold"/>
                                 <Style.Triggers>
                                     <DataTrigger Binding="{Binding Status}" Value="失败"><Setter Property="Foreground" Value="{StaticResource Error}"/></DataTrigger>
-                                    <DataTrigger Binding="{Binding Status}" Value="超阈"><Setter Property="Foreground" Value="#BA650B"/></DataTrigger>
+                                    <DataTrigger Binding="{Binding Status}" Value="超阈"><Setter Property="Foreground" Value="{StaticResource WarnText}"/></DataTrigger>
                                 </Style.Triggers>
                             </Style>
                         </DataGridTextColumn.ElementStyle>
@@ -84,10 +82,10 @@
                                     <Border Height="3" VerticalAlignment="Bottom" Margin="0,0,0,4" CornerRadius="1">
                                         <Border.Style>
                                             <Style TargetType="Border">
-                                                <Setter Property="Background" Value="#5287AC"/>
+                                                <Setter Property="Background" Value="{StaticResource Accent}"/>
                                                 <Style.Triggers>
                                                     <DataTrigger Binding="{Binding Status}" Value="失败"><Setter Property="Background" Value="{StaticResource Error}"/></DataTrigger>
-                                                    <DataTrigger Binding="{Binding Status}" Value="超阈"><Setter Property="Background" Value="#BA650B"/></DataTrigger>
+                                                    <DataTrigger Binding="{Binding Status}" Value="超阈"><Setter Property="Background" Value="{StaticResource WarnText}"/></DataTrigger>
                                                 </Style.Triggers>
                                             </Style>
                                         </Border.Style>

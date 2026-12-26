@@ -2,6 +2,7 @@
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:views="clr-namespace:PeakCan.Host.App.Views"
+             xmlns:controls="clr-namespace:PeakCan.Host.App.Views.Controls"
              xmlns:conv="clr-namespace:PeakCan.Host.App.Composition.Converters">
     <UserControl.Resources>
         <conv:NullToVisibilityConverter x:Key="WhenPresent" />
@@ -14,21 +15,12 @@
         </Style>
     </UserControl.Resources>
     <DockPanel Margin="12">
-        <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10">
-            <Button Content="{Binding ReviewBackLabel}" Command="{Binding CloseReviewCommand}" Padding="12,4" MinHeight="28" />
-            <TextBlock FontSize="16" FontWeight="SemiBold" Margin="14,0" VerticalAlignment="Center">
-                <TextBlock.Style>
-                    <Style TargetType="TextBlock">
-                        <Setter Property="Text" Value="失败复盘"/>
-                        <Style.Triggers>
-                            <DataTrigger Binding="{Binding Review.IsOffline}" Value="True">
-                                <Setter Property="Text" Value="离线复盘 · 只读"/>
-                            </DataTrigger>
-                        </Style.Triggers>
-                    </Style>
-                </TextBlock.Style>
-            </TextBlock>
-            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="8,0,0,0">
+        <controls:HilContextHeader DockPanel.Dock="Top" Margin="0,0,0,10" AutomationId="HilFailureReview.Back" Title="失败复盘" BackLabel="{Binding ReviewBackLabel}"
+                                   BackCommand="{Binding CloseReviewCommand}"
+                                   Subtitle="{Binding Review.Source}" Context="{Binding Review.OfflineSummary}"
+                                   ContextToolTip="{Binding Review.OfflineConfiguration}">
+            <controls:HilContextHeader.Actions>
+            <StackPanel Orientation="Horizontal" Margin="8,0,0,0">
                 <StackPanel.Style>
                     <Style TargetType="StackPanel">
                         <Style.Triggers>
@@ -41,22 +33,18 @@
                         </Style.Triggers>
                     </Style>
                 </StackPanel.Style>
-                <CheckBox x:Name="IncludeFrameData" Content="含报文 HEX" IsChecked="{Binding IncludeFrameData}"
+                <CheckBox AutomationProperties.AutomationId="HilFailureReview.IncludeFrameData" Content="含报文 HEX" IsChecked="{Binding IncludeFrameData}"
                           VerticalAlignment="Center" Margin="0,0,10,0"
                           ToolTip="仅本次保留原始载荷，可能含敏感数据。默认仍包含用例文本、测量值和已显示的信号样本。"/>
-                <Button x:Name="SaveEvidenceHtml" Content="另存 HTML" Command="{Binding SaveEvidenceCommand}"
+                <Button AutomationProperties.AutomationId="HilFailureReview.SaveEvidenceHtml" Content="另存 HTML" Command="{Binding SaveEvidenceCommand}"
                         CommandParameter="html" Padding="10,4" MinHeight="28" Margin="0,0,6,0"
                         ToolTip="生成独立报告，包含全部失败项和当前显示的波形"/>
-                <Button x:Name="SaveEvidence" Content="导出证据包" Command="{Binding SaveEvidenceCommand}"
+                <Button AutomationProperties.AutomationId="HilFailureReview.SaveEvidence" Content="导出证据包" Command="{Binding SaveEvidenceCommand}"
                         CommandParameter="zip" Padding="10,4" MinHeight="28"
                         ToolTip="包含 HTML、全部失败项和关联帧。打开波形对比后可一并保存当前信号。"/>
             </StackPanel>
-            <TextBlock x:Name="OfflineSummary" DockPanel.Dock="Right" Text="{Binding Review.OfflineSummary}"
-                       ToolTip="{Binding Review.OfflineConfiguration}" Margin="8,0,0,0" VerticalAlignment="Center"
-                       Visibility="{Binding Review.IsOffline, Converter={StaticResource WhenTrue}}"/>
-            <TextBlock Text="{Binding Review.Source}" ToolTip="{Binding Review.Source}" TextTrimming="CharacterEllipsis"
-                       VerticalAlignment="Center" Foreground="{StaticResource TextSecondary}" />
-        </DockPanel>
+            </controls:HilContextHeader.Actions>
+        </controls:HilContextHeader>
         <TextBlock DockPanel.Dock="Top" Text="{Binding EvidenceStatus}" TextTrimming="CharacterEllipsis"
                    Margin="0,0,0,6" ToolTip="{Binding EvidenceStatus}" AutomationProperties.LiveSetting="Polite">
             <TextBlock.Style>
@@ -145,7 +133,7 @@
                 </StackPanel>
                 <DataGrid x:Name="FailureFrames" ItemsSource="{Binding Selected.Frames}"
                           SelectionMode="Single" SelectedItem="{Binding SelectedFrame, Mode=TwoWay}"
-                          AutoGenerateColumns="False" CanUserSortColumns="False" HeadersVisibility="Column"
+                          AutoGenerateColumns="False" CanUserSortColumns="True" HeadersVisibility="Column"
                           IsReadOnly="True" EnableRowVirtualization="True" AutomationProperties.Name="失败步骤最近报文">
                     <DataGrid.Columns>
                         <DataGridTextColumn Header="#" Binding="{Binding Number}" Width="40"/>
@@ -266,11 +254,11 @@
                 <Border BorderThickness="1" BorderBrush="{StaticResource Divider}" CornerRadius="4" Padding="10">
                     <DockPanel>
                         <WrapPanel DockPanel.Dock="Top">
-                            <Line X2="24" Stroke="#BF4A16" StrokeThickness="2.5" VerticalAlignment="Center"/>
+                            <Line X2="24" Stroke="{StaticResource WarnText}" StrokeThickness="2.5" VerticalAlignment="Center"/>
                             <TextBlock Text="本次失败" Margin="6,0,18,0"/>
-                            <Line X2="24" Stroke="#186CC1" StrokeThickness="2.5" StrokeDashArray="3 2" VerticalAlignment="Center"/>
+                            <Line X2="24" Stroke="{StaticResource Accent}" StrokeThickness="2.5" StrokeDashArray="3 2" VerticalAlignment="Center"/>
                             <TextBlock Text="上次通过" Margin="6,0,18,0"/>
-                            <Rectangle Width="18" Height="12" Fill="#FFEDD0" Stroke="#E9B65E"/>
+                            <Rectangle Width="18" Height="12" Fill="{StaticResource WarnBg}" Stroke="{StaticResource WarnBorder}"/>
                             <TextBlock Text="超差区间" Margin="6,0,18,0"/>
                             <TextBlock Text="所选帧为 0 ms · " Foreground="{StaticResource TextSecondary}"/>
                             <TextBlock Text="{Binding TimelineHint}" Foreground="{StaticResource TextSecondary}"/>

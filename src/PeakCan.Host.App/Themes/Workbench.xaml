@@ -10,6 +10,23 @@
         <Setter Property="HorizontalContentAlignment" Value="Center" />
         <Setter Property="VerticalContentAlignment" Value="Center" />
         <Setter Property="SnapsToDevicePixels" Value="True" />
+        <!-- 键盘用户需要看到焦点所在的动作，不能只依赖鼠标悬停颜色。 -->
+        <Setter Property="FocusVisualStyle">
+            <Setter.Value>
+                <Style TargetType="Control">
+                    <Setter Property="Template">
+                        <Setter.Value>
+                            <ControlTemplate TargetType="Control">
+                                <Border BorderBrush="{DynamicResource Accent}" BorderThickness="2"
+                                        CornerRadius="4" Margin="-2" IsHitTestVisible="False">
+                                    <AdornedElementPlaceholder />
+                                </Border>
+                            </ControlTemplate>
+                        </Setter.Value>
+                    </Setter>
+                </Style>
+            </Setter.Value>
+        </Setter>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="ButtonBase">

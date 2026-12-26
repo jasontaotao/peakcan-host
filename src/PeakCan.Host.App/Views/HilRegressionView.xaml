@@ -1,6 +1,7 @@
 <UserControl x:Class="PeakCan.Host.App.Views.HilRegressionView"
              x:Name="RegressionRoot"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:controls="clr-namespace:PeakCan.Host.App.Views.Controls"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <UserControl.Resources>
         <Style x:Key="Trimmed" TargetType="TextBlock">
@@ -21,22 +22,26 @@
         </DataTemplate>
     </UserControl.Resources>
     <DockPanel DataContext="{Binding Regression}" Margin="12">
-        <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10">
-            <Button x:Name="Back" Content="返回历史" Padding="12,4" MinHeight="28"
-                    Command="{Binding DataContext.CloseRegressionCommand, ElementName=RegressionRoot}"/>
-            <TextBlock Text="版本回归对比" FontWeight="SemiBold" FontSize="16" Margin="14,0,16,0" VerticalAlignment="Center"/>
-            <Button x:Name="Track" Content="异常跟踪…" DockPanel.Dock="Right" Margin="8,0,0,0" MinHeight="28" Padding="10,4"
-                    IsEnabled="{Binding CanTrackIssues}" CommandParameter="regression"
-                    Command="{Binding DataContext.ShowIssuesCommand, ElementName=RegressionRoot}"
-                    ToolTip="生成对比后，可用目标运行核对跟踪记录，或按本次阈值加入新异常。"/>
-            <Label Content="套件与模式" Target="{Binding ElementName=Scope}" VerticalAlignment="Center"/>
-            <ComboBox x:Name="Scope" ItemsSource="{Binding Scopes}" SelectedItem="{Binding SelectedScope}"
-                      MinHeight="28" IsEnabled="{Binding IsReady}" ToolTip="{Binding SelectedScope.Path}">
-                <ComboBox.ItemTemplate>
-                    <DataTemplate><TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Path}"/></DataTemplate>
-                </ComboBox.ItemTemplate>
-            </ComboBox>
-        </DockPanel>
+        <controls:HilContextHeader DockPanel.Dock="Top" Margin="0,0,0,10" AutomationId="HilRegression.Back" Title="版本回归对比"
+                                   Subtitle="{Binding SelectedScope.Title}" Context="{Binding ContextText}"
+                                   BackLabel="返回历史"
+                                   BackCommand="{Binding DataContext.CloseRegressionCommand, ElementName=RegressionRoot}">
+            <controls:HilContextHeader.Actions>
+                <StackPanel Orientation="Horizontal">
+                    <Label Content="套件与模式" VerticalAlignment="Center"/>
+                    <ComboBox ItemsSource="{Binding Scopes}" SelectedItem="{Binding SelectedScope}"
+                              MinHeight="28" IsEnabled="{Binding IsReady}" ToolTip="{Binding SelectedScope.Path}">
+                        <ComboBox.ItemTemplate>
+                            <DataTemplate><TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Path}"/></DataTemplate>
+                        </ComboBox.ItemTemplate>
+                    </ComboBox>
+                    <Button AutomationProperties.AutomationId="HilRegression.Track" Content="异常跟踪…" Margin="8,0,0,0" MinHeight="28" Padding="10,4"
+                            IsEnabled="{Binding CanTrackIssues}" CommandParameter="regression"
+                            Command="{Binding DataContext.ShowIssuesCommand, RelativeSource={RelativeSource AncestorType=UserControl, AncestorLevel=2}}"
+                            ToolTip="生成对比后，可用目标运行核对跟踪记录，或按本次阈值加入新异常。"/>
+                </StackPanel>
+            </controls:HilContextHeader.Actions>
+        </controls:HilContextHeader>
         <Grid DockPanel.Dock="Top" IsEnabled="{Binding IsReady}">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto"/>
@@ -94,6 +99,7 @@
             <TextBlock Style="{StaticResource Trimmed}" Text="{Binding SelectedRow.Location}" Foreground="{StaticResource TextSecondary}"/>
             <TextBlock Style="{StaticResource Trimmed}" Text="{Binding SelectedRow.Reason}" AutomationProperties.LiveSetting="Polite"/>
         </StackPanel>
+        <Grid>
         <DataGrid x:Name="Results" ItemsSource="{Binding Rows}" SelectedItem="{Binding SelectedRow}" IsReadOnly="True"
                   AutoGenerateColumns="False" SelectionMode="Single" HeadersVisibility="Column" RowHeight="44"
                   CanUserAddRows="False" GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="{StaticResource Divider}"
@@ -133,5 +139,23 @@
                 <DataGridTextColumn Header="耗时变化" Width="90" ElementStyle="{StaticResource Cell}" Binding="{Binding Delta}" SortMemberPath="DeltaMs"/>
             </DataGrid.Columns>
         </DataGrid>
+        <Border Panel.ZIndex="20" Background="{StaticResource Surface}" Opacity="0.92">
+            <Border.Style>
+                <Style TargetType="Border">
+                    <Setter Property="Visibility" Value="Collapsed" />
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding IsBusy}" Value="True">
+                            <Setter Property="Visibility" Value="Visible" />
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </Border.Style>
+            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Width="280">
+                <ProgressBar IsIndeterminate="True" Height="4" />
+                <TextBlock Text="{Binding Notice}" Margin="0,10,0,0" TextAlignment="Center"
+                           Foreground="{StaticResource TextPrimary}" TextWrapping="Wrap" />
+            </StackPanel>
+        </Border>
+        </Grid>
     </DockPanel>
 </UserControl>

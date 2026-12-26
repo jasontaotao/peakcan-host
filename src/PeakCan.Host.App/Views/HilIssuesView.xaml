@@ -1,6 +1,7 @@
 <UserControl x:Class="PeakCan.Host.App.Views.HilIssuesView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:views="clr-namespace:PeakCan.Host.App.Views"
+             xmlns:controls="clr-namespace:PeakCan.Host.App.Views.Controls"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <UserControl.Resources>
         <Style x:Key="Ellipsis" TargetType="TextBlock">
@@ -21,26 +22,29 @@
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
-        <DockPanel Margin="0,0,0,12" Style="{StaticResource Editor}">
-            <Button x:Name="Back" Command="{Binding BackCommand}" Content="{Binding BackLabel}" Padding="12,4" MinHeight="30"/>
-            <TextBlock Margin="14,0" FontSize="16" FontWeight="SemiBold" Text="异常跟踪" VerticalAlignment="Center"/>
-            <Button x:Name="BatchFile" DockPanel.Dock="Right" Command="{Binding PreviewBatchCommand}" CommandParameter="file"
-                    Content="批量验证文件…" Margin="8,0,0,0" Padding="12,4" MinHeight="30"
-                    ToolTip="选择一份 CI 诊断、证据包或目标快照，预览全部跟踪记录和可加入的新异常。"/>
-            <Button x:Name="BatchCurrent" DockPanel.Dock="Right" Command="{Binding PreviewBatchCommand}" CommandParameter="report"
-                    Content="{Binding BatchLabel}" Margin="8,0,0,0" Padding="12,4" MinHeight="30"
-                    Visibility="{Binding HasCurrent, Converter={StaticResource BoolToVis}}"/>
-            <Button x:Name="UndoBatch" DockPanel.Dock="Right" Command="{Binding UndoBatchCommand}"
-                    Content="撤销批量写入" Padding="12,4" MinHeight="30"
-                    Visibility="{Binding HasUndo, Converter={StaticResource BoolToVis}}"
-                    ToolTip="恢复上次批量写入前的跟踪列表，包括归档和备注。离开本页或再次保存后失效。"/>
-            <TextBlock VerticalAlignment="Center" Text="仅保存在本机 · 不改变 CI 准入结果"
-                       Foreground="{StaticResource TextSecondary}" Style="{StaticResource Ellipsis}"/>
-        </DockPanel>
+        <controls:HilContextHeader Margin="0,0,0,12" Style="{StaticResource Editor}" AutomationId="HilIssues.Back"
+                                   Title="异常跟踪" BackLabel="{Binding BackLabel}" BackCommand="{Binding BackCommand}"
+                                   Context="{Binding ContextText}">
+            <controls:HilContextHeader.Actions>
+                <StackPanel Orientation="Horizontal">
+                    <Button AutomationProperties.AutomationId="HilIssues.BatchFile" Command="{Binding PreviewBatchCommand}" CommandParameter="file"
+                            Content="批量验证文件…" Margin="8,0,0,0" Padding="12,4" MinHeight="30"
+                            ToolTip="选择一份 CI 诊断、证据包或目标快照，预览全部跟踪记录和可加入的新异常。"/>
+                    <Button AutomationProperties.AutomationId="HilIssues.BatchCurrent" Command="{Binding PreviewBatchCommand}" CommandParameter="report"
+                            Content="{Binding BatchLabel}" Margin="8,0,0,0" Padding="12,4" MinHeight="30"
+                            Visibility="{Binding HasCurrent, Converter={StaticResource BoolToVis}}"/>
+                    <Button AutomationProperties.AutomationId="HilIssues.UndoBatch" Command="{Binding UndoBatchCommand}"
+                            Content="撤销批量写入" Padding="12,4" MinHeight="30"
+                            Visibility="{Binding HasUndo, Converter={StaticResource BoolToVis}}"
+                            ToolTip="恢复上次批量写入前的跟踪列表，包括归档和备注。离开本页或再次保存后失效。"/>
+                </StackPanel>
+            </controls:HilContextHeader.Actions>
+        </controls:HilContextHeader>
         <Grid Grid.Row="1" Style="{StaticResource Editor}">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="0.94*"/>
-                <ColumnDefinition Width="1.06*"/>
+                <ColumnDefinition Width="0.94*" MinWidth="320"/>
+                <ColumnDefinition Width="5"/>
+                <ColumnDefinition Width="1.06*" MinWidth="360"/>
             </Grid.ColumnDefinitions>
             <DockPanel Margin="0,0,14,0" IsEnabled="{Binding CanBrowse}">
                 <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
@@ -53,12 +57,12 @@
                 </DockPanel>
                 <Grid>
                     <DataGrid x:Name="List" ItemsSource="{Binding Rows}" SelectedItem="{Binding Selected, Mode=TwoWay}"
-                              HeadersVisibility="Column" SelectionMode="Single" IsReadOnly="True" CanUserSortColumns="False"
+                              HeadersVisibility="Column" SelectionMode="Single" IsReadOnly="True" CanUserSortColumns="True"
                               AutoGenerateColumns="False" CanUserAddRows="False" AutomationProperties.Name="跟踪的异常"
                               RowHeight="56" ColumnHeaderHeight="28" GridLinesVisibility="Horizontal" BorderBrush="{StaticResource Divider}"
                               HorizontalGridLinesBrush="{StaticResource Divider}" Background="{StaticResource Surface}">
                         <DataGrid.Columns>
-                            <DataGridTemplateColumn Header="用例与步骤" Width="*">
+                            <DataGridTemplateColumn Header="用例与步骤" Width="*" SortMemberPath="Title">
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>
                                         <StackPanel Margin="8,0" VerticalAlignment="Center">
@@ -69,7 +73,7 @@
                                     </DataTemplate>
                                 </DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>
-                            <DataGridTemplateColumn Header="处理状态" Width="108">
+                            <DataGridTemplateColumn Header="处理状态" Width="108" SortMemberPath="Caption">
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>
                                         <StackPanel VerticalAlignment="Center" Margin="5,0">
@@ -97,13 +101,30 @@
                     </TextBlock>
                 </Grid>
             </DockPanel>
-            <Border Grid.Column="1" BorderBrush="{StaticResource Divider}" BorderThickness="1,0,0,0" Padding="14,0,0,0">
+            <GridSplitter Grid.Column="1" Width="5" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                          Background="{StaticResource Divider}" ShowsPreview="True"
+                          ToolTip="拖动调整异常列表和详情宽度" />
+            <Border Grid.Column="2" BorderBrush="{StaticResource Divider}" BorderThickness="1,0,0,0" Padding="14,0,0,0">
                 <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                               Visibility="{Binding HasSelection, Converter={StaticResource BoolToVis}}">
                     <StackPanel Margin="0,0,6,0">
                         <TextBlock Text="{Binding Selected.Title}" FontSize="14" FontWeight="SemiBold" Style="{StaticResource Ellipsis}"/>
                         <TextBlock Text="{Binding Selected.Criteria}" ToolTip="{Binding Selected.Identity}" Margin="0,4,0,10"
                                    TextWrapping="Wrap" Foreground="{StaticResource TextSecondary}"/>
+                        <Border Background="{StaticResource WarnBg}" BorderBrush="{StaticResource WarnBorder}"
+                                BorderThickness="1" CornerRadius="3" Padding="8,5" Margin="0,0,0,10"
+                                Visibility="{Binding Dirty, Converter={StaticResource BoolToVis}}">
+                            <DockPanel>
+                                <TextBlock Text="有未保存的修改" FontWeight="SemiBold" Foreground="{StaticResource WarnText}"
+                                           VerticalAlignment="Center" />
+                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                    <Button Content="撤销" Command="{Binding ResetEditorCommand}" Padding="10,3" MinHeight="28"
+                                            ToolTip="放弃当前编辑内容，恢复已保存值" />
+                                    <Button Content="保存" Command="{Binding SaveCommand}" Style="{DynamicResource PrimaryAction}"
+                                            Padding="10,3" MinHeight="28" Margin="6,0,0,0" />
+                                </StackPanel>
+                            </DockPanel>
+                        </Border>
                         <WrapPanel IsEnabled="{Binding CanEdit}">
                             <Label Target="{Binding ElementName=State}" Content="状态" VerticalAlignment="Center" Padding="0,0,8,0"/>
                             <ComboBox x:Name="State" SelectedIndex="{Binding StateIndex}" Width="94" MinHeight="28"
@@ -153,6 +174,14 @@
         </Grid>
         <views:HilIssuePreviewView x:Name="BatchView" Grid.RowSpan="2"
                                    Visibility="{Binding HasPreview, Converter={StaticResource BoolToVis}}"/>
+        <Border Grid.RowSpan="3" Panel.ZIndex="20" Background="{StaticResource Surface}" Opacity="0.92"
+                Visibility="{Binding Busy, Converter={StaticResource BoolToVis}}">
+            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Width="280">
+                <ProgressBar IsIndeterminate="True" Height="4" />
+                <TextBlock Text="{Binding Notice}" Margin="0,10,0,0" TextAlignment="Center"
+                           Foreground="{StaticResource TextPrimary}" TextWrapping="Wrap" />
+            </StackPanel>
+        </Border>
         <DockPanel Grid.Row="2" Margin="0,10,0,0">
             <TextBlock Text="修改未保存，请保存或撤销。" FontWeight="SemiBold" Margin="0,0,10,0"
                        Visibility="{Binding Dirty, Converter={StaticResource BoolToVis}}"/>

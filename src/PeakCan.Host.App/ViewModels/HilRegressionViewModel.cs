@@ -76,6 +76,7 @@ public sealed partial class HilRegressionViewModel : ObservableObject, IDisposab
     public string LockLabel => _invalidLock ? (_confirmUnlock ? "确认隔离" : "隔离损坏文件") :
         _confirmUnlock ? "确认解锁" : IsLocked ? "解除锁定" : "锁定基线";
     public bool IsReady => !IsBusy && !_disposed;
+    public string ContextText => "版本回归 · 选择基线和目标运行后生成差异";
     public bool CanTrackIssues => IsReady && _result is not null && Target?.Run is not null;
 
     internal HilIssueContext? IssueContext() =>
