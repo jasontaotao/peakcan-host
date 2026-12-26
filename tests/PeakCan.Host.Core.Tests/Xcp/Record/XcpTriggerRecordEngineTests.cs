@@ -71,6 +71,52 @@ public sealed class XcpTriggerRecordEngineTests
     }
 
     [Fact]
+    public async Task Close_drains_samples_queued_while_the_previous_batch_is_being_written()
+    {
+        var dir = TempDir();
+        var writing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var writer = new CapturingWriter
+        {
+            OnWrite = () =>
+            {
+                writing.TrySetResult();
+                return resume.Task;
+            }
+        };
+        await using var engine = new XcpTriggerRecordEngine(new XcpTriggerRecordOptions
+        {
+            Directory = dir,
+            PreTriggerSeconds = 1,
+            PostTriggerSeconds = 2,
+            EstimatedRatePerSecond = 10,
+            Channels = [Rpm],
+            WriterFactory = (_, _) => writer
+        });
+        try
+        {
+            var trigger = DateTimeOffset.UtcNow;
+            Assert.True(await engine.TriggerAsync(trigger));
+            engine.OnValues(new XcpDaqSample(Entry("Rpm"), 1, trigger.AddMilliseconds(10)));
+            await writing.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            // 第一批已离开队列，第二条必须在关窗前进入队列。
+            engine.OnValues(new XcpDaqSample(Entry("Rpm"), 2, trigger.AddMilliseconds(20)));
+            var closing = engine.CloseCaptureAsync();
+            engine.OnValues(new XcpDaqSample(Entry("Rpm"), 3, trigger.AddMilliseconds(30)));
+            resume.TrySetResult();
+            await closing.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Collection(writer.Records, first => Assert.Equal(1d, first.Value), second => Assert.Equal(2d, second.Value));
+            Assert.True(writer.Finalized);
+            Assert.Equal(0, engine.PostDroppedCount);
+        }
+        finally
+        {
+            resume.TrySetResult();
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task Post_queue_capacity_covers_post_window()
     {
         // T8 评审 P2-2 回归钉：post > pre 时窗口内样本不得因容量 = pre×rate 被丢。
@@ -450,6 +496,7 @@ public sealed class XcpTriggerRecordEngineTests
 /// <summary>T6 捕获替身：记录全部调用面（测试断言用，不出盘）。</summary>
 internal sealed class CapturingWriter : IMdfRecordWriter
 {
+    internal Func<Task>? OnWrite { get; init; }
     public List<(int ChannelIndex, double TimeSeconds, double Value)> Records { get; } = [];
     public List<(int ChannelIndex, double TimeSeconds)> InvalidRecords { get; } = [];
     public List<(double TimeSeconds, string Kind, string Cause, string Detail, string ReceiveKind, double ExpectedMax)> Gaps { get; } = [];
@@ -461,7 +508,7 @@ internal sealed class CapturingWriter : IMdfRecordWriter
     public Task WriteRecordAsync(int channelIndex, double timeSeconds, double value, CancellationToken ct = default)
     {
         Records.Add((channelIndex, timeSeconds, value));
-        return Task.CompletedTask;
+        return OnWrite?.Invoke() ?? Task.CompletedTask;
     }
 
     public Task WriteInvalidRecordAsync(int channelIndex, double timeSeconds, CancellationToken ct = default)

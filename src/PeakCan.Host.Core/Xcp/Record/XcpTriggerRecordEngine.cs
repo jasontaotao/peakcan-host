@@ -180,7 +180,7 @@ public sealed class XcpTriggerRecordEngine : IXcpAcquisitionSink, IAsyncDisposab
         lock (_lock)
         {
             PushBounded(_ring, item, ref _ringDropped, _ringCapacity);
-            if (_capturing)
+            if (_capturing && !_closeRequested)
                 PushBounded(_postQueue, item, ref _postDropped, _postCapacity); // T8 评审 P2-2：post 容量独立，post>pre 不丢窗内样本
         }
     }
@@ -349,10 +349,12 @@ public sealed class XcpTriggerRecordEngine : IXcpAcquisitionSink, IAsyncDisposab
                 lock (_lock)
                 {
                     if (_closeRequested)
-                        closing = true;
+                    {
+                        // 写盘期间可能又有样本入队。关窗后不再追加，排空已接收的样本再结束。
+                        if (_postQueue.Count == 0) break;
+                        continue;
+                    }
                 }
-                if (closing)
-                    break;
                 if (_timeProvider.GetUtcNow() >= _windowEnd.AddSeconds(CaptureGraceSeconds))
                     break;
                 await Task.Delay(10).ConfigureAwait(false);
