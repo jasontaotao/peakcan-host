@@ -52,6 +52,40 @@ public sealed class HilStepTimelineTests
     }
 
     [Fact]
+    public async Task A_recorded_request_keeps_send_and_callback_clocks_separate_from_the_bus_stamp()
+    {
+        var ctx = new FakeAssertionContext();
+        var factory = Substitute.For<IHilFrameSinkFactory>();
+        using var sink = Substitute.For<IHilFrameSink>();
+        var timeline = new HilStepTimeline();
+        sink.Timeline.Returns(timeline);
+        factory.Create("round", 0).Returns(sink);
+        var response = Frame(0x52, 988001);
+        var send = TestCaseStep.Create(new SendFrameStep(response.Id, [0x20], false, false));
+        var requestId = new CanId(0x201, FrameFormat.Standard);
+        var request = TestCaseStep.Create(new AssertResponseTimeStep(requestId, response.Id, "1000"));
+        var test = new TestCase("a", "round", "", null, [send, request], null, [], 0, null);
+        var suite = new TestSuite("suite", [test], [], [], new TestSuiteConfig(), 0);
+        ctx.OnSend = frame =>
+        {
+            var isRequest = frame.Id == requestId;
+            timeline.Observe(isRequest ? response : Frame(0x52, 980000));
+            if (isRequest) ctx.PushFrame(response);
+        };
+        var engine = new TestSuiteEngine(new FakeFixtureResolver(), [new SendFrameStepExecutor(), new AssertResponseTimeStepExecutor()]);
+        var result = await engine.ExecuteAsync(suite, ctx, new TestSuiteConfig(), null, factory);
+        Assert.True(result.CaseResults[0].Passed);
+        Assert.True(timeline.Steps![0].Traffic!.SendUs >= 0);
+        Assert.Null(timeline.Steps[0].Traffic!.Response);
+        var observation = timeline.Steps[1].Traffic!;
+        Assert.Equal(response.Id.Raw, observation.Id);
+        Assert.Equal(requestId.Raw, observation.Response!.RequestId);
+        Assert.Equal(988001UL, observation.Response.TimestampUs);
+        Assert.Equal(0x52, observation.Response.Handle);
+        Assert.InRange(observation.Response.AfterUs, 0, observation.SendUs!.Value);
+    }
+
+    [Fact]
     public void Missing_ambiguous_and_rewound_bus_clocks_cannot_anchor_a_step()
     {
         var timeline = new HilStepTimeline();

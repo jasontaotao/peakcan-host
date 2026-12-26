@@ -120,126 +120,19 @@ public static class Program
                 return 0;
             }
 
-            // Normal HIL test mode
-            var snapshot = cli.SnapshotPath is null ? null : await HilRunSnapshot.PrepareAsync(cli);
-            using var host2 = HeadlessHostBuilder.Build(cli);
-
-            var engine = host2.Services.GetRequiredService<TestSuiteEngine>();
-            var channel2 = host2.Services.GetRequiredService<ICanChannel>();
-            var ctx = host2.Services.GetRequiredService<PeakCan.Host.Core.HIL.Contracts.IAssertionContext>();
-
-            var suiteJson = await File.ReadAllTextAsync(cli.SuitePath);
-            var suite = JsonSerializer.Deserialize<TestSuite>(suiteJson, HILJsonOptions.Default);
-
-            if (suite is null)
+            if (cli.SnapshotPath is null) return await RunOnceAsync(cli, null);
+            var batch = await HilRunSnapshot.PrepareAsync(cli);
+            var exit = 0;
+            for (var round = 1; round <= cli.Repeat; round++)
             {
-                Console.Error.WriteLine("Error: failed to deserialize test suite JSON.");
-                return 2;
+                var options = await batch.StartRoundAsync(round);
+                var code = await RunOnceAsync(options, batch);
+                if (code == 2) return 2;
+                // 断言失败是稳定性样本，继续其余轮次。运行错误或取消不发布部分批次。
+                if (code == 1) exit = 1;
             }
-
-            // Phase 7 Unit D: 总线间转发网关（可选，--hw/--ecu/--matrix + --gateway）。
-            // H1 时序：target connect（source 之前）→ gateway.Start → source connect → engine → finally 8→9→10。
-            CanBusGateway? gateway = null;
-            PeakCanChannel? targetChannel = null;
-            if (cli.GatewayPath is not null)
-            {
-                var config = GatewayConfigLoader.Load(cli.GatewayPath);
-                // L3 自转发校验：比较解析后 handle（"USB01" 与 "USB1" 都解析 0x51，字符串比较会漏过别名）。
-                if (cli.HardwareChannel is not null &&
-                    HeadlessHostBuilder.ParseChannelHandle(cli.HardwareChannel) ==
-                    HeadlessHostBuilder.ParseChannelHandle(config.TargetChannel))
-                    throw new ArgumentException("Gateway source and target cannot be the same channel.");
-                // E2: target channel 也传 ILogger（连接/写/读循环错误可观测）。
-                var targetLogger = host2.Services.GetRequiredService<Microsoft.Extensions.Logging.ILogger<PeakCanChannel>>();
-                targetChannel = new PeakCanChannel(new ChannelId(HeadlessHostBuilder.ParseChannelHandle(config.TargetChannel)), targetLogger);
-                var targetConnect = await targetChannel.ConnectAsync(BaudRate.CanFd1Mbps, fd: true);
-                // M2: target connect 硬件错误返回失败 Result（不抛）—— 明确报错退出，避免网关静默失效。
-                if (!targetConnect.IsSuccess)
-                {
-                    Console.Error.WriteLine($"Error: Gateway target channel connect failed: {targetConnect.Error?.Message}");
-                    return 2;
-                }
-                var gwLogger = host2.Services.GetService<Microsoft.Extensions.Logging.ILogger<CanBusGateway>>();
-                gateway = new CanBusGateway(channel2, targetChannel, config, gwLogger);
-                gateway.Start();
-            }
-
-            try
-            {
-                // M1: source connect 移入 try —— connect 抛异常时 finally 仍清理 gateway/target（对齐 spec H1 异常路径）。
-                var connected = await channel2.ConnectAsync(BaudRate.CanFd1Mbps, fd: true);
-                if (!connected.IsSuccess)
-                {
-                    Console.Error.WriteLine($"Error: HIL channel connect failed: {connected.Error?.Message}");
-                    return 2;
-                }
-                var progress = cli.Format == "console" ? new ConsoleProgress() : null;
-                var result = await engine.ExecuteAsync(suite, ctx, new TestSuiteConfig(),
-                    progress, default);
-                var completedUtc = DateTime.UtcNow;
-
-                // Report generation (after engine.ExecuteAsync).
-                // console 模式下，engine.ExecuteAsync 运行期间已通过 ConsoleProgress 输出逐条进度（ProgressBar）；
-                // 运行结束后追加 ConsoleSummaryFormatter 汇总。两者输出不冲突（进度是行内\r刷新，汇总是换行输出）。
-                switch (cli.Format)
-                {
-                    case "html":
-                        var trends = TrendTracker.Load("./hil-trends.json");
-                        // CLI 正常/simulate 模式强制 --dbc；此处实际非 null，null 分支仅防御。
-                        var dbcDoc = host2.Services.GetService<DbcDocument>();
-                        var html = HtmlReportGenerator.GenerateHtml(result, trends, fallbackDbc: dbcDoc);
-                        var htmlPath = cli.OutputPath ?? $"hil-report-{DateTime.UtcNow:yyyyMMddHHmmss}.html";
-                        await File.WriteAllTextAsync(htmlPath, html);
-                        Console.WriteLine($"HTML report written to {htmlPath}");
-                        TrendTracker.Record(new TrendEntry(DateTime.UtcNow, result.SuiteName,
-                            result.TotalCases, result.PassedCases, result.FailedCases, (int)result.ElapsedMs));
-                        break;
-                    case "html+junit":
-                        var trends2 = TrendTracker.Load("./hil-trends.json");
-                        var dbcDoc2 = host2.Services.GetService<DbcDocument>();
-                        var html2 = HtmlReportGenerator.GenerateHtml(result, trends2, fallbackDbc: dbcDoc2);
-                        var htmlPath2 = Path.ChangeExtension(cli.OutputPath ?? "hil-report", ".html");
-                        await File.WriteAllTextAsync(htmlPath2, html2);
-                        var junitPath = Path.ChangeExtension(cli.OutputPath ?? "hil-report", ".xml");
-                        await JUnitWriter.WriteJunit(result, junitPath);
-                        TrendTracker.Record(new TrendEntry(DateTime.UtcNow, result.SuiteName,
-                            result.TotalCases, result.PassedCases, result.FailedCases, (int)result.ElapsedMs));
-                        break;
-                    case "junit":
-                        await JUnitWriter.WriteJunit(result, cli.OutputPath ?? "hil-report.xml");
-                        break;
-                    case "trx":
-                        await ResultWriter.WriteTrx(result, cli.OutputPath ?? "hil-report.trx");
-                        break;
-                    case "json":
-                        var jsonStr = JsonSerializer.Serialize(result, HILJsonOptions.Default);
-                        var jsonPath = cli.OutputPath ?? $"hil-result-{DateTime.UtcNow:yyyyMMddHHmmss}.result.json";
-                        await File.WriteAllTextAsync(jsonPath, jsonStr);
-                        Console.WriteLine($"JSON result written to {jsonPath}");
-                        break;
-                    case "console":
-                    default:
-                        Console.WriteLine(ConsoleSummaryFormatter.Format(result));
-                        break;
-                }
-
-                // Frame export (independent of format)
-                if (cli.ExportFramesDir is not null)
-                {
-                    await FrameCaptureExporter.ExportAsync(result, cli.ExportFramesDir);
-                    Console.WriteLine($"Frame captures exported to {cli.ExportFramesDir}");
-                }
-
-                if (snapshot is not null) await snapshot.SaveAsync(result, completedUtc);
-                return result.AllPassed ? 0 : 1;
-            }
-            finally
-            {
-                // H1 dispose 顺序 8→9→10：先停网关退订 → 断开 target → 断开 source。
-                if (gateway is not null) await gateway.DisposeAsync();
-                if (targetChannel is not null) await targetChannel.DisconnectAsync();
-                await channel2.DisconnectAsync();
-            }
+            batch.Publish();
+            return exit;
         }
         catch (ArgumentException ex)
         {
@@ -250,6 +143,128 @@ public static class Program
         {
             Console.Error.WriteLine($"Fatal: {ex.Message}");
             return 2;
+        }
+    }
+
+    private static async Task<int> RunOnceAsync(CliArgs cli, HilRunSnapshot? snapshot)
+    {
+        using var host2 = HeadlessHostBuilder.Build(cli);
+
+        var engine = host2.Services.GetRequiredService<TestSuiteEngine>();
+        var channel2 = host2.Services.GetRequiredService<ICanChannel>();
+        var ctx = host2.Services.GetRequiredService<PeakCan.Host.Core.HIL.Contracts.IAssertionContext>();
+
+        var suiteJson = await File.ReadAllTextAsync(cli.SuitePath);
+        var suite = JsonSerializer.Deserialize<TestSuite>(suiteJson, HILJsonOptions.Default);
+
+        if (suite is null)
+        {
+            Console.Error.WriteLine("Error: failed to deserialize test suite JSON.");
+            return 2;
+        }
+
+        // Phase 7 Unit D: 总线间转发网关（可选，--hw/--ecu/--matrix + --gateway）。
+        // H1 时序：target connect（source 之前）→ gateway.Start → source connect → engine → finally 8→9→10。
+        CanBusGateway? gateway = null;
+        PeakCanChannel? targetChannel = null;
+        if (cli.GatewayPath is not null)
+        {
+            var config = GatewayConfigLoader.Load(cli.GatewayPath);
+            // L3 自转发校验：比较解析后 handle（"USB01" 与 "USB1" 都解析 0x51，字符串比较会漏过别名）。
+            if (cli.HardwareChannel is not null &&
+                HeadlessHostBuilder.ParseChannelHandle(cli.HardwareChannel) ==
+                HeadlessHostBuilder.ParseChannelHandle(config.TargetChannel))
+                throw new ArgumentException("Gateway source and target cannot be the same channel.");
+            // E2: target channel 也传 ILogger（连接/写/读循环错误可观测）。
+            var targetLogger = host2.Services.GetRequiredService<Microsoft.Extensions.Logging.ILogger<PeakCanChannel>>();
+            targetChannel = new PeakCanChannel(new ChannelId(HeadlessHostBuilder.ParseChannelHandle(config.TargetChannel)), targetLogger);
+            var targetConnect = await targetChannel.ConnectAsync(BaudRate.CanFd1Mbps, fd: true);
+            // M2: target connect 硬件错误返回失败 Result（不抛）—— 明确报错退出，避免网关静默失效。
+            if (!targetConnect.IsSuccess)
+            {
+                Console.Error.WriteLine($"Error: Gateway target channel connect failed: {targetConnect.Error?.Message}");
+                return 2;
+            }
+            var gwLogger = host2.Services.GetService<Microsoft.Extensions.Logging.ILogger<CanBusGateway>>();
+            gateway = new CanBusGateway(channel2, targetChannel, config, gwLogger);
+            gateway.Start();
+        }
+
+        try
+        {
+            // M1: source connect 移入 try —— connect 抛异常时 finally 仍清理 gateway/target（对齐 spec H1 异常路径）。
+            var connected = await channel2.ConnectAsync(BaudRate.CanFd1Mbps, fd: true);
+            if (!connected.IsSuccess)
+            {
+                Console.Error.WriteLine($"Error: HIL channel connect failed: {connected.Error?.Message}");
+                return 2;
+            }
+            var progress = cli.Format == "console" ? new ConsoleProgress() : null;
+            var result = await engine.ExecuteAsync(suite, ctx, new TestSuiteConfig(),
+                progress, default);
+            var completedUtc = DateTime.UtcNow;
+
+            // Report generation (after engine.ExecuteAsync).
+            // console 模式下，engine.ExecuteAsync 运行期间已通过 ConsoleProgress 输出逐条进度（ProgressBar）；
+            // 运行结束后追加 ConsoleSummaryFormatter 汇总。两者输出不冲突（进度是行内\r刷新，汇总是换行输出）。
+            switch (cli.Format)
+            {
+                case "html":
+                    var trends = TrendTracker.Load("./hil-trends.json");
+                    // CLI 正常/simulate 模式强制 --dbc；此处实际非 null，null 分支仅防御。
+                    var dbcDoc = host2.Services.GetService<DbcDocument>();
+                    var html = HtmlReportGenerator.GenerateHtml(result, trends, fallbackDbc: dbcDoc);
+                    var htmlPath = cli.OutputPath ?? $"hil-report-{DateTime.UtcNow:yyyyMMddHHmmss}.html";
+                    await File.WriteAllTextAsync(htmlPath, html);
+                    Console.WriteLine($"HTML report written to {htmlPath}");
+                    TrendTracker.Record(new TrendEntry(DateTime.UtcNow, result.SuiteName,
+                        result.TotalCases, result.PassedCases, result.FailedCases, (int)result.ElapsedMs));
+                    break;
+                case "html+junit":
+                    var trends2 = TrendTracker.Load("./hil-trends.json");
+                    var dbcDoc2 = host2.Services.GetService<DbcDocument>();
+                    var html2 = HtmlReportGenerator.GenerateHtml(result, trends2, fallbackDbc: dbcDoc2);
+                    var htmlPath2 = Path.ChangeExtension(cli.OutputPath ?? "hil-report", ".html");
+                    await File.WriteAllTextAsync(htmlPath2, html2);
+                    var junitPath = Path.ChangeExtension(cli.OutputPath ?? "hil-report", ".xml");
+                    await JUnitWriter.WriteJunit(result, junitPath);
+                    TrendTracker.Record(new TrendEntry(DateTime.UtcNow, result.SuiteName,
+                        result.TotalCases, result.PassedCases, result.FailedCases, (int)result.ElapsedMs));
+                    break;
+                case "junit":
+                    await JUnitWriter.WriteJunit(result, cli.OutputPath ?? "hil-report.xml");
+                    break;
+                case "trx":
+                    await ResultWriter.WriteTrx(result, cli.OutputPath ?? "hil-report.trx");
+                    break;
+                case "json":
+                    var jsonStr = JsonSerializer.Serialize(result, HILJsonOptions.Default);
+                    var jsonPath = cli.OutputPath ?? $"hil-result-{DateTime.UtcNow:yyyyMMddHHmmss}.result.json";
+                    await File.WriteAllTextAsync(jsonPath, jsonStr);
+                    Console.WriteLine($"JSON result written to {jsonPath}");
+                    break;
+                case "console":
+                default:
+                    Console.WriteLine(ConsoleSummaryFormatter.Format(result));
+                    break;
+            }
+
+            // Frame export (independent of format)
+            if (cli.ExportFramesDir is not null)
+            {
+                await FrameCaptureExporter.ExportAsync(result, cli.ExportFramesDir);
+                Console.WriteLine($"Frame captures exported to {cli.ExportFramesDir}");
+            }
+
+            if (snapshot is not null) await snapshot.CollectAsync(result, completedUtc);
+            return result.AllPassed ? 0 : 1;
+        }
+        finally
+        {
+            // H1 dispose 顺序 8→9→10：先停网关退订 → 断开 target → 断开 source。
+            if (gateway is not null) await gateway.DisposeAsync();
+            if (targetChannel is not null) await targetChannel.DisconnectAsync();
+            await channel2.DisconnectAsync();
         }
     }
 

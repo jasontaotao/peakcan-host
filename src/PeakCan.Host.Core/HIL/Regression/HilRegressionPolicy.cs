@@ -6,13 +6,14 @@ internal sealed record HilRegressionPolicy(int MinMs = 10, int MinPercent = 20, 
     internal static HilRegressionPolicy Default { get; } = new();
 
     internal HilRegressionDecision Evaluate(HilRegressionResult diff)
-    {
-        var summary = diff.Counts;
+        => Evaluate(diff.Counts, diff.ChangedInputs, diff.Rows.Length);
 
+    internal HilRegressionDecision Evaluate(HilRegressionSummary summary, bool changedInputs, int totalRows)
+    {
         var blocked = new List<string>();
-        if (diff.ChangedInputs && !AllowInputChanges) blocked.Add("inputsChanged");
+        if (changedInputs && !AllowInputChanges) blocked.Add("inputsChanged");
         // 即使放宽待核对上限，完全没有可对照的结果时也不能判为通过。
-        if (summary.Review == diff.Rows.Length) blocked.Add("noComparableResults");
+        if (summary.Review == totalRows) blocked.Add("noComparableResults");
         if (summary.NewFailures > MaxNewFailures) blocked.Add("newFailures");
         if (summary.Slower > MaxSlower) blocked.Add("slower");
         if (summary.Review > MaxReview) blocked.Add("review");
@@ -26,9 +27,9 @@ internal sealed record HilRegressionSummary(int NewFailures, int Slower, int Sti
 {
     public int Review => Changed + Unmatched;
 
-    internal static HilRegressionSummary From(HilRegressionRow[] rows)
+    internal static HilRegressionSummary From(IEnumerable<HilRegressionKind> kinds)
     {
-        var counts = rows.CountBy(row => row.Kind).ToDictionary();
+        var counts = kinds.CountBy(kind => kind).ToDictionary();
         return new(counts.GetValueOrDefault(HilRegressionKind.NewFailure),
             counts.GetValueOrDefault(HilRegressionKind.Slower), counts.GetValueOrDefault(HilRegressionKind.StillFailing),
             counts.GetValueOrDefault(HilRegressionKind.Fixed), counts.GetValueOrDefault(HilRegressionKind.Changed),

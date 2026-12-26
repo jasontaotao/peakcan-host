@@ -1,3 +1,5 @@
+using System.Globalization;
+using PeakCan.Host.Core.HIL.Regression;
 using PeakCan.HIL.Core.HIL;
 
 namespace PeakCan.Host.Infrastructure.Cli;
@@ -56,7 +58,8 @@ public sealed record CliArgs(
     string? KeyAlgorithm = null,
     string? SnapshotPath = null,
     string? SoftwareVersion = null,
-    string? SuiteKey = null);
+    string? SuiteKey = null,
+    int Repeat = 1);
 
 /// <summary>
 /// Simple CLI argument parser for peakcan-hil.
@@ -67,7 +70,7 @@ public static class CliArgsParser
     {
         string? dbc = null, trace = null, suite = null, output = null, format = "console";
         string? hw = null, ecu = null, matrix = null;
-        string? snapshot = null, version = null, suiteKey = null;
+        string? snapshot = null, version = null, suiteKey = null, rounds = null;
         bool enableFaults = false;
         uint udsReq = 0x7DF, udsResp = 0x7E8;
         // Phase 4 ODX import
@@ -109,6 +112,7 @@ public static class CliArgsParser
                 case "--snapshot": snapshot = ReadOnce(snapshot, ref i); break;
                 case "--software-version": version = ReadOnce(version, ref i); break;
                 case "--suite-key": suiteKey = ReadOnce(suiteKey, ref i); break;
+                case "--repeat": rounds = ReadOnce(rounds, ref i); break;
                 case "--ecu": ecu = NextArg(args, ref i, "--ecu"); break;
                 case "--matrix": matrix = NextArg(args, ref i, "--matrix"); break;
                 case "--enable-faults": enableFaults = true; break;
@@ -144,8 +148,12 @@ public static class CliArgsParser
             return value;
         }
 
-        if (snapshot is null && (version is not null || suiteKey is not null))
-            throw new ArgumentException("--software-version and --suite-key require --snapshot.");
+        var repeat = 1;
+        if (rounds is not null && (!int.TryParse(rounds, NumberStyles.None, CultureInfo.InvariantCulture, out repeat)
+            || repeat is < 1 or > HilRegressionBatch.MaxRuns))
+            throw new ArgumentException($"--repeat requires 1..{HilRegressionBatch.MaxRuns} rounds.");
+        if (snapshot is null && (version is not null || suiteKey is not null || rounds is not null))
+            throw new ArgumentException("--software-version, --suite-key and --repeat require --snapshot.");
         if (snapshot is not null && (importOdx is not null || simulate || secocKeyCommand is not null))
             throw new ArgumentException("--snapshot requires a normal HIL run.");
         if (version?.Length > 64 || suiteKey?.Length > 128)
@@ -202,7 +210,7 @@ public static class CliArgsParser
         return new CliArgs(dbc, suite, trace, output, format, hw, udsReq, udsResp, ecu, enableFaults, matrix,
             importOdx, importEcuName, importReq, importResp, Simulate: false, exportFramesDir, GeneratorDir: generatorDir, GatewayPath: gatewayPath, KeyDllPath: keyDll, KeyAlgorithm: keyAlgorithm,
             SecOcConfigPath: secocConfigPath, SecOcStoreDir: secocStoreDir, SecOcEntropy: secocEntropy,
-            SnapshotPath: snapshot, SoftwareVersion: version, SuiteKey: suiteKey);
+            SnapshotPath: snapshot, SoftwareVersion: version, SuiteKey: suiteKey, Repeat: repeat);
     }
 
     /// <summary>
@@ -246,6 +254,7 @@ public static class CliArgsParser
         Console.WriteLine("  --output <path>    Output file path (TRX or JUnit XML, or HTML report)");
         Console.WriteLine("  --format <format>  Output format: console (default), trx, junit, html, html+junit, json");
         Console.WriteLine("  --snapshot <path>  Create a new regression snapshot alongside the regular report");
+        Console.WriteLine("  --repeat <1..50>  Run sequentially, saving all rounds to one --snapshot file");
         Console.WriteLine("  --software-version <label>  Optional snapshot version (64 characters)");
         Console.WriteLine("  --suite-key <id>   Stable snapshot scope across checkouts (default: full suite path)");
         Console.WriteLine("  --export-frames <dir>  Export fault frames as .asc files (independent of format)");

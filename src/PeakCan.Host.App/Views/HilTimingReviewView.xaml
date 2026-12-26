@@ -1,0 +1,161 @@
+<UserControl x:Class="PeakCan.Host.App.Views.HilTimingReviewView"
+             xmlns:views="clr-namespace:PeakCan.Host.App.Views"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <UserControl.Resources>
+        <BooleanToVisibilityConverter x:Key="VisibleWhenTrue"/>
+        <Style x:Key="Cell" TargetType="TextBlock">
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="Margin" Value="7,0"/>
+            <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+            <Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+        </Style>
+        <Style x:Key="Table" TargetType="DataGrid">
+            <Setter Property="AutoGenerateColumns" Value="False"/>
+            <Setter Property="HeadersVisibility" Value="Column"/>
+            <Setter Property="IsReadOnly" Value="True"/>
+            <Setter Property="CanUserSortColumns" Value="False"/>
+            <Setter Property="CanUserAddRows" Value="False"/>
+            <Setter Property="SelectionMode" Value="Single"/>
+            <Setter Property="RowHeight" Value="30"/>
+            <Setter Property="ColumnHeaderHeight" Value="28"/>
+            <Setter Property="Background" Value="{StaticResource Surface}"/>
+            <Setter Property="GridLinesVisibility" Value="Horizontal"/>
+            <Setter Property="HorizontalGridLinesBrush" Value="{StaticResource Divider}"/>
+            <Setter Property="BorderBrush" Value="{StaticResource Divider}"/>
+        </Style>
+    </UserControl.Resources>
+    <DockPanel Margin="16" DataContext="{Binding Timing}">
+        <DockPanel DockPanel.Dock="Top" Margin="0,0,0,9">
+            <Button x:Name="Back" Content="返回轮次" Padding="12,4" MinHeight="29" VerticalAlignment="Center"
+                    Command="{Binding DataContext.CloseTimingCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"/>
+            <TextBlock DockPanel.Dock="Right" Text="时间单位 ms" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center"/>
+            <StackPanel Margin="14,0,10,0">
+                <TextBlock Text="{Binding Title}" FontSize="16" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" ToolTip="{Binding Title}"/>
+                <TextBlock Text="{Binding Location}" Foreground="{StaticResource TextSecondary}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Location}"/>
+            </StackPanel>
+        </DockPanel>
+        <Border DockPanel.Dock="Top" CornerRadius="4" Padding="10,7" Margin="0,0,0,7" Background="#10527896" ToolTip="{Binding Explanation}">
+            <StackPanel>
+                <TextBlock x:Name="Finding" Text="{Binding Summary}" TextWrapping="Wrap" FontWeight="SemiBold"/>
+                <TextBlock Text="{Binding ClockHint}" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap"/>
+            </StackPanel>
+        </Border>
+        <Grid>
+            <DockPanel>
+                <DockPanel.Style>
+                    <Style TargetType="DockPanel">
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding SignalsOpen}" Value="True"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </DockPanel.Style>
+                <DataGrid x:Name="TimingGrid" DockPanel.Dock="Top" Style="{StaticResource Table}" ItemsSource="{Binding Metrics}"
+                          RowHeight="26" AutomationProperties.Name="两轮主机计时与接收间隔" Margin="0,0,0,9">
+                    <DataGrid.Columns>
+                        <DataGridTextColumn Header="轮次" Width="1.1*" MinWidth="102" Binding="{Binding Label}" ElementStyle="{StaticResource Cell}"/>
+                        <DataGridTextColumn Header="步骤耗时" Width="*" MinWidth="78" Binding="{Binding Duration}" ElementStyle="{StaticResource Cell}"/>
+                        <DataGridTextColumn Header="发送调用" Width="*" MinWidth="78" Binding="{Binding Send}" ElementStyle="{StaticResource Cell}"/>
+                        <DataGridTextColumn Header="调用至响应" Width="1.1*" MinWidth="90" Binding="{Binding Response}" ElementStyle="{StaticResource Cell}"/>
+                        <DataGridTextColumn Header="返回后等待" Width="1.1*" MinWidth="90" Binding="{Binding Wait}" ElementStyle="{StaticResource Cell}"/>
+                        <DataGridTextColumn Header="最大间隔" Width="*" MinWidth="78" Binding="{Binding Maximum}" ElementStyle="{StaticResource Cell}"/>
+                        <DataGridTextColumn Header="帧数" Width="0.6*" MinWidth="54" Binding="{Binding Count}" ElementStyle="{StaticResource Cell}"/>
+                    </DataGrid.Columns>
+                </DataGrid>
+                <WrapPanel DockPanel.Dock="Top">
+                    <Label Content="报文" Target="{Binding ElementName=MessagePicker}" Padding="0,0,8,0" VerticalAlignment="Center"/>
+                    <ComboBox x:Name="MessagePicker" ItemsSource="{Binding Messages}" DisplayMemberPath="Title" MinHeight="30"
+                              SelectedItem="{Binding SelectedMessage, Mode=TwoWay}" Width="232" VerticalContentAlignment="Center" Margin="0,0,10,0"/>
+                    <Button x:Name="PeakFrame" Content="本轮最长间隔" Command="{Binding PeakCommand}" Padding="10,4" MinHeight="30" Margin="0,0,6,0"/>
+                    <Button x:Name="ResponseFrame" Content="本轮响应帧" Command="{Binding ResponseCommand}" Padding="10,4" MinHeight="30" Margin="0,0,6,0"/>
+                    <Button x:Name="CompareSignals" Content="对比信号" Command="{Binding OpenSignalsCommand}" ToolTip="{Binding SignalHint}"
+                            ToolTipService.ShowOnDisabled="True" Padding="10,4" MinHeight="30" Margin="0,0,6,0"/>
+                    <Button x:Name="LocateFrame" Content="在 Trace Viewer 定位" Command="{Binding LocateCommand}" Style="{DynamicResource PrimaryAction}"
+                            ToolTip="重新校验对应轮次的 ASC 并定位选中帧，将切换主日志并清除筛选。" Padding="10,4" MinHeight="30"/>
+                </WrapPanel>
+                <TextBlock DockPanel.Dock="Top" Text="{Binding MessageHint}" Foreground="{StaticResource TextSecondary}" Margin="0,5,0,6"
+                           ToolTip="{Binding Explanation}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+                <TextBlock DockPanel.Dock="Bottom" Text="{Binding Navigation}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Navigation}"
+                           AutomationProperties.LiveSetting="Polite"/>
+                <TextBlock DockPanel.Dock="Bottom" Foreground="{StaticResource TextSecondary}" Margin="0,5,0,0" TextWrapping="Wrap"
+                           Text="两轮按各自接收起点对齐。最大间隔与帧数仅统计所选报文，未记录的时间显示为 —。"/>
+                <DataGrid x:Name="FrameGrid" Style="{StaticResource Table}" ItemsSource="{Binding Frames}" EnableRowVirtualization="True"
+                          SelectedItem="{Binding SelectedFrame, Mode=TwoWay}" SelectionChanged="OnSelectionChanged" IsVisibleChanged="OnVisibilityChanged"
+                          AutomationProperties.Name="按步骤起点对齐的两轮原始报文">
+                    <DataGrid.Columns>
+                        <DataGridTextColumn Header="轮次" Width="110" Binding="{Binding Run}">
+                            <DataGridTextColumn.ElementStyle>
+                                <Style TargetType="TextBlock" BasedOn="{StaticResource Cell}">
+                                    <Setter Property="Foreground" Value="#316DA9"/>
+                                    <Setter Property="FontWeight" Value="SemiBold"/>
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding Primary}" Value="True"><Setter Property="Foreground" Value="#AD5217"/></DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </DataGridTextColumn.ElementStyle>
+                        </DataGridTextColumn>
+                        <DataGridTextColumn Header="距起点" Width="90" Binding="{Binding Offset}" ElementStyle="{StaticResource Cell}"/>
+                        <DataGridTemplateColumn Header="接收间隔" Width="1.1*" MinWidth="130">
+                            <DataGridTemplateColumn.CellTemplate>
+                                <DataTemplate>
+                                    <Grid Margin="7,0">
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="72"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                        <TextBlock Text="{Binding Interval}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" ToolTip="{Binding Interval}"/>
+                                        <Border Grid.Column="1" Height="6" CornerRadius="2">
+                                            <Border.Style>
+                                                <Style TargetType="Border">
+                                                    <Setter Property="Background" Value="#4B88C2"/>
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding Primary}" Value="True"><Setter Property="Background" Value="#D17A36"/></DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </Border.Style>
+                                            <Border.RenderTransform><ScaleTransform ScaleX="{Binding RelativeInterval}"/></Border.RenderTransform>
+                                        </Border>
+                                    </Grid>
+                                </DataTemplate>
+                            </DataGridTemplateColumn.CellTemplate>
+                        </DataGridTemplateColumn>
+                        <DataGridTextColumn Header="事件" Width="90" Binding="{Binding Event}" ElementStyle="{StaticResource Cell}"/>
+                        <DataGridTextColumn Header="原始数据 (HEX)" Width="1.7*" MinWidth="160" Binding="{Binding Data}">
+                            <DataGridTextColumn.ElementStyle>
+                                <Style TargetType="TextBlock" BasedOn="{StaticResource Cell}">
+                                    <Setter Property="FontFamily" Value="Consolas"/>
+                                    <Setter Property="ToolTip" Value="{Binding Details}"/>
+                                </Style>
+                            </DataGridTextColumn.ElementStyle>
+                        </DataGridTextColumn>
+                    </DataGrid.Columns>
+                </DataGrid>
+            </DockPanel>
+            <DockPanel Visibility="{Binding SignalsOpen, Converter={StaticResource VisibleWhenTrue}}">
+                <WrapPanel DockPanel.Dock="Top" Margin="0,3,0,8">
+                    <Button Content="返回报文" Command="{Binding CloseSignalsCommand}" Padding="12,4" MinHeight="29" Margin="0,0,12,0"/>
+                    <Label Content="信号" Target="{Binding ElementName=WindowSignal}"/>
+                    <ComboBox x:Name="WindowSignal" ItemsSource="{Binding Signals}" DisplayMemberPath="Name" Width="172"
+                              SelectedItem="{Binding SelectedSignal, Mode=TwoWay}" MinHeight="29" VerticalContentAlignment="Center"/>
+                    <Label Content="容差" Target="{Binding ElementName=Tolerance}" Margin="10,0,0,0"/>
+                    <TextBox x:Name="Tolerance" Width="70" MinHeight="29" VerticalContentAlignment="Center"
+                             Text="{Binding Tolerance, UpdateSourceTrigger=PropertyChanged}"/>
+                    <TextBlock Text="{Binding SelectedSignal.Unit}" VerticalAlignment="Center" Margin="5,0,10,0"/>
+                    <Button Content="应用" Command="{Binding ApplySignalCommand}" MinHeight="29" Padding="12,4"/>
+                </WrapPanel>
+                <TextBlock DockPanel.Dock="Top" TextWrapping="Wrap" Text="{Binding SignalStatus}" FontWeight="SemiBold"
+                           AutomationProperties.LiveSetting="Polite" Margin="0,0,0,8"/>
+                <WrapPanel DockPanel.Dock="Top">
+                    <Line X2="24" Stroke="#BF4A16" StrokeThickness="2.5" VerticalAlignment="Center"/>
+                    <TextBlock Text="{Binding CurrentLabel}" Margin="6,0,18,0"/>
+                    <Line X2="24" Stroke="#186CC1" StrokeThickness="2.5" StrokeDashArray="3 2" VerticalAlignment="Center"/>
+                    <TextBlock Text="{Binding ReferenceLabel}" Margin="6,0,18,0"/>
+                    <Rectangle Width="18" Height="12" Fill="#FFEDD0" Stroke="#E9B65E"/>
+                    <TextBlock Text="超差区间" Margin="6,0,18,0"/>
+                    <TextBlock Text="{Binding SelectedMessage.Title}" Foreground="{StaticResource TextSecondary}"/>
+                </WrapPanel>
+                <TextBlock DockPanel.Dock="Bottom" Text="以两轮各自的接收起点为 0 ms。仅解码步骤内的帧，窗口外不延长保持值。"
+                           TextWrapping="Wrap" Foreground="{StaticResource TextSecondary}"/>
+                <views:HilWavePlot x:Name="SignalPlot" Chart="{Binding Chart}" DifferenceCommand="{Binding LocateDifferenceCommand}"
+                                   Margin="0,8,0,8" AutomationProperties.Name="两轮步骤窗口信号对照"/>
+            </DockPanel>
+        </Grid>
+    </DockPanel>
+</UserControl>

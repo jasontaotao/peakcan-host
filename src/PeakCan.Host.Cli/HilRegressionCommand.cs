@@ -15,7 +15,8 @@ internal static class HilRegressionCommand
         Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) }
     };
 
-    private sealed record Options(string Baseline, string Target, string Output, HilRegressionPolicy Policy);
+    private sealed record Options(string Baseline, string Target, string Output, HilRegressionPolicy Policy,
+        HilStabilityPolicy? Stability);
 
     internal static int Run(string[] args)
     {
@@ -30,6 +31,10 @@ internal static class HilRegressionCommand
                   --max-review N             Allowed changed or unmatched rows (0)
                   --max-still-failing N      Allowed continuing failures (unlimited)
                   --allow-input-changes      Accept differing input fingerprints
+                For --repeat targets (2..50 rounds):
+                  --max-intermittent N       Allowed rows with both passes and failures (unlimited)
+                  --max-failure-rate P       Maximum failure percent per row (0..100, default unlimited)
+                  --max-worsened N           Allowed existing failures with a higher rate (0)
                 Exit 0: passed, 1: blocked, 2: invalid arguments, input or output error.
                 Use --snapshot <path> on a normal HIL run to produce a snapshot.
                 """);
@@ -38,11 +43,14 @@ internal static class HilRegressionCommand
         var options = Parse(args);
         var baseline = Load(options.Baseline);
         var target = Load(options.Target);
+        if (target.Runs.Length > 1) return CompareBatch(options, baseline, target);
+        if (baseline.Runs.Length > 1 || options.Stability is not null)
+            throw new ArgumentException("A batch baseline or stability policy requires a multi-round target.");
         if (baseline.Scope != target.Scope)
             throw new InvalidDataException("Snapshot suite or mode mismatch. Check the suite paths or --suite-key.");
 
         var policy = options.Policy;
-        var diff = HilRegressionResult.Compare(baseline.Snapshot, target.Snapshot, policy.MinMs, policy.MinPercent, default);
+        var diff = HilRegressionResult.Compare(baseline.Runs[0], target.Runs[0], policy.MinMs, policy.MinPercent, default);
         var decision = policy.Evaluate(diff);
 
         // 只输出流水线定位问题需要的字段，不把测量值、报文或整个快照放进报告。
@@ -83,21 +91,55 @@ internal static class HilRegressionCommand
         totalCases = run.Cases.Length, failedCases = run.Cases.Count(c => !c.Passed)
     };
 
-    private static HilRegressionFile Load(string path)
+    private static HilRegressionBatch Load(string path)
     {
         using var stream = File.OpenRead(path);
-        var file = HilRegressionFile.Read(stream);
-        var snapshot = file.Snapshot;
-        if (snapshot.CompletedUtc.Kind != DateTimeKind.Utc || snapshot.Fingerprint.Length != 64 ||
-            !snapshot.Fingerprint.All(char.IsAsciiHexDigit))
-            throw new InvalidDataException("Snapshot requires a UTC timestamp and a valid input fingerprint.");
-        return file;
+        return HilRegressionBatch.Read(stream);
     }
+
+    private static int CompareBatch(Options options, HilRegressionBatch baseline, HilRegressionBatch target)
+    {
+        var diff = HilStabilityResult.Analyze(baseline, target, options.Policy);
+        var stability = options.Stability ?? new HilStabilityPolicy();
+        var decision = stability.Evaluate(diff, options.Policy);
+        var report = new
+        {
+            schema = 2,
+            decision.Passed,
+            decision.BlockedBy,
+            baseline.Scope,
+            baseline = DescribeBatch(baseline),
+            target = DescribeBatch(target),
+            inputsChanged = diff.ChangedInputs,
+            options.Policy,
+            stability,
+            decision.Summary,
+            diff.Intermittent,
+            diff.Worsened,
+            diff.Rows
+        };
+        HilAtomicFile.Write(options.Output, s => JsonSerializer.Serialize(s, report, ReportOptions),
+            overwrite: true, default);
+        Console.WriteLine($"HIL stability {(decision.Passed ? "PASS" : "BLOCKED")} {string.Join(", ", decision.BlockedBy)}");
+        Console.WriteLine($"Rounds {baseline.Runs.Length} -> {target.Runs.Length}, new failures {diff.Counts.NewFailures}, " +
+            $"intermittent {diff.Intermittent}, worsened {diff.Worsened}, slower {diff.Counts.Slower}, review {diff.Counts.Review}");
+        Console.WriteLine($"Report: {options.Output}");
+        return decision.Passed ? 0 : 1;
+    }
+
+    private static object DescribeBatch(HilRegressionBatch batch) => new
+    {
+        batch.Version, batch.Fingerprint, runs = batch.Runs.Length,
+        firstCompletedUtc = batch.Runs[0].CompletedUtc, lastCompletedUtc = batch.Runs[^1].CompletedUtc,
+        stats = HilStabilityStats.ForRuns(batch.Runs),
+        rounds = batch.Runs.Select(Describe)
+    };
 
     private static Options Parse(string[] args)
     {
         string? baseline = null, target = null, output = null;
-        var policy = new HilRegressionPolicy();
+        var policy = HilRegressionPolicy.Default;
+        HilStabilityPolicy? stability = null;
         var seen = new HashSet<string>(StringComparer.Ordinal);
         for (var i = 0; i < args.Length; i++)
         {
@@ -124,6 +166,18 @@ internal static class HilRegressionCommand
                 case "--max-slower": policy = policy with { MaxSlower = Number() }; break;
                 case "--max-review": policy = policy with { MaxReview = Number() }; break;
                 case "--max-still-failing": policy = policy with { MaxStillFailing = Number() }; break;
+                case "--max-intermittent":
+                    stability = (stability ?? new HilStabilityPolicy()) with { MaxIntermittent = Number() };
+                    break;
+                case "--max-worsened":
+                    stability = (stability ?? new HilStabilityPolicy()) with { MaxWorsened = Number() };
+                    break;
+                case "--max-failure-rate":
+                    if (!decimal.TryParse(value, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var rate)
+                        || rate is < 0 or > 100)
+                        throw new ArgumentException("--max-failure-rate requires a percentage in 0..100.");
+                    stability = (stability ?? new HilStabilityPolicy()) with { MaxFailureRate = rate };
+                    break;
                 default: throw new ArgumentException($"Unknown regression option {option}.");
             }
         }
@@ -131,6 +185,6 @@ internal static class HilRegressionCommand
             throw new ArgumentException("regression requires --baseline, --target and --output.");
         if (output.Equals(baseline, StringComparison.OrdinalIgnoreCase) || output.Equals(target, StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("Report path must be different from both input paths.");
-        return new(baseline, target, output, policy);
+        return new(baseline, target, output, policy, stability);
     }
 }

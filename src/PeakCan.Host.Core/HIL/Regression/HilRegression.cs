@@ -105,7 +105,7 @@ internal sealed record HilRegressionResult(HilRegressionSnapshot Baseline, HilRe
     int MinimumMs, int MinimumPercent, HilRegressionRow[] Rows)
 {
     internal bool ChangedInputs => Baseline.Fingerprint != Target.Fingerprint;
-    internal HilRegressionSummary Counts { get; } = HilRegressionSummary.From(Rows);
+    internal HilRegressionSummary Counts { get; } = HilRegressionSummary.From(Rows.Select(row => row.Kind));
     internal string Summary => $"新增失败 {Counts.NewFailures}　已修复 {Counts.Fixed}" +
         $"　持续失败 {Counts.StillFailing}　性能退化 {Counts.Slower}　待核对 {Counts.Review}";
 
@@ -190,11 +190,16 @@ internal sealed record HilRegressionResult(HilRegressionSnapshot Baseline, HilRe
             (StepStatus.Passed, StepStatus.Failed) => HilRegressionKind.NewFailure,
             (StepStatus.Failed, StepStatus.Passed) => HilRegressionKind.Fixed,
             (StepStatus.Failed, StepStatus.Failed) => HilRegressionKind.StillFailing,
-            _ when delta > 0 && delta >= minimumMs && (long)delta * 100 >= (long)x.ElapsedMs * minimumPercent
-                => HilRegressionKind.Slower,
+            _ when ExceedsThreshold(x.ElapsedMs, y.ElapsedMs, minimumMs, minimumPercent) => HilRegressionKind.Slower,
             _ => HilRegressionKind.Unchanged
         };
         return (kind, $"期望 {x.Expected ?? "—"}", delta);
+    }
+
+    internal static bool ExceedsThreshold(int before, int after, int minimumMs, int minimumPercent)
+    {
+        var delta = after - before;
+        return delta > 0 && delta >= minimumMs && (long)delta * 100 >= (long)before * minimumPercent;
     }
 
     private static bool Executed(HilRegressionCase item) => item.Passed && item.Steps.Any(s => s.Status == StepStatus.Passed);

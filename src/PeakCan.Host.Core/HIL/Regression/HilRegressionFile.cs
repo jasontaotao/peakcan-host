@@ -9,7 +9,7 @@ namespace PeakCan.Host.Core.HIL.Regression;
 internal sealed record HilRegressionFile(int Schema, string Scope, HilRegressionSnapshot Snapshot)
 {
     private const int BaselineLimit = 8 * 1024 * 1024;
-    private static readonly JsonSerializerOptions BaselineOptions = new()
+    internal static readonly JsonSerializerOptions BaselineOptions = new()
     {
         IgnoreReadOnlyProperties = true,
         RespectRequiredConstructorParameters = true,

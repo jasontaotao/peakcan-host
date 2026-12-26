@@ -5,6 +5,7 @@ param(
     [Parameter(Mandatory)] [string] $OutputDirectory,
     [Parameter(Mandatory)] [string[]] $RunArguments,
     [string[]] $GateArguments = @(),
+    [string] $Repeat = '1',
     [string] $Cli = 'peakcan-hil'
 )
 
@@ -16,8 +17,8 @@ try {
         throw "找不到指定的 HIL 基线文件 $Baseline"
     }
     if ($RunArguments[0] -notlike '--*' -or
-        ($RunArguments | Where-Object { $_ -in '--output', '--format', '--snapshot', '--help', '-h' })) {
-        throw '传入常规 HIL 参数。脚本负责设置 --format、--output 和 --snapshot。'
+        ($RunArguments | Where-Object { $_ -in '--repeat', '--output', '--format', '--snapshot', '--help', '-h' })) {
+        throw '传入常规 HIL 参数。脚本负责设置 --format、--output、--snapshot 和 --repeat。'
     }
 
     $snapshot = Join-Path $OutputDirectory 'target.snapshot.json'
@@ -31,7 +32,7 @@ try {
     }
 
     # 常规运行的 1 包括已知失败。只要已得到本轮完整快照，仍需执行回归判定。
-    & $Cli @RunArguments --format junit --output $junit --snapshot $snapshot
+    & $Cli @RunArguments --format junit --output $junit --snapshot $snapshot --repeat $Repeat
     if ($LASTEXITCODE -notin 0, 1 -or -not (Test-Path -LiteralPath $snapshot -PathType Leaf)) { exit 2 }
 
     & $Cli regression --baseline $Baseline --target $snapshot --output $report @GateArguments

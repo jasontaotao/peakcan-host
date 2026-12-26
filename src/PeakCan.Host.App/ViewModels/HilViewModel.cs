@@ -20,6 +20,7 @@ using PeakCan.Host.App.Services.HilPreflight;
 using PeakCan.Host.App.Services.HilPanel;
 using PeakCan.Host.App.Services.HilHistory;
 using PeakCan.Host.Core.HIL;
+using PeakCan.Host.Core.HIL.Regression;
 using PeakCan.Host.Core.Resources;
 
 namespace PeakCan.Host.App.ViewModels;
@@ -65,7 +66,14 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _matrixPath = "";
     [ObservableProperty] private bool _enableFaultInjection = false;
     [ObservableProperty] private bool _captureCaseLogs = true; // 2026-08-15: 每 case 记录全量报文 (.asc)
-    [ObservableProperty] private bool _isRunning = false;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(CanConfigureRun))] private bool _isRunning;
+    [ObservableProperty] private int _roundCount = 1;
+    [ObservableProperty] private string _roundProgress = "";
+    [ObservableProperty] private bool _isStabilitySelected;
+    private int _progressGeneration;
+    public bool CanConfigureRun => !IsRunning;
+    public static IReadOnlyList<int> RoundChoices { get; } = Enumerable.Range(1, HilRegressionBatch.MaxRuns).ToArray();
+    public HilStabilityViewModel Stability { get; }
     [ObservableProperty] private string _runElapsedText = "00:00.0";
     [ObservableProperty] private string _currentCaseName = "";
     [ObservableProperty] private int _completedCases;
@@ -312,6 +320,11 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
         FilteredCases.Filter = FilterCase;
         _logger = logger;
         _fileDialog = fileDialog;
+        Stability = new(fileDialog, () =>
+        {
+            RunCommand.NotifyCanExecuteChanged();
+            RerunFailedCommand.NotifyCanExecuteChanged();
+        }, runHistoryStore, ReviewRoundAsync);
         _analysisService = analysisService;
         _reportService = reportService;
         _operationGate = operationGate ?? new DiagnosticOperationGate();
@@ -349,8 +362,8 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
         _caseFilterTimer = null;
         _preflightCts?.Dispose();
         _preflightCts = null;
-        _runCts?.Dispose();
-        _runCts = null;
+        _runCts?.Cancel();
+        Stability.Dispose();
     }
 
     private void OnConnectedChannelsChanged() => RefreshAvailableChannels();
@@ -885,7 +898,7 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
     }
 
     private bool CanRerunFailed() =>
-        !IsRunning && !IsTrialing && !IsAnalyzing && _lastResult is { FailedCases: > 0 }
+        !Stability.IsBusy && !IsRunning && !IsTrialing && !IsAnalyzing && _lastResult is { FailedCases: > 0 }
         && (SelectedMode != HilMode.Hardware || HardwareMappingReady);
 
     [RelayCommand(CanExecute = nameof(CanRerunFailed))]
@@ -906,6 +919,7 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
     [RelayCommand(CanExecute = nameof(CanRun))]
     internal async Task RunAsync()
     {
+        if (_disposed || Stability.IsBusy || RoundCount is < 1 or > HilRegressionBatch.MaxRuns) return;
         // Task 12: 必须在进入运行态之前取跨 host 租约；CanExecute 只是提示，方法自身也要拦。
         if (!_operationGate.TryAcquire(DiagnosticOperationOwner.HilRun, out var runLease))
         {
@@ -946,35 +960,103 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
             string.Join("; ", targets.Select(t => $"{t.Declaration!.Name}:{FormatBindingDetail(t.Declaration)}")) +
             "] " + string.Join("，", hardwareChannels.Select(c => $"{c.Name} → {c.Handle}"));
         _runningSoftwareVersion = SoftwareVersion.Trim();
+        var rounds = _rerunSelectedCaseNames is null ? RoundCount : 1;
+        using var cts = new CancellationTokenSource();
+        _runCts = cts;
         IsRunning = true;
         StartRunTimer();
+        RunElapsedText = "00:00.0";
+        try
+        {
+            // 整批持有同一诊断租约。冻结用例选择和通道配置，各轮重新校验文件及硬件。
+            var request = BuildRunRequest(hardwareChannels);
+            var snapshots = new List<HilRegressionSnapshot>();
+            if (rounds > 1) Stability.Reset();
+            for (var round = 1; round <= rounds; round++)
+            {
+                cts.Token.ThrowIfCancellationRequested();
+                RoundProgress = rounds > 1 ? $"第 {round}/{rounds} 轮" : "";
+                await RunRoundAsync(request, targets, bindingSummary, round, rounds,
+                    snapshots.FirstOrDefault()?.Fingerprint, cts.Token);
+                if (rounds == 1) return;
+                if (cts.IsCancellationRequested || _currentRecord is not { ErrorMessage: null, Cancelled: false } record ||
+                    _currentDetail is not { } detail || _lastResult is not { SkippedCases: 0 } ||
+                    detail.Inputs.Fingerprint is null || detail.Inputs.Issue is not null)
+                {
+                    var reason = cts.IsCancellationRequested ? "已取消" : _currentDetail?.Inputs.Issue ??
+                        (_lastResult?.SkippedCases > 0 ? "有用例被跳过" : StatusMessage);
+                    StatusMessage = $"第 {round}/{rounds} 轮中止，未生成批次 · {reason}";
+                    return;
+                }
+                snapshots.Add(HilRunHistoryStore.CaptureSnapshot(record with { DetailId = detail.Id }, detail,
+                    _runningSoftwareVersion));
+                if (round < rounds) await Task.Yield();
+            }
+
+            var scope = HilRegressionFile.ScopeFor(Path.GetFullPath(request.SuitePath), request.Mode.ToString());
+            var batch = new HilRegressionBatch(scope, snapshots.ToArray());
+            var analysis = await Task.Run(() =>
+                HilStabilityResult.Analyze(null, batch, HilRegressionPolicy.Default, cts.Token), cts.Token);
+            cts.Token.ThrowIfCancellationRequested();
+            Stability.Display(analysis);
+            _progressGeneration++;
+            IsStabilitySelected = true;
+            ProgressPercent = 100;
+            StatusMessage = $"已完成 {rounds} 轮 · {HilStabilityStats.ForRuns(batch.Runs).Failed} 轮失败 · 结果和报告显示最后一轮";
+        }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
+        {
+            StatusMessage = "已取消，未生成批次。";
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "HIL batch execution failed");
+            StatusMessage = $"执行失败 · {ex.Message}";
+        }
+        finally
+        {
+            _runCts = null;
+            RoundProgress = "";
+            StopRunTimer();
+            _rerunSelectedCaseNames = null;
+            IsRunning = false;
+            RerunFailedCommand.NotifyCanExecuteChanged();
+            AnalyzeCommand.NotifyCanExecuteChanged();
+        }
+    }
+
+    private async Task RunRoundAsync(HilRunRequest request, BindingTarget[] targets, string bindingSummary,
+        int round, int rounds, string? fingerprint, CancellationToken ct)
+    {
         StatusMessage = "Running...";
         _lastResult = null;
         _currentRecord = null;
         _currentDetail = null;
         Results.Clear();
         ResultsTree.Clear();
-        ProgressPercent = 0;
+        ProgressPercent = (round - 1) * 100.0 / rounds;
         CurrentCaseName = "";
         CompletedCases = 0;
-        RunElapsedText = "00:00.0";
         // LOW-2: 每次 Run 从空报告开始 —— 报告失败时不残留旧报告（WebView 不显示过期结果）。
         LatestReportPath = "";
-        HilRunRequest? request = null;
 
         try
         {
-            _runCts = new CancellationTokenSource();
+            var generation = ++_progressGeneration;
             var progress = new Progress<TestProgress>(p =>
             {
-                ProgressPercent = p.PercentComplete;
+                if (_disposed || ct.IsCancellationRequested || _progressGeneration != generation) return;
+                ProgressPercent = ((round - 1) * 100.0 + p.PercentComplete) / rounds;
                 CompletedCases = p.CompletedCases;
                 CurrentCaseName = p.CurrentCaseName ?? CurrentCaseName;
             });
-            request = BuildRunRequest(hardwareChannels);
-            // 运行前后分别核对文件内容。指纹不可用时仍允许执行，但不产出比较结论。
-            var inputs = await HilReviewInputs.CaptureAsync(request, _runCts.Token);
-            _runCts.Token.ThrowIfCancellationRequested();
+            var inputs = await HilReviewInputs.CaptureAsync(request, ct);
+            ct.ThrowIfCancellationRequested();
+            if (rounds > 1 && (inputs.Fingerprint is null || fingerprint is not null && fingerprint != inputs.Fingerprint))
+            {
+                StatusMessage = inputs.Issue ?? "轮次之间的输入文件发生变化";
+                return;
+            }
             if (request.Mode == HilMode.Hardware &&
                 (!TryPrepareHardware(out var currentTargets, out _) || currentTargets.Length != targets.Length ||
                  !targets.Zip(currentTargets, SameTarget).All(same => same)))
@@ -982,12 +1064,13 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
                 StatusMessage = "准备期间设备或通道已变化，请核对后再运行。";
                 return;
             }
-            var result = await _runner.RunAsync(request, progress, _runCts.Token);
-            var cancelled = _runCts.IsCancellationRequested;
+            var result = await _runner.RunAsync(request, progress, ct);
+            var cancelled = ct.IsCancellationRequested;
             if (inputs.Fingerprint is not null && !cancelled &&
-                inputs.Fingerprint != (await HilReviewInputs.CaptureAsync(request, _runCts.Token)).Fingerprint)
+                inputs.Fingerprint != (await HilReviewInputs.CaptureAsync(request, ct)).Fingerprint)
                 inputs = new(null, "运行期间输入发生变化或无法核验");
 
+            cancelled |= ct.IsCancellationRequested;
             _lastResult = result;
             RerunFailedCommand.NotifyCanExecuteChanged();
             AnalyzeCommand.NotifyCanExecuteChanged();
@@ -1044,12 +1127,12 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
             // Phase 7 Unit A: EnableAnalyze=true 且有失败 -> 自动分析（复用 AnalyzeAsync）。
             // 插入点在结果填充和 StatusMessage 之后，确保 UI 先渲染测试结果。
             // AnalyzeAsync 方法体不检查 IsRunning（此时仍为 true），仅依赖 _lastResult。
-            if (EnableAnalyze && result.FailedCases > 0)
+            if (round == rounds && !cancelled && request.EnableAnalyze && result.FailedCases > 0)
                 await AnalyzeAsync();
         }
         catch (OperationCanceledException)
         {
-            var cancelled = _runCts?.IsCancellationRequested == true;
+            var cancelled = ct.IsCancellationRequested;
             StatusMessage = cancelled ? "已取消（未执行）" : "套件超时";
             RecordRunHistory(request, null, cancelled, cancelled ? "已取消" : "套件超时", AvailableCases.Count);
         }
@@ -1059,16 +1142,6 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
             StatusMessage = $"Error: {ex.Message}";
             RecordRunHistory(request, null, false, ex.Message, AvailableCases.Count);
             StatusMessage += bindingSummary;
-        }
-        finally
-        {
-            IsRunning = false;
-            StopRunTimer();
-            _rerunSelectedCaseNames = null;
-            RerunFailedCommand.NotifyCanExecuteChanged();
-            _runCts?.Dispose();
-            _runCts = null;
-            AnalyzeCommand.NotifyCanExecuteChanged();
         }
     }
 
@@ -1229,7 +1302,7 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
 
     private bool CanRun()
     {
-        if (IsRunning || _preflightHasCritical || !_declaredChannelsValid) return false;
+        if (_disposed || Stability.IsBusy || IsRunning || _preflightHasCritical || !_declaredChannelsValid) return false;
         if (string.IsNullOrEmpty(SuitePath) || string.IsNullOrEmpty(DbcPath)) return false;
         if (AvailableCases.Count > 0 && !AvailableCases.Any(c => c.IsSelected)) return false;
 

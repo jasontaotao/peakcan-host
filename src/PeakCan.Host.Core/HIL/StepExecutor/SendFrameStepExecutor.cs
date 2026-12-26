@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using PeakCan.HIL.Core.HIL;
 using PeakCan.HIL.Core;
 namespace PeakCan.Host.Core.HIL.StepExecutor;
@@ -5,11 +6,15 @@ namespace PeakCan.Host.Core.HIL.StepExecutor;
 /// <summary>
 /// Executes SendFrame steps. Returns Passed when frame is sent successfully, Failed otherwise.
 /// </summary>
-internal sealed class SendFrameStepExecutor : IStepExecutor
+internal sealed class SendFrameStepExecutor : IMeasuredStepExecutor
 {
     public TestCaseStepKind Kind => TestCaseStepKind.SendFrame;
 
-    public async Task<StepResult> ExecuteAsync(TestCaseStep step, Contracts.IAssertionContext ctx, CancellationToken ct)
+    public Task<StepResult> ExecuteAsync(TestCaseStep step, Contracts.IAssertionContext ctx, CancellationToken ct)
+        => ExecuteMeasuredAsync(step, ctx, null, ct);
+
+    public async Task<StepResult> ExecuteMeasuredAsync(TestCaseStep step, Contracts.IAssertionContext ctx,
+        Action<HilStepTraffic>? capture, CancellationToken ct)
     {
         var p = (SendFrameStep)step.Parameters;
         try
@@ -22,8 +27,11 @@ internal sealed class SendFrameStepExecutor : IStepExecutor
             // ChannelId 由 ctx 内填：SendFrameAsync(channelName, ...) 重载会把 frame.Channel
             // 设为该通道的物理 ChannelId（避免 executor cast ctx 到 MultiChannelAssertionContext）。
             // channelName null = 默认/唯一通道（单通道零回归）。
-            var result = await ctx.SendFrameAsync(
-                p.TargetChannel, new CanFrame(p.Id, payload, flags, default, default), ct);
+            var frame = new CanFrame(p.Id, payload, flags, default, default);
+            var start = capture is null ? 0 : Stopwatch.GetTimestamp();
+            var result = await ctx.SendFrameAsync(p.TargetChannel, frame, ct);
+            if (result.IsSuccess && capture is not null)
+                capture(new(p.Id.Raw, p.Id.IsExtended, Stopwatch.GetElapsedTime(start).Ticks / 10));
 
             return new StepResult(0, step.Kind, step.Label,
                 result.IsSuccess ? StepStatus.Passed : StepStatus.Failed,

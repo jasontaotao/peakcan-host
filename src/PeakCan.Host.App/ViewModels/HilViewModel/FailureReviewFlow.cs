@@ -1,6 +1,8 @@
+using System.IO;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using PeakCan.Host.App.Services.HilHistory;
+using PeakCan.Host.Core.Replay;
 
 namespace PeakCan.Host.App.ViewModels;
 
@@ -21,6 +23,7 @@ public sealed partial class HilViewModel
 
     partial void OnReviewChanged(HilFailureReviewViewModel? value)
     {
+        OnPropertyChanged(nameof(ReviewBackLabel));
         RefreshEvidenceCommands();
         ShowTrendsCommand.NotifyCanExecuteChanged();
         ShowRegressionCommand.NotifyCanExecuteChanged();
@@ -38,6 +41,7 @@ public sealed partial class HilViewModel
             OpenEvidenceCommand.Cancel();
             CloseTrends();
             CloseRegression();
+            Stability.CloseRounds();
             EvidenceStatus = "";
             Review = null;
         }
@@ -71,6 +75,48 @@ public sealed partial class HilViewModel
         var detail = ReferenceEquals(record, _currentRecord) ? _currentDetail : _runHistoryStore?.ReadDetail(record);
         var index = RunHistory.IndexOf(record);
         Review = BuildReview(record, detail, target, index < 0 ? [] : RunHistory.Skip(index + 1));
+    }
+
+    private async Task ReviewRoundAsync(HilStabilityRoundsViewModel panel, CancellationToken ct)
+    {
+        if (!CanOpenHistoryTool() || !ReferenceEquals(Stability.Rounds, panel) || _runHistoryStore is null ||
+            panel.Selected is not { Record: { } record } point || !panel.Points.Contains(point)) return;
+        var prior = panel.Reference;
+        if (prior is not null && !panel.References.Contains(prior)) return;
+        var (detail, previous) = await Task.Run(() =>
+        {
+            var current = _runHistoryStore.ReadMatchingDetail(record, point.Point.Run)
+                ?? throw new InvalidDataException("本轮明细已过期、损坏或与快照不符。");
+            ct.ThrowIfCancellationRequested();
+            var reference = prior?.Record is { } run ? _runHistoryStore.ReadMatchingDetail(run, prior.Point.Run) : null;
+            return (current, reference);
+        }, ct);
+        ct.ThrowIfCancellationRequested();
+        if (!CanOpenHistoryTool() || !ReferenceEquals(Stability.Rounds, panel) ||
+            point != panel.Selected || prior != panel.Reference) return;
+
+        var row = panel.Row.Data;
+        if (point.IsTimedStep)
+        {
+            var limits = TraceNavigator?.Limits ?? ReplayOptions.Default;
+            var analysis = await Task.Run(() => HilTimingAnalysis.ReadAsync(row, panel.Policy, point.Label,
+                record, detail, prior?.Label, prior?.Record, previous, limits, ct), ct);
+            ct.ThrowIfCancellationRequested();
+            if (CanOpenHistoryTool() && ReferenceEquals(Stability.Rounds, panel) &&
+                point == panel.Selected && prior == panel.Reference)
+                panel.Timing = new(panel.Row.Title, panel.Location, analysis, panel.Policy, TraceNavigator);
+            return;
+        }
+
+        // 对照轮不可用时仍可核对本轮报文，不允许替换为其他历史中的通过记录。
+        var review = new HilFailureReviewViewModel(record, detail, previous is null ? null : prior!.Record,
+            previous, null, TraceNavigator, point.Label, prior?.Label);
+        var matches = review.Failures.Where(f => f.Test.Id == row.CaseId && f.Step?.Position == row.Step)
+            .Take(2).ToArray();
+        if (matches.Length != 1)
+            throw new InvalidDataException("本轮明细中没有唯一匹配的失败项，请核对用例和步骤。");
+        review.Selected = matches[0];
+        Review = review;
     }
 
     private HilFailureReviewViewModel BuildReview(HilRunHistoryDto record, HilRunDetail? detail, StepNode? target,

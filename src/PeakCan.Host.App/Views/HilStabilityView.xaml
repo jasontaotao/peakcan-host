@@ -1,0 +1,89 @@
+<UserControl x:Class="PeakCan.Host.App.Views.HilStabilityView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <UserControl.Resources>
+        <Style x:Key="Value" TargetType="TextBlock">
+            <Setter Property="Margin" Value="5,0"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+            <Setter Property="ToolTip" Value="{Binding Reason}"/>
+        </Style>
+    </UserControl.Resources>
+    <DockPanel Margin="8">
+        <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,6">
+            <Button x:Name="OpenBatch" Content="打开批次" Command="{Binding OpenBatchCommand}" Padding="12,4" Margin="0,0,6,0" MinHeight="28"/>
+            <Button x:Name="SaveBatch" Content="保存本批" Command="{Binding SaveCommand}" Padding="12,4" Margin="0,0,6,0" MinHeight="28"
+                    ToolTip="保存多轮快照供下次或 CI 使用。文件包含用例和测量值，已有文件不会被覆盖。"/>
+            <Button x:Name="CompareBatch" Content="选择基线" Command="{Binding CompareCommand}" Padding="12,4" Margin="0,0,6,0" MinHeight="28"/>
+            <Button x:Name="ClearBatch" Content="清除对比" Command="{Binding ClearCommand}" Padding="12,4" Margin="0,0,6,0" MinHeight="28"/>
+            <TextBlock VerticalAlignment="Center" Foreground="{StaticResource TextSecondary}" Margin="8,0,0,0"
+                       Text="耗时只统计通过样本，单位 ms"
+                       ToolTip="目标超过半数的轮次比基线 P50 多至少 10 ms 且增幅至少 20%，判为持续退化。"/>
+        </WrapPanel>
+        <Border DockPanel.Dock="Top" Padding="8,5" CornerRadius="4" Background="#10527896" Margin="0,0,0,5">
+            <StackPanel>
+                <TextBlock Text="{Binding Summary}" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                <TextBlock Text="{Binding Notice}" TextWrapping="Wrap"/>
+                <TextBlock Text="{Binding Feedback}" TextWrapping="Wrap">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock">
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding Feedback}" Value="">
+                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+            </StackPanel>
+        </Border>
+        <DataGrid x:Name="Metrics" ItemsSource="{Binding Rows}" IsReadOnly="True" CanUserAddRows="False"
+                  CanUserDeleteRows="False" AutoGenerateColumns="False" HeadersVisibility="Column" RowHeight="43"
+                  SelectionUnit="FullRow" SelectionMode="Single" GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="#22527896"
+                  ColumnHeaderHeight="29" EnableRowVirtualization="True">
+            <DataGrid.Columns>
+                <DataGridTextColumn Header="判定" Binding="{Binding Status}" Width="86">
+                    <DataGridTextColumn.ElementStyle>
+                        <Style TargetType="TextBlock" BasedOn="{StaticResource Value}">
+                            <Setter Property="FontWeight" Value="SemiBold"/>
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding Status}" Value="新增失败"><Setter Property="Foreground" Value="{StaticResource Error}"/></DataTrigger>
+                                <DataTrigger Binding="{Binding Status}" Value="失败率上升"><Setter Property="Foreground" Value="{StaticResource Error}"/></DataTrigger>
+                                <DataTrigger Binding="{Binding Status}" Value="持续失败"><Setter Property="Foreground" Value="{StaticResource Error}"/></DataTrigger>
+                                <DataTrigger Binding="{Binding Status}" Value="持续退化"><Setter Property="Foreground" Value="#BA650B"/></DataTrigger>
+                                <DataTrigger Binding="{Binding Status}" Value="偶发失败"><Setter Property="Foreground" Value="#BA650B"/></DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </DataGridTextColumn.ElementStyle>
+                </DataGridTextColumn>
+                <DataGridTemplateColumn Header="用例与步骤" Width="*" MinWidth="137" SortMemberPath="Title">
+                    <DataGridTemplateColumn.CellTemplate>
+                        <DataTemplate>
+                            <StackPanel VerticalAlignment="Center">
+                                <TextBlock Text="{Binding Title}" Style="{StaticResource Value}" ToolTip="{Binding Title}"/>
+                                <TextBlock Text="{Binding Location}" Foreground="{StaticResource TextSecondary}" FontSize="12"
+                                           Style="{StaticResource Value}" ToolTip="{Binding Location}"/>
+                            </StackPanel>
+                        </DataTemplate>
+                    </DataGridTemplateColumn.CellTemplate>
+                </DataGridTemplateColumn>
+                <DataGridTemplateColumn Header="明细" Width="82" CanUserSort="False">
+                    <DataGridTemplateColumn.CellTemplate>
+                        <DataTemplate>
+                            <Button Content="查看轮次" Padding="6,3" MinHeight="28" Margin="3,0"
+                                    VerticalAlignment="Center" AutomationProperties.HelpText="{Binding Title}"
+                                    Command="{Binding DataContext.InspectCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}"
+                                    CommandParameter="{Binding}"/>
+                        </DataTemplate>
+                    </DataGridTemplateColumn.CellTemplate>
+                </DataGridTemplateColumn>
+                <DataGridTextColumn Header="失败 / 执行" Binding="{Binding Failures}" Width="115" SortMemberPath="FailureRate" ElementStyle="{StaticResource Value}"/>
+                <DataGridTextColumn Header="平均" Binding="{Binding Mean, StringFormat={}{0:0.##}, TargetNullValue=—}" Width="68" ElementStyle="{StaticResource Value}"/>
+                <DataGridTextColumn Header="P95" Binding="{Binding P95, TargetNullValue=—}" Width="55" ElementStyle="{StaticResource Value}"/>
+                <DataGridTextColumn Header="最短–最长" Binding="{Binding Span}" Width="88" ElementStyle="{StaticResource Value}"/>
+                <DataGridTextColumn Header="基线 P50" Binding="{Binding Reference, TargetNullValue=—}" Width="82" ElementStyle="{StaticResource Value}"/>
+                <DataGridTextColumn Header="超阈轮次" Binding="{Binding Slower}" Width="76" ElementStyle="{StaticResource Value}"/>
+            </DataGrid.Columns>
+        </DataGrid>
+    </DockPanel>
+</UserControl>

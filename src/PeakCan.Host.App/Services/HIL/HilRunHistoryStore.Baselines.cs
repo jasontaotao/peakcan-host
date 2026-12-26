@@ -11,9 +11,40 @@ public sealed partial class HilRunHistoryStore
         run.ErrorMessage is null && !string.IsNullOrWhiteSpace(run.SuitePath) && !string.IsNullOrWhiteSpace(run.Mode) &&
         run.TotalCases > 0 && run.SkippedCases == 0 && run.TotalCases == run.PassedCases + run.FailedCases;
 
-    internal HilRegressionSnapshot CaptureSnapshot(HilRunHistoryDto run, string version)
+    internal HilRegressionSnapshot CaptureSnapshot(HilRunHistoryDto run, string version) =>
+        CaptureSnapshot(run, ReadDetail(run), version);
+
+    internal static bool MatchesRun(HilRunHistoryDto record, string scope, HilRegressionSnapshot snapshot)
     {
-        var detail = ReadDetail(run);
+        if (!EligibleForRegression(record) || record.DetailId != snapshot.Id ||
+            record.CompletedAtUtc != snapshot.CompletedUtc || record.ElapsedMs != snapshot.ElapsedMs ||
+            record.TotalCases != snapshot.Cases.Length || record.Passed != snapshot.Cases.All(c => c.Passed))
+            return false;
+        try
+        {
+            return HilRegressionFile.ScopeFor(Path.GetFullPath(record.SuitePath), record.Mode) == scope;
+        }
+        catch (Exception ex) when (ex is ArgumentException or IOException or NotSupportedException) { return false; }
+    }
+
+    internal HilRunDetail? ReadMatchingDetail(HilRunHistoryDto record, HilRegressionSnapshot snapshot)
+    {
+        // 快照可能来自外部。只按本机历史读取明细，重建所有叶步骤并核对，不能仅凭 GUID 打开报文。
+        var detail = ReadDetail(record);
+        if (detail is null || detail.Inputs.Fingerprint != snapshot.Fingerprint) return null;
+        try
+        {
+            var local = CaptureSnapshot(record, detail, snapshot.Version);
+            return local.Cases.Length == snapshot.Cases.Length && local.Cases.Zip(snapshot.Cases).All(pair =>
+                pair.First.Id == pair.Second.Id && pair.First.Name == pair.Second.Name &&
+                pair.First.Passed == pair.Second.Passed && pair.First.Steps.SequenceEqual(pair.Second.Steps))
+                ? detail : null;
+        }
+        catch (InvalidDataException) { return null; }
+    }
+
+    internal static HilRegressionSnapshot CaptureSnapshot(HilRunHistoryDto run, HilRunDetail? detail, string version)
+    {
         if (!EligibleForRegression(run) || detail is null || run.DetailId != detail.Id || detail.Inputs.Issue is not null ||
             string.IsNullOrWhiteSpace(detail.Inputs.Fingerprint) || detail.Cases.Length != run.TotalCases ||
             detail.Cases.Count(c => c.Passed) != run.PassedCases)

@@ -7,13 +7,10 @@ using PeakCan.Host.Core.Replay;
 
 namespace PeakCan.Host.App.Services.HilHistory;
 
-/// <summary>复盘定位和双日志对比共用同一份用例日志、通道映射和帧身份核对规则。</summary>
-internal sealed record HilTraceTarget(string Directory, HilCaseLog Log, HilReviewFrame Frame, HilReviewDbc[]? Dbcs)
+/// <summary>报文定位、耗时分析和波形对比共用日志校验及端口映射。</summary>
+internal sealed record HilTraceFile(string Directory, HilCaseLog Log)
 {
-    internal IReadOnlyList<HilWaveStep> Steps { get; init; } = [];
-    internal long? SampleUs { get; init; }
-
-    internal string LogPath()
+    private string LogPath()
     {
         var name = Log.FileName;
         if (string.IsNullOrWhiteSpace(name) || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
@@ -45,14 +42,23 @@ internal sealed record HilTraceTarget(string Directory, HilCaseLog Log, HilRevie
         }
     }
 
-    internal ushort RequireChannel()
+    internal ushort RequireChannel(ushort handle)
     {
-        if (Log.Channels is null || !Log.Channels.TryGetValue(Frame.Handle, out var channel))
+        if (Log.Channels is null || !Log.Channels.TryGetValue(handle, out var channel))
             throw new InvalidDataException("用例日志中没有该端口的记录。");
         if (Log.Channels.Values.Count(n => n == channel) != 1)
             throw new InvalidDataException("多个端口写入同一 ASC 通道，无法唯一定位。");
         return channel;
     }
+}
+
+internal sealed record HilTraceTarget(string Directory, HilCaseLog Log, HilReviewFrame Frame, HilReviewDbc[]? Dbcs)
+{
+    internal IReadOnlyList<HilWaveStep> Steps { get; init; } = [];
+    internal long? SampleUs { get; init; }
+    internal ushort RequireChannel() => new HilTraceFile(Directory, Log).RequireChannel(Frame.Handle);
+    internal Task<FileStream> OpenVerifiedAsync(ReplayOptions limits, CancellationToken ct) =>
+        new HilTraceFile(Directory, Log).OpenVerifiedAsync(limits, ct);
 
     internal HilReviewDbc? DbcForChannel(ushort channel)
     {

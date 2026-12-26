@@ -9,6 +9,7 @@ internal sealed class HilTraceNavigator(TraceSessionRegistry registry, DbcServic
     Func<TraceViewerViewModel?> present, Func<bool> busy, ReplayOptions? options = null)
 {
     private readonly ReplayOptions _limits = options ?? ReplayOptions.Default;
+    internal ReplayOptions Limits => _limits;
     internal HilWaveReader WaveReader { get; } = new(dbc, options ?? ReplayOptions.Default);
 
     internal async Task<string> OpenAsync(HilTraceTarget target, CancellationToken ct)

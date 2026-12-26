@@ -13,6 +13,7 @@ internal sealed class HilRunSnapshot
     private readonly HilRunRequest _request;
     private readonly string _path;
     private readonly string _fingerprint;
+    private readonly List<HilRegressionSnapshot> _runs = [];
 
     private HilRunSnapshot(CliArgs cli, HilRunRequest request, string path, string fingerprint)
         => (_cli, _request, _path, _fingerprint) = (cli, request, path, fingerprint);
@@ -47,14 +48,57 @@ internal sealed class HilRunSnapshot
             UdsRequestId: cli.UdsRequestId, UdsResponseId: cli.UdsResponseId,
             EcuScriptPath: cli.EcuScriptPath, MatrixPath: cli.MatrixPath, EnableFaultInjection: cli.EnableFaultInjection,
             Mode: mode, SecOcConfigPath: cli.SecOcConfigPath);
-        return new(cli, request, path, await FingerprintAsync(cli, request));
+        var batch = new HilRunSnapshot(cli, request, path, await FingerprintAsync(cli, request));
+        if (cli.Repeat > 1)
+        {
+            for (var round = 1; round <= cli.Repeat; round++)
+            {
+                var options = batch.RoundOptions(round);
+                var files = options.Format == "html+junit"
+                    ? new[] { Path.ChangeExtension(options.OutputPath, ".html"), Path.ChangeExtension(options.OutputPath, ".xml") }
+                    : new[] { options.OutputPath };
+                if (files.Any(f => Conflicts(f) || File.Exists(f) || Directory.Exists(f)))
+                    throw new IOException($"Report path occupied for round {round}. Choose a new output prefix.");
+            }
+        }
+        return batch;
     }
 
     private static async Task<string> FingerprintAsync(CliArgs cli, HilRunRequest request) =>
         (await HilInputFingerprint.CaptureAsync(request, default, cli.GatewayPath, cli.KeyDllPath, cli.KeyAlgorithm)).Value;
 
-    internal async Task SaveAsync(TestSuiteResult result, DateTime completedUtc)
+    private CliArgs RoundOptions(int round)
     {
+        if (_cli.Repeat == 1) return _cli;
+        var extension = _cli.Format switch
+        {
+            "html" or "html+junit" => ".html", "junit" => ".xml", "trx" => ".trx", _ => ".json"
+        };
+        var file = _cli.OutputPath ?? _path;
+        var suffix = $"-{round:D3}";
+        var output = Path.Combine(Path.GetDirectoryName(file) ?? "",
+            Path.GetFileNameWithoutExtension(file) + suffix + (_cli.OutputPath is null ? extension : Path.GetExtension(file)));
+        return _cli with
+        {
+            OutputPath = _cli.Format == "console" ? null : output,
+            ExportFramesDir = _cli.ExportFramesDir is null ? null : Path.Combine(_cli.ExportFramesDir, "round" + suffix)
+        };
+    }
+
+    internal async Task<CliArgs> StartRoundAsync(int round)
+    {
+        if (round > 1 && await FingerprintAsync(_cli, _request) != _fingerprint)
+            throw new InvalidDataException("HIL inputs changed between rounds. Batch stopped.");
+        if (_cli.Repeat > 1) Console.WriteLine($"HIL round {round}/{_cli.Repeat}");
+        return RoundOptions(round);
+    }
+
+    internal async Task CollectAsync(TestSuiteResult result, DateTime completedUtc)
+    {
+        // 最后一个用例被取消或超时时，后面没有待跳过用例，SkippedCases 仍可能为 0。
+        if (result.CaseResults.Any(c => c.FailureReason?.StartsWith("套件超时", StringComparison.Ordinal) == true ||
+                                        c.FailureReason?.StartsWith("已取消", StringComparison.Ordinal) == true))
+            throw new InvalidDataException("HIL suite timed out or was cancelled. Snapshot not written.");
         if (result.SetupFailures.Count != 0 || result.TotalCases == 0 || result.SkippedCases != 0 ||
             result.TotalCases != result.CaseResults.Count || result.TotalCases != result.PassedCases + result.FailedCases ||
             result.PassedCases != result.CaseResults.Count(c => c.Passed))
@@ -68,9 +112,24 @@ internal sealed class HilRunSnapshot
                 s.ExpectedValue, s.ActualValue, s.Status, s.ElapsedMs)).ToArray())).ToArray();
         var snapshot = new HilRegressionSnapshot(Guid.NewGuid(), completedUtc, HilReportText.Safe(_cli.SoftwareVersion) ?? "",
             _fingerprint, result.ElapsedMs, cases);
+        snapshot.Validate();
+        _runs.Add(snapshot);
+    }
+
+    internal void Publish()
+    {
+        if (_runs.Count != _cli.Repeat) throw new InvalidDataException("Incomplete HIL batch.");
         var suite = _cli.SuiteKey is null ? Path.GetFullPath(_cli.SuitePath) : "ci\0" + _cli.SuiteKey;
         var scope = HilRegressionFile.ScopeFor(suite, _request.Mode.ToString());
-        HilAtomicFile.Write(_path, s => HilRegressionFile.Write(s, scope, snapshot), overwrite: false, default);
+        var batch = new HilRegressionBatch(scope, _runs.ToArray());
+        HilAtomicFile.Write(_path, batch.Write, overwrite: false, default);
         Console.WriteLine($"HIL snapshot written to {_path}");
+        if (_runs.Count > 1)
+        {
+            var stats = HilStabilityStats.ForRuns(batch.Runs);
+            Console.WriteLine($"HIL batch: {stats.Passed}/{stats.Runs} passed, failure rate {stats.FailureRatePercent}%");
+            if (stats.Timing is { } t)
+                Console.WriteLine($"Passed runs: mean {t.MeanMs} ms, P95 {t.P95Ms} ms, range {t.MinMs}..{t.MaxMs} ms");
+        }
     }
 }

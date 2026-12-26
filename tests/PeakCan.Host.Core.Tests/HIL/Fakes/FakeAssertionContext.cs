@@ -15,6 +15,7 @@ internal sealed class FakeAssertionContext : IAssertionContext, IHasFrameSink
     private readonly List<CanFrame> _sentFrames = new();
 
     public IReadOnlyList<CanFrame> SentFrames => _sentFrames;
+    internal Action<CanFrame>? OnSend { get; set; }
     public double CurrentTimestamp { get; set; }
     public System.Collections.Generic.IReadOnlyList<PeakCan.Host.Core.HIL.Contracts.DecodedFrame> GetRecentDecodedFrames() => Array.Empty<PeakCan.Host.Core.HIL.Contracts.DecodedFrame>();
 
@@ -40,6 +41,7 @@ internal sealed class FakeAssertionContext : IAssertionContext, IHasFrameSink
     public ValueTask<Result<Unit>> SendFrameAsync(CanFrame frame, CancellationToken ct)
     {
         _sentFrames.Add(frame);
+        OnSend?.Invoke(frame);
         return ValueTask.FromResult(Result<Unit>.Ok(default));
     }
 

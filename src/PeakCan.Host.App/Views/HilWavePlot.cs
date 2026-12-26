@@ -70,7 +70,7 @@ public sealed partial class HilWavePlot : FrameworkElement
         if (lanes > 0)
         {
             DrawLane(drawingContext, data.Failed, 0, orange, X, Label, "本次步骤");
-            DrawLane(drawingContext, data.Passed, 22, blue, X, Label, "通过步骤");
+            DrawLane(drawingContext, data.Passed, 22, blue, X, Label, "对照步骤");
         }
 
         foreach (var value in Ticks(low, high, plot.Height / 36))

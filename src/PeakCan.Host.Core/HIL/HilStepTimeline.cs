@@ -4,7 +4,16 @@ using PeakCan.HIL.Core.HIL;
 namespace PeakCan.Host.Core.HIL;
 
 /// <summary>Bus timestamps at step boundaries, keyed in the finalized log by StepResults ordinal.</summary>
-public sealed record HilStepTiming(ushort Handle, ulong StartUs, ulong EndUs, bool FromFirstFrame = false);
+public sealed record HilStepTiming(ushort Handle, ulong StartUs, ulong EndUs, bool FromFirstFrame = false)
+{
+    public HilStepTraffic? Traffic { get; init; }
+}
+
+/// <summary>Message identity and monotonic host timings in microseconds. No CAN payload is persisted here.</summary>
+public sealed record HilStepTraffic(uint Id, bool Extended, long? SendUs = null, HilResponseStamp? Response = null);
+
+/// <summary>AfterUs is relative to send invocation. TimestampUs is the receiving port's clock.</summary>
+public sealed record HilResponseStamp(uint RequestId, bool RequestExtended, long AfterUs, ushort Handle, ulong TimestampUs);
 
 /// <summary>按用例记录各端口最近一次接收时刻，不用主机耗时推算设备时钟。</summary>
 public sealed class HilStepTimeline
@@ -34,7 +43,7 @@ public sealed class HilStepTimeline
 
     internal readonly record struct Boundary(HilStepTimeline Timeline, ushort? Handle, ulong? Start)
     {
-        internal void End(StepResult result) => Timeline.Record(this, result);
+        internal void End(StepResult result, HilStepTraffic? traffic = null) => Timeline.Record(this, result, traffic);
     }
 
     internal Boundary Begin(ushort? handle)
@@ -48,14 +57,14 @@ public sealed class HilStepTimeline
 
     private ushort? OnlyHandle() => _clocks.Count == 1 ? _clocks.Keys.First() : null;
 
-    private void Record(Boundary start, StepResult result)
+    private void Record(Boundary start, StepResult result, HilStepTraffic? traffic)
     {
         lock (_gate)
         {
             if ((start.Handle ?? OnlyHandle()) is not { } handle || !_clocks.TryGetValue(handle, out var clock))
                 return;
             // 若进步骤时尚未收到该端口的首帧，仅标记可观测的起点。
-            _pending[result] = new(handle, start.Start ?? clock.First, clock.Last, start.Start is null);
+            _pending[result] = new(handle, start.Start ?? clock.First, clock.Last, start.Start is null) { Traffic = traffic };
         }
     }
 

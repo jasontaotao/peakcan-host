@@ -76,8 +76,7 @@ internal sealed class HilWaveReader(DbcService dbc, ReplayOptions limits)
                 if (frame.Id != target.Frame.Id || frame.IsExtended != target.Frame.Extended) continue;
                 if (isFailure && target.Matches(frame, channel)) anchors++;
                 if ((frame.Flags & (FrameFlags.ErrFrame | FrameFlags.Rtr)) != 0) continue;
-                var value = ValidPayload(message, frame.Flags, frame.Data) && IsActive(message, signal, frame.Data)
-                    ? SignalDecoder.Decode(frame.Data, signal) : double.NaN;
+                var value = Decode(message, signal, frame.Flags, frame.Data);
                 if (points.Count > 0 && points[^1].Us > us) ordered = false;
                 points.Add(new(us, value));
             }
@@ -97,6 +96,32 @@ internal sealed class HilWaveReader(DbcService dbc, ReplayOptions limits)
             throw new InvalidDataException($"{label} · {target.Log.FileName} · {ex.Message}", ex);
         }
     }
+
+    // 耗时复盘复用已核验的帧。两侧都已换算到各自的步骤起点，不引入窗口外的保持值。
+    internal static HilWaveResult CompareWindows(HilTimingWindow current, HilTimingWindow prior, HilTimingMessage frames,
+        Message message, Signal signal, double tolerance, CancellationToken ct)
+    {
+        HilWaveSeries Read(HilTimingWindow window, HilTimedFrame[] source)
+        {
+            var samples = new List<HilSample>(source.Length);
+            foreach (var frame in source)
+            {
+                ct.ThrowIfCancellationRequested();
+                var flags = frame.Key.Fd ? FrameFlags.Fd : FrameFlags.None;
+                samples.Add(new(frame.OffsetUs, Decode(message, signal, flags, frame.Payload)));
+            }
+            var series = Normalize(samples, message.GenMsgCycleTimeMs, ct);
+            var end = checked((long)(window.Bounds.EndUs - window.Bounds.StartUs));
+            return series with { Steps = [new(window.Step, 0, end, true, window.Bounds.FromFirstFrame)] };
+        }
+
+        var pair = new HilWavePair(signal.Name, 0, Read(current, frames.Current.Frames), Read(prior, frames.Reference.Frames));
+        return pair.Compare(HilWaveAlignment.Step, 0, tolerance, ct);
+    }
+
+    private static double Decode(Message message, Signal signal, FrameFlags flags, byte[] data) =>
+        ValidPayload(message, flags, data) && IsActive(message, signal, data)
+            ? SignalDecoder.Decode(data, signal) : double.NaN;
 
     private static bool ValidPayload(Message message, FrameFlags flags, byte[] data) =>
         (flags & (FrameFlags.ErrFrame | FrameFlags.Rtr)) == 0 && data.Length >= message.Dlc &&

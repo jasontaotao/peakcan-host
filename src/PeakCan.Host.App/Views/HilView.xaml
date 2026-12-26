@@ -40,11 +40,14 @@
                     <DataTrigger Binding="{Binding IsRegressionOpen}" Value="True">
                         <Setter Property="Visibility" Value="Collapsed"/>
                     </DataTrigger>
+                    <DataTrigger Binding="{Binding Stability.IsInspecting}" Value="True">
+                        <Setter Property="Visibility" Value="Collapsed"/>
+                    </DataTrigger>
                 </Style.Triggers>
             </Style>
         </DockPanel.Style>
         <!-- Mode selector + DBC / Suite paths -->
-        <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+        <WrapPanel IsEnabled="{Binding CanConfigureRun}" DockPanel.Dock="Top" Margin="0,0,0,8">
             <TextBlock Text="模式" VerticalAlignment="Center" Margin="0,0,8,0" />
             <ComboBox MinWidth="150" Margin="0,0,16,0"
                       ItemsSource="{Binding Source={StaticResource HilModeValues}}"
@@ -104,7 +107,7 @@
                    Visibility="{Binding PreflightWarning, Converter={StaticResource EmptyStringToVisibilityConverter}, ConverterParameter=invert}" />
 
         <!-- Mode-specific path (按 Mode 切换显隐) -->
-        <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+        <WrapPanel IsEnabled="{Binding CanConfigureRun}" DockPanel.Dock="Top" Margin="0,0,0,8">
             <StackPanel Orientation="Horizontal" Visibility="{Binding IsTraceMode, Converter={StaticResource BoolToVis}}">
                 <Grid MinWidth="260" Margin="0,0,4,0">
                     <TextBox x:Name="TracePathBox" Text="{Binding TracePath}" ToolTip="追踪文件 (ASC/BLF)" />
@@ -203,7 +206,13 @@
         <!-- ECU editor + Run / Analyze buttons -->
         <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,8">
             <Button Content="打开 ECU 编辑器" Command="{Binding OpenEcuEditorCommand}" Padding="16,4" Margin="0,0,8,0" />
-            <Button Content="运行" Command="{Binding RunCommand}" Padding="24,4" Margin="0,0,8,0" />
+            <StackPanel Orientation="Horizontal" IsEnabled="{Binding CanConfigureRun}" Margin="0,0,8,0">
+                <Label Content="轮数" Target="{Binding ElementName=RunRounds}" VerticalAlignment="Center"/>
+                <ComboBox x:Name="RunRounds" Width="56" VerticalContentAlignment="Center"
+                          ItemsSource="{x:Static vm:HilViewModel.RoundChoices}" SelectedItem="{Binding RoundCount}"
+                          ToolTip="多轮将依次执行相同的用例。点击停止可取消整批，完成后自动查看稳定性。"/>
+            </StackPanel>
+            <Button Content="运行" Command="{Binding RunCommand}" Padding="16,4" Margin="0,0,8,0" />
             <Button Content="停止" Command="{Binding StopCommand}" Padding="16,4" Margin="0,0,8,0" />
             <Button Content="复盘失败" Command="{Binding ReviewLastFailureCommand}" Padding="12,4" Margin="0,0,8,0"
                     ToolTipService.ShowOnDisabled="True" ToolTip="查看最近一次运行的失败步骤、原始帧和上次通过结果" />
@@ -212,13 +221,16 @@
         </WrapPanel>
 
         <!-- Progress bar + current case / elapsed / status -->
-        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,4">
+        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,4"
+                    Visibility="{Binding IsRunning, Converter={StaticResource BoolToVis}}">
+            <TextBlock Text="{Binding RoundProgress}" Margin="0,0,4,0" FontWeight="SemiBold"/>
             <TextBlock Text="{Binding CurrentCaseName, StringFormat=正在执行: {0}}" Margin="0,0,4,0" />
             <TextBlock Text="{Binding CompletedCases, StringFormat=({0}/}" />
             <TextBlock Text="{Binding TotalCases, StringFormat={}{0})}" Margin="0,0,8,0" />
             <TextBlock Text="{Binding RunElapsedText, StringFormat=已用时 {0}}" />
         </StackPanel>
         <ProgressBar DockPanel.Dock="Top" Height="16" Margin="0,0,0,4"
+                     Visibility="{Binding IsRunning, Converter={StaticResource BoolToVis}}"
                      Value="{Binding ProgressPercent}" Minimum="0" Maximum="100" />
         <TextBlock DockPanel.Dock="Top" Text="{Binding StatusMessage}" Margin="0,0,0,8" />
         <!-- M2 gap: 环境节点运行状态指示（spec §4.6 + §5.5） -->
@@ -268,7 +280,7 @@
 
         <TabControl>
             <!-- Test Cases: Browse Suite 后列出用例, 用户勾选要运行的用例 -->
-            <TabItem Header="用例">
+            <TabItem Header="用例" IsEnabled="{Binding CanConfigureRun}">
                 <DockPanel>
                     <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="4">
                         <Button Content="全选" Command="{Binding SelectAllCasesCommand}" Padding="8,3" Margin="0,0,4,0" />
@@ -530,6 +542,9 @@
                     </Grid>
                 </DockPanel>
             </TabItem>
+            <TabItem Header="稳定性" IsSelected="{Binding IsStabilitySelected, Mode=TwoWay}" IsEnabled="{Binding CanConfigureRun}">
+                <views:HilStabilityView x:Name="StabilityView" DataContext="{Binding Stability}"/>
+            </TabItem>
         </TabControl>
 
         <!-- LLM analysis result (Sprint 16) -->
@@ -538,6 +553,22 @@
                  VerticalScrollBarVisibility="Auto" Margin="0,8,0,0"
                  ToolTip="LLM 失败分析结果" />
     </DockPanel>
+    <views:HilStabilityRoundsView x:Name="RoundView" DataContext="{Binding Stability}">
+        <views:HilStabilityRoundsView.Style>
+            <Style TargetType="views:HilStabilityRoundsView">
+                <Setter Property="Visibility" Value="Collapsed"/>
+                <Style.Triggers>
+                    <MultiDataTrigger>
+                        <MultiDataTrigger.Conditions>
+                            <Condition Binding="{Binding IsInspecting}" Value="True"/>
+                            <Condition Binding="{Binding DataContext.IsReviewOpen, RelativeSource={RelativeSource AncestorType=views:HilView}}" Value="False"/>
+                        </MultiDataTrigger.Conditions>
+                        <Setter Property="Visibility" Value="Visible"/>
+                    </MultiDataTrigger>
+                </Style.Triggers>
+            </Style>
+        </views:HilStabilityRoundsView.Style>
+    </views:HilStabilityRoundsView>
     <views:HilFailureTrendsView x:Name="FailureTrends">
         <views:HilFailureTrendsView.Style>
             <Style TargetType="views:HilFailureTrendsView">

@@ -11,6 +11,7 @@ using PeakCan.Host.App.Services.Trace;
 using PeakCan.Host.App.ViewModels;
 using PeakCan.Host.Core.HIL;
 using PeakCan.Host.Core.HIL.Analysis;
+using PeakCan.Host.Core.HIL.Regression;
 using PeakCan.Host.Infrastructure.HIL.Reporting;
 using Xunit;
 
@@ -54,7 +55,7 @@ public sealed class HilWaveComparisonTests : IDisposable
         var dbcPath = FileIn("motor.dbc");
         File.WriteAllText(dbcPath, dbcText);
         var hash = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(dbcPath)));
-        var inputs = new HilReviewInputs("same", null, [new(0x52, dbcPath, hash)]);
+        var inputs = new HilReviewInputs(new string('A', 64), null, [new(0x52, dbcPath, hash)]);
         var request = new HilRunRequest(dbcPath, "motor.suite.json", Mode: HilMode.Hardware, CaptureCaseLogs: true,
             HardwareChannels: [new ChannelConfig("bus-b", "0x52", null, true)]);
         HilRunHistoryStore Store() => new(NullLogger<HilRunHistoryStore>.Instance, FileIn("history.json"));
@@ -95,6 +96,34 @@ public sealed class HilWaveComparisonTests : IDisposable
     internal static IReadOnlyDictionary<int, HilStepTiming> Timings(bool pass) => pass
         ? new Dictionary<int, HilStepTiming> { [1] = new(0x52, 870000, 888000), [2] = new(0x52, 888000, 906000) }
         : new Dictionary<int, HilStepTiming> { [1] = new(0x52, 106000, 115000), [2] = new(0x52, 115000, 130000) };
+
+    [Fact]
+    public async Task Batch_failure_reopens_verified_logs_and_locates_samples_in_both_rounds()
+    {
+        using var viewer = HilTraceNavigationTests.Viewer(_registry, _dbc, Path.Combine(_folder.FullName, "lib.tmtrace"));
+        using var host = OpenReview(timings: Timings, present: () => viewer);
+        host.CloseReviewCommand.Execute(null);
+        var store = new HilRunHistoryStore(NullLogger<HilRunHistoryStore>.Instance, Path.Combine(_folder.FullName, "history.json"));
+        var snapshots = store.Get().Select(h => store.CaptureSnapshot(h, "v1")).ToArray();
+        var scope = HilRegressionFile.ScopeFor(Path.GetFullPath(host.RunHistory[0].SuitePath), "Hardware");
+        host.Stability.Display(HilStabilityResult.Analyze(null, new(scope, snapshots), HilRegressionPolicy.Default));
+        host.Stability.InspectCommand.Execute(host.Stability.Rows.Single(r => r.Status == "偶发失败"));
+        var panel = host.Stability.Rounds!;
+        await panel.ReviewCommand.ExecuteAsync(null);
+        host.Review.Should().NotBeNull(panel.Hint);
+        host.Review!.Source.Should().Contain("本批第 2 轮");
+        host.Review.Baseline.Should().Contain("本批第 1 轮");
+        var waves = await CompareAsync(host);
+        waves.Chart!.Result.Differences.Should().HaveCount(2);
+        waves.CanAlignStep.Should().BeTrue();
+        waves.FocusDifferenceCommand.Execute(0);
+        await waves.LocateSampleCommand.ExecuteAsync("failed");
+        viewer.RawFrameRows[viewer.SelectedRawFrameIndex].DataHex.Should().Be("1F 0A");
+        waves.FocusDifferenceCommand.Execute(1);
+        await waves.LocateSampleCommand.ExecuteAsync("passed");
+        viewer.PickerChannel.Should().Be(new ChannelId(7));
+        viewer.AnchorTimestampSeconds.Should().BeApproximately(0.018, 1e-9);
+    }
 
     [Fact]
     public async Task Same_iteration_aligns_on_verified_step_boundaries_and_links_the_two_contributing_frames()

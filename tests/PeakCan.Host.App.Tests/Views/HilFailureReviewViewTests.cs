@@ -457,6 +457,180 @@ public sealed class HilFailureReviewViewTests
         });
     }
 
+    [Fact]
+    public void Choosing_rounds_opens_stability_and_shows_intermittent_failures_and_sustained_slowdowns()
+    {
+        WorkspaceFileOffscreenTests.RunSta(() =>
+        {
+            using var fixture = new HilStabilityViewModelTests();
+            using var host = fixture.Host();
+            var next = 0;
+            fixture.Runner.RunAsync(Arg.Any<HilRunRequest>(), Arg.Any<IProgress<TestProgress>>(), Arg.Any<CancellationToken>())
+                .Returns(_ =>
+                {
+                    var round = next++;
+                    var failed = round == 7;
+                    var run = HilFailureReviewTests.RunResult(!failed);
+                    var sample = run.CaseResults.Single();
+                    StepResult Step(int index, string name, int ms, bool fail = false) => sample.StepResults[^1] with
+                    {
+                        Label = name, StepIndex = index, Path = $"1.{index}", Iteration = null, ElapsedMs = ms,
+                        ActualValue = fail ? "80" : "100",
+                        Status = fail ? StepStatus.Failed : StepStatus.Passed
+                    };
+                    var slower = round >= 5 && round != 8;
+                    return Task.FromResult(run with
+                    {
+                        ElapsedMs = round < 5 ? 150 : 181 + round,
+                        CaseResults = [sample with { StepResults = [
+                            Step(1, "转速响应", failed ? 2000 : 32 + round % 4, failed),
+                            Step(2, "扭矩反馈", slower ? 80 + round : 50),
+                            Step(3, "母线电压", round == 9 ? 95 : 43),
+                            Step(4, "温度采样", 24 + round % 2)] }]
+                    });
+                });
+            fixture.Dialogs.ShowSaveDialog(Arg.Any<string>(), ".json", Arg.Any<string?>()).Returns(fixture.Baseline);
+            fixture.Dialogs.ShowOpenDialog(Arg.Any<string>()).Returns(fixture.Baseline);
+            var resources = Application.Current!.Resources;
+            resources["EmptyStringToVisibilityConverter"] = new PeakCan.Host.App.Composition.Converters.EmptyStringToVisibilityConverter();
+            resources["BoolToVis"] = new PeakCan.Host.App.Composition.Converters.BooleanToVisibilityConverter();
+            var view = new HilView { DataContext = host, FontSize = 13 };
+            view.Background = (Brush)view.FindResource("Surface");
+            view.Resources["DataGridRowHeight"] = 22d;
+            view.Resources.MergedDictionaries.Add(new ResourceDictionary
+            {
+                Source = new Uri($"/{typeof(HilView).Assembly.GetName().Name};component/Themes/Workbench.xaml", UriKind.Relative)
+            });
+            var window = new Window { Content = view, Width = 1000, Height = 722, WindowStyle = WindowStyle.None,
+                Left = -32000, Top = -32000, ShowInTaskbar = false, ShowActivated = false };
+            try
+            {
+                window.Show();
+                WorkspaceFileOffscreenTests.PumpForTest();
+                view.RunRounds.SelectedItem = 5;
+                host.RoundCount.Should().Be(5);
+                WaitFor(host.RunCommand.ExecuteAsync(null));
+                view.StabilityView.IsVisible.Should().BeTrue(host.StatusMessage);
+                view.StabilityView.SaveBatch.IsEnabled.Should().BeTrue();
+                WaitFor(host.Stability.SaveCommand.ExecuteAsync(null));
+                host.SoftwareVersion = "ECU 1.6.0";
+                WaitFor(host.RunCommand.ExecuteAsync(null));
+                view.StabilityView.CompareBatch.Command.Execute(null);
+                WaitFor(host.Stability.CompareCommand.ExecutionTask!);
+                var grid = view.StabilityView.Metrics;
+                grid.Items.Count.Should().Be(4);
+                grid.ActualHeight.Should().BeGreaterThan(180);
+                host.Stability.Rows.Select(r => r.Status).Should().BeEquivalentTo("偶发失败", "耗时波动", "持续退化", "通过");
+                host.Stability.Rows.Single(r => r.Status == "持续退化").Slower.Should().Be("4/5");
+                host.Stability.Rows.Single(r => r.Status == "偶发失败").Failures.Should().Be("1/5 · 20%");
+
+                var action = Find<Button>(grid).Single(b => b.Command == host.Stability.InspectCommand &&
+                    b.CommandParameter is HilStabilityRowViewModel { Status: "偶发失败" });
+                action.Command.Execute(action.CommandParameter);
+                WorkspaceFileOffscreenTests.PumpForTest();
+                var rounds = view.RoundView;
+                rounds.IsVisible.Should().BeTrue();
+                rounds.RoundGrid.Items.Count.Should().Be(10);
+                rounds.RoundGrid.SelectedIndex.Should().Be(2);
+                rounds.ReferencePicker.Items.Count.Should().Be(7);
+                rounds.ReferencePicker.SelectedIndex.Should().Be(0);
+                rounds.ReviewRound.IsEnabled.Should().BeTrue();
+                window.Width = 816;
+                window.Height = 540;
+                WorkspaceFileOffscreenTests.PumpForTest();
+                rounds.RoundGrid.ActualHeight.Should().BeGreaterThan(260);
+                rounds.RoundGrid.Columns.Sum(c => c.ActualWidth).Should().BeLessThanOrEqualTo(rounds.RoundGrid.ActualWidth);
+                rounds.ReferencePicker.SelectedIndex = 2;
+                rounds.ReviewRound.Command.Execute(null);
+                WaitFor(host.Stability.Rounds!.ReviewCommand.ExecutionTask!);
+                view.FailureReview.IsVisible.Should().BeTrue(host.Stability.Rounds.Hint);
+                rounds.IsVisible.Should().BeFalse();
+                host.Review!.Baseline.Should().Contain("基线第 5 轮");
+                host.Review.Selected!.Title.Should().Contain("转速响应");
+                view.FailureReview.FailureFrames.Items.Count.Should().Be(1);
+                Find<Button>(view.FailureReview).Single(b => Equals(b.Content, "返回轮次")).Command.Execute(null);
+                WorkspaceFileOffscreenTests.PumpForTest();
+                rounds.RoundGrid.SelectedIndex.Should().Be(2);
+                rounds.ReferencePicker.SelectedIndex.Should().Be(2);
+                rounds.Back.Command.Execute(null);
+                WorkspaceFileOffscreenTests.PumpForTest();
+                view.StabilityView.IsVisible.Should().BeTrue();
+                host.Stability.InspectCommand.Execute(host.Stability.Rows.Single(r => r.Status == "持续退化"));
+                WorkspaceFileOffscreenTests.PumpForTest();
+                rounds.RoundGrid.SelectedIndex.Should().Be(0);
+                rounds.ReviewRound.IsEnabled.Should().BeFalse();
+                rounds.NextIssue.Command.Execute(null);
+                WorkspaceFileOffscreenTests.PumpForTest();
+                rounds.RoundGrid.SelectedIndex.Should().Be(1);
+                next.Should().Be(10);
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Fact]
+    public void Timing_panel_drills_into_a_passed_step_and_returns_to_the_selected_round()
+    {
+        WorkspaceFileOffscreenTests.RunSta(() =>
+        {
+            using var fixture = new HilTimingReviewTests();
+            using var host = fixture.Open();
+            var view = new HilStabilityRoundsView { DataContext = host.Stability, FontSize = 13 };
+            view.Background = (Brush)view.FindResource("Surface");
+            view.Resources.MergedDictionaries.Add(new ResourceDictionary
+            {
+                Source = new Uri($"/{typeof(HilView).Assembly.GetName().Name};component/Themes/Workbench.xaml", UriKind.Relative)
+            });
+            var window = new Window { Content = view, Width = 816, Height = 540, WindowStyle = WindowStyle.None,
+                Left = -32000, Top = -32000, ShowInTaskbar = false, ShowActivated = false };
+            try
+            {
+                window.Show();
+                WorkspaceFileOffscreenTests.PumpForTest();
+                var panel = host.Stability.Rounds!;
+                view.ReviewRound.Content.Should().Be("分析耗时");
+                view.ReviewRound.IsEnabled.Should().BeTrue();
+                view.ReviewRound.Command.Execute(null);
+                WaitFor(panel.ReviewCommand.ExecutionTask!);
+                var timing = view.TimingView;
+                timing.IsVisible.Should().BeTrue(panel.Hint);
+                timing.TimingGrid.Items.Count.Should().Be(3);
+                timing.FrameGrid.Items.Count.Should().Be(7);
+                timing.FrameGrid.ActualHeight.Should().BeGreaterThan(105);
+                timing.FrameGrid.Columns.Sum(c => c.ActualWidth).Should().BeLessThanOrEqualTo(timing.FrameGrid.ActualWidth);
+                timing.LocateFrame.IsEnabled.Should().BeTrue();
+                timing.MessagePicker.SelectedIndex = 1;
+                WorkspaceFileOffscreenTests.PumpForTest();
+                timing.ResponseFrame.Command.Execute(null);
+                WorkspaceFileOffscreenTests.PumpForTest();
+                timing.MessagePicker.SelectedIndex.Should().Be(0);
+                panel.Timing!.SelectedFrame!.Data.Should().Be("20 0A");
+                timing.CompareSignals.IsEnabled.Should().BeTrue();
+                timing.CompareSignals.Command.Execute(null);
+                WaitFor(panel.Timing.OpenSignalsCommand.ExecutionTask!);
+                timing.SignalPlot.IsVisible.Should().BeTrue(panel.Timing.Navigation);
+                timing.SignalPlot.Chart.Should().NotBeNull(panel.Timing.SignalStatus);
+                timing.SignalPlot.ActualHeight.Should().BeGreaterThan(145);
+                var plot = timing.SignalPlot;
+                var chart = plot.Chart!;
+                var interval = chart.Result.Differences.Single();
+                var midpoint = (interval.StartUs + interval.EndUs) / 2.0;
+                var x = plot.PlotArea.Left + (midpoint - chart.LeftUs) / (chart.RightUs - chart.LeftUs) * plot.PlotArea.Width;
+                plot.SelectDifferenceAt(new Point(x, plot.PlotArea.Top + 10)).Should().BeTrue();
+                WorkspaceFileOffscreenTests.PumpForTest();
+                timing.FrameGrid.IsVisible.Should().BeTrue();
+                panel.Timing.SelectedFrame!.Data.Should().Be("12 0A");
+                timing.Back.Command.Execute(null);
+                WorkspaceFileOffscreenTests.PumpForTest();
+                view.RoundGrid.IsVisible.Should().BeTrue();
+                view.RoundGrid.SelectedIndex.Should().Be(1);
+                view.ReferencePicker.SelectedIndex.Should().Be(0);
+                panel.Timing.Should().BeNull();
+            }
+            finally { window.Close(); }
+        });
+    }
+
     private static void WaitFor(Task task)
     {
         var deadline = DateTime.UtcNow.AddSeconds(10);

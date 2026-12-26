@@ -59,7 +59,8 @@ public sealed partial class HilFailureReviewViewModel : ObservableObject
     private string? _waveIssue;
 
     internal HilFailureReviewViewModel(HilRunHistoryDto record, HilRunDetail? detail,
-        HilRunHistoryDto? baseline, HilRunDetail? previous, StepNode? target, HilTraceNavigator? navigator = null)
+        HilRunHistoryDto? baseline, HilRunDetail? previous, StepNode? target, HilTraceNavigator? navigator = null,
+        string? roundLabel = null, string? referenceLabel = null)
     {
         _record = record;
         _baselineRecord = baseline;
@@ -68,11 +69,15 @@ public sealed partial class HilFailureReviewViewModel : ObservableObject
         _baselineDirectory = baseline?.CaseLogDirectory;
         _current = detail;
         _previous = previous;
-        Source = $"{record.SuiteName}  ·  {record.Mode}  ·  {record.CompletedLocal:yyyy-MM-dd HH:mm:ss.fff}";
-        Baseline = baseline is null ? "上次通过" :
-            $"上次通过  ·  {baseline.CompletedLocal:yyyy-MM-dd HH:mm:ss.fff}";
+        IsRoundReview = roundLabel is not null;
+        Source = (IsRoundReview ? $"{roundLabel}  ·  " : "") +
+            $"{record.SuiteName}  ·  {record.Mode}  ·  {record.CompletedLocal:yyyy-MM-dd HH:mm:ss.fff}";
+        var caption = referenceLabel ?? (IsRoundReview ? "无对照轮" : "上次通过");
+        Baseline = baseline is null ? caption : $"{caption}  ·  {baseline.CompletedLocal:yyyy-MM-dd HH:mm:ss.fff}";
         _blocked = record.Cancelled || record.ErrorMessage is not null ? "本次运行取消或未正常结束" :
             detail?.Inputs.Issue is { } issue ? issue :
+            baseline is null && referenceLabel is not null ? "所选对照轮的本机明细缺失或与快照不符" :
+            baseline is null && IsRoundReview ? "没有相同条件的更早完整通过轮次" :
             baseline is null ? "没有同套件、同模式的更早通过记录" :
             previous is null ? "上次通过的步骤明细缺失或损坏" :
             previous.Cases.Length != baseline.TotalCases || previous.Cases.Any(c => !c.Passed) ? "基线用例不完整" :
@@ -103,6 +108,7 @@ public sealed partial class HilFailureReviewViewModel : ObservableObject
     }
 
     public string Source { get; }
+    internal bool IsRoundReview { get; }
     public string Baseline { get; }
     public string EmptyReason { get; }
     public IReadOnlyList<HilFailedStep> Failures { get; }

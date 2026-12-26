@@ -649,8 +649,7 @@ public sealed class TestSuiteEngine
             step = interpStep;
 
             // ── 叶步骤（executor 分派）── 逐字保留原 for 循环体（executed/负测试两分支/帧捕获）
-            var result = await ExecuteLeafAsync(step, ctx, stepIndex, recordedPath, iteration, ct);
-            boundary?.End(result);
+            var result = await ExecuteLeafAsync(step, ctx, stepIndex, recordedPath, iteration, boundary, ct);
             stepResults.Add(result);
             // 叶步骤可能写入 Variables（如 ReadDid）→ 刷新 scope，使后续 ${name} 可读
             scope = RefreshScope(scope, ctx);
@@ -675,12 +674,13 @@ public sealed class TestSuiteEngine
 #pragma warning restore CA1068
     private async Task<StepResult> ExecuteLeafAsync(
         TestCaseStep step, Contracts.IAssertionContext ctx,
-        int stepIndex, string? path, int? iteration, CancellationToken ct)
+        int stepIndex, string? path, int? iteration, HilStepTimeline.Boundary? boundary, CancellationToken ct)
     {
         // executed 标记步骤是否真正经由执行器产生结果（review finding）：
         // 引擎合成的失败（No executor 配置错误 / Executor 抛异常）代表步骤从未执行，
         // 必须保持 Failed 让 case 失败，暴露真实问题；不能被负测试判定提升为 Passed
         bool executed = false;
+        HilStepTraffic? traffic = null;
         StepResult result;
         if (!_executors.TryGetValue(step.Kind, out var executor))
         {
@@ -693,7 +693,9 @@ public sealed class TestSuiteEngine
             var stepSw = Stopwatch.StartNew();
             try
             {
-                result = await executor.ExecuteAsync(step, ctx, ct);
+                result = boundary.HasValue && executor is IMeasuredStepExecutor measured
+                    ? await measured.ExecuteMeasuredAsync(step, ctx, value => traffic = value, ct)
+                    : await executor.ExecuteAsync(step, ctx, ct);
                 executed = true;
             }
             catch (OperationCanceledException) { throw; }
@@ -744,6 +746,16 @@ public sealed class TestSuiteEngine
             };
         }
 
+        if (boundary is { } span)
+        {
+            traffic ??= step.Parameters switch
+            {
+                AssertCycleTimeStep cycle => new(cycle.Id.Raw, cycle.Id.IsExtended),
+                AssertFrameCountStep count => new(count.Id.Raw, count.Id.IsExtended),
+                _ => null
+            };
+            span.End(result, result.WasNegatedTest ? null : traffic);
+        }
         return result;
     }
 
