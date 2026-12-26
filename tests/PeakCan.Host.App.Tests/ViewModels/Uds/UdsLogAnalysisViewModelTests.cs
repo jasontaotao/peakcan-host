@@ -220,13 +220,21 @@ public sealed class UdsLogAnalysisViewModelTests
         var vm = Vm(loader);
         vm.FilePath = "slow.asc";
 
+        var timeout = TimeSpan.FromSeconds(10);
         var slowRun = vm.AnalyzeAsync();
-        vm.FilePath = "fast.asc";
-        await vm.AnalyzeAsync();
-        vm.Status.Should().Contain("分析完成");
-
-        loader.ReleaseSlow();
-        await slowRun;
+        try
+        {
+            // 加载器只阻塞首个到达的任务，先等慢任务进入，避免线程池调度顺序颠倒。
+            await loader.Started.WaitAsync(timeout);
+            vm.FilePath = "fast.asc";
+            await vm.AnalyzeAsync().WaitAsync(timeout);
+            vm.Status.Should().Contain("分析完成");
+        }
+        finally
+        {
+            loader.ReleaseSlow();
+        }
+        await slowRun.WaitAsync(timeout);
 
         vm.Status.Should().Contain("分析完成", "旧任务被取消后不得把自己的状态写回去");
         vm.Report!.SourcePath.Should().Be(Path.GetFullPath("fast.asc"));
