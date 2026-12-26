@@ -5,7 +5,7 @@ using PeakCan.Host.App.ViewModels;
 using PeakCan.Host.App.Workspace.Docking;
 using PeakCan.Host.App.Workspace.Registry;
 
-namespace PeakCan.Host.App.Workspace.Controllers;
+namespace PeakCan.Host.App.Workspace.Wpf;
 
 /// <summary>
 /// 停靠标签状态绑定器：主标签选中同步、可见性显隐桥、脏标记桥与骨架激活订阅。

@@ -120,9 +120,9 @@
                 <MenuItem Header="工作区(_K)">
                     <MenuItem Header="新建工作区(_N)" Command="{Binding NewWorkspaceCommand}" />
                     <MenuItem Header="按预设新建">
-                        <MenuItem Header="实时联调" Command="{Binding NewRealtimeDebugWorkspaceCommand}" />
-                        <MenuItem Header="离线复盘" Command="{Binding NewOfflineReviewWorkspaceCommand}" />
-                        <MenuItem Header="测试回归" Command="{Binding NewTestRegressionWorkspaceCommand}" />
+                        <MenuItem Header="实时联调" MinHeight="28" Command="{Binding NewRealtimeDebugWorkspaceCommand}" />
+                        <MenuItem Header="离线复盘" MinHeight="28" Command="{Binding NewOfflineReviewWorkspaceCommand}" />
+                        <MenuItem Header="测试回归" MinHeight="28" Command="{Binding NewTestRegressionWorkspaceCommand}" />
                     </MenuItem>
                     <MenuItem Header="打开工作区(_O)..." Command="{Binding OpenWorkspaceCommand}" />
                     <MenuItem Header="保存工作区(_S)" Command="{Binding SaveWorkspaceCommand}" />

@@ -8,9 +8,8 @@ using PeakCan.Host.App.ViewModels;
 using PeakCan.Host.App.Workspace.Docking;
 using PeakCan.Host.App.Workspace.Layout;
 using PeakCan.Host.App.Workspace.Registry;
-using PeakCan.Host.App.Workspace.Wpf;
 
-namespace PeakCan.Host.App.Workspace.Controllers;
+namespace PeakCan.Host.App.Workspace.Wpf;
 
 /// <summary>
 /// 停靠布局控制器：布局恢复/保存、骨架锚点与可见性/宽度换算。
