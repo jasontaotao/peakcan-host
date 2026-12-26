@@ -25,4 +25,7 @@ public interface IHilRunnerService
 
     /// <summary>鏈 run 瀹為檯浣跨敤鐨?case-log 鐩綍锛圕aptureCaseLogs 鎴愬姛鏃堕潪 null锛夈€?/summary>
     string? LastCaseLogDirectory { get; }
+
+    /// <summary>Successfully closed ASC logs keyed by the zero-based executed case index.</summary>
+    IReadOnlyDictionary<int, HilCaseLog>? LastCaseLogs => null;
 }

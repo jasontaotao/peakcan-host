@@ -1,4 +1,5 @@
 using PeakCan.HIL.Core.HIL.Contracts;
+using PeakCan.Host.Core.HIL;
 using PeakCan.Host.Core.HIL.Contracts;
 
 namespace PeakCan.Host.Infrastructure.HIL;
@@ -8,6 +9,8 @@ internal sealed class AscFrameSinkFactory : IHilFrameSinkFactory
 {
     private readonly string _directory;
     private readonly string _runTimestamp;   // yyyyMMddHHmmssfff
+    private readonly Dictionary<int, HilCaseLog> _completedLogs = new();
+    internal IReadOnlyDictionary<int, HilCaseLog> CompletedLogs => _completedLogs;
 
     public AscFrameSinkFactory(string directory, string runTimestamp)
     {
@@ -21,7 +24,8 @@ internal sealed class AscFrameSinkFactory : IHilFrameSinkFactory
         {
             var safeName = AscFileFormat.SanitizeFileName(caseName, maxLength: 100);
             var fileName = $"{safeName}_{caseIndex}_{_runTimestamp}.asc";
-            return new AscFrameSink(Path.Combine(_directory, fileName));
+            return new AscFrameSink(Path.Combine(_directory, fileName),
+                log => _completedLogs[caseIndex] = log);
         }
         catch (Exception)
         {

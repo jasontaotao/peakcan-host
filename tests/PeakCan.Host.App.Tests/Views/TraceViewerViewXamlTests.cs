@@ -115,14 +115,14 @@ public class TraceViewerViewXamlTests
         doc.Root.Attribute("Height").Should().BeNull("固定高度会在停靠时撑破窗格");
 
         xaml.Should().NotContain("AncestorType=Window",
-            "UserControl 宿主里 AncestorType=Window 会静默失绑，4 处必须改为本视图类型");
+            "UserControl 宿主里 AncestorType=Window 会静默失绑，视图状态必须绑定本视图类型");
         xaml.Should().Contain("AncestorType={x:Type local:TraceViewerView}");
         xaml.Should().Contain("xmlns:local=\"clr-namespace:PeakCan.Host.App.Views\"");
 
         // 结构守卫：上面两条字符串断言只证明「至少有一处」正确、且不含裸的
         // AncestorType=Window；`AncestorType={x:Type Window}` / 带引号的标记扩展写法
         // 都能绕过。这里解析 XAML，逐一规范化所有 RelativeSource 祖先绑定：
-        // 4 处原有绑定限定为 local:TraceViewerView，另允许 2 处环绕 ScrollViewer
+        // 4 处原有绑定与帧详情开关限定为 local:TraceViewerView，另允许 2 处环绕 ScrollViewer
         // （原始帧 / J1939 重组行详情的 ViewportWidth 约束，见两个 RowDetails 布局回归）。
         var ancestorTypes = doc.Descendants()
             .SelectMany(e => e.Attributes())
@@ -135,10 +135,10 @@ public class TraceViewerViewXamlTests
         // 例外：两个行详情把宽度钉到 DataGrid 内部 ScrollViewer 的
         // ViewportWidth（否则 RowDetails 按无限宽度测量，TextWrapping 不生效）。
         // 那里必须用 ancestor ScrollViewer，且只能有这两处。
-        ancestorTypes.Should().HaveCount(6,
+        ancestorTypes.Should().HaveCount(7,
             "祖先绑定数量变化说明新增/删除绑定时漏了同步本守卫");
-        ancestorTypes.Count(t => t == "local:TraceViewerView").Should().Be(4,
-            "4 处原有祖先绑定必须仍是 local:TraceViewerView");
+        ancestorTypes.Count(t => t == "local:TraceViewerView").Should().Be(5,
+            "4 处原有祖先绑定和帧详情开关必须绑定 local:TraceViewerView");
         ancestorTypes.Count(t => t == "ScrollViewer").Should().Be(2,
             "只有原始帧与 J1939 重组行详情的宽度约束可以指向 DataGrid 内部 ScrollViewer");
         ancestorTypes.Should().OnlyContain(t => t == "local:TraceViewerView" || t == "ScrollViewer",
@@ -371,6 +371,9 @@ public class TraceViewerViewXamlTests
 
         var details = framesGrid.Descendants()
             .Single(e => e.Name.LocalName == "DataGrid.RowDetailsTemplate");
+        details.Descendants().Single(e => e.Name.LocalName == "Border").Attribute("Visibility")!.Value.Should()
+            .Contain("DataContext.IsRawFrameDetailsVisible").And.Contain("local:TraceViewerView");
+
 
         var scroll = details.Descendants().Single(e => e.Name.LocalName == "ScrollViewer");
         var maxHeight = (string?)scroll.Attribute("MaxHeight");

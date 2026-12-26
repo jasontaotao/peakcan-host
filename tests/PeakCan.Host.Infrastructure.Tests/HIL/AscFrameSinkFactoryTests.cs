@@ -1,3 +1,6 @@
+using System.Security.Cryptography;
+using PeakCan.HIL.Core;
+using PeakCan.Host.Core.Replay;
 using PeakCan.Host.Infrastructure.HIL;
 
 namespace PeakCan.Host.Infrastructure.Tests.HIL;
@@ -5,6 +8,41 @@ namespace PeakCan.Host.Infrastructure.Tests.HIL;
 public class AscFrameSinkFactoryTests
 {
     private static string GetTempDir() => Path.Combine(Path.GetTempPath(), $"hil_sink_{Guid.NewGuid():N}");
+
+    [Fact]
+    public async Task CompletedLog_IdentifiesOnlyTheClosedCase_AndMatchesActualAscBytesAndClock()
+    {
+        var folder = Directory.CreateTempSubdirectory("hil-log-");
+        try
+        {
+            var factory = new AscFrameSinkFactory(folder.FullName, "TS");
+            using (var empty = factory.Create("同名", 0)) { }
+            using (var sink = factory.Create("同名", 1))
+            {
+                Assert.NotNull(sink);
+                sink.Write(new CanFrame(new CanId(0x100, FrameFormat.Standard), new byte[] { 0x01 },
+                    FrameFlags.None, new ChannelId(0x51), new Timestamp(100000)));
+                sink.Write(new CanFrame(new CanId(0x100, FrameFormat.Extended), new byte[] { 0x20, 0x0A },
+                    FrameFlags.Fd, new ChannelId(0x52), new Timestamp(123456)));
+                Assert.Empty(factory.CompletedLogs);
+            }
+
+            var log = Assert.Single(factory.CompletedLogs).Value;
+            Assert.Same(log, factory.CompletedLogs[1]);
+            Assert.Equal("同名_1_TS.asc", log.FileName);
+            Assert.Equal(100000UL, log.OriginUs);
+            Assert.Equal(2, log.Channels[0x52]);
+            var bytes = await File.ReadAllBytesAsync(Path.Combine(folder.FullName, log.FileName));
+            Assert.Equal(Convert.ToHexString(SHA256.HashData(bytes)), log.Sha256);
+            using var stream = new MemoryStream(bytes);
+            var frames = await AscParser.ParseAsync(stream, new ReplayOptions());
+            Assert.Equal(2, frames.Count);
+            Assert.Equal(log.Channels[0x52], frames[1].Channel);
+            Assert.True(frames[1].IsExtended);
+            Assert.Equal(0.023456, frames[1].Timestamp, 6);
+        }
+        finally { folder.Delete(true); }
+    }
 
     [Fact]
     public void Create_ProducesNamedFile_AtExpectedPath()

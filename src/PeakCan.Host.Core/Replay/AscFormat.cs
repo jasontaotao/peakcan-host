@@ -89,8 +89,12 @@ public static class AscFormat
         var brsFlag = (frame.Flags & FrameFlags.BitRateSwitch) != 0 ? $" {FlagBrs}" : "";
         var esiFlag = (frame.Flags & FrameFlags.ErrorStateIndicator) != 0 ? $" {FlagEsi}" : "";
         var errFlag = frame.IsError ? $" {FlagError}" : "";
+        var rtrFlag = (frame.Flags & FrameFlags.Rtr) != 0 ? " rtr" : "";
+        // 小于等于 0x7FF 的扩展帧无法靠 ID 数值区分，保留 ASC 扩展标记。
+        var suffix = frame.Id.IsExtended && frame.Id.Raw <= 0x7FF ? "x" : "";
 
-        return $"{elapsedSeconds:F6} {channelNumber:X2}  {frame.Id.Raw:X}  {frame.Dlc}  {dataHex}{fdFlag}{brsFlag}{esiFlag}{errFlag}";
+        return string.Create(CultureInfo.InvariantCulture,
+            $"{elapsedSeconds:F6} {channelNumber:X2}  {frame.Id.Raw:X}{suffix}  {frame.Dlc}  {dataHex}{fdFlag}{brsFlag}{esiFlag}{errFlag}{rtrFlag}");
     }
 
     /// <summary>

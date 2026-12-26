@@ -124,7 +124,7 @@
                     <TextBlock Text="同步 X" />
                 </StackPanel>
             </ToggleButton>
-            <!-- 离线原始帧表：左栏图表下方，只读主时钟源，不含 J1939 重组虚拟帧。
+            <!-- 离线原始帧表：只读主时钟源，不含 J1939 重组虚拟帧。
                  不放右栏 TabControl——Chat/NM 的页签索引 2/3 是硬契约。 -->
             <ToggleButton IsChecked="{Binding IsRawFramesExpanded, Mode=TwoWay}"
                           Padding="6,2" Margin="4,0,0,0"
@@ -230,15 +230,24 @@
                 <ColumnDefinition Width="5" />
                 <ColumnDefinition Width="360" MinWidth="280" />
             </Grid.ColumnDefinitions>
+            <!-- 统计和原始帧共用整行。右侧面板保留原有的页签顺序。 -->
+            <Grid.RowDefinitions>
+                <RowDefinition Height="*" MinHeight="120"/>
+                <RowDefinition MaxHeight="390">
+                    <RowDefinition.Style>
+                        <Style TargetType="RowDefinition">
+                            <Setter Property="Height" Value="Auto"/>
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsRawFramesExpanded}" Value="True">
+                                    <Setter Property="Height" Value="1.45*"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </RowDefinition.Style>
+                </RowDefinition>
+            </Grid.RowDefinitions>
 
-            <!-- Left: chart subplots (per-signal PlotViews) + raw frame panel below.
-                 Raw frame panel stays in column 0: right TabControl's tab indexes 2/3
-                 are a hard contract for Chat/NM auto-jump. -->
             <Grid Grid.Column="0">
-                <Grid.RowDefinitions>
-                    <RowDefinition Height="*" MinHeight="140" />
-                    <RowDefinition Height="Auto" />
-                </Grid.RowDefinitions>
 
                 <DockPanel Grid.Row="0">
                     <WrapPanel DockPanel.Dock="Top" Margin="6,3">
@@ -324,16 +333,18 @@
                 </ScrollViewer>
                     </Grid>
                 </DockPanel>
+            </Grid>
 
-                <!-- 原始帧表和按通道、ID、格式分组的统计。 -->
-                <Expander x:Name="RawFrameExpander" Grid.Row="1"
+            <Expander x:Name="RawFrameExpander" Grid.Row="1" Grid.ColumnSpan="3"
+                          VerticalContentAlignment="Stretch" HorizontalContentAlignment="Stretch"
                           IsExpanded="{Binding IsRawFramesExpanded, Mode=TwoWay}"
                           Background="{StaticResource SurfaceSubtle}"
                           BorderBrush="{StaticResource BorderSubtle}" BorderThickness="0,1,0,0">
                     <Expander.Header>
                         <StackPanel Orientation="Horizontal">
                             <TextBlock Text="原始帧" FontWeight="SemiBold" VerticalAlignment="Center" />
-                            <TextBlock Text="{Binding RawFrameSourceLabel}"
+                            <TextBlock Text="{Binding RawFrameSourceLabel}" MaxWidth="260"
+                                       TextTrimming="CharacterEllipsis" ToolTip="{Binding RawFrameSourceLabel}"
                                        Foreground="{StaticResource TextSecondary}"
                                        Margin="8,0,0,0" VerticalAlignment="Center" />
                             <TextBlock Text="{Binding RawFrameCountText}"
@@ -348,47 +359,73 @@
                                        Foreground="{StaticResource Accent}" Margin="8,0,0,0" />
                         </StackPanel>
                     </Expander.Header>
-                    <Border Height="300">
+                    <Border>
                         <DockPanel>
-                            <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="4,4,4,2">
-                                <TextBlock Text="ID 过滤" VerticalAlignment="Center" />
-                                <TextBox Text="{Binding RawFrameFilterText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                                         Width="200" Margin="4,0" Padding="2,0"
-                                         ToolTip="逗号/空格分隔：0x123、十进制、pgn:F004。ID 与 PGN 为「或」；无效标记标红忽略。" />
-                                <TextBlock Text="起(s)" VerticalAlignment="Center" />
-                                <TextBox Text="{Binding RawFrameStartText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                                         Width="56" Margin="4,0" Padding="2,0" />
-                                <TextBlock Text="止(s)" VerticalAlignment="Center" />
-                                <TextBox Text="{Binding RawFrameEndText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                                         Width="56" Margin="4,0" Padding="2,0" />
-                                <TextBlock Text="通道" VerticalAlignment="Center" Margin="8,0,0,0" />
-                                <ComboBox ItemsSource="{Binding RawFrameChannels}"
-                                          SelectedItem="{Binding RawFrameChannelFilter, Mode=TwoWay}"
-                                          Width="76" Margin="4,0" />
-                                <Button Content="清除" Command="{Binding ClearRawFrameFilterCommand}"
-                                        Padding="6,2" Margin="4,0,0,0" />
-                                <Separator Margin="6,0" />
-                                <Button Content="上一页" Command="{Binding PreviousRawFramePageCommand}"
-                                        Padding="6,2" Margin="0,0,4,0" />
-                                <TextBlock VerticalAlignment="Center">
-                                    <Run Text="第 " />
-                                    <Run Text="{Binding RawFramePageNumber, Mode=OneWay}" />
-                                    <Run Text=" / " />
-                                    <Run Text="{Binding RawFramePageCount, Mode=OneWay}" />
-                                    <Run Text=" 页" />
-                                </TextBlock>
-                                <Button Content="下一页" Command="{Binding NextRawFramePageCommand}"
-                                        Padding="6,2" Margin="4,0,0,0" />
-                                <TextBox Text="{Binding RawFramePageJumpText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                                         Width="44" Margin="8,0,0,0" Padding="2,0"
-                                         ToolTip="输入页码后点「跳转」" />
-                                <Button Content="跳转" Command="{Binding JumpRawFramePageCommand}"
-                                        Padding="6,2" Margin="4,0,0,0" />
-                            </StackPanel>
+                            <WrapPanel DockPanel.Dock="Top" Margin="4,4,4,1">
+                                <StackPanel Orientation="Horizontal" Margin="0,0,6,3">
+                                    <TextBlock Text="ID 过滤" VerticalAlignment="Center" />
+                                    <TextBox Text="{Binding RawFrameFilterText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                             Width="130" Margin="4,0" Padding="2,0"
+                                             ToolTip="逗号/空格分隔：0x123、十进制、pgn:F004。ID 与 PGN 为「或」；无效标记标红忽略。" />
+                                </StackPanel>
+                                <StackPanel Orientation="Horizontal" Margin="0,0,6,3">
+                                    <TextBlock Text="起(s)" VerticalAlignment="Center" />
+                                    <TextBox Text="{Binding RawFrameStartText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                             Width="56" Margin="4,0" Padding="2,0" />
+                                    <TextBlock Text="止(s)" VerticalAlignment="Center" />
+                                    <TextBox Text="{Binding RawFrameEndText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                             Width="56" Margin="4,0" Padding="2,0" />
+                                </StackPanel>
+                                <StackPanel Orientation="Horizontal" Margin="0,0,6,3">
+                                    <TextBlock Text="通道" VerticalAlignment="Center" Margin="8,0,0,0" />
+                                    <ComboBox ItemsSource="{Binding RawFrameChannels}"
+                                              SelectedItem="{Binding RawFrameChannelFilter, Mode=TwoWay}"
+                                              Width="76" Margin="4,0" />
+                                    <Button Content="清除" Command="{Binding ClearRawFrameFilterCommand}"
+                                            Padding="6,2" Margin="4,0,0,0" />
+                                </StackPanel>
+                                <StackPanel Orientation="Horizontal" Margin="0,0,6,3">
+                                    <Button Content="上一页" Command="{Binding PreviousRawFramePageCommand}"
+                                            Padding="6,2" Margin="0,0,4,0" />
+                                    <TextBlock VerticalAlignment="Center">
+                                        <Run Text="第 " />
+                                        <Run Text="{Binding RawFramePageNumber, Mode=OneWay}" />
+                                        <Run Text=" / " />
+                                        <Run Text="{Binding RawFramePageCount, Mode=OneWay}" />
+                                        <Run Text=" 页" />
+                                    </TextBlock>
+                                    <Button Content="下一页" Command="{Binding NextRawFramePageCommand}"
+                                            Padding="6,2" Margin="4,0,0,0" />
+                                    <TextBox Text="{Binding RawFramePageJumpText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                             Width="44" Margin="8,0,0,0" Padding="2,0"
+                                             ToolTip="输入页码后点「跳转」" />
+                                    <Button Content="跳转" Command="{Binding JumpRawFramePageCommand}"
+                                            Padding="6,2" Margin="4,0,0,0" />
+                                </StackPanel>
+                                <CheckBox Content="展开帧详情" IsChecked="{Binding IsRawFrameDetailsVisible, Mode=TwoWay}"
+                                          Margin="0,4,14,4" VerticalAlignment="Center"
+                                          ToolTip="在选中行下方显示完整数据和解码值"/>
+                                <StackPanel Orientation="Horizontal" Margin="0,0,0,3"
+                                            Visibility="{Binding HasRawFrameSignals, Converter={StaticResource BoolToVis}}">
+                                    <TextBlock Text="所选帧信号" VerticalAlignment="Center"/>
+                                    <ComboBox x:Name="RawSignalChoice" ItemsSource="{Binding RawFrameSignals}"
+                                              SelectedItem="{Binding RawFrameSignal, Mode=TwoWay}" Width="210" Margin="8,0"
+                                              AutomationProperties.Name="所选帧信号" />
+                                    <Button Content="显示曲线" Command="{Binding PlotRawFrameSignalCommand}" Padding="8,2"
+                                            ToolTip="将当前日志、当前通道的信号加入监视列表，绿色锚线定位到所选帧"/>
+                                </StackPanel>
+                            </WrapPanel>
 
-                            <!-- DockPanel 给 WrapPanel 有限宽度：水平 StackPanel 会按无限宽
-                                 测量，缺失报文会排成一行且超出面板的条目不可见。 -->
                             <DockPanel DockPanel.Dock="Bottom" Margin="4,2">
+                                <DockPanel.Style>
+                                    <Style TargetType="DockPanel">
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding RawFrameMissingMessages.Count}" Value="0">
+                                                <Setter Property="Visibility" Value="Collapsed"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </DockPanel.Style>
                                 <TextBlock DockPanel.Dock="Left" Text="DBC 有、日志无："
                                            Foreground="{StaticResource TextSecondary}"
                                            VerticalAlignment="Top" />
@@ -412,29 +449,37 @@
 
                             <Grid Margin="4,0,4,4">
                                 <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="2*" MinWidth="240" />
+                                    <ColumnDefinition Width="5*" MinWidth="400" />
                                     <ColumnDefinition Width="5" />
-                                    <ColumnDefinition Width="3*" MinWidth="320" />
+                                    <ColumnDefinition Width="3*" MinWidth="215" />
                                 </Grid.ColumnDefinitions>
                                 <!-- 完整解码详情：解码串可长达几十个信号，单行单元格放不下。
                                      选中行时展开全宽详情，超长内容在详情内部滚动；不常驻占高，
                                      也不改全局 22px 行高。 -->
-                                <DataGrid Grid.Column="0" ItemsSource="{Binding RawFrameRows}"
-                                          RowDetailsVisibilityMode="VisibleWhenSelected"
+                                <DataGrid x:Name="RawFrameGrid" Grid.Column="0" ItemsSource="{Binding RawFrameRows}"
+                                          SelectedIndex="{Binding SelectedRawFrameIndex, Mode=TwoWay}"
+                                          SelectionChanged="OnRawFrameSelectionChanged" SelectionMode="Single"
+                                          HeadersVisibility="Column" RowDetailsVisibilityMode="VisibleWhenSelected"
+                                          VirtualizingPanel.ScrollUnit="Pixel"
                                           AutoGenerateColumns="False" IsReadOnly="True"
                                           CanUserAddRows="False" CanUserSortColumns="False"
                                           EnableRowVirtualization="True"
                                           VirtualizingPanel.IsVirtualizing="True"
                                           VirtualizingPanel.VirtualizationMode="Recycling">
+                                    <DataGrid.Resources>
+                                        <SolidColorBrush x:Key="{x:Static SystemColors.InactiveSelectionHighlightBrushKey}"
+                                                         Color="{Binding Color, Source={StaticResource Accent}}" Opacity="0.24"/>
+                                    </DataGrid.Resources>
                                     <DataGrid.RowDetailsTemplate>
                                         <DataTemplate>
                                             <!-- DataGrid 内部横向 ScrollViewer 会以无限宽度测量行，
                                                  必须把详情钉到可见视口宽度，TextWrapping 才会真正换行。
                                                  最近的 ScrollViewer 祖先就是 DataGrid 的内部滚动宿主。 -->
                                             <Border Padding="8,4" Background="{StaticResource SurfaceSubtle}"
+                                                    Visibility="{Binding DataContext.IsRawFrameDetailsVisible, RelativeSource={RelativeSource AncestorType={x:Type local:TraceViewerView}}, Converter={StaticResource BoolToVis}}"
                                                     Width="{Binding ViewportWidth, RelativeSource={RelativeSource AncestorType=ScrollViewer}}"
                                                     BorderBrush="{StaticResource BorderSubtle}" BorderThickness="0,1,0,1">
-                                                <ScrollViewer MaxHeight="120" VerticalScrollBarVisibility="Auto"
+                                                <ScrollViewer MaxHeight="84" VerticalScrollBarVisibility="Auto"
                                                               HorizontalScrollBarVisibility="Disabled">
                                                     <StackPanel>
                                                         <!-- 帧要素 + 完整数据 hex：长 FD 帧的数据列同样会被裁。 -->
@@ -448,9 +493,8 @@
                                                         </TextBlock>
                                                         <TextBlock TextWrapping="Wrap" Margin="0,2,0,0">
                                                             <Run Text="数据  " /><Run Text="{Binding DataHex, Mode=OneWay}" />
+                                                            <Run Text="  "/><Run Text="{Binding MessageName, Mode=OneWay}" FontWeight="SemiBold"/>
                                                         </TextBlock>
-                                                        <TextBlock Text="{Binding MessageName}" FontWeight="SemiBold"
-                                                                   Margin="0,2,0,0" />
                                                         <TextBlock Text="{Binding DecodedText}" TextWrapping="Wrap"
                                                                    Margin="0,2,0,0" />
                                                     </StackPanel>
@@ -459,14 +503,14 @@
                                         </DataTemplate>
                                     </DataGrid.RowDetailsTemplate>
                                     <DataGrid.Columns>
-                                        <DataGridTextColumn Header="时间(s)" Binding="{Binding TimeText}" Width="86" />
-                                        <DataGridTextColumn Header="通道" Binding="{Binding ChannelText}" Width="52" />
-                                        <DataGridTextColumn Header="ID" Binding="{Binding IdText}" Width="96" />
-                                        <DataGridTextColumn Header="格式" Binding="{Binding FormatText}" Width="46" />
-                                        <DataGridTextColumn Header="方向" Binding="{Binding DirectionText}" Width="46" />
-                                        <DataGridTextColumn Header="DLC" Binding="{Binding DlcText}" Width="40" />
+                                        <DataGridTextColumn Header="时间(s)" Binding="{Binding TimeText}" Width="86" MinWidth="86" />
+                                        <DataGridTextColumn Header="通道" Binding="{Binding ChannelText}" Width="52" MinWidth="52" />
+                                        <DataGridTextColumn Header="ID" Binding="{Binding IdText}" Width="96" MinWidth="96" />
+                                        <DataGridTextColumn Header="格式" Binding="{Binding FormatText}" Width="46" MinWidth="46" />
+                                        <DataGridTextColumn Header="方向" Binding="{Binding DirectionText}" Width="46" MinWidth="46" />
+                                        <DataGridTextColumn Header="DLC" Binding="{Binding DlcText}" Width="40" MinWidth="40" />
                                         <DataGridTextColumn Header="数据" Binding="{Binding DataHex}" Width="*" MinWidth="110" />
-                                        <DataGridTextColumn Header="标记" Binding="{Binding FlagsText}" Width="46" />
+                                        <DataGridTextColumn Header="标记" Binding="{Binding FlagsText}" Width="46" MinWidth="46" />
                                         <DataGridTextColumn Header="报文" Binding="{Binding MessageName}" Width="110" />
                                         <!-- 长解码内容单行省略，悬停 ToolTip 看全文（全局行高 22px 不放宽）。 -->
                                         <DataGridTemplateColumn Header="解码" Width="*" MinWidth="160">
@@ -507,8 +551,7 @@
                             </Grid>
                         </DockPanel>
                     </Border>
-                </Expander>
-            </Grid>
+            </Expander>
 
             <GridSplitter Grid.Column="1" Width="5" HorizontalAlignment="Stretch" Background="{StaticResource BorderSubtle}" />
 
@@ -532,7 +575,7 @@
                         <Grid>
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="*" />
-                                <RowDefinition Height="180" />
+                                <RowDefinition Height="0.75*" MaxHeight="180" />
                             </Grid.RowDefinitions>
                             <!-- 拖拽重排 + 右键兜底：拖到视口外/触屏/拖拽被系统打断时
                                  右键仍能上移下移。行状态挂在 WatchedSignalRow 上，

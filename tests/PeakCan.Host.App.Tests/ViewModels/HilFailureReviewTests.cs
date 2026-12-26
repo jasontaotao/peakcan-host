@@ -61,6 +61,32 @@ public sealed class HilFailureReviewTests : IDisposable
             .Returns(first, rest);
 
     [Fact]
+    public async Task Run_keeps_the_executed_case_log_across_restart_but_never_reuses_it_when_recording_is_off()
+    {
+        WriteInputs();
+        var log = HilTraceNavigationTests.WriteLog(_folder.FullName, "0.023456 02 100x 2 200A fd");
+        var runner = Substitute.For<IHilRunnerService>();
+        runner.LastCaseLogs.Returns(new Dictionary<int, HilCaseLog> { [0] = log });
+        runner.LastCaseLogDirectory.Returns(_folder.FullName);
+        Queue(runner, RunResult(false), RunResult(false));
+        using (var vm = NewVm(runner))
+        {
+            vm.CaptureCaseLogs = true;
+            await vm.RunAsync();
+            vm.ReviewLastFailureCommand.Execute(null);
+            vm.Review!.Selected!.Test.Log.Should().BeEquivalentTo(log);
+            vm.CaptureCaseLogs = false;
+            await vm.RunAsync();
+        }
+
+        using var restarted = NewVm(runner);
+        restarted.ReviewHistoryCommand.Execute(restarted.RunHistory[0]);
+        restarted.Review!.Selected!.Test.Log.Should().BeNull();
+        restarted.ReviewHistoryCommand.Execute(restarted.RunHistory[1]);
+        restarted.Review!.Selected!.Test.Log.Should().BeEquivalentTo(log);
+    }
+
+    [Fact]
     public async Task Restart_preserves_failure_frames_and_compares_the_right_iteration_only_with_an_earlier_pass()
     {
         WriteInputs();

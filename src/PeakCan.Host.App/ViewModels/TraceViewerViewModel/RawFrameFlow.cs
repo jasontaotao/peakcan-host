@@ -76,7 +76,7 @@ public sealed partial class TraceViewerViewModel
     private ObservableCollection<string> _rawFrameMissingMessages = new();
 
     /// <summary>后台扫描进行中标志（面板可显示忙碌态）。</summary>
-    [ObservableProperty]
+    [ObservableProperty, NotifyCanExecuteChangedFor(nameof(PlotRawFrameSignalCommand))]
     private bool _isRawFrameScanning;
 
     private IReadOnlyList<ReplayFrame> _rawFrames = Array.Empty<ReplayFrame>();
@@ -111,14 +111,14 @@ public sealed partial class TraceViewerViewModel
     internal Task RefreshRawFramesForTestAsync()
         => RefreshRawFramesAsync(CancellationToken.None);
 
-    private async Task RefreshRawFramesAsync(CancellationToken externalToken)
+    private async Task<bool> RefreshRawFramesAsync(CancellationToken externalToken, int? focusIndex = null)
     {
-        if (_disposed) return;
+        if (_disposed) return false;
         var master = _masterService;
         if (!IsRawFramesExpanded || master is null)
         {
             ClearRawFrameState();
-            return;
+            return false;
         }
 
         var frames = master.LoadedFrames;
@@ -149,7 +149,7 @@ public sealed partial class TraceViewerViewModel
         }
         catch (OperationCanceledException)
         {
-            return;
+            return false;
         }
         finally
         {
@@ -158,16 +158,22 @@ public sealed partial class TraceViewerViewModel
         }
 
         // 陈旧结果：换 master / 换 DBC / 关窗后新一轮扫描已经接管。
-        if (generation != _rawFrameGeneration || _disposed
+        if (generation != _rawFrameGeneration || _disposed || token.IsCancellationRequested
             || !ReferenceEquals(master, _masterService))
-            return;
+            return false;
 
-        ApplyRawFrameScan(frames, data, source, filter, window);
+        // 定位只对未筛选的原始帧序列有效。扫描期间用户重新筛选时交给新一轮扫描。
+        if (focusIndex is { } i && (RawFrameFilterText.Length > 0 || RawFrameStartText.Length > 0 ||
+            RawFrameEndText.Length > 0 || ParseRawFrameChannel(RawFrameChannelFilter) is not null ||
+            i < 0 || i >= data.FilteredIndexes.Count || data.FilteredIndexes[i] != i))
+            return false;
+        ApplyRawFrameScan(frames, data, source, filter, window, (focusIndex ?? 0) / RawFramePageSize + 1);
+        return true;
     }
 
     private void ApplyRawFrameScan(
         IReadOnlyList<ReplayFrame> frames, RawFrameScanData data,
-        TraceSource? source, RawFrameFilter filter, RawFrameWindow window)
+        TraceSource? source, RawFrameFilter filter, RawFrameWindow window, int page)
     {
         _rawFrames = frames;
         _rawFilteredIndexes = data.FilteredIndexes;
@@ -197,10 +203,9 @@ public sealed partial class TraceViewerViewModel
             CultureInfo.InvariantCulture,
             $"{data.FilteredIndexes.Count:N0} / {frames.Count:N0} 帧 · " +
             $"{data.DistinctIdCount:N0} 个 ID");
-        RawFramePageNumber = 1;
         RawFramePageCount = Math.Max(
             1, (data.FilteredIndexes.Count + RawFramePageSize - 1) / RawFramePageSize);
-        RawFrameRows = BuildRawFramePage(1, frames, data.FilteredIndexes);
+        GoToRawFramePage(page);
         RawFrameStats = new ObservableCollection<RawFrameStatRow>(data.Stats);
         RawFrameMissingMessages = new ObservableCollection<string>(data.MissingMessages);
 
@@ -394,7 +399,7 @@ public sealed partial class TraceViewerViewModel
     private static RawFrameRow BuildRawFrameRow(
         ReplayFrame frame, Message? message, string unknownName)
         => new(
-            TimeText: TraceTimeFormatter.Format(frame.Timestamp, null),
+            TimeText: frame.Timestamp.ToString("0.0000##", CultureInfo.InvariantCulture),
             ChannelText: FormatRawFrameChannel(frame.Channel),
             IdText: FormatRawFrameId(frame.Id, frame.IsExtended),
             FormatText: frame.IsExtended ? "EXT" : "STD",

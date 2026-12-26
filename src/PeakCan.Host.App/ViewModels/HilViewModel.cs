@@ -336,6 +336,7 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        Review = null;
         if (_connectedSource is not null) _connectedSource.Changed -= OnConnectedChannelsChanged;
         _suiteChangeTimer?.Dispose();
         _suiteChangeTimer = null;
@@ -980,7 +981,7 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
             var result = await _runner.RunAsync(request, progress, _runCts.Token);
             var cancelled = _runCts.IsCancellationRequested;
             if (inputs.Fingerprint is not null && !cancelled &&
-                inputs != await HilReviewInputs.CaptureAsync(request, _runCts.Token))
+                inputs.Fingerprint != (await HilReviewInputs.CaptureAsync(request, _runCts.Token)).Fingerprint)
                 inputs = new(null, "运行期间输入发生变化或无法核验");
 
             _lastResult = result;
@@ -1032,7 +1033,7 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
                 ShowReportError = true;
             }
 
-            _currentDetail = HilRunDetail.Capture(request, result, inputs);
+            _currentDetail = HilRunDetail.Capture(request, result, inputs, _runner.LastCaseLogs);
             RecordRunHistory(request, result, cancelled, suiteTimeout ? "套件超时" : (result.SetupFailures.Count > 0 ? result.SetupFailures[0] : null));
             if (_currentRecord?.DetailIssue is { } issue) StatusMessage += $" · {issue}";
 

@@ -184,6 +184,12 @@ public partial class AppHostBuilder
                 RestoreGate: workspaceRestoreGate);
             // 呈现契约回设：UDS 事务回跳的成败依赖它（R3 重要 I3）。
             udsLogAnalysis.Presenter = shell;
+            var shellVm = (AppShellViewModel)shell.DataContext;
+            sp.GetRequiredService<HilViewModel>().TraceNavigator = new HilTraceNavigator(
+                sp.GetRequiredService<PeakCan.Host.App.Services.Trace.TraceSessionRegistry>(),
+                sp.GetRequiredService<PeakCan.Host.Analysis.Dbc.DbcService>(),
+                () => ((IViewPresenter)shell).TryPresent("traceviewer") ? shellVm.TraceViewer : null,
+                () => shellVm.TraceViewer?.IsLoading == true);
             return shell;
         });
 

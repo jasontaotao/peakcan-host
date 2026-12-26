@@ -65,6 +65,18 @@ public class AscFormatRoundTripTests
     }
 
     [Fact]
+    public async Task WriteDataLine_SmallExtendedIdAndRemoteFrame_RetainTheirIdentity()
+    {
+        var frame = new CanFrame(new CanId(0x100, FrameFormat.Extended),
+            ReadOnlyMemory<byte>.Empty, FrameFlags.Rtr, new ChannelId(0x52), new Timestamp(0));
+        var (asc, _) = WriteAndCapture([frame], DateTime.UnixEpoch, TimeSpan.FromMicroseconds(42));
+        var parsed = (await ParseAscAsync(asc)).Single();
+        parsed.IsExtended.Should().BeTrue();
+        parsed.Flags.Should().Be(FrameFlags.Rtr);
+        parsed.Timestamp.Should().Be(0.000042);
+    }
+
+    [Fact]
     public async Task WriteDataLine_ClassicFrame_ParseBackRoundTripEqual()
     {
         var input = new[]

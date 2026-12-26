@@ -8,14 +8,17 @@ using PeakCan.Host.Core.HIL;
 
 namespace PeakCan.Host.App.Services.HilHistory;
 
+internal sealed record HilReviewDbc(ushort? Handle, string Path, string Sha256);
+
 /// <summary>用运行输入指纹核对资源版本，不序列化诊断密钥或设备配置文件。</summary>
-internal sealed record HilReviewInputs(string? Fingerprint, string? Issue)
+internal sealed record HilReviewInputs(string? Fingerprint, string? Issue, HilReviewDbc[]? Dbcs = null)
 {
     internal static async Task<HilReviewInputs> CaptureAsync(HilRunRequest request, CancellationToken ct)
     {
         var paths = new List<string?> { request.SuitePath, request.DbcPath, request.TracePath,
             request.EcuScriptPath, request.MatrixPath, request.SecOcConfigPath };
         var channels = request.HardwareChannels ?? [];
+        var firstChannelPath = paths.Count;
         paths.AddRange(channels.Select(c => c.DbcPath));
 
         try
@@ -42,7 +45,19 @@ internal sealed record HilReviewInputs(string? Fingerprint, string? Issue)
                 request.UdsRequestId, request.UdsResponseId, hashes,
                 Channels = channels.Select(c => new { c.Name, c.Handle, c.BaudRate, c.Fd, c.UdsRequestId, c.UdsResponseId })
             };
-            return new(Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(identity))), null);
+            // 与运行器使用相同的通道配置。复用输入核对得到的哈希，不再读一次文件。
+            var dbcs = new List<HilReviewDbc>();
+            if (channels.Count == 0 && hashes[1] is { } single)
+                dbcs.Add(new(null, Path.GetFullPath(request.DbcPath), single));
+            for (var i = 0; i < channels.Count; i++)
+            {
+                var config = channels[i];
+                var hash = hashes[config.DbcPath is null ? 1 : firstChannelPath + i];
+                if (hash is not null && HilReviewStep.ParseHandle(config.Handle) is { } handle)
+                    dbcs.Add(new(handle, Path.GetFullPath(config.DbcPath ?? request.DbcPath), hash));
+            }
+            return new(Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(identity))), null,
+                dbcs.ToArray());
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -89,7 +104,7 @@ internal sealed record HilReviewStep(
                 BitConverter.ToString(f.Data.ToArray()).Replace('-', ' '))).ToArray(), routed.Length != recent.Length);
     }
 
-    private static ushort? ParseHandle(string? port)
+    internal static ushort? ParseHandle(string? port)
     {
         if (string.IsNullOrEmpty(port)) return null;
         if (port.StartsWith("USB", StringComparison.OrdinalIgnoreCase))
@@ -104,12 +119,15 @@ internal sealed record HilReviewStep(
         Channel == step.Channel && Port == step.Port && Label == step.Label;
 }
 
-internal sealed record HilReviewCase(string Id, string Name, bool Passed, string? Reason, HilReviewStep[] Steps);
+internal sealed record HilReviewCase(string Id, string Name, bool Passed, string? Reason, HilReviewStep[] Steps,
+    HilCaseLog? Log = null);
 
 internal sealed record HilRunDetail(Guid Id, HilReviewInputs Inputs, HilReviewCase[] Cases)
 {
-    public static HilRunDetail Capture(HilRunRequest request, TestSuiteResult result, HilReviewInputs inputs)
-        => new(Guid.NewGuid(), inputs, result.CaseResults.Select(c =>
+    public static HilRunDetail Capture(HilRunRequest request, TestSuiteResult result, HilReviewInputs inputs,
+        IReadOnlyDictionary<int, HilCaseLog>? logs = null)
+        => new(Guid.NewGuid(), inputs, result.CaseResults.Select((c, index) =>
             new HilReviewCase(c.TestCaseId, c.TestCaseName, c.Passed, c.FailureReason,
-                c.StepResults.Select(s => HilReviewStep.Capture(s, request)).ToArray())).ToArray());
+                c.StepResults.Select(s => HilReviewStep.Capture(s, request)).ToArray(),
+                !c.Passed && request.CaptureCaseLogs ? logs?.GetValueOrDefault(index) : null)).ToArray());
 }

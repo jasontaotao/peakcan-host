@@ -23,6 +23,8 @@ public sealed class TraceSource : INotifyPropertyChanged
     public string SourceId { get; }
     public PeakCan.Host.Analysis.Dbc.ChannelDbcBindings ChannelDbcs { get; } = new();
     public string Path { get; }
+    // 仅在文件保持只读锁、指纹与解析结果已一起核验时设置。
+    internal string? VerifiedSha256 { get; set; }
     public LineStyle StrokeStyle { get; }
 
     /// <summary>

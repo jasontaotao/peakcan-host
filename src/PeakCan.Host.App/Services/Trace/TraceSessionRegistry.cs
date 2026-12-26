@@ -66,7 +66,12 @@ public sealed class TraceSessionRegistry : ITraceSessionRegistry
 
     public event Action? SourcesChanged;
 
-    public async Task<TraceSource> LoadAsync(string path, CancellationToken ct = default)
+    public Task<TraceSource> LoadAsync(string path, CancellationToken ct = default)
+        => LoadPreparedAsync(path, null, ct);
+
+    // 在发布到工作区之前核对帧并恢复独立 DBC，避免短暂套用当前工作区的默认库。
+    internal async Task<TraceSource> LoadPreparedAsync(string path,
+        Func<TraceSource, IReadOnlyList<ReplayFrame>, Task>? prepare, CancellationToken ct)
     {
         if (string.IsNullOrEmpty(path))
             throw new ArgumentException("path must be non-empty", nameof(path));
@@ -91,7 +96,16 @@ public sealed class TraceSessionRegistry : ITraceSessionRegistry
         // inner ConfigureAwait(false) inside TraceViewerService.LoadAsync
         // is safe — its catch-arm translates exceptions to ReplayException
         // and never touches the UI.
-        await service.LoadAsync(path, ct).ConfigureAwait(true);
+        try
+        {
+            await service.LoadAsync(path, ct).ConfigureAwait(true);
+            ct.ThrowIfCancellationRequested();
+        }
+        catch
+        {
+            service.Dispose();
+            throw;
+        }
 
         // 3. Now that the parse succeeded, allocate the palette slot. Past
         //    10 sources, the palette falls back to a hash-based color (v3.3.1
@@ -134,6 +148,9 @@ public sealed class TraceSessionRegistry : ITraceSessionRegistry
         PublishedSource? published;
         try
         {
+            if (prepare is not null)
+                await prepare(meta, service.LoadedFrames).ConfigureAwait(true);
+            ct.ThrowIfCancellationRequested();
             published = await PublishOfflineSourceAsync(meta, ct).ConfigureAwait(true);
         }
         catch
@@ -278,8 +295,8 @@ public sealed class TraceSessionRegistry : ITraceSessionRegistry
     {
         if (_resources is null && _dataSources is null) return null;
 
-        string? fingerprint = null;
-        if (_hasher is not null)
+        string? fingerprint = meta.VerifiedSha256 is { } hashValue ? "sha256:" + hashValue.ToLowerInvariant() : null;
+        if (fingerprint is null && _hasher is not null)
         {
             try
             {

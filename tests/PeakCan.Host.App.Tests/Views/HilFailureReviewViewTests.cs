@@ -7,6 +7,9 @@ using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 using PeakCan.HIL.Core;
 using PeakCan.HIL.Core.HIL;
+using PeakCan.Host.Analysis.Dbc;
+using PeakCan.Host.App.Services.Trace;
+using PeakCan.Host.App.Services.Ui;
 using PeakCan.Host.App.Services.HilHistory;
 using PeakCan.Host.App.Tests.Collections;
 using PeakCan.Host.App.Tests.ViewModels;
@@ -73,6 +76,8 @@ public sealed class HilFailureReviewViewTests
                 review.FailureSelector.SelectedIndex.Should().Be(0);
                 review.FailureFrames.ActualHeight.Should().BeGreaterThan(85);
                 review.FailureFrames.Items.Count.Should().Be(1);
+                review.FailureFrames.SelectedIndex = 0;
+                review.LocateFrame.IsEnabled.Should().BeFalse("旧记录没有可核验的用例日志");
                 Find<TextBlock>(review).Should().Contain(t => t.Text.Contains("+30 ms"));
                 Find<TextBlock>(review).Should().Contain(t => t.Text.Contains("bus-b → 0x52"));
                 var back = Find<Button>(review).Single(b => b.Command == vm.CloseReviewCommand);
@@ -85,6 +90,90 @@ public sealed class HilFailureReviewViewTests
             finally
             {
                 window.Close();
+                folder.Delete(true);
+            }
+        });
+    }
+
+    [Fact]
+    public void Selecting_a_history_frame_opens_the_real_viewer_and_scrolls_to_the_bound_row()
+    {
+        WorkspaceFileOffscreenTests.RunSta(() =>
+        {
+            var folder = Directory.CreateTempSubdirectory("hil-trace-view-");
+            string FileIn(string name) => Path.Combine(folder.FullName, name);
+            var registry = new TraceSessionRegistry(new TableauPalette(), NullLoggerFactory.Instance);
+            var dbc = new DbcService(NullLogger<DbcService>.Instance);
+            var shell = AppShellDockShellTests.NewShellWithRealTraceViewer(AppShellDockShellTests.NewStore(),
+                traceViewerFactory: () => HilTraceNavigationTests.Viewer(registry, dbc, FileIn("lib.tmtrace")));
+            var store = new HilRunHistoryStore(NullLogger<HilRunHistoryStore>.Instance, FileIn("runs.json"));
+            var runner = Substitute.For<IHilRunnerService>();
+            using var vm = new HilViewModel(runner, NullLogger<HilViewModel>.Instance,
+                Substitute.For<IFileDialogService>(), Substitute.For<IHilAnalysisService>(),
+                Substitute.For<IHilReportService>(), runHistoryStore: store)
+            {
+                TraceNavigator = new HilTraceNavigator(registry, dbc, () =>
+                    ((IViewPresenter)shell).TryPresent("traceviewer")
+                        ? ((AppShellViewModel)shell.DataContext).TraceViewer : null, () => false)
+            };
+            var review = new HilFailureReviewView { DataContext = vm, FontSize = 13 };
+            review.Background = (Brush)review.FindResource("Surface");
+            var window = new Window { Content = review, Width = 816, Height = 540, WindowStyle = WindowStyle.None,
+                Left = -32000, Top = -32000, ShowInTaskbar = false, ShowActivated = false };
+            try
+            {
+                AppShellDockShellTests.ShowShell(shell);
+                var log = HilTraceNavigationTests.WriteLog(folder.FullName,
+                    string.Join("\n", Enumerable.Range(0, 150).Select(i =>
+                        FormattableString.Invariant($"0.{i * 100:D6} 02 100x 2 {i % 30:X2}0A fd"))) +
+                    "\n0.023456 02 100x 2 200A fd\n0.024000 02 100x 2 240A fd");
+                File.WriteAllText(FileIn("drive.dbc"), HilTraceNavigationTests.DbcText);
+                var request = new HilRunRequest(FileIn("drive.dbc"), "motor.suite.json", Mode: HilMode.Hardware,
+                    CaptureCaseLogs: true, HardwareChannels: [new ChannelConfig("bus-b", "0x52", null, true)]);
+                var run = new HilRunHistoryDto(DateTime.UtcNow, request.SuitePath, "Hardware", false, 1,
+                    0, 1, 0, 120, false, null, null, folder.FullName);
+                var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(request.DbcPath)));
+                var detail = HilRunDetail.Capture(request, HilFailureReviewTests.RunResult(false),
+                    new("verified", null, [new(0x52, request.DbcPath, hash)]), new Dictionary<int, HilCaseLog> { [0] = log });
+                vm.ReviewHistoryCommand.Execute(store.AppendWithDetail(run, detail));
+                window.Show();
+                AppShellDockShellTests.Pump();
+                review.LocateFrame.IsEnabled.Should().BeFalse();
+                review.FailureFrames.SelectedIndex = 0;
+                AppShellDockShellTests.Pump();
+                review.LocateFrame.IsEnabled.Should().BeTrue();
+                review.LocateFrame.Command.Execute(null);
+                var task = vm.Review!.LocateFrameCommand.ExecutionTask!;
+                var deadline = DateTime.UtcNow.AddSeconds(10);
+                while (!task.IsCompleted && DateTime.UtcNow < deadline) AppShellDockShellTests.Pump();
+                AppShellDockShellTests.Pump();
+                task.IsCompletedSuccessfully.Should().BeTrue();
+                vm.Review.TraceHint.Should().Contain("已定位");
+                var trace = (TraceViewerView)shell.DockHost!.GetView("traceviewer");
+                trace.RawFrameGrid.SelectedIndex.Should().Be(150);
+                trace.RawFrameGrid.ItemContainerGenerator.ContainerFromIndex(150).Should().NotBeNull();
+                trace.RawFrameGrid.ActualWidth.Should().BeGreaterThan(400);
+                trace.RawFrameGrid.ItemContainerGenerator.ContainerFromIndex(149).Should().NotBeNull();
+                trace.RawFrameGrid.ItemContainerGenerator.ContainerFromIndex(151).Should().NotBeNull();
+                trace.RawSignalChoice.SelectedItem.Should().Be("Speed");
+                var plot = Find<Button>(trace).Single(b => Equals(b.Content, "显示曲线"));
+                plot.IsEnabled.Should().BeTrue();
+                plot.Command.Execute(null);
+                AppShellDockShellTests.Pump();
+                ((TraceViewerViewModel)trace.DataContext).ChartViewModel.Series.Should().ContainSingle();
+                runner.ReceivedCalls().Should().BeEmpty();
+                var expand = Find<CheckBox>(trace).Single(c => Equals(c.Content, "展开帧详情"));
+                expand.IsChecked.Should().BeFalse();
+                expand.IsChecked = true;
+                AppShellDockShellTests.Pump();
+                Find<TextBlock>(trace.RawFrameGrid).Should().Contain(t =>
+                    t.IsVisible && t.TextWrapping == TextWrapping.Wrap && t.Text.Contains("Speed=32"));
+            }
+            finally
+            {
+                window.Close();
+                shell.Close();
+                registry.DisposeAllSources();
                 folder.Delete(true);
             }
         });

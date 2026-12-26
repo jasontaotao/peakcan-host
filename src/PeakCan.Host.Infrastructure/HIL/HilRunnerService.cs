@@ -31,6 +31,8 @@ public sealed class HilRunnerService : IHilRunnerService
     /// <inheritdoc/>
     public string? LastCaseLogDirectory { get; private set; }
 
+    public IReadOnlyDictionary<int, HilCaseLog>? LastCaseLogs { get; private set; }
+
     /// <summary>解析 case-log 目录：request 覆盖值 或 默认 %LocalAppData%\PeakCanHost\hil-reports\case-logs\。internal 便于测试。</summary>
     internal static string ResolveCaseLogDirectory(HilRunRequest request)
         => request.CaseLogDirectory
@@ -50,6 +52,7 @@ public sealed class HilRunnerService : IHilRunnerService
         LastDbcDocument = null;
         // 同样每次 run 重置：只有本次 CaptureCaseLogs 成功才重新赋值。
         LastCaseLogDirectory = null;
+        LastCaseLogs = null;
 
         using var host = HeadlessHostBuilder.Build(HilRunRequestExtensions.ToCliArgs(request));
 
@@ -128,7 +131,7 @@ public sealed class HilRunnerService : IHilRunnerService
         try
         {
             // 每 case 全量报文 log: 建目录 + 构造 factory（P4 降级）
-            IHilFrameSinkFactory? sinkFactory = null;
+            AscFrameSinkFactory? sinkFactory = null;
             if (request.CaptureCaseLogs)
             {
                 var dir = ResolveCaseLogDirectory(request);
@@ -137,7 +140,7 @@ public sealed class HilRunnerService : IHilRunnerService
                     Directory.CreateDirectory(dir);
                     var runTimestamp = DateTime.UtcNow.ToString("yyyyMMddHHmmssfff", CultureInfo.InvariantCulture);
                     sinkFactory = new AscFrameSinkFactory(dir, runTimestamp);
-                    LastCaseLogDirectory = dir;
+                    LastCaseLogDirectory = Path.GetFullPath(dir);
                 }
                 catch (Exception ex)
                 {
@@ -152,6 +155,7 @@ public sealed class HilRunnerService : IHilRunnerService
             // DI 注册的 IFrameStatistics 由 host Dispose 负责释放（退订 FrameReceived），无需手动 Dispose。
             var frameStats = host.Services.GetService<IFrameStatistics>();
             var result = await engine.ExecuteAsync(suite, ctx, new TestSuiteConfig(), progress, sinkFactory, frameStats, ct);
+            LastCaseLogs = sinkFactory?.CompletedLogs;
             var envStats = environmentRuntime.GetStats();
             return result with { EnvironmentStats = envStats.Count > 0 ? envStats : null };
         }

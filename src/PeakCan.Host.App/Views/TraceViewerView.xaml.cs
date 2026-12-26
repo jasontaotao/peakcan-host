@@ -49,6 +49,24 @@ public partial class TraceViewerView : UserControl
         DataContext = vm;
     }
 
+    private void OnRawFrameSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (sender is not DataGrid { SelectedItem: RawFrameRow row } grid) return;
+        // 等详情和信号栏完成布局后滚动，防止定位到页面底部时被遮挡。
+        grid.Dispatcher.InvokeAsync(() =>
+        {
+            if (!grid.IsLoaded || !ReferenceEquals(grid.SelectedItem, row)) return;
+            // 从复盘跳转时尽量让下一帧也进入视口，便于核对异常后的总线活动。
+            if (!grid.IsKeyboardFocusWithin && grid.SelectedIndex + 1 < grid.Items.Count &&
+                grid.DataContext is TraceViewerViewModel { IsRawFrameDetailsVisible: false })
+            {
+                grid.ScrollIntoView(grid.Items[grid.SelectedIndex + 1]);
+                grid.UpdateLayout();
+            }
+            grid.ScrollIntoView(row);
+        }, System.Windows.Threading.DispatcherPriority.Loaded);
+    }
+
     /// <summary>双击统计行 → 用该 ID 作为原始帧表的过滤条件。</summary>
     private void OnRawFrameStatsGridMouseDoubleClick(object sender, MouseButtonEventArgs e)
     {
@@ -645,6 +663,7 @@ public partial class TraceViewerView : UserControl
         // Let the VM populate the WpfPlot's Plot (scatter + axes + LabelFormatter).
         // 返回值表示本次是否新增了 Scatter：重挂载时曲线已存在，不重复添加。
         var addedScatter = vm.PopulatePlot(plot.Plot, series);
+        var frameFocused = addedScatter && vm.ApplyPendingFrameFocus(series.EffectiveKey, plot.Plot);
 
         // 恢复路径的延迟 Apply（spec §4.4）：Plot 已登记且已填充，应用一次保存轴。
         // 重复 Loaded 是幂等重放：只改轴与标志，不重建 series。
@@ -698,7 +717,7 @@ public partial class TraceViewerView : UserControl
                         // 写回去，这里再 AutoScale 就白做了。两条都走「不动 X」分支。
                         var restoreManaged = vm.IsViewportRestoreManaged(series.EffectiveKey)
                             || vm.ConsumeReorderXRestore(series.EffectiveKey);
-                        ApplyCompletionFit(plot.Plot, yMin, yMax, fitX: !restoreManaged);
+                        ApplyCompletionFit(plot.Plot, yMin, yMax, fitX: !restoreManaged && !frameFocused);
                         if (OverlayToggle.IsChecked != true) plot.Refresh();
                     }
                 });

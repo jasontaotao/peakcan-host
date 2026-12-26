@@ -8,6 +8,10 @@ public sealed partial class HilViewModel
 {
     private HilRunHistoryDto? _currentRecord;
     private HilRunDetail? _currentDetail;
+    internal HilTraceNavigator? TraceNavigator { get; set; }
+
+    partial void OnReviewChanging(HilFailureReviewViewModel? oldValue, HilFailureReviewViewModel? newValue)
+        => oldValue?.LocateFrameCommand.Cancel();
 
     [ObservableProperty, NotifyPropertyChangedFor(nameof(IsReviewOpen))]
     private HilFailureReviewViewModel? _review;
@@ -50,6 +54,6 @@ public sealed partial class HilViewModel
             string.Equals(candidate.SuitePath, record.SuitePath, StringComparison.OrdinalIgnoreCase) &&
             candidate.Mode == record.Mode);
         var previous = baseline is null ? null : _runHistoryStore?.ReadDetail(baseline);
-        Review = new HilFailureReviewViewModel(record, detail, baseline, previous, target);
+        Review = new HilFailureReviewViewModel(record, detail, baseline, previous, target, TraceNavigator);
     }
 }

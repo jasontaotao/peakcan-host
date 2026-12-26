@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.IO;
+using CommunityToolkit.Mvvm.Input;
 using CommunityToolkit.Mvvm.ComponentModel;
 using PeakCan.HIL.Core.HIL;
 using PeakCan.Host.App.Services.HilHistory;
@@ -42,10 +44,14 @@ public sealed partial class HilFailureReviewViewModel : ObservableObject
     private readonly HilRunDetail? _current;
     private readonly HilRunDetail? _previous;
     private readonly string? _blocked;
+    private readonly HilTraceNavigator? _navigator;
+    private readonly string? _directory;
 
     internal HilFailureReviewViewModel(HilRunHistoryDto record, HilRunDetail? detail,
-        HilRunHistoryDto? baseline, HilRunDetail? previous, StepNode? target)
+        HilRunHistoryDto? baseline, HilRunDetail? previous, StepNode? target, HilTraceNavigator? navigator = null)
     {
+        _navigator = navigator;
+        _directory = record.CaseLogDirectory;
         _current = detail;
         _previous = previous;
         Source = $"{record.SuiteName}  ·  {record.Mode}  ·  {record.CompletedLocal:yyyy-MM-dd HH:mm:ss.fff}";
@@ -106,8 +112,52 @@ public sealed partial class HilFailureReviewViewModel : ObservableObject
     [ObservableProperty] private string _previousExpected = "—";
     [ObservableProperty] private string _previousDuration = "—";
 
+    [ObservableProperty] private HilReviewFrame? _selectedFrame;
+    [ObservableProperty] private string _traceHint = "";
+
+    partial void OnSelectedFrameChanged(HilReviewFrame? value) => UpdateFrameTarget();
+
+    private void UpdateFrameTarget()
+    {
+        LocateFrameCommand.Cancel();
+        LocateFrameCommand.NotifyCanExecuteChanged();
+        TraceHint = Selected?.Frames.Count is not > 0 ? "" :
+            string.IsNullOrWhiteSpace(_directory) ? "没有用例日志。运行前请勾选「记录每 case 报文」。" :
+            Selected.Test.Log is null ? "本条历史没有可核验的 ASC 记录。" :
+            _navigator is null ? "Trace Viewer 暂不可用。" :
+            SelectedFrame is null ? "选中一帧，查看完整日志和信号曲线。" :
+            $"将切换主日志并清除原始帧筛选  ·  {Selected.Test.Log.FileName}";
+    }
+
+    private bool CanLocateFrame() => _navigator is not null && !string.IsNullOrWhiteSpace(_directory) &&
+        Selected is { Test.Log: not null } step && SelectedFrame is { } frame &&
+        step.Frames.Any(item => ReferenceEquals(item, frame));
+
+    [RelayCommand(CanExecute = nameof(CanLocateFrame))]
+    private async Task LocateFrameAsync(CancellationToken ct)
+    {
+        if (!CanLocateFrame()) return;
+        var target = new HilTraceTarget(_directory!, Selected!.Test.Log!, SelectedFrame!, _current?.Inputs.Dbcs);
+        TraceHint = "正在核对用例日志…";
+        try
+        {
+            var status = await _navigator!.OpenAsync(target, ct);
+            if (!ct.IsCancellationRequested) TraceHint = status;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            if (!ct.IsCancellationRequested)
+                TraceHint = ex is FileNotFoundException or DirectoryNotFoundException
+                    ? "找不到运行时的 ASC 文件，请检查用例日志目录。"
+                    : $"无法定位 · {ex.Message}";
+        }
+    }
+
     partial void OnSelectedChanged(HilFailedStep? value)
     {
+        if (SelectedFrame is null) UpdateFrameTarget();
+        else SelectedFrame = null;
         PreviousActual = PreviousExpected = PreviousDuration = "—";
         if (value is null) { Comparison = ""; return; }
         var issue = Match(value, out var previous);
