@@ -404,29 +404,29 @@ public sealed partial class AppShellViewModel : ObservableObject, IConnectSettin
     // 目录是唯一注册点，工厂必须拿到与 AppShell 相同的 VM 单例，不得新建实例（§5.3）。
 
     /// <summary>供视图目录装配工厂使用（§4.1）。</summary>
-    public TraceViewModel TraceViewModel => _traceViewModel;
-    public DbcViewModel DbcViewModel => _dbcViewModel;
-    public ReplayViewModel ReplayViewModel => _replayViewModel;
-    public ScriptViewModel ScriptViewModel => _scriptViewModel;
+    internal TraceViewModel TraceViewModel => _traceViewModel;
+    internal DbcViewModel DbcViewModel => _dbcViewModel;
+    internal ReplayViewModel ReplayViewModel => _replayViewModel;
+    internal ScriptViewModel ScriptViewModel => _scriptViewModel;
     /// <summary>统一发送视图的 VM 单例（发送 + 批量发送合并后，view:send 的唯一数据源）。</summary>
-    public TransmitViewModel Transmit => _transmit;
-    public SignalViewModel SignalViewModel => _signalViewModel;
-    public StatsViewModel StatsViewModel => _statsViewModel;
+    internal TransmitViewModel Transmit => _transmit;
+    internal SignalViewModel SignalViewModel => _signalViewModel;
+    internal StatsViewModel StatsViewModel => _statsViewModel;
 
     /// <summary>HIL 工作区视图复用的 VM 单例（§4.1；第 7 批）。</summary>
-    public HilViewModel HilPanel => _hilViewModel;
+    internal HilViewModel HilPanel => _hilViewModel;
 
     /// <summary>ECU 脚本编辑器工作区视图复用的 VM 单例（第 7 批）。</summary>
-    public EcuScriptEditorViewModel EcuEditor => _ecuScriptEditorViewModel;
+    internal EcuScriptEditorViewModel EcuEditor => _ecuScriptEditorViewModel;
 
     /// <summary>HIL 面板状态的独立持久化（不属于工作区布局）。</summary>
-    public HilPanelStateStore? HilPanelStateStore => _hilPanelStateStore;
+    internal HilPanelStateStore? HilPanelStateStore => _hilPanelStateStore;
 
     /// <summary>台架面板可能未注入；未注入时目录不注册 bench（与 XCP 同款可选注册）。</summary>
-    public BenchPanelViewModel? BenchPanel => _benchPanelViewModel;
+    internal BenchPanelViewModel? BenchPanel => _benchPanelViewModel;
 
     /// <summary>XCP 可能未注入（与 MainTabs 的条件追加一致），未注入时为 null。</summary>
-    public XcpViewModel? XcpViewModel => _xcpViewModel;
+    internal XcpViewModel? XcpViewModel => _xcpViewModel;
 
     public AppShellViewModel(
         ChannelRouter router,
@@ -638,6 +638,16 @@ public sealed partial class AppShellViewModel : ObservableObject, IConnectSettin
         // 3b：全局测量协调器接线（Task 10）。放在构造末尾——命令与状态文字
         // 依赖前面所有字段就位；null 时命令保持置灰（见 MeasurementFlow.cs）。
         AttachMeasurement(measurementCoordinator);
+
+        // 纯 VM 场景（无壳/无 ModuleRuntime）的默认激活处理器；生产壳会换成模块绑定的处理器。
+        _activationHandlers =
+        [
+            new PeakCan.Host.App.Workspace.Modules.RecordFeatureModule.ActivationHandler(ToggleRecordingPanel),
+            new PeakCan.Host.App.Workspace.Modules.ScriptFeatureModule.ActivationHandler(
+                () => _ecuScriptEditorViewModel.SeedIfEmpty(_hilViewModel.EcuScriptPath),
+                () => _benchPanelViewModel is not null,
+                () => StatusMessage = "台架面板不可用：未注入 BenchPanelViewModel"),
+        ];
     }
 
     private void OnScriptViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)

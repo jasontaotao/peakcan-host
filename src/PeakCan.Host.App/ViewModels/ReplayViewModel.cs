@@ -8,6 +8,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using PeakCan.Host.App.Services;
 using PeakCan.Host.App.Services.Trace;
 using PeakCan.HIL.Core;
+using PeakCan.Host.Core.DataSources;
 using PeakCan.Host.Core.Replay;
 using PeakCan.Host.Core.Services;
 
@@ -79,6 +80,7 @@ public sealed partial class ReplayViewModel : ObservableObject, IDisposable
     // (e.g. test fixtures); in that path we fall back to direct set.
     private readonly SynchronizationContext? _syncContext;
     private readonly ReplayOutputSession? _outputSession;
+    private readonly IDataSourceRegistry? _dataSources;
 
     // v3.18.1 PATCH (BLF playback UI freeze fix): throttle the per-frame
     // UI marshal. High-frame-rate BLF (742 frames/s) made OnFrameEmitted
@@ -208,7 +210,8 @@ public sealed partial class ReplayViewModel : ObservableObject, IDisposable
         RecentSessionsService recentSessions,
         ILogger<ReplayViewModel>? logger = null,
         TraceSessionSnapshotBuilder? builder = null,
-        ReplayOutputSession? outputSession = null)
+        ReplayOutputSession? outputSession = null,
+        IDataSourceRegistry? dataSources = null)
     {
         _service = service ?? throw new ArgumentNullException(nameof(service));
         _fileDialog = fileDialog ?? throw new ArgumentNullException(nameof(fileDialog));
@@ -218,6 +221,7 @@ public sealed partial class ReplayViewModel : ObservableObject, IDisposable
         _recentSessions = recentSessions ?? throw new ArgumentNullException(nameof(recentSessions));
         _logger = logger ?? NullLogger<ReplayViewModel>.Instance;
         _outputSession = outputSession;
+        _dataSources = dataSources;
         // v3.11.0 MINOR T2 (H7): default to a builder wrapping the same
         // hasher so existing test ctor calls (no builder arg) keep
         // compiling. Production DI wires a singleton builder; the
@@ -354,6 +358,7 @@ public sealed partial class ReplayViewModel : ObservableObject, IDisposable
         _service = staging.Service;
         AttachServiceEvents(_service);
         LoadedFilePath = staging.LoadPath;
+        PublishReplaySource(staging.LoadPath);
         TotalDuration = _service.TotalDuration;
         ScrubberMaxValue = TotalDuration;
         CurrentTimestamp = 0.0;

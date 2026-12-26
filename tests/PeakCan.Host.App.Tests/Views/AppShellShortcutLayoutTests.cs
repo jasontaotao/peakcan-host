@@ -124,14 +124,14 @@ public sealed class AppShellShortcutLayoutTests
             ("R", "Control", "ToggleRecordingPanelCommand"),
             ("O", "Control", "OpenSessionCommand"),
             // Ctrl+N 新建脚本（只在脚本页生效，其它页写状态栏提示）
-            ("N", "Control", "NewScriptCommand"),
+            ("N", "Control", "RouteCommand"),
             // Ctrl+S 按当前页分流（脚本页存脚本 / 其它页存会话），Ctrl+Shift+S 另存为脚本。
-            ("S", "Control", "SaveCurrentCommand"),
-            ("S", "Control,Shift", "SaveScriptAsCommand"),
+            ("S", "Control", "RouteCommand"),
+            ("S", "Control,Shift", "RouteCommand"),
             // 回放页动作：走帧刻意用 Ctrl+方向键（裸方向键会吞掉全应用的焦点导航）
-            ("Left", "Control", "ReplayPrevFrameCommand"),
-            ("Right", "Control", "ReplayNextFrameCommand"),
-            ("B", "Control", "ReplayAddBookmarkCommand"),
+            ("Left", "Control", "RouteCommand"),
+            ("Right", "Control", "RouteCommand"),
+            ("B", "Control", "RouteCommand"),
         };
 
         bindings.Select(b => (b.Key, b.Modifiers, CommandName(b.Command)))
@@ -141,6 +141,25 @@ public sealed class AppShellShortcutLayoutTests
         // 与 CanExecute 无关，挂一个"经常不可用"的裸键等于废掉该键的全局默认行为。
         bindings.Should().OnlyContain(b => b.Modifiers.Length > 0,
             "窗口级快捷键必须带修饰键");
+    }
+
+    [Fact]
+    public void Route_KeyBindings_CarryCommandIds()
+    {
+        var doc = LoadXaml("src", "PeakCan.Host.App", "AppShell.xaml");
+        var routes = doc.Descendants(P + "KeyBinding")
+            .Where(kb => CommandName((string?)kb.Attribute("Command")) == "RouteCommand")
+            .Select(kb => (
+                Gesture: $"{NormalizeModifiers((string?)kb.Attribute("Modifiers"))}|{(string?)kb.Attribute("Key")}",
+                Parameter: (string?)kb.Attribute("CommandParameter")))
+            .ToDictionary(entry => entry.Gesture, entry => entry.Parameter, StringComparer.Ordinal);
+
+        routes["Control|S"].Should().Be("file.save");
+        routes["Control,Shift|S"].Should().Be("script.saveAs");
+        routes["Control|N"].Should().Be("script.new");
+        routes["Control|Left"].Should().Be("replay.prev");
+        routes["Control|Right"].Should().Be("replay.next");
+        routes["Control|B"].Should().Be("replay.bookmark");
     }
 
     /// <summary>

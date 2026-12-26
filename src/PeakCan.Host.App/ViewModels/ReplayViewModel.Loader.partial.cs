@@ -98,6 +98,7 @@ public sealed partial class ReplayViewModel
             if (path is null) return; // user cancelled
             await _service.LoadAsync(path).ConfigureAwait(true);
             LoadedFilePath = path;
+            PublishReplaySource(path);
             TotalDuration = _service.TotalDuration;
             ScrubberMaxValue = TotalDuration;
             CurrentTimestamp = 0.0;
@@ -191,6 +192,7 @@ public sealed partial class ReplayViewModel
                 // Mirror the successful load into the bindable surface
                 // — same fields OpenAsync populates.
                 LoadedFilePath = loadPath;
+                PublishReplaySource(loadPath);
                 TotalDuration = _service.TotalDuration;
                 ScrubberMaxValue = TotalDuration;
                 IsLoaded = true;

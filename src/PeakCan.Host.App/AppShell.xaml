@@ -44,19 +44,19 @@
         <KeyBinding Key="O" Modifiers="Control" Command="{Binding OpenSessionCommand}" />
         <!-- Ctrl+S 按当前页分流：脚本页存脚本，其它页存会话（包装命令见 ShortcutFlow）。
              编辑器内的 Ctrl+S 由页面自己发消息，因为 WebView2 是独立 HWND。 -->
-        <KeyBinding Key="S" Modifiers="Control" Command="{Binding SaveCurrentCommand}" />
-        <KeyBinding Key="S" Modifiers="Control+Shift" Command="{Binding SaveScriptAsCommand}" />
+        <KeyBinding Key="S" Modifiers="Control" Command="{Binding RouteCommand}" CommandParameter="file.save" />
+        <KeyBinding Key="S" Modifiers="Control+Shift" Command="{Binding RouteCommand}" CommandParameter="script.saveAs" />
         <!-- Ctrl+N 新建脚本（仅脚本页；编辑器内由页面发消息）。 -->
-        <KeyBinding Key="N" Modifiers="Control" Command="{Binding NewScriptCommand}" />
+        <KeyBinding Key="N" Modifiers="Control" Command="{Binding RouteCommand}" CommandParameter="script.new" />
         <!-- 回放页动作（仅回放 tab）。
              走帧刻意用 Ctrl+方向键而不是裸方向键：WPF 的 KeyBinding 只要手势匹配
              就把按键标记为已处理，**即使 CanExecute 为 false**——裸 ←/→ 挂在窗口上
              会把全应用的焦点方向导航吞掉（实测：焦点在按钮上按 ← 不再移动焦点）。
              Ctrl+←/→ 不与这些默认行为冲突，且编辑器/表格里由控件自身消费方向键。
              回放页内部仍保留裸 ←/→（见 ReplayView.xaml）。 -->
-        <KeyBinding Key="Left" Modifiers="Control" Command="{Binding ReplayPrevFrameCommand}" />
-        <KeyBinding Key="Right" Modifiers="Control" Command="{Binding ReplayNextFrameCommand}" />
-        <KeyBinding Key="B" Modifiers="Control" Command="{Binding ReplayAddBookmarkCommand}" />
+        <KeyBinding Key="Left" Modifiers="Control" Command="{Binding RouteCommand}" CommandParameter="replay.prev" />
+        <KeyBinding Key="Right" Modifiers="Control" Command="{Binding RouteCommand}" CommandParameter="replay.next" />
+        <KeyBinding Key="B" Modifiers="Control" Command="{Binding RouteCommand}" CommandParameter="replay.bookmark" />
     </Window.InputBindings>
     <DockPanel>
         <Menu DockPanel.Dock="Top">

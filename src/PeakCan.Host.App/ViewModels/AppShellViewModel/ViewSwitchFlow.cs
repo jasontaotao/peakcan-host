@@ -63,18 +63,8 @@ public sealed partial class AppShellViewModel
             return;
         }
 
-        switch (viewTypeId)
-        {
-            case "record":
-                ToggleRecordingPanel();
-                return;
-            case "ecu.editor":
-                _ecuScriptEditorViewModel.SeedIfEmpty(_hilViewModel.EcuScriptPath);
-                break;
-            case "bench" when _benchPanelViewModel is null:
-                StatusMessage = "台架面板不可用：未注入 BenchPanelViewModel";
-                return;
-        }
+        if (TryHandleActivation(viewTypeId))
+            return;
 
         var mainIndex = FindMainTabIndexByViewTypeId(viewTypeId);
         if (mainIndex >= 0)

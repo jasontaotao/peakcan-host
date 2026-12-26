@@ -1,13 +1,23 @@
+using System.Collections.ObjectModel;
 using System.IO;
 using FluentAssertions;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 using PeakCan.HIL.Core;
+using PeakCan.Host.Analysis.Dbc;
+using PeakCan.Host.Analysis.ViewModels;
 using PeakCan.Host.App.Services;
 using PeakCan.Host.App.Services.Scripting;
+using PeakCan.Host.App.Services.Trace;
 using PeakCan.Host.App.Services.Uds;
+using PeakCan.Host.App.Services.Ui;
 using PeakCan.Host.App.Tests.Collections;
 using PeakCan.Host.App.ViewModels;
+using PeakCan.Host.App.Workspace.Docking;
+using PeakCan.Host.App.Workspace.Modules;
+using PeakCan.Host.Core.Replay;
+using PeakCan.Host.Core.Services;
 using Xunit;
 
 namespace PeakCan.Host.App.Tests.ViewModels;
@@ -179,27 +189,48 @@ public class AppShellShortcutTests
     public void Replay_Shortcuts_Are_Gated_To_Replay_Tab()
     {
         var vm = AppShellViewModelTests.NewVm();
+        var router = InstallReplayRouter(vm);
 
         vm.SelectedMainTabIndex = 0;
-        vm.ReplayPrevFrameCommand.CanExecute(null).Should().BeFalse();
-        vm.ReplayNextFrameCommand.CanExecute(null).Should().BeFalse();
-        vm.ReplayAddBookmarkCommand.CanExecute(null).Should().BeFalse();
+        router.Resolve("replay.prev", vm.CurrentCommandContext).CanExecute.Should().BeFalse();
+        router.Resolve("replay.next", vm.CurrentCommandContext).CanExecute.Should().BeFalse();
+        router.Resolve("replay.bookmark", vm.CurrentCommandContext).CanExecute.Should().BeFalse();
 
         // 回放页激活但没加载文件时同样不生效（委托给 ReplayViewModel 自己的 CanExecute）。
         vm.SelectedMainTabIndex = 2;
-        vm.ReplayPrevFrameCommand.CanExecute(null).Should().BeFalse();
-        vm.ReplayNextFrameCommand.CanExecute(null).Should().BeFalse();
+        router.Resolve("replay.prev", vm.CurrentCommandContext).CanExecute.Should().BeFalse();
+        router.Resolve("replay.next", vm.CurrentCommandContext).CanExecute.Should().BeFalse();
+    }
+
+    private static ShellCommandRouter InstallReplayRouter(AppShellViewModel vm)
+    {
+        using var services = new ServiceCollection()
+            .AddSingleton(vm.ReplayViewModel)
+            .AddSingleton(vm.ScriptViewModel)
+            .BuildServiceProvider();
+        IFeatureModule[] modules = [new ReplayFeatureModule(), new ScriptFeatureModule()];
+        var context = new FeatureModuleBindingContext
+        {
+            Services = services,
+            LegacyShell = vm,
+            Presenter = Substitute.For<IViewPresenter>(),
+        };
+        var commands = modules.SelectMany(module => module.Bind(context).Commands).ToList();
+        var router = new ShellCommandRouter(commands);
+        vm.SetCommandRouter(router);
+        return router;
     }
 
     [Fact]
     public void ReplayThenLogAnalysis_CtrlB_DoesNotActOnBackgroundReplay()
     {
         var vm = AppShellViewModelTests.NewVm();
+        var router = InstallReplayRouter(vm);
         vm.SelectedMainTabIndex = AppShellViewModel.ReplayTabIndex;
         vm.ReplayViewModel.IsLoaded = true;
         vm.SetActivePageView("uds.logAnalysis", "日志分析");
 
-        vm.ReplayAddBookmarkCommand.CanExecute(null).Should().BeFalse(
+        router.Resolve("replay.bookmark", vm.CurrentCommandContext).CanExecute.Should().BeFalse(
             "焦点在日志分析时不得操作后台回放书签");
     }
 
@@ -508,5 +539,154 @@ public class AppShellShortcutTests
 
         script.ScriptText.Should().Be("log('old');");
         vm.StatusMessage.Should().Contain("脚本页");
+    }
+
+    // ---- 迁移前行为特征：Ctrl+S 分派矩阵 ----
+
+    [Fact]
+    public void CtrlS_OnScriptFocus_SavesScript()
+    {
+        var (vm, scriptDialog, shellDialog) = NewVmWithScriptDialog();
+        vm.SetActivePageView("script", "脚本", "script");
+
+        vm.SaveCurrentCommand.Execute(null);
+
+        scriptDialog.Received(1)
+            .ShowSaveDialog(Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<string?>());
+        shellDialog.DidNotReceiveWithAnyArgs()
+            .ShowSaveDialog(default!, default, default);
+    }
+
+    [Fact]
+    public async Task CtrlS_OnReplayFocus_SavesReplaySession()
+    {
+        var replayDialog = Substitute.For<IFileDialogService>();
+        var replayVm = new ReplayViewModel(
+            Substitute.For<IReplayService>(),
+            replayDialog,
+            Substitute.For<IAscContentHasher>(),
+            Substitute.For<IAscLocator>(),
+            new TraceSessionLibrary(
+                Path.Combine(Path.GetTempPath(), $"tmtrace-{Guid.NewGuid():N}.tmtrace"),
+                NullLogger<TraceSessionLibrary>.Instance),
+            new RecentSessionsService(
+                NullLogger<RecentSessionsService>.Instance,
+                Path.Combine(Path.GetTempPath(), $"recent-{Guid.NewGuid():N}.json")));
+        var shellDialog = Substitute.For<IFileDialogService>();
+        var vm = AppShellViewModelTests.NewVm(replayVm: replayVm, shellDialogs: shellDialog);
+        vm.SetActivePageView("replay", "回放", "replay");
+
+        await vm.SaveCurrentCommand.ExecuteAsync(null);
+
+        replayDialog.Received(1)
+            .ShowSaveDialog(Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<string?>());
+        shellDialog.DidNotReceiveWithAnyArgs()
+            .ShowSaveDialog(default!, default, default);
+    }
+
+    [Fact]
+    public async Task CtrlS_OnTraceViewerFocus_SavesTraceSession()
+    {
+        var shellDialog = Substitute.For<IFileDialogService>();
+        var session = Substitute.For<ITraceSessionService>();
+        session.WatchedSignals.Returns(new ObservableCollection<WatchedSignalRow>());
+        session.SignalGroups.Returns(new ObservableCollection<WatchedSignalGroup>());
+        var registry = Substitute.For<ITraceSessionRegistry>();
+        registry.Sources.Returns(Array.Empty<TraceSource>());
+        var dbc = Substitute.For<DbcService>(NullLogger<DbcService>.Instance);
+        var vm = AppShellViewModelTests.NewVm(
+            shellDialogs: shellDialog,
+            traceViewerFactory: () => new TraceViewerViewModel(
+                session, registry, dbc, NullLogger<TraceViewerViewModel>.Instance,
+                new TraceSessionLibrary(
+                    Path.Combine(Path.GetTempPath(), $"tmtrace-{Guid.NewGuid():N}.tmtrace"),
+                    NullLogger<TraceSessionLibrary>.Instance)));
+        vm.CreateTraceViewerViewModel();
+        vm.UpdateTraceViewerState(ViewInstanceState.Visible);
+        vm.SetActivePageView("traceviewer", "追踪查看器", "traceviewer");
+
+        await vm.SaveCurrentCommand.ExecuteAsync(null);
+
+        shellDialog.Received(1)
+            .ShowSaveDialog(Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<string?>());
+    }
+
+    [Fact]
+    public async Task CtrlS_OnObservationPage_SavesWorkspace()
+    {
+        var shellDialog = Substitute.For<IFileDialogService>();
+        var prompt = Substitute.For<PeakCan.Host.App.Services.Trace.IMessageBoxPrompt>();
+        prompt.ShowInformationAsync(
+                Arg.Any<string>(), Arg.Any<string>(), Arg.Any<System.Windows.Window?>())
+            .Returns(System.Windows.MessageBoxResult.OK);
+        var vm = AppShellViewModelTests.NewVm(shellDialogs: shellDialog, prompt: prompt);
+        vm.SetActivePageView("trace", "追踪", "trace");
+
+        await vm.SaveCurrentCommand.ExecuteAsync(null);
+
+        await prompt.Received(1).ShowInformationAsync(
+            "保存工作区",
+            Arg.Is<string>(msg => msg.Contains("没有可保存的文档")),
+            Arg.Any<System.Windows.Window?>());
+        shellDialog.Received(1).ShowSaveDialog(
+            Arg.Is<string>(filter => filter.Contains("pcworkspace")),
+            Arg.Any<string?>(),
+            Arg.Any<string?>());
+    }
+
+    [Fact]
+    public void CtrlS_NoFocusedView_ReportsNoSavableTarget()
+    {
+        var (vm, scriptDialog, shellDialog) = NewVmWithScriptDialog();
+        vm.SetActivePageView(null);
+
+        vm.SaveCurrentCommand.Execute(null);
+
+        scriptDialog.DidNotReceiveWithAnyArgs()
+            .ShowSaveDialog(default!, default, default);
+        shellDialog.DidNotReceiveWithAnyArgs()
+            .ShowSaveDialog(default!, default, default);
+        vm.StatusMessage.Should().Contain("没有可保存的对象");
+    }
+
+    [Fact]
+    public async Task CtrlS_DispatchesByFocusedView()
+    {
+        var (vm, scriptDialog, shellDialog) = NewVmWithScriptDialog();
+        var router = InstallReplayRouter(vm);
+        vm.SetActivePageView("script", "脚本", "script");
+
+        await vm.SaveCurrentCommand.ExecuteAsync(null);
+
+        scriptDialog.Received(1)
+            .ShowSaveDialog(Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<string?>());
+        shellDialog.DidNotReceiveWithAnyArgs()
+            .ShowSaveDialog(default!, default, default);
+        vm.SaveMenuHeader.Should().Be(
+            router.Resolve("file.save", vm.CurrentCommandContext).Title,
+            "菜单标题与命令解析必须共享同一 Resolution");
+    }
+
+    [Fact]
+    public void ScriptEditorShortcutForwarding_Preserved()
+    {
+        var html = ScriptEditorHtml.Build("");
+        html.Should().MatchRegex("type\\s*:\\s*e\\.shiftKey\\s*\\?\\s*'saveAs'\\s*:\\s*'save'");
+    }
+
+    [Fact]
+    public void TraceMultiInstance_ExportHitsFocusedInstance()
+    {
+        var primary = new TraceViewModel();
+        var second = new TraceViewModel();
+        second.AppendBatchCore(new[] { Frame(0x200) });
+        var vm = AppShellViewModelTests.NewVm(traceVm: primary);
+
+        vm.SetActiveTraceInstance("trace#2", second);
+        vm.ExportTraceCsvCommand.CanExecute(null).Should().BeTrue();
+
+        vm.SetActiveTraceInstance("trace", primary);
+        vm.ExportTraceCsvCommand.CanExecute(null).Should().BeFalse(
+            "导出判据必须看聚焦实例；主实例为空时不得被后台有帧实例抬成可用");
     }
 }

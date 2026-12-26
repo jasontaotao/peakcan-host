@@ -1,6 +1,7 @@
 using PeakCan.Host.App.ViewModels;
 using PeakCan.Host.App.ViewModels.Uds;
 using PeakCan.Host.Core.Analysis.Uds;
+using PeakCan.Host.Core.DataSources;
 using PeakCan.HIL.Core;
 
 namespace PeakCan.Host.App.Workspace.Context;
@@ -27,6 +28,8 @@ public sealed class EvidenceLocator : IDisposable
     private readonly Func<string, bool>? _activateTraceInstance;
     private readonly SignalViewModel _signal;
     private readonly UdsLogAnalysisViewModel? _udsOffline;
+    private readonly ReplayViewModel? _replay;
+    private readonly IDataSourceRegistry? _dataSources;
     private bool _disposed;
 
     /// <summary>
@@ -52,7 +55,9 @@ public sealed class EvidenceLocator : IDisposable
         Func<string?> activeViewInstanceId,
         SignalViewModel signal,
         Func<string, bool>? activateTraceInstance = null,
-        UdsLogAnalysisViewModel? udsOffline = null)
+        UdsLogAnalysisViewModel? udsOffline = null,
+        ReplayViewModel? replay = null,
+        IDataSourceRegistry? dataSources = null)
     {
         _context = context ?? throw new ArgumentNullException(nameof(context));
         _resolveTrace = resolveTrace ?? throw new ArgumentNullException(nameof(resolveTrace));
@@ -61,6 +66,8 @@ public sealed class EvidenceLocator : IDisposable
         _signal = signal ?? throw new ArgumentNullException(nameof(signal));
         _activateTraceInstance = activateTraceInstance;
         _udsOffline = udsOffline;
+        _replay = replay;
+        _dataSources = dataSources;
         _context.SelectedEvidenceChanged += OnSelectedEvidenceChanged;
         _context.UnresolvedChanged += OnUnresolvedChanged;
     }
@@ -143,6 +150,11 @@ public sealed class EvidenceLocator : IDisposable
                 offlineVm.LocateFailureText = "";
                 offlineVm.EvidenceStaleText = "";
             }
+            if (_replay is { } replayVm)
+            {
+                replayVm.LocateFailureText = "";
+                replayVm.EvidenceStaleText = "";
+            }
             return;
         }
 
@@ -159,6 +171,12 @@ public sealed class EvidenceLocator : IDisposable
 
         // 有效证据：清掉可能残留的失效提示（用户重新选中了别的源/新会话的证据）。
         ClearStale();
+
+        if (IsReplayEvidence(evidence))
+        {
+            LocateReplay(evidence);
+            return;
+        }
 
         // 按 Origin 显式分派。靠「有没有 SignalName」猜会把 UDS 送错分支，
         // 靠「有没有 FrameIdRaw」猜会改变 Trace 的既有行为。
@@ -224,6 +242,9 @@ public sealed class EvidenceLocator : IDisposable
 
         /// <summary>仅 UDS 离线分析页。</summary>
         UdsOffline,
+
+        /// <summary>仅回放视图。</summary>
+        Replay,
     }
 
     /// <summary>
@@ -245,6 +266,11 @@ public sealed class EvidenceLocator : IDisposable
             if (_udsOffline is { } offline) offline.LocateFailureText = reason;
             return;
         }
+        if (outlet == EvidenceOutlet.Replay)
+        {
+            if (_replay is { } replay) replay.LocateFailureText = reason;
+            return;
+        }
         TargetOrFallback(target)?.LocateFailureText = reason;
         _signal.LocateFailureText = reason;
     }
@@ -257,6 +283,7 @@ public sealed class EvidenceLocator : IDisposable
         _signal.LocateFailureText = "";
         // 一次成功定位说明「当前证据」的方向已经明确，离线页上一条失败文案不该再挂着。
         if (_udsOffline is { } offline) offline.LocateFailureText = "";
+        if (_replay is { } replay) replay.LocateFailureText = "";
     }
 
     /// <summary>
@@ -275,6 +302,11 @@ public sealed class EvidenceLocator : IDisposable
             if (_udsOffline is { } offline) offline.EvidenceStaleText = reason;
             return;
         }
+        if (outlet == EvidenceOutlet.Replay)
+        {
+            if (_replay is { } replay) replay.EvidenceStaleText = reason;
+            return;
+        }
         TargetOrFallback(target)?.EvidenceStaleText = reason;
         _signal.EvidenceStaleText = reason;
     }
@@ -285,6 +317,7 @@ public sealed class EvidenceLocator : IDisposable
         TargetOrFallback(target)?.EvidenceStaleText = "";
         _signal.EvidenceStaleText = "";
         if (_udsOffline is { } offline) offline.EvidenceStaleText = "";
+        if (_replay is { } replay) replay.EvidenceStaleText = "";
     }
 
     private void LocateSignal(EvidenceRef evidence)
@@ -345,6 +378,59 @@ public sealed class EvidenceLocator : IDisposable
         }
 
         ClearFailure(trace);
+    }
+
+    private bool IsReplayEvidence(EvidenceRef evidence)
+    {
+        if (string.Equals(evidence.ViewInstanceId, "replay", StringComparison.Ordinal)
+            || string.Equals(evidence.SourceId, "replay", StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        if (_dataSources is null) return false;
+        foreach (var reference in _dataSources.Active)
+        {
+            if (reference.Kind == DataSourceKind.Replay
+                && string.Equals(reference.Key.SourceId, evidence.SourceId, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private void LocateReplay(EvidenceRef evidence)
+    {
+        var key = new DataSourceKey(evidence.SourceId, evidence.SourceRevision);
+        if (_dataSources is not null && _dataSources.Active.Any(r => r.Kind == DataSourceKind.Replay))
+        {
+            if (!_dataSources.IsCurrent(key))
+            {
+                ReportStale("数据来源已更新，旧证据无法定位", outlet: EvidenceOutlet.Replay);
+                return;
+            }
+        }
+
+        if (_replay is null)
+        {
+            ReportFailure("回放视图不可用，无法定位", outlet: EvidenceOutlet.Replay);
+            return;
+        }
+
+        if (!_replay.TryLocateFrame(
+                evidence.ChannelHandle,
+                evidence.FrameIsExtended ?? false,
+                evidence.FrameIdRaw ?? 0,
+                evidence.TimestampMicroseconds))
+        {
+            ReportFailure("目标帧不在当前回放文件中（文件已变化或未加载）", outlet: EvidenceOutlet.Replay);
+            return;
+        }
+
+        ClearFailure();
+        ClearStale();
     }
 
     /// <summary>

@@ -58,7 +58,9 @@ public static class ShellEntryExtractor
         // 1) KeyBindings —— 快捷键入口
         foreach (var kb in doc.Descendants(P + "KeyBinding"))
         {
-            if (BindingName((string?)kb.Attribute("Command"), stripCommandSuffix: true) is null) continue;
+            var commandName = BindingName((string?)kb.Attribute("Command"), stripCommandSuffix: true);
+            if (commandName is null) continue;
+            if (IsRouteCommand(commandName)) RequireRouteParameter(kb);
             var key = (string?)kb.Attribute("Key") ?? "";
             var mods = (string?)kb.Attribute("Modifiers");
             var id = $"key:{(string.IsNullOrEmpty(mods) ? "" : mods + "+")}{key}";
@@ -68,7 +70,7 @@ public static class ShellEntryExtractor
         // 2) 菜单项 —— Command / IsChecked / Click 三种都算入口
         foreach (var mi in doc.Descendants(P + "MenuItem"))
         {
-            if (BindingName((string?)mi.Attribute("Command"), stripCommandSuffix: true) is { } cmd)
+            if (CommandEntryName(mi, stripCommandSuffix: true) is { } cmd)
             {
                 entries.Add(Entry($"cmd:{cmd}", mi, "menu", xamlFileName));
                 continue;
@@ -94,9 +96,16 @@ public static class ShellEntryExtractor
             if (property == "IsChecked" && IsInsideItemContainerStyle(setter)) continue;
 
             // Setter 的绑定保留原属性名（如 ActivateCommand），不做 Command 后缀归一。
-            if (BindingName((string?)setter.Attribute("Value"), stripCommandSuffix: false) is { } name)
+            if (property == "Command")
             {
-                entries.Add(Entry(property == "Command" ? $"cmd:{name}" : $"pref:{name}", setter, "menu", xamlFileName));
+                if (CommandEntryName(setter, stripCommandSuffix: false, attributeName: "Value") is { } command)
+                {
+                    entries.Add(Entry($"cmd:{command}", setter, "menu", xamlFileName));
+                }
+            }
+            else if (BindingName((string?)setter.Attribute("Value"), stripCommandSuffix: false) is { } pref)
+            {
+                entries.Add(Entry($"pref:{pref}", setter, "menu", xamlFileName));
             }
         }
 
@@ -105,7 +114,7 @@ public static class ShellEntryExtractor
         {
             foreach (var el in bar.Elements())
             {
-                var name = BindingName((string?)el.Attribute("Command"), stripCommandSuffix: true)
+                var name = CommandEntryName(el, stripCommandSuffix: true)
                            ?? BindingName((string?)el.Attribute("IsChecked"), stripCommandSuffix: true);
                 if (name is null) continue;
                 entries.Add(Entry($"cmd:{name}", el, "toolbar", xamlFileName));
@@ -160,6 +169,28 @@ public static class ShellEntryExtractor
             .DistinctBy(e => e.OldEntryId)
             .OrderBy(e => e.OldEntryId, StringComparer.Ordinal)
             .ToList();
+    }
+
+    private static string? CommandEntryName(XElement element, bool stripCommandSuffix, string attributeName = "Command")
+    {
+        var commandName = BindingName((string?)element.Attribute(attributeName), stripCommandSuffix);
+        if (commandName is null) return null;
+        if (!IsRouteCommand(commandName)) return commandName;
+
+        return $"route:{RequireRouteParameter(element)}";
+    }
+
+    private static bool IsRouteCommand(string commandName)
+        => string.Equals(commandName, "Route", StringComparison.Ordinal)
+           || string.Equals(commandName, "RouteCommand", StringComparison.Ordinal);
+
+    private static string RequireRouteParameter(XElement element)
+    {
+        var parameter = (string?)element.Attribute("CommandParameter");
+        if (string.IsNullOrWhiteSpace(parameter))
+            throw new InvalidOperationException(
+                "RouteCommand 必须提供 CommandParameter，否则入口基线无法区分多个路由入口");
+        return parameter.Trim();
     }
 
     private static WorkspaceEntry Entry(string id, XObject node, string kind, string fileName)

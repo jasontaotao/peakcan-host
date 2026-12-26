@@ -29,13 +29,14 @@ public static class HandoffCoordinator
         TimeRange? range,
         HandoffSelectedObject selected,
         IReadOnlyList<ResourceRef> resources,
-        EvidenceRef? anchor)
+        EvidenceRef? anchor,
+        long sourceRevision = 0)
     {
         ArgumentNullException.ThrowIfNull(selected);
         ArgumentNullException.ThrowIfNull(resources);
 
         return new HandoffEvidence(
-            EvidenceId: BuildId(origin, sourceId, channelHandle, selected),
+            EvidenceId: BuildId(origin, sourceId, channelHandle, selected, sourceRevision),
             Origin: origin,
             SourceId: sourceId,
             ResourceFingerprint: resourceFingerprint,
@@ -55,12 +56,13 @@ public static class HandoffCoordinator
     /// 若参与哈希，同一条事务会得到两个 ID。
     /// </summary>
     internal static string BuildId(
-        HandoffOrigin origin, string sourceId, ushort? channelHandle, HandoffSelectedObject selected)
+        HandoffOrigin origin, string sourceId, ushort? channelHandle, HandoffSelectedObject selected,
+        long sourceRevision = 0)
     {
         // ChannelHandle 必须参与哈希：同源两通道上同 ID 同微秒的帧是两条不同的证据。
         // 漏了它，链接会跳到另一个通道的同号帧——用户看不出区别，但数据是错的。
         var key = string.Create(CultureInfo.InvariantCulture,
-            $"{origin}|{sourceId}|{channelHandle?.ToString(CultureInfo.InvariantCulture) ?? "-"}|{Describe(selected)}");
+            $"{origin}|{sourceId}|{channelHandle?.ToString(CultureInfo.InvariantCulture) ?? "-"}|{Describe(selected)}|{sourceRevision}");
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes(key));
         return "ev_" + Convert.ToHexString(hash)[..12].ToLowerInvariant();
     }

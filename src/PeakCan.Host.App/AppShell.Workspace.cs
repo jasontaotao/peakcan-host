@@ -646,6 +646,16 @@ public partial class AppShell
             return warnings;
         }
     }
+
+    // 兼容既有测试接缝：实现已迁到 Workspace/Controllers 下的控制器。
+    internal static ViewClosePolicy ResolveClosePolicyForTest(
+        string? viewTypeId, bool isLastLiveUds)
+        => PeakCan.Host.App.Workspace.Controllers.ClosePolicyResolver.ResolveCore(
+            viewTypeId, isLastLiveUds);
+
+    internal static void StopUdsDomainForClose(
+        PeakCan.Host.App.ViewModels.Uds.UdsViewModel uds)
+        => PeakCan.Host.App.Workspace.Controllers.CloseDomainController.StopUdsDomain(uds);
 }
 
 /// <summary>Save / Discard / Cancel 三向关闭提示的生产实现（Yes/No/Cancel 一一对应）。</summary>

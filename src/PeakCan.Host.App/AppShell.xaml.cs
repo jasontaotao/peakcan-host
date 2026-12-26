@@ -11,8 +11,10 @@ using PeakCan.Host.App.Services.Ui;
 using PeakCan.Host.App.ViewModels;
 using PeakCan.Host.App.ViewModels.Uds;
 using PeakCan.Host.App.Workspace.Context;
+using PeakCan.Host.App.Workspace.Controllers;
 using PeakCan.Host.App.Workspace.Docking;
 using PeakCan.Host.App.Workspace.Layout;
+using PeakCan.Host.App.Workspace.Modules;
 using PeakCan.Host.App.Workspace.Registry;
 using PeakCan.Host.App.Workspace.Wpf;
 
@@ -76,6 +78,9 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
     /// </summary>
     public UdsLogAnalysisViewModel? UdsLogAnalysis { get; set; }
 
+    /// <summary>Phase 2A：数据来源版本注册表（证据定位校验当前版本）。</summary>
+    public PeakCan.Host.Core.DataSources.IDataSourceRegistry? DataSources { get; set; }
+
     /// <summary>2c：扇出中枢。移除实例时要在这里注销。</summary>
     public Services.Trace.TraceInstanceHub? TraceInstanceHub { get; set; }
 
@@ -85,10 +90,39 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
     /// </summary>
     public Services.Measurement.GlobalMeasurementCoordinator? MeasurementCoordinator { get; set; }
 
+    /// <summary>
+    /// 两阶段模块运行时：组合根在 Shell 构造后绑定，Shell 初始化停靠壳时优先使用它。
+    /// null 时退回旧 <see cref="WorkspaceViewCatalog"/>（既有测试/设计器路径）。
+    /// </summary>
+    private ShellModuleRuntime? _moduleRuntime;
+
+    public ShellModuleRuntime? ModuleRuntime
+    {
+        get => _moduleRuntime;
+        set
+        {
+            _moduleRuntime = value;
+            AttachCommandRouter();
+        }
+    }
+
+    private void AttachCommandRouter()
+    {
+        if (_moduleRuntime is { } runtime && DataContext is AppShellViewModel shellVm)
+        {
+            shellVm.SetCommandRouter(new ShellCommandRouter(runtime.Commands));
+            shellVm.SetActivationHandlers(runtime.ActivationHandlers);
+        }
+
+        _activationController = new ActivationController(_moduleRuntime);
+    }
+
     // Task 8：停靠树的三件套。视图创建一律走控制器（工厂不幂等，直接调工厂会建出
     // 两个 TraceView）；_dockModel 只是初始骨架，Task 9 会在保存前用真实树回写。
     private WorkspaceViewController? _viewController;
     private WorkspaceViewRegistry? _viewRegistry;
+    private CloseDomainController? _closeDomainController;
+    private ActivationController? _activationController;
     private DockModel? _dockModel;
     private AnchorableDirtyBridge? _dirtyBridge;
 
@@ -1110,11 +1144,13 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
     private void InitializeDockShell()
     {
         if (DataContext is not AppShellViewModel shell) return;
+        AttachCommandRouter();
 
         // Task 10：右栏已并入同一棵树，目录不再按 category 过滤——整份目录就是这棵树的骨架。
         // TestViewRegistry 只给测试用（注入必失败的工厂验证 §5.2 占位）；生产为 null。
-        _viewRegistry = TestViewRegistry ?? WorkspaceViewCatalog.Build(
-            shell, TraceInstanceFactory, AiConversationViewModel);
+        _viewRegistry = TestViewRegistry
+            ?? ModuleRuntime?.Views
+            ?? WorkspaceViewCatalog.Build(shell, TraceInstanceFactory, AiConversationViewModel);
 
         // 菜单分组与已知视图 ID 都从目录派生：新增视图只改 catalog 一处。
         shell.ViewMenuGroups = _viewRegistry.MenuGroups();
@@ -1124,8 +1160,16 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
 
         var host = new AvalonDockWorkspaceHost(MainDock, WorkspaceScreenGeometry);
         DockHost = host;
+        _closeDomainController = new CloseDomainController(
+            () => _udsOfflineSourceTracker?.OnSourceClosed());
         _viewController = new WorkspaceViewController(
-            _viewRegistry, host, ResolveClosePolicy, DomainStopForClose);
+            _viewRegistry,
+            host,
+            ResolveClosePolicy,
+            viewInstanceId => _closeDomainController.StopForClose(
+                viewInstanceId,
+                DataContext as AppShellViewModel,
+                id => _viewController?.ResolveTypeId(id)));
         // 浮动窗 X 走与标签关闭相同的策略（Hide/Remove/DomainStop），
         // 不再被 AvalonDock 的 CanClose=false 静默吞掉。
         host.CloseRequested += OnFloatingCloseRequested;
@@ -1171,7 +1215,9 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
             TryActivateMainView,
             // 9d：离线证据只在这里定位；null 时定位器对 UdsOffline 证据明确失败，
             // 不会回落到实时 Trace。
-            udsOffline: UdsLogAnalysis);
+            udsOffline: UdsLogAnalysis,
+            replay: shell.ReplayViewModel,
+            dataSources: DataSources);
 
         // 4e-3：工作台 Trace 视图的「在 AI 中分析」依赖（唯一安装入口）。
         // AI 未注入（既有测试构造路径）时保持命令禁用，不静默退化。
@@ -1972,7 +2018,13 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
     /// 接收 VM 的激活意图并落到停靠壳。与 <see cref="OnShellPropertyChanged"/> 的区别：
     /// 这里按 <b>viewTypeId</b> 激活，调用方已经解析好 ID，不再查 Tab 下标。
     /// </summary>
-    private void OnViewActivated(string viewTypeId) => ActivateMainView(viewTypeId);
+    private void OnViewActivated(string viewTypeId)
+    {
+        if (_activationController?.TryHandle(viewTypeId, this) == true)
+            return;
+
+        ActivateMainView(viewTypeId);
+    }
 
     /// <summary>浮动窗标题栏 X：按类型关闭策略执行，失败写状态栏、不静默。</summary>
     private void OnFloatingCloseRequested(string viewInstanceId)
@@ -2304,56 +2356,21 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
     /// 2c：关闭策略按**类型**解析（<c>trace#2</c> 不是 <c>"trace"</c>，直接 switch 会落默认）。
     /// </summary>
     private ViewClosePolicy ResolveClosePolicy(string viewInstanceId)
-        => ResolveClosePolicyCore(
-            _viewController?.ResolveTypeId(viewInstanceId),
-            isLastLiveUds: _viewController is not null && IsLastLiveUdsInstance(viewInstanceId));
-
-    /// <summary>
-    /// 关闭策略的纯函数内核（§5.4/§5.2.3）。抽出来是为了能脱离 WPF 实例断言
-    /// 「最后一个 uds.* 解析成什么」——这一条决定确认与领域停止是否发生，
-    /// 靠读代码保证是不够的（复审 Critical：policy 漏 Confirm 位会让确认永不触发）。
-    /// </summary>
-    internal static ViewClosePolicy ResolveClosePolicyCore(string? viewTypeId, bool isLastLiveUds)
-        => viewTypeId switch
+    {
+        var typeId = _viewController?.ResolveTypeId(viewInstanceId);
+        var isLastLiveUds = _viewController is not null && IsLastLiveUdsInstance(viewInstanceId);
+        if (ModuleRuntime is { } runtime)
         {
-            // §5.4 典型组合：Trace 隐藏；Replay/Script 移除且停领域任务并确认。
-            // Trace 的「移除」走显式命令（TryClose 的 policyOverride），不走这里。
-            "trace" => ViewClosePolicy.Hide(),
-            "replay" => ViewClosePolicy.RemoveWithStopAndConfirm(),
-            "script" => ViewClosePolicy.RemoveWithStopAndConfirm(),
-            // 7：HIL 关闭只收起界面，运行/试运行继续；停止走视图内 Stop/全局 Stop。
-            "hil" => ViewClosePolicy.Hide(),
-            // 7：编辑器关闭先确认；Reset 只在成功移除后由 ViewInstanceRemoved 执行，
-            // 不放在 DomainStop，避免宿主 Close 失败时丢内容。
-            "ecu.editor" => new ViewClosePolicy(CloseDestination.Remove, CloseModifier.Confirm),
-            // 6b：关闭录制视图只是收起界面，绝不停录；全局 Stop 是唯一统一停止入口。
-            "record" => ViewClosePolicy.Hide(),
-            // 8：离线分析视图没有跨关闭任务；关闭即释放 VM 与图表内存。
-            "traceviewer" => ViewClosePolicy.Remove(),
-            // 第 6 批：Bench 关闭复用旧窗口语义（停表 + 清武装 + 锁回），
-            // 旧窗口关闭没有确认，这里也不加 Confirm。
-            "bench" => ViewClosePolicy.RemoveWithStop(),
-            // §5.2.3：UDS 一族看「是不是最后一个」——最后一个才停 5 项。
-            // **必须带 Confirm**：§5.3/§9.1 要求「最后一个恰好是 uds.flash 时（或刷写中）先确认」，
-            // 而 TryClose 只在 policy 有 Confirm 位时才调确认委托。用 RemoveWithStop()
-            // 会让刷写被静默中止——用户没有任何选择机会。
-            // 空闲时 ConfirmClose 返回 true，不会产生多余打扰。
-            // 注意「是不是最后一个」先于「是不是 flash」：关 uds.flash 本身时，
-            // 若还有别的 uds.* 同伴，policy 是 Remove()，不停也不确认。
-            { } t when t.StartsWith("uds.", StringComparison.Ordinal) =>
-                isLastLiveUds
-                    ? ViewClosePolicy.RemoveWithStopAndConfirm()
-                    : ViewClosePolicy.Remove(),
-            _ => ViewClosePolicy.Hide(),
-        };
+            var controller = new ClosePolicyController(runtime.ClosePolicies, ClosePolicyResolver.ResolveCore);
+            return controller.Resolve(
+                viewInstanceId,
+                typeId,
+                otherTypeId => _viewController?.HasOtherLiveInstanceOfType(viewInstanceId, otherTypeId) ?? false,
+                isLastLiveUds);
+        }
 
-    /// <summary>
-    /// 测试接缝：给定「是不是最后一个」，返回解析出的 policy。
-    /// 与 <see cref="ResolveClosePolicyCore"/> 同源，不复制判定逻辑。
-    /// </summary>
-    internal static ViewClosePolicy ResolveClosePolicyForTest(
-        string? viewTypeId, bool isLastLiveUds)
-        => ResolveClosePolicyCore(viewTypeId, isLastLiveUds);
+        return ClosePolicyResolver.ResolveCore(typeId, isLastLiveUds);
+    }
 
     /// <summary>
     /// 该实例是不是「最后一个存活的 uds.*」。判据见
@@ -2372,59 +2389,6 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
     internal static readonly string[] UdsViewTypeIds =
         ["uds.session", "uds.did", "uds.routine", "uds.dtc", "uds.flash", "uds.logAnalysis"];
 
-    /// <summary>
-    /// 按视图分派的领域停止（§5.2.2）。**只负责停，不负责问**——确认已在
-    /// <see cref="ConfirmClose"/> 里做过，且一定发生在停止之前。
-    /// </summary>
-    private void DomainStopForClose(string viewInstanceId)
-    {
-        var typeId = _viewController?.ResolveTypeId(viewInstanceId);
-        if (typeId is null) return;
-
-        if (DataContext is not AppShellViewModel shell) return;
-
-        // 第 6 批：Bench 关闭走旧窗口的领域停止入口（停表 + 清武装 + 锁回）。
-        if (string.Equals(typeId, "bench", StringComparison.Ordinal))
-        {
-            shell.BenchPanel?.OnWindowClosed();
-            return;
-        }
-
-        // 7：脚本关闭发出停止请求。Stop 是请求语义，不在这里等待收尾；
-        // 引擎真正结束前顶部状态仍按 IsRunning 显示。
-        if (string.Equals(typeId, "script", StringComparison.Ordinal))
-        {
-            shell.ScriptViewModel.RequestStop();
-            return;
-        }
-
-        if (!typeId.StartsWith("uds.", StringComparison.Ordinal)) return;
-
-        StopUdsDomainForClose(shell.Uds);
-        // 4e-4：真正的关闭/丢弃。StopForWindowClose 产生的 Report=null 被 tracker
-        // 忽略，这里显式把已提交的离线源标成 unresolved（重开新报告会 MarkResolved）。
-        _udsOfflineSourceTracker?.OnSourceClosed();
-    }
-
-    /// <summary>
-    /// 关最后一个 UDS 视图时停掉 5 项领域工作（§5.4/§5.2.2）。抽成静态方法是为了
-    /// 能脱离 WPF 实例断言「真的调到了这 5 项」——4b 删掉 <c>UdsWindow</c> 后，
-    /// 这是<b>唯一</b>的关窗停止路径，靠读代码保证不够。
-    /// <para>
-    /// 顺序是会话 → 刷写 → DTC → 日志分析 → 通信参数轮询。会话先失效能防止
-    /// 晚到的 0x27 握手把「已解锁」写回共享单例；刷写次之（它有原生句柄要释放）；
-    /// 其余是取消类操作。
-    /// </para>
-    /// </summary>
-    internal static void StopUdsDomainForClose(ViewModels.Uds.UdsViewModel uds)
-    {
-        ArgumentNullException.ThrowIfNull(uds);
-        uds.Session.StopForWindowClose();
-        uds.Flash.StopForWindowClose();
-        uds.Dtc.StopForWindowClose();
-        uds.LogAnalysis?.StopForWindowClose();
-        uds.Params.StopPolling();
-    }
 
     /// <summary>
     /// UDS 关闭的条件确认（§5.2.1）。返回 <c>null</c> = 不需要确认；非 null = 需要，

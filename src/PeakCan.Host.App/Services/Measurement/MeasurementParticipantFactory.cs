@@ -41,9 +41,116 @@ internal sealed record MeasurementParticipantDependencies(
 internal static class MeasurementParticipantFactory
 {
     public static IReadOnlyList<IMeasurementParticipant> Build(MeasurementParticipantDependencies d)
-    {
-        ArgumentNullException.ThrowIfNull(d);
+        => Build(d, moduleTasks: null, services: null);
 
+    public static IReadOnlyList<IMeasurementParticipant> Build(
+        MeasurementParticipantDependencies deps,
+        IEnumerable<MeasurementTaskDescriptor>? moduleTasks,
+        IServiceProvider? services)
+    {
+        ArgumentNullException.ThrowIfNull(deps);
+        var legacy = BuildLegacy(deps);
+        if (moduleTasks is null || services is null) return legacy;
+
+        var tasks = moduleTasks.ToList();
+        var declaredIds = tasks
+            .Select(task => task.TaskId)
+            .ToHashSet(StringComparer.Ordinal);
+        // 迁移期模块接管自己的任务：被模块声明的 id 不再由 legacy 重复产出，
+        // 其余任务继续由 legacy 兜底；模块内部重复仍由 Merge 抛错。
+        var baseParticipants = legacy
+            .Where(participant => !declaredIds.Contains(participant.ParticipantId))
+            .ToList();
+        return Merge(baseParticipants, tasks, services);
+    }
+
+    public static IReadOnlyList<IMeasurementParticipant> Merge(
+        IReadOnlyList<IMeasurementParticipant> existing,
+        IEnumerable<MeasurementTaskDescriptor> moduleTasks,
+        IServiceProvider services)
+    {
+        ArgumentNullException.ThrowIfNull(existing);
+        ArgumentNullException.ThrowIfNull(moduleTasks);
+        ArgumentNullException.ThrowIfNull(services);
+
+        var list = existing.ToList();
+        var ids = new HashSet<string>(list.Select(p => p.ParticipantId), StringComparer.Ordinal);
+        foreach (var task in moduleTasks)
+        {
+            var participant = task.Create(services);
+            if (!string.Equals(participant.ParticipantId, task.TaskId, StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException(
+                    $"measurement task id mismatch: declared {task.TaskId}, created {participant.ParticipantId}");
+            }
+
+            if (!ids.Add(participant.ParticipantId))
+                throw new InvalidOperationException($"duplicate measurement task id: {task.TaskId}");
+            list.Add(participant);
+        }
+
+        return list;
+    }
+
+    internal static IMeasurementParticipant CreateScriptParticipant(
+        ScriptEngine scriptEngine,
+        ScriptViewModel scriptVm)
+        // 第 7 批：脚本/HIL 的 Stop 是异步请求。等待真实执行任务收尾（有界），
+        // 超时交给 recheckActiveAfterStop 报 PartiallyStopped，不得立即谎报已停止。
+        => new MeasurementParticipant(
+            "script", "脚本", stopOrder: 1,
+            isActive: () => scriptEngine.IsRunning,
+            stop: async _ =>
+            {
+                scriptVm.RequestStop();
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                try { await scriptEngine.WaitForCompletionAsync(timeout.Token); }
+                catch (OperationCanceledException) { /* 超时：由活动真值复核报部分停止 */ }
+            },
+            stateSource: scriptVm, recheckActiveAfterStop: true,
+            activePropertyNames: [nameof(ScriptViewModel.IsRunning)]);
+
+    internal static IMeasurementParticipant CreateUdsTesterPresentParticipant(
+        SessionPanelViewModel session)
+        => new MeasurementParticipant(
+            "uds.testerpresent", "TesterPresent 保活", stopOrder: 1,
+            isActive: () => session.TesterPresentActive,
+            stop: _ =>
+            {
+                session.StopTesterPresentLoop();
+                // 保活停了，ECU 会在 S3 超时后回默认会话——继续显示「扩展会话/已解锁」
+                // 会让用户以为还能写，实际会被 ECU 拒绝且 UI 不解释（§6.3）。
+                session.InvalidateSessionDisplayAfterKeepAliveStopped();
+                return Task.CompletedTask;
+            },
+            // §6.3：停 TesterPresent 必须提示 ECU 可能退出非默认会话。
+            stopConfirmation: "停止保活后 ECU 可能退出非默认会话",
+            stateSource: session, activePropertyNames: [nameof(SessionPanelViewModel.TesterPresentActive)]);
+
+    internal static IMeasurementParticipant CreateUdsFlashParticipant(FlashPanelViewModel flash)
+        // 刷写：总 spec §6.3「提示用户并调用现有安全停止流程」。
+        // 不是 CanStop=false——那与原文相反。
+        // StopCommand 由 [RelayCommand] 生成，属性为 public（方法体 private 不影响命令可达）。
+        => new MeasurementParticipant(
+            "uds.flash", "刷写", stopOrder: 1,
+            isActive: () => flash.IsFlashing,
+            stop: _ => { flash.StopCommand.Execute(null); return Task.CompletedTask; },
+            stopConfirmation: "刷写进行中，将调用现有安全停止流程",
+            stateSource: flash, activePropertyNames: [nameof(FlashPanelViewModel.IsFlashing)]);
+
+    internal static IMeasurementParticipant CreateReplayParticipant(ReplayViewModel replayVm)
+        // ---- 层 2：回放（也写总线）。用 Pause 保留游标，不归零（§6.3 原文）。----
+        // 必须经 VM 路由：工作区恢复会 CommitStaged 换掉 live IReplayService，
+        // 直接捕获 DI 单例会停止/暂停旧服务，新服务仍在播放。
+        => new MeasurementParticipant(
+            "replay", "回放", stopOrder: 2,
+            isActive: () => replayVm.IsPlaying,
+            stop: _ => { replayVm.PauseForWorkspaceStop(); return Task.CompletedTask; },
+            stateSource: replayVm, activePropertyNames: [nameof(ReplayViewModel.IsPlaying)]);
+
+    private static IReadOnlyList<IMeasurementParticipant> BuildLegacy(
+        MeasurementParticipantDependencies d)
+    {
         return
         [
             // ---- 层 1：写类。先停写，避免停采集后还有写请求在总线上。----
@@ -68,20 +175,7 @@ internal static class MeasurementParticipantFactory
                 stop: _ => d.Bench.StopAllGroupsAsync(),
                 stateSource: d.Bench, activePropertyNames: [nameof(BenchPanelViewModel.IsRunning)]),
 
-            // 第 7 批：脚本/HIL 的 Stop 是异步请求。等待真实执行任务收尾（有界），
-            // 超时交给 recheckActiveAfterStop 报 PartiallyStopped，不得立即谎报已停止。
-            new MeasurementParticipant(
-                "script", "脚本", stopOrder: 1,
-                isActive: () => d.ScriptEngine.IsRunning,
-                stop: async _ =>
-                {
-                    d.ScriptVm.RequestStop();
-                    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-                    try { await d.ScriptEngine.WaitForCompletionAsync(timeout.Token); }
-                    catch (OperationCanceledException) { /* 超时：由活动真值复核报部分停止 */ }
-                },
-                stateSource: d.ScriptVm, recheckActiveAfterStop: true,
-                activePropertyNames: [nameof(ScriptViewModel.IsRunning)]),
+            CreateScriptParticipant(d.ScriptEngine, d.ScriptVm),
 
             new MeasurementParticipant(
                 "hil.run", "HIL 运行", stopOrder: 1,
@@ -117,39 +211,9 @@ internal static class MeasurementParticipantFactory
                 stateSource: d.Hil, recheckActiveAfterStop: true,
                 activePropertyNames: [nameof(HilViewModel.IsTrialing)]),
 
-            new MeasurementParticipant(
-                "uds.testerpresent", "TesterPresent 保活", stopOrder: 1,
-                isActive: () => d.Session.TesterPresentActive,
-                stop: _ =>
-                {
-                    d.Session.StopTesterPresentLoop();
-                    // 保活停了，ECU 会在 S3 超时后回默认会话——继续显示「扩展会话/已解锁」
-                    // 会让用户以为还能写，实际会被 ECU 拒绝且 UI 不解释（§6.3）。
-                    d.Session.InvalidateSessionDisplayAfterKeepAliveStopped();
-                    return Task.CompletedTask;
-                },
-                // §6.3：停 TesterPresent 必须提示 ECU 可能退出非默认会话。
-                stopConfirmation: "停止保活后 ECU 可能退出非默认会话",
-                stateSource: d.Session, activePropertyNames: [nameof(SessionPanelViewModel.TesterPresentActive)]),
-
-            // 刷写：总 spec §6.3「提示用户并调用现有安全停止流程」。
-            // 不是 CanStop=false——那与原文相反。
-            // StopCommand 由 [RelayCommand] 生成，属性为 public（方法体 private 不影响命令可达）。
-            new MeasurementParticipant(
-                "uds.flash", "刷写", stopOrder: 1,
-                isActive: () => d.Flash.IsFlashing,
-                stop: _ => { d.Flash.StopCommand.Execute(null); return Task.CompletedTask; },
-                stopConfirmation: "刷写进行中，将调用现有安全停止流程",
-                stateSource: d.Flash, activePropertyNames: [nameof(FlashPanelViewModel.IsFlashing)]),
-
-            // ---- 层 2：回放（也写总线）。用 Pause 保留游标，不归零（§6.3 原文）。----
-            // 必须经 VM 路由：工作区恢复会 CommitStaged 换掉 live IReplayService，
-            // 直接捕获 DI 单例会停止/暂停旧服务，新服务仍在播放。
-            new MeasurementParticipant(
-                "replay", "回放", stopOrder: 2,
-                isActive: () => d.ReplayVm.IsPlaying,
-                stop: _ => { d.ReplayVm.PauseForWorkspaceStop(); return Task.CompletedTask; },
-                stateSource: d.ReplayVm, activePropertyNames: [nameof(ReplayViewModel.IsPlaying)]),
+            CreateUdsTesterPresentParticipant(d.Session),
+            CreateUdsFlashParticipant(d.Flash),
+            CreateReplayParticipant(d.ReplayVm),
 
             // ---- 层 3：XCP 采集。它内部已实现「先停记录再停采集」，协调器不得代劳。----
             new MeasurementParticipant(
@@ -167,7 +231,7 @@ internal static class MeasurementParticipantFactory
                     // 属于本条款明确允许的测量准备」。所以参与全局 Start。
                     var ok = await d.XcpAcquisition.StartAsync().ConfigureAwait(true);
                     // 未启动 ≠ 故障：没配 A2L / 没选通道是「本次没东西可启动」，
-                    // 不是「启动失败」。文案中性，且不置 Faulted（见协调器 StartAsync）。
+                    // 不是「启动失败」。文案中性，也不置 Faulted（见协调器 StartAsync）。
                     return new StartOutcome("xcp.acquisition", "XCP 采集", ok,
                         ok ? null : "XCP 采集未启动：A2L 未加载或未选择通道");
                 },

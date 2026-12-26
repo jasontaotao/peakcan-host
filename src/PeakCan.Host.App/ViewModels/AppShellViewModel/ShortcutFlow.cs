@@ -1,6 +1,7 @@
 using System.IO;
 using System.Windows.Input;
 using CommunityToolkit.Mvvm.Input;
+using PeakCan.Host.App.Workspace.Modules;
 
 namespace PeakCan.Host.App.ViewModels;
 
@@ -35,10 +36,6 @@ namespace PeakCan.Host.App.ViewModels;
 public sealed partial class AppShellViewModel
 {
     // 主区域索引常量统一放在 AppShellViewModel.cs（ViewSwitchFlow 与本文件共用）。
-
-    private bool IsReplayTabActive => _activePageViewReported
-        ? string.Equals(ActivePageViewInstanceId, "replay", StringComparison.Ordinal)
-        : SelectedMainTabIndex == ReplayTabIndex;
 
     // 7：页面快捷键按活动页实例 ID 分派。壳一旦上报过（包括上报 null），
     // 就不再回退索引——否则关闭全部视图后旧脚本索引会重新生效。
@@ -115,47 +112,6 @@ public sealed partial class AppShellViewModel
     private bool CanExportTraceCsv() => ActiveTrace is { EntriesView.Count: > 0 };
 
     // ====================================================================
-    // 回放页：←/→ 走帧、Ctrl+B 加书签
-    // 原来挂在 ReplayView 的 UserControl.InputBindings 上，焦点不在回放视图里就失效。
-    // ====================================================================
-
-    /// <summary>Ctrl+←：回退一帧。</summary>
-    [RelayCommand(CanExecute = nameof(CanStepReplayBack))]
-    private void ReplayPrevFrame()
-    {
-        if (!CanStepReplayBack()) return;
-        _replayViewModel.PrevFrameCommand.Execute(null);
-    }
-
-    // 前/后各问自己的命令：今天两者同源（CanStepFrame），但"到头了"这类分叉
-    // 语义一旦落地，借 Next 的判据会让 ← 跟着 → 一起失效。
-    private bool CanStepReplayBack()
-        => IsReplayTabActive && _replayViewModel.PrevFrameCommand.CanExecute(null);
-
-    /// <summary>Ctrl+→：前进一帧。</summary>
-    [RelayCommand(CanExecute = nameof(CanStepReplayForward))]
-    private void ReplayNextFrame()
-    {
-        if (!CanStepReplayForward()) return;
-        _replayViewModel.NextFrameCommand.Execute(null);
-    }
-
-    /// <summary>走帧的前置条件由 ReplayViewModel 自己决定（已加载 + 有帧 + 未播放中）。</summary>
-    private bool CanStepReplayForward()
-        => IsReplayTabActive && _replayViewModel.NextFrameCommand.CanExecute(null);
-
-    /// <summary>Ctrl+B：在当前游标处打书签。</summary>
-    [RelayCommand(CanExecute = nameof(CanAddReplayBookmark))]
-    private void ReplayAddBookmark()
-    {
-        if (!CanAddReplayBookmark()) return;
-        _replayViewModel.AddBookmarkCommand.Execute(null);
-    }
-
-    private bool CanAddReplayBookmark()
-        => IsReplayTabActive && _replayViewModel.AddBookmarkCommand.CanExecute(null);
-
-    // ====================================================================
     // Ctrl+4 / Ctrl+5：补上此前根本没有入口的两个 tab
     // （"脚本" tab 从来只有点标签页一条路，XCP 同理）
     // ====================================================================
@@ -190,6 +146,9 @@ public sealed partial class AppShellViewModel
     {
         get
         {
+            if (_commandRouter is not null && HasFileSaveCommand())
+                return _commandRouter.Resolve("file.save", CurrentCommandContext).Title;
+
             if (IsScriptTabActive)
             {
                 var scriptPath = _scriptViewModel.CurrentFilePath;
@@ -213,9 +172,40 @@ public sealed partial class AppShellViewModel
         }
     }
 
+    internal bool HasFileSaveCommand() => HasRoutedCommand("file.save");
+
+    /// <summary>router 的口径：按命令上下文计算保存标题，供 SaveMenuHeader 与 Resolve 共用。</summary>
+    internal string ResolveSaveMenuTitle(ShellCommandContext context)
+    {
+        if (string.Equals(context.FocusedViewTypeId, "script", StringComparison.Ordinal))
+        {
+            var scriptPath = _scriptViewModel.CurrentFilePath;
+            return string.IsNullOrEmpty(scriptPath)
+                ? "保存脚本(_S)"
+                : $"保存「{Path.GetFileName(scriptPath)}」(_S)";
+        }
+        if (string.Equals(context.FocusedViewTypeId, "replay", StringComparison.Ordinal))
+        {
+            var replayPath = _replayViewModel.LoadedFilePath;
+            return string.IsNullOrEmpty(replayPath)
+                ? "保存回放会话(_S)"
+                : $"保存「{Path.GetFileName(replayPath)}」(_S)";
+        }
+        if (string.Equals(context.FocusedViewTypeId, "traceviewer", StringComparison.Ordinal))
+            return "保存追踪会话(_S)";
+        return HasWorkspacePath && WorkspacePath is { Length: > 0 }
+            ? $"保存「{Path.GetFileName(WorkspacePath)}」(_S)"
+            : "保存工作区(_S)";
+    }
+
     /// <summary>Ctrl+S：按焦点视图保存当前文档；纯观察页保存工作区。</summary>
     [RelayCommand]
-    private async Task SaveCurrentAsync()
+    private Task SaveCurrentAsync()
+        => _commandRouter is not null && HasFileSaveCommand()
+            ? _commandRouter.ExecuteAsync("file.save", CurrentCommandContext)
+            : SaveCurrentCoreAsync();
+
+    internal async Task SaveCurrentCoreAsync()
     {
         if (IsScriptTabActive)
         {
@@ -284,25 +274,33 @@ public sealed partial class AppShellViewModel
 
     /// <summary>Ctrl+Shift+S：脚本另存为。非脚本页只提示，不静默无反应。</summary>
     [RelayCommand]
-    private void SaveScriptAs()
+    private Task SaveScriptAsAsync()
     {
+        if (HasRoutedCommand("script.saveAs"))
+            return _commandRouter!.ExecuteAsync("script.saveAs", CurrentCommandContext);
+
         if (!IsScriptTabActive)
         {
             StatusMessage = "切换到脚本页后再另存为";
-            return;
+            return Task.CompletedTask;
         }
         _scriptViewModel.SaveAsCommand.Execute(null);
+        return Task.CompletedTask;
     }
 
     /// <summary>Ctrl+N：新建脚本。非脚本页只提示，不静默无反应。</summary>
     [RelayCommand]
-    private void NewScript()
+    private Task NewScriptAsync()
     {
+        if (HasRoutedCommand("script.new"))
+            return _commandRouter!.ExecuteAsync("script.new", CurrentCommandContext);
+
         if (!IsScriptTabActive)
         {
             StatusMessage = "切换到脚本页后再新建";
-            return;
+            return Task.CompletedTask;
         }
         _scriptViewModel.NewCommand.Execute(null);
+        return Task.CompletedTask;
     }
 }

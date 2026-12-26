@@ -211,4 +211,64 @@ RightTabs = new[]
         var entries = ShellEntryExtractor.ExtractFromText(Xaml, ViewSwitch, ShellVm);
         entries.Select(e => e.OldEntryId).Should().BeInAscendingOrder(StringComparer.Ordinal);
     }
+
+    private const string RouteMenuXaml = """
+        <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
+          <Menu>
+            <MenuItem Header="保存" Command="{Binding RouteCommand}" CommandParameter="file.save" />
+            <MenuItem Header="导出" Command="{Binding RouteCommand}" CommandParameter="file.export" />
+          </Menu>
+        </Window>
+        """;
+
+    private static readonly string[] RouteEntryIds = { "cmd:route:file.save", "cmd:route:file.export" };
+
+    [Fact]
+    public void RouteCommand_MenuItems_WithDifferentParameters_AreDistinctEntries()
+    {
+        var entries = ShellEntryExtractor.ExtractFromText(RouteMenuXaml, "", "");
+        entries.Select(e => e.OldEntryId).Should().BeEquivalentTo(RouteEntryIds);
+    }
+
+    [Fact]
+    public void RouteCommand_WithoutParameter_Throws()
+    {
+        const string xaml = """
+            <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
+              <Menu><MenuItem Header="坏入口" Command="{Binding RouteCommand}" /></Menu>
+            </Window>
+            """;
+        var act = () => ShellEntryExtractor.ExtractFromText(xaml, "", "");
+        act.Should().Throw<InvalidOperationException>()
+            .WithMessage("*RouteCommand*CommandParameter*");
+    }
+
+    [Fact]
+    public void RouteCommand_KeyBinding_PreservesKeyIdAndCommandParameter()
+    {
+        const string xaml = """
+            <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
+              <Window.InputBindings>
+                <KeyBinding Modifiers="Control" Key="S" Command="{Binding RouteCommand}" CommandParameter="file.save" />
+              </Window.InputBindings>
+            </Window>
+            """;
+        var entries = ShellEntryExtractor.ExtractFromText(xaml, "", "");
+        entries.Should().ContainSingle(e => e.OldEntryId == "key:Control+S");
+    }
+
+    [Fact]
+    public void RouteCommand_KeyBinding_WithoutParameter_Throws()
+    {
+        const string xaml = """
+            <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
+              <Window.InputBindings>
+                <KeyBinding Modifiers="Control" Key="S" Command="{Binding RouteCommand}" />
+              </Window.InputBindings>
+            </Window>
+            """;
+        var act = () => ShellEntryExtractor.ExtractFromText(xaml, "", "");
+        act.Should().Throw<InvalidOperationException>()
+            .WithMessage("*RouteCommand*CommandParameter*");
+    }
 }

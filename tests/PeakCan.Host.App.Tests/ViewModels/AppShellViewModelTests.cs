@@ -182,7 +182,8 @@ public class AppShellViewModelTests
         // 第 7 批：真实 Close / 隐藏运行用例需要注入阻塞的 HIL VM。
         HilViewModel? hilVm = null,
         EcuScriptEditorViewModel? ecuEditorVm = null,
-        PeakCan.Host.App.Services.HilPanel.HilPanelStateStore? hilPanelStateStore = null)
+        PeakCan.Host.App.Services.HilPanel.HilPanelStateStore? hilPanelStateStore = null,
+        ReplayViewModel? replayVm = null)
     {
         // v3.6.0 MINOR T3: RecentSessionsService + IFileDialogService
         // added to AppShellViewModel ctor. Both have no on-disk side
@@ -213,7 +214,7 @@ public class AppShellViewModelTests
             udsVm ?? NewUdsVmForTests(),
                 // v3.50.1 PATCH-A: RecordViewModel arg restored.
                 recordVm ?? new RecordViewModel(new RecordService(NullLogger<RecordService>.Instance), NullLogger<RecordViewModel>.Instance),
-                new ReplayViewModel(
+                replayVm ?? new ReplayViewModel(
                     Substitute.For<IReplayService>(),
                     Substitute.For<IFileDialogService>(),
                     Substitute.For<IAscContentHasher>(),

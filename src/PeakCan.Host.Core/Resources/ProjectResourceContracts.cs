@@ -1,0 +1,63 @@
+namespace PeakCan.Host.Core.Resources;
+
+/// <summary>工程资源种类。</summary>
+public enum ResourceKind
+{
+    Dbc,
+    Odx,
+    A2l,
+    ChannelConfig,
+    Log,
+    TestSuite,
+    Script,
+    Other,
+}
+
+/// <summary>资源当前可用状态。</summary>
+public enum ResourceState
+{
+    Loaded,
+    Missing,
+    Stale,
+}
+
+/// <summary>
+/// 运行时资源引用。<see cref="PersistedKind"/> 保留工作区 JSON 原始 kind（如 Asc/Blf），
+/// 不由运行时聚合 Kind 反推。
+/// </summary>
+public sealed record ProjectResourceRef(
+    ResourceKind Kind,
+    string Id,
+    string? Path,
+    string? Fingerprint,
+    string? Version = null,
+    ResourceState State = ResourceState.Loaded,
+    string? PersistedKind = null);
+
+public interface IProjectResources
+{
+    IReadOnlyList<ProjectResourceRef> All { get; }
+
+    event Action? Changed;
+
+    IProjectResourceTransaction BeginTransaction();
+
+    bool TryGet(string id, out ProjectResourceRef reference);
+
+    void Unregister(string id);
+}
+
+public interface IProjectResourceTransaction : IDisposable
+{
+    ProjectResourceRef Stage(
+        ResourceKind kind,
+        string id,
+        string? path,
+        string? fingerprint,
+        string? version = null,
+        string? persistedKind = null);
+
+    void UpdateState(string id, ResourceState state);
+
+    void Commit();
+}

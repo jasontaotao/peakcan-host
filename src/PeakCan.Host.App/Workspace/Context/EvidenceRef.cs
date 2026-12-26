@@ -1,3 +1,5 @@
+using PeakCan.Host.Core.Evidence;
+
 namespace PeakCan.Host.App.Workspace.Context;
 
 /// <summary>
@@ -26,4 +28,26 @@ public sealed record EvidenceRef(
     string? MessageName = null,
     string? SignalName = null,
     EvidenceOrigin Origin = EvidenceOrigin.Trace,
-    int? TransactionIndex = null);
+    int? TransactionIndex = null)
+{
+    /// <summary>来源版本（DataSourceKey.Revision）；0 表示历史未版本化证据。</summary>
+    public long SourceRevision { get; init; }
+
+    /// <summary>显式证据类别；null 时由 <see cref="Origin"/> 推导。</summary>
+    public EvidenceKind? ExplicitKind { get; init; }
+
+    public EvidenceKind Kind => ExplicitKind ?? EvidenceKindMap.FromOrigin(Origin);
+}
+
+/// <summary>证据来源 -> 默认分析类别映射。</summary>
+internal static class EvidenceKindMap
+{
+    public static EvidenceKind FromOrigin(EvidenceOrigin origin) => origin switch
+    {
+        EvidenceOrigin.Trace => EvidenceKind.Frame,
+        EvidenceOrigin.Signal => EvidenceKind.Signal,
+        EvidenceOrigin.Uds => EvidenceKind.UdsTransaction,
+        EvidenceOrigin.UdsOffline => EvidenceKind.UdsOfflineTransaction,
+        _ => EvidenceKind.Frame,
+    };
+}

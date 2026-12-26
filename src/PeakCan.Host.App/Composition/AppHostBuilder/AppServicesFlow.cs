@@ -133,6 +133,12 @@ public partial class AppHostBuilder
         services.AddHostedService(sp => sp.GetRequiredService<StatisticsService>());
         // v0.5.0: frame recording (ASC/CSV) and cyclic send.
         services.AddSingleton<RecordService>();
+        // Phase 2A：工程资源运行时台账（带事务）；恢复/加载侧共用同一单例。
+        services.AddSingleton<PeakCan.Host.Core.Resources.IProjectResources,
+            PeakCan.Host.App.Workspace.Recovery.ProjectResources>();
+        services.AddSingleton<PeakCan.Host.Core.DataSources.IDataSourceRegistry>(sp =>
+            new PeakCan.Host.App.Workspace.Context.DataSourceRegistry(
+                sp.GetRequiredService<PeakCan.Host.App.Services.IConnectedChannelsSource>()));
         // v1.2.12 PATCH Item 5: RecordService is a BackgroundService; its
         // writer thread + 1Hz flush need IHostedService registration.
         // Without this, ExecuteAsync never starts and frames never reach disk.
@@ -162,8 +168,10 @@ public partial class AppHostBuilder
                 // SendService.ActiveChannel 在连接成功时被 coordinator 设置、断开时清空。
                 () => sp.GetRequiredService<SendService>().ActiveChannel is not null);
 
+            var moduleTasks = sp.GetRequiredService<
+                PeakCan.Host.App.Workspace.Modules.ShellModuleMetadataCatalog>().MeasurementTasks;
             return new GlobalMeasurementCoordinator(
-                MeasurementParticipantFactory.Build(deps),
+                MeasurementParticipantFactory.Build(deps, moduleTasks, sp),
                 sp.GetRequiredService<PeakCan.Host.App.Services.Trace.IMessageBoxPrompt>(),
                 // owner 取主窗口：协调器不持有 Window 引用，延迟到弹框时才取。
                 () => System.Windows.Application.Current?.MainWindow,

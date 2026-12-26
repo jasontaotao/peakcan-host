@@ -571,7 +571,8 @@ public sealed class EntryBaselineReconciliationTests
         // 菜单 IA：目录驱动菜单新增模板命令 cmd:OpenViewCommand（96 → 97），
         // 工具菜单新增 cmd:OpenLogDirectory（97 → 98）。
         // 统一发送：新增 view:multiframe 退役迁移记录（98 → 99）。
-        baseline.Should().HaveCount(99, "入口基线是 99 条机器可读记录（§9.4），增删必须同步改这里");
+        // Phase 0：补齐导出数据、三个工作区预设命令与录制停止按钮映射，99 → 104。
+        baseline.Should().HaveCount(104, "入口基线是 104 条机器可读记录（§9.4），增删必须同步改这里");
         baseline.Should().Contain(e => e.MigrationStatus == "migrated",
             "必须至少有一条已迁入记录，否则 migrated 相关断言全部空转");
     }

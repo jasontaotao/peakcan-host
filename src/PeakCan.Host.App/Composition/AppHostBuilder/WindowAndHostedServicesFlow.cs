@@ -3,6 +3,7 @@ using Microsoft.Extensions.DependencyInjection;
 using PeakCan.Host.App.Services.Ui;
 using PeakCan.Host.App.ViewModels;
 using PeakCan.Host.App.Workspace.Layout;
+using PeakCan.Host.App.Workspace.Modules;
 using PeakCan.Host.App.Workspace.Recovery;
 
 namespace PeakCan.Host.App.Composition;
@@ -22,6 +23,15 @@ public partial class AppHostBuilder
         // 9a（Task 14）：视图状态 codec 目录。工作区运行时用它捕获/恢复各视图的
         // 会话状态；9a 没有生产 codec，注册空目录让壳与协调器共用同一实例。
         services.AddSingleton<WorkspaceViewStateCodecRegistry>();
+
+        // Phase 1A：两阶段模块目录。元数据在 Shell 之前收集，运行时绑定在 Shell 构造后完成。
+        services.AddSingleton<IFeatureModule, RemainingViewsFeatureModule>();
+        services.AddSingleton<IFeatureModule, ReplayFeatureModule>();
+        services.AddSingleton<IFeatureModule, ScriptFeatureModule>();
+        services.AddSingleton<IFeatureModule, UdsFeatureModule>();
+        services.AddSingleton<IFeatureModule, RecordFeatureModule>();
+        services.AddSingleton<ShellModuleMetadataCatalog>(sp =>
+            ShellModuleMetadataCatalog.Build(sp.GetServices<IFeatureModule>(), sp));
 
         // 9c Task 9：进程级恢复门闩单例。启动解析成功即关门，后续由 Task 17
         // 接到旧 AutoSaver 与用户 Open 上；壳与协调器必须拿到同一个实例。
@@ -101,6 +111,8 @@ public partial class AppHostBuilder
                 // （Build 的可选参数为 null），而菜单项仍然存在——用户点菜单什么也不会
                 // 发生，且没有任何报错。与 TraceInstanceFactory 同款静默退化陷阱。
                 AiConversationViewModel = sp.GetRequiredService<AiConversationViewModel>(),
+                DataSources = sp.GetRequiredService<
+                    PeakCan.Host.Core.DataSources.IDataSourceRegistry>(),
                 ChatToolContext = sp.GetRequiredService<
                     PeakCan.Host.App.Services.ChatTools.TraceChatToolContext>(),
                 UdsLogAnalysis = udsLogAnalysis,
@@ -124,6 +136,15 @@ public partial class AppHostBuilder
                 () => (shell.DataContext as AppShellViewModel)?.Uds?.LogAnalysis,
                 sp.GetRequiredService<
                     Microsoft.Extensions.Logging.ILogger<UdsLogAnalysisWorkspaceCodec>>()));
+            var metadata = sp.GetRequiredService<ShellModuleMetadataCatalog>();
+            var modules = sp.GetServices<IFeatureModule>().ToList();
+            var runtime = ShellModuleRuntime.Build(metadata, modules, new FeatureModuleBindingContext
+            {
+                Services = sp,
+                LegacyShell = shell.DataContext as AppShellViewModel,
+                Presenter = shell,
+            });
+            shell.ModuleRuntime = runtime;
             // 9a：工作区运行时（协调器/导入/MRU/浮窗恢复的唯一入口）。
             shell.WorkspaceRuntime = new WorkspaceRuntimeServices(
                 workspaceStore,
