@@ -3293,6 +3293,31 @@ public sealed class AppShellDockShellTests
     }
 
     [Fact]
+    public void Script_First_Open_Floating_Window_Gets_Usable_Default_Size()
+    {
+        RunSta(() =>
+        {
+            var shellVm = AppShellViewModelTests.NewVm();
+            var shell = NewShell(NewStore(), shellVm);
+            try
+            {
+                ShowShell(shell);
+                shellVm.ShowScriptCommand.Execute(null);
+                Pump();
+
+                var floating = shell.MainDock.FloatingWindows.Should().ContainSingle().Which;
+                floating.Width.Should().Be(Math.Min(
+                        PeakCan.Host.App.Workspace.Layout.WorkspaceFloatingGeometry.DefaultFloatingWidth, shell.ActualWidth),
+                    $"首次打开默认浮动窗口必须给默认尺寸，实际 width={floating.Width}, height={floating.Height}");
+                floating.Height.Should().Be(Math.Min(
+                        PeakCan.Host.App.Workspace.Layout.WorkspaceFloatingGeometry.DefaultFloatingHeight, shell.ActualHeight),
+                    $"首次打开默认浮动窗口必须给默认尺寸，实际 width={floating.Width}, height={floating.Height}");
+            }
+            finally { shell.Close(); }
+        });
+    }
+
+    [Fact]
     public void Active_View_Change_Feeds_The_Page_Projection_Including_The_Right_Panel()
     {
         RunSta(() =>

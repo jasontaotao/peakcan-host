@@ -722,8 +722,43 @@ public sealed class AvalonDockWorkspaceHost : IWorkspaceDockHost
                 "(AllowFloatingWindows=false 或 CanFloat=false)");
         FloatingWindowCreateCount++;
         FloatingWindowControlAttached?.Invoke(floating);
+        ApplyDefaultGeometryWhenUnusable(floating);
         ShowWhenHostWindowIsLoaded(floating);
         _detached.Add(viewInstanceId);
+    }
+
+    /// <summary>
+    /// 首次程序化浮动（工作区首次打开 <c>DefaultPlacement.Floating</c> 视图）时，
+    /// 源窗格刚挂进布局、尚未经过排列，AvalonDock 用它的 ActualWidth/Height 推算出的
+    /// 窗口尺寸极小（实测约 134×37）。检测到不可用尺寸时改用默认矩形：在宿主窗口上
+    /// 居中、按显示器 WorkArea 夹取（与恢复路径共用同一夹取逻辑）。
+    /// </summary>
+    private void ApplyDefaultGeometryWhenUnusable(LayoutFloatingWindowControl floating)
+    {
+        if (WorkspaceFloatingGeometry.IsUsableWindowSize(floating.Width, floating.Height))
+            return;
+
+        WorkspaceScreenRect? owner = null;
+        var host = Window.GetWindow(_manager);
+        if (host is not null)
+        {
+            var isNormal = host.WindowState == WindowState.Normal;
+            WorkspaceScreenRect? restore = null;
+            if (!isNormal)
+            {
+                var bounds = host.RestoreBounds;
+                restore = new WorkspaceScreenRect(bounds.Left, bounds.Top, bounds.Width, bounds.Height);
+            }
+
+            owner = WorkspaceFloatingGeometry.ResolveOwnerRect(
+                isNormal, host.Left, host.Top, host.ActualWidth, host.ActualHeight, restore);
+        }
+
+        var rect = WorkspaceFloatingGeometry.DefaultFloatingRect(owner, _screenGeometry);
+        floating.Left = rect.Left;
+        floating.Top = rect.Top;
+        floating.Width = rect.Width;
+        floating.Height = rect.Height;
     }
 
     /// <summary>

@@ -22,6 +22,25 @@ public interface IWorkspaceScreenGeometry
 public static class WorkspaceFloatingGeometry
 {
     /// <summary>
+    /// 首次程序化浮动（无持久化几何）时的默认窗口尺寸（DIP）。所有默认浮动视图
+    /// 共用这一来源，避免各入口各写一份魔数。
+    /// </summary>
+    public const double DefaultFloatingWidth = 900;
+
+    /// <inheritdoc cref="DefaultFloatingWidth"/>
+    public const double DefaultFloatingHeight = 600;
+
+    /// <summary>
+    /// 可用浮动窗尺寸下限。程序化 Detach 时源窗格刚挂进布局、尚未经过排列，
+    /// AvalonDock 用它的 ActualWidth/Height 推算出的窗口尺寸极小（实测约
+    /// 134×37）；低于任一下限即视为不可用，由宿主改用默认几何。
+    /// </summary>
+    public const double MinUsableFloatingWidth = 320;
+
+    /// <inheritdoc cref="MinUsableFloatingWidth"/>
+    public const double MinUsableFloatingHeight = 240;
+
+    /// <summary>
     /// 几何是否可用于恢复：四个值都必须有限，宽高必须为正。
     /// 不满足时宿主跳过该浮动窗口并上报 FailedWindows（设计 §5.3）。
     /// </summary>
@@ -29,6 +48,71 @@ public static class WorkspaceFloatingGeometry
         => double.IsFinite(left) && double.IsFinite(top)
            && double.IsFinite(width) && double.IsFinite(height)
            && width > 0 && height > 0;
+
+    /// <summary>
+    /// 浮动窗当前尺寸是否可用：有限且不小于可用下限。
+    /// 用于区分「用户/布局给出的真实几何」与「从未排列的源窗格推算出的退化尺寸」。
+    /// </summary>
+    public static bool IsUsableWindowSize(double width, double height)
+        => double.IsFinite(width) && double.IsFinite(height)
+           && width >= MinUsableFloatingWidth && height >= MinUsableFloatingHeight;
+
+    /// <summary>
+    /// 从宿主窗口取 owner 矩形。普通态用 <paramref name="left"/>/<paramref name="top"/>/
+    /// <paramref name="actualWidth"/>/<paramref name="actualHeight"/>；最大化/最小化时
+    /// WPF 的 Left/Top 仍是还原态坐标而 ActualWidth/Height 是当前尺寸，混用会自相矛盾，
+    /// 因此非普通态改取 <paramref name="restoreBounds"/>（位置与尺寸同一来源）。
+    /// 结果不可用时返回 null，调用方回退到主显示器 WorkArea。
+    /// </summary>
+    public static WorkspaceScreenRect? ResolveOwnerRect(
+        bool isNormalState,
+        double left, double top, double actualWidth, double actualHeight,
+        WorkspaceScreenRect? restoreBounds)
+    {
+        if (isNormalState)
+        {
+            return IsUsable(left, top, actualWidth, actualHeight)
+                ? new WorkspaceScreenRect(left, top, actualWidth, actualHeight)
+                : null;
+        }
+
+        return restoreBounds is { } r && IsUsable(r.Left, r.Top, r.Width, r.Height) ? r : null;
+    }
+
+    /// <summary>
+    /// 无持久化几何时的默认窗口矩形：默认尺寸按 <paramref name="owner"/>（宿主窗口）
+    /// 尺寸封顶并在其居中；没有 owner 时落在主显示器 WorkArea 居中。最后按显示器
+    /// WorkArea 夹取（与恢复路径共用同一夹取规则）。
+    /// </summary>
+    public static WorkspaceScreenRect DefaultFloatingRect(
+        WorkspaceScreenRect? owner, IWorkspaceScreenGeometry? screens)
+    {
+        var width = DefaultFloatingWidth;
+        var height = DefaultFloatingHeight;
+        double left = 0;
+        double top = 0;
+
+        if (owner is { } o && IsUsable(o.Left, o.Top, o.Width, o.Height))
+        {
+            width = Math.Min(width, o.Width);
+            height = Math.Min(height, o.Height);
+            left = o.Left + (o.Width - width) / 2;
+            top = o.Top + (o.Height - height) / 2;
+        }
+        else if (screens is not null)
+        {
+            var primary = screens.PrimaryWorkAreaDip;
+            width = Math.Min(width, primary.Width);
+            height = Math.Min(height, primary.Height);
+            left = primary.Left + (primary.Width - width) / 2;
+            top = primary.Top + (primary.Height - height) / 2;
+        }
+
+        if (screens is null)
+            return new WorkspaceScreenRect(left, top, width, height);
+
+        return Clamp(left, top, width, height, screens, out _);
+    }
 
     /// <summary>物理像素 WorkArea → DIP。scale 是显示器 DPI 相对 96 的倍数。</summary>
     public static WorkspaceScreenRect ToDip(WorkspaceScreenRect physical, double scale)

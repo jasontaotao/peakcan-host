@@ -1,7 +1,10 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
+using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Threading;
 using AvalonDock;
 using AvalonDock.Controls;
 using AvalonDock.Layout;
@@ -426,6 +429,198 @@ public sealed class AvalonDockHostApplyModelTests
             host.HasAnchorFor("traceviewer").Should().BeFalse(
                 "失败窗口跳过骨架，由协调器按目录默认 placement 回退");
         });
+    }
+
+    [Fact]
+    public void Detach_Uses_RestoreBounds_When_Host_Window_Is_Maximized()
+    {
+        RunSta(() =>
+        {
+            LeakedApplicationReset.RunWithTokenResources(() =>
+            {
+                var screens = new FixedScreens(new WorkspaceScreenRect(-40000, -40000, 40000, 40000));
+                var manager = new DockingManager();
+                var window = new Window
+                {
+                    Content = manager,
+                    ShowActivated = false,
+                    ShowInTaskbar = false,
+                    WindowStartupLocation = WindowStartupLocation.Manual,
+                    Left = -32000,
+                    Top = -32000,
+                    Width = 1280,
+                    Height = 720,
+                };
+                window.Show();
+                Pump();
+                var restore = window.RestoreBounds;
+                restore.Width.Should().Be(1280);
+                restore.Height.Should().Be(720);
+
+                // 隐藏后再置 Maximized：WPF 只在可见时调用 ShowWindow，因此测试不会真的
+                // 弹出一个最大化的全屏窗口；Arrange 模拟最大化后的实际尺寸，使 Left/Top
+                // （还原态坐标）与 ActualWidth/Height（最大化尺寸）像真实最大化那样不一致。
+                window.Hide();
+                window.WindowState = WindowState.Maximized;
+                window.Arrange(new Rect(0, 0, 1920, 1040));
+                window.ActualWidth.Should().NotBe(restore.Width,
+                    "前置：ActualWidth 必须与 RestoreBounds 不同，否则测不出混用");
+
+                try
+                {
+                    var host = new AvalonDockWorkspaceHost(manager, screens);
+                    host.ApplyModel(TwoLeafModel());
+                    host.Attach("trace", new Border(), new object());
+
+                    host.Detach("trace");
+
+                    var floating = host.Manager.FloatingWindows.Should().ContainSingle().Which;
+                    var expected = WorkspaceFloatingGeometry.DefaultFloatingRect(
+                        new WorkspaceScreenRect(restore.Left, restore.Top, restore.Width, restore.Height),
+                        screens);
+                    floating.Width.Should().Be(expected.Width);
+                    floating.Height.Should().Be(expected.Height);
+                    floating.Left.Should().Be(expected.Left,
+                        "最大化宿主必须按 RestoreBounds 取 owner，不得混用 Left/Top 与最大化尺寸");
+                    floating.Top.Should().Be(expected.Top);
+                }
+                finally { window.Close(); }
+            });
+        });
+    }
+
+    // ---------- 程序化浮动（Detach）的默认几何 ----------
+
+    [Fact]
+    public void Detach_With_Unlaid_Out_Source_Pane_Uses_Default_Geometry_Clamped_To_Screen()
+    {
+        RunSta(() =>
+        {
+            var screens = new FixedScreens(new WorkspaceScreenRect(0, 0, 1920, 1080));
+            var manager = new DockingManager();
+            // 未显示的宿主窗口：浮动窗 Show 推迟到 Loaded，测试不会真的弹窗。
+            _ = new Window
+            {
+                Content = manager,
+                ShowActivated = false,
+                ShowInTaskbar = false,
+                WindowStartupLocation = WindowStartupLocation.Manual,
+                Left = -32000,
+                Top = -32000,
+            };
+            var host = new AvalonDockWorkspaceHost(manager, screens);
+            host.ApplyModel(TwoLeafModel());
+            host.Attach("trace", new Border(), new object());
+
+            host.Detach("trace");
+
+            var floating = host.Manager.FloatingWindows.Should().ContainSingle().Which;
+            floating.Width.Should().Be(WorkspaceFloatingGeometry.DefaultFloatingWidth,
+                "未排列源窗格推算出的退化尺寸必须被默认尺寸替换");
+            floating.Height.Should().Be(WorkspaceFloatingGeometry.DefaultFloatingHeight);
+            floating.Left.Should().Be((1920 - WorkspaceFloatingGeometry.DefaultFloatingWidth) / 2.0,
+                "没有已布局宿主窗口时在主屏 WorkArea 居中");
+            floating.Top.Should().Be((1080 - WorkspaceFloatingGeometry.DefaultFloatingHeight) / 2.0);
+        });
+    }
+
+    [Fact]
+    public void Detach_Centers_Default_Geometry_On_Laid_Out_Host_Window()
+    {
+        RunSta(() =>
+        {
+            // 需要真实 Application 才能让 Show() 完成布局（ActualWidth 才可用）。
+            LeakedApplicationReset.RunWithTokenResources(() =>
+            {
+                // 屏幕 WorkArea 覆盖测试窗口所在的屏幕外区域，避免夹取干扰居中断言。
+                var screens = new FixedScreens(new WorkspaceScreenRect(-40000, -40000, 40000, 40000));
+                var manager = new DockingManager();
+                var window = new Window
+                {
+                    Content = manager,
+                    ShowActivated = false,
+                    ShowInTaskbar = false,
+                    WindowStartupLocation = WindowStartupLocation.Manual,
+                    Left = -32000,
+                    Top = -32000,
+                    Width = 1280,
+                    Height = 720,
+                };
+                window.Show();
+                Pump();
+                try
+                {
+                    var host = new AvalonDockWorkspaceHost(manager, screens);
+                    host.ApplyModel(TwoLeafModel());
+                    host.Attach("trace", new Border(), new object());
+
+                    host.Detach("trace");
+
+                    var floating = host.Manager.FloatingWindows.Should().ContainSingle().Which;
+                    floating.Width.Should().Be(
+                        Math.Min(WorkspaceFloatingGeometry.DefaultFloatingWidth, window.ActualWidth));
+                    floating.Height.Should().Be(
+                        Math.Min(WorkspaceFloatingGeometry.DefaultFloatingHeight, window.ActualHeight));
+                    floating.Left.Should().Be(window.Left + (window.ActualWidth - floating.Width) / 2,
+                        "默认浮窗在宿主窗口上居中");
+                    floating.Top.Should().Be(window.Top + (window.ActualHeight - floating.Height) / 2);
+                }
+                finally { window.Close(); }
+            });
+        });
+    }
+
+    [Fact]
+    public void ApplyLayout_Preserves_Explicit_Small_Floating_Geometry()
+    {
+        RunSta(() =>
+        {
+            var manager = new DockingManager();
+            // 未显示的宿主窗口：浮动窗 Show 推迟到 Loaded，测试不会真的弹窗。
+            _ = new Window
+            {
+                Content = manager,
+                ShowActivated = false,
+                ShowInTaskbar = false,
+                WindowStartupLocation = WindowStartupLocation.Manual,
+                Left = -32000,
+                Top = -32000,
+            };
+            var host = new AvalonDockWorkspaceHost(manager);
+            var layout = new WorkspaceDockTree(
+                DockNodeJson.Write(new DockLeaf("trace")),
+                "trace",
+                [
+                    new WorkspaceFloatingWindow(10, 20, 300, 200,
+                        DockNodeJson.Write(new DockLeaf("traceviewer")), null),
+                ],
+                null);
+
+            var result = host.ApplyLayout(layout);
+
+            result.FailedWindows.Should().BeEmpty();
+            var floating = host.Manager.FloatingWindows.Should().ContainSingle().Which;
+            floating.Width.Should().Be(300, "恢复路径的显式小几何不得被默认尺寸改写");
+            floating.Height.Should().Be(200);
+            floating.Left.Should().Be(10);
+            floating.Top.Should().Be(20);
+        });
+    }
+
+    private sealed class FixedScreens(params WorkspaceScreenRect[] areas) : IWorkspaceScreenGeometry
+    {
+        public IReadOnlyList<WorkspaceScreenRect> WorkAreasDip { get; } = areas;
+
+        public WorkspaceScreenRect PrimaryWorkAreaDip { get; } = areas[0];
+    }
+
+    /// <summary>让 Show() 之后的布局/消息处理跑完，ActualWidth/Height 才可用。</summary>
+    private static void Pump()
+    {
+        var frame = new DispatcherFrame();
+        Dispatcher.CurrentDispatcher.BeginInvoke(
+            DispatcherPriority.ApplicationIdle, new Action(() => frame.Continue = false));
+        Dispatcher.PushFrame(frame);
     }
 
     // ---------- Task 4 Step 9：单视图关闭 refloat 与批量抑制 ----------
