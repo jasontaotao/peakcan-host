@@ -230,6 +230,9 @@
                                     <Button Content="刷新状态" Padding="4,2" Margin="4,0,0,0"
                                             Command="{Binding Flash.RefreshFirmwareInventoryStateCommand}"
                                             ToolTip="重新读取固件源文件状态"/>
+                                    <Button Content="重新加载" Padding="4,2" Margin="4,0,0,0"
+                                            Command="{Binding Flash.ReloadFirmwareFileCommand}"
+                                            ToolTip="重新解析选中的固件源文件，裸二进制地址保持不变"/>
                                 </StackPanel>
                                 <Grid Height="112">
                                     <ListBox ItemsSource="{Binding Flash.FirmwareInventory}"
@@ -309,6 +312,9 @@
                                     <Button Content="刷新状态" Padding="4,2" Margin="4,0,0,0"
                                             Command="{Binding Flash.RefreshFlashDriverInventoryStateCommand}"
                                             ToolTip="重新读取刷写驱动源文件状态"/>
+                                    <Button Content="重新加载" Padding="4,2" Margin="4,0,0,0"
+                                            Command="{Binding Flash.ReloadFlashDriverCommand}"
+                                            ToolTip="重新解析当前刷写驱动，裸二进制 RAM 地址保持不变"/>
                                 </StackPanel>
                                 <Border Height="112" BorderBrush="{StaticResource Border}" BorderThickness="1" Padding="4">
                                     <Grid>

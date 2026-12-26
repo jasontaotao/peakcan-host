@@ -103,6 +103,8 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
     [NotifyCanExecuteChangedFor(nameof(CheckConfigurationCommand))]
     [NotifyCanExecuteChangedFor(nameof(RefreshFirmwareInventoryStateCommand))]
     [NotifyCanExecuteChangedFor(nameof(RefreshFlashDriverInventoryStateCommand))]
+    [NotifyCanExecuteChangedFor(nameof(ReloadFirmwareFileCommand))]
+    [NotifyCanExecuteChangedFor(nameof(ReloadFlashDriverCommand))]
     private bool _isFlashing;
     [ObservableProperty] private FlashStatus _status = FlashStatus.Idle;
     [ObservableProperty] private string _statusMessage = "未开始";
@@ -554,12 +556,14 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
         OnPropertyChanged(nameof(HasRawBinaryAddressError));
         RawBinaryBaseAddress = IsSelectedRawBinary ? value!.Segments[0].StartAddress : 0;
         OnPropertyChanged(nameof(IsSelectedRawBinary));
+        ReloadFirmwareFileCommand.NotifyCanExecuteChanged();
     }
 
     partial void OnSelectedFirmwareInventoryItemChanged(FirmwareInventoryItem? value)
     {
         if (!ReferenceEquals(SelectedFirmwareFile, value?.SourceFile))
             SelectedFirmwareFile = value?.SourceFile;
+        ReloadFirmwareFileCommand.NotifyCanExecuteChanged();
     }
 
     partial void OnRawBinaryBaseAddressChanged(uint value)
@@ -669,6 +673,8 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
         SubscribeFirmwareFiles();
         if (SelectedFirmwareFile is not null && !CurrentProfile.FirmwareFiles.Contains(SelectedFirmwareFile))
             SelectedFirmwareFile = null;
+        ReloadFirmwareFileCommand.NotifyCanExecuteChanged();
+        ReloadFlashDriverCommand.NotifyCanExecuteChanged();
         ClearPreflightResult();
     }
 
@@ -832,11 +838,80 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
 
     /// <summary>重新读取固件源文件状态。已解析到内存的段不受源文件变化影响。</summary>
     [RelayCommand(CanExecute = nameof(CanEditSteps))]
-    private void RefreshFirmwareInventoryState() => RefreshFirmwareInventory();
+    private void RefreshFirmwareInventoryState()
+    {
+        RefreshFirmwareInventory();
+        ReloadFirmwareFileCommand.NotifyCanExecuteChanged();
+    }
 
     /// <summary>重新读取刷写驱动源文件状态。已加载到内存的数据不受源文件变化影响。</summary>
     [RelayCommand(CanExecute = nameof(CanEditSteps))]
-    private void RefreshFlashDriverInventoryState() => RefreshFlashDriverInventory();
+    private void RefreshFlashDriverInventoryState()
+    {
+        RefreshFlashDriverInventory();
+        ReloadFlashDriverCommand.NotifyCanExecuteChanged();
+    }
+
+    /// <summary>重新解析选中的固件源文件，并保留裸二进制已设置的目标地址。</summary>
+    [RelayCommand(CanExecute = nameof(CanReloadFirmwareFile))]
+    private void ReloadFirmwareFile()
+    {
+        if (SelectedFirmwareFile is not { } currentFile)
+            return;
+
+        try
+        {
+            var reloaded = FirmwareFileParser.ParseFile(currentFile.Path);
+            reloaded = PreserveRawBinaryAddress(currentFile, reloaded);
+            var index = CurrentProfile.FirmwareFiles.IndexOf(currentFile);
+            if (index < 0)
+                return;
+
+            CurrentProfile.FirmwareFiles[index] = reloaded;
+            SelectedFirmwareFile = reloaded;
+            Status = FlashStatus.Idle;
+            StatusMessage = $"已重新加载固件：{IOPath.GetFileName(reloaded.Path)}（{reloaded.Segments.Count} 个段）";
+            ClearPreflightResult();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to reload firmware file {Path}", currentFile.Path);
+            Status = FlashStatus.Failed;
+            StatusMessage = $"固件重新加载失败：{ex.Message}";
+        }
+    }
+
+    private bool CanReloadFirmwareFile()
+        => CanEditSteps()
+           && SelectedFirmwareFile is { } file
+           && File.Exists(file.Path);
+
+    /// <summary>重新解析当前刷写驱动，并保留裸二进制驱动已设置的 RAM 地址。</summary>
+    [RelayCommand(CanExecute = nameof(CanReloadFlashDriver))]
+    private void ReloadFlashDriver()
+    {
+        if (CurrentProfile.FlashDriver is not { } currentDriver)
+            return;
+
+        try
+        {
+            var driver = LoadFlashDriverSnapshot(currentDriver.Path, currentDriver);
+            ApplyFlashDriver(driver);
+            Status = FlashStatus.Idle;
+            StatusMessage = $"已重新加载刷写驱动：{IOPath.GetFileName(driver.Path)}（{driver.Data.Length} 字节，{driver.Segments.Count} 个段）";
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to reload flash driver {Path}", currentDriver.Path);
+            Status = FlashStatus.Failed;
+            StatusMessage = $"刷写驱动重新加载失败：{ex.Message}";
+        }
+    }
+
+    private bool CanReloadFlashDriver()
+        => CanEditSteps()
+           && CurrentProfile.FlashDriver is { } driver
+           && File.Exists(driver.Path);
 
     private PreflightResult EvaluatePreflight()
     {
@@ -1684,22 +1759,9 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
         if (path is null) return;
         try
         {
-            var bytes = File.ReadAllBytes(path);
-            // Issue 3: 解析 flash driver 文件为 Segments (HEX/S19 多地址段, raw binary 单段).
-            var parsedFile = ParseFlashDriverFile(path);
-            var segments = parsedFile.Segments;
-            CurrentProfile.FlashDriver = new FlashDriver(path, bytes)
-            {
-                Segments = segments,
-                SourceFingerprint = parsedFile.SourceFingerprint,
-            };
-            OnPropertyChanged(nameof(CurrentProfile));
-            OnPropertyChanged(nameof(FlashDriverSegments));
-            OnPropertyChanged(nameof(FlashDriverSegmentCount));
-            OnPropertyChanged(nameof(HasFlashDriver));
-            RefreshFlashDriverInventory();
-            ClearPreflightResult();
-            StatusMessage = $"已加载刷写驱动：{IOPath.GetFileName(path)}（{bytes.Length} 字节，{segments.Count} 个段）";
+            var driver = LoadFlashDriverSnapshot(path);
+            ApplyFlashDriver(driver);
+            StatusMessage = $"已加载刷写驱动：{IOPath.GetFileName(path)}（{driver.Data.Length} 字节，{driver.Segments.Count} 个段）";
         }
         catch (Exception ex)
         {
@@ -1721,7 +1783,82 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
         OnPropertyChanged(nameof(FlashDriverSegmentCount));
         OnPropertyChanged(nameof(HasFlashDriver));
         RefreshFlashDriverInventory();
+        ReloadFlashDriverCommand.NotifyCanExecuteChanged();
         ClearPreflightResult();
+    }
+
+    private void ApplyFlashDriver(FlashDriver driver)
+    {
+        CurrentProfile.FlashDriver = driver;
+        OnPropertyChanged(nameof(CurrentProfile));
+        OnPropertyChanged(nameof(FlashDriverSegments));
+        OnPropertyChanged(nameof(FlashDriverSegmentCount));
+        OnPropertyChanged(nameof(HasFlashDriver));
+        RefreshFlashDriverInventory();
+        ReloadFlashDriverCommand.NotifyCanExecuteChanged();
+        ClearPreflightResult();
+    }
+
+    private static FirmwareFile PreserveRawBinaryAddress(FirmwareFile previous, FirmwareFile reloaded)
+    {
+        if (previous.Format != FirmwareFormat.RawBinary
+            || reloaded.Format != FirmwareFormat.RawBinary
+            || previous.Segments.Count != 1
+            || reloaded.Segments.Count != 1)
+            return reloaded;
+
+        return reloaded with
+        {
+            Segments = new[]
+            {
+                PreserveRawBinarySegmentAddress(
+                    previous.Segments[0], reloaded.Segments[0], "固件"),
+            },
+        };
+    }
+
+    private static FlashDriver LoadFlashDriverSnapshot(string path, FlashDriver? previous = null)
+    {
+        var bytes = File.ReadAllBytes(path);
+        // Issue 3: 解析 flash driver 文件为 Segments (HEX/S19 多地址段, raw binary 单段).
+        var parsedFile = ParseFlashDriverFile(path);
+        var segments = parsedFile.Segments;
+        if (previous is not null
+            && parsedFile.Format == FirmwareFormat.RawBinary
+            && previous.Segments.Count == 1
+            && segments.Count == 1)
+        {
+            segments = new[]
+            {
+                PreserveRawBinarySegmentAddress(
+                    previous.Segments[0], segments[0], "刷写驱动"),
+            };
+        }
+
+        return new FlashDriver(path, bytes)
+        {
+            Segments = segments,
+            SourceFingerprint = parsedFile.SourceFingerprint,
+        };
+    }
+
+    private static Segment PreserveRawBinarySegmentAddress(
+        Segment previous,
+        Segment reloaded,
+        string sourceKind)
+    {
+        var length = (ulong)reloaded.Data.Length;
+        var maxStartAddress = length == 0
+            ? 0UL
+            : uint.MaxValue - length + 1UL;
+        if (length == 0 || previous.StartAddress > maxStartAddress)
+        {
+            throw new InvalidOperationException(
+                $"{sourceKind}重新加载后长度为 {reloaded.Data.Length:N0} 字节，" +
+                $"原起始地址 0x{previous.StartAddress:X8} 超出可用范围，已保留旧快照。");
+        }
+
+        return reloaded with { StartAddress = previous.StartAddress };
     }
 
     // ---- step add/remove (Phase 1.1) ----
