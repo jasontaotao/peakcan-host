@@ -8,6 +8,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 using PeakCan.HIL.Core;
 using PeakCan.HIL.Core.Uds.Database;
+using PeakCan.Host.Analysis.ChatTools;
 using PeakCan.Host.Analysis.Evidence;
 using PeakCan.Host.App.Services;
 using PeakCan.Host.App.Services.Trace;
@@ -29,6 +30,34 @@ namespace PeakCan.Host.App.Tests.Workspace;
 
 public sealed class EvidenceQueryTests
 {
+    [Theory]
+    [InlineData(1_000)]
+    [InlineData(100_000)]
+    [InlineData(1_000_000)]
+    public async Task FramePage_DoesNotCopyEveryFrame_OrEchoAnUnregisteredRevision(int count)
+    {
+        var trace = new TraceSessionRegistry(new TableauPalette(), NullLoggerFactory.Instance);
+        var source = new TraceSource("a", "A", "a.asc", new ScottPlot.Color(), new ScottPlot.LineStyle());
+        var service = Substitute.For<ITraceViewerService>();
+        var frames = Enumerable.Repeat(new ReplayFrame(1, 0x101, 1, [1], FrameFlags.None, false, 0x51), count).ToArray();
+        service.LoadedFrames.Returns(frames);
+        trace.ReplaceAll([(service, source)]);
+        var reader = new AppEvidenceQuery(trace);
+        var query = new EvidenceQuery(EvidenceKind.Frame, Offset: frames.Length - 1, MaxResults: 1);
+        await reader.QueryAsync(query, default);
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var page = await reader.QueryAsync(query, default);
+        var bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+        page.TotalCount.Should().Be(frames.Length);
+        page.HasMore.Should().BeFalse();
+        page.Items.Should().ContainSingle().Which.Source.Should().Be(new DataSourceKey("a", 0));
+        bytes.Should().BeLessThan(128 * 1024, "只需保存命中页，不能复制全部帧");
+
+        var stale = await reader.QueryAsync(query with { Source = new DataSourceKey("a", 99) }, default);
+        stale.TotalCount.Should().Be(0);
+    }
+
     [Fact]
     public void EvidenceQueryPaging_PagesAndClampsMaxResults()
     {
@@ -73,6 +102,27 @@ public sealed class EvidenceQueryTests
         page.Items.Should().ContainSingle(i => i.Label == "f1");
         page.TotalCount.Should().Be(1);
         page.HasMore.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task A_legacy_source_key_roundtrips_until_a_version_is_registered()
+    {
+        var trace = Substitute.For<ITraceSessionRegistry>();
+        trace.Sources.Returns([new TraceSource("legacy", "A", "a.asc", new ScottPlot.Color(), new ScottPlot.LineStyle())]);
+        trace.GetFrames("legacy").Returns([new ReplayFrame(1, 0x101, 1, [1], FrameFlags.None, false, 0x51)]);
+        using var registry = new DataSourceRegistry();
+        var reader = new AppEvidenceQuery(trace, registry);
+        var query = new EvidenceQuery(EvidenceKind.Frame);
+        var first = (await reader.QueryAsync(query, default)).Items.Single();
+        first.Source.Revision.Should().Be(0);
+        var scoped = query with { Source = first.Source };
+        (await reader.QueryAsync(scoped, default)).Items.Should().ContainSingle().Which.Should().Be(first);
+
+        registry.Publish("legacy", DataSourceKind.OfflineReadOnly, null, null, null, 0);
+        (await reader.QueryAsync(scoped, default)).Items.Should().BeEmpty();
+        var tool = new QueryEvidenceTool(reader, NullLogger<QueryEvidenceTool>.Instance);
+        var result = await tool.ExecuteAsync("""{"kind":"frame","source_id":"legacy","revision":0}""", default);
+        result.Should().Contain("\"hint\"");
     }
 
     [Fact]

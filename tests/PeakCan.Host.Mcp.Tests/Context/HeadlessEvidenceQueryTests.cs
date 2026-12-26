@@ -76,6 +76,24 @@ public sealed class HeadlessEvidenceQueryTests
     }
 
     [Fact]
+    public async Task One_Frame_Page_Does_Not_Materialize_The_Entire_Trace()
+    {
+        var (store, id) = await LoadAsync();
+        await using var _ = store;
+        var reader = new HeadlessEvidenceQuery(store);
+        var query = new EvidenceQuery(EvidenceKind.Frame, MaxResults: 1);
+        await reader.QueryAsync(query, default);
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var page = await reader.QueryAsync(query, default);
+        var bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+        page.Items.Should().ContainSingle();
+        page.TotalCount.Should().Be(store.GetFrames(id).Count);
+        page.HasMore.Should().BeTrue();
+        bytes.Should().BeLessThan(128 * 1024);
+    }
+
+    [Fact]
     public async Task Unmatched_Source_Revision_Returns_Empty_Page()
     {
         var (store, sourceId) = await LoadAsync();

@@ -99,6 +99,40 @@ public sealed class HilViewModelTrialTests
     }
 
     [Fact]
+    public async Task Trial_LostSingleBusSelection_DoesNotSilentlyUseAnotherPort()
+    {
+        var source = new ConnectedChannelsSource();
+        var first = Substitute.For<ICanChannel>();
+        var second = Substitute.For<ICanChannel>();
+        first.IsConnected.Returns(true);
+        second.IsConnected.Returns(true);
+        var a = new HilViewModel.ConnectedChannel(0x51, BaudRate.Can500kbps, false, "USB1", first);
+        source.Publish([a, new(0x52, BaudRate.Can125kbps, false, "USB2", second)]);
+        var trial = Substitute.For<ITrialRunService>();
+        var path = Path.GetTempFileName();
+        try
+        {
+            await File.WriteAllTextAsync(path, """{"channels":[{"name":"bus"}],"cases":[]}""");
+            using var vm = new HilViewModel(Substitute.For<IHilRunnerService>(), NullLogger<HilViewModel>.Instance,
+                Substitute.For<IFileDialogService>(), Substitute.For<IHilAnalysisService>(),
+                Substitute.For<IHilReportService>(), connectedChannelsSource: source, trialRunService: trial)
+                { SuitePath = path, SelectedMode = HilMode.Hardware, HardwareChannel = "USB2" };
+            source.Publish([a]);
+            vm.RefreshAvailableChannels();
+            Assert.Empty(vm.HardwareChannel);
+            Assert.False(vm.TrialRunEnvironmentCommand.CanExecute(null));
+            await vm.TrialRunEnvironmentCommand.ExecuteAsync(null);
+            await trial.DidNotReceiveWithAnyArgs().RunAsync(default!, default!, default);
+            vm.HardwareChannel = "USB1";
+            vm.RefreshAvailableChannels();
+            Assert.Equal("USB1", vm.HardwareChannel);
+            source.Publish([a with { Channel = Substitute.For<ICanChannel>() }]);
+            Assert.Empty(vm.HardwareChannel);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
     public async Task Trial_OneDeclaredBus_UsesSelectedPhysicalPort()
     {
         var source = new ConnectedChannelsSource();

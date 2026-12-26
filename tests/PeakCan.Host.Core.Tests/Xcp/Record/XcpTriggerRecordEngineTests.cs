@@ -70,10 +70,14 @@ public sealed class XcpTriggerRecordEngineTests
         }
     }
 
-    [Fact]
-    public async Task Close_drains_samples_queued_while_the_previous_batch_is_being_written()
+    [Theory]
+    [InlineData("stop")]
+    [InlineData("deadline")]
+    [InlineData("sample")]
+    public async Task Close_drains_samples_queued_while_the_previous_batch_is_being_written(string end)
     {
         var dir = TempDir();
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
         var writing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var writer = new CapturingWriter
@@ -89,20 +93,35 @@ public sealed class XcpTriggerRecordEngineTests
             Directory = dir,
             PreTriggerSeconds = 1,
             PostTriggerSeconds = 2,
-            EstimatedRatePerSecond = 10,
+            EstimatedRatePerSecond = 1,
+            TimeProvider = clock,
             Channels = [Rpm],
             WriterFactory = (_, _) => writer
         });
         try
         {
-            var trigger = DateTimeOffset.UtcNow;
+            var trigger = clock.GetUtcNow();
             Assert.True(await engine.TriggerAsync(trigger));
             engine.OnValues(new XcpDaqSample(Entry("Rpm"), 1, trigger.AddMilliseconds(10)));
             await writing.Task.WaitAsync(TimeSpan.FromSeconds(5));
             // 第一批已离开队列，第二条必须在关窗前进入队列。
             engine.OnValues(new XcpDaqSample(Entry("Rpm"), 2, trigger.AddMilliseconds(20)));
-            var closing = engine.CloseCaptureAsync();
-            engine.OnValues(new XcpDaqSample(Entry("Rpm"), 3, trigger.AddMilliseconds(30)));
+            var closing = engine.WaitCaptureAsync();
+            if (end == "deadline")
+            {
+                clock.Advance(TimeSpan.FromMinutes(2));
+            }
+            else if (end == "sample")
+            {
+                // 窗外样本不能挤掉仍在排队的窗内样本。
+                for (var i = 2; i <= 4; i++)
+                    engine.OnValues(new XcpDaqSample(Entry("Rpm"), 3, trigger.AddSeconds(i)));
+            }
+            else
+            {
+                closing = engine.CloseCaptureAsync();
+                engine.OnValues(new XcpDaqSample(Entry("Rpm"), 3, trigger.AddMilliseconds(30)));
+            }
             resume.TrySetResult();
             await closing.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.Collection(writer.Records, first => Assert.Equal(1d, first.Value), second => Assert.Equal(2d, second.Value));
@@ -114,6 +133,32 @@ public sealed class XcpTriggerRecordEngineTests
             resume.TrySetResult();
             Directory.Delete(dir, recursive: true);
         }
+    }
+
+    [Fact]
+    public async Task Dispose_failure_completes_the_capture_once_and_allows_retry()
+    {
+        var dir = TempDir();
+        try
+        {
+            var writer = new CapturingWriter { DisposeError = new IOException("disk") };
+            await using var engine = new XcpTriggerRecordEngine(new XcpTriggerRecordOptions
+            {
+                Directory = dir, Channels = [Rpm], WriterFactory = (_, _) => writer
+            });
+            Assert.True(await engine.TriggerAsync(DateTimeOffset.UtcNow));
+            await engine.CloseCaptureAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.False(engine.IsCapturing);
+            Assert.Same(writer.DisposeError, engine.LastError);
+            Assert.Equal(1, engine.CaptureCount);
+            Assert.Equal(1, writer.DisposeCount);
+            writer = new CapturingWriter();
+            Assert.True(await engine.TriggerAsync(DateTimeOffset.UtcNow));
+            await engine.CloseCaptureAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(writer.Finalized);
+            Assert.Equal(2, engine.CaptureCount);
+        }
+        finally { Directory.Delete(dir, recursive: true); }
     }
 
     [Fact]
@@ -187,6 +232,45 @@ public sealed class XcpTriggerRecordEngineTests
         {
             Directory.Delete(dir, recursive: true);
         }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Delayed_trigger_or_sample_respects_both_window_boundaries(bool endAlreadyInRing)
+    {
+        var dir = TempDir();
+        try
+        {
+            var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
+            var writer = new CapturingWriter();
+            await using var engine = new XcpTriggerRecordEngine(new XcpTriggerRecordOptions
+            {
+                Directory = dir, PreTriggerSeconds = 1, PostTriggerSeconds = 1,
+                TimeProvider = clock, Channels = [Rpm], WriterFactory = (_, _) => writer
+            });
+            var trigger = clock.GetUtcNow();
+            void Send(double seconds) => engine.OnValues(new XcpDaqSample(Entry("Rpm"), 1, trigger.AddSeconds(seconds)));
+
+            Send(-1);
+            if (endAlreadyInRing)
+            {
+                Send(0.5);
+                Send(1);
+                clock.Advance(TimeSpan.FromSeconds(1));
+            }
+            Assert.True(await engine.TriggerAsync(trigger));
+            if (!endAlreadyInRing)
+            {
+                Send(-2);
+                Send(0.5);
+                Send(1);
+            }
+            await engine.WaitCaptureAsync().WaitAsync(TimeSpan.FromSeconds(3));
+            double[] expected = [0.0, 1.5];
+            Assert.Equal(expected, writer.Records.Select(r => r.TimeSeconds));
+        }
+        finally { Directory.Delete(dir, recursive: true); }
     }
 
     [Fact]
@@ -536,5 +620,12 @@ internal sealed class CapturingWriter : IMdfRecordWriter
         return Task.CompletedTask;
     }
 
-    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    internal Exception? DisposeError { get; init; }
+    internal int DisposeCount { get; private set; }
+
+    public ValueTask DisposeAsync()
+    {
+        DisposeCount++;
+        return DisposeError is null ? ValueTask.CompletedTask : ValueTask.FromException(DisposeError);
+    }
 }

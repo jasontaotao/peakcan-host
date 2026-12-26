@@ -71,8 +71,14 @@ internal sealed record HilTraceTarget(string Directory, HilCaseLog Log, HilRevie
 
     internal long AnchorUs => checked((long)HilCaseLog.ElapsedMicroseconds(Frame.Microseconds, Log.OriginUs));
 
+    // 故障帧来自接收端。比较和回跳应按同一帧类型取样，避免同 ID 的经典帧混入 FD 曲线。
+    internal bool MatchesSignal(ReplayFrame frame, ushort channel) =>
+        frame.IsTransmit != true && frame.Channel == channel && frame.Id == Frame.Id &&
+        frame.IsExtended == Frame.Extended && (frame.Flags & (FrameFlags.Rtr | FrameFlags.ErrFrame)) == 0 &&
+        Enum.TryParse<FrameFlags>(Frame.Flags, out var flags) && (flags & FrameFlags.Fd) == (frame.Flags & FrameFlags.Fd);
+
     internal bool Matches(ReplayFrame frame, ushort channel) =>
-        frame.Channel == channel && frame.Id == Frame.Id && frame.IsExtended == Frame.Extended &&
+        frame.IsTransmit != true && frame.Channel == channel && frame.Id == Frame.Id && frame.IsExtended == Frame.Extended &&
         Math.Round(frame.Timestamp * 1_000_000) == AnchorUs && frame.Flags.ToString() == Frame.Flags &&
         BitConverter.ToString(frame.Data).Replace('-', ' ') == Frame.Hex;
 
@@ -96,8 +102,7 @@ internal sealed record HilTraceTarget(string Directory, HilCaseLog Log, HilRevie
             // 波形采样来自已核验的 ASC。取保持值的源帧，拒绝同一微秒内的多条候选。
             if (SampleUs is not null)
             {
-                if (frame.Channel != channel || frame.Id != Frame.Id || frame.IsExtended != Frame.Extended ||
-                    (frame.Flags & (FrameFlags.Rtr | FrameFlags.ErrFrame)) != 0) continue;
+                if (!MatchesSignal(frame, channel)) continue;
             }
             else if (!Matches(frame, channel)) continue;
             if (index >= 0) throw new InvalidDataException("同一微秒有多条匹配报文，无法唯一定位。");

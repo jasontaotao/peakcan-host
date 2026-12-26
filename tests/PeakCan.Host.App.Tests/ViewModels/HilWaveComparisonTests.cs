@@ -181,6 +181,30 @@ public sealed class HilWaveComparisonTests : IDisposable
     }
 
     [Fact]
+    public async Task Duplicate_receive_boundary_is_not_a_verified_step_anchor()
+    {
+        using var host = OpenReview(passed: Passed + "\n0.018000 07 200x 2 140A fd", timings: Timings);
+        var vm = await CompareAsync(host);
+        vm.CanAlignStep.Should().BeFalse();
+        vm.Chart!.Result.BaselineShiftUs.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Classic_and_FD_frames_with_the_same_ID_do_not_share_a_waveform()
+    {
+        using var viewer = HilTraceNavigationTests.Viewer(_registry, _dbc, Path.Combine(_folder.FullName, "lib.tmtrace"));
+        // 同一微秒还有同 ID 的经典帧和发送帧，回跳只能命中参与比较的 FD 接收帧。
+        using var host = OpenReview(passed: Passed + "\n0.012000 07 100x 2 FF0A",
+            failed: Failed + "\n0.011000 02 100x 2 000A\n0.011000 02 100x Tx d 2 010A fd", present: () => viewer);
+        var vm = await CompareAsync(host);
+        vm.Chart!.Result.MaxDelta.Should().Be(12);
+        vm.Chart.Result.Passed.Points.Should().HaveCount(3);
+        vm.FocusDifferenceCommand.Execute(0);
+        await vm.LocateSampleCommand.ExecuteAsync("failed");
+        viewer.RawFrameRows[viewer.SelectedRawFrameIndex].DataHex.Should().Be("1F 0A");
+    }
+
+    [Fact]
     public async Task Ambiguous_or_changed_signal_sources_never_open_an_arbitrary_sample()
     {
         using var host = OpenReview(failed: Failed + "\n0.011000 02 100x 2 1F0B fd");

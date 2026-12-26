@@ -40,14 +40,16 @@ public sealed class AppEvidenceQuery : IEvidenceQuery
         ArgumentNullException.ThrowIfNull(query);
         ct.ThrowIfCancellationRequested();
 
-        if (query.Source is { } key && _dataSources is not null && !_dataSources.IsCurrent(key))
+        // 未登记的旧来源可以用查询返回的版本 0 回查。只要已登记，就必须严格匹配。
+        if (query.Source is { } key && _dataSources is not null && !_dataSources.IsCurrent(key) &&
+            (key.Revision != 0 || EvidenceSourceVersion.Resolve(_dataSources, key.SourceId) != 0))
         {
             return Task.FromResult(
-                new EvidenceQueryPage(Array.Empty<EvidenceSummary>(), 0, false));
+                new EvidenceQueryPage([], 0, false) { SourceExpired = true });
         }
 
         if (query.Kind == EvidenceKind.Frame)
-            return Task.FromResult(QueryFramePage(query, ct));
+            return Task.FromResult(EvidenceQueryPaging.PageFrames(FrameSources(query, ct), query, ct));
 
         var items = Collect(query, ct);
         return Task.FromResult(EvidenceQueryPaging.Page(items, query));
@@ -69,30 +71,9 @@ public sealed class AppEvidenceQuery : IEvidenceQuery
         return items;
     }
 
-    private EvidenceQueryPage QueryFramePage(EvidenceQuery query, CancellationToken ct)
+    private IEnumerable<(DataSourceKey, IReadOnlyList<ReplayFrame>)> FrameSources(
+        EvidenceQuery query, CancellationToken ct)
     {
-        var offset = Math.Max(0, query.Offset);
-        var take = EvidenceQueryPaging.MaxResultsFor(query.MaxResults);
-        var items = new List<EvidenceSummary>();
-        var total = 0;
-
-        // 保持 Trace、Replay 的顺序。遍历所有匹配帧以统计总数，只为当前页构造摘要和标签。
-        void Append(DataSourceKey key, IEnumerable<ReplayFrame> frames)
-        {
-            foreach (var frame in frames)
-            {
-                ct.ThrowIfCancellationRequested();
-                if (query.ChannelHandle is { } channel && frame.Channel != channel) continue;
-                var timestamp = (ulong)Math.Max(0, Math.Round(frame.Timestamp * 1_000_000d));
-                if (query.FromMicroseconds is { } from && timestamp < from) continue;
-                if (query.ToMicroseconds is { } to && timestamp > to) continue;
-                total++;
-                if (total <= offset || items.Count >= take) continue;
-                items.Add(new EvidenceSummary(
-                    EvidenceKind.Frame, key, frame.Channel, timestamp, $"0x{frame.Id:X}", null));
-            }
-        }
-
         if (_trace is not null)
         {
             foreach (var source in _trace.Sources)
@@ -100,21 +81,18 @@ public sealed class AppEvidenceQuery : IEvidenceQuery
                 ct.ThrowIfCancellationRequested();
                 if (query.Source is { } requested && requested.SourceId != source.SourceId) continue;
 
-                var revision = query.Source?.Revision ?? EvidenceSourceVersion.Resolve(_dataSources, source.SourceId);
+                var revision = EvidenceSourceVersion.Resolve(_dataSources, source.SourceId);
                 var key = new DataSourceKey(source.SourceId, revision);
-                var frames = _trace.GetFrames(source.SourceId);
+                // 加载时整表替换，固定本次只读引用即可。只提供快照的来源仍走 GetFrames。
+                var frames = _trace.GetService(source.SourceId)?.LoadedFrames;
+                if (frames is not { Count: > 0 }) frames = _trace.GetFrames(source.SourceId);
                 if (revision != 0 && _dataSources is not null && !_dataSources.IsCurrent(key)) continue;
-                Append(key, frames);
+                yield return (key, frames);
             }
         }
 
         if (_replay is not null)
-        {
-            var key = new DataSourceKey("replay", _replay.CurrentSourceRevision);
-            if (query.Source is null || query.Source == key) Append(key, _replay.Frames);
-        }
-
-        return new EvidenceQueryPage(items, total, (long)offset + items.Count < total);
+            yield return (new DataSourceKey("replay", _replay.CurrentSourceRevision), _replay.Frames);
     }
 
     private void CollectSignals(List<EvidenceSummary> items, CancellationToken ct)

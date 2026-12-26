@@ -20,6 +20,7 @@ public sealed partial class DidPanelViewModel : ObservableObject, IUdsPanel
     private ObservableCollection<UdsLogLine>? _log;
 
     public ObservableCollection<DidRow> Dids { get; } = new();
+    internal event Action? DirectoryRefreshed;
 
     [ObservableProperty] private DidRow? _selectedDid;
     [ObservableProperty] private string  _writeValue = "";
@@ -85,6 +86,7 @@ public sealed partial class DidPanelViewModel : ObservableObject, IUdsPanel
         foreach (var d in _didDb.All)
             Dids.Add(BuildRow(d));
         SelectedDid = Dids.FirstOrDefault(d => d.Id == previousId) ?? Dids.FirstOrDefault();
+        DirectoryRefreshed?.Invoke();
     }
 
     public void AttachLog(ObservableCollection<UdsLogLine> log)

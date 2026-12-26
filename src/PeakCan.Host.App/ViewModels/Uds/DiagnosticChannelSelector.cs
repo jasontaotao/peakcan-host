@@ -56,7 +56,8 @@ public sealed partial class DiagnosticChannelSelector : ObservableObject, IDispo
         if (Options.Count == 1)
         {
             Candidate = Options[0];
-            if (wasEmpty) Apply();
+            // 仅首次单通道连接可自动绑定。曾断开或更换设备后，即使句柄相同也须重新确认。
+            if (wasEmpty && _epoch == 0) Apply();
         }
     }
 

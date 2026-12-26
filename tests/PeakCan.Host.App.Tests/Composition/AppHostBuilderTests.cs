@@ -548,6 +548,25 @@ public class AppHostBuilderTests
     }
 
     [Fact]
+    public void DiagnosticRoute_AfterDisconnect_RequiresConfirmationForTheNextSingleDevice()
+    {
+        using var host = new AppHostBuilder().Build();
+        var selector = host.Services.GetRequiredService<DiagnosticChannelSelector>();
+        var route = host.Services.GetRequiredService<DiagnosticChannelRoute>();
+        var channels = host.Services.GetRequiredService<IConnectedChannelsSource>();
+        channels.Publish([new(0x51, PeakCan.HIL.Core.BaudRate.Can1Mbps, false, "A")]);
+        selector.IsReady.Should().BeTrue();
+        channels.Publish([]);
+        channels.Publish([new(0x52, PeakCan.HIL.Core.BaudRate.Can1Mbps, false, "B")]);
+
+        selector.IsReady.Should().BeFalse();
+        route.Current.Should().BeNull();
+        selector.ApplyCommand.CanExecute(null).Should().BeTrue();
+        selector.ApplyCommand.Execute(null);
+        route.Capture().Channel.Handle.Should().Be(0x52);
+    }
+
+    [Fact]
     public void DiagnosticRoute_SingleChannelBindsAutomatically_FlashBindingExpiresAfterReconnect()
     {
         using var host = new AppHostBuilder().Build();

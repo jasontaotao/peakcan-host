@@ -103,7 +103,7 @@ public sealed partial class UdsViewModel : ObservableObject
                 if (e.PropertyName == nameof(DiagnosticChannelSelector.IsReady))
                     OnPropertyChanged(nameof(CanUseChannel));
             };
-            channelSelector.TargetChanged += OnChannelChanged;
+            channelSelector.TargetChanged += OnAddressingChanged;
         }
 
         // 4b：ODX 有两个入口（本类 / uds.logAnalysis），二者写同一个单例。
@@ -172,23 +172,16 @@ public sealed partial class UdsViewModel : ObservableObject
     /// <summary>会话切换成功：只让在途 DTC 结果作废，已显示的列表保留（spec 3.5）。</summary>
     private void OnSessionChanged() => Dtc.InvalidateForSessionChange();
 
-    private void OnChannelChanged()
-    {
-        OnAddressingChanged();
-        // 同 ID 不代表同一台 ECU，清除旧通道的读取值、待写入内容和例程结果。
-        Did.RefreshFromDatabase();
-        Did.WriteValue = "";
-        Routine.RefreshFromDatabase();
-    }
-
     /// <summary>
-    /// 诊断 CAN ID 变更：Core 已复位会话/安全状态（<c>TryApplyTransportConfig</c>），
-    /// App 层必须同步——旧地址的 DTC 列表与「已解锁」徽章都不再可信（spec 3.5/3.7）。
+    /// 切换诊断通道或寻址都可能切换 ECU。清除旧目标的显示状态和待写内容。
     /// </summary>
     private void OnAddressingChanged()
     {
         Dtc.InvalidateForConnectionChange();
         Session.ResetForConnectionChange();
+        Did.RefreshFromDatabase();
+        Did.WriteValue = "";
+        Routine.RefreshFromDatabase();
     }
 
     /// <summary>

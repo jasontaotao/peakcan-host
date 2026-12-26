@@ -58,11 +58,12 @@ internal sealed class HilWaveReader(DbcService dbc, ReplayOptions limits)
             using var reader = new StreamReader(file);
             var points = new List<HilSample>();
             // 只存待核对的边界，避免为整份 ASC 建时间戳索引。边界帧可以是该总线的其他 ID。
-            var missing = new HashSet<long>();
+            // 多个步骤可以共用同一帧。同一端口有多帧落在该微秒时无法唯一核验边界。
+            var boundaries = new Dictionary<long, int>();
             foreach (var step in target.Steps)
             {
-                missing.Add(step.StartUs);
-                missing.Add(step.EndUs);
+                boundaries.TryAdd(step.StartUs, 0);
+                boundaries.TryAdd(step.EndUs, 0);
             }
             var anchors = 0;
             var ordered = true;
@@ -70,12 +71,12 @@ internal sealed class HilWaveReader(DbcService dbc, ReplayOptions limits)
             while (await reader.ReadLineAsync(ct).ConfigureAwait(false) is { } line)
             {
                 ct.ThrowIfCancellationRequested();
-                if (!AscFormat.TryParseDataLine(line, out var frame, out _) || frame.Channel != channel) continue;
+                if (!AscFormat.TryParseDataLine(line, out var frame, out _) ||
+                    frame.Channel != channel || frame.IsTransmit == true) continue;
                 var us = checked((long)Math.Round(frame.Timestamp * 1_000_000));
-                if (missing.Count > 0) missing.Remove(us);
-                if (frame.Id != target.Frame.Id || frame.IsExtended != target.Frame.Extended) continue;
+                if (boundaries.TryGetValue(us, out var count)) boundaries[us] = count + 1;
+                if (!target.MatchesSignal(frame, channel)) continue;
                 if (isFailure && target.Matches(frame, channel)) anchors++;
-                if ((frame.Flags & (FrameFlags.ErrFrame | FrameFlags.Rtr)) != 0) continue;
                 var value = Decode(message, signal, frame.Flags, frame.Data);
                 if (points.Count > 0 && points[^1].Us > us) ordered = false;
                 points.Add(new(us, value));
@@ -88,7 +89,7 @@ internal sealed class HilWaveReader(DbcService dbc, ReplayOptions limits)
                 throw new InvalidDataException("所选时刻存在冲突或无有效值。");
             return series with
             {
-                Steps = target.Steps.Where(s => !missing.Contains(s.StartUs) && !missing.Contains(s.EndUs)).ToArray()
+                Steps = target.Steps.Where(s => boundaries[s.StartUs] == 1 && boundaries[s.EndUs] == 1).ToArray()
             };
         }
         catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException)

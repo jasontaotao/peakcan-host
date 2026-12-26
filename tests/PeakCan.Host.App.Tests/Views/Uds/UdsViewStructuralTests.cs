@@ -96,6 +96,10 @@ public sealed class UdsViewStructuralTests
                 did.ReadDidCommand.CanExecute(null).Should().BeFalse();
                 did.WriteDidCommand.CanExecute(null).Should().BeFalse();
                 // 刷新会重建目录，若筛选后依然为空，不得把隐藏的首行当作请求目标。
+                did.RefreshFromDatabase();
+                Pump();
+                did.SelectedDid.Should().BeNull("通道切换也会触发目录刷新");
+                did.ReadDidCommand.CanExecute(null).Should().BeFalse();
                 uds.OdxImport.RaiseImportCompletedForTest();
                 Pump();
                 grid.SelectedIndex.Should().Be(-1);

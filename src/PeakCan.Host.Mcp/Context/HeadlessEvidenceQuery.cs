@@ -1,6 +1,5 @@
 using PeakCan.Host.Analysis.Evidence;
 using PeakCan.Host.Core.DataSources;
-using PeakCan.Host.Core.Evidence;
 using PeakCan.Host.Mcp.Session;
 
 namespace PeakCan.Host.Mcp.Context;
@@ -24,39 +23,8 @@ public sealed class HeadlessEvidenceQuery : IEvidenceQuery
         ArgumentNullException.ThrowIfNull(query);
         ct.ThrowIfCancellationRequested();
 
-        var items = query.Kind == EvidenceKind.Frame
-            ? CollectFrames(query, ct)
-            : new List<EvidenceSummary>();
-
-        return Task.FromResult(EvidenceQueryPaging.Page(items, query));
-    }
-
-    private List<EvidenceSummary> CollectFrames(EvidenceQuery query, CancellationToken ct)
-    {
-        var items = new List<EvidenceSummary>();
-        foreach (var entry in _store.Entries)
-        {
-            if (query.Source is { } source
-                && !string.Equals(source.SourceId, entry.SourceId, StringComparison.Ordinal))
-            {
-                continue;
-            }
-
-            var key = new DataSourceKey(entry.SourceId, 0);
-            foreach (var frame in _store.GetFrames(entry.SourceId))
-            {
-                ct.ThrowIfCancellationRequested();
-                var timestamp = (ulong)Math.Max(0, Math.Round(frame.Timestamp * 1_000_000d));
-                items.Add(new EvidenceSummary(
-                    EvidenceKind.Frame,
-                    key,
-                    frame.Channel,
-                    timestamp,
-                    $"0x{frame.Id:X}",
-                    null));
-            }
-        }
-
-        return items;
+        // Entries 还会遍历全部帧统计通道，这里只需要来源 ID。
+        var sources = _store.SourceIds.Select(id => (new DataSourceKey(id, 0), _store.GetFrames(id)));
+        return Task.FromResult(EvidenceQueryPaging.PageFrames(sources, query, ct));
     }
 }

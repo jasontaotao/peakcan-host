@@ -16,7 +16,11 @@ public sealed record EvidenceQuery(
 public sealed record EvidenceQueryPage(
     IReadOnlyList<EvidenceSummary> Items,
     int TotalCount,
-    bool HasMore);
+    bool HasMore)
+{
+    /// <summary>区分来源版本已失效和有效来源内没有匹配记录。</summary>
+    public bool SourceExpired { get; init; }
+}
 
 public interface IEvidenceQuery
 {

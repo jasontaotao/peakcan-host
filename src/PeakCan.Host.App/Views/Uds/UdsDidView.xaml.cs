@@ -8,35 +8,33 @@ namespace PeakCan.Host.App.Views.Uds;
 /// <summary>目录筛选只影响当前视图，原始列表和已读数据保留在诊断会话中。</summary>
 public partial class UdsDidView : UserControl
 {
-    private OdxImportViewModel? _import;
+    private DidPanelViewModel? _panel;
 
     public UdsDidView()
     {
         InitializeComponent();
-        Loaded += (_, _) => AttachImport();
-        DataContextChanged += (_, _) => { if (IsLoaded) AttachImport(); };
+        Loaded += (_, _) => AttachPanel();
+        DataContextChanged += (_, _) => { if (IsLoaded) AttachPanel(); };
         Unloaded += (_, _) =>
         {
-            DetachImport();
+            DetachPanel();
             DidGrid.Items.Filter = null;
         };
     }
 
-    private void AttachImport()
+    private void AttachPanel()
     {
-        DetachImport();
-        _import = (DataContext as UdsViewModel)?.OdxImport;
-        if (_import is not null) _import.ImportCompleted += OnImportCompleted;
+        DetachPanel();
+        _panel = (DataContext as UdsViewModel)?.Did;
+        if (_panel is not null) _panel.DirectoryRefreshed += ApplyFilter;
         ApplyFilter();
     }
 
-    private void DetachImport()
+    private void DetachPanel()
     {
-        if (_import is not null) _import.ImportCompleted -= OnImportCompleted;
-        _import = null;
+        if (_panel is not null) _panel.DirectoryRefreshed -= ApplyFilter;
+        _panel = null;
     }
-
-    private void OnImportCompleted(object? sender, EventArgs e) => ApplyFilter();
 
     private void OnFilterChanged(object sender, RoutedEventArgs e)
     {
@@ -54,7 +52,7 @@ public partial class UdsDidView : UserControl
              row.Name.Contains(query, StringComparison.OrdinalIgnoreCase) ||
              row.Description.Contains(query, StringComparison.OrdinalIgnoreCase));
 
-        // 重新导入时 VM 默认选中首行。空表原本就没有选中项，WPF 不会再回写 null。
+        // 导入或换目标后会重建目录。空表原本就没有选中项，WPF 不会再回写 null。
         if (DidGrid.Items.Count == 0)
         {
             if (DataContext is UdsViewModel uds && ReferenceEquals(DidGrid.ItemsSource, uds.Did.Dids))

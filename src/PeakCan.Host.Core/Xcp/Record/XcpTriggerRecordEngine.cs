@@ -73,6 +73,7 @@ public sealed class XcpTriggerRecordEngine : IXcpAcquisitionSink, IAsyncDisposab
     private int _postSeconds;
 
     private bool _capturing;
+    private DateTimeOffset _windowStart;
     private DateTimeOffset _windowEnd;
     private bool _closeRequested;
     private TaskCompletionSource _captureCompletion = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -172,7 +173,7 @@ public sealed class XcpTriggerRecordEngine : IXcpAcquisitionSink, IAsyncDisposab
     {
         if (gap is null)
             return;
-        Append(new TriggerItem(null, DateTimeOffset.UtcNow, gap));
+        Append(new TriggerItem(null, _timeProvider.GetUtcNow(), gap));
     }
 
     private void Append(TriggerItem item)
@@ -180,8 +181,12 @@ public sealed class XcpTriggerRecordEngine : IXcpAcquisitionSink, IAsyncDisposab
         lock (_lock)
         {
             PushBounded(_ring, item, ref _ringDropped, _ringCapacity);
-            if (_capturing && !_closeRequested)
-                PushBounded(_postQueue, item, ref _postDropped, _postCapacity); // T8 评审 P2-2：post 容量独立，post>pre 不丢窗内样本
+            if (!_capturing || _closeRequested || item.Timestamp < _windowStart) return;
+            // 在入队端关窗，避免后续窗外数据挤掉写盘线程尚未取走的样本。
+            if (item.Timestamp >= _windowEnd)
+                _closeRequested = true;
+            else
+                PushBounded(_postQueue, item, ref _postDropped, _postCapacity);
         }
     }
 
@@ -207,6 +212,7 @@ public sealed class XcpTriggerRecordEngine : IXcpAcquisitionSink, IAsyncDisposab
             throw new ArgumentException("通道数超写子集上限 64", nameof(triggerAtUtc));
 
         List<TriggerItem> ringSnapshot;
+        DateTimeOffset fileStart;
         lock (_lock)
         {
             if (_capturing)
@@ -214,27 +220,29 @@ public sealed class XcpTriggerRecordEngine : IXcpAcquisitionSink, IAsyncDisposab
                 Interlocked.Increment(ref _rejectedTriggers);
                 return false;
             }
-            ringSnapshot = [.. _ring];
-            _capturing = true;
+            fileStart = triggerAtUtc.AddSeconds(-_preSeconds);
+            _windowStart = fileStart;
+            _windowEnd = triggerAtUtc.AddSeconds(_postSeconds);
             _closeRequested = false;
+            // 触发通知可能晚到。若环里已有窗口终点，写完快照即可收尾。
+            ringSnapshot = new List<TriggerItem>(_ring.Count);
+            foreach (var item in _ring)
+            {
+                if (item.Timestamp >= _windowEnd) _closeRequested = true;
+                else if (item.Timestamp >= fileStart) ringSnapshot.Add(item);
+            }
+            _capturing = true;
             _captureCompletion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         }
 
-        var fileStart = triggerAtUtc.AddSeconds(-_preSeconds);
-        _windowEnd = triggerAtUtc.AddSeconds(_postSeconds);
-        // T8 评审 P2-3：环快照按时间裁剪到 [fileStart, 触发]——实际条率低于估计时
-        // 环内装的是远超 N 秒的数据，按条数落盘会出现过期样本与负相对时间。
-        ringSnapshot = [.. ringSnapshot.Where(item => item.Timestamp >= fileStart)];
-
-        var channelIndexByName = new Dictionary<string, int>(StringComparer.Ordinal);
-        for (var i = 0; i < channels.Count; i++)
-            channelIndexByName.TryAdd(channels[i].Name, i);
-
-        // T8 评审 P1-3：writer 创建/目录准备纳入 try——失败路径必须复位 _capturing
-        // 并完成 TCS，否则引擎永久锁死（后续触发全拒 + 采集 Stop 无限等待）。
         IMdfRecordWriter? writer = null;
+        Dictionary<string, int> channelIndexByName;
         try
         {
+            channelIndexByName = new Dictionary<string, int>(StringComparer.Ordinal);
+            for (var i = 0; i < channels.Count; i++)
+                channelIndexByName.TryAdd(channels[i].Name, i);
+
             System.IO.Directory.CreateDirectory(_options.Directory);
             var name = $"xcp_trigger_{triggerAtUtc.ToLocalTime().ToString("yyyyMMdd_HHmmss_fff", CultureInfo.InvariantCulture)}.mf4";
             _captureFilePath = System.IO.Path.Combine(_options.Directory, name);
@@ -252,41 +260,17 @@ public sealed class XcpTriggerRecordEngine : IXcpAcquisitionSink, IAsyncDisposab
                     System.Text.Encoding.UTF8.GetBytes(ContractSnapshotCodec.Encode(snap)), ct).ConfigureAwait(false);
             }
 
-            // 环快照先行（时间升序 = 到达序），后续流由捕获任务续写。
+            // 先按到达顺序写环快照，后续流由捕获任务续写。
             foreach (var item in ringSnapshot)
                 await WriteItemAsync(writer, channelIndexByName, channels.Count, item, fileStart).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
-            if (writer is not null)
-            {
-                try
-                {
-                    await writer.DisposeAsync().ConfigureAwait(false);
-                }
-                catch
-                {
-                    // 故障路径收尾异常不再外抛（LastError 已承载首个故障）。
-                }
-            }
-            _faulted = true;
-            _lastError = ex;
-            Interlocked.Increment(ref _captures);
-            lock (_lock)
-            {
-                _capturing = false;
-                _postQueue.Clear();
-            }
-            _captureCompletion.TrySetResult();
+            await FinishCaptureAsync(writer, ex).ConfigureAwait(false);
             return true;
         }
 
-        var captureTask = Task.Run(() => CaptureLoopAsync(writer, channelIndexByName, channels.Count, fileStart), CancellationToken.None);
-        _ = captureTask.ContinueWith(
-            t => _captureCompletion.TrySetResult(),
-            CancellationToken.None,
-            TaskContinuationOptions.ExecuteSynchronously,
-            TaskScheduler.Default);
+        _ = Task.Run(() => CaptureLoopAsync(writer, channelIndexByName, channels.Count, fileStart), CancellationToken.None);
         return true;
     }
 
@@ -322,60 +306,34 @@ public sealed class XcpTriggerRecordEngine : IXcpAcquisitionSink, IAsyncDisposab
     private async Task CaptureLoopAsync(IMdfRecordWriter writer, Dictionary<string, int> channelIndexByName,
         int channelCount, DateTimeOffset fileStart)
     {
+        Exception? error = null;
         try
         {
-            var closing = false;
             while (true)
             {
+                var expired = _timeProvider.GetUtcNow() - _windowEnd >= TimeSpan.FromSeconds(CaptureGraceSeconds);
                 TriggerItem[] batch;
                 lock (_lock)
                 {
+                    // 主动停止、收到窗外样本、宽限期结束都先停止入队，再排空已有数据。
+                    if (expired) _closeRequested = true;
+                    if (_closeRequested && _postQueue.Count == 0) break;
                     batch = [.. _postQueue];
                     _postQueue.Clear();
                 }
 
+                if (batch.Length == 0)
+                    await Task.Delay(10).ConfigureAwait(false);
                 foreach (var item in batch)
-                {
-                    if (!closing && item.Timestamp >= _windowEnd)
-                    {
-                        closing = true;
-                        break;
-                    }
                     await WriteItemAsync(writer, channelIndexByName, channelCount, item, fileStart).ConfigureAwait(false);
-                }
-
-                if (closing)
-                    break;
-                lock (_lock)
-                {
-                    if (_closeRequested)
-                    {
-                        // 写盘期间可能又有样本入队。关窗后不再追加，排空已接收的样本再结束。
-                        if (_postQueue.Count == 0) break;
-                        continue;
-                    }
-                }
-                if (_timeProvider.GetUtcNow() >= _windowEnd.AddSeconds(CaptureGraceSeconds))
-                    break;
-                await Task.Delay(10).ConfigureAwait(false);
             }
-
             await writer.FinalizeAsync().ConfigureAwait(false);
-            Interlocked.Increment(ref _captures);
         }
         catch (Exception ex)
         {
-            await FaultAsync(writer, ex).ConfigureAwait(false);
+            error = ex;
         }
-        finally
-        {
-            await writer.DisposeAsync().ConfigureAwait(false);
-            lock (_lock)
-            {
-                _capturing = false;
-                _postQueue.Clear();
-            }
-        }
+        await FinishCaptureAsync(writer, error).ConfigureAwait(false);
     }
 
     private async Task WriteItemAsync(IMdfRecordWriter writer, Dictionary<string, int> channelIndexByName,
@@ -407,25 +365,27 @@ public sealed class XcpTriggerRecordEngine : IXcpAcquisitionSink, IAsyncDisposab
         await writer.WriteRecordAsync(idx, seconds, sample.Value).ConfigureAwait(false);
     }
 
-    private async Task FaultAsync(IMdfRecordWriter writer, Exception ex)
+    private async Task FinishCaptureAsync(IMdfRecordWriter? writer, Exception? error)
     {
-        _faulted = true;
-        _lastError = ex;
-        try
+        if (writer is not null)
         {
-            await writer.DisposeAsync().ConfigureAwait(false);
+            try { await writer.DisposeAsync().ConfigureAwait(false); }
+            catch (Exception ex) { error ??= ex; }
         }
-        catch
-        {
-            // 故障路径收尾异常不再外抛（LastError 已承载首个故障）。
-        }
-        Interlocked.Increment(ref _captures);
+
         lock (_lock)
         {
-            _capturing = false;
+            if (error is not null)
+            {
+                _faulted = true;
+                _lastError = error;
+            }
+            Interlocked.Increment(ref _captures);
             _postQueue.Clear();
+            _capturing = false;
+            // 在下一次触发能够替换完成信号之前，结束本轮的所有等待。
+            _captureCompletion.TrySetResult();
         }
-        _captureCompletion.TrySetResult();
     }
 
     public async ValueTask DisposeAsync()

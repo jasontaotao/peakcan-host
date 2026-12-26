@@ -15,7 +15,7 @@ public interface IConnectedChannelsSource
     /// <summary>最近一次发布的已连接通道快照（未发布过 = 空列表）。</summary>
     IReadOnlyList<HilViewModel.ConnectedChannel> Current { get; }
 
-    /// <summary>连接快照变化 epoch；每次发布递增，用于隔离上一轮连接的队列帧/旧值。</summary>
+    /// <summary>连接代际初值为 0。已有连接断开或变更时递增，首次接入和重复发布不递增。</summary>
     long Epoch { get; }
 
     /// <summary>快照替换后触发，HilViewModel 刷新可用通道与命令状态。</summary>

@@ -70,10 +70,13 @@ public sealed class TransportAddressingInvalidationTests : IDisposable
         transport.AttachSettingsStore(store);
 
         var session = new SessionPanelViewModel(client, NullLogger<SessionPanelViewModel>.Instance);
-        var did = new DidPanelViewModel(
-            client, new DidDatabase(userJsonPath: null, logger: NullLogger<DidDatabase>.Instance));
-        var routine = new RoutinePanelViewModel(
-            client, new RoutineDatabase(userJsonPath: null, logger: NullLogger<RoutineDatabase>.Instance));
+        var didDb = new DidDatabase(userJsonPath: null, logger: NullLogger<DidDatabase>.Instance);
+        didDb.AddRange([new DidDefinition(0x0102, "Test", "Test", 2, true)], out _);
+        var did = new DidPanelViewModel(client, didDb);
+        did.SelectedDid = did.Dids.Single(d => d.Id == 0x0102);
+        var routineDb = new RoutineDatabase(userJsonPath: null, logger: NullLogger<RoutineDatabase>.Instance);
+        routineDb.AddRange([new RoutineDefinition(514, "Test", "Test", true, false)], out _);
+        var routine = new RoutinePanelViewModel(client, routineDb);
         var dtc = new DtcPanelViewModel(client);
         _ = new UdsViewModel(
             session, did, routine, dtc, new OdxImportViewModel(new StubOdx()), flash,
@@ -84,6 +87,10 @@ public sealed class TransportAddressingInvalidationTests : IDisposable
         dtc.Dtcs.Should().ContainSingle();
         dtc.AvailabilityMask.Should().Be(0xFF);
         session.GrantedSecurityLevel = 0x01;
+        did.SelectedDid!.ReadValue = "01 02";
+        did.WriteValue = "AA BB";
+        did.WriteDidCommand.CanExecute(null).Should().BeTrue();
+        routine.SelectedRoutine!.LastResult = "01";
 
         transport.EditRequestId = "714";
         transport.EditResponseId = "760";
@@ -91,6 +98,10 @@ public sealed class TransportAddressingInvalidationTests : IDisposable
 
         transport.EditStatus.Should().Contain("已应用", "前置条件：重配成功");
         iso.Config.RequestId.Should().Be(0x714);
+        did.WriteValue.Should().BeEmpty("修改寻址后不能把上一个 ECU 的待写值带到新目标");
+        did.WriteDidCommand.CanExecute(null).Should().BeFalse();
+        did.SelectedDid!.ReadValue.Should().BeNull();
+        routine.SelectedRoutine!.LastResult.Should().BeNullOrEmpty();
 
         dtc.Dtcs.Should().BeEmpty("寻址变化等同换 ECU，旧 DTC 快照不再可信");
         dtc.AvailabilityMask.Should().BeNull("旧 ECU 的 availability 不得残留");

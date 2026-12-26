@@ -1,4 +1,6 @@
+using PeakCan.Host.Core.DataSources;
 using PeakCan.Host.Core.Evidence;
+using PeakCan.Host.Core.Replay;
 
 namespace PeakCan.Host.Analysis.Evidence;
 
@@ -9,6 +11,38 @@ public static class EvidenceQueryPaging
 
     public static int MaxResultsFor(int requested)
         => requested <= 0 ? 0 : Math.Min(requested, MaxAllowedResults);
+
+    /// <summary>按来源顺序统计全部匹配帧，仅为当前页生成摘要。查询不修改或保留原始数据。</summary>
+    public static EvidenceQueryPage PageFrames(
+        IEnumerable<(DataSourceKey Key, IReadOnlyList<ReplayFrame> Frames)> sources,
+        EvidenceQuery query, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(sources);
+        ArgumentNullException.ThrowIfNull(query);
+        ct.ThrowIfCancellationRequested();
+        if (query.Kind != EvidenceKind.Frame) return new([], 0, false);
+        var offset = Math.Max(0, query.Offset);
+        var take = MaxResultsFor(query.MaxResults);
+        var items = new List<EvidenceSummary>();
+        var total = 0;
+        foreach (var (key, frames) in sources)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (query.Source is { } requested && requested != key) continue;
+            foreach (var frame in frames)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (query.ChannelHandle is { } channel && frame.Channel != channel) continue;
+                var timestamp = (ulong)Math.Max(0, Math.Round(frame.Timestamp * 1_000_000d));
+                if (query.FromMicroseconds is { } from && timestamp < from) continue;
+                if (query.ToMicroseconds is { } to && timestamp > to) continue;
+                total++;
+                if (total <= offset || items.Count >= take) continue;
+                items.Add(new(EvidenceKind.Frame, key, frame.Channel, timestamp, $"0x{frame.Id:X}", null));
+            }
+        }
+        return new(items, total, (long)offset + items.Count < total);
+    }
 
     public static EvidenceQueryPage Page(
         IReadOnlyList<EvidenceSummary> all,

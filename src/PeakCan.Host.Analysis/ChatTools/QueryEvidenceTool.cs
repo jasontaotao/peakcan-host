@@ -117,6 +117,8 @@ public sealed class QueryEvidenceTool : ChatToolBase
             ["total_count"] = JsonValue.Create(page.TotalCount),
             ["has_more"] = JsonValue.Create(page.HasMore),
         };
+        if (page.SourceExpired)
+            root["hint"] = "来源版本已过期或已卸载。请去掉 source_id 和 revision 重新查询，再使用返回的来源和版本。";
         return root.ToJsonString();
     }
 

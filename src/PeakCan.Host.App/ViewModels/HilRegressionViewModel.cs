@@ -61,7 +61,7 @@ public sealed partial class HilRegressionViewModel : ObservableObject, IDisposab
         _store = store;
         _dialogs = dialogs;
         Scopes = history.Where(HilRunHistoryStore.EligibleForRegression)
-            .GroupBy(r => (r.SuitePath.ToUpperInvariant(), r.Mode))
+            .GroupBy(r => store?.BaselineKey(r) ?? HilRegressionFile.ScopeFor(r.SuitePath, r.Mode))
             .Select(g => new HilRegressionScope(g.ToArray())).ToArray();
         if (Scopes.Count == 0 || store is null)
             Notice = "暂无可对比的运行。需要已结束、没有跳过用例且保留步骤明细的历史。";

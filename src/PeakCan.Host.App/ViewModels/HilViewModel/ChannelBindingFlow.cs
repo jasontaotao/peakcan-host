@@ -35,6 +35,7 @@ public sealed partial class HilViewModel
     private IReadOnlyList<ConnectedChannel> _ports = [];
     private BindingTarget[]? _confirmed;
     private string? _declarationError;
+    private bool _hasOfferedPort;
 
     [ObservableProperty] private string _channelBindingHint = "";
     public bool CanEditChannelBindings => !IsRunning && !IsTrialing;
@@ -48,6 +49,19 @@ public sealed partial class HilViewModel
     private static bool SameTarget(BindingTarget a, BindingTarget b) =>
         a.Declaration == b.Declaration && a.Port == b.Port &&
         ReferenceEquals(a.Port.Channel, b.Port.Channel);
+
+    // 首次提供默认端口。之后端口消失或句柄被另一实例复用时，等待用户重新选择。
+    private string ResolveHardwareSelection(string? previous, IReadOnlyList<ConnectedChannel> connected)
+    {
+        if (connected.Count == 0) return "";
+        var initial = !_hasOfferedPort;
+        _hasOfferedPort = true;
+        if (string.IsNullOrEmpty(previous)) return initial ? PortKey(connected[0]) : "";
+        var port = connected.FirstOrDefault(p => PortKey(p) == previous);
+        if (port is null) return "";
+        var old = _ports.FirstOrDefault(p => PortKey(p) == previous);
+        return old is null || SameTarget(new(null, old), new(null, port)) ? previous : "";
+    }
 
     private void RefreshChannelBindings(List<ChannelDeclaration>? declared, IReadOnlyList<ConnectedChannel> connected)
     {

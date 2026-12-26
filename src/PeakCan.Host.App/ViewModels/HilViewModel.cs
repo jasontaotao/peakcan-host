@@ -612,8 +612,7 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
             var detail = $"{displayName} · 0x{c.Handle:X} · {c.BaudRate.Name}{(c.Fd ? " FD" : "")}";
             AvailableChannels.Add(new HardwareChannelOption(handle, detail));
         }
-        HardwareChannel = AvailableChannels.Any(o => o.Handle == previous)
-            ? previous : AvailableChannels.Count > 0 ? AvailableChannels[0].Handle : "";
+        HardwareChannel = ResolveHardwareSelection(previous, connected);
         RefreshChannelBindings(declared, connected);
     }
 

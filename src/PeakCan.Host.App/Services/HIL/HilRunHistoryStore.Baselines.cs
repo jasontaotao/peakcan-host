@@ -58,7 +58,20 @@ public sealed partial class HilRunHistoryStore
         return snapshot;
     }
 
-    private static string BaselineKey(HilRunHistoryDto run) => HilRegressionFile.ScopeFor(run.SuitePath, run.Mode);
+    // 新锁与 CLI、多轮分析使用同一完整路径。旧版相对路径锁仍按原名读取、隔离、解锁。
+    internal string BaselineKey(HilRunHistoryDto run)
+    {
+        var original = HilRegressionFile.ScopeFor(run.SuitePath, run.Mode);
+        string full;
+        try { full = Path.GetFullPath(run.SuitePath); }
+        catch (Exception ex) when (ex is ArgumentException or IOException or NotSupportedException)
+        {
+            return original;
+        }
+        if (string.Equals(full, run.SuitePath, StringComparison.OrdinalIgnoreCase)) return original;
+        var canonical = HilRegressionFile.ScopeFor(full, run.Mode);
+        return File.Exists(BaselinePath(canonical)) || !File.Exists(BaselinePath(original)) ? canonical : original;
+    }
 
     private string BaselinePath(string key) => Path.Combine(_path + ".baselines", key + ".json");
 

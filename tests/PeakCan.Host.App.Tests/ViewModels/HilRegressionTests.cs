@@ -4,12 +4,52 @@ using NSubstitute;
 using PeakCan.HIL.Core;
 using PeakCan.HIL.Core.HIL;
 using PeakCan.Host.App.Services.HilHistory;
+using PeakCan.Host.Core.HIL.Regression;
 using Xunit;
 
 namespace PeakCan.Host.App.Tests.ViewModels;
 
 public sealed class HilRegressionTests
 {
+    [Fact]
+    public async Task Relative_and_full_suite_paths_share_a_lock_that_CLI_can_match()
+    {
+        using var fixture = new HilFailureTrendsTests();
+        var run = fixture.Add(true, fingerprint: new string('A', 64), suite: @".\motor.suite.json");
+        var full = Path.GetFullPath(run.SuitePath);
+        var target = fixture.Add(false, fingerprint: new string('A', 64), suite: full);
+        var store = fixture.Store();
+        var locked = store.LockBaseline(run, "v1", default);
+        using (var stream = File.OpenRead(Directory.GetFiles(fixture.BaselineDirectory, "*.json").Single()))
+        {
+            var batch = HilRegressionBatch.Read(stream);
+            batch.Scope.Should().Be(HilRegressionFile.ScopeFor(full, run.Mode));
+            HilRunHistoryStore.MatchesRun(run, batch.Scope, locked).Should().BeTrue();
+        }
+        using var host = fixture.Host();
+        await host.ShowRegressionCommand.ExecuteAsync(null);
+        host.Regression!.Scopes.Should().ContainSingle();
+        host.Regression.IsLocked.Should().BeTrue();
+        store.UnlockBaseline(target, locked.Id);
+        store.ReadBaseline(run).Should().BeNull();
+    }
+
+    [Fact]
+    public void An_existing_relative_path_lock_is_still_readable_and_removable()
+    {
+        using var fixture = new HilFailureTrendsTests();
+        var store = fixture.Store();
+        var run = fixture.Add(true);
+        var snapshot = store.CaptureSnapshot(run, "v1");
+        var key = HilRegressionFile.ScopeFor(run.SuitePath, run.Mode);
+        Directory.CreateDirectory(fixture.BaselineDirectory);
+        var file = Path.Combine(fixture.BaselineDirectory, key + ".json");
+        using (var stream = File.Create(file)) HilRegressionFile.Write(stream, key, snapshot);
+        store.ReadBaseline(run)!.Id.Should().Be(snapshot.Id);
+        store.UnlockBaseline(run, snapshot.Id);
+        File.Exists(file).Should().BeFalse();
+    }
+
     [Fact]
     public async Task A_named_lock_survives_restart_and_history_rotation_without_referencing_original_logs()
     {
