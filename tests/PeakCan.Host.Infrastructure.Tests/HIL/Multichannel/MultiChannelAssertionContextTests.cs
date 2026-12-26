@@ -146,18 +146,16 @@ public class MultiChannelAssertionContextTests
     }
 
     [Fact]
-    public void SubscribeDecodedFrames_SpecificChannel_ReceivesOnlyFromThatChannel()
+    public async Task SubscribeDecodedFrames_SpecificChannel_ReceivesOnlyFromThatChannel()
     {
         var chA = new FakeCanChannel(handle: 0x51);
         var chB = new FakeCanChannel(handle: 0x52);
-        var dbcA = new FakeDbcLookup();
-        var dbcB = new FakeDbcLookup();
 
         // Build a version where bus-a has DBC 0x100 and bus-b has DBC 0x200
         // We need separate contexts with different DBCs
         var ctxA = new SingleChannelContext(chA, MakeDbc(0x100, "MsgA"), channelName: "bus-a");
         var ctxB = new SingleChannelContext(chB, MakeDbc(0x200, "MsgB"), channelName: "bus-b");
-        var multi = new MultiChannelAssertionContext(
+        using var multi = new MultiChannelAssertionContext(
             new Dictionary<string, SingleChannelContext>
             {
                 ["bus-a"] = ctxA,
@@ -165,10 +163,10 @@ public class MultiChannelAssertionContextTests
             },
             defaultChannelName: "bus-a");
 
-        var framesA = new List<DecodedFrame>();
-        var framesB = new List<DecodedFrame>();
-        using var subA = multi.SubscribeDecodedFrames("bus-a", f => framesA.Add(f));
-        using var subB = multi.SubscribeDecodedFrames("bus-b", f => framesB.Add(f));
+        var framesA = new ConcurrentQueue<DecodedFrame>();
+        var framesB = new ConcurrentQueue<DecodedFrame>();
+        using var subA = multi.SubscribeDecodedFrames("bus-a", framesA.Enqueue);
+        using var subB = multi.SubscribeDecodedFrames("bus-b", framesB.Enqueue);
 
         // Send a frame on bus-a (0x100)
         chA.SimulateFrame(new CanFrame(new CanId(0x100, FrameFormat.Standard),
@@ -177,25 +175,20 @@ public class MultiChannelAssertionContextTests
         chB.SimulateFrame(new CanFrame(new CanId(0x200, FrameFormat.Standard),
             new byte[] { 0x64 }, FrameFlags.None, new ChannelId(0x52), new Timestamp(1)));
 
-        Thread.Sleep(300);
-
-        // bus-a subscriber should have received bus-a's frame
-        Assert.Single(framesA);
-        Assert.Equal(0x100u, framesA[0].Frame.Id.Raw);
-        // bus-b subscriber should have received bus-b's frame
-        Assert.Single(framesB);
-        Assert.Equal(0x200u, framesB[0].Frame.Id.Raw);
+        await WaitUntilAsync(() => !framesA.IsEmpty && !framesB.IsEmpty);
+        Assert.Equal(0x100u, Assert.Single(framesA).Frame.Id.Raw);
+        Assert.Equal(0x200u, Assert.Single(framesB).Frame.Id.Raw);
     }
 
     [Fact]
-    public void GetRecentDecodedFrames_SpecificChannel_ReturnsOnlyThatChannelsFrames()
+    public async Task GetRecentDecodedFrames_SpecificChannel_ReturnsOnlyThatChannelsFrames()
     {
         // Create contexts with DBCs so frames get decoded
         var chA = new FakeCanChannel(handle: 0x51);
         var chB = new FakeCanChannel(handle: 0x52);
         var ctxA = new SingleChannelContext(chA, MakeDbc(0x100, "MsgA"), channelName: "bus-a");
         var ctxB = new SingleChannelContext(chB, MakeDbc(0x200, "MsgB"), channelName: "bus-b");
-        var multi = new MultiChannelAssertionContext(
+        using var multi = new MultiChannelAssertionContext(
             new Dictionary<string, SingleChannelContext>
             {
                 ["bus-a"] = ctxA,
@@ -208,7 +201,8 @@ public class MultiChannelAssertionContextTests
             new byte[] { 0x64 }, FrameFlags.None, new ChannelId(0x51), new Timestamp(0)));
         chB.SimulateFrame(new CanFrame(new CanId(0x200, FrameFormat.Standard),
             new byte[] { 0x64 }, FrameFlags.None, new ChannelId(0x52), new Timestamp(1)));
-        Thread.Sleep(300);
+        await WaitUntilAsync(() => multi.GetRecentDecodedFrames("bus-a").Count > 0 &&
+            multi.GetRecentDecodedFrames("bus-b").Count > 0);
 
         var framesA = multi.GetRecentDecodedFrames("bus-a");
         var framesB = multi.GetRecentDecodedFrames("bus-b");
@@ -221,17 +215,17 @@ public class MultiChannelAssertionContextTests
     }
 
     [Fact]
-    public void SubscribeDecodedFrames_NullChannelName_RoutesToDefault()
+    public async Task SubscribeDecodedFrames_NullChannelName_RoutesToDefault()
     {
-        var (multi, chA, chB) = CreateTwoChannelContext();
-        var invoked = false;
-        using var sub = multi.SubscribeDecodedFrames(null, _ => invoked = true);
+        var (context, chA, _) = CreateTwoChannelContext();
+        using var multi = context;
+        var received = new TaskCompletionSource<DecodedFrame>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var sub = multi.SubscribeDecodedFrames(null, frame => received.TrySetResult(frame));
 
         chA.SimulateFrame(new CanFrame(new CanId(0x100, FrameFormat.Standard),
             new byte[] { 0x01 }, FrameFlags.None, new ChannelId(0x51), new Timestamp(0)));
-        Thread.Sleep(200);
-
-        Assert.True(invoked, "null channelName should route to default channel (bus-a)");
+        var frame = await received.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.Equal(0x100u, frame.Frame.Id.Raw);
     }
 
     [Fact]
