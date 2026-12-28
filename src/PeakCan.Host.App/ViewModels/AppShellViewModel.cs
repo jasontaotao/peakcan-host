@@ -662,6 +662,13 @@ public sealed partial class AppShellViewModel : ObservableObject, IConnectSettin
 
     // --- P1-2: connection-settings sink (panel writes back through this) ---
 
+    IReadOnlyList<ConnectionConfig> IConnectSettingsSink.CurrentConnections =>
+        ChannelConnections
+            .Where(c => c.State == "已连接")
+            .Select(c => new ConnectionConfig(
+                new ChannelInfo(c.Channel.Id.Handle, c.Name), c.BaudRate, c.IsFd))
+            .ToList();
+
     void IConnectSettingsSink.ProbeChannels()
     {
         if (AvailableChannels.Count == 0 && EnumerateChannelsCommand.CanExecute(null))
@@ -679,19 +686,67 @@ public sealed partial class AppShellViewModel : ObservableObject, IConnectSettin
         {
             var first = _pendingConfigs[0];
             SelectedChannel = first.Channel;
-            SelectedBaudRate = first.BaudRate;
             IsFd = first.IsFd;
+            SelectedBaudRate = first.BaudRate;
         }
     }
     // 旧 ApplyConnection 显式实现移除：IConnectSettingsSink 的 DIM 默认方法接管，
     // 转发到 ApplyConnections（单元素）——既有单通道调用方/测试行为不变。
 
-    void IConnectSettingsSink.Connect()
+    async Task<string?> IConnectSettingsSink.ApplyAndConnectAsync(
+        IReadOnlyList<ConnectionConfig> configs)
     {
-        if (ConnectCommand.CanExecute(null))
+        if (_isConnecting) return "正在连接中，请稍候。";
+
+        // 先确认旧连接能被断开，再回写新配置。否则用户取消断开后，
+        // 工具栏和下次打开弹窗会显示一套实际并未生效的配置。
+        if (IsConnected)
         {
-            ConnectCommand.Execute(null);
+            await DisconnectCommand.ExecuteAsync(null).ConfigureAwait(true);
+            if (IsConnected)
+                return "未断开当前连接，配置未生效。";
         }
+
+        ((IConnectSettingsSink)this).ApplyConnections(configs);
+        return await ConnectAppliedConfigsAsync().ConfigureAwait(true);
+    }
+
+    async Task<string?> IConnectSettingsSink.ConnectAsync()
+    {
+        if (_isConnecting) return "正在连接中，请稍候。";
+
+        // 兼容旧的「先 ApplyConnections、再 ConnectAsync」调用顺序：已连接时
+        // 先断开旧连接，再连接已经写入的配置。弹窗新路径走 ApplyAndConnectAsync，
+        // 它会把配置回写推迟到断开成功之后。
+        if (IsConnected)
+        {
+            await DisconnectCommand.ExecuteAsync(null).ConfigureAwait(true);
+            if (IsConnected)
+                return "未断开当前连接，配置未生效。";
+        }
+
+        return await ConnectAppliedConfigsAsync().ConfigureAwait(true);
+    }
+
+    private async Task<string?> ConnectAppliedConfigsAsync()
+    {
+        if (!ConnectCommand.CanExecute(null))
+        {
+            return "当前无法连接：没有可用的通道。";
+        }
+
+        try
+        {
+            await ConnectCommand.ExecuteAsync(null).ConfigureAwait(true);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Connection attempt from settings dialog failed");
+            return $"连接异常：{ex.Message}";
+        }
+
+        if (IsConnected) return null;
+        return _lastConnectFailure ?? "连接失败，请查看主窗口状态栏。";
     }
 
     [RelayCommand]

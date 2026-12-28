@@ -7,6 +7,7 @@ using PeakCan.Host.App.Services.Trace;
 using PeakCan.Host.App.ViewModels;
 using PeakCan.Host.App.ViewModels.Uds;
 using PeakCan.Host.App.ViewModels.Uds.Rows;
+using PeakCan.HIL.Core;
 using PeakCan.Host.Core;
 using Xunit;
 
@@ -75,6 +76,35 @@ public sealed class AppShellDisconnectGuardTests
         vm.IsConnected.Should().BeTrue("用户选了「否」，连接必须保持");
         vm.StatusMessage.Should().Contain("取消", "要明确告诉用户断开没执行");
         await prompt.Received(1).ShowAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<System.Windows.Window?>());
+    }
+
+    [Fact]
+    public async Task ApplyAndConnect_Cancel_Disconnect_Keeps_Active_Config_Unchanged()
+    {
+        var prompt = Substitute.For<IMessageBoxPrompt>();
+        prompt.ShowAsync(default!, default!, default)
+            .ReturnsForAnyArgs(Task.FromResult(System.Windows.MessageBoxResult.No));
+        var udsVm = NewUdsVm();
+        var vm = AppShellViewModelTests.NewVm(udsVm: udsVm, prompt: prompt);
+        var sink = (IConnectSettingsSink)vm;
+        await sink.ApplyAndConnectAsync(new[]
+        {
+            new ConnectionConfig(new ChannelInfo(0x51, "USB1"), BaudRate.Can500kbps, false),
+        });
+        udsVm.Flash.IsFlashing = true;
+
+        var error = await sink.ApplyAndConnectAsync(new[]
+        {
+            new ConnectionConfig(new ChannelInfo(0x52, "USB2"), BaudRate.CanFd2Mbps, true),
+        });
+
+        error.Should().Contain("未断开");
+        vm.IsConnected.Should().BeTrue();
+        vm.IsFd.Should().BeFalse("取消重连后，界面仍应显示实际生效的 Classic 模式");
+        vm.SelectedChannel!.Handle.Should().Be(0x51);
+        vm.SelectedBaudRate.Should().Be(BaudRate.Can500kbps);
+        sink.CurrentConnections.Should().ContainSingle()
+            .Which.BaudRate.Should().Be(BaudRate.Can500kbps);
     }
 
     [Fact]

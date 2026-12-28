@@ -54,10 +54,13 @@ public sealed partial class PeakChannelEnumerator : IChannelEnumerator
             {
                 if (channel.channel_handle == 0) break;
 
-                // 0 = unavailable, 2 = occupied by another application.
-                // 1 = available, 3 = open in PCAN-View (still initiable).
-                if (channel.channel_condition is PCANBasic.PCAN_CHANNEL_UNAVAILABLE
-                    or PCANBasic.PCAN_CHANNEL_OCCUPIED)
+                // 0 = unavailable（硬件不在位）；1 = available；2 = occupied（通道已被
+                // 初始化——包括被本进程自己连上的通道）；3 = open in PCAN-View。
+                // 只能跳过 unavailable：PEAK 对「本进程已连接的通道」同样报 OCCUPIED，
+                // 若把 OCCUPIED 也过滤掉，连接成功后重新打开连接设置会枚举为空
+                //（通道下拉框空白 + 提示未检测到通道）。被其他程序占用的通道仍会在
+                // 列表里，连接时会得到明确的 HWINUSE 错误。
+                if (!ShouldInclude(channel.channel_condition))
                 {
                     continue;
                 }
@@ -77,6 +80,13 @@ public sealed partial class PeakChannelEnumerator : IChannelEnumerator
         }
         return result;
     }
+
+    /// <summary>
+    /// 该 channel_condition 是否应出现在枚举结果里。不可用（硬件不在位）才排除；
+    /// OCCUPIED 必须保留——PEAK 对本进程自己已连接的通道也报 OCCUPIED。
+    /// </summary>
+    internal static bool ShouldInclude(uint channelCondition)
+        => channelCondition != PCANBasic.PCAN_CHANNEL_UNAVAILABLE;
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "PEAK attached-channel query returned {Status}; treating as no hardware")]
     private static partial void LogQueryFailed(ILogger logger, string status);

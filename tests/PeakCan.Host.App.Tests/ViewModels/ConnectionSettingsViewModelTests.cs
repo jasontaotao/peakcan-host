@@ -104,6 +104,82 @@ public sealed class ConnectionSettingsViewModelTests
     }
 
     [Fact]
+    public void Ctor_PrefillsSelectionFromSink_WhenCurrentChannelMatchesDevice()
+    {
+        // 重新打开弹窗改配置时，必须回显「现在选/连的是哪套」，而不是设备枚举的默认第一项。
+        var sink = Substitute.For<IConnectSettingsSink>();
+        sink.AvailableChannels.Returns(new[]
+        {
+            new ChannelInfo(0x51, "CH0"),
+            new ChannelInfo(0x52, "CH1"),
+        });
+        sink.SelectedChannel.Returns(new ChannelInfo(0x52, "CH1"));
+        sink.SelectedBaudRate.Returns(FdRates[1]);
+        sink.IsFd.Returns(true);
+
+        var vm = NewVm(sink);
+
+        vm.SelectedChannel!.Handle.Should().Be(0x52);
+        vm.SelectedBaudRate.Should().Be(FdRates[1]);
+        vm.IsFd.Should().BeTrue();
+    }
+
+    [Fact]
+    public void Ctor_PrefillsClassicSelection_FromSink()
+    {
+        var sink = Substitute.For<IConnectSettingsSink>();
+        sink.AvailableChannels.Returns(new[] { new ChannelInfo(0x51, "CH0") });
+        sink.SelectedChannel.Returns(new ChannelInfo(0x51, "CH0"));
+        sink.SelectedBaudRate.Returns(BaudRate.Can500kbps);
+        sink.IsFd.Returns(false);
+
+        var vm = NewVm(sink);
+
+        vm.IsFd.Should().BeFalse();
+        vm.SelectedChannel!.Handle.Should().Be(0x51);
+        vm.SelectedBaudRate.Should().Be(BaudRate.Can500kbps);
+    }
+
+    [Fact]
+    public void Ctor_PrefillsAllCurrentConnections_IncludingClassic500k()
+    {
+        var sink = Substitute.For<IConnectSettingsSink>();
+        sink.AvailableChannels.Returns(new[]
+        {
+            new ChannelInfo(0x51, "CH0"),
+            new ChannelInfo(0x52, "CH1"),
+        });
+        sink.CurrentConnections.Returns(new[]
+        {
+            new ConnectionConfig(new ChannelInfo(0x51, "CH0"), BaudRate.Can500kbps, false),
+            new ConnectionConfig(new ChannelInfo(0x52, "CH1"), FdRates[1], true),
+        });
+
+        var vm = NewVm(sink);
+
+        vm.SelectedChannel!.Handle.Should().Be(0x51);
+        vm.IsFd.Should().BeFalse();
+        vm.SelectedBaudRate.Should().Be(BaudRate.Can500kbps);
+        vm.ExtraRows.Should().ContainSingle();
+        vm.ExtraRows[0].SelectedChannel!.Handle.Should().Be(0x52);
+        vm.ExtraRows[0].IsFd.Should().BeTrue();
+        vm.ExtraRows[0].SelectedBaudRate.Should().Be(FdRates[1]);
+    }
+
+    [Fact]
+    public void Ctor_ExposesConnectedState_FromSink()
+    {
+        var sink = Substitute.For<IConnectSettingsSink>();
+        sink.AvailableChannels.Returns(new[] { new ChannelInfo(0x51, "CH0") });
+        sink.IsConnected.Returns(true);
+
+        var vm = NewVm(sink);
+
+        vm.IsConnected.Should().BeTrue(
+            "弹窗需要提示当前已有连接、点「应用并连接」会先断开再重连");
+    }
+
+    [Fact]
     public void ChannelHint_PromptsDriverAndBitness_WhenNoChannels()
     {
         var sink = Substitute.For<IConnectSettingsSink>();
@@ -160,7 +236,7 @@ public sealed class ConnectionSettingsViewModelTests
     }
 
     [Fact]
-    public void ApplyAndConnect_MatchesChannelByHandle_WritesToSink_AndConnects()
+    public async Task ApplyAndConnect_MatchesChannelByHandle_WritesToSink_AndConnects()
     {
         // Arrange
         var sink = Substitute.For<IConnectSettingsSink>();
@@ -169,25 +245,25 @@ public sealed class ConnectionSettingsViewModelTests
             new ChannelInfo(0x51, "CH0"),
             new ChannelInfo(0x52, "CH1"),
         });
+        sink.ApplyAndConnectAsync(Arg.Any<IReadOnlyList<ConnectionConfig>>()).Returns((string?)null);
         var vm = NewVm(sink);
         vm.SelectedChannel = vm.Channels[1]; // CH1 → handle 0x52
         vm.SelectedBaudRate = FdRates[1];
         vm.IsFd = true;
 
         // Act
-        vm.ApplyAndConnectCommand.Execute(null);
+        await vm.ApplyAndConnectCommand.ExecuteAsync(null);
 
         // Assert — T4: ApplyAndConnect now calls ApplyConnections (list form).
         // The DIM default ApplyConnection forwards to it; single-group path
         // yields a 1-element list, behaviorally equivalent to the pre-T4 call.
-        sink.Received(1).ApplyConnections(
+        await sink.Received(1).ApplyAndConnectAsync(
             Arg.Is<IReadOnlyList<ConnectionConfig>>(list =>
                 list.Count == 1 && list[0].Channel != null && list[0].Channel!.Handle == 0x52 && list[0].IsFd));
-        sink.Received(1).Connect();
     }
 
     [Fact]
-    public void ApplyAndConnect_NoHandleMatch_PassesNullChannel_StillConnects()
+    public async Task ApplyAndConnect_NoHandleMatch_ShowsError_DoesNotConnect()
     {
         // Arrange — shell has no channels (nothing matched the picker).
         var sink = Substitute.For<IConnectSettingsSink>();
@@ -195,13 +271,51 @@ public sealed class ConnectionSettingsViewModelTests
         var vm = NewVm(sink);
 
         // Act
-        vm.ApplyAndConnectCommand.Execute(null);
+        await vm.ApplyAndConnectCommand.ExecuteAsync(null);
 
-        // Assert — null channel in the single-group config; Connect still fired.
-        sink.Received(1).ApplyConnections(
-            Arg.Is<IReadOnlyList<ConnectionConfig>>(list =>
-                list.Count == 1 && list[0].Channel == null));
-        sink.Received(1).Connect();
+        // Assert — 句柄匹配不到时不再静默把 null 组交给 shell 跳过，而是在弹窗内说明原因。
+        vm.ErrorMessage.Should().NotBeNullOrEmpty();
+        await sink.DidNotReceive().ApplyAndConnectAsync(Arg.Any<IReadOnlyList<ConnectionConfig>>());
+    }
+
+    [Fact]
+    public async Task ApplyAndConnect_Success_RaisesConnected_AndClearsError()
+    {
+        // Arrange
+        var sink = Substitute.For<IConnectSettingsSink>();
+        sink.AvailableChannels.Returns(new[] { new ChannelInfo(0x51, "CH0") });
+        sink.ApplyAndConnectAsync(Arg.Any<IReadOnlyList<ConnectionConfig>>()).Returns((string?)null);
+        var vm = NewVm(sink);
+        vm.ErrorMessage = "上一次失败";
+        var connected = 0;
+        vm.Connected += (_, _) => connected++;
+
+        // Act
+        await vm.ApplyAndConnectCommand.ExecuteAsync(null);
+
+        // Assert
+        vm.ErrorMessage.Should().BeNull();
+        connected.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task ApplyAndConnect_ConnectFails_ShowsError_AndDoesNotRaiseConnected()
+    {
+        // Arrange
+        var sink = Substitute.For<IConnectSettingsSink>();
+        sink.AvailableChannels.Returns(new[] { new ChannelInfo(0x51, "CH0") });
+        sink.ApplyAndConnectAsync(Arg.Any<IReadOnlyList<ConnectionConfig>>())
+            .Returns("通道 CH0 连接失败: HardwareNotAvailable 被占用");
+        var vm = NewVm(sink);
+        var connected = 0;
+        vm.Connected += (_, _) => connected++;
+
+        // Act
+        await vm.ApplyAndConnectCommand.ExecuteAsync(null);
+
+        // Assert
+        vm.ErrorMessage.Should().Contain("连接失败");
+        connected.Should().Be(0);
     }
 
     // ── Task 4: 多通道弹窗 UI（A-2）──────────
@@ -226,7 +340,7 @@ public sealed class ConnectionSettingsViewModelTests
     }
 
     [Fact]
-    public void ApplyAndConnect_MultipleRows_CollectsAllConfigs_ToSink()
+    public async Task ApplyAndConnect_MultipleRows_CollectsAllConfigs_ToSink()
     {
         // 首组（VM 单组字段）+ 1 额外行 → ApplyConnections 收到 2 个 config。
         var sink = Substitute.For<IConnectSettingsSink>();
@@ -235,6 +349,7 @@ public sealed class ConnectionSettingsViewModelTests
             new ChannelInfo(0x51, "CH0"),
             new ChannelInfo(0x52, "CH1"),
         });
+        sink.ApplyAndConnectAsync(Arg.Any<IReadOnlyList<ConnectionConfig>>()).Returns((string?)null);
         var vm = NewVm(sink);
         // 首组：CH1 (0x52)
         vm.SelectedChannel = vm.Channels[1];
@@ -244,13 +359,12 @@ public sealed class ConnectionSettingsViewModelTests
         var row = vm.ExtraRows[0];
         row.SelectedChannel = row.Channels[0]; // CH0 → 0x51
 
-        vm.ApplyAndConnectCommand.Execute(null);
+        await vm.ApplyAndConnectCommand.ExecuteAsync(null);
 
-        sink.Received(1).ApplyConnections(
+        await sink.Received(1).ApplyAndConnectAsync(
             Arg.Is<IReadOnlyList<ConnectionConfig>>(list =>
                 list.Count == 2
                 && list.Any(c => c.Channel != null && c.Channel!.Handle == 0x52)
                 && list.Any(c => c.Channel != null && c.Channel!.Handle == 0x51)));
-        sink.Received(1).Connect();
     }
 }

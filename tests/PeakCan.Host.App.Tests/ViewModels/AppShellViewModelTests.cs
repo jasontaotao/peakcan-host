@@ -2152,6 +2152,20 @@ public class AppShellViewModelTests
     }
 
     [Fact]
+    public void ApplyConnections_Classic500k_PreservesModeAndBaudRate()
+    {
+        var shell = NewVm();
+        var cfg = new ConnectionConfig(
+            new ChannelInfo(0x51, "USB1"), BaudRate.Can500kbps, false);
+
+        ((IConnectSettingsSink)shell).ApplyConnections(new[] { cfg });
+
+        shell.IsFd.Should().BeFalse();
+        shell.SelectedBaudRate.Should().Be(BaudRate.Can500kbps,
+            "应用 Classic 500K 配置后，切换模式不能把回显状态重置成 1M");
+    }
+
+    [Fact]
     public void ApplyConnection_LegacySingle_DelegatesToListForm()
     {
         // 零回归：旧单组 ApplyConnection 经 DIM 默认转发到 ApplyConnections（单元素）。
@@ -2186,6 +2200,86 @@ public class AppShellViewModelTests
 
         // Assert: SelectedChannel 被置 null（旧行为保持，H2 回归修复）
         shell.SelectedChannel.Should().BeNull();
+    }
+
+    // ── 连接弹窗：连接结果回传给弹窗（成功返回 null / 失败返回原因）──────────
+
+    [Fact]
+    public async Task ConnectSettingsSink_ConnectAsync_Success_ReturnsNull_AndConnects()
+    {
+        var shell = NewVmWithFactory(new FakeChannelFactory());
+        ((IConnectSettingsSink)shell).ApplyConnections(new[]
+        {
+            new ConnectionConfig(new ChannelInfo(0x51, "USB1"), BaudRate.CanFd1Mbps, true),
+        });
+
+        var error = await ((IConnectSettingsSink)shell).ConnectAsync();
+
+        error.Should().BeNull();
+        shell.IsConnected.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task ConnectSettingsSink_ConnectAsync_WhenAlreadyConnected_DisconnectsThenReconnectsWithNewConfig()
+    {
+        // 旧实现里已连接时 ConnectCommand.CanExecute 为 false → 静默 no-op，
+        // 弹窗里没有入口改已连接设备的配置；现在「应用并连接」= 先断开再按新配置重连。
+        var factory = new FakeChannelFactory();
+        var shell = NewVmWithFactory(factory);
+        ((IConnectSettingsSink)shell).ApplyConnections(new[]
+        {
+            new ConnectionConfig(new ChannelInfo(0x51, "USB1"), BaudRate.CanFd1Mbps, true),
+        });
+        (await ((IConnectSettingsSink)shell).ConnectAsync()).Should().BeNull();
+        shell.ChannelConnections.Should().ContainSingle(c => c.Channel.Id.Handle == 0x51);
+
+        ((IConnectSettingsSink)shell).ApplyConnections(new[]
+        {
+            new ConnectionConfig(new ChannelInfo(0x52, "USB2"), BaudRate.Can500kbps, false),
+        });
+
+        var error = await ((IConnectSettingsSink)shell).ConnectAsync();
+
+        error.Should().BeNull();
+        shell.IsConnected.Should().BeTrue();
+        shell.ChannelConnections.Should().ContainSingle(c => c.Channel.Id.Handle == 0x52,
+            "旧通道 0x51 必须先断开，新配置 0x52 接管");
+        shell.ChannelConnections.Should().NotContain(c => c.Channel.Id.Handle == 0x51);
+    }
+
+    [Fact]
+    public async Task ConnectSettingsSink_CurrentConnections_ReflectsAllActiveChannelConfigs()
+    {
+        var shell = NewVmWithFactory(new FakeChannelFactory());
+        await ((IConnectSettingsSink)shell).ApplyAndConnectAsync(new[]
+        {
+            new ConnectionConfig(new ChannelInfo(0x51, "USB1"), BaudRate.Can500kbps, false),
+            new ConnectionConfig(new ChannelInfo(0x52, "USB2"), BaudRate.CanFd2Mbps, true),
+        });
+
+        var current = ((IConnectSettingsSink)shell).CurrentConnections;
+
+        current.Should().HaveCount(2);
+        current.Should().ContainEquivalentOf(
+            new ConnectionConfig(new ChannelInfo(0x51, "USB1"), BaudRate.Can500kbps, false));
+        current.Should().ContainEquivalentOf(
+            new ConnectionConfig(new ChannelInfo(0x52, "USB2"), BaudRate.CanFd2Mbps, true));
+    }
+
+    [Fact]
+    public async Task ConnectSettingsSink_ConnectAsync_Failure_ReturnsFailureReason()
+    {
+        var shell = NewVmWithFactory(new SelectiveFailFactory(failHandle: 0x51));
+        ((IConnectSettingsSink)shell).ApplyConnections(new[]
+        {
+            new ConnectionConfig(new ChannelInfo(0x51, "USB1"), BaudRate.CanFd1Mbps, true),
+        });
+
+        var error = await ((IConnectSettingsSink)shell).ConnectAsync();
+
+        error.Should().NotBeNullOrEmpty();
+        error.Should().Contain("连接失败");
+        shell.IsConnected.Should().BeFalse();
     }
 
     // ── Task 3: 多槽位 ChannelConnection + 尽力式连接（A-3）──────────

@@ -30,12 +30,14 @@ public sealed partial class AppShellViewModel
     // PeakCan.Host.Infrastructure.Statistics (BaudRateMap), PeakCan.Host.Core (DefaultHandle 等)
 
     /// <summary>
-    /// IsFd 属性变更回调：切换模式时自动将 SelectedBaudRate 重置为对应列表首项，
-    /// 避免用户在 Classic 模式下残留一个 FD 预设（或反之）。
+    /// IsFd 属性变更回调：当前速率仍属于新模式时保留；不兼容时才切换到
+    /// 该模式的默认值。这样程序化回填「500K + Classic」不会被模式回调覆盖成 1M。
     /// CommunityToolkit.Mvvm 源生成器会将此方法注册到 IsFd 的 setter 中。
     /// </summary>
     partial void OnIsFdChanged(bool value)
     {
+        var available = value ? FdBaudRates : ClassicBaudRates;
+        if (available.Contains(SelectedBaudRate)) return;
         SelectedBaudRate = value ? BaudRate.CanFd1Mbps : BaudRate.Can1Mbps;
     }
 
@@ -153,6 +155,9 @@ public sealed partial class AppShellViewModel
     /// </summary>
     private bool _isConnecting;
 
+    /// <summary>最近一次连接失败的用户可读原因；连接成功时清空。</summary>
+    private string? _lastConnectFailure;
+
     [RelayCommand(CanExecute = nameof(CanConnect))]
     private async Task ConnectAsync()
     {
@@ -202,6 +207,9 @@ public sealed partial class AppShellViewModel
         //   count==0 且有失败槽 → 保留最后一个失败槽的诊断文本；
         //   count==0 且无失败槽（全 null 组）→ 不覆盖"正在连接..."。
         var count = result.ConnectedCount;
+        _lastConnectFailure = count > 0
+            ? null
+            : result.LastFailureText ?? "没有可连接的通道。";
         ConnectionState = count > 0 ? $"已连接 {count} 路" : "已断开";
         if (count > 0)
             StatusMessage = $"已连接 {count} 路";
@@ -336,7 +344,7 @@ public sealed partial class AppShellViewModel
         var result = await _messageBoxPrompt.ShowAsync(
             "确认断开",
             "当前有进行中的任务：\n\n" + string.Join("\n", risks) + "\n\n仍要断开吗？",
-            Application.Current?.MainWindow).ConfigureAwait(true);
+            ActiveOwnerWindow()).ConfigureAwait(true);
 
         if (result != MessageBoxResult.Yes)
         {
@@ -355,6 +363,21 @@ public sealed partial class AppShellViewModel
             return false;
         }
         return true;
+    }
+
+    /// <summary>
+    /// 确认框的 owner：优先当前活动窗口（例如从连接设置弹窗触发重连时，
+    /// owner 应是被模态化的那个弹窗），否则回落到主窗口。
+    /// </summary>
+    private static Window? ActiveOwnerWindow()
+    {
+        var windows = Application.Current?.Windows;
+        if (windows is null) return null;
+        foreach (Window w in windows)
+        {
+            if (w.IsActive) return w;
+        }
+        return Application.Current?.MainWindow;
     }
 
     /// <summary>
@@ -381,6 +404,8 @@ public sealed partial class AppShellViewModel
                 $"Read loop error (FD): {err.Exception?.Message ?? "(no exception)"} — driver may be unloaded",
             ReadLoopErrorKind.LoopGivingUp =>
                 $"Read loop abandoned after 100 failures — call Disconnect + Connect to recover",
+            ReadLoopErrorKind.BusError =>
+                $"总线错误：{err.Exception?.Message ?? "总线异常"} — 发送失败（无节点应答时请检查接线/波特率；恢复需断开后重连）",
             _ => $"Read loop error: kind={err.Kind}",
         };
         // Mark StatusMessage as the error message; the toolbar binding picks
@@ -388,7 +413,10 @@ public sealed partial class AppShellViewModel
         // already conveys the error and the operator can correlate with the
         // "connected but no frames" symptom.)
         StatusMessage = msg;
-        ConnectionState = $"Connected (read loop degraded: {err.Kind})";
+        // 总线错误不代表读循环坏了：连接仍有效，等用户断开重连恢复；
+        // 不要用它把工具栏的连接状态文案改乱。
+        if (err.Kind != ReadLoopErrorKind.BusError)
+            ConnectionState = $"Connected (read loop degraded: {err.Kind})";
         LogReadLoopError(_logger, err.Handle, err.Kind.ToString(), err.Exception);
     }
 

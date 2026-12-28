@@ -10,13 +10,13 @@ namespace PeakCan.Host.App.ViewModels;
 /// Task 4 (phase 2 A-2): one row in the multi-channel connection-settings list.
 /// Self-contained: each row independently drives its own device → channel →
 /// FD → baud-rate selection (mirroring the legacy single-group
-/// <see cref="ConnectionSettingsViewModel"/> field logic). The VM's legacy
-/// single-group fields delegate to <c>Rows[0]</c> so existing single-channel
-/// callers/tests keep working (zero regression).
+/// <see cref="ConnectionSettingsViewModel"/> field logic). The primary
+/// single-group fields remain on the dialog VM; additional rows use this class.
 /// </summary>
 public sealed partial class ChannelRow : ObservableObject
 {
     private static readonly IReadOnlyList<BaudRate> EmptyBaudRates = Array.Empty<BaudRate>();
+    private bool _isLoadingSelection;
 
     // Devices list is shared across rows (same hardware enumeration); each row
     // picks one. Read-only reference from the parent VM.
@@ -25,8 +25,8 @@ public sealed partial class ChannelRow : ObservableObject
     public ChannelRow(IReadOnlyList<DeviceDescriptor> devices)
     {
         Devices = devices ?? Array.Empty<DeviceDescriptor>();
-        if (Devices.Count > 0)
-            _selectedDevice = Devices[0];
+        _selectedDevice = Devices.FirstOrDefault(d => d.Channels.Count > 0)
+            ?? (Devices.Count > 0 ? Devices[0] : null);
         // Mirror the legacy VM ctor: first device selected → drive channels/FD.
         if (_selectedDevice is { } dev)
         {
@@ -70,11 +70,15 @@ public sealed partial class ChannelRow : ObservableObject
         Channels = value.Channels;
         if (Channels.Count > 0)
             SelectedChannel = Channels[0];
+        if (_isLoadingSelection) return;
         IsFd = value.SupportsFd;
         RefreshBaudRates();
     }
 
-    partial void OnIsFdChanged(bool value) => RefreshBaudRates();
+    partial void OnIsFdChanged(bool value)
+    {
+        if (!_isLoadingSelection) RefreshBaudRates();
+    }
 
     private void RefreshBaudRates()
     {
@@ -82,7 +86,7 @@ public sealed partial class ChannelRow : ObservableObject
             ? (SelectedDevice?.FdBaudRates ?? EmptyBaudRates)
             : (SelectedDevice?.BaudRates ?? EmptyBaudRates);
         AvailableBaudRates = list;
-        if (list.Count > 0)
+        if (list.Count > 0 && !list.Contains(SelectedBaudRate))
             SelectedBaudRate = list[0];
     }
 
@@ -93,4 +97,29 @@ public sealed partial class ChannelRow : ObservableObject
     /// </summary>
     public ChannelInfo? MatchChannel(IReadOnlyList<ChannelInfo> available)
         => available.FirstOrDefault(c => c.Handle == SelectedChannel?.Handle);
+
+    /// <summary>回填一个已连接通道；设备或句柄已不在本次枚举结果中时返回 false。</summary>
+    public bool TryLoadSelection(ConnectionConfig config)
+    {
+        if (config.Channel is not { } current) return false;
+        var device = Devices.FirstOrDefault(d => d.Channels.Any(c => c.Handle == current.Handle));
+        var channel = device?.Channels.FirstOrDefault(c => c.Handle == current.Handle);
+        if (device is null || channel is null) return false;
+
+        _isLoadingSelection = true;
+        try
+        {
+            SelectedDevice = device;
+            IsFd = config.IsFd;
+            SelectedChannel = channel;
+            RefreshBaudRates();
+            var baud = AvailableBaudRates.FirstOrDefault(r => r.Name == config.BaudRate.Name);
+            if (baud.Name is not null) SelectedBaudRate = baud;
+        }
+        finally
+        {
+            _isLoadingSelection = false;
+        }
+        return true;
+    }
 }

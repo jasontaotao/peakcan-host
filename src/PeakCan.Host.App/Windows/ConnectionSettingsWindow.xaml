@@ -56,6 +56,11 @@
             <TextBlock Text="设备与通道" FontWeight="SemiBold" FontSize="18" Foreground="{StaticResource ShellInk}" />
             <TextBlock Text="每个通道可独立选择设备、CAN 模式和速率。标准帧或扩展帧在发送时设置。"
                        Foreground="{StaticResource TextSecondary}" FontSize="12" TextWrapping="Wrap" Margin="0,5,0,0" />
+            <Border Margin="0,8,0,0" Padding="10,7" CornerRadius="4" Background="{StaticResource InfoBg}"
+                    Visibility="{Binding IsConnected, Converter={StaticResource BoolToVis}}">
+                <TextBlock Text="当前已有连接。点击「应用并连接」将先断开现有连接，再按上面的配置重新连接。"
+                           TextWrapping="Wrap" Foreground="{StaticResource Info}" />
+            </Border>
         </StackPanel>
         <!-- 多通道时只有字段区滚动，提交和取消始终可见。 -->
         <Border DockPanel.Dock="Bottom" Background="{StaticResource SurfaceSubtle}"
@@ -75,6 +80,10 @@
                 <Border Margin="0,12,0,0" Padding="10,7" CornerRadius="4" Background="{StaticResource WarnBg}"
                         Visibility="{Binding ChannelHint, Converter={StaticResource NullToVisibilityConverter}}">
                     <TextBlock Text="{Binding ChannelHint}" TextWrapping="Wrap" Foreground="{StaticResource WarnText}" />
+                </Border>
+                <Border Margin="0,12,0,0" Padding="10,7" CornerRadius="4" Background="{StaticResource ErrorBg}"
+                        Visibility="{Binding ErrorMessage, Converter={StaticResource NullToVisibilityConverter}}">
+                    <TextBlock Text="{Binding ErrorMessage}" TextWrapping="Wrap" Foreground="{StaticResource Error}" />
                 </Border>
                 <ItemsControl ItemsSource="{Binding ExtraRows}">
                     <ItemsControl.ItemTemplate>
