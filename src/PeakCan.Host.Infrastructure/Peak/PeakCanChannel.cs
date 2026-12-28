@@ -63,7 +63,7 @@ namespace PeakCan.Host.Infrastructure.Peak;
 /// <c>PCAN_BAUD_*</c> enum via <see cref="ResolveClassicCode"/>.
 /// </para>
 /// </summary>
-public sealed partial class PeakCanChannel : ChannelReadLoop, ICanChannel
+public sealed partial class PeakCanChannel : ChannelReadLoop, ICanChannel, ICanTransmitConfirmation
 {
     // Backoff schedule after consecutive read-loop failures. Resets to 0
     // whenever a read returns a non-error status (success or "queue empty").
@@ -74,11 +74,14 @@ public sealed partial class PeakCanChannel : ChannelReadLoop, ICanChannel
     private readonly ushort _handle;
     private readonly ChannelConnectGate _gate = new();
     private readonly IPcanReader _reader;
+    private readonly IPcanWriter _writer;
 
     public bool IsConnected => _gate.IsConnected;
     public event Action<CanFrame>? FrameReceived;
 
-    public PeakCanChannel(ChannelId id, ILogger<PeakCanChannel>? logger = null, IPcanReader? reader = null)
+    public PeakCanChannel(
+        ChannelId id, ILogger<PeakCanChannel>? logger = null,
+        IPcanReader? reader = null, IPcanWriter? writer = null)
         : base(id, logger ?? NullLogger<PeakCanChannel>.Instance)
     {
         _handle = id.Handle;
@@ -89,6 +92,7 @@ public sealed partial class PeakCanChannel : ChannelReadLoop, ICanChannel
         // 随之删除（原仅喂读循环日志）。
         // PcanReader is the production default; tests inject a fake.
         _reader = reader ?? new PcanReader();
+        _writer = writer ?? new PcanWriter();
     }
 
     // === Flow B methods moved to PeakCanChannel/NativeBindings.cs (W18 Task 2) ===

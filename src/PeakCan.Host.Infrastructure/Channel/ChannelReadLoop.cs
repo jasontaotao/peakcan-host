@@ -68,6 +68,18 @@ public abstract partial class ChannelReadLoop
     protected abstract void DrainFdFrames();
 
     /// <summary>
+    /// Optional per-iteration bus-health hook (default no-op). Implementations
+    /// may query the driver status (e.g. PEAK CAN_GetStatus) and raise
+    /// <see cref="ReadLoopErrorKind.BusError"/> via <see cref="RaiseReadLoopError"/>.
+    /// Exception isolation is handled by the skeleton.
+    /// </summary>
+    protected virtual void PollBusHealth() { }
+
+    /// <summary>Raise a <see cref="ReadLoopError"/> from a subclass hook (per-subscriber isolated).</summary>
+    protected void RaiseReadLoopError(ReadLoopErrorKind kind, Exception? exception = null)
+        => SafeEmitReadLoopError(new ReadLoopError(Id.Handle, kind, exception));
+
+    /// <summary>
     /// give-up（连续失败达到 <see cref="MaxConsecutiveReadFailures"/>）后的
     /// SDK 侧收口：PEAK = Uninitialize + 连接门 MarkFailed；ZLG = 标记断开 +
     /// 复位 + 释放设备引用。
@@ -86,6 +98,15 @@ public abstract partial class ChannelReadLoop
         {
             _gotAnyFrameThisIteration = false;
             bool iterationFailed = false;
+            try
+            {
+                PollBusHealth();
+            }
+            catch (Exception ex)
+            {
+                // 状态查询失败不改变读循环的失败计数：读路径自身的异常会在下面单独统计。
+                LogReadLoopException(_logger, Id.Handle, "bus-status", ex);
+            }
             try
             {
                 DrainClassicFrames();

@@ -110,6 +110,58 @@ public partial class SendService
         => Volatile.Read(ref _channels)?.ContainsKey(channelId) == true;
 
     /// <summary>
+    /// Queue one frame and wait for link-layer completion when the channel can
+    /// provide it (for example PEAK transmit echoes). Channels without that
+    /// capability return <see cref="CanWriteCompletion.Queued"/>, never
+    /// <see cref="CanWriteCompletion.Confirmed"/>.
+    /// </summary>
+    public virtual async ValueTask<CanWriteOutcome> WriteAndWaitForConfirmationAsync(
+        CanFrame frame, ChannelId channelId, CancellationToken ct = default)
+    {
+        if (_writeGate is { AllowsWrite: false })
+        {
+            return CanWriteOutcome.Failed(
+                ErrorCode.InvalidState, "全局停止执行中，新的写请求被拒绝");
+        }
+
+        var ch = ResolveChannel(channelId);
+        if (ch is null)
+        {
+            return CanWriteOutcome.Failed(
+                ErrorCode.InvalidState, $"通道不可用：{channelId}");
+        }
+        if (!TryBeginAdmittedWrite(out var ticket))
+        {
+            return CanWriteOutcome.Failed(
+                ErrorCode.InvalidState, "全局停止执行中，新的写请求被拒绝");
+        }
+
+        using (ticket)
+        {
+            if (ch is ICanTransmitConfirmation confirmation)
+            {
+                return await confirmation
+                    .WriteAndWaitForConfirmationAsync(frame, ct)
+                    .ConfigureAwait(false);
+            }
+
+            var result = await ch.WriteAsync(frame, ct).ConfigureAwait(false);
+            return result.IsSuccess
+                ? CanWriteOutcome.Queued("驱动已接受请求；当前通道不支持逐帧链路确认")
+                : CanWriteOutcome.Failed(result.Error!.Code, result.Error.Message);
+        }
+    }
+
+    private ICanChannel? ResolveChannel(ChannelId channelId)
+    {
+        var map = Volatile.Read(ref _channels);
+        if (map is not null && map.TryGetValue(channelId, out var mapped))
+            return mapped;
+        var active = ActiveChannel;
+        return active?.Id == channelId ? active : null;
+    }
+
+    /// <summary>
     /// Structured strict write used by replay output and other callers that
     /// need to distinguish failure causes without parsing error text.
     /// </summary>

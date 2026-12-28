@@ -30,12 +30,29 @@ public sealed partial class TransmitViewModel
 
     private async Task RunOnceAsync(IReadOnlyList<TransmitRow> rows)
     {
+        var requestedIterations = Math.Max(1, Iterations);
+        var targetChannel = rows.Count == 1
+            ? rows[0].Channel ?? _executor.ActiveChannelId
+            : null;
         Status = "发送中…";
         try
         {
             var result = await _executor.SendOnceAsync(
-                rows, RunMode, DelayMs, Math.Max(1, Iterations));
-            Status = $"完成：成功 {result.SentCount} / 失败 {result.FailureCount} / 轮次 {result.IterationsCompleted}";
+                rows, RunMode, DelayMs, requestedIterations);
+            var confirmed = result.ConfirmedCount;
+            var unconfirmed = Math.Max(0, result.SentCount - confirmed);
+            var completedOperations = Interlocked.Increment(ref _completedSendOperations);
+            var confirmedTotal = Interlocked.Add(ref _confirmedFrameTotal, confirmed);
+            var unconfirmedTotal = Interlocked.Add(ref _unconfirmedFrameTotal, unconfirmed);
+            var failed = Interlocked.Add(ref _failedFrameTotal, result.FailureCount);
+            var channelText = targetChannel is { } channel
+                ? $" · 通道 0x{channel.Handle:X2}"
+                : string.Empty;
+            Status = $"本次发送操作：链路确认 {confirmed} 帧 / 未确认 {unconfirmed} 帧 / 失败 {result.FailureCount} 帧"
+                + $" · 配置循环 {result.IterationsCompleted}/{requestedIterations}"
+                + channelText;
+            CumulativeSendStatus = $"累计 {completedOperations} 次发送操作："
+                + $"链路确认 {confirmedTotal} 帧 / 未确认 {unconfirmedTotal} 帧 / 失败 {failed} 帧";
         }
         catch (OperationCanceledException)
         {
@@ -43,7 +60,7 @@ public sealed partial class TransmitViewModel
         }
         catch (Exception ex)
         {
-            Status = $"发送失败：{ex.Message}";
+            Status = $"本次发送未完成：{ex.Message}";
             _logger.LogError(ex, "Transmit one-shot run failed");
         }
         finally

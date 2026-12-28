@@ -9,16 +9,26 @@ using PeakCan.HIL.Core.J1939;
 using PeakCan.Host.App.Models;
 using PeakCan.Host.App.Services;
 using PeakCan.Host.App.ViewModels;
+using PeakCan.Host.Core;
 using PeakCan.Host.Core.J1939;
 using PeakCan.Host.Core.Services;
 
 namespace PeakCan.Host.App.Services.Transmit;
 
+public enum TransmitRowOutcome
+{
+    Failed,
+    Queued,
+    Confirmed,
+}
+
 /// <summary>一次「发送」操作的总结果。</summary>
-public sealed record TransmitRunResult(int SentCount, int FailureCount, int IterationsCompleted);
+public sealed record TransmitRunResult(
+    int SentCount, int FailureCount, int IterationsCompleted, int ConfirmedCount = 0);
 
 /// <summary>单行完成事件载荷。</summary>
-public sealed record TransmitRowResult(TransmitRow Row, bool Ok, string? Error, long Generation);
+public sealed record TransmitRowResult(
+    TransmitRow Row, bool Ok, string? Error, long Generation, TransmitRowOutcome Outcome);
 
 /// <summary>
 /// 发送列表的执行器：把行翻译成帧或 TP 会话并发出。
@@ -76,6 +86,7 @@ public sealed partial class TransmitExecutor : IDisposable, IAsyncDisposable
     public bool IsRunning { get; private set; }
     public bool IsCyclicRunning { get; private set; }
     public bool IsBusy => IsRunning || IsCyclicRunning;
+    public ChannelId? ActiveChannelId => _send.ActiveChannel?.Id;
 
     /// <summary>外部统计的拒绝计数（如写闸门），供 VM 展示。</summary>
     public long RejectedCount => _rejectedCount?.Invoke() ?? 0;
@@ -119,6 +130,7 @@ public sealed partial class TransmitExecutor : IDisposable, IAsyncDisposable
         var token = cts.Token;
         var sent = 0;
         var failed = 0;
+        var confirmed = 0;
         var completedIterations = 0;
 
         var run = RunIterationsAsync();
@@ -147,10 +159,13 @@ public sealed partial class TransmitExecutor : IDisposable, IAsyncDisposable
                 token.ThrowIfCancellationRequested();
                 if (mode == TransmitRunMode.Concurrent)
                 {
-                    var tasks = rows.Select(row => SendRowOnceAsync(row, runGen, tpConflicts, countOnRow: false, token)).ToArray();
+                    var tasks = rows.Select(row => SendRowOnceAsync(
+                        row, runGen, tpConflicts, countOnRow: false, token,
+                        waitForConfirmation: rows.Count == 1)).ToArray();
                     var results = await Task.WhenAll(tasks).ConfigureAwait(false);
-                    sent += results.Count(ok => ok);
-                    failed += results.Count(ok => !ok);
+                    sent += results.Count(outcome => outcome != TransmitRowOutcome.Failed);
+                    failed += results.Count(outcome => outcome == TransmitRowOutcome.Failed);
+                    confirmed += results.Count(outcome => outcome == TransmitRowOutcome.Confirmed);
                 }
                 else
                 {
@@ -159,9 +174,13 @@ public sealed partial class TransmitExecutor : IDisposable, IAsyncDisposable
                         token.ThrowIfCancellationRequested();
                         if (i > 0 && delayMs > 0)
                             await Task.Delay(delayMs, token).ConfigureAwait(false);
-                        var ok = await SendRowOnceAsync(rows[i], runGen, tpConflicts, countOnRow: false, token)
+                        var outcome = await SendRowOnceAsync(
+                            rows[i], runGen, tpConflicts, countOnRow: false, token,
+                            waitForConfirmation: rows.Count == 1)
                             .ConfigureAwait(false);
-                        if (ok) sent++; else failed++;
+                        if (outcome == TransmitRowOutcome.Failed) failed++;
+                        else sent++;
+                        if (outcome == TransmitRowOutcome.Confirmed) confirmed++;
                     }
                 }
 
@@ -169,23 +188,25 @@ public sealed partial class TransmitExecutor : IDisposable, IAsyncDisposable
                 progress?.Report(sent + failed);
             }
 
-            return new TransmitRunResult(sent, failed, completedIterations);
+            return new TransmitRunResult(sent, failed, completedIterations, confirmed);
         }
     }
 
-    private async Task<bool> SendRowOnceAsync(
+    private async Task<TransmitRowOutcome> SendRowOnceAsync(
         TransmitRow row, long gen,
         IReadOnlyDictionary<TransmitRow, string>? tpConflicts,
-        bool countOnRow, CancellationToken ct)
+        bool countOnRow, CancellationToken ct, bool waitForConfirmation = false)
     {
-        void ReportResult(bool ok, string? error) =>
-            Report(row, ok, error, gen, countOnRow);
+        TransmitRowOutcome ReportResult(TransmitRowOutcome outcome, string? error)
+        {
+            Report(row, outcome != TransmitRowOutcome.Failed, error, gen, countOnRow, outcome);
+            return outcome;
+        }
 
         if (tpConflicts is not null && tpConflicts.TryGetValue(row, out var conflictKey))
-        {
-            ReportResult(false, $"J1939 TP 目标重复，已拒绝并发（{conflictKey}）");
-            return false;
-        }
+            return ReportResult(
+                TransmitRowOutcome.Failed,
+                $"J1939 TP 目标重复，已拒绝并发（{conflictKey}）");
 
         TransmitRequest request;
         try
@@ -199,23 +220,20 @@ public sealed partial class TransmitExecutor : IDisposable, IAsyncDisposable
             // 行字段损坏（例如库文件里 PgnHex 为 null）不能让整轮发送崩掉，
             // 更不能把 IsRunning 卡在 true——按该行失败上报。
             _logger.LogError(ex, "Transmit row build failed");
-            ReportResult(false, $"行构建失败：{ex.Message}");
-            return false;
+            return ReportResult(TransmitRowOutcome.Failed, $"行构建失败：{ex.Message}");
         }
 
         if (!request.IsSuccess)
-        {
-            ReportResult(false, request.Error);
-            return false;
-        }
+            return ReportResult(TransmitRowOutcome.Failed, request.Error);
 
         if (request.J1939 is { } spec)
         {
             try
             {
                 var result = await SendTpAsync(row, spec, ct).ConfigureAwait(false);
-                ReportResult(result.Ok, result.Error);
-                return result.Ok;
+                return ReportResult(
+                    result.Ok ? TransmitRowOutcome.Queued : TransmitRowOutcome.Failed,
+                    result.Error);
             }
             catch (OperationCanceledException)
             {
@@ -226,33 +244,85 @@ public sealed partial class TransmitExecutor : IDisposable, IAsyncDisposable
                 // TP 层/组 ID 的意外异常必须变成该行失败：周期 tick 是 async void，
                 // 漏出去会打穿进程。
                 _logger.LogError(ex, "Transmit TP send failed");
-                ReportResult(false, $"TP 发送失败：{ex.Message}");
-                return false;
+                return ReportResult(TransmitRowOutcome.Failed, $"TP 发送失败：{ex.Message}");
             }
         }
 
         if (row.Channel is { } channel && !_send.IsChannelAvailable(channel))
-        {
-            ReportResult(false, $"通道不可用：{channel}");
-            return false;
-        }
+            return ReportResult(TransmitRowOutcome.Failed, $"通道不可用：{channel}");
 
         try
         {
             // CanFrame 是 readonly record struct，Frame 是 Nullable<CanFrame>。
             var frame = request.Frame!.Value;
+            var target = row.Channel ?? _send.ActiveChannel?.Id;
+            if (waitForConfirmation && target is { } targetId)
+            {
+                var write = await _send
+                    .WriteAndWaitForConfirmationAsync(frame, targetId, ct)
+                    .ConfigureAwait(false);
+                var outcome = write.Completion switch
+                {
+                    CanWriteCompletion.Confirmed => TransmitRowOutcome.Confirmed,
+                    CanWriteCompletion.Queued => TransmitRowOutcome.Queued,
+                    _ => TransmitRowOutcome.Failed,
+                };
+                var error = outcome == TransmitRowOutcome.Failed
+                    ? $"{write.Code} {write.Message}".Trim()
+                    : write.Message;
+                if (!countOnRow)
+                {
+                    if (outcome == TransmitRowOutcome.Failed)
+                    {
+                        _logger.LogWarning(
+                            "One-shot transmit failed: kind={Kind}, channel=0x{Channel:X}, id=0x{Id:X}, error={Error}",
+                            row.Kind, targetId.Handle, frame.Id.Raw, error);
+                    }
+                    else if (outcome == TransmitRowOutcome.Confirmed)
+                    {
+                        _logger.LogInformation(
+                            "One-shot transmit confirmed: kind={Kind}, channel=0x{Channel:X}, id=0x{Id:X}",
+                            row.Kind, targetId.Handle, frame.Id.Raw);
+                    }
+                    else
+                    {
+                        _logger.LogInformation(
+                            "One-shot transmit queued (unconfirmed): kind={Kind}, channel=0x{Channel:X}, id=0x{Id:X}, detail={Detail}",
+                            row.Kind, targetId.Handle, frame.Id.Raw, error);
+                    }
+                }
+                return ReportResult(outcome, error);
+            }
+
             // 指定通道必须走严格重载：快照竞争窗口里也绝不回落到 ActiveChannel。
             var result = row.Channel is { } cid
                 ? await _send.SendAsyncStrict(frame, cid, ct).ConfigureAwait(false)
                 : await _send.SendAsync(frame, ct).ConfigureAwait(false);
-            ReportResult(result.IsSuccess, result.IsSuccess ? null : $"{result.Error!.Code} {result.Error.Message}");
-            return result.IsSuccess;
+            if (!countOnRow)
+            {
+                if (result.IsSuccess)
+                {
+                    _logger.LogInformation(
+                        "One-shot transmit queued (unconfirmed): kind={Kind}, channel=0x{Channel:X}, id=0x{Id:X}",
+                        row.Kind, target?.Handle ?? 0, frame.Id.Raw);
+                }
+                else
+                {
+                    _logger.LogWarning(
+                        "One-shot transmit failed: kind={Kind}, channel=0x{Channel:X}, id=0x{Id:X}, error={Error}",
+                        row.Kind, target?.Handle ?? 0, frame.Id.Raw, result.Error?.Message);
+                }
+            }
+            return result.IsSuccess
+                ? ReportResult(TransmitRowOutcome.Queued, null)
+                : ReportResult(
+                    TransmitRowOutcome.Failed,
+                    $"{result.Error!.Code} {result.Error.Message}");
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Transmit row failed");
-            ReportResult(false, ex.Message);
-            return false;
+            return ReportResult(TransmitRowOutcome.Failed, ex.Message);
         }
     }
 
@@ -290,8 +360,11 @@ public sealed partial class TransmitExecutor : IDisposable, IAsyncDisposable
     /// false = 一次性结果：只写 <see cref="TransmitRow.LastError"/>（spec §5.6），
     /// 计数留给完成摘要，也绝不改动周期行的代际。
     /// </param>
-    internal void Report(TransmitRow row, bool ok, string? error, long generation, bool countOnRow = true)
+    internal void Report(
+        TransmitRow row, bool ok, string? error, long generation,
+        bool countOnRow = true, TransmitRowOutcome? outcome = null)
     {
+        var resolved = outcome ?? (ok ? TransmitRowOutcome.Queued : TransmitRowOutcome.Failed);
         bool IsCurrent() => countOnRow
             ? _rowGeneration.TryGetValue(row, out var current) && current == generation
             : generation == Volatile.Read(ref _oneShotGeneration);
@@ -309,7 +382,18 @@ public sealed partial class TransmitExecutor : IDisposable, IAsyncDisposable
                 else row.FailureCount++;
             }
             row.LastError = error;
-            RowCompleted?.Invoke(this, new TransmitRowResult(row, ok, error, generation));
+            row.LastStatus = resolved switch
+            {
+                TransmitRowOutcome.Confirmed => $"链路确认 {DateTime.Now:HH:mm:ss}",
+                TransmitRowOutcome.Queued => countOnRow
+                    ? "未确认"
+                    : string.IsNullOrWhiteSpace(error)
+                        ? $"未确认 {DateTime.Now:HH:mm:ss}"
+                        : $"未确认 {DateTime.Now:HH:mm:ss}：{error}",
+                _ => $"失败：{error}",
+            };
+            RowCompleted?.Invoke(
+                this, new TransmitRowResult(row, ok, error, generation, resolved));
         })).RunOnUiPost();
     }
 
@@ -338,6 +422,7 @@ public sealed partial class TransmitExecutor : IDisposable, IAsyncDisposable
         {
             // spec §4：周期范围 1–60000 ms。超范围直接拒绝，不让定时器按越界值跑。
             row.LastError = $"周期 {row.PeriodMs} ms 超出 1–60000 ms 范围";
+            row.LastStatus = $"失败：{row.LastError}";
             row.FailureCount++;
             BusyStateChanged?.Invoke(this, EventArgs.Empty);
             return;
@@ -356,6 +441,7 @@ public sealed partial class TransmitExecutor : IDisposable, IAsyncDisposable
                 if (conflict)
                 {
                     row.LastError = $"J1939 TP 目标重复，已拒绝并发（{key}）";
+                    row.LastStatus = $"失败：{row.LastError}";
                     row.FailureCount++;
                     BusyStateChanged?.Invoke(this, EventArgs.Empty);
                     return;

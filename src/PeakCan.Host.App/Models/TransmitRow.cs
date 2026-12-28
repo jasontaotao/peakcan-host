@@ -127,6 +127,7 @@ public sealed partial class TransmitRow : ObservableObject
     [ObservableProperty] private long _successCount;
     [ObservableProperty] private long _failureCount;
     [ObservableProperty] private string? _lastError;
+    [ObservableProperty] private string? _lastStatus;
 
     public void SetDbcMessage(Message? message)
     {

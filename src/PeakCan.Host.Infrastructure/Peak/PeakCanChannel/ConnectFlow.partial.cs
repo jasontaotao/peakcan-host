@@ -77,6 +77,13 @@ public sealed partial class PeakCanChannel
                 _gate.MarkFailed();
                 return MakeError(status);
             }
+
+            // Echo frames are explicit transmit-completion evidence: a frame is
+            // queued in the receive queue only after the controller completed it.
+            // If unsupported, send remains "queued/unconfirmed", never "success".
+            _echoEnabled = PeakErrorMapper.IsOk(
+                (uint)_reader.SetEchoFrames(_handle, enabled: true));
+            ResetBusStatus();
         }
         catch (Exception ex)
         {
@@ -100,16 +107,25 @@ public sealed partial class PeakCanChannel
     /// <summary>Stop the read loop and uninitialize the handle. Idempotent.</summary>
     public async Task DisconnectAsync(CancellationToken ct = default)
     {
+        _echoEnabled = false;
+        FailPendingTransmits("通道已断开，发送结果未确认");
         var (token, loop) = _gate.CaptureForDisconnect();
         if (loop is null) return;
         try { await loop.WaitAsync(token).ConfigureAwait(false); }
         catch (OperationCanceledException) { /* expected */ }
-        // Best-effort teardown: the channel is going away regardless. If
-        // the driver is already unloaded or in a bad state, we still mark
-        // the channel disconnected.
-        try { PCANBasic.Uninitialize(_handle); }
-        catch (Exception) { /* best-effort teardown — catch Exception, not bare catch */ }
-        _gate.Dispose();
+        // PCANBasic.Uninitialize 在发送队列里还有未发出的报文时会同步等待
+        // 约 500ms（PEAK 文档：Transmit queue on uninitialize）。总线无 ACK 时
+        // 队列清不空，每次断开都必然吃满这段等待——在 UI 线程上调用会冻结整个
+        // 窗口（用户感知「断开很卡」）。挪到线程池执行，调用方继续 await。
+        await Task.Run(() =>
+        {
+            // Best-effort teardown: the channel is going away regardless. If
+            // the driver is already unloaded or in a bad state, we still mark
+            // the channel disconnected.
+            try { PCANBasic.Uninitialize(_handle); }
+            catch (Exception) { /* best-effort teardown — catch Exception, not bare catch */ }
+            _gate.Dispose();
+        }, CancellationToken.None).ConfigureAwait(false);
     }
 
     /// <summary>DisposeAsync delegates to DisconnectAsync.</summary>

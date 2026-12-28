@@ -23,6 +23,72 @@ public sealed class TransmitViewModelTests
     }
 
     [Fact]
+    public async Task SendSelected_Twice_Shows_Cumulative_Feedback()
+    {
+        using var h = new Harness();
+        h.Vm.Rows[0].Channel = new ChannelId(0x51);
+
+        await h.Vm.SendSelectedCommand.ExecuteAsync(null);
+        await h.Vm.SendSelectedCommand.ExecuteAsync(null);
+
+        h.Vm.Status.Should().Contain("本次发送操作");
+        h.Vm.Status.Should().Contain("未确认 1 帧");
+        h.Vm.Status.Should().Contain("配置循环 1/1");
+        h.Vm.Status.Should().Contain("通道 0x51");
+        h.Vm.Status.Should().NotContain("成功",
+            "驱动接受请求不等于总线上已经 ACK");
+        h.Vm.Status.Should().NotContain("轮次");
+        h.Vm.CumulativeSendStatus.Should().Contain("累计 2 次发送操作");
+        h.Vm.CumulativeSendStatus.Should().Contain("未确认 2 帧");
+        h.Vm.CumulativeSendStatus.Should().NotContain("第 2 次");
+        h.Vm.Rows[0].LastStatus.Should().StartWith("未确认 ");
+    }
+
+    [Fact]
+    public async Task Failed_Send_Distinguishes_Current_Frames_From_Cumulative_Operations()
+    {
+        using var h = new Harness(new FaultAfterSubmitSend());
+        h.Vm.Rows[0].Channel = new ChannelId(0x51);
+
+        await h.Vm.SendSelectedCommand.ExecuteAsync(null);
+
+        h.Vm.Status.Should().Contain("本次发送操作");
+        h.Vm.Status.Should().Contain("失败 1 帧");
+        h.Vm.Status.Should().Contain("配置循环 1/1");
+        h.Vm.CumulativeSendStatus.Should().Contain("累计 1 次发送操作");
+        h.Vm.CumulativeSendStatus.Should().Contain("失败 1 帧");
+        h.Vm.CumulativeSendStatus.Should().NotContain("轮次");
+    }
+
+    [Fact]
+    public async Task Configured_Iterations_Are_Frames_Within_One_Send_Operation()
+    {
+        using var h = new Harness(new FaultAfterSubmitSend());
+        h.Vm.Rows[0].Channel = new ChannelId(0x51);
+        h.Vm.Iterations = 2;
+
+        await h.Vm.SendSelectedCommand.ExecuteAsync(null);
+
+        h.Vm.Status.Should().Contain("失败 2 帧");
+        h.Vm.Status.Should().Contain("配置循环 2/2");
+        h.Vm.CumulativeSendStatus.Should().Contain("累计 1 次发送操作");
+        h.Vm.CumulativeSendStatus.Should().Contain("失败 2 帧");
+    }
+
+    [Fact]
+    public async Task SendSelected_With_Controller_Echo_Shows_Link_Confirmation()
+    {
+        using var h = new Harness(new ConfirmedSend());
+        h.Vm.Rows[0].Channel = new ChannelId(0x51);
+
+        await h.Vm.SendSelectedCommand.ExecuteAsync(null);
+
+        h.Vm.Status.Should().Contain("链路确认 1");
+        h.Vm.Status.Should().Contain("未确认 0");
+        h.Vm.Rows[0].LastStatus.Should().StartWith("链路确认 ");
+    }
+
+    [Fact]
     public void AddRow_Inherits_Default_Channel()
     {
         using var h = new Harness();
@@ -183,11 +249,11 @@ public sealed class TransmitViewModelTests
 
     private sealed class Harness : IDisposable
     {
-        public Harness()
+        public Harness(SendService? send = null)
         {
             var lib = new TransmitLibrary(Path.Combine(Path.GetTempPath(), "pk-" + Guid.NewGuid().ToString("N") + ".json"));
-            var send = new RecordingSend();
-            var exec = TestExecutor.Create(send, new FakeTimerFactory());
+            var actualSend = send ?? new RecordingSend();
+            var exec = TestExecutor.Create(actualSend, new FakeTimerFactory());
             Vm = new TransmitViewModel(
                 exec, lib,
                 new DbcService(NullLogger<DbcService>.Instance),

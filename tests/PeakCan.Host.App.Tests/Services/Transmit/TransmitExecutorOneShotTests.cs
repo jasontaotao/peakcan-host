@@ -52,6 +52,20 @@ public sealed class TransmitExecutorOneShotTests
     }
 
     [Fact]
+    public async Task Single_Row_With_No_Bus_Ack_Is_Not_Reported_As_Success()
+    {
+        var exec = TestExecutor.Create(new FaultAfterSubmitSend());
+        var row = new TransmitRow { DataHex = "DEADBEEF", Channel = new ChannelId(2) };
+
+        var result = await exec.SendOnceAsync(
+            [row], TransmitRunMode.Concurrent, 0, 1);
+
+        result.SentCount.Should().Be(0);
+        result.FailureCount.Should().Be(1);
+        row.LastError.Should().Contain("ACK 错误");
+    }
+
+    [Fact]
     public async Task Raw_NonFd_Over_8_Bytes_Is_Rejected()
     {
         var exec = TestExecutor.Create(new RecordingSend());

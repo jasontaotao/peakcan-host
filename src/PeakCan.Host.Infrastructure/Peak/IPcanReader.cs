@@ -32,6 +32,15 @@ public interface IPcanReader
     /// Same contract as <see cref="ReadClassic"/>.
     /// </summary>
     TPCANStatus ReadFd(ushort handle, out TPCANMsgFD msg, out ulong tsMicroseconds);
+
+    /// <summary>
+    /// Query the current CAN bus / controller status (PCANBasic.GetStatus).
+    /// Returns OK, BUSLIGHT, BUSHEAVY, BUSPASSIVE or BUSOFF.
+    /// </summary>
+    TPCANStatus GetStatus(ushort handle);
+
+    /// <summary>Enable/disable transmit echo frames for per-frame completion tracking.</summary>
+    TPCANStatus SetEchoFrames(ushort handle, bool enabled);
 }
 
 /// <summary>
@@ -45,4 +54,13 @@ public sealed class PcanReader : IPcanReader
 
     public TPCANStatus ReadFd(ushort handle, out TPCANMsgFD msg, out ulong tsMicroseconds)
         => PCANBasic.ReadFD(handle, out msg, out tsMicroseconds);
+
+    public TPCANStatus GetStatus(ushort handle) => PCANBasic.GetStatus(handle);
+
+    public TPCANStatus SetEchoFrames(ushort handle, bool enabled)
+    {
+        uint value = enabled ? 1u : 0u;
+        return PCANBasic.SetValue(
+            handle, TPCANParameter.PCAN_ALLOW_ECHO_FRAMES, ref value, (uint)sizeof(uint));
+    }
 }

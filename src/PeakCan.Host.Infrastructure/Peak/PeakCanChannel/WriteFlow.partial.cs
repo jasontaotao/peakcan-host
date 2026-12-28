@@ -86,6 +86,19 @@ public sealed partial class PeakCanChannel
         {
             return ValueTask.FromResult(Result<Unit>.Fail(ErrorCode.InvalidState, "Not connected"));
         }
+
+        // 读循环刚查到的总线错误状态：控制器已在错误态（通常是无人 ACK）时，
+        // 驱动仍可能先把帧塞进发送队列并返回 OK，必须在这里拒绝。高频写路径
+        // 只读缓存；手动单帧发送由上层在入队后做一次实时诊断。
+        var busStatus = (TPCANStatus)Volatile.Read(ref _lastBusStatus);
+        if ((busStatus & BusErrorMask) != 0)
+        {
+            var code = (busStatus & TPCANStatus.PCAN_ERROR_BUSOFF) != 0
+                ? ErrorCode.HardwareBusy
+                : ErrorCode.IoError;
+            return ValueTask.FromResult(Result<Unit>.Fail(
+                code, $"总线错误：{DescribeBusStatus(busStatus)}（报文未发送）"));
+        }
         try
         {
             TPCANStatus status;
@@ -95,7 +108,7 @@ public sealed partial class PeakCanChannel
                 // 旧实现 `DLC = min(frame.Dlc, 15)` 把字节数当 DLC 码，
                 // 12 字节 payload 会按码 12（24 字节）发出去。
                 var m = PeakCanFrameFormatter.BuildFdMessage(frame);
-                status = PCANBasic.WriteFD(_handle, ref m);
+                status = _writer.WriteFd(_handle, ref m);
             }
             else
             {
@@ -109,7 +122,7 @@ public sealed partial class PeakCanChannel
                     LEN = (byte)Math.Min(frame.Dlc, (byte)8),
                     DATA = PeakCanFrameFormatter.ToFixedBytes8(frame.Data),
                 };
-                status = PCANBasic.Write(_handle, ref m);
+                status = _writer.WriteClassic(_handle, ref m);
             }
             return PeakErrorMapper.IsOk((uint)status)
                 ? ValueTask.FromResult(Result<Unit>.Ok(default))

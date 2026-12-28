@@ -34,6 +34,11 @@ public sealed partial class TransmitViewModel : ObservableObject, IDisposable, M
     [ObservableProperty] private bool _isCyclicRunning;
     [ObservableProperty] private long _rateLimitRejectedCount;
     [ObservableProperty] private bool _isEditorMaximized;
+    [ObservableProperty] private string _cumulativeSendStatus = "";
+    private long _completedSendOperations;
+    private long _confirmedFrameTotal;
+    private long _unconfirmedFrameTotal;
+    private long _failedFrameTotal;
 
     public string EditorMaximizeLabel => IsEditorMaximized ? "还原布局" : "编辑区占满";
 
@@ -57,7 +62,6 @@ public sealed partial class TransmitViewModel : ObservableObject, IDisposable, M
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _getRejectedCount = rateLimitRejectedCountProvider;
 
-        _executor.RowCompleted += OnRowCompleted;
         _executor.BusyStateChanged += OnBusyStateChanged;
         _dbc.DbcLoaded += OnDbcLoaded;
 
@@ -169,14 +173,6 @@ public sealed partial class TransmitViewModel : ObservableObject, IDisposable, M
         })).RunOnUiPost();
     }
 
-    private void OnRowCompleted(object? sender, TransmitRowResult e)
-    {
-        // executor 已封送到 UI；这里只刷新状态栏。
-        Status = e.Ok
-            ? $"已发送：{e.Row.DbcMessageName ?? e.Row.Kind.ToString()}"
-            : $"失败：{e.Error}";
-    }
-
     private void OnDbcLoaded(DbcDocument doc)
     {
         ((Action)(() =>
@@ -199,7 +195,6 @@ public sealed partial class TransmitViewModel : ObservableObject, IDisposable, M
         _pollTimer.Stop();
         Rows.CollectionChanged -= OnRowsCollectionChanged;
         foreach (var row in Rows) row.PropertyChanged -= OnRowPropertyChanged;
-        _executor.RowCompleted -= OnRowCompleted;
         _executor.BusyStateChanged -= OnBusyStateChanged;
         _dbc.DbcLoaded -= OnDbcLoaded;
         _executor.Dispose();

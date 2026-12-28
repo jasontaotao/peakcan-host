@@ -20,6 +20,11 @@ public sealed partial class PeakCanChannel
 
     private void EmitClassic(TPCANMsg m, TPCANTimestamp ts)
     {
+        FrameReceived?.Invoke(DecodeClassic(m, ts));
+    }
+
+    private CanFrame DecodeClassic(TPCANMsg m, TPCANTimestamp ts)
+    {
         var isExtended = (m.MSGTYPE & TPCANMessageType.PCAN_MESSAGE_EXTENDED) != 0;
         var canId = new CanId(m.ID, isExtended ? FrameFormat.Extended : FrameFormat.Standard);
         var len = (byte)Math.Min((byte)m.LEN, (byte)8);
@@ -29,11 +34,15 @@ public sealed partial class PeakCanChannel
         if ((m.MSGTYPE & TPCANMessageType.PCAN_MESSAGE_ERRFRAME) != 0) flags |= FrameFlags.ErrFrame;
         if ((m.MSGTYPE & TPCANMessageType.PCAN_MESSAGE_RTR) != 0) flags |= FrameFlags.Rtr;
         // TPCANTimestamp: millis (uint) + micros (ushort within ms).
-        var frame = new CanFrame(canId, bytes, flags, Id, Timestamp.FromMillis(ts.millis, ts.micros));
-        FrameReceived?.Invoke(frame);
+        return new CanFrame(canId, bytes, flags, Id, Timestamp.FromMillis(ts.millis, ts.micros));
     }
 
     private void EmitFd(TPCANMsgFD m, ulong tsMicroseconds)
+    {
+        FrameReceived?.Invoke(DecodeFd(m, tsMicroseconds));
+    }
+
+    private CanFrame DecodeFd(TPCANMsgFD m, ulong tsMicroseconds)
     {
         var isExtended = (m.MSGTYPE & TPCANMessageType.PCAN_MESSAGE_EXTENDED) != 0;
         var canId = new CanId(m.ID, isExtended ? FrameFormat.Extended : FrameFormat.Standard);
@@ -45,8 +54,7 @@ public sealed partial class PeakCanChannel
         var bytes = new byte[dlc];
         Array.Copy(m.DATA, bytes, dlc);
         // TPCANTimestampFD in this SDK version is a plain UInt64 microsecond count.
-        var frame = new CanFrame(canId, bytes, flags, Id, Timestamp.FromMicroseconds(tsMicroseconds));
-        FrameReceived?.Invoke(frame);
+        return new CanFrame(canId, bytes, flags, Id, Timestamp.FromMicroseconds(tsMicroseconds));
     }
 
     private static Result<Unit> MakeError(TPCANStatus s)

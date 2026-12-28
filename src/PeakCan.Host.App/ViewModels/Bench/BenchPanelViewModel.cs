@@ -737,7 +737,7 @@ public sealed partial class BenchPanelViewModel : ObservableObject
         var result = await _scheduler.SendOnceAsync(ReadPlan).ConfigureAwait(true);
         if (result.IsSuccess)
         {
-            StatusText = "已发送一次";
+            StatusText = "已提交一次";
             SetStatusError(false);
             return;
         }

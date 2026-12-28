@@ -133,8 +133,10 @@
                     <TextBox Text="{Binding DelayMs, UpdateSourceTrigger=PropertyChanged}" Padding="6,4" AutomationProperties.Name="间隔毫秒" />
                 </StackPanel>
                 <StackPanel Grid.Column="2">
-                    <TextBlock Text="次数" Style="{StaticResource FieldLabel}" />
-                    <TextBox Text="{Binding Iterations, UpdateSourceTrigger=PropertyChanged}" Padding="6,4" AutomationProperties.Name="次数" />
+                    <TextBlock Text="循环次数" Style="{StaticResource FieldLabel}" />
+                    <TextBox Text="{Binding Iterations, UpdateSourceTrigger=PropertyChanged}" Padding="6,4"
+                             AutomationProperties.Name="循环次数"
+                             ToolTip="每次发送操作按当前发送模式重复的遍数" />
                 </StackPanel>
             </Grid>
             <Grid>
@@ -180,12 +182,12 @@
                         </DataTemplate>
                     </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>
-                <DataGridTextColumn Header="成功" Width="60" Binding="{Binding SuccessCount}" IsReadOnly="True" />
-                <DataGridTextColumn Header="失败" Width="60" Binding="{Binding FailureCount}" IsReadOnly="True" />
-                <DataGridTextColumn Header="状态" Width="*" MinWidth="40" Binding="{Binding LastError}" IsReadOnly="True">
+                <DataGridTextColumn Header="周期入队" Width="72" Binding="{Binding SuccessCount}" IsReadOnly="True" />
+                <DataGridTextColumn Header="周期失败" Width="72" Binding="{Binding FailureCount}" IsReadOnly="True" />
+                <DataGridTextColumn Header="状态" Width="*" MinWidth="40" Binding="{Binding LastStatus}" IsReadOnly="True">
                     <DataGridTextColumn.ElementStyle>
                         <Style TargetType="TextBlock">
-                            <Setter Property="ToolTip" Value="{Binding LastError}" />
+                            <Setter Property="ToolTip" Value="{Binding LastStatus}" />
                             <Setter Property="TextTrimming" Value="CharacterEllipsis" />
                         </Style>
                     </DataGridTextColumn.ElementStyle>
@@ -375,6 +377,13 @@
             <TextBlock Text="{Binding Status}" ToolTip="{Binding Status}" TextTrimming="CharacterEllipsis"
                        Visibility="{Binding Status, Converter={StaticResource NullToVisibilityConverter}}"
                        Foreground="{StaticResource TextSecondary}" Margin="0,4,0,0" />
+            <TextBlock Text="{Binding CumulativeSendStatus}" ToolTip="{Binding CumulativeSendStatus}"
+                       TextTrimming="CharacterEllipsis"
+                       Visibility="{Binding CumulativeSendStatus, Converter={StaticResource NullToVisibilityConverter}}"
+                       Foreground="{StaticResource TextSecondary}" Margin="0,2,0,0" />
+            <TextBlock Text="以上统计单位均为帧。“链路确认”表示控制器报告传输完成；“未确认”仅表示驱动已入队；总线错误计入失败。"
+                       Visibility="{Binding CumulativeSendStatus, Converter={StaticResource NullToVisibilityConverter}}"
+                       Foreground="{StaticResource TextSecondary}" FontSize="11" Margin="0,2,0,0" />
         </StackPanel>
     </Grid>
 </UserControl>

@@ -37,7 +37,12 @@ public interface ICanChannel : IAsyncDisposable
 
     /// <summary>
     /// Transmit one <paramref name="frame"/>. Returns a failed <see cref="Result{T}"/>
-    /// when not connected or when PEAK reports an error.
+    /// when not connected or when the driver rejects the request.
+    /// <para>
+    /// Success means the channel/driver accepted the request (typically into its
+    /// transmit queue). CAN controller completion and an ACK from another bus node
+    /// are asynchronous and are not guaranteed when this method returns.
+    /// </para>
     /// </summary>
     ValueTask<Result<Unit>> WriteAsync(CanFrame frame, CancellationToken ct = default);
 
@@ -68,6 +73,41 @@ public interface ICanChannel : IAsyncDisposable
 }
 
 /// <summary>
+/// Optional per-frame link-layer confirmation: queues one frame and waits until
+/// the controller reports either successful transmission completion or a bus
+/// error. Implementations must not treat queue acceptance as confirmation.
+/// </summary>
+public interface ICanTransmitConfirmation
+{
+    ValueTask<CanWriteOutcome> WriteAndWaitForConfirmationAsync(
+        CanFrame frame, CancellationToken ct = default);
+}
+
+public enum CanWriteCompletion
+{
+    Failed,
+    Queued,
+    Confirmed,
+}
+
+public readonly record struct CanWriteOutcome(
+    CanWriteCompletion Completion,
+    ErrorCode? Code = null,
+    string? Message = null)
+{
+    public bool IsSuccess => Completion != CanWriteCompletion.Failed;
+
+    public static CanWriteOutcome Failed(ErrorCode code, string message)
+        => new(CanWriteCompletion.Failed, code, message);
+
+    public static CanWriteOutcome Queued(string? message = null)
+        => new(CanWriteCompletion.Queued, Message: message);
+
+    public static CanWriteOutcome Confirmed()
+        => new(CanWriteCompletion.Confirmed);
+}
+
+/// <summary>
 /// Payload for <see cref="ICanChannel.ReadLoopError"/>. Distinguishes
 /// recoverable per-iteration failures (Classic/Fd exception) from the
 /// fatal give-up state (<see cref="Kind"/> = <see cref="ReadLoopErrorKind.LoopGivingUp"/>).
@@ -95,5 +135,10 @@ public enum ReadLoopErrorKind
     FdReadException,
     /// <summary>Read loop exited after MaxConsecutiveReadFailures reached.</summary>
     LoopGivingUp,
+    /// <summary>
+    /// CAN 控制器进入总线错误状态（BUSLIGHT/BUSHEAVY/BUSPASSIVE/BUSOFF）。
+    /// <see cref="ReadLoopError.Exception"/> 的 Message 携带可读的总线状态描述。
+    /// </summary>
+    BusError,
 }
 

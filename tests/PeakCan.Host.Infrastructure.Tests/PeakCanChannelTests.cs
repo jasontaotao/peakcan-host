@@ -173,11 +173,19 @@ public class PeakCanChannelTests
     {
         public bool ThrowOnClassicRead { get; set; }
         public bool ThrowOnFdRead { get; set; }
+        public TPCANStatus Status { get; set; } = TPCANStatus.PCAN_ERROR_OK;
+        public bool EchoFramesEnabled { get; private set; }
+        public Queue<TPCANMsg> ClassicFrames { get; } = new();
 
         public TPCANStatus ReadClassic(ushort handle, out TPCANMsg msg, out TPCANTimestamp ts)
         {
             if (ThrowOnClassicRead)
                 throw new InvalidOperationException("simulated classic read failure (bus-off)");
+            if (ClassicFrames.TryDequeue(out msg))
+            {
+                ts = default;
+                return TPCANStatus.PCAN_ERROR_OK;
+            }
             msg = default;
             ts = default;
             return TPCANStatus.PCAN_ERROR_QRCVEMPTY;
@@ -191,6 +199,23 @@ public class PeakCanChannelTests
             tsMicroseconds = 0;
             return TPCANStatus.PCAN_ERROR_QRCVEMPTY;
         }
+
+        public TPCANStatus GetStatus(ushort handle) => Status;
+
+        public TPCANStatus SetEchoFrames(ushort handle, bool enabled)
+        {
+            EchoFramesEnabled = enabled;
+            return TPCANStatus.PCAN_ERROR_OK;
+        }
+    }
+
+    private sealed class FakePcanWriter : IPcanWriter
+    {
+        public TPCANStatus WriteClassic(ushort handle, ref TPCANMsg message)
+            => TPCANStatus.PCAN_ERROR_OK;
+
+        public TPCANStatus WriteFd(ushort handle, ref TPCANMsgFD message)
+            => TPCANStatus.PCAN_ERROR_OK;
     }
 
     /// <summary>
@@ -237,6 +262,155 @@ public class PeakCanChannelTests
             "read loop gave up; the gate must be marked disconnected");
     }
 
+    [Fact]
+    public async Task ReadLoop_Emits_BusError_When_BusStatus_Reports_BusOff()
+    {
+        // 无接收方（无人 ACK）时控制器会进入 BUSOFF；读循环必须把它上报，
+        // 否则界面只看到「发送成功」直到驱动队列写满才报错。
+        var reader = new FakePcanReader { Status = TPCANStatus.PCAN_ERROR_BUSOFF };
+        var ch = new PeakCanChannel(new ChannelId(0x51), null, reader);
+        var errors = new List<ReadLoopError>();
+        ch.ReadLoopError += e => errors.Add(e);
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(300));
+        await ch.ReadLoopAsync(cts.Token);
+
+        errors.Should().Contain(e => e.Kind == ReadLoopErrorKind.BusError,
+            "总线错误要作为 BusError 事件上报给 UI");
+        errors.First(e => e.Kind == ReadLoopErrorKind.BusError).Exception!.Message
+            .Should().Contain("BUS-OFF");
+    }
+
+    [Fact]
+    public async Task Write_When_BusInErrorState_Fails_Fast()
+    {
+        var reader = new FakePcanReader { Status = TPCANStatus.PCAN_ERROR_BUSOFF };
+        var ch = new PeakCanChannel(new ChannelId(0x51), null, reader);
+        // 免硬件：直接让 gate 进入已连接态（同 ReadLoop_Gives_Up_Marks_Gate_Disconnected）。
+        var gateField = typeof(PeakCanChannel).GetField("_gate",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+        var gate = (ChannelConnectGate)gateField!.GetValue(ch)!;
+        gate.TryEnter(CancellationToken.None).IsSuccess.Should().BeTrue();
+
+        using (var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(200)))
+            await ch.ReadLoopAsync(cts.Token);
+
+        var frame = new CanFrame(
+            new CanId(0x123, FrameFormat.Standard), new byte[] { 1, 2, 3 }, FrameFlags.None, ch.Id, default);
+        var result = await ch.WriteAsync(frame);
+
+        result.IsSuccess.Should().BeFalse("总线处于 BUSOFF 时不得假装发送成功");
+        result.Error!.Message.Should().Contain("总线错误");
+    }
+
+    [Fact]
+    public async Task Transmit_Confirmation_Requires_Echo_From_Controller()
+    {
+        var reader = new FakePcanReader();
+        var ch = new PeakCanChannel(
+            new ChannelId(0x51), null, reader, new FakePcanWriter());
+        MarkConnected(ch);
+        typeof(PeakCanChannel)
+            .GetField("_echoEnabled", ReflectionNonPublicInstance)!
+            .SetValue(ch, true);
+        var frame = new CanFrame(
+            new CanId(0x123, FrameFormat.Standard),
+            new byte[] { 1, 2, 3 }, FrameFlags.None, ch.Id, default);
+
+        var confirmation = ch.WriteAndWaitForConfirmationAsync(frame).AsTask();
+        reader.ClassicFrames.Enqueue(new TPCANMsg
+        {
+            ID = 0x123,
+            MSGTYPE = TPCANMessageType.PCAN_MESSAGE_STANDARD
+                | TPCANMessageType.PCAN_MESSAGE_ECHO,
+            LEN = 3,
+            DATA = new byte[] { 1, 2, 3, 0, 0, 0, 0, 0 },
+        });
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+        var loop = ch.ReadLoopAsync(cts.Token);
+
+        var outcome = await confirmation.WaitAsync(TimeSpan.FromSeconds(1));
+
+        outcome.Completion.Should().Be(CanWriteCompletion.Confirmed,
+            "只有控制器返回传输完成 Echo 才能判定链路成功，写队列接受本身不算");
+        cts.Cancel();
+        await loop;
+    }
+
+    [Fact]
+    public async Task Transmit_Confirmation_Fails_When_Controller_Enters_BusError()
+    {
+        var reader = new FakePcanReader
+        {
+            Status = TPCANStatus.PCAN_ERROR_BUSOFF,
+        };
+        var ch = new PeakCanChannel(
+            new ChannelId(0x51), null, reader, new FakePcanWriter());
+        MarkConnected(ch);
+        typeof(PeakCanChannel)
+            .GetField("_echoEnabled", ReflectionNonPublicInstance)!
+            .SetValue(ch, true);
+        var frame = new CanFrame(
+            new CanId(0x123, FrameFormat.Standard),
+            new byte[] { 1, 2, 3 }, FrameFlags.None, ch.Id, default);
+
+        var confirmation = ch.WriteAndWaitForConfirmationAsync(frame).AsTask();
+        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
+        var loop = ch.ReadLoopAsync(cts.Token);
+
+        var outcome = await confirmation.WaitAsync(TimeSpan.FromSeconds(1));
+
+        outcome.Completion.Should().Be(CanWriteCompletion.Failed);
+        outcome.Message.Should().Contain("BUS-OFF");
+        cts.Cancel();
+        await loop;
+    }
+
+    [Fact]
+    public async Task Transmit_Without_Echo_Still_Fails_When_Controller_Enters_BusError()
+    {
+        var reader = new FakePcanReader
+        {
+            Status = TPCANStatus.PCAN_ERROR_BUSOFF,
+        };
+        var ch = new PeakCanChannel(
+            new ChannelId(0x51), null, reader, new FakePcanWriter());
+        MarkConnected(ch);
+        var frame = new CanFrame(
+            new CanId(0x123, FrameFormat.Standard),
+            new byte[] { 1, 2, 3 }, FrameFlags.None, ch.Id, default);
+
+        var confirmation = ch.WriteAndWaitForConfirmationAsync(frame).AsTask();
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+        var loop = ch.ReadLoopAsync(cts.Token);
+
+        var outcome = await confirmation.WaitAsync(TimeSpan.FromSeconds(1));
+
+        outcome.Completion.Should().Be(CanWriteCompletion.Failed,
+            "Echo 不可用时仍必须等待并接收控制器上报的 ACK Error / Bus-Off");
+        outcome.Message.Should().Contain("BUS-OFF");
+        cts.Cancel();
+        await loop;
+    }
+
+    [Fact]
+    public async Task Transmit_Without_Echo_Or_BusError_Remains_Unconfirmed()
+    {
+        var reader = new FakePcanReader();
+        var ch = new PeakCanChannel(
+            new ChannelId(0x51), null, reader, new FakePcanWriter());
+        MarkConnected(ch);
+        var frame = new CanFrame(
+            new CanId(0x123, FrameFormat.Standard),
+            new byte[] { 1, 2, 3 }, FrameFlags.None, ch.Id, default);
+
+        var outcome = await ch.WriteAndWaitForConfirmationAsync(frame);
+
+        outcome.Completion.Should().Be(CanWriteCompletion.Queued,
+            "没有 Echo 且没有总线错误时，超时只能表示未确认，不能推断成功");
+        outcome.Message.Should().Contain("不提供链路完成回执");
+    }
+
     private sealed class ThrowingPcanReader : IPcanReader
     {
         public TPCANStatus ReadClassic(ushort handle, out TPCANMsg msg, out TPCANTimestamp ts)
@@ -252,5 +426,21 @@ public class PeakCanChannelTests
             tsMicroseconds = 0;
             throw new InvalidOperationException("Simulated bus-off: reader always throws");
         }
+
+        public TPCANStatus GetStatus(ushort handle) => TPCANStatus.PCAN_ERROR_OK;
+
+        public TPCANStatus SetEchoFrames(ushort handle, bool enabled)
+            => TPCANStatus.PCAN_ERROR_OK;
+    }
+
+    private const System.Reflection.BindingFlags ReflectionNonPublicInstance =
+        System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+
+    private static void MarkConnected(PeakCanChannel channel)
+    {
+        var gate = (ChannelConnectGate)typeof(PeakCanChannel)
+            .GetField("_gate", ReflectionNonPublicInstance)!
+            .GetValue(channel)!;
+        gate.TryEnter(CancellationToken.None).IsSuccess.Should().BeTrue();
     }
 }

@@ -6,12 +6,13 @@ using PeakCan.Host.App.Models;
 using PeakCan.Host.App.Services;
 using PeakCan.Host.App.Services.Transmit;
 using PeakCan.Host.App.Tests.Services;
+using PeakCan.Host.Core;
 using PeakCan.Host.Core.J1939;
 
 namespace PeakCan.Host.App.Tests.Services.Transmit;
 
 /// <summary>记录发送调用的 SendService 替身，同时可控地报告通道可用性。</summary>
-internal sealed class RecordingSend : SendService
+internal class RecordingSend : SendService
 {
     public List<(CanFrame Frame, ChannelId? Channel)> Sent { get; } = new();
     public RecordingSend() : base(NullLogger<SendService>.Instance) { }
@@ -35,6 +36,31 @@ internal sealed class RecordingSend : SendService
     {
         Sent.Add((frame, id));
         return ValueTask.FromResult(Result<Unit>.Ok(default));
+    }
+
+    public override ValueTask<CanWriteOutcome> WriteAndWaitForConfirmationAsync(
+        CanFrame frame, ChannelId channelId, CancellationToken ct = default)
+    {
+        Sent.Add((frame, channelId));
+        return ValueTask.FromResult(CanWriteOutcome.Queued());
+    }
+}
+
+internal sealed class FaultAfterSubmitSend : RecordingSend
+{
+    public override ValueTask<CanWriteOutcome> WriteAndWaitForConfirmationAsync(
+        CanFrame frame, ChannelId channelId, CancellationToken ct = default)
+        => ValueTask.FromResult(CanWriteOutcome.Failed(
+            ErrorCode.IoError, "ACK 错误：控制器进入错误被动"));
+}
+
+internal sealed class ConfirmedSend : RecordingSend
+{
+    public override ValueTask<CanWriteOutcome> WriteAndWaitForConfirmationAsync(
+        CanFrame frame, ChannelId channelId, CancellationToken ct = default)
+    {
+        Sent.Add((frame, channelId));
+        return ValueTask.FromResult(CanWriteOutcome.Confirmed());
     }
 }
 

@@ -134,12 +134,12 @@ public sealed class BenchPanelFixTests
         h.Vm.PollSchedulerStatus();
         h.Vm.StatusDisplay.Should().Contain("已停止（无通道）");
 
-        // 通道恢复后成功单发：StatusText 变成「已发送一次」，但状态行必须仍是停表原因。
+        // 通道恢复后成功单发：StatusText 变成「已提交一次」，但状态行必须仍是停表原因。
         h.SendService.ActiveChannel = new StubChannel(h.Channel);
         await h.Vm.SendOnceCommand.ExecuteAsync(null);
-        h.Vm.StatusText.Should().Be("已发送一次");
+        h.Vm.StatusText.Should().Be("已提交一次");
         h.Vm.StatusDisplay.Should().Contain("已停止（无通道）");
-        h.Vm.StatusDisplay.Should().NotContain("已发送一次");
+        h.Vm.StatusDisplay.Should().NotContain("已提交一次");
 
         // AddSignals 成功的瞬态文案同理不得覆盖停表原因（命令路径写 StatusText）。
         h.Vm.StatusText = "已添加 1 个信号";
