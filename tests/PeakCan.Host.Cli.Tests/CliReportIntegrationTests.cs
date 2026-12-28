@@ -202,4 +202,58 @@ public class CliReportIntegrationTests
             if (Directory.Exists(framesDir)) Directory.Delete(framesDir, recursive: true);
         }
     }
+
+    [Fact]
+    public async Task Program_OfflineScenario_InjectsFrames_AndWritesMetadata()
+    {
+        var (dbc, ecu, suite) = WriteTempE2E(failingCase: false);
+        var scenario = Path.Combine(Path.GetTempPath(), $"cli_{Guid.NewGuid():N}.offline.json");
+        var report = Path.Combine(Path.GetTempPath(), $"cli_{Guid.NewGuid():N}.result.json");
+        var metadata = Path.Combine(Path.GetDirectoryName(report)!, "offline-scenario.metadata.json");
+        await File.WriteAllTextAsync(scenario, """
+            {
+              "name": "integration-offline",
+              "durationMs": 2500,
+              "timeScale": 1.0,
+              "frames": [
+                { "atMs": 10, "id": 1365, "data": "01020304", "channel": "virtual" },
+                { "atMs": 40, "id": 1366, "data": "AABBCCDD", "channel": "virtual" }
+              ]
+            }
+            """);
+        try
+        {
+            var originalOut = Console.Out;
+            using var sw = new StringWriter();
+            Console.SetOut(sw);
+            try
+            {
+                var exit = await Program.Main(new[]
+                {
+                    "--dbc", dbc, "--ecu", ecu, "--suite", suite,
+                    "--offline-scenario", scenario, "--format", "json", "--output", report
+                });
+                Assert.Equal(0, exit);
+            }
+            finally
+            {
+                Console.SetOut(originalOut);
+            }
+
+            Assert.True(File.Exists(report));
+            Assert.True(File.Exists(metadata));
+            using var document = JsonDocument.Parse(await File.ReadAllTextAsync(metadata));
+            Assert.Equal("integration-offline", document.RootElement.GetProperty("scenarioName").GetString());
+            Assert.Equal(2, document.RootElement.GetProperty("frameCount").GetInt32());
+            Assert.Equal(RunTicketHash(scenario), document.RootElement.GetProperty("scenarioHash").GetString());
+        }
+        finally
+        {
+            File.Delete(dbc); File.Delete(ecu); File.Delete(suite);
+            File.Delete(scenario); File.Delete(report); File.Delete(metadata);
+        }
+    }
+
+    private static string RunTicketHash(string path)
+        => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path)));
 }

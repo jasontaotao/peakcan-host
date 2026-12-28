@@ -24,6 +24,7 @@ public class CliArgsParserTests
     [InlineData("--export-frames")]
     [InlineData("--generator-dir")]
     [InlineData("--gateway")]
+    [InlineData("--offline-scenario")]
     public void Parse_ValueOption_AtEnd_ThrowsArgumentException_WithOptionName(string option)
     {
         var ex = Assert.Throws<ArgumentException>(() => CliArgsParser.Parse(new[] { option }));
@@ -163,6 +164,21 @@ public class CliArgsParserTests
     {
         var cli = CliArgsParser.Parse(With("--hw", "USB1"));
         Assert.Null(cli.EcuScriptPath);
+    }
+
+    [Fact]
+    public void Parse_OfflineScenario_RequiresVirtualEcuAndRoundTrips()
+    {
+        var cli = CliArgsParser.Parse(With("--ecu", "bms_sim.json", "--offline-scenario", "offline.json"));
+        Assert.Equal("offline.json", cli.OfflineScenarioPath);
+    }
+
+    [Fact]
+    public void Parse_OfflineScenario_RejectsHardwareRun()
+    {
+        var ex = Assert.Throws<ArgumentException>(() =>
+            CliArgsParser.Parse(With("--hw", "USB1", "--offline-scenario", "offline.json")));
+        Assert.Contains("requires a normal --ecu", ex.Message);
     }
 
     // --- Phase 3 Sprint 6: --matrix flag tests ---

@@ -60,7 +60,9 @@ public sealed record CliArgs(
     string? SoftwareVersion = null,
     string? SuiteKey = null,
     int Repeat = 1,
-    bool CaptureCaseLogs = false);
+    bool CaptureCaseLogs = false,
+    // Studio/Host 共享的虚拟 ECU 离线输入帧场景。
+    string? OfflineScenarioPath = null);
 
 /// <summary>
 /// Simple CLI argument parser for peakcan-hil.
@@ -93,6 +95,7 @@ public static class CliArgsParser
         string? secocStoreDir = null, secocEntropy = null;
         // SecOC Phase 2 headless PDU config
         string? secocConfigPath = null;
+        string? offlineScenarioPath = null;
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -104,6 +107,7 @@ public static class CliArgsParser
                 case "--store-dir": secocStoreDir = NextArg(args, ref i, "--store-dir"); break;
                 case "--entropy": secocEntropy = NextArg(args, ref i, "--entropy"); break;
                 case "--secoc-config": secocConfigPath = NextArg(args, ref i, "--secoc-config"); break;
+                case "--offline-scenario": offlineScenarioPath = NextArg(args, ref i, "--offline-scenario"); break;
                 case "--dbc": dbc = NextArg(args, ref i, "--dbc"); break;
                 case "--trace": trace = NextArg(args, ref i, "--trace"); break;
                 case "--suite": suite = NextArg(args, ref i, "--suite"); break;
@@ -163,6 +167,8 @@ public static class CliArgsParser
             throw new ArgumentException("--software-version, --suite-key and --repeat require --snapshot.");
         if (snapshot is not null && (importOdx is not null || simulate || secocKeyCommand is not null))
             throw new ArgumentException("--snapshot requires a normal HIL run.");
+        if (offlineScenarioPath is not null && (ecu is null || simulate))
+            throw new ArgumentException("--offline-scenario requires a normal --ecu <script.json> run.");
         if (version?.Length > 64 || suiteKey?.Length > 128)
             throw new ArgumentException("Maximum lengths: --software-version 64, --suite-key 128.");
 
@@ -217,7 +223,8 @@ public static class CliArgsParser
         return new CliArgs(dbc, suite, trace, output, format, hw, udsReq, udsResp, ecu, enableFaults, matrix,
             importOdx, importEcuName, importReq, importResp, Simulate: false, exportFramesDir, GeneratorDir: generatorDir, GatewayPath: gatewayPath, KeyDllPath: keyDll, KeyAlgorithm: keyAlgorithm,
             SecOcConfigPath: secocConfigPath, SecOcStoreDir: secocStoreDir, SecOcEntropy: secocEntropy,
-            SnapshotPath: snapshot, SoftwareVersion: version, SuiteKey: suiteKey, Repeat: repeat, CaptureCaseLogs: captureLogs);
+            SnapshotPath: snapshot, SoftwareVersion: version, SuiteKey: suiteKey, Repeat: repeat, CaptureCaseLogs: captureLogs,
+            OfflineScenarioPath: offlineScenarioPath);
     }
 
     /// <summary>
@@ -253,6 +260,7 @@ public static class CliArgsParser
         Console.WriteLine("Usage: peakcan-hil --dbc <path.dbc> --trace <path.asc|path.blf> --suite <tests.json> [options]");
         Console.WriteLine("       peakcan-hil --dbc <path.dbc> --hw USB1 --suite <tests.json> [options]");
         Console.WriteLine("       peakcan-hil --dbc <path.dbc> --ecu <script.json> --hw USB1 --simulate");
+        Console.WriteLine("       peakcan-hil --dbc <path.dbc> --ecu <script.json> --suite <tests.json> --offline-scenario <offline.json>");
         Console.WriteLine("       peakcan-hil --import-odx <path.odx> --ecu-name <name> [options]");
         Console.WriteLine("       peakcan-hil regression --baseline <file> --target <file> --output <report.json> [options]");
         Console.WriteLine("       peakcan-hil regression --help");

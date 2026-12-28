@@ -190,6 +190,7 @@ public static class Program
             gateway.Start();
         }
 
+        OfflineScenarioPlayer? offlinePlayer = null;
         try
         {
             // M1: source connect 移入 try —— connect 抛异常时 finally 仍清理 gateway/target（对齐 spec H1 异常路径）。
@@ -199,10 +200,20 @@ public static class Program
                 Console.Error.WriteLine($"Error: HIL channel connect failed: {connected.Error?.Message}");
                 return 2;
             }
+            if (cli.OfflineScenarioPath is { } offlinePath)
+            {
+                if (cli.EcuScriptPath is null)
+                    throw new ArgumentException("离线场景只能用于虚拟 ECU 执行。");
+                offlinePlayer = OfflineScenarioPlayer.Start(channel2, offlinePath);
+                var metadataPath = OfflineScenarioPlayer.WriteMetadata(offlinePath,
+                    cli.OutputPath ?? Path.Combine(Environment.CurrentDirectory, "hil-result.result.json"));
+                Console.WriteLine($"Offline scenario scheduled: {offlinePlayer.Scenario.Name} · metadata {metadataPath}");
+            }
             var progress = cli.Format == "console" ? new ConsoleProgress() : null;
             var logs = snapshot?.CreateLogFactory();
             var result = await engine.ExecuteAsync(suite, ctx, new TestSuiteConfig(),
                 progress, logs);
+            offlinePlayer?.ThrowIfFailed();
             var completedUtc = DateTime.UtcNow;
 
             // Report generation (after engine.ExecuteAsync).
@@ -262,6 +273,7 @@ public static class Program
         }
         finally
         {
+            if (offlinePlayer is not null) await offlinePlayer.DisposeAsync();
             // H1 dispose 顺序 8→9→10：先停网关退订 → 断开 target → 断开 source。
             if (gateway is not null) await gateway.DisposeAsync();
             if (targetChannel is not null) await targetChannel.DisconnectAsync();
