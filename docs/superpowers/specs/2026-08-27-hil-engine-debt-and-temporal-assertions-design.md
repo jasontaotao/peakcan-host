@@ -3,7 +3,7 @@
 > Spec date: 2026-08-27
 > Depends: hil-core 0.13.0（`ChannelConfig.UdsRequestId/UdsResponseId` 已定义）、2026-08-21-hil-multichannel-design.md（阶段一已 ship v3.65.0）、TestSuiteEngine 解释器（v11 H1 单路径）
 > Scope: 三件事 —— (A) 解释器边界分支补测（已完成，待回归）；(B) 多通道 UDS 执行链接线（multichannel spec 明确"另立项"的正主）；(C) 信号维度时间窗断言（hil-core 0.14.0 bump）。
-> Status: DRAFT——§2 内有 4 个决策点（Q1–Q4）需确认后才动工程。
+> Status: 已实施（Task A 2026-08-27 回归绿灯；Task B/C 多通道 UDS resolver + 时间窗断言 `668b3590` / `ac0ea8c1`；2026-12-28 按 main 核对回填。原状态：DRAFT）
 > Review: 2026-08-27 双视角复审（架构师+PM）修订——Task B 确认同样拖 hil-core 冻结面（UDS step record 无 TargetChannel 字段），B+C 合并同车 0.14.0；补充样本定义消歧与 engine 层 UDS 依赖（详见 §0/§6）。
 > Trigger: HIL 引擎能力横向对比审计（本 session）后的优先序：还债 > 断言表达力 > 编排增强。
 

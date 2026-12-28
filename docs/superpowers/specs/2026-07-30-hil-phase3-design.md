@@ -1,7 +1,7 @@
 # HIL Phase 3: ECU Simulation, Fault Injection & Multi-ECU Matrix
 
 > Date: 2026-07-30
-> Status: Draft (v4 — fixed 43 spec errors from three code review rounds)
+> Status: 已实施（`fe90515c` / `cb03711a` / `cdd8cdd5` / `c2121bfe`，2026-07-30 落地；2026-12-28 按 main 核对回填。原状态：Draft v4）
 > Depends: Sprint 1 (complete), Sprint 2 (complete), Sprint 3 (complete — v3.63.0)
 > Scope: VirtualEcu 模拟器、故障注入框架、多 ECU 矩阵
 

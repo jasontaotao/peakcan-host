@@ -1,7 +1,7 @@
 # PeakCan UDS 正确性修复与可信刷写闭环设计
 
 - 日期：2026-11-27
-- 状态：待实施
+- 状态：已实施（Phase 1 正确性、Phase 2 刷写信任闭环、Phase 3 DTC 深读均已落地，merge `5e379c1d` 及 `4b992751` / `95a1db89` 等；计划见 `2026-11-27-peakcan-uds-phase1-correctness.md` / `phase2-flash-trust-loop.md` / `2026-11-28-peakcan-uds-phase3-dtc-deep-read.md`；2026-12-28 按 main 核对回填。原状态：待实施）
 - 适用仓库：`peakcan-host`
 - 关联：本文档替代口头设计；实施计划由 `writing-plans` 另出。
 

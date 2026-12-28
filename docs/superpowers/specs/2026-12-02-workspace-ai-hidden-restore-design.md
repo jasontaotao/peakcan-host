@@ -1,7 +1,7 @@
 # 4e-2 子 spec：Hidden 视图的布局恢复路径
 
 - 日期：2026-12-02
-- 状态：**设计已定稿，尚未实施**
+- 状态：已实施（hidden materialize 状态恢复与 AI Handoff 隐藏态处理：`7aa50fb0`（2026-12-02）及 `308e1db9 feat(workspace): reapply view state across hidden materialize and remove recreate`（2026-12-05）；2026-12-28 按 main 核对回填。原状态：设计已定稿，尚未实施）
 - 上级：`2026-12-02-workspace-ai-handoff-design.md` §10 的 4e-2 批次
 - 目标项目：`peakcan-host`
 - 覆盖：`DefaultPlacement.Hidden` 视图在**布局恢复**路径上不被并集补回骨架

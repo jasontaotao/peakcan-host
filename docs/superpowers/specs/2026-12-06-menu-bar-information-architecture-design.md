@@ -1,7 +1,7 @@
 # 菜单栏信息架构设计
 
 **日期：** 2026-12-06
-**状态：** 待评审
+**状态：** 已实施（`1f9d260f feat(menu): generate the view menu from the catalog` 等，2026-12-06 落地，计划 `2026-12-06-menu-bar-information-architecture.md`；2026-12-28 按 main 核对回填。原状态：待评审）
 **关联：** `2026-11-29-canoe-workspace-design.md` §4.1（目录是唯一入口来源）、§5.2（窗口菜单由目录生成、模态设置保持模态）
 
 ## 1. 背景

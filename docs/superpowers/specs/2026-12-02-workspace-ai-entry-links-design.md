@@ -1,7 +1,7 @@
 # 4e-3 子 spec：三入口接线与证据链接反查
 
 - 日期：2026-12-02
-- 状态：**设计已定稿，尚未实施**
+- 状态：已实施（`7aa50fb0 feat(workspace): implement the AI handoff and evidence links`，2026-12-02 提交，同批包含 entry-links 设计文件入库；2026-12-28 按 main 核对回填。原状态：设计已定稿，尚未实施）
 - 上级：`2026-12-02-workspace-ai-handoff-design.md` §10 的 4e-3 批次
 - 目标项目：`peakcan-host`
 - 覆盖：Trace/NM/UDS 三入口构造真实快照、`EvidenceLinkResolver` 路由、`[[evidence:...]]` 渲染与点击回跳、两项 4e-1 欠账（双宿主焦点、J1939 无宿主答复）

@@ -1,7 +1,7 @@
 # HIL Phase 4: Stateful ECU Simulation & Receive-Path Fault Injection
 
 > Date: 2026-07-30
-> Status: Draft (v2 — fixed 17 spec issues from two review rounds)
+> Status: 已实施（`a8fac4f2` Phase 4 — stateful ECU, RX fault injection, ODX import，2026-07-31 落地；2026-12-28 按 main 核对回填。原状态：Draft v2）
 > Depends: Phase 3 (complete — v3.64.0)
 > Scope: 有状态 ECU 状态机、接收方向故障注入、ODX 导入
 

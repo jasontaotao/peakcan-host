@@ -1,7 +1,7 @@
 # 功能架构统一：模块注册面与四核心对象设计
 
 - 日期：2026-12-17（Rev 2，按架构评审修订）
-- 状态：草案（待复审）
+- 状态：已实施（Phase 0–3 于 `ce169489` / `a2e4592b` / `cfd03892` 落地，Phase 3.3 `query_evidence` 于 `c229c2d8` 落地；真机 WPF 布局/缩放/快捷键保留人工验收。2026-12-28 按 main 核对回填。原状态：草案（待复审））
 - 关联：`2026-11-29-canoe-workspace-design.md`（目录、停靠、协调器、共享上下文的基础）、`2026-12-16-signal-channel-identity-design.md`（多通道身份与连接 epoch）
 - 范围：App 层功能组织方式。保留 WPF、AvalonDock、Microsoft.Extensions.DependencyInjection 与现有 Analysis 独立项目，不改变业务语义和现有工作区文件格式。
 

@@ -1,7 +1,7 @@
 # 移动端 Trace Viewer（Android / .NET MAUI）设计
 
 - 日期：2026-09-07
-- 状态：已确认方向（用户 2026-09-07 批准设计六节）；v2 并入架构+产品双视角评审 5 项修订；v3 根据真机 P1 验收修订为 500MB 导入硬限制 + 固定 viewport 渲染
+- 状态：已实施（P0–P4 于 2026-09-07～09-08 落地，含 P1 验收修订；后续 P5/P6/P7 见对应 spec；2026-12-28 按 main 核对回填。原状态：已确认方向）
 - 分支：`feature/mobile-trace-viewer`（从 `main` 拉出）
 - 相关：[2026-09-04-trace-viewer-canoe-graph-parity-design.md](2026-09-04-trace-viewer-canoe-graph-parity-design.md)（桌面端 CANoe 图表对齐，与本项目交互模型一致）
 

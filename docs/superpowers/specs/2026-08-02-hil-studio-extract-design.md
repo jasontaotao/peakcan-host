@@ -1,7 +1,7 @@
 # HIL Configurator Studio 独立仓库提取 设计文档
 
 > 日期: 2026-08-02
-> 状态: 待用户 review
+> 状态: 已实施（host 侧移除 Studio 提交 `50a0a61d`（2026-08-02），独立仓库 `D:\claude_proj2\peakcan-studio` 已建立；2026-12-28 按 main 核对回填。原状态：待用户 review）
 > 关联: `docs/superpowers/plans/2026-08-02-hil-configuration-studio-phase3.md`（Phase 3 实现 plan，已完成）
 
 ## 目标

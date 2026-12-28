@@ -1,7 +1,7 @@
 # 台架操作面板（Bench Panel）设计
 
 日期：2026-11-27
-状态：待实现（v2，已过自审 + Fable 设计评审）
+状态：已实施（2026-11-28 合入 merge `6e0394a0`：BenchPanelStore / BenchCard / 计划快照 / 启动确认 / baseline backfill 等；2026-12-28 按 main 核对回填。原状态：待实现）
 目标项目：`peakcan-host`
 入口：视图菜单 →「台架面板」，独立非模态窗口（UDS/HIL 同款二级窗口先例）。
 视觉参考：`docs/bench-panel-mockup.html`（单文件，双击即开）。规则以本 spec 为准。

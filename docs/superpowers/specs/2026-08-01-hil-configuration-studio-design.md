@@ -1,6 +1,6 @@
 # HIL Configuration Studio — 把 ECU Script 文本编辑器改造为可视化配置工具
 
-> Date: 2026-08-01 · Status: draft（等待实现）
+> Date: 2026-08-01 · Status: 已实施并迁出（DBC Browser / Suite Builder / ECU Simulator 三面板先落地，随后按 `2026-08-02-hil-studio-extract-design.md` 提取至 `peakcan-studio`；host 侧 16 个 Studio UI 文件于 `50a0a61d` 移除。2026-12-28 按 main 核对回填。原状态：draft 等待实现）
 > 前置：本 spec 由 brainstorming 流程产出（superpowers 插件）。对应 repo：`peakcan-host`。
 
 ## Context

@@ -3,7 +3,7 @@
 > Spec date: 2026-08-11
 > Depends: 现有 `HILAssertionContext` / `PeakCanAssertionContext` 帧环形缓冲 + `FrameCaptureExporter`（CLI `--export-frames`）
 > Scope: **WPF HIL 运行，每个 test case 生成一个独立的全量 CAN 报文 `.asc` 文件，流式写入，零额外内存**。CLI 行为不变。
-> Status: APPROVED（2026-08-11 用户确认 4 个决策点：范围=steps 阶段 / 开关默认勾选 / 空文件生成 / 3 个阻塞点防御方案）
+> Status: 已实施（2026-08-15 落地：`106e538c` / `63e18089` / `a94ac146` / `c29dc39a` / `3185fb17` / `1a66e11b`；2026-12-28 按 main 核对回填。原状态：APPROVED）
 > Rev 2: 2026-08-12 复审修订，新增 P3~P12 决议（尾部帧窗口 / 目录创建 / helper 复用 / fixture setup 失败 / PeakCan 解码保护 / ConsumerLoop 测试 / BOM 编码 / logger 注入 / UI 反馈 / 测试注入），见 §4.2
 
 ---

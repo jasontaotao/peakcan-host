@@ -1,7 +1,7 @@
 # PeakCan Host MCP v2：`sample_signals_at` 设计
 
 - 日期：2026-12-08
-- 状态：已评审（架构评审 findings 与裁定见 §5.9）
+- 状态：已实施（`20ff3af9 feat(mcp): add sample_signals_at for timestamped signal sampling`，2026-12-08；原状态：已评审，架构评审 findings 与裁定见 §5.9）
 - 上游：`docs/superpowers/specs/2026-12-07-peakcan-mcp-server-design.md` §5.3 / §12
 - worktree：`.claude/worktrees/peakcan-mcp`（分支 `worktree-peakcan-mcp`）
 

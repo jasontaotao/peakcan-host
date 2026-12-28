@@ -1,7 +1,7 @@
 # DBC 字节位图收口期设计（性能、文档与遗留 minor）
 
 日期：2026-11-26
-状态：待评审
+状态：已实施（`765fb302 feat(dbc): close out byte-layout with perf guards and live-timer lifecycle`，2026-11-26；2026-12-28 按 main 核对回填。原状态：待评审）
 上游：`docs/superpowers/specs/2026-11-25-dbc-byte-layout-design.md`（一期静态布局 + 二期实时点亮均已交付，提交 `60decfc9`）
 
 ## 1. 背景与目标

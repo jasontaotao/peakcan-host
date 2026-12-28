@@ -3,7 +3,7 @@
 > Spec date: 2026-09-06
 > Depends: hil-core 0.20.0（**本 spec 不动 hil-core 包**——无 NuGet 发布、无双仓 lockstep；注意 `TestSuiteEngine` / `EnvironmentRuntime` 在 **host 仓**（Core / Infrastructure），引擎行为改动不触发 lockstep）；2026-08-21-hil-multichannel-design.md（spec v3 多通道绑定，§3.4）；2026-08-27-hil-multichannel-wiring-and-ux-gaps-design.md（G3 通道下拉 §4 / G4 文件校验 §5 / G6 结果树通道归属 §6）；2026-08-01-hil-view-enhancements-spec.md（Browse 占位符 / Mode 图标 / ECU 编辑器窗口）
 > Scope: 四批次 —— A 修假实现（停止按钮含引擎 partial 取消改造 + 试运行接 TrialRunner）；B 运行配置（case 日志目录+打开入口 / 多通道不足拦截 / 运行摘要 / 用例过滤）；C 执行流程保障（Run 前预检 / suite 变更感知 / 进度细化+计时 / 失败重跑）；D 体验收口（路径可粘贴 / 面板状态持久化 / 通道实时刷新 / 文案布局 / 常量收编 / 运行历史 / 失败详情复制）。
-> Status: CONFIRMED —— 2026-09-06 用户裁决：host 定位 = 执行器（suite 编辑 / 用例生成 / Diff 归 studio 与 CLI，host 不做）；范围 A+B+C+D 全覆盖；UI 布局按 §6 方案。
+> Status: 已实施（A–D 批次落地，含停止/取消、试运行 TrialRunner 接线、运行配置与预检；2026-09-06 起后续 P2-3 于 `25179624` 闭环；2026-12-28 按 main 核对回填。原状态：CONFIRMED）
 > Revision: 2026-09-07 review 修订（用户裁决确认）—— ① §2.1 补引擎 partial 取消改造（原"双分支"假设的 partial 路径在引擎中不存在，实测取消必抛 OCE）；② 扩展 6 项全部纳入（G14 失败重跑 / G15 运行历史 / G16 日志目录入口 / G17 用例过滤 / G18 运行计时 / G19 失败详情复制）；③ §0 修正行号/引用/路径框数量等事实偏差；④ §7 step 级进度砍掉的理由更正（引擎在 host 仓，原归因"需动 hil-core"有误）；⑤ §5.3 ConnectedChannel 由 record struct 改 record class（struct 携带 ICanChannel 引用是设计气味，且本仓惯例不留兼容层）。
 > Revision: 2026-09-07 review patch —— ① 取消语义区分用户取消 / suite 超时 / case setup 取消，并规定 teardown 清理不得被取消 token 阻断；② 试运行契约与结果类型归 Core，`TrialRunService` 负责启动/停止 per-channel `EnvironmentRuntime`；③ `MessageIdLookup` 改为携带扩展帧语义的 `CanId`；④ Run/Rerun/Trial 增加 `!IsAnalyzing`，全不选禁用 Run，失败重跑只按 `FailedCases` 判定；⑤ 预检覆盖当前模式全部必需路径与 case-log 目录，并在路径变更时失效缓存；⑥ 历史记录补错误消息，报告/日志打开改为点击期实时判定。
 > Review: 2026-09-06 session 全量代码审计（UI ↔ 后端逐项对账，见 §0），关键接线点均有行号证据。

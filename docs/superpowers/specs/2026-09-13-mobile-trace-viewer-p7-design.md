@@ -1,7 +1,7 @@
 # 移动端 Trace Viewer P7（缓存查询增强：search_signal_trace + PGN 下推）设计
 
 > 日期：2026-09-13
-> 状态：草案 v2（v1 经架构/产品双视角 review 修订：§4 补空集 tri-state 语义（v1 有一处回归级缺陷）、§5 补解码 API 与消息解析精确语义、§6 补锚点错误行、§3 补兼容性；验收补 Fake 更新与 UI 文案项。实施计划待本 spec 确认后另出）
+> 状态：已实施（`feabdbdc` / `52315152`，merge `cec46b24`，2026-09-13；2026-12-28 按 main 核对回填。原状态：草案 v2 待确认）
 > 前置：P6（AI Chat）已合并 main（7146f21f）。
 > 参考：[2026-09-10-mobile-trace-viewer-p5-design.md](2026-09-10-mobile-trace-viewer-p5-design.md) §8.1、[2026-09-10-mobile-trace-viewer-p6-design.md](2026-09-10-mobile-trace-viewer-p6-design.md) §8.1。
 

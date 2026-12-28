@@ -1,6 +1,6 @@
 # peakcan-host CANoe 式工作台重构 — 总体设计
 
-> 状态：**第 2 轮 spec 评审后修订，待用户评审**（2026-11-30）
+> 状态：主体已实施（§12.2 第 1～7 批于 2026-11-30～12-06 分批落地：停靠骨架、2a/2b/2c、3a-1/3b、UDS、XCP、Send/Bench/Stats/DBC/Record、HIL/Script/ECU Editor 迁移及工作区文件/资源/viewports/AI Handoff），**例外**：3a-2 离线只读写守卫在 §12.2 中明确「搁置」未实现，真机 WPF 验收项仍有未签项（见 `2026-11-29-workspace-docking-adr.md`）。2026-12-28 按 main 核对回填。原状态：第 2 轮 spec 评审后修订，待用户评审
 >
 > 冻结评审基线 SHA-256：`89e627166d0c758a46f85c73099c7220e80c51616ce21987b754b5c1f44136ee`（首轮评审前的冻结版本）。
 >

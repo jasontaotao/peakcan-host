@@ -1,7 +1,7 @@
 # ASC 解析器 0xFD 数据字节丢失修复设计
 
 > 日期：2026-09-13
-> 状态：草案 v1（待确认。确认后另出实施计划）
+> 状态：已实施（`960b6b65 fix(core): preserve 0xFD data bytes in ASC data-line parsing`，2026-09-13；2026-12-28 按 main 核对回填。原状态：草案 v1 待确认）
 > 前置：P7 已合并 main（570f87de）。本期为 **Host.Core 桌面共享代码缺陷修复**——P7 真机验收发现，候选清单中优先级最高。
 > 参考：[2026-09-13-mobile-trace-viewer-p7.md](../plans/2026-09-13-mobile-trace-viewer-p7.md) 收尾记录、v3.49 MINOR（ASC 格式单源）、v3.11.5 PATCH（Vector 方言）。
 

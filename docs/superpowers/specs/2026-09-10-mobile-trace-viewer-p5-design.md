@@ -1,7 +1,7 @@
 # 移动端 Trace Viewer P5（锚点 / J1939 / 搜索跳转）设计
 
 - 日期：2026-09-10
-- 状态：已确认方向（用户 2026-09-10 逐项拍板）
+- 状态：已实施（merge `2debe7f6`（2026-09-11，anchor / j1939 / search）及评审修复 `7d8233f1`；2026-12-28 按 main 核对回填。原状态：已确认方向）
 - 前置：[2026-09-07-mobile-trace-viewer-design.md](2026-09-07-mobile-trace-viewer-design.md)（P0–P4 已全部落地 main）
 
 ## 1. 目标

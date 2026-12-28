@@ -1,7 +1,7 @@
 # 台架面板仪表控件（Bench Instrument Controls）设计
 
 - 日期：2026-11-28
-- 状态：草案（第 1 版）
+- 状态：已实施（第 1 版 2026-11-28 落地 gauge/bar/trend，merge `dccb8a04`；第 2 版可编辑与相位 2 见 `2026-11-29-bench-instrument-phase2-design.md`；2026-12-28 按 main 核对回填。原状态：草案（第 1 版））
 - 目标项目：`peakcan-host`
 - 关联：`2026-11-27-bench-panel-design.md`（本文档修订其 §2 非目标与 §6 控件形态判定）
 - 前置分支：`feature/signal-plot`（`SignalPlot` 自绘控件，未合并；本文档的图形控件与之同款结构，但不依赖它）

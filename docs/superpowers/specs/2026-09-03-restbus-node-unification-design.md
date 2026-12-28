@@ -1,7 +1,7 @@
 # Restbus 统一节点模型与总线环境配置 — 设计文档
 
 - 日期：2026-09-03
-- 状态：Draft v3（v2 已过架构/产品双视角 review：3 CRITICAL + 6 HIGH + 6 MEDIUM 全部并入；v3 再补消歧：通道归属、FD 帧格式、信号状态生命周期、执行契约、J1939 身份不变式、UDS/模板落点、迁移发布门禁）
+- 状态：已实施（M1–M5 于 2026-09-04 落地，merge `3a0e5ec7` / `baf45c22` / `459cc682`；2026-12-28 按 main 核对回填。原状态：Draft v3）
 - 分支：`feat/restbus-unification`（建议）
 - 相关先例：`2026-08-29-j1939tp-gbt27930-design.md`（SimulatedNode B1/B2、J1939TpLayer）、`2026-08-21-hil-multichannel-design.md`（ChannelConfig/TargetChannel）、`2026-08-27-hil-multichannel-wiring-and-ux-gaps-design.md`
 

@@ -2,7 +2,7 @@
 
 - 上级：`2026-12-02-workspace-ai-handoff-design.md` §10 的 4e 批次
 - 前序：4e-1 / 4e-2 / 4e-3
-- 状态：**设计待审，尚未实施**
+- 状态：已实施（`eccfc5b4 fix(workspace): close the AI handoff debts`，2026-12-02 提交；2026-12-28 按 main 核对回填。原状态：设计待审，尚未实施）
 - R1 审核：`4e-4-spec-review-fable-r1.md`（REQUEST_CHANGES，3 阻断 + 4 重要），已逐条修订
 - R2 审核：`4e-4-spec-review-fable-r2.md`（REQUEST_CHANGES，0 阻断 + 1 重要 + 3 次要），已逐条修订
 

@@ -1,6 +1,6 @@
 # Trace Viewer 网络管理（NM）报文 AI 分析 — 设计
 
-- 状态：Draft，待评审
+- 状态：已实施（NM M1 于 2026-11-20 合入 `1375cf5f`，计划 `2026-11-19-nm-m1a-constraint-pipeline.md` / `m1b` / `m1c` 均已落地；2026-12-28 按 main 核对回填。原状态：Draft，待评审）
 - 日期：2026-11-19
 - 范围：peakcan-host（桌面端为主）、peakcan-hil-core、DBC_Convert
 - 关联需求：在 Trace Viewer 中支持 AI 对网络管理报文内容/行为的分析

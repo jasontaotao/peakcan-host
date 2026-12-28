@@ -1,6 +1,6 @@
 # NM 静默相位推断设计（ReleaseWait / PrepareSleep / Sleep）
 
-> 状态：草稿，待用户评审
+> 状态：已实施（`8587278c feat(nm): wake-reason timeline and silence-phase inference`，2026-11-25；2026-12-28 按 main 核对回填。原状态：草稿，待用户评审）
 > 关联规格：`docs/superpowers/specs/2026-11-19-nm-ai-analysis-design.md`（M1）、`docs/superpowers/specs/2026-11-23-nm-m2-oem-standard-design.md`（M2 / 吉利企标）
 > OEM 依据：`02 _ 吉利商用车CAN网络管理需求规范_V2.0_20250227.pdf` §5.3.1 / §5.3.2
 

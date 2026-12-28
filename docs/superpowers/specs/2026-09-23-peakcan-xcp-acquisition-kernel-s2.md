@@ -1,6 +1,6 @@
 # PeakCan XCP 采集内核（S2）设计 v0.2
 
-状态：草稿 v0.2（双评审已吸收，待用户评审 + D1–D5 拍板）。
+状态：代码已实施（merge `4ad8e63b` XCP acquisition kernel，2026-09-24），**真机台架验收未完成**：`docs/superpowers/acceptance/2026-09-23-xcp-s2-bench-checklist.md` 仍为「模拟从机全绿、真机待验」（33 项未回填）。2026-12-28 按 main 核对回填。原状态：草稿 v0.2 待评审
 上游：a2l-editor `docs/superpowers/specs/2026-09-20-peakcan-asap2-package-design.md`（下称 S1 spec）§2/§4.3/§4.4/§5/§14。
 
 ## 变更记录

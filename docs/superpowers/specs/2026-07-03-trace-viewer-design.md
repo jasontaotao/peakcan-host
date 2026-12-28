@@ -1,7 +1,7 @@
 # Trace Viewer Design
 
 **Date:** 2026-07-03
-**Status:** Draft — pending user review
+**Status:** 已实施（v3.0.0 `af50f03f` 落地，后续 v3.1–v3.9+ 迭代；2026-12-28 按 main 核对回填。原状态：Draft — pending user review）
 **Branch:** `feature/v3-0-trace-viewer` (TBD; not yet created)
 
 ## 1. Context

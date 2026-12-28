@@ -1,7 +1,7 @@
 # PeakCan S6 — 回放 UI / 曲线 / MAP 可视化 设计 v0.1（草稿）
 
 - 日期：2026-09-26
-- 状态：**v0.2 已定案（2026-09-26，D1–D7 全按推荐拍板）**
+- 状态：已实施（merge `a62cf3ff` S6 visualization & replay，2026-09-26；MF4 回放 / MAP 可视化 / 参数集 diff / 多段写落地；2026-12-28 按 main 核对回填。原状态：v0.2 已定案）
 - 上游：S1 spec（`a2l-editor/docs/superpowers/specs/2026-09-20-peakcan-asap2-package-design.md`）+ S4 spec（MDF 记录）+ S5 spec（标定写回）
 - 落地仓库：`peakcan-host`，分支 `s6-visualization-replay`
 

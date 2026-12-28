@@ -2,7 +2,7 @@
 
 - 日期：2026-11-25
 - 范围：peakcan-host NM 分析（Core + App NM 面板 + 导出）
-- 状态：第一版设计，待用户审阅
+- 状态：已实施（`8587278c feat(nm): wake-reason timeline and silence-phase inference`，2026-11-25；2026-12-28 按 main 核对回填。原状态：第一版设计，待用户审阅）
 
 ## 1. 要解决的问题
 

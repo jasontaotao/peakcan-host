@@ -3,7 +3,7 @@
 > Spec date: 2026-08-27
 > Depends: hil-core 0.14.0（已 lockstep 双仓）、2026-08-27-hil-engine-debt-and-temporal-assertions-design.md（B/C 已完成）、2026-08-21-hil-multichannel-design.md
 > Scope: 七个接线缺口，三批次 -- (1) 时间窗断言采样路由修正（HIGH）；(2) per-channel DbcPath/UDS ID 双仓贯穿（HIGH）；(3) USBx 下拉绑已连接通道；(4) 文件后缀区分 + 选错硬校验；(5) 分析 prompt / 结果树补 Channel 与 Actual/Expected。
-> Status: CONFIRMED--Q1/Q2 已裁决（2026-08-27 用户确认按推荐执行，见 §3.3）；2026-08-28 review 闭环 5 个遗留决策点（见 §9 已核清单 + §2.2/§3.2 契约裁决），无剩余决策点。
+> Status: 已实施（`2f9ffa01` / `9a160ee7` 等，merge `beeed4d2` 2026-08-29 G1–G6 接线完成；2026-12-28 按 main 核对回填。原状态：CONFIRMED）
 > Review: 2026-08-27 session 审计（Explore agent 全区块对照 hil-core 0.14.0 接口）+ 用户逐点盘查（DBC 用途、原始值/物理值、文件后缀）。2026-08-28 review 修复：① G1 接口契约矛盾（未知通道名抛 vs null）定死抛 KeyNotFoundException；② UDS ID 输入格式裁决（裸 hex → uint JSON 数字）；③ G5 现状修正（Channel 已填，只剩 Actual/Expected）+ Expected 插值口径；④ G4 内容校验字段定死（ECU `name+canIds`、矩阵 `name+ecus[]`）；⑤ G3 多通道 UI 并存态定死（置灰）+ 保留上次选择；⑥ G2 补重名校验 + 首通道 DBC 覆盖提示 + Q1 不一致可发现性；⑦（code-review HIGH 二次修正）G1 DIM 默认从"非 null 抛"改"忽略 channelName 转发"——抛会被 ConsumerLoop 吞成静默 "No samples" 假失败。
 > Trigger: 时间窗断言 executor 多通道路由只做了一半（订阅路由、采样没路由）被审计抓出；用户确认 HIL 界面 DBC/通道/文件选择三层均未接 AppShell/suite 已有数据。
 

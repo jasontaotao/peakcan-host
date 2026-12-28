@@ -1,7 +1,7 @@
 # 信号通道身份（Signal Channel Identity）设计
 
 - 日期：2026-12-16
-- 状态：待评审
+- 状态：已实施（`a6174727 feat(signal): include channel identity across signal flows`，Phase 1–3 落地，2026-12 提交；2026-12-28 按 main 核对回填。原状态：待评审）
 - 触发：外部审核 P0-1「多通道信号混合」；本文把同一问题横展到实时信号主链路、证据选中、DBC 实时面板、脚本 API、离线 TraceViewer 与 AI 信号工具
 - 关联先例：`2026-12-08-peakcan-mcp-sample-signals-at-design.md`（`channels` pin + `channel_ambiguous`）、`2026-12-06-unified-transmit-view-design.md`（`ChannelId?` 语义）
 

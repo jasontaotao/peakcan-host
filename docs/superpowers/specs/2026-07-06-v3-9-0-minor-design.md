@@ -1,7 +1,7 @@
 # v3.9.0 MINOR Design — Full Replay A/B Loop + Click-to-Jump + Production Diagnostics
 
 **Date:** 2026-07-06
-**Status:** Draft — pending user review
+**Status:** 已实施（v3.9.0 `a8a99ec5` 及 v3.9.1 `bc5399d2`、v3.9.2 `01ec395d`；2026-12-28 按 main 核对回填。原状态：Draft — pending user review）
 **Branch:** `feature/v3-9-0-minor` (TBD)
 **Parent:** v3.8.8 PATCH on origin/main (`34d5a79f3423238a2d6fd401d858ab1e68da5d9a`)
 

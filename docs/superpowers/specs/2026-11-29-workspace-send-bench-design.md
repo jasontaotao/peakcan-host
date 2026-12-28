@@ -1,7 +1,7 @@
 # 第 6a 批子 spec：Send / MultiFrame / Bench 工作区迁移
 
 - 日期：2026-12-03（草稿）
-- 状态：待评审；未开始实施
+- 状态：已实施（Send/MultiFrame/Bench 于 2026-12-03 迁移 `3a075849`；随后统一发送视图于 2026-12-06 取代 Send/MultiFrame 并退役旧视图 `36304c46`，Bench 保留并进入目录；2026-12-28 按 main 核对回填。原状态：待评审；未开始实施）
 - 上级：总 spec §12.2 第 6 项、§9.2「总线发送」「台架操作」预设、§10 文档边界
 - 同批兄弟文档：`2026-11-29-workspace-dbc-stats-record-design.md`（DBC / Stats / Record）
 

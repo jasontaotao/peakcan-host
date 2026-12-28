@@ -7,7 +7,7 @@
 > - **阶段二（已规划，待启动）**：AppShell 多通道——连接设置弹窗支持一次开多台 CAN 盒，Trace/手动发送区分多路。详见 §8。
 >
 > 两阶段关系：HIL 是独立 host 链路（`HilRunnerService` 自建 host、自 `new PeakCanChannel`），与 AppShell 单连接**无代码耦合**，阶段一先行不阻塞阶段二。唯一共享点是物理硬件并发打开（ZLG 侧 `ZlgDeviceManager` 引用计数已支持；PEAK 侧待查 §7 开放项 1）。
-> Status: DRAFT（2026-08-21 用户确认 8 个决策点 Q1–Q8，见 §5）
+> Status: 已实施（阶段一/二于 2026-08-22～08-25 落地：`dc11ac6d` / `dd5c6f13` / `164ba080` / `9fe91035` / `80bbca61`；后续 08-27 接线补齐及多通道 SecOC 见对应 spec。2026-12-28 按 main 核对回填。原状态：DRAFT）
 
 ---
 

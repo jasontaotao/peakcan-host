@@ -1,7 +1,7 @@
 # TraceViewerViewModel god-class refactor — design spec
 
 **Date:** 2026-07-10
-**Status:** Draft (awaiting user approval)
+**Status:** 已实施（v3.17.0 `23375ce9` / W20 `00a83208`；2026-12-28 按 main 核对回填。原状态：Draft (awaiting user approval)）
 **Owner:** Future sessions (~2-3 week project)
 
 ## 1. Background

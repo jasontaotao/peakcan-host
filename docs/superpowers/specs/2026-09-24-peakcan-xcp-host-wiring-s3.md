@@ -1,6 +1,6 @@
 # PeakCan XCP host 接线（S3）设计 v0.2
 
-状态：v0.2 定案（D1–D6 + Q2 已拍板，待写实施计划）。
+状态：已实施（merge `f97101ef` S3 XCP host wiring，T1–T11 于 2026-09-25 落地；2026-12-28 按 main 核对回填。原状态：v0.2 定案，待写实施计划）
 上游：S2 spec（`2026-09-23-peakcan-xcp-acquisition-kernel-s2.md`，全数继承）+ S1 spec（a2l-editor `2026-09-20-peakcan-asap2-package-design.md`）§5.5/§5.6/§5.7。
 
 ## 变更记录
