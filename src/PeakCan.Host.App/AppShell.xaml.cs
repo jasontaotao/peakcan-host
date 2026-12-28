@@ -282,10 +282,10 @@ public partial class AppShell : Window, IDisposable, IViewPresenter
                 if (DataContext is AppShellViewModel importVm)
                 {
                     importVm.SetWorkspacePath(null);
-                    if (importResolution.Error is not null)
+                    if (importResolution.Error is { } importError)
                     {
                         importVm.StatusMessage =
-                            $"工作区加载失败：{importResolution.Error} {importResolution.Message}";
+                            $"工作区加载失败：{DescribeLoadError(importError)}。{importResolution.Message}";
                         importVm.SetWorkspaceRestoreDetails(
                             importResolution.Message, importResolution.Warnings);
                     }

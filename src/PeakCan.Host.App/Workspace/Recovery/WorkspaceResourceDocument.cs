@@ -168,26 +168,42 @@ public static class WorkspaceResourceDocument
             if (domain == WorkspaceSourceDomain.Unknown && rawDomain != "Unknown")
                 warnings.Add($"未知 sourceDomain '{rawDomain}'；该绑定按 unresolved 保留原文");
 
+            // 旧版本保存的工作区可能残留已失效的 resourceId（资源条目被重新分配了 id）。
+            // 内容指纹能唯一命中一条资源时按指纹重新关联，避免整份工作区因此加载失败；
+            // 非法指纹仍在原位置报错，不参与重关联。
+            var sourceFp = ReadString(raw, "sourceFingerprint");
+            if (resourceId is not null && !resourceIds.Contains(resourceId)
+                && sourceFp is not null && WorkspaceFingerprint.IsValid(sourceFp))
+            {
+                var candidates = resources
+                    .Where(r => string.Equals(r.Fingerprint, sourceFp, StringComparison.Ordinal))
+                    .ToList();
+                if (candidates.Count == 1)
+                {
+                    warnings.Add($"面板「{viewInstance}」引用的数据文件已按内容指纹重新关联");
+                    resourceId = candidates[0].Id;
+                }
+            }
+
             // 按域分支：只有 TraceViewer/Replay/UdsOffline 必须指向存在的资源；
             // TraceLive/Signal/Unknown 允许 resourceId 为 null。
             if (domain is WorkspaceSourceDomain.TraceViewer or WorkspaceSourceDomain.Replay
                 or WorkspaceSourceDomain.UdsOffline)
             {
                 if (resourceId is null)
-                    errors.Add($"binding（{rawDomain}）的 resourceId 必须非空");
+                    errors.Add($"面板「{viewInstance}」没有记录要打开的数据文件（binding（{rawDomain}）的 resourceId 必须非空）");
                 else if (!resourceIds.Contains(resourceId))
-                    errors.Add($"binding 的 resourceId '{resourceId}' 不存在于 resources[]");
+                    errors.Add($"面板「{viewInstance}」要打开的数据文件不在工作区文件清单里（binding 的 resourceId '{resourceId}' 不存在于 resources[]）");
             }
             else if (resourceId is not null && !resourceIds.Contains(resourceId))
             {
-                errors.Add($"binding 的 resourceId '{resourceId}' 不存在于 resources[]");
+                errors.Add($"面板「{viewInstance}」要打开的数据文件不在工作区文件清单里（binding 的 resourceId '{resourceId}' 不存在于 resources[]）");
             }
 
             var persisted = ReadString(raw, "persistedSourceId") ?? "";
             if (!WorkspaceFingerprint.IsPersistedSourceId(persisted))
                 errors.Add($"binding 的 persistedSourceId 非法：{persisted}");
 
-            var sourceFp = ReadString(raw, "sourceFingerprint");
             if (sourceFp is not null && !WorkspaceFingerprint.IsValid(sourceFp))
                 errors.Add($"binding（{persisted}）的 sourceFingerprint 非法：{sourceFp}");
 

@@ -40,6 +40,7 @@ internal static class WorkspaceLiveProjection
         var overlay = new Dictionary<string, JsonNode>(StringComparer.Ordinal);
         var resourceIdByPath = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var explicitResourceIds = new HashSet<string>(StringComparer.Ordinal);
+        var emittedResourceIds = new HashSet<string>(StringComparer.Ordinal);
 
         // 1a. bundle 加载源携带显式工作区资源 id（如恢复成功的 .tmtrace 资源）。
         // 原文档存在该资源时必须复用原条目（id/kind/path/fingerprint/未知字段），
@@ -63,6 +64,7 @@ internal static class WorkspaceLiveProjection
 
             var resource = existing.ToJson();
             resources.Add(resource);
+            emittedResourceIds.Add(resourceId);
             overlay["resource:" + resourceId] = resource.DeepClone();
         }
 
@@ -91,6 +93,7 @@ internal static class WorkspaceLiveProjection
             else resource["fingerprint"] = source.Fingerprint;
 
             resources.Add(resource);
+            emittedResourceIds.Add(id);
             overlay["resource:" + id] = resource.DeepClone();
         }
 
@@ -117,10 +120,14 @@ internal static class WorkspaceLiveProjection
                     resourceId = fallbackId;
                 }
             }
-            else if (resourceId is null && source.Path is { } path
+            else if (source.Path is { } path
                 && resourceIdByPath.TryGetValue(Path.GetFullPath(path), out var mapped))
             {
-                resourceId = mapped;
+                // 旧版本遗留的 binding.ResourceId 可能已不在本次写盘的 resources[] 里
+                // （资源条目被重新分配了 id）。只要它不在集合中就必须改指路径资源，
+                // 否则写回后加载器会判 Corrupt。
+                if (resourceId is null || !emittedResourceIds.Contains(resourceId))
+                    resourceId = mapped;
             }
 
             // Key 只由 domain + persisted id 组成，with 后不变，overlay 键与原始条目对齐。

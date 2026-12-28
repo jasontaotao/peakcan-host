@@ -29,12 +29,16 @@ public sealed class WorkspaceResourceDocumentTests
     }
 
     private static JsonObject Binding(string domain = "TraceViewer", string src = "src:11111111-1111-1111-1111-111111111111",
-        string? resourceId = "r1", string view = "trace")
-        => new()
+        string? resourceId = "r1", string view = "trace", string? sourceFingerprint = null)
+    {
+        var binding = new JsonObject
         {
             ["resourceId"] = resourceId, ["viewInstance"] = view, ["sourceDomain"] = domain,
             ["persistedSourceId"] = src,
         };
+        if (sourceFingerprint is not null) binding["sourceFingerprint"] = sourceFingerprint;
+        return binding;
+    }
 
     private const string GoodFp = "sha256:" + "a1b2c3d4e5f60718293a4b5c6d7e8f90112233445566778899aabbccddeeff00";
 
@@ -129,6 +133,29 @@ public sealed class WorkspaceResourceDocumentTests
 
         var live = WorkspaceResourceDocument.Parse(Doc([], [Binding(domain: "TraceLive", resourceId: null)]));
         live.Errors.Should().BeEmpty("实时源没有可重放资源");
+    }
+
+    [Fact]
+    public void Stale_Binding_ResourceId_Is_Remapped_By_Unique_Source_Fingerprint()
+    {
+        var result = WorkspaceResourceDocument.Parse(Doc(
+            [Resource("r-new", fingerprint: GoodFp)],
+            [Binding(resourceId: "r-stale", sourceFingerprint: GoodFp)]));
+
+        result.Errors.Should().BeEmpty("内容指纹唯一命中现有资源时必须自动重新关联");
+        result.Bindings.Single().ResourceId.Should().Be("r-new");
+        result.Warnings.Should().ContainMatch("*重新关联*");
+    }
+
+    [Fact]
+    public void Stale_Binding_ResourceId_Without_Fingerprint_Match_Is_Still_Corrupt()
+    {
+        var result = WorkspaceResourceDocument.Parse(Doc(
+            [Resource("r-new", fingerprint: GoodFp)],
+            [Binding(resourceId: "r-stale", sourceFingerprint: "sha256:" + new string('b', 64))]));
+
+        result.Errors.Should().ContainMatch("*resourceId*");
+        result.Errors.Should().ContainMatch("*trace*");
     }
 
     [Theory]

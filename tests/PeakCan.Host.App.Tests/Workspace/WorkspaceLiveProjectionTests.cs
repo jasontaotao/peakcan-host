@@ -206,4 +206,56 @@ public sealed class WorkspaceLiveProjectionTests
             try { Directory.Delete(dir.FullName, recursive: true); } catch { }
         }
     }
+
+    [Fact]
+    public void Project_Stale_Binding_ResourceId_Falls_Back_To_Path_Resource()
+    {
+        var dir = Directory.CreateTempSubdirectory();
+        try
+        {
+            var workspacePath = Path.Combine(dir.FullName, "ws.pcworkspace.json");
+            var ascPath = Path.Combine(dir.FullName, "trace.asc");
+            File.WriteAllText(ascPath, "payload");
+
+            // 原文档：旧资源条目路径对不上 live 源（1b 会新建路径资源），
+            // 而 binding 上还挂着早已失效的旧 resourceId。
+            var oldRaw = new JsonObject
+            {
+                ["id"] = "r-old", ["kind"] = "asc", ["path"] = "old/trace.asc", ["pathKind"] = "relative",
+            };
+            var bindingRaw = new JsonObject
+            {
+                ["resourceId"] = "r-stale", ["viewInstance"] = "traceviewer",
+                ["sourceDomain"] = "TraceViewer",
+                ["persistedSourceId"] = "src:11111111-1111-1111-1111-111111111111",
+                ["displayName"] = "trace",
+            };
+            var parsed = new WorkspaceResourceParseResult(
+                [new WorkspaceResourceEntry("r-old", WorkspaceResourceKind.Asc, "asc", "old/trace.asc",
+                    "relative", null, null, [], oldRaw)],
+                [new WorkspaceSessionBinding("r-stale", "traceviewer", WorkspaceSourceDomain.TraceViewer,
+                    "TraceViewer", "src:11111111-1111-1111-1111-111111111111", null, null, 0,
+                    null, "trace", null, bindingRaw)],
+                [], []);
+            var live = new List<WorkspaceLiveSource>
+            {
+                new(WorkspaceSourceDomain.TraceViewer, "traceviewer", "runtime-1", null,
+                    "sha256:" + new string('a', 64), 0, "trace", null, ascPath),
+            };
+
+            var result = WorkspaceLiveProjection.Project(
+                parsed, live, workspacePath,
+                () => "src:00000000-0000-0000-0000-000000000001",
+                () => "r-new");
+
+            var resourceId = result.Resources.Single()!["id"]!.GetValue<string>();
+            resourceId.Should().Be("r-new", "旧资源路径对不上时 live 源会新建路径资源");
+            result.Bindings.Single()!["resourceId"]!.GetValue<string>().Should().Be(
+                "r-new", "binding 不得保留 resources[] 里不存在的旧 resourceId");
+        }
+        finally
+        {
+            try { Directory.Delete(dir.FullName, recursive: true); } catch { }
+        }
+    }
 }

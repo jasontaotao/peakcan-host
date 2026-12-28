@@ -414,10 +414,26 @@ public partial class AppShell
         }
 
         vm.StatusMessage = result.Error is { } error
-            ? $"{error}: {result.Message}"
+            ? $"{DescribeLoadError(error)}：{result.Message}"
             : result.Message ?? "工作区操作未完成";
         vm.SetWorkspaceRestoreDetails(vm.StatusMessage, result.Warnings);
     }
+
+    /// <summary>
+    /// 工作区加载错误码翻成用户能读懂的说明；状态栏不再直接暴露 Corrupt 之类的枚举名。
+    /// </summary>
+    private static string DescribeLoadError(WorkspaceLoadError error) => error switch
+    {
+        WorkspaceLoadError.Missing => "工作区文件不存在",
+        WorkspaceLoadError.Corrupt => "工作区文件内容不一致或已损坏",
+        WorkspaceLoadError.TooLarge => "工作区文件过大",
+        WorkspaceLoadError.NewerVersion => "工作区文件来自更新版本的程序",
+        WorkspaceLoadError.UnsupportedNode => "工作区包含当前版本不支持的内容",
+        WorkspaceLoadError.InvalidPath => "工作区路径无效",
+        WorkspaceLoadError.IoError => "读取工作区文件失败",
+        WorkspaceLoadError.Permission => "没有权限读取工作区文件",
+        _ => "工作区加载失败",
+    };
 
     private void ApplySaveResult(WorkspaceSaveResult result)
     {
