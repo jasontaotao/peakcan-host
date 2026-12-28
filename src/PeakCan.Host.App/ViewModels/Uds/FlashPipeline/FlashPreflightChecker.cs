@@ -15,6 +15,14 @@ public enum PreflightSeverity
     Warning,
 }
 
+/// <summary>预检问题关联的资源类型。</summary>
+public enum PreflightResourceKind
+{
+    None,
+    Firmware,
+    FlashDriver,
+}
+
 /// <summary>
 /// 一条预检问题。<see cref="StepIndex"/> 是问题所属步骤在“已启用步骤”列表中的 0 基索引；
 /// 全局问题（无步骤、寻址 ID 为 0 等）用 -1，此时 <see cref="StepName"/> 为空。
@@ -25,6 +33,12 @@ public sealed record PreflightIssue(
     string StepName,
     string Message)
 {
+    /// <summary>问题关联的资源类型。没有资源定位目标时为 None。</summary>
+    public PreflightResourceKind ResourceKind { get; init; }
+
+    /// <summary>问题关联的源文件路径。</summary>
+    public string? ResourcePath { get; init; }
+
     /// <summary>供界面显示的步骤名称。全局问题没有所属步骤，统一显示为「全局」。</summary>
     public string DisplayStepName
     {

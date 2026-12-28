@@ -237,6 +237,13 @@
                                             Command="{Binding Flash.ReloadAllFirmwareFilesCommand}"
                                             ToolTip="重新解析当前配置中的全部固件，保留文件顺序和裸二进制地址"/>
                                 </StackPanel>
+                                <TextBlock DockPanel.Dock="Bottom"
+                                           Text="{Binding Flash.SourceReloadPreviewText}"
+                                           Foreground="#8A5A00"
+                                           FontSize="11"
+                                           TextWrapping="Wrap"
+                                           Margin="0,2,0,0"
+                                           Visibility="{Binding Flash.SourceReloadPreviewText, Converter={StaticResource NonEmptyStringToVisibilityConverter}}"/>
                                 <Grid Height="112">
                                     <ListBox ItemsSource="{Binding Flash.FirmwareInventory}"
                                              SelectedItem="{Binding Flash.SelectedFirmwareInventoryItem, Mode=TwoWay}">
@@ -425,13 +432,25 @@
                         <DockPanel Grid.Column="0" Margin="0,0,8,0">
                             <ListBox ItemsSource="{Binding Flash.CurrentProfile.Steps}"
                                      SelectedItem="{Binding Flash.SelectedStep, Mode=TwoWay}"
+                                     HorizontalContentAlignment="Stretch"
                                      MinHeight="260">
                                 <ListBox.ItemTemplate>
                                     <DataTemplate>
-                                        <CheckBox IsChecked="{Binding IsEnabled, Mode=TwoWay}"
-                                                  Content="{Binding Kind, Converter={StaticResource UdsEnumDisplay}}"
-                                                  Padding="2,4"
-                                                  ToolTip="勾选后会在本次刷写中执行该步骤"/>
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="*"/>
+                                            </Grid.ColumnDefinitions>
+                                            <!-- 只有方框本身是开关；点文字只选中行，不改变启用状态。 -->
+                                            <CheckBox Grid.Column="0" IsChecked="{Binding IsEnabled, Mode=TwoWay}"
+                                                      VerticalAlignment="Center"
+                                                      Padding="2,4"
+                                                      AutomationProperties.Name="{Binding Kind, Converter={StaticResource UdsEnumDisplay}}"
+                                                      ToolTip="勾选后会在本次刷写中执行该步骤"/>
+                                            <TextBlock Grid.Column="1"
+                                                       Text="{Binding Kind, Converter={StaticResource UdsEnumDisplay}}"
+                                                       VerticalAlignment="Center" Margin="4,0,0,0" Padding="2,4"/>
+                                        </Grid>
                                     </DataTemplate>
                                 </ListBox.ItemTemplate>
                             </ListBox>

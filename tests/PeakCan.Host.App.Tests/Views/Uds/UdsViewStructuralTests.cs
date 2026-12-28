@@ -424,6 +424,26 @@ public sealed class UdsViewStructuralTests
             + "每个视图必须本地注册它用到的 converter");
     }
 
+    [Fact]
+    public void The_Flash_Step_Row_Keeps_The_CheckBox_Hit_Area_To_The_Box_Only()
+    {
+        var doc = UdsView("UdsFlashView");
+
+        // 步骤行同时承担「选中查看属性」和「启用开关」两件事：开关只能是方框本身，
+        // 文字必须是独立 TextBlock，否则点文字选中步骤时会顺手把步骤启用状态翻掉。
+        var stepCheckBoxes = doc.Descendants(P + "CheckBox")
+            .Where(c => (string?)c.Attribute("IsChecked") == "{Binding IsEnabled, Mode=TwoWay}")
+            .ToArray();
+        stepCheckBoxes.Should().ContainSingle();
+        stepCheckBoxes[0].Attribute("Content").Should().BeNull(
+            "CheckBox 的 Content 会把文字也并入开关热区");
+
+        stepCheckBoxes[0].Parent!.Descendants(P + "TextBlock")
+            .Select(t => (string?)t.Attribute("Text"))
+            .Should().Contain("{Binding Kind, Converter={StaticResource UdsEnumDisplay}}",
+                "步骤名必须仍然显示在行内，只是不再触发勾选");
+    }
+
     /// <summary>
     /// 在 STA 线程上跑 <paramref name="body"/>，<see cref="Application"/> 里**只并主题令牌，
     /// 不并 App 转换器**。

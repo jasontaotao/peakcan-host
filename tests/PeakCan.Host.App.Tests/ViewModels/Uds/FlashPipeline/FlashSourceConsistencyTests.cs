@@ -313,7 +313,49 @@ public sealed class FlashSourceConsistencyTests
             vm.CheckConfigurationCommand.Execute(null);
 
             vm.PreflightIssues.Should().Contain(issue =>
-                issue.Severity == PreflightSeverity.Warning && issue.Message.Contains("已变更"));
+                issue.Severity == PreflightSeverity.Warning
+                && issue.Message.Contains("已变更")
+                && issue.ResourceKind == PreflightResourceKind.Firmware
+                && issue.ResourcePath == path);
+
+            var sourceIssue = vm.PreflightIssues.Single(issue => issue.Message.Contains("已变更"));
+            vm.SelectedPreflightIssue = sourceIssue;
+            vm.SelectedFirmwareFile.Should().BeSameAs(firmware);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void ReloadFirmwareCommand_Shows_Impact_Before_Replacement()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"flashreload_preview_{Guid.NewGuid():N}.bin");
+        File.WriteAllBytes(path, [1, 2, 3]);
+        var prompt = new CapturingPrompt(confirm: false);
+        try
+        {
+            var vm = new FlashPanelViewModel(
+                new NoopFactory(),
+                NullLogger<FlashPanelViewModel>.Instance,
+                messageBoxPrompt: prompt)
+            {
+                CurrentProfile = FlashProfile.CreateDefault(),
+            };
+            var original = FirmwareFileParser.ParseRawBinary(path);
+            vm.CurrentProfile.FirmwareFiles.Add(original);
+            vm.SelectedFirmwareFile = original;
+            File.WriteAllBytes(path, [1, 2, 3, 4]);
+
+            vm.ReloadFirmwareFileCommand.Execute(null);
+
+            vm.CurrentProfile.FirmwareFiles.Should().ContainSingle().Which.Should().BeSameAs(original);
+            vm.StatusMessage.Should().Contain("已取消");
+            prompt.Message.Should().Contain("旧版本").And.Contain("新版本")
+                .And.Contain("载荷 3").And.Contain("载荷 4")
+                .And.Contain("SHA-256");
+            vm.SourceReloadPreviewText.Should().Contain("载荷 3").And.Contain("载荷 4");
         }
         finally
         {
@@ -375,6 +417,23 @@ public sealed class FlashSourceConsistencyTests
         {
             File.WriteAllBytes(path, [1, 2, 4]);
             return true;
+        }
+    }
+
+    private sealed class CapturingPrompt(bool confirm) : IMessageBoxPrompt
+    {
+        public string Message { get; private set; } = string.Empty;
+
+        public Task<MessageBoxResult> ShowAsync(string title, string message, Window? owner)
+            => Task.FromResult(MessageBoxResult.No);
+
+        public Task<MessageBoxResult> ShowInformationAsync(string title, string message, Window? owner)
+            => Task.FromResult(MessageBoxResult.OK);
+
+        public bool Confirm(string title, string message, Window? owner)
+        {
+            Message = message;
+            return confirm;
         }
     }
 }

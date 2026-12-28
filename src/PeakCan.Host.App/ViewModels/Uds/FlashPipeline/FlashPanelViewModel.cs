@@ -109,6 +109,7 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
     private bool _isFlashing;
     [ObservableProperty] private FlashStatus _status = FlashStatus.Idle;
     [ObservableProperty] private string _statusMessage = "未开始";
+    [ObservableProperty] private string _sourceReloadPreviewText = string.Empty;
     [ObservableProperty] private int _progressPercent;
     [ObservableProperty] private int _currentStepIndex;
     [ObservableProperty] private int _totalSteps;
@@ -673,6 +674,7 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
     partial void OnCurrentProfileChanged(FlashProfile value)
     {
         SubscribeFirmwareFiles();
+        SourceReloadPreviewText = string.Empty;
         if (SelectedFirmwareFile is not null && !CurrentProfile.FirmwareFiles.Contains(SelectedFirmwareFile))
             SelectedFirmwareFile = null;
         ReloadFirmwareFileCommand.NotifyCanExecuteChanged();
@@ -871,6 +873,15 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
             if (index < 0)
                 return;
 
+            SourceReloadPreviewText = BuildSourceReloadPreview(currentFile, reloaded);
+            if (_messageBoxPrompt is not null
+                && !_messageBoxPrompt.Confirm("确认重新加载固件", SourceReloadPreviewText, null))
+            {
+                Status = FlashStatus.Idle;
+                StatusMessage = "已取消重新加载固件。";
+                return;
+            }
+
             CurrentProfile.FirmwareFiles[index] = reloaded;
             SelectedFirmwareFile = reloaded;
             Status = FlashStatus.Idle;
@@ -934,6 +945,9 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
         }
 
         ClearPreflightResult();
+        SourceReloadPreviewText = failures.Count == 0
+            ? $"批量重载完成，共更新 {replacements.Count} 个固件。"
+            : $"批量重载完成，成功 {replacements.Count} 个，失败 {failures.Count} 个。";
         Status = FlashStatus.Idle;
         StatusMessage = failures.Count == 0
             ? $"已重新加载全部固件（{replacements.Count}/{files.Count}）"
@@ -1006,13 +1020,25 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
         {
             if (!seenPaths.Add(file.Path)) continue;
             currentSources.TryGetValue(file.Path, out var currentFingerprint);
-            AddSourceConsistencyIssue(issues, "固件", file.Path, file.SourceFingerprint, currentFingerprint);
+            AddSourceConsistencyIssue(
+                issues,
+                "固件",
+                PreflightResourceKind.Firmware,
+                file.Path,
+                file.SourceFingerprint,
+                currentFingerprint);
         }
 
         if (CurrentProfile.FlashDriver is { } driver && seenPaths.Add(driver.Path))
         {
             currentSources.TryGetValue(driver.Path, out var currentFingerprint);
-            AddSourceConsistencyIssue(issues, "刷写驱动", driver.Path, driver.SourceFingerprint, currentFingerprint);
+            AddSourceConsistencyIssue(
+                issues,
+                "刷写驱动",
+                PreflightResourceKind.FlashDriver,
+                driver.Path,
+                driver.SourceFingerprint,
+                currentFingerprint);
         }
 
         return result with { Issues = issues };
@@ -1021,6 +1047,7 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
     private static void AddSourceConsistencyIssue(
         List<PreflightIssue> issues,
         string sourceKind,
+        PreflightResourceKind resourceKind,
         string path,
         SourceFileFingerprint? loadedFingerprint,
         SourceFileFingerprint? currentFingerprint)
@@ -1031,7 +1058,11 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
                 PreflightSeverity.Warning,
                 -1,
                 string.Empty,
-                $"{sourceKind}未记录来源指纹，将使用已加载内存快照：{path}"));
+                $"{sourceKind}未记录来源指纹，将使用已加载内存快照：{path}")
+            {
+                ResourceKind = resourceKind,
+                ResourcePath = path,
+            });
             return;
         }
 
@@ -1041,7 +1072,11 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
                 PreflightSeverity.Warning,
                 -1,
                 string.Empty,
-                $"{sourceKind}源文件不可访问，当前将使用已加载内存快照：{path}"));
+                $"{sourceKind}源文件不可访问，当前将使用已加载内存快照：{path}")
+            {
+                ResourceKind = resourceKind,
+                ResourcePath = path,
+            });
             return;
         }
 
@@ -1051,7 +1086,11 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
                 PreflightSeverity.Warning,
                 -1,
                 string.Empty,
-                $"{sourceKind}源文件已变更，当前将使用已加载内存快照：{path}。如需使用新文件，请重新加载。"));
+                $"{sourceKind}源文件已变更，当前将使用已加载内存快照：{path}。如需使用新文件，请重新加载。")
+            {
+                ResourceKind = resourceKind,
+                ResourcePath = path,
+            });
         }
     }
 
@@ -1183,6 +1222,23 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
     /// </summary>
     partial void OnSelectedPreflightIssueChanged(PreflightIssue? value)
     {
+        if (value is { ResourceKind: PreflightResourceKind.Firmware, ResourcePath: { } firmwarePath })
+        {
+            SelectedFirmwareFile = FirmwareInventory
+                .FirstOrDefault(item => string.Equals(
+                    item.SourceFile.Path, firmwarePath, StringComparison.OrdinalIgnoreCase))?.SourceFile;
+            if (SelectedFirmwareFile is not null)
+                return;
+        }
+
+        if (value is { ResourceKind: PreflightResourceKind.FlashDriver, ResourcePath: { } driverPath }
+            && CurrentProfile.FlashDriver is { } driver
+            && string.Equals(driver.Path, driverPath, StringComparison.OrdinalIgnoreCase))
+        {
+            RefreshFlashDriverInventory();
+            return;
+        }
+
         if (value is not { StepIndex: >= 0 }) return;
         SelectedStep = CurrentProfile.Steps
             .Where(s => s.IsEnabled)
@@ -1856,6 +1912,32 @@ public sealed partial class FlashPanelViewModel : ObservableObject, IUdsPanel, I
         ReloadFlashDriverCommand.NotifyCanExecuteChanged();
         ClearPreflightResult();
     }
+
+    private static string BuildSourceReloadPreview(FirmwareFile previous, FirmwareFile reloaded)
+    {
+        var previousPayload = previous.Segments.Aggregate<Segment, ulong>(
+            0,
+            (sum, segment) => sum + (ulong)segment.Data.Length);
+        var reloadedPayload = reloaded.Segments.Aggregate<Segment, ulong>(
+            0,
+            (sum, segment) => sum + (ulong)segment.Data.Length);
+        var previousHash = previous.SourceFingerprint?.ShortHash ?? "未记录";
+        var reloadedHash = reloaded.SourceFingerprint?.ShortHash ?? "未记录";
+
+        return $"旧版本：{previous.Segments.Count} 段，载荷 {previousPayload:N0} 字节，" +
+               $"地址 {FormatSegmentRanges(previous.Segments)}，SHA-256 {previousHash}{Environment.NewLine}" +
+               $"新版本：{reloaded.Segments.Count} 段，载荷 {reloadedPayload:N0} 字节，" +
+               $"地址 {FormatSegmentRanges(reloaded.Segments)}，SHA-256 {reloadedHash}";
+    }
+
+    private static string FormatSegmentRanges(IReadOnlyList<Segment> segments)
+        => segments.Count == 0
+            ? "无"
+            : string.Join(
+                "；",
+                segments.Select(segment => segment.Data.Length == 0
+                    ? $"0x{segment.StartAddress:X8}"
+                    : $"0x{segment.StartAddress:X8}-0x{segment.EndAddress:X8}"));
 
     private static FirmwareFile PreserveRawBinaryAddress(FirmwareFile previous, FirmwareFile reloaded)
     {
