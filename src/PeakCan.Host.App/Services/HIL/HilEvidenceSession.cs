@@ -7,7 +7,7 @@ namespace PeakCan.Host.App.Services.HilHistory;
 // 证据只包含本次复盘可见的内容。禁止将运行请求、日志对象或本机文件引用加入交换格式。
 internal sealed record HilEvidenceRun(string Suite, DateTime CompletedUtc, string Mode, int TotalCases,
     int PassedCases, int FailedCases, int SkippedCases, int ElapsedMs, bool Cancelled, DateTime? BaselineUtc,
-    HilReviewSettings? Settings);
+    HilReviewSettings? Settings, HilReviewCase[]? Cases = null);
 
 internal sealed record HilEvidenceFailure(string CaseId, string CaseName, string? Reason, HilReviewStep? Failed,
     HilReviewStep? Previous, string? Issue, HilEvidenceBoundary? Boundary);
@@ -91,6 +91,9 @@ internal sealed record HilEvidenceSession(int Version, HilEvidenceRun Run, HilEv
         return step with
         {
             Path = Safe(step.Path), Label = Safe(step.Label), Channel = Safe(step.Channel), Port = Safe(step.Port),
+            FaultAction = step.FaultAction is { } fault
+                ? new FaultAction(fault.Type, fault.Direction, Safe(fault.TargetChannel))
+                : null,
             Expected = marker ? null : confidential ? Hidden : Safe(step.Expected),
             // 时间轴只需要区分“收到响应”和“未收到”，不携带其他步骤的测量值。
             Actual = marker ? step.Kind == TestCaseStepKind.AssertResponseTime && step.Actual is not null ? Hidden : null

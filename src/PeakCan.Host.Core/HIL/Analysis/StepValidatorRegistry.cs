@@ -216,6 +216,7 @@ public sealed class StepValidatorRegistry
         IOControlStep s => s.TargetChannel,
         AssertSignalWithinStep s => s.TargetChannel,
         AssertStableStep s => s.TargetChannel,
+        InjectFaultStep s => s.TargetChannel,
         _ => null,
     };
 

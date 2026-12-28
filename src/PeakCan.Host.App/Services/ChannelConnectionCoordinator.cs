@@ -122,7 +122,7 @@ internal sealed partial class ChannelConnectionCoordinator
             var secOcPdus = _secOcPduProvider?.Invoke(handle);
             if (secOcPdus is { Count: > 0 })
             {
-                channel = HilChannelComposer.Compose(channel, enableFaultInjection: false,
+                channel = HilChannelComposer.Compose(channel,
                     secOcPdus, _secOcVerdicts, stats: null, _logger);
                 _secOcBadgeJoiner?.Configure(handle, secOcPdus.Keys);
             }

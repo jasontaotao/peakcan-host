@@ -8,10 +8,10 @@ namespace PeakCan.Host.Core.HIL.Contracts;
 public interface IFaultInjectionContext
 {
     /// <summary>Add a send-path fault rule. Returns a disposable handle for removal.</summary>
-    IDisposable AddFault(FaultRule fault);
+    IDisposable AddFault(FaultRule fault, string? channelName = null);
 
     /// <summary>Add a receive-path fault rule. Returns a disposable handle for removal.</summary>
-    IDisposable AddReceiveFault(FaultRule fault);
+    IDisposable AddReceiveFault(FaultRule fault, string? channelName = null);
 
     /// <summary>Tag a fault handle with an ID for targeted clearing.</summary>
     void TagFault(string faultId, IDisposable handle);

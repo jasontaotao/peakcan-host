@@ -18,26 +18,35 @@ public sealed class FakeIFaultInjectionContext : IAssertionContext, IFaultInject
 
     // IFaultInjectionContext
     public List<FaultRule> AddedFaults { get; } = new();
-    public Dictionary<string, IDisposable> TaggedFaults { get; } = new();
+    public List<(FaultRule Rule, string? ChannelName)> AddedFaultCalls { get; } = new();
+    public List<(FaultRule Rule, string? ChannelName)> AddedReceiveFaultCalls { get; } = new();
+    // 同一 FaultId 可登记多个句柄（Both 方向的发送/接收各一个）
+    public Dictionary<string, List<IDisposable>> TaggedFaults { get; } = new();
     public int ClearAllCallCount { get; private set; }
     public List<string> ClearedFaultIds { get; } = new();
 
     public List<FaultRule> AddedReceiveFaults { get; } = new();
 
-    public IDisposable AddFault(FaultRule fault)
+    public IDisposable AddFault(FaultRule fault, string? channelName = null)
     {
         AddedFaults.Add(fault);
+        AddedFaultCalls.Add((fault, channelName));
         return new FakeFaultHandle(() => AddedFaults.Remove(fault));
     }
 
-    public IDisposable AddReceiveFault(FaultRule fault)
+    public IDisposable AddReceiveFault(FaultRule fault, string? channelName = null)
     {
         AddedReceiveFaults.Add(fault);
+        AddedReceiveFaultCalls.Add((fault, channelName));
         return new FakeFaultHandle(() => AddedReceiveFaults.Remove(fault));
     }
 
     public void TagFault(string faultId, IDisposable handle)
-        => TaggedFaults[faultId] = handle;
+    {
+        if (!TaggedFaults.TryGetValue(faultId, out var list))
+            TaggedFaults[faultId] = list = new List<IDisposable>();
+        list.Add(handle);
+    }
 
     public void ClearFaults(string? faultId = null)
     {

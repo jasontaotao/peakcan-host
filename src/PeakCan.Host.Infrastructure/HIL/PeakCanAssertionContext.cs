@@ -12,7 +12,7 @@ namespace PeakCan.Host.Infrastructure.HIL;
 /// Preserves the original class name so <see cref="HeadlessHostBuilder"/> (line 108)
 /// compiles without changes. All members delegate to the internal SingleChannelContext.
 /// </summary>
-internal sealed class PeakCanAssertionContext : IAssertionContext, IHasRecentFrames, IStepVariableStore, IHasFrameSink, IDisposable,
+internal sealed class PeakCanAssertionContext : IAssertionContext, IFaultInjectionContext, IHasRecentFrames, IStepVariableStore, IHasFrameSink, IDisposable,
     PeakCan.Host.Core.HIL.Contracts.ISecOcStatsSource, PeakCan.Host.Core.HIL.Contracts.IPerCaseReset
 {
     private readonly SingleChannelContext _inner;
@@ -61,6 +61,17 @@ internal sealed class PeakCanAssertionContext : IAssertionContext, IHasRecentFra
     public PeakCan.Host.Core.HIL.Contracts.ISecOcStats? SecOcStats => _inner.SecOcStats;
 
     public void ResetPerCase() => _inner.ResetPerCase();
+
+    // --- IFaultInjectionContext（委托内部 SingleChannelContext）---
+    public IDisposable AddFault(FaultRule fault, string? channelName = null)
+        => _inner.AddFault(fault, channelName);
+
+    public IDisposable AddReceiveFault(FaultRule fault, string? channelName = null)
+        => _inner.AddReceiveFault(fault, channelName);
+
+    public void TagFault(string faultId, IDisposable handle) => _inner.TagFault(faultId, handle);
+
+    public void ClearFaults(string? faultId = null) => _inner.ClearFaults(faultId);
 
     public void Dispose() => _inner.Dispose();
 }

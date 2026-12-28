@@ -315,7 +315,7 @@ public sealed class HeadlessHostBuilderMultiChannelTests : IDisposable
 
         using var host = HeadlessHostBuilder.Build(args);
         var channel = host.Services.GetRequiredService<ICanChannel>();
-        Assert.IsType<ZlgCanChannel>(channel);
+        Assert.IsType<ZlgCanChannel>(Unwrap(channel));
         Assert.Equal(new ChannelId(0xA900), channel.Id);
     }
 
@@ -332,7 +332,22 @@ public sealed class HeadlessHostBuilderMultiChannelTests : IDisposable
 
         using var host = HeadlessHostBuilder.Build(args);
         var multi = (MultiChannelAssertionContext)host.Services.GetRequiredService<IAssertionContext>();
-        Assert.IsType<ZlgCanChannel>(multi.GetChannel("bus-b").Channel);
-        Assert.IsType<PeakCanChannel>(multi.GetChannel("bus-a").Channel);
+        Assert.IsType<ZlgCanChannel>(Unwrap(multi.GetChannel("bus-b").Channel));
+        Assert.IsType<PeakCanChannel>(Unwrap(multi.GetChannel("bus-a").Channel));
+    }
+
+    private static ICanChannel Unwrap(ICanChannel channel)
+    {
+        var current = channel;
+        while (true)
+        {
+            switch (current)
+            {
+                case PeakCan.Host.Infrastructure.Channel.FaultInjector f: current = f.Inner; break;
+                case PeakCan.Host.Infrastructure.Channel.ReceivePathFaultInjector r: current = r.Inner; break;
+                case PeakCan.Host.Infrastructure.Channel.SecOc.SecOcChannel s: current = s.Inner; break;
+                default: return current;
+            }
+        }
     }
 }

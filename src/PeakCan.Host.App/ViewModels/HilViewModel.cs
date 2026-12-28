@@ -12,6 +12,7 @@ using PeakCan.HIL.Core;
 using PeakCan.HIL.Core.HIL;
 using PeakCan.Host.Core.HIL.Analysis;
 using PeakCan.HIL.Core.HIL.Contracts;
+using PeakCan.HIL.Core.HIL.Serialization;
 using PeakCan.Host.Infrastructure.HIL.Reporting;
 using PeakCan.Host.Core;
 using PeakCan.Host.Core.HIL.Contracts;
@@ -21,6 +22,7 @@ using PeakCan.Host.App.Services.HilPanel;
 using PeakCan.Host.App.Services.HilHistory;
 using PeakCan.Host.Core.HIL;
 using PeakCan.Host.Core.HIL.Regression;
+using PeakCan.Host.Core.HIL.Planning;
 using PeakCan.Host.Core.Resources;
 
 namespace PeakCan.Host.App.ViewModels;
@@ -46,6 +48,9 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
     private readonly HilRunHistoryStore? _runHistoryStore;
     private CancellationTokenSource? _preflightCts;
     private bool _preflightHasCritical;
+    private bool _preflightPending;
+    private long _preflightGeneration;
+    private HilFrozenRun? _frozenRun;
     private IReadOnlyList<string>? _rerunSelectedCaseNames;
     private (DateTime LastWriteTimeUtc, long Length)? _suiteFingerprint;
     private System.Threading.Timer? _suiteChangeTimer;
@@ -64,7 +69,6 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
     [ObservableProperty] private bool _isMultiChannelSuite;
     [ObservableProperty] private string _ecuScriptPath = "";
     [ObservableProperty] private string _matrixPath = "";
-    [ObservableProperty] private bool _enableFaultInjection = false;
     [ObservableProperty] private bool _captureCaseLogs = true; // 2026-08-15: 每 case 记录全量报文 (.asc)
     [ObservableProperty, NotifyPropertyChangedFor(nameof(CanConfigureRun))] private bool _isRunning;
     [ObservableProperty] private int _roundCount = 1;
@@ -73,6 +77,13 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
     private int _progressGeneration;
     public bool CanConfigureRun => !IsRunning;
     public static IReadOnlyList<int> RoundChoices { get; } = Enumerable.Range(1, HilRegressionBatch.MaxRuns).ToArray();
+    public IReadOnlyList<ModeOption> ModeOptions { get; } =
+    [
+        new(HilMode.TraceReplay, "离线回放"),
+        new(HilMode.Hardware, "硬件在环"),
+        new(HilMode.VirtualEcu, "虚拟 ECU"),
+        new(HilMode.Matrix, "多 ECU 矩阵"),
+    ];
     public HilStabilityViewModel Stability { get; }
     [ObservableProperty] private string _runElapsedText = "00:00.0";
     [ObservableProperty] private string _currentCaseName = "";
@@ -94,6 +105,11 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
     [ObservableProperty] private bool _isAnalyzing = false;
     [ObservableProperty] private bool _isTrialing = false;
     [ObservableProperty] private bool _enableAnalyze = false;
+    [ObservableProperty] private HilWorkflowState _workflowState = HilWorkflowState.Idle;
+    [ObservableProperty] private HilRunResultView? _activeResultView;
+    [ObservableProperty] private TestCaseResultViewModel? _selectedResult;
+    [ObservableProperty] private TestCaseNode? _selectedResultCase;
+    [ObservableProperty] private int _mainTabIndex;
     private TestSuiteResult? _lastResult;
 
     // Web 报告 UI（Phase 7 Unit C）：最新报告文件路径 + 报告错误状态。
@@ -114,10 +130,79 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
 
     /// <summary>Hierarchical result tree for the TreeView detail panel.</summary>
     public ObservableCollection<HilResultNode> ResultsTree { get; } = new();
+    public ObservableCollection<HilResultNode> VisibleResultTree { get; } = new();
+    public ObservableCollection<HilArtifactIssue> ArtifactIssues { get; } = new();
     public ObservableCollection<TrialDiagnostic> TrialDiagnostics { get; } = new();
     public ObservableCollection<PreflightIssue> PreflightIssues { get; } = new();
     public ObservableCollection<HilRunHistoryDto> RunHistory { get; } = new();
     public string LastSuiteName => _lastResult?.SuiteName ?? "";
+    public string SelectedCaseCountText => $"已选 {AvailableCases.Count(c => c.IsSelected)} / 共 {AvailableCases.Count}";
+    public bool CanEditRunConfiguration => !IsRunning && !IsTrialing && !IsAnalyzing;
+    public bool CanEditCaseSelection => !IsRunning;
+    public bool IsVirtualOrMatrixMode => SelectedMode is HilMode.VirtualEcu or HilMode.Matrix;
+    public bool HasNoConnectedChannels => AvailableChannels.Count == 0;
+    public string LogDirectoryDisplay
+    {
+        get
+        {
+            if (!CaptureCaseLogs) return "未开启记录";
+            try { return HilCaseLogDirectory.Resolve(CaseLogDirectory); }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                return $"路径无效：{ex.Message}";
+            }
+        }
+    }
+    public string RunButtonText
+    {
+        get
+        {
+            var selected = _rerunSelectedCaseNames?.Count ?? AvailableCases.Count(c => c.IsSelected);
+            return selected > 0 ? $"运行 {selected} 个用例" : "运行";
+        }
+    }
+    public string ResultContextLabel => ActiveResultView is null
+        ? ""
+        : IsRunning
+            ? "上一运行结果（当前正在运行）"
+            : "本次运行结果";
+    public string DbcSummary
+    {
+        get
+        {
+            if (_preflightPending) return "正在检查用例与 DBC 需求…";
+            var required = PreflightIssues.Count(i => i.Code == "DBC_REQUIRED");
+            if (required > 0) return $"缺少 {required} 项 DBC 需求";
+            var dbcIssues = PreflightIssues.Count(i => i.Code.StartsWith("DBC_", StringComparison.Ordinal));
+            if (dbcIssues > 0) return $"DBC 配置有 {dbcIssues} 项问题";
+            // 套件通道声明的 DBC 也算已配置；单通道套件或无行的套件回退看套件声明。
+            var hasConfiguredDbc = !string.IsNullOrWhiteSpace(DbcPath)
+                || ChannelBindings.Any(row => row.IsOverrideActive)
+                || _declarations.Any(d => !string.IsNullOrWhiteSpace(d.DbcPath));
+            if (!hasConfiguredDbc)
+                return "这些用例不需要 DBC";
+            return "DBC 已按通道配置";
+        }
+    }
+    public string RunDisabledReason => CanRun() ? "" : GetRunDisabledReason();
+    public string? SelectedCaseLogPath
+    {
+        get
+        {
+            if (ActiveResultView is not { Frozen.CaseLogDirectory: { } dir } view ||
+                SelectedResultCase is null || view.Logs is null) return null;
+            var selectedNode = SelectedResultCase;
+            var index = -1;
+            for (var i = 0; i < ResultsTree.Count; i++)
+            {
+                if (!ReferenceEquals(ResultsTree[i], selectedNode)) continue;
+                index = i;
+                break;
+            }
+            if (index < 0 || !view.Logs.TryGetValue(index, out var log)) return null;
+            return Path.Combine(dir, log.FileName);
+        }
+    }
     public ICollectionView FilteredCases { get; }
 
     /// <summary>PCAN 硬件通道下拉选项（G3）：动态刷新自已连接通道。Handle = "USB{n}" 值, Display = 显示文本。</summary>
@@ -136,6 +221,9 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
         IsHardwareMode = value == HilMode.Hardware;
         IsVirtualEcuMode = value == HilMode.VirtualEcu;
         IsMatrixMode = value == HilMode.Matrix;
+        OnPropertyChanged(nameof(IsVirtualOrMatrixMode));
+        RefreshChannelBindingsForModeChange();
+        OnPropertyChanged(nameof(RunDisabledReason));
         QueuePreflight();
     }
 
@@ -143,11 +231,25 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
 
     partial void OnIsRunningChanged(bool value)
     {
+        WorkflowState = value
+            ? HilWorkflowState.Running
+            : _preflightPending
+                ? HilWorkflowState.PreflightRunning
+                : _preflightHasCritical
+                    ? HilWorkflowState.Blocked
+                    : _lastResult is null
+                        ? HilWorkflowState.Idle
+                        : _lastResult.AllPassed ? HilWorkflowState.Completed : HilWorkflowState.Failed;
         RefreshReviewCommands();
         StopCommand.NotifyCanExecuteChanged();
         RunCommand.NotifyCanExecuteChanged();
         TrialRunEnvironmentCommand.NotifyCanExecuteChanged();
         OnPropertyChanged(nameof(CanEditChannelBindings));
+        OnPropertyChanged(nameof(CanEditRunConfiguration));
+        OnPropertyChanged(nameof(CanEditCaseSelection));
+        OnPropertyChanged(nameof(RunDisabledReason));
+        OnPropertyChanged(nameof(RunButtonText));
+        OnPropertyChanged(nameof(ResultContextLabel));
     }
 
     partial void OnIsTrialingChanged(bool value)
@@ -155,16 +257,53 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
         RefreshReviewCommands();
         TrialRunEnvironmentCommand.NotifyCanExecuteChanged();
         OnPropertyChanged(nameof(CanEditChannelBindings));
+        OnPropertyChanged(nameof(CanEditRunConfiguration));
+        OnPropertyChanged(nameof(RunDisabledReason));
+    }
+
+    partial void OnIsAnalyzingChanged(bool value)
+    {
+        OnPropertyChanged(nameof(CanEditRunConfiguration));
+        OnPropertyChanged(nameof(RunDisabledReason));
+        RunCommand.NotifyCanExecuteChanged();
+    }
+
+    partial void OnSelectedResultCaseChanged(TestCaseNode? value) => RefreshVisibleResultTree();
+
+    partial void OnSelectedResultChanged(TestCaseResultViewModel? value)
+    {
+        var index = value is null ? -1 : Results.IndexOf(value);
+        SelectedResultCase = index >= 0 && index < ResultsTree.Count
+            ? ResultsTree[index] as TestCaseNode
+            : null;
+    }
+
+    partial void OnActiveResultViewChanged(HilRunResultView? value)
+    {
+        OnPropertyChanged(nameof(SelectedCaseLogPath));
+        OnPropertyChanged(nameof(ResultContextLabel));
+        OpenRunCaseLogsCommand.NotifyCanExecuteChanged();
+        OpenSelectedCaseLogCommand.NotifyCanExecuteChanged();
     }
 
     partial void OnHardwareChannelChanged(string value)
     {
         RunCommand.NotifyCanExecuteChanged();
         TrialRunEnvironmentCommand.NotifyCanExecuteChanged();
+        OnPropertyChanged(nameof(RunDisabledReason));
     }
 
 
-    partial void OnDbcPathChanged(string value) => QueuePreflight();
+    partial void OnDbcPathChanged(string value)
+    {
+        OnPropertyChanged(nameof(DbcSummary));
+        if (IsMultiChannelSuite)
+        {
+            _confirmed = null;
+            ValidateMapping();
+        }
+        QueuePreflight();
+    }
     partial void OnSuitePathChanged(string value)
     {
         QueuePreflight();
@@ -174,8 +313,16 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
     partial void OnTracePathChanged(string value) => QueuePreflight();
     partial void OnEcuScriptPathChanged(string value) => QueuePreflight();
     partial void OnMatrixPathChanged(string value) => QueuePreflight();
-    partial void OnCaptureCaseLogsChanged(bool value) => QueuePreflight();
-    partial void OnCaseLogDirectoryChanged(string value) => QueuePreflight();
+    partial void OnCaptureCaseLogsChanged(bool value)
+    {
+        OnPropertyChanged(nameof(LogDirectoryDisplay));
+        QueuePreflight();
+    }
+    partial void OnCaseLogDirectoryChanged(string value)
+    {
+        OnPropertyChanged(nameof(LogDirectoryDisplay));
+        QueuePreflight();
+    }
     partial void OnCaseFilterChanged(string value)
     {
         QueueCaseFilterRefresh();
@@ -247,14 +394,20 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
 
     private void QueuePreflight()
     {
+        var generation = Interlocked.Increment(ref _preflightGeneration);
+        _preflightPending = _preflightService is not null;
         _preflightHasCritical = false;
+        WorkflowState = _preflightPending ? HilWorkflowState.PreflightRunning : HilWorkflowState.Idle;
         PreflightWarning = "";
+        PreflightIssues.Clear();
+        OnPropertyChanged(nameof(DbcSummary));
+        OnPropertyChanged(nameof(RunDisabledReason));
         RunCommand.NotifyCanExecuteChanged();
         TrialRunEnvironmentCommand.NotifyCanExecuteChanged();
-        _ = DebouncedPreflightAsync();
+        _ = DebouncedPreflightAsync(generation);
     }
 
-    private async Task DebouncedPreflightAsync()
+    private async Task DebouncedPreflightAsync(long generation)
     {
         _preflightCts?.Cancel();
         _preflightCts?.Dispose();
@@ -263,19 +416,31 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
         try
         {
             await Task.Delay(500, token);
-            await RunPreflightAsync(token);
+            await RunPreflightAsync(generation, token);
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "HIL preflight failed");
-            PreflightWarning = "预检执行失败";
+            if (generation == Volatile.Read(ref _preflightGeneration))
+            {
+                PreflightWarning = "预检执行失败";
+                _preflightPending = false;
+                _preflightHasCritical = true;
+                WorkflowState = HilWorkflowState.Failed;
+                OnPropertyChanged(nameof(RunDisabledReason));
+                RunCommand.NotifyCanExecuteChanged();
+            }
         }
     }
 
-    private async Task RunPreflightAsync(CancellationToken ct)
+    private async Task RunPreflightAsync(long generation, CancellationToken ct)
     {
-        if (_preflightService is null) return;
+        if (_preflightService is null)
+        {
+            _preflightPending = false;
+            return;
+        }
         var result = await _preflightService.RunAsync(new HilPreflightRequest(
             SuitePath,
             string.IsNullOrEmpty(DbcPath) ? null : DbcPath,
@@ -283,17 +448,23 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
             string.IsNullOrEmpty(EcuScriptPath) ? null : EcuScriptPath,
             string.IsNullOrEmpty(MatrixPath) ? null : MatrixPath,
             CaptureCaseLogs
-                ? (string.IsNullOrWhiteSpace(CaseLogDirectory)
-                    ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PeakCanHost", "hil-reports", "case-logs")
-                    : CaseLogDirectory)
+                ? HilCaseLogDirectory.Resolve(CaseLogDirectory)
                 : null,
-            SelectedMode), ct);
-        _preflightHasCritical = result.HasCritical;
+            SelectedMode,
+            SelectedCaseNames: AvailableCases.Count > 0
+                ? AvailableCases.Where(c => c.IsSelected).Select(c => c.Name).ToArray()
+                : null,
+            ChannelOverrides: BuildChannelOverrides(),
+            CaptureCaseLogs: CaptureCaseLogs), ct);
+        if (generation != Volatile.Read(ref _preflightGeneration)) return;
         PreflightIssues.Clear();
         foreach (var issue in result.Issues) PreflightIssues.Add(issue);
-        PreflightWarning = result.HasCritical
-            ? string.Join("；", result.Issues.Where(i => i.Severity == PreflightSeverity.Critical).Select(i => i.Message))
-            : "";
+        _preflightPending = false;
+        _preflightHasCritical = result.HasCritical;
+        WorkflowState = result.HasCritical ? HilWorkflowState.Blocked : HilWorkflowState.Ready;
+        PreflightWarning = "";
+        OnPropertyChanged(nameof(DbcSummary));
+        OnPropertyChanged(nameof(RunDisabledReason));
         RunCommand.NotifyCanExecuteChanged();
         TrialRunEnvironmentCommand.NotifyCanExecuteChanged();
     }
@@ -324,6 +495,7 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
         {
             RunCommand.NotifyCanExecuteChanged();
             RerunFailedCommand.NotifyCanExecuteChanged();
+            OnPropertyChanged(nameof(RunDisabledReason));
         }, runHistoryStore, ReviewRoundAsync)
         {
             GetReplayLimits = () => TraceNavigator?.Limits ?? PeakCan.Host.Core.Replay.ReplayOptions.Default
@@ -402,6 +574,38 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
     }
 
     [RelayCommand]
+    private void BrowseChannelDbc(ChannelBindingRow row)
+    {
+        var path = _fileDialog.ShowOpenDialog("DBC Files|*.dbc|All Files|*.*");
+        if (path is null) return;
+        row.DbcPathOverride = path;
+        OnMappingEdited();
+    }
+
+    [RelayCommand]
+    private void ClearChannelDbc(ChannelBindingRow row)
+    {
+        row.DbcPathOverride = null;
+        OnMappingEdited();
+    }
+
+    private IReadOnlyList<ChannelConfig>? BuildChannelOverrides()
+    {
+        if (SelectedMode != HilMode.Hardware || ChannelBindings.Count == 0) return null;
+        return ChannelBindings
+            .Where(row => row.IsOverrideActive)
+            .Select(row => new ChannelConfig(row.SuiteName, row.Handle, null, false, DbcPath: row.DbcPathOverride))
+            .ToArray();
+    }
+
+    private void RefreshChannelBindingsForModeChange()
+    {
+        if (!string.IsNullOrWhiteSpace(SuitePath))
+            RefreshAvailableChannels();
+        OnPropertyChanged(nameof(DbcSummary));
+    }
+
+    [RelayCommand]
     private void BrowseSuite()
     {
         var path = _fileDialog.ShowOpenDialog("Test Suite JSON|*.suite.json|All Files|*.*");
@@ -445,12 +649,46 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
                 StatusMessage = "不是测试套件文件（缺少 cases 字段）";
                 return;
             }
+            var scanner = new CaseRequirementScanner();
+            var profiles = new Dictionary<string, CaseCapabilityProfile>(StringComparer.Ordinal);
+            try
+            {
+                var parsedSuite = JsonSerializer.Deserialize<TestSuite>(json, HILJsonOptions.Default);
+                if (parsedSuite is not null)
+                    foreach (var item in parsedSuite.Cases)
+                        if (item.Steps is not null)
+                            profiles[item.Id] = scanner.Scan(item);
+            }
+            catch (Exception ex) when (ex is JsonException or InvalidOperationException
+                or ArgumentException or NullReferenceException)
+            {
+                // 轻量列表仍可用；能力标签在完整套件无法解析时保持为空。
+            }
             foreach (var caseEl in casesEl.EnumerateArray())
             {
                 var id = caseEl.TryGetProperty("id", out var idEl) ? idEl.GetString() ?? "" : "";
                 var name = caseEl.TryGetProperty("name", out var nameEl) ? nameEl.GetString() ?? "" : "";
-                var selection = new TestCaseSelection { Id = id, Name = name, IsSelected = checkedCaseIds.Count == 0 || checkedCaseIds.Contains(id) };
-                selection.IsSelectedChanged += (_, _) => RunCommand.NotifyCanExecuteChanged();
+                var tags = new List<string>();
+                if (profiles.TryGetValue(id, out var profile))
+                {
+                    if (profile.Faults.Count > 0) tags.Add("故障注入");
+                    if (profile.DbcNeeds.Count > 0) tags.Add("信号判断");
+                    if (profile.UsesEnvironment) tags.Add("环境模拟");
+                }
+                var selection = new TestCaseSelection
+                {
+                    Id = id,
+                    Name = name,
+                    IsSelected = checkedCaseIds.Count == 0 || checkedCaseIds.Contains(id),
+                    CapabilityTags = tags,
+                };
+                selection.IsSelectedChanged += (_, _) =>
+                {
+                    RunCommand.NotifyCanExecuteChanged();
+                    OnPropertyChanged(nameof(SelectedCaseCountText));
+                    OnPropertyChanged(nameof(RunButtonText));
+                    QueuePreflight();
+                };
                 AvailableCases.Add(selection);
             }
             RegisterSuiteResource(suitePath);
@@ -467,6 +705,8 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
         {
             // 早退（缺 cases 字段）也要刷新空态判据 —— finally 覆盖所有返回路径。
             NotifyCaseEmptyState();
+            OnPropertyChanged(nameof(SelectedCaseCountText));
+            OnPropertyChanged(nameof(RunButtonText));
             RunCommand.NotifyCanExecuteChanged();
         }
     }
@@ -615,6 +855,8 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
         }
         HardwareChannel = ResolveHardwareSelection(previous, connected);
         RefreshChannelBindings(declared, connected);
+        OnPropertyChanged(nameof(HasNoConnectedChannels));
+        OnPropertyChanged(nameof(RunDisabledReason));
     }
 
     /// <summary>per-channel DBC/UDS 绑定摘要（共享给映射清单 + Run 状态栏，防两处漂移）。</summary>
@@ -633,6 +875,7 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
     private void SelectAllCases()
     {
         foreach (var c in AvailableCases.Where(IsCaseVisible)) c.IsSelected = true;
+        OnPropertyChanged(nameof(RunButtonText));
         RunCommand.NotifyCanExecuteChanged();
     }
 
@@ -640,6 +883,7 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
     private void SelectNoCases()
     {
         foreach (var c in AvailableCases.Where(IsCaseVisible)) c.IsSelected = false;
+        OnPropertyChanged(nameof(RunButtonText));
         RunCommand.NotifyCanExecuteChanged();
     }
 
@@ -916,7 +1160,12 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
     }
 
     [RelayCommand(CanExecute = nameof(CanStop))]
-    private void Stop() => _runCts?.Cancel();
+    private void Stop()
+    {
+        if (_runCts is null) return;
+        WorkflowState = HilWorkflowState.Cancelling;
+        _runCts.Cancel();
+    }
 
     private bool CanStop() => IsRunning;
 
@@ -965,6 +1214,17 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
             "] " + string.Join("，", hardwareChannels.Select(c => $"{c.Name} → {c.Handle}"));
         _runningSoftwareVersion = SoftwareVersion.Trim();
         var rounds = _rerunSelectedCaseNames is null ? RoundCount : 1;
+        HilFrozenRun frozenRun;
+        try
+        {
+            frozenRun = BuildFrozenRun(hardwareChannels, targets, rounds);
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+        {
+            StatusMessage = $"运行配置无效：{ex.Message}";
+            return;
+        }
+        _frozenRun = frozenRun;
         using var cts = new CancellationTokenSource();
         _runCts = cts;
         IsRunning = true;
@@ -973,7 +1233,7 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
         try
         {
             // 整批持有同一诊断租约。冻结用例选择和通道配置，各轮重新校验文件及硬件。
-            var request = BuildRunRequest(hardwareChannels);
+            var request = frozenRun.Request;
             var snapshots = new List<HilRegressionSnapshot>();
             if (rounds > 1) Stability.Reset();
             for (var round = 1; round <= rounds; round++)
@@ -1038,6 +1298,9 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
         _currentDetail = null;
         Results.Clear();
         ResultsTree.Clear();
+        VisibleResultTree.Clear();
+        ArtifactIssues.Clear();
+        SelectedResultCase = null;
         ProgressPercent = (round - 1) * 100.0 / rounds;
         CurrentCaseName = "";
         CompletedCases = 0;
@@ -1104,6 +1367,7 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
             // 失败不阻断测试结果展示（ShowReportError=true → UI 显示错误而非崩溃）。
             // DBC 数据源：取本次运行实际解析的文档（_runner.LastDbcDocument），避免 DbcService.Current
             // 指向 trace 面板的其它文件导致解码错 DBC；可能为 null（无 DBC），报告回落 hex 显示。
+            var artifactIssues = new List<HilArtifactIssue>(_runner.LastArtifactIssues ?? []);
             try
             {
                 // 多通道报告：取 per-channel DBC 字典（HeadlessHostBuilder 在 IAssertionContext
@@ -1122,7 +1386,17 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
                 _logger.LogError(ex, "HIL report generation failed");
                 ReportError = ex.Message;
                 ShowReportError = true;
+                artifactIssues.Add(new HilArtifactIssue("report", $"报告生成失败：{ex.Message}", LatestReportPath));
             }
+
+            if (_frozenRun is { } frozen)
+            {
+                foreach (var artifactIssue in artifactIssues) ArtifactIssues.Add(artifactIssue);
+                ActiveResultView = new HilRunResultView(
+                    frozen, result, artifactIssues.ToArray(), LatestReportPath, _runner.LastCaseLogs);
+                OnPropertyChanged(nameof(SelectedCaseLogPath));
+            }
+            if (rounds == 1) MainTabIndex = 1;
 
             _currentDetail = HilRunDetail.Capture(request, result, inputs, _runner.LastCaseLogs);
             RecordRunHistory(request, result, cancelled, suiteTimeout ? "套件超时" : (result.SetupFailures.Count > 0 ? result.SetupFailures[0] : null));
@@ -1234,7 +1508,6 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
         EcuScriptPath = state.EcuScriptPath;
         MatrixPath = state.MatrixPath;
         CaseLogDirectory = state.CaseLogDirectory;
-        EnableFaultInjection = state.EnableFaultInjection;
         CaptureCaseLogs = state.CaptureCaseLogs;
         EnableAnalyze = state.EnableAnalyze;
         SecOcConfigPath = state.SecOcConfigPath;
@@ -1257,7 +1530,6 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
         EcuScriptPath,
         MatrixPath,
         CaseLogDirectory,
-        EnableFaultInjection,
         CaptureCaseLogs,
         EnableAnalyze,
         AvailableCases.Where(c => c.IsSelected).Select(c => c.Id).ToList(),
@@ -1266,13 +1538,13 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
     internal HilRunRequest BuildRunRequest(IReadOnlyList<ChannelConfig>? hardwareChannels)
     {
         return new HilRunRequest(
-            DbcPath, SuitePath,
+            string.IsNullOrWhiteSpace(DbcPath) ? null : DbcPath,
+            SuitePath,
             SelectedMode == HilMode.TraceReplay ? TracePath : null,
             SelectedMode == HilMode.Hardware ? (hardwareChannels is { Count: > 0 }
                 ? hardwareChannels[0].Handle : HardwareChannel) : null,
             EcuScriptPath: SelectedMode == HilMode.VirtualEcu ? (string.IsNullOrEmpty(EcuScriptPath) ? null : EcuScriptPath) : null,
             MatrixPath: SelectedMode == HilMode.Matrix ? (string.IsNullOrEmpty(MatrixPath) ? null : MatrixPath) : null,
-            EnableFaultInjection: EnableFaultInjection,
             Mode: SelectedMode,
             EnableAnalyze: EnableAnalyze,
             SelectedCaseNames: _rerunSelectedCaseNames
@@ -1288,13 +1560,69 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
                 ? null
                 : SecOcConfigPath);
     }
+
+    private HilFrozenRun BuildFrozenRun(
+        IReadOnlyList<ChannelConfig>? hardwareChannels,
+        BindingTarget[] targets,
+        int rounds)
+    {
+        var selected = (_rerunSelectedCaseNames ??
+            (AvailableCases.Count > 0
+                ? AvailableCases.Where(c => c.IsSelected).Select(c => c.Name).ToArray()
+                : null))?.ToArray();
+        string? logDirectory = null;
+        if (CaptureCaseLogs)
+        {
+            try { logDirectory = HilCaseLogDirectory.Resolve(CaseLogDirectory); }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                // 预检应拦截无效路径；程序化启动仍交由运行器记录产物问题，不在这里抛出崩溃。
+                logDirectory = string.IsNullOrWhiteSpace(CaseLogDirectory) ? null : CaseLogDirectory;
+            }
+        }
+        var request = BuildRunRequest(hardwareChannels) with
+        {
+            SelectedCaseNames = selected,
+            HardwareChannels = hardwareChannels?.ToArray(),
+            CaptureCaseLogs = CaptureCaseLogs,
+            CaseLogDirectory = logDirectory,
+        };
+
+        var overrides = ChannelBindings.ToDictionary(row => row.SuiteName,
+            row => row.IsOverrideActive ? row.DbcPathOverride : null, StringComparer.Ordinal);
+        IReadOnlyList<DbcChannelSelection> selections = _declarations.Count > 0
+            ? _declarations.Select(item => new DbcChannelSelection(
+                item.Name,
+                overrides.GetValueOrDefault(item.Name),
+                item.DbcPath)).ToArray()
+            : [new DbcChannelSelection("default", null, null)];
+        var bindings = DbcBindingResolver.ResolveAll(selections,
+            string.IsNullOrWhiteSpace(DbcPath) ? null : DbcPath);
+        var resolvedByChannel = bindings.ToDictionary(item => item.ChannelName, item => item.Path, StringComparer.Ordinal);
+        var channels = hardwareChannels?.Select(item =>
+            new ChannelBindingSnapshot(item.Name, item.Handle,
+                resolvedByChannel.GetValueOrDefault(item.Name) ?? item.DbcPath)).ToArray()
+            ?? targets.Select(item => new ChannelBindingSnapshot(
+                item.Declaration?.Name ?? "default",
+                item.Port.Handle.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                resolvedByChannel.GetValueOrDefault(item.Declaration?.Name ?? "default") ?? item.Declaration?.DbcPath)).ToArray();
+        return new HilFrozenRun(
+            Interlocked.Increment(ref _preflightGeneration),
+            request,
+            rounds,
+            selected ?? [],
+            bindings,
+            channels,
+            logDirectory);
+    }
     [RelayCommand]
     private void OpenCaseLogDirectory()
     {
         try
         {
-            Directory.CreateDirectory(CaseLogDirectory);
-            Process.Start(new ProcessStartInfo(CaseLogDirectory) { UseShellExecute = true });
+            var directory = PeakCan.Host.Core.HIL.HilCaseLogDirectory.Resolve(CaseLogDirectory);
+            Directory.CreateDirectory(directory);
+            Process.Start(new ProcessStartInfo(directory) { UseShellExecute = true });
         }
         catch (Exception ex)
         {
@@ -1303,12 +1631,34 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
         }
     }
 
+    private bool CanOpenRunCaseLogs() =>
+        ActiveResultView?.Frozen.CaseLogDirectory is { } directory && Directory.Exists(directory);
+
+    [RelayCommand(CanExecute = nameof(CanOpenRunCaseLogs))]
+    private void OpenRunCaseLogs()
+    {
+        if (ActiveResultView?.Frozen.CaseLogDirectory is not { } directory) return;
+        if (!Directory.Exists(directory)) return;
+        Process.Start(new ProcessStartInfo(directory) { UseShellExecute = true });
+    }
+
+    private bool CanOpenSelectedCaseLog() =>
+        SelectedCaseLogPath is { } path && File.Exists(path);
+
+    [RelayCommand(CanExecute = nameof(CanOpenSelectedCaseLog))]
+    private void OpenSelectedCaseLog()
+    {
+        if (SelectedCaseLogPath is not { } path || !File.Exists(path)) return;
+        Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+    }
+
     internal bool CanRunForTest() => CanRun();
 
     private bool CanRun()
     {
-        if (_disposed || Stability.IsBusy || IsRunning || _preflightHasCritical || !_declaredChannelsValid) return false;
-        if (string.IsNullOrEmpty(SuitePath) || string.IsNullOrEmpty(DbcPath)) return false;
+        if (_disposed || Stability.IsBusy || IsRunning || IsTrialing || IsAnalyzing ||
+            _preflightPending || _preflightHasCritical || !_declaredChannelsValid) return false;
+        if (string.IsNullOrEmpty(SuitePath)) return false;
         if (AvailableCases.Count > 0 && !AvailableCases.Any(c => c.IsSelected)) return false;
 
         return SelectedMode switch
@@ -1318,6 +1668,29 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
             HilMode.VirtualEcu => !string.IsNullOrEmpty(EcuScriptPath),
             HilMode.Matrix => !string.IsNullOrEmpty(MatrixPath),
             _ => false,
+        };
+    }
+
+    private string GetRunDisabledReason()
+    {
+        if (_disposed) return "窗口已关闭";
+        if (IsRunning) return "运行进行中";
+        if (Stability.IsBusy) return "稳定性分析进行中";
+        if (IsTrialing) return "试运行进行中";
+        if (IsAnalyzing) return "失败原因分析进行中";
+        if (_preflightPending) return "正在检查运行前条件…";
+        if (string.IsNullOrEmpty(SuitePath)) return "请选择测试套件";
+        if (!_declaredChannelsValid) return "套件通道声明无效";
+        if (_preflightHasCritical) return PreflightIssues.FirstOrDefault(i => i.Severity == PreflightSeverity.Critical)?.Message
+            ?? (PreflightWarning.Length > 0 ? PreflightWarning : "请先解决预检阻断问题");
+        if (AvailableCases.Count > 0 && !AvailableCases.Any(c => c.IsSelected)) return "至少选择一个用例";
+        return SelectedMode switch
+        {
+            HilMode.TraceReplay when string.IsNullOrEmpty(TracePath) => "请选择 Trace 文件",
+            HilMode.Hardware when !HardwareMappingReady => ChannelBindingHint.Length > 0 ? ChannelBindingHint : "请确认通道映射",
+            HilMode.VirtualEcu when string.IsNullOrEmpty(EcuScriptPath) => "请选择 ECU 脚本",
+            HilMode.Matrix when string.IsNullOrEmpty(MatrixPath) => "请选择矩阵配置",
+            _ => "当前配置不能运行",
         };
     }
 
@@ -1339,7 +1712,7 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
                     StepOrdinal = caseNode.Steps.Count,
                     RootStepIndex = step.StepIndex,
                     Name = step.Label ?? $"Step {step.StepIndex}",
-                    Status = step.Status.ToString(),
+                    Status = HilStatusText.Step(step.Kind, step.Status),
                     Message = step.Message ?? "",
                     // G6: 结果树展示通道归属 + Actual/Expected（仅非空时 XAML 渲染）
                     Channel = step.Channel ?? "",
@@ -1362,6 +1735,22 @@ public sealed partial class HilViewModel : ObservableObject, IDisposable
             }
             ResultsTree.Add(caseNode);
         }
+        var failed = result.CaseResults.ToList().FindIndex(item => !item.Passed);
+        var ordinal = failed >= 0 ? failed : ResultsTree.Count > 0 ? 0 : -1;
+        SelectedResultCase = ordinal >= 0 ? ResultsTree[ordinal] as TestCaseNode : null;
+        SelectedResult = ordinal >= 0 && ordinal < Results.Count ? Results[ordinal] : null;
+        RefreshVisibleResultTree();
+    }
+
+    private void RefreshVisibleResultTree()
+    {
+        VisibleResultTree.Clear();
+        if (SelectedResultCase is { } selected)
+            VisibleResultTree.Add(selected);
+        else
+            foreach (var node in ResultsTree) VisibleResultTree.Add(node);
+        OnPropertyChanged(nameof(SelectedCaseLogPath));
+        OpenSelectedCaseLogCommand.NotifyCanExecuteChanged();
     }
 
     private void RefreshEnvironmentStats(TestSuiteResult? result)
@@ -1392,6 +1781,8 @@ internal static class PcanHandleConstants
     public const ushort PeakUsbBase = 0x50;
 }
 
+public sealed record ModeOption(HilMode Value, string Label);
+
 public sealed partial class TestCaseResultViewModel : ObservableObject
 {
     [ObservableProperty] private string _name = "";
@@ -1416,6 +1807,8 @@ public sealed partial class TestCaseSelection : ObservableObject
     partial void OnIsSelectedChanged(bool value) => IsSelectedChanged?.Invoke(this, EventArgs.Empty);
     public required string Id { get; init; }
     public required string Name { get; init; }
+    public IReadOnlyList<string> CapabilityTags { get; init; } = [];
+    public string CapabilityTagsText => string.Join(" · ", CapabilityTags);
 }
 
 

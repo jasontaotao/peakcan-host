@@ -58,178 +58,221 @@
                 </Style.Triggers>
             </Style>
         </DockPanel.Style>
-        <!-- Mode selector + DBC / Suite paths -->
-        <WrapPanel IsEnabled="{Binding CanConfigureRun}" DockPanel.Dock="Top" Margin="0,0,0,8">
-            <TextBlock Text="模式" VerticalAlignment="Center" Margin="0,0,8,0" />
-            <ComboBox MinWidth="150" Margin="0,0,16,0"
-                      ItemsSource="{Binding Source={StaticResource HilModeValues}}"
-                      SelectedItem="{Binding SelectedMode}">
-                <ComboBox.ItemTemplate>
-                    <DataTemplate>
-                        <StackPanel Orientation="Horizontal">
-                            <TextBlock Text="{Binding Converter={StaticResource HilModeIcon}}" Margin="0,0,6,0"
-                                       FontFamily="Segoe Fluent Icons" />
-                            <TextBlock Text="{Binding}" VerticalAlignment="Center" />
-                        </StackPanel>
-                    </DataTemplate>
-                </ComboBox.ItemTemplate>
-            </ComboBox>
-            <CheckBox Content="记录每 case 报文 (.asc)" IsChecked="{Binding CaptureCaseLogs}"
-                      VerticalAlignment="Center" Margin="16,0,0,0" />
-            <Grid MinWidth="220" Margin="12,0,0,0">
-                <Grid.Style>
-                    <Style TargetType="Grid">
-                        <Setter Property="Visibility" Value="Collapsed"/>
-                        <Style.Triggers>
-                            <DataTrigger Binding="{Binding CaptureCaseLogs}" Value="True">
-                                <Setter Property="Visibility" Value="Visible"/>
-                            </DataTrigger>
-                        </Style.Triggers>
-                    </Style>
-                </Grid.Style>
-                <TextBox Text="{Binding CaseLogDirectory}" ToolTip="用例日志目录" />
-            </Grid>
-            <Button Content="打开日志" Command="{Binding OpenCaseLogDirectoryCommand}" Margin="4,0,0,0" />
-            <TextBlock Text="{Binding SelectedMode, Converter={StaticResource HilModeIcon}}"
-                       ToolTip="{Binding SelectedMode, Converter={StaticResource HilModeDesc}}"
-                       VerticalAlignment="Center" Margin="0,0,8,0" FontSize="16"
-                       FontFamily="Segoe Fluent Icons" />
-            <Grid MinWidth="180" Margin="0,0,4,0">
-                <TextBox x:Name="DbcPathBox" Text="{Binding DbcPath}" ToolTip="DBC 文件路径" />
-                <TextBlock Text="选择 DBC 文件..." Style="{StaticResource HintTextStyle}"
-                           Visibility="{Binding Text, ElementName=DbcPathBox,
-                                        Converter={StaticResource EmptyStringToVisibilityConverter}}" />
-            </Grid>
-            <Button Content="浏览..." Command="{Binding BrowseDbcCommand}" Margin="0,0,12,0" />
-            <Grid MinWidth="180" Margin="0,0,4,0">
-                <TextBox x:Name="SuitePathBox" Text="{Binding SuitePath}" ToolTip="测试套件 JSON 路径" />
-                <TextBlock Text="选择测试套件 JSON..." Style="{StaticResource HintTextStyle}"
-                           Visibility="{Binding Text, ElementName=SuitePathBox,
-                                        Converter={StaticResource EmptyStringToVisibilityConverter}}" />
-            </Grid>
-            <Button Content="浏览..." Command="{Binding BrowseSuiteCommand}" />
-            <TextBlock Text="软件版本" VerticalAlignment="Center" Margin="12,0,6,0"/>
-            <TextBox x:Name="SoftwareVersion" Width="128" MaxLength="64" VerticalContentAlignment="Center"
-                     AutomationProperties.Name="被测软件版本" ToolTip="选填，运行开始时记录到本机历史，例如 ECU 2.4.1"
-                     IsReadOnly="{Binding IsRunning}" Text="{Binding SoftwareVersion, UpdateSourceTrigger=PropertyChanged}"/>
-        </WrapPanel>
-
-        <TextBlock DockPanel.Dock="Top" Text="{Binding PreflightWarning}" Foreground="{StaticResource Error}"
-                   TextWrapping="Wrap" Margin="0,0,0,8"
-                   Visibility="{Binding PreflightWarning, Converter={StaticResource EmptyStringToVisibilityConverter}, ConverterParameter=invert}" />
-
-        <!-- Mode-specific path (按 Mode 切换显隐) -->
-        <WrapPanel IsEnabled="{Binding CanConfigureRun}" DockPanel.Dock="Top" Margin="0,0,0,8">
-            <StackPanel Orientation="Horizontal" Visibility="{Binding IsTraceMode, Converter={StaticResource BoolToVis}}">
-                <Grid MinWidth="260" Margin="0,0,4,0">
-                    <TextBox x:Name="TracePathBox" Text="{Binding TracePath}" ToolTip="追踪文件 (ASC/BLF)" />
-                    <TextBlock Text="选择 Trace 文件 (.asc/.blf)..." Style="{StaticResource HintTextStyle}"
-                               Visibility="{Binding Text, ElementName=TracePathBox,
+        <StackPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+            <TextBlock Text="运行设置" FontWeight="SemiBold" Margin="0,0,0,6" />
+            <WrapPanel IsEnabled="{Binding CanEditRunConfiguration}" Margin="0,0,0,6">
+                <TextBlock Text="模式" VerticalAlignment="Center" Margin="0,0,8,0" />
+                <ComboBox MinWidth="150" Margin="0,0,16,0"
+                          ItemsSource="{Binding ModeOptions}" DisplayMemberPath="Label"
+                          SelectedValuePath="Value" SelectedValue="{Binding SelectedMode}" />
+                <TextBlock Text="测试套件" VerticalAlignment="Center" Margin="0,0,6,0" />
+                <Grid Width="260" Margin="0,0,4,0">
+                    <TextBox x:Name="SuitePathBox" Text="{Binding SuitePath}" ToolTip="测试套件 JSON 路径" />
+                    <TextBlock Text="选择测试套件 JSON..." Style="{StaticResource HintTextStyle}"
+                               Visibility="{Binding Text, ElementName=SuitePathBox,
                                             Converter={StaticResource EmptyStringToVisibilityConverter}}" />
                 </Grid>
-                <Button Content="浏览..." Command="{Binding BrowseTraceCommand}" Margin="0,0,12,0" />
-            </StackPanel>
+                <Button Content="选择套件…" Command="{Binding BrowseSuiteCommand}" />
+            </WrapPanel>
 
-            <StackPanel Visibility="{Binding IsHardwareMode, Converter={StaticResource BoolToVis}}"
-                        IsEnabled="{Binding CanEditChannelBindings}" Margin="0,0,12,0">
-                <ComboBox ItemsSource="{Binding AvailableChannels}" SelectedValue="{Binding HardwareChannel}"
-                          SelectedValuePath="Handle" DisplayMemberPath="Display"
-                          HorizontalAlignment="Left" MinWidth="210" ToolTip="选择已连接的硬件通道"
-                          AutomationProperties.Name="硬件通道">
-                    <ComboBox.Style>
-                        <Style TargetType="ComboBox">
+            <WrapPanel IsEnabled="{Binding CanEditRunConfiguration}" Margin="0,0,0,6">
+                <TextBlock Text="默认 DBC（可选）" VerticalAlignment="Center" Margin="0,0,6,0" />
+                <Grid Width="220" Margin="0,0,4,0">
+                    <TextBox x:Name="DbcPathBox" Text="{Binding DbcPath}" ToolTip="DBC 文件路径（原始帧用例可不选）" />
+                    <TextBlock Text="选择 DBC 文件..." Style="{StaticResource HintTextStyle}"
+                               Visibility="{Binding Text, ElementName=DbcPathBox,
+                                            Converter={StaticResource EmptyStringToVisibilityConverter}}" />
+                </Grid>
+                <Button Content="选择 DBC…" Command="{Binding BrowseDbcCommand}" Margin="0,0,12,0" />
+
+                <StackPanel Orientation="Horizontal" Visibility="{Binding IsTraceMode, Converter={StaticResource BoolToVis}}">
+                    <TextBlock Text="回放文件" VerticalAlignment="Center" Margin="0,0,6,0" />
+                    <Grid Width="240" Margin="0,0,4,0">
+                        <TextBox x:Name="TracePathBox" Text="{Binding TracePath}" ToolTip="追踪文件 (ASC/BLF)" />
+                        <TextBlock Text="选择 Trace 文件 (.asc/.blf)..." Style="{StaticResource HintTextStyle}"
+                                   Visibility="{Binding Text, ElementName=TracePathBox,
+                                                Converter={StaticResource EmptyStringToVisibilityConverter}}" />
+                    </Grid>
+                    <Button Content="选择回放文件…" Command="{Binding BrowseTraceCommand}" />
+                </StackPanel>
+
+                <StackPanel Orientation="Horizontal" Visibility="{Binding IsVirtualEcuMode, Converter={StaticResource BoolToVis}}">
+                    <TextBlock Text="ECU 脚本" VerticalAlignment="Center" Margin="0,0,6,0" />
+                    <Grid Width="200" Margin="0,0,4,0">
+                        <TextBox x:Name="EcuScriptPathBox" Text="{Binding EcuScriptPath}" ToolTip="ECU 脚本 JSON 路径" />
+                        <TextBlock Text="选择 ECU 脚本..." Style="{StaticResource HintTextStyle}"
+                                   Visibility="{Binding Text, ElementName=EcuScriptPathBox,
+                                                Converter={StaticResource EmptyStringToVisibilityConverter}}" />
+                    </Grid>
+                    <Button Content="选择脚本…" Command="{Binding BrowseEcuCommand}" />
+                </StackPanel>
+
+                <StackPanel Orientation="Horizontal" Visibility="{Binding IsMatrixMode, Converter={StaticResource BoolToVis}}">
+                    <TextBlock Text="矩阵配置" VerticalAlignment="Center" Margin="0,0,6,0" />
+                    <Grid Width="200" Margin="0,0,4,0">
+                        <TextBox x:Name="MatrixPathBox" Text="{Binding MatrixPath}" ToolTip="矩阵配置 JSON 路径" />
+                        <TextBlock Text="选择矩阵配置..." Style="{StaticResource HintTextStyle}"
+                                   Visibility="{Binding Text, ElementName=MatrixPathBox,
+                                                Converter={StaticResource EmptyStringToVisibilityConverter}}" />
+                    </Grid>
+                    <Button Content="选择配置…" Command="{Binding BrowseMatrixCommand}" />
+                </StackPanel>
+            </WrapPanel>
+
+            <TextBlock Text="{Binding DbcSummary}" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
+
+            <WrapPanel Visibility="{Binding IsHardwareMode, Converter={StaticResource BoolToVis}}" IsEnabled="{Binding CanEditRunConfiguration}" Margin="0,0,0,6">
+                <TextBlock Text="尚未连接 CAN 通道，请先在连接设置中连接设备。"
+                           Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" Margin="0,0,8,0">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock">
+                            <Setter Property="Visibility" Value="Collapsed" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding AvailableChannels.Count}" Value="0">
+                                    <Setter Property="Visibility" Value="Visible" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+                <StackPanel IsEnabled="{Binding CanEditChannelBindings}" Orientation="Horizontal" Visibility="{Binding IsMultiChannelSuite, Converter={StaticResource BoolToVis}}">
+                    <TextBlock Text="通道与 DBC（本次覆盖不回写套件）" VerticalAlignment="Center" Margin="0,0,8,0" />
+                    <ScrollViewer MaxHeight="130" VerticalScrollBarVisibility="Auto" Width="900" HorizontalScrollBarVisibility="Disabled">
+                        <ItemsControl ItemsSource="{Binding ChannelBindings}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <WrapPanel Margin="0,2">
+                                        <TextBlock Text="{Binding SuiteName}" ToolTip="{Binding SuiteName}"
+                                                   FontWeight="SemiBold" VerticalAlignment="Center" Width="90"
+                                                   TextTrimming="CharacterEllipsis" />
+                                        <ComboBox ItemsSource="{Binding Choices}" DisplayMemberPath="Display"
+                                                  SelectedValuePath="Handle" SelectedValue="{Binding SelectedHandle, Mode=TwoWay}"
+                                                  IsSynchronizedWithCurrentItem="False" Width="220" MinHeight="26"
+                                                  ToolTip="选择此逻辑通道对应的实际端口"
+                                                  AutomationProperties.Name="{Binding SuiteName}" />
+                                        <TextBlock Text="{Binding EffectiveDbcPathDisplay}" Foreground="{StaticResource TextSecondary}"
+                                                   VerticalAlignment="Center" Margin="8,0,0,0" MaxWidth="210"
+                                                   TextTrimming="CharacterEllipsis" ToolTip="{Binding EffectiveDbcPathDisplay}" />
+                                        <TextBlock Text="{Binding DbcSourceLabel}" VerticalAlignment="Center" Margin="4,0,0,0" />
+                                        <Button Content="选择 DBC…" Padding="6,1" Margin="6,0,0,0"
+                                                Command="{Binding DataContext.BrowseChannelDbcCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                CommandParameter="{Binding}" />
+                                        <Button Content="清除覆盖" Padding="6,1" Margin="4,0,0,0"
+                                                Command="{Binding DataContext.ClearChannelDbcCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                CommandParameter="{Binding}" />
+                                    </WrapPanel>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </ScrollViewer>
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" IsEnabled="{Binding CanEditChannelBindings}">
+                    <StackPanel.Style>
+                        <Style TargetType="StackPanel">
+                            <Setter Property="Visibility" Value="Visible" />
                             <Style.Triggers>
                                 <DataTrigger Binding="{Binding IsMultiChannelSuite}" Value="True">
                                     <Setter Property="Visibility" Value="Collapsed" />
                                 </DataTrigger>
                             </Style.Triggers>
                         </Style>
-                    </ComboBox.Style>
-                </ComboBox>
-                <ScrollViewer MaxHeight="140" VerticalScrollBarVisibility="Auto"
-                              Visibility="{Binding IsMultiChannelSuite, Converter={StaticResource BoolToVis}}">
-                    <ItemsControl ItemsSource="{Binding ChannelBindings}">
-                        <ItemsControl.ItemTemplate>
-                            <DataTemplate>
-                                <WrapPanel Margin="0,2">
-                                    <TextBlock Text="{Binding SuiteName}" ToolTip="{Binding SuiteName}"
-                                               FontWeight="SemiBold" VerticalAlignment="Center" Width="105"
-                                               TextTrimming="CharacterEllipsis" />
-                                    <ComboBox ItemsSource="{Binding Choices}" DisplayMemberPath="Display"
-                                              SelectedValuePath="Handle" SelectedValue="{Binding SelectedHandle, Mode=TwoWay}"
-                                              IsSynchronizedWithCurrentItem="False" Width="246" MinHeight="26"
-                                              ToolTip="选择此逻辑通道对应的实际端口"
-                                              AutomationProperties.Name="{Binding SuiteName}" />
-                                    <TextBlock Text="{Binding Detail}" Foreground="{StaticResource TextSecondary}"
-                                               VerticalAlignment="Center" Margin="8,0,0,0" MaxWidth="260"
-                                               TextTrimming="CharacterEllipsis" ToolTip="{Binding Detail}" />
-                                </WrapPanel>
-                            </DataTemplate>
-                        </ItemsControl.ItemTemplate>
-                    </ItemsControl>
-                </ScrollViewer>
-                <WrapPanel>
+                    </StackPanel.Style>
+                    <TextBlock Text="已连接通道" VerticalAlignment="Center" Margin="0,0,6,0" />
+                    <ComboBox ItemsSource="{Binding AvailableChannels}" SelectedValue="{Binding HardwareChannel}"
+                              SelectedValuePath="Handle" DisplayMemberPath="Display"
+                              HorizontalAlignment="Left" MinWidth="210" ToolTip="选择已连接的硬件通道"
+                              AutomationProperties.Name="硬件通道" />
+                </StackPanel>
+                <WrapPanel Margin="0,4,0,0">
                     <Button Content="确认通道映射" Command="{Binding ConfirmChannelBindingsCommand}"
                             Visibility="{Binding IsMultiChannelSuite, Converter={StaticResource BoolToVis}}"
-                            Padding="10,3" Margin="0,4,8,0" />
+                            Padding="10,3" Margin="0,0,8,0" />
                     <TextBlock Text="{Binding ChannelBindingHint}" VerticalAlignment="Center" TextWrapping="Wrap"
-                               MaxWidth="400" AutomationProperties.LiveSetting="Polite" />
+                               MaxWidth="520" AutomationProperties.LiveSetting="Polite" />
                 </WrapPanel>
-            </StackPanel>
+            </WrapPanel>
 
-            <StackPanel Orientation="Horizontal" Visibility="{Binding IsVirtualEcuMode, Converter={StaticResource BoolToVis}}">
-                <Grid MinWidth="160" Margin="0,0,4,0">
-                    <TextBox x:Name="EcuScriptPathBox" Text="{Binding EcuScriptPath}" ToolTip="ECU 脚本 JSON 路径" />
-                    <TextBlock Text="选择 ECU 脚本..." Style="{StaticResource HintTextStyle}"
-                               Visibility="{Binding Text, ElementName=EcuScriptPathBox,
-                                            Converter={StaticResource EmptyStringToVisibilityConverter}}" />
-                </Grid>
-                <Button Content="浏览..." Command="{Binding BrowseEcuCommand}" Margin="0,0,12,0" />
-            </StackPanel>
+            <Expander Header="输出与分析" IsExpanded="True" Margin="0,0,0,2">
+                <WrapPanel IsEnabled="{Binding CanEditRunConfiguration}">
+                    <CheckBox Content="记录每 case 原始报文 (.asc)" IsChecked="{Binding CaptureCaseLogs}"
+                              VerticalAlignment="Center" Margin="0,0,12,0" />
+                    <TextBlock Text="实际保存到：" VerticalAlignment="Center" />
+                    <TextBlock Text="{Binding LogDirectoryDisplay}" VerticalAlignment="Center" Margin="0,0,8,0"
+                               Foreground="{StaticResource TextSecondary}" MaxWidth="300" TextTrimming="CharacterEllipsis"
+                               ToolTip="{Binding LogDirectoryDisplay}" />
+                    <TextBox Text="{Binding CaseLogDirectory}" Width="200" Margin="0,0,4,0"
+                             ToolTip="留空使用默认目录">
+                        <TextBox.Style>
+                            <Style TargetType="TextBox">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding CaptureCaseLogs}" Value="True">
+                                        <Setter Property="Visibility" Value="Visible" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBox.Style>
+                    </TextBox>
+                    <Button Content="打开日志" Command="{Binding OpenCaseLogDirectoryCommand}"
+                            IsEnabled="{Binding CaptureCaseLogs}" Margin="0,0,12,0" />
+                    <CheckBox Content="失败后自动分析" IsChecked="{Binding EnableAnalyze}"
+                              VerticalAlignment="Center" Margin="0,0,12,0" />
+                    <TextBlock Text="软件版本" VerticalAlignment="Center" Margin="0,0,6,0" />
+                    <TextBox x:Name="SoftwareVersion" Width="128" MaxLength="64" VerticalContentAlignment="Center"
+                             AutomationProperties.Name="被测软件版本" ToolTip="选填，运行开始时记录到本机历史，例如 ECU 2.4.1"
+                             Text="{Binding SoftwareVersion, UpdateSourceTrigger=PropertyChanged}" />
+                    <TextBlock Text="SecOc 配置（可选）" VerticalAlignment="Center" Margin="12,0,6,0" />
+                    <Grid Width="200" Margin="0,0,4,0">
+                        <TextBox x:Name="SecOcConfigBox" Text="{Binding SecOcConfigPath}" ToolTip="SecOC PDU 配置 JSON（可选；suite 内嵌 security 块优先）" />
+                        <TextBlock Text="选择 SecOc 配置..." Style="{StaticResource HintTextStyle}"
+                                   Visibility="{Binding Text, ElementName=SecOcConfigBox,
+                                                Converter={StaticResource EmptyStringToVisibilityConverter}}" />
+                    </Grid>
+                    <Button Content="选择配置…" Command="{Binding BrowseSecOcConfigCommand}" />
+                </WrapPanel>
+            </Expander>
+        </StackPanel>
 
-            <StackPanel Orientation="Horizontal" Visibility="{Binding IsMatrixMode, Converter={StaticResource BoolToVis}}">
-                <Grid MinWidth="160" Margin="0,0,4,0">
-                    <TextBox x:Name="MatrixPathBox" Text="{Binding MatrixPath}" ToolTip="矩阵配置 JSON 路径" />
-                    <TextBlock Text="选择矩阵配置 JSON..." Style="{StaticResource HintTextStyle}"
-                               Visibility="{Binding Text, ElementName=MatrixPathBox,
-                                            Converter={StaticResource EmptyStringToVisibilityConverter}}" />
-                </Grid>
-                <Button Content="浏览..." Command="{Binding BrowseMatrixCommand}" Margin="0,0,12,0" />
-            </StackPanel>
-
-            <CheckBox Content="注入故障" IsChecked="{Binding EnableFaultInjection}"
-                      VerticalAlignment="Center" Margin="0,0,12,0" />
-            <CheckBox Content="分析" IsChecked="{Binding EnableAnalyze}"
-                      VerticalAlignment="Center" Margin="0,0,12,0" />
-        </WrapPanel>
-
-        <!-- SecOC（2026-09-16 plan, Task 6）：HIL run 的 PDU 配置文件（CLI secoc-config 等价） -->
-        <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,8">
-            <TextBlock Text="SecOc 配置:" VerticalAlignment="Center" Margin="0,0,8,0" />
-            <Grid MinWidth="220" Margin="0,0,4,0">
-                <TextBox x:Name="SecOcConfigBox" Text="{Binding SecOcConfigPath}" ToolTip="SecOC PDU 配置 JSON（可选；suite 内嵌 security 块优先）" />
-                <TextBlock Text="SecOC PDU 配置 JSON（可选）" Style="{StaticResource HintTextStyle}"
-                           Visibility="{Binding Text, ElementName=SecOcConfigBox,
-                                        Converter={StaticResource EmptyStringToVisibilityConverter}}" />
-            </Grid>
-            <Button Content="浏览..." Command="{Binding BrowseSecOcConfigCommand}" />
-        </WrapPanel>
+        <TextBlock DockPanel.Dock="Top" Text="{Binding PreflightWarning}" Foreground="{StaticResource Error}"
+                   TextWrapping="Wrap" Margin="0,0,0,8"
+                   Visibility="{Binding PreflightWarning, Converter={StaticResource NonEmptyStringToVis}}" />
+        <ItemsControl DockPanel.Dock="Top" ItemsSource="{Binding PreflightIssues}" Margin="0,0,0,8">
+            <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                    <StackPanel Margin="0,1">
+                        <TextBlock TextWrapping="Wrap">
+                            <Run Text="{Binding SeverityLabel, Mode=OneWay}" FontWeight="SemiBold" />
+                            <Run Text="  " />
+                            <Run Text="{Binding Message, Mode=OneWay}" />
+                        </TextBlock>
+                        <TextBlock Text="{Binding SuggestedAction}" TextWrapping="Wrap"
+                                   Foreground="{StaticResource TextSecondary}"
+                                   Visibility="{Binding SuggestedAction, Converter={StaticResource NonEmptyStringToVis}}" />
+                    </StackPanel>
+                </DataTemplate>
+            </ItemsControl.ItemTemplate>
+        </ItemsControl>
 
         <!-- ECU editor + Run / Analyze buttons -->
         <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,8">
-            <Button Content="打开 ECU 编辑器" Command="{Binding OpenEcuEditorCommand}" Padding="16,4" Margin="0,0,8,0" />
+            <Button Content="打开 ECU 编辑器" Command="{Binding OpenEcuEditorCommand}" Padding="16,4" Margin="0,0,8,0"
+                    Visibility="{Binding IsVirtualOrMatrixMode, Converter={StaticResource BoolToVis}}" />
             <StackPanel Orientation="Horizontal" IsEnabled="{Binding CanConfigureRun}" Margin="0,0,8,0">
                 <Label Content="轮数" Target="{Binding ElementName=RunRounds}" VerticalAlignment="Center"/>
                 <ComboBox x:Name="RunRounds" Width="56" VerticalContentAlignment="Center"
                           ItemsSource="{x:Static vm:HilViewModel.RoundChoices}" SelectedItem="{Binding RoundCount}"
                           ToolTip="多轮将依次执行相同的用例。点击停止可取消整批，完成后自动查看稳定性。"/>
             </StackPanel>
-            <Button Content="运行" Command="{Binding RunCommand}" Padding="16,4" Margin="0,0,8,0" />
+            <Button Content="{Binding RunButtonText}" Command="{Binding RunCommand}" Padding="16,4" Margin="0,0,8,0"
+                    ToolTipService.ShowOnDisabled="True" ToolTip="{Binding RunDisabledReason}" />
             <Button Content="停止" Command="{Binding StopCommand}" Padding="16,4" Margin="0,0,8,0" />
             <Button Content="复盘失败" Command="{Binding ReviewLastFailureCommand}" Padding="12,4" Margin="0,0,8,0"
                     ToolTipService.ShowOnDisabled="True" ToolTip="查看最近一次运行的失败步骤、原始帧和上次通过结果" />
             <Button Content="试运行环境" Command="{Binding TrialRunEnvironmentCommand}" Padding="12,4" Margin="0,0,8,0" />
-            <Button Content="分析" Command="{Binding AnalyzeCommand}" Padding="16,4" />
+            <TextBlock Text="{Binding TrialRunStatus}" VerticalAlignment="Center" Margin="0,0,8,0" />
+            <TextBlock Text="{Binding RunDisabledReason}" VerticalAlignment="Center" Margin="0,0,8,0"
+                       Foreground="{StaticResource TextSecondary}" />
+            <Button Content="分析失败原因" Command="{Binding AnalyzeCommand}" Padding="16,4" />
         </WrapPanel>
 
         <!-- Progress bar + current case / elapsed / status -->
@@ -251,10 +294,10 @@
             <DataGrid ItemsSource="{Binding EnvironmentStats}" AutoGenerateColumns="False"
                       IsReadOnly="True" CanUserAddRows="False" HeadersVisibility="Column" MaxHeight="120">
                 <DataGrid.Columns>
-                    <DataGridTextColumn Header="节点" Binding="{Binding NodeName}" Width="*" />
-                    <DataGridTextColumn Header="发帧数" Binding="{Binding FramesSent}" Width="80" />
-                    <DataGridTextColumn Header="规则命中" Binding="{Binding RulesMatched}" Width="80" />
-                    <DataGridTextColumn Header="UDS响应" Binding="{Binding UdsResponses}" Width="80" />
+                    <DataGridTextColumn Header="模拟节点" Binding="{Binding NodeName}" Width="*" />
+                    <DataGridTextColumn Header="已发报文" Binding="{Binding FramesSent}" Width="80" />
+                    <DataGridTextColumn Header="已触发响应" Binding="{Binding RulesMatched}" Width="80" />
+                    <DataGridTextColumn Header="UDS 应答" Binding="{Binding UdsResponses}" Width="80" />
                 </DataGrid.Columns>
             </DataGrid>
         </Expander>
@@ -290,25 +333,34 @@
             </Grid>
         </Expander>
 
-        <TabControl>
+        <TabControl SelectedIndex="{Binding MainTabIndex, Mode=TwoWay}">
             <!-- Test Cases: Browse Suite 后列出用例, 用户勾选要运行的用例 -->
-            <TabItem Header="用例" IsEnabled="{Binding CanConfigureRun}">
+            <TabItem Header="用例">
                 <DockPanel>
                     <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="4">
-                        <Button Content="全选" Command="{Binding SelectAllCasesCommand}" Padding="8,3" Margin="0,0,4,0" />
-                        <Button Content="全不选" Command="{Binding SelectNoCasesCommand}" Padding="8,3" Margin="0,0,4,0" />
+                        <Button Content="全选" Command="{Binding SelectAllCasesCommand}" IsEnabled="{Binding CanEditCaseSelection}" Padding="8,3" Margin="0,0,4,0" />
+                        <Button Content="全不选" Command="{Binding SelectNoCasesCommand}" IsEnabled="{Binding CanEditCaseSelection}" Padding="8,3" Margin="0,0,4,0" />
                         <TextBox MinWidth="160" Text="{Binding CaseFilter, UpdateSourceTrigger=PropertyChanged, Delay=100}" ToolTip="过滤用例" />
-                        <TextBlock Text="{Binding AvailableCases.Count, StringFormat='已加载 {0} 个用例'}"
+                        <TextBlock Text="{Binding SelectedCaseCountText}"
                                    VerticalAlignment="Center" Margin="12,0,0,0" />
                     </StackPanel>
                     <!-- 外层 Grid 只用于叠放空态面板（面板在表格之后 → 画在上层）。 -->
                     <Grid>
                         <DataGrid ItemsSource="{Binding FilteredCases}" AutoGenerateColumns="False"
-                                  CanUserAddRows="False" CanUserDeleteRows="False">
+                                  CanUserAddRows="False" CanUserDeleteRows="False" IsReadOnly="{Binding IsRunning}">
                             <DataGrid.Columns>
-                                <DataGridCheckBoxColumn Header="运行" Binding="{Binding IsSelected}" Width="50" />
+                                <DataGridTemplateColumn Header="运行" Width="58">
+                                    <DataGridTemplateColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <CheckBox IsChecked="{Binding IsSelected, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                      IsEnabled="{Binding DataContext.CanEditCaseSelection, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                      HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                        </DataTemplate>
+                                    </DataGridTemplateColumn.CellTemplate>
+                                </DataGridTemplateColumn>
                                 <DataGridTextColumn Header="ID" Binding="{Binding Id}" Width="120" IsReadOnly="True" />
                                 <DataGridTextColumn Header="名称" Binding="{Binding Name}" Width="*" IsReadOnly="True" />
+                                <DataGridTextColumn Header="测试内容" Binding="{Binding CapabilityTagsText}" Width="180" IsReadOnly="True" />
                             </DataGrid.Columns>
                         </DataGrid>
 
@@ -353,12 +405,36 @@
             </TabItem>
             <TabItem Header="结果">
                 <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="2*" />
                     </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Row="0" Grid.ColumnSpan="2" Margin="0,0,0,8">
+                        <WrapPanel Orientation="Horizontal">
+                            <Button Content="打开报告" Command="{Binding OpenReportCommand}" Padding="10,3" Margin="0,0,8,0" />
+                            <Button Content="打开本次报文目录" Command="{Binding OpenRunCaseLogsCommand}" Padding="10,3" Margin="0,0,8,0" />
+                            <Button Content="打开该用例报文" Command="{Binding OpenSelectedCaseLogCommand}" Padding="10,3" Margin="0,0,8,0" />
+                            <Button Content="复盘失败" Command="{Binding ReviewLastFailureCommand}" Padding="10,3" Margin="0,0,8,0" />
+                            <Button Content="分析失败原因" Command="{Binding AnalyzeCommand}" Padding="10,3" />
+                            <TextBlock Text="{Binding ResultContextLabel}" VerticalAlignment="Center" Margin="12,0,0,0"
+                                       Foreground="{StaticResource TextSecondary}" />
+                        </WrapPanel>
+                        <ItemsControl ItemsSource="{Binding ArtifactIssues}" Margin="0,4,0,0">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <TextBlock Text="{Binding Message}" Foreground="{StaticResource Error}" TextWrapping="Wrap" />
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <TextBlock Margin="0,4,0,0" TextWrapping="Wrap" Foreground="{StaticResource TextSecondary}"
+                                   Text="硬件模式下，故障注入仅改变主机发送或接收路径，不等同于篡改 ECU 的物理故障；请以 ECU 响应断言或总线证据判定。" />
+                    </StackPanel>
 
-                    <DataGrid Grid.Column="0" ItemsSource="{Binding Results}" AutoGenerateColumns="False"
+                    <DataGrid Grid.Row="1" Grid.Column="0" ItemsSource="{Binding Results}" SelectedItem="{Binding SelectedResult, Mode=TwoWay}" AutoGenerateColumns="False"
                               IsReadOnly="True" Margin="0,0,8,0">
                         <DataGrid.Columns>
                             <DataGridTextColumn Header="用例" Binding="{Binding Name}" Width="*" />
@@ -367,7 +443,7 @@
                         </DataGrid.Columns>
                     </DataGrid>
 
-                    <TreeView Grid.Column="1" ItemsSource="{Binding ResultsTree}">
+                    <TreeView Grid.Row="1" Grid.Column="1" ItemsSource="{Binding VisibleResultTree}">
                         <TreeView.Resources>
                             <HierarchicalDataTemplate DataType="{x:Type vm:TestCaseNode}" ItemsSource="{Binding Steps}">
                                 <TextBlock Text="{Binding Name}" FontWeight="Bold" />
@@ -387,7 +463,7 @@
                                                 <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
                                                     <Setter Property="Visibility" Value="Collapsed"/>
                                                     <Style.Triggers>
-                                                        <DataTrigger Binding="{Binding Status}" Value="Failed">
+                                                        <DataTrigger Binding="{Binding Status}" Value="失败">
                                                             <Setter Property="Visibility" Value="Visible"/>
                                                         </DataTrigger>
                                                     </Style.Triggers>
@@ -567,9 +643,20 @@
 
         <!-- LLM analysis result (Sprint 16) -->
         <TextBox DockPanel.Dock="Bottom" Text="{Binding AnalysisResult, Mode=OneWay}"
-                 IsReadOnly="True" AcceptsReturn="True" MinHeight="80"
+                 IsReadOnly="True" AcceptsReturn="True"
                  VerticalScrollBarVisibility="Auto" Margin="0,8,0,0"
-                 ToolTip="LLM 失败分析结果" />
+                 ToolTip="失败原因分析结果">
+            <TextBox.Style>
+                <Style TargetType="TextBox">
+                    <Setter Property="Visibility" Value="Visible" />
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding AnalysisResult}" Value="">
+                            <Setter Property="Visibility" Value="Collapsed" />
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </TextBox.Style>
+        </TextBox>
     </DockPanel>
     <views:HilBatchDiagnosisView x:Name="DiagnosisView" DataContext="{Binding Stability}"
                                  Visibility="{Binding IsDiagnosisVisible, Converter={StaticResource BoolToVis}}"/>

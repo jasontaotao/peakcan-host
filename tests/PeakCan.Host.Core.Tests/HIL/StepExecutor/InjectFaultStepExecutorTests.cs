@@ -68,7 +68,55 @@ public class InjectFaultStepExecutorTests
         await executor.ExecuteAsync(step, fakeCtx, CancellationToken.None);
 
         Assert.Single(fakeCtx.TaggedFaults);
-        Assert.True(fakeCtx.TaggedFaults.ContainsKey("fault1_tx"));
+        Assert.True(fakeCtx.TaggedFaults.ContainsKey("fault1"));
+        Assert.Single(fakeCtx.TaggedFaults["fault1"]);
+    }
+
+    [Fact]
+    public async Task InjectFault_passes_TargetChannel_to_context()
+    {
+        var fakeCtx = new FakeIFaultInjectionContext();
+        var executor = new InjectFaultStepExecutor();
+        var param = new InjectFaultStep(
+            CanId: new CanId(0x123, FrameFormat.Standard),
+            FaultType: FaultType.Drop,
+            Probability: "1.0",
+            DelayMs: "0",
+            CorruptByteIndices: null,
+            CorruptXorMask: 0xFF,
+            FaultId: "f1") { TargetChannel = "bus-a" };
+        var step = TestCaseStep.Create(param);
+
+        var result = await executor.ExecuteAsync(step, fakeCtx, CancellationToken.None);
+
+        Assert.Equal(StepStatus.Passed, result.Status);
+        Assert.Equal("bus-a", Assert.Single(fakeCtx.AddedFaultCalls).ChannelName);
+        Assert.Contains("bus-a", result.Message);
+    }
+
+    [Fact]
+    public async Task InjectFault_Both_registers_both_handles_under_same_FaultId()
+    {
+        var fakeCtx = new FakeIFaultInjectionContext();
+        var executor = new InjectFaultStepExecutor();
+        var param = new InjectFaultStep(
+            CanId: new CanId(0x123, FrameFormat.Standard),
+            FaultType: FaultType.Drop,
+            Probability: "1.0",
+            DelayMs: "0",
+            CorruptByteIndices: null,
+            CorruptXorMask: 0xFF,
+            FaultId: "f1",
+            Direction: FaultDirection.Both);
+        var step = TestCaseStep.Create(param);
+
+        var result = await executor.ExecuteAsync(step, fakeCtx, CancellationToken.None);
+
+        Assert.Equal(StepStatus.Passed, result.Status);
+        Assert.Equal("f1", Assert.Single(fakeCtx.TaggedFaults.Keys));
+        var handles = fakeCtx.TaggedFaults["f1"];
+        Assert.Equal(2, handles.Count);
+        Assert.NotSame(handles[0], handles[1]);
     }
 
     /// <summary>

@@ -55,9 +55,15 @@ internal static class HilEvidenceFile
     private static T Deserialize<T>(byte[] data) where T : class =>
         JsonSerializer.Deserialize<T>(data, Options) ?? throw new InvalidDataException("证据包内容为空。");
 
-    internal static Task WriteAsync(string path, HilEvidenceSession session, bool htmlOnly, CancellationToken ct)
-        => Task.Run(() => Write(path, Format, session.Version, session, HilEvidenceReport.Render(session.Review(ct), ct),
-            htmlOnly, ct), ct);
+    internal static Task WriteAsync(string path, HilEvidenceSession session, bool htmlOnly, HilRunDetail detail,
+        CancellationToken ct)
+        => Task.Run(() =>
+        {
+            ArgumentNullException.ThrowIfNull(detail);
+            Write(path, Format, session.Version, session,
+            HilEvidenceReport.Render(session.Review(ct), detail, ct),
+            htmlOnly, ct);
+        }, ct);
 
     internal static Task WriteTimingAsync(string path, HilTimingExport snapshot, bool htmlOnly, CancellationToken ct)
         => Task.Run(() =>

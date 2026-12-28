@@ -17,7 +17,15 @@ public sealed class ClearFaultStepExecutor : IStepExecutor
                 "Context does not support fault injection", null, null, 0));
 
         var p = (ClearFaultStep)step.Parameters;
-        faultCtx.ClearFaults(p.FaultId);
+        try
+        {
+            faultCtx.ClearFaults(p.FaultId);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return Task.FromResult(new StepResult(0, step.Kind, step.Label, StepStatus.Failed,
+                $"Fault clear failed: {ex.Message}", null, null, 0));
+        }
 
         return Task.FromResult(new StepResult(0, step.Kind, step.Label, StepStatus.Passed,
             p.FaultId is null ? "All faults cleared" : $"Fault '{p.FaultId}' cleared", null, null, 0));

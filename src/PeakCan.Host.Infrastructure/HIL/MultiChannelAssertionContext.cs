@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Runtime.ExceptionServices;
 using PeakCan.HIL.Core;
 using PeakCan.HIL.Core.HIL.Contracts;
 using PeakCan.Host.Core.HIL.Contracts;
@@ -12,11 +14,13 @@ namespace PeakCan.Host.Infrastructure.HIL;
 /// Sink fan-out：SetFrameSink(null, sink) 将所有通道的帧写入同一 sink（合并 .asc）；
 /// SetFrameSink("bus-a", sink) 只挂载到 bus-a。
 /// </summary>
-internal sealed class MultiChannelAssertionContext : IAssertionContext, IHasFrameSink, IHasRecentFrames, IStepVariableStore,
+internal sealed class MultiChannelAssertionContext : IAssertionContext, IFaultInjectionContext, IHasFrameSink, IHasRecentFrames, IStepVariableStore,
     PeakCan.Host.Core.HIL.Contracts.ISecOcStatsSource, PeakCan.Host.Core.HIL.Contracts.IPerCaseReset, IDisposable
 {
     private readonly IReadOnlyDictionary<string, SingleChannelContext> _channels;
     private readonly string _defaultChannelName;
+    // 全局故障 ID → 句柄表：跨通道路由的句柄在此统一登记，一次 ClearFaults(id) 全部释放
+    private readonly ConcurrentDictionary<string, List<IDisposable>> _faultHandles = new(StringComparer.Ordinal);
 
     /// <summary>默认通道名（第一个注册的，或由 ctor 指定）。</summary>
     public string DefaultChannelName => _defaultChannelName;
@@ -172,6 +176,69 @@ internal sealed class MultiChannelAssertionContext : IAssertionContext, IHasFram
     {
         foreach (var ctx in _channels.Values)
             ctx.ResetPerCase();
+    }
+
+    // ── IFaultInjectionContext ──
+
+    /// <summary>按通道名路由发送方向故障；null/空 = 默认通道；未知通道抛 KeyNotFoundException。</summary>
+    public IDisposable AddFault(FaultRule fault, string? channelName = null)
+        => ResolveChannel(channelName).AddFault(fault);
+
+    /// <summary>按通道名路由接收方向故障；null/空 = 默认通道；未知通道抛 KeyNotFoundException。</summary>
+    public IDisposable AddReceiveFault(FaultRule fault, string? channelName = null)
+        => ResolveChannel(channelName).AddReceiveFault(fault);
+
+    public void TagFault(string faultId, IDisposable handle)
+    {
+        var list = _faultHandles.GetOrAdd(faultId, _ => new List<IDisposable>());
+        lock (list) list.Add(handle);
+    }
+
+    public void ClearFaults(string? faultId = null)
+    {
+        var failures = new List<Exception>();
+        if (faultId is null)
+        {
+            // 遍历所有子上下文清空注入器规则（各子上下文自身登记的句柄一并释放），
+            // 再释放本上下文持有的全部全局 ID 句柄。任一子上下文失败不得中断其余通道/句柄清理。
+            foreach (var ctx in _channels.Values)
+            {
+                try { ctx.ClearFaults(null); }
+                catch (Exception ex) { failures.Add(ex); }
+            }
+            foreach (var key in _faultHandles.Keys.ToList())
+            {
+                if (_faultHandles.TryRemove(key, out var handles))
+                    DisposeFaultHandles(handles, failures);
+            }
+        }
+        else if (_faultHandles.TryRemove(faultId, out var handles))
+        {
+            DisposeFaultHandles(handles, failures);
+        }
+        // 全部尝试完毕后上抛：清理失败必须让引擎 fail/abort，不得静默吞掉
+        ThrowIfFailures(failures);
+    }
+
+    private static void DisposeFaultHandles(List<IDisposable> handles, List<Exception> failures)
+    {
+        lock (handles)
+        {
+            foreach (var handle in handles)
+            {
+                try { handle.Dispose(); }
+                catch (Exception ex) { failures.Add(ex); /* 单个句柄失败不阻断其余句柄释放 */ }
+            }
+            handles.Clear();
+        }
+    }
+
+    private static void ThrowIfFailures(List<Exception> failures)
+    {
+        if (failures.Count == 0) return;
+        if (failures.Count == 1)
+            ExceptionDispatchInfo.Capture(failures[0]).Throw();
+        throw new AggregateException(failures);
     }
 
     public ushort? GetStepHandle(string? channelName) => ResolveChannelId(channelName).Handle;

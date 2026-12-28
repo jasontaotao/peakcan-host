@@ -50,7 +50,8 @@ public sealed partial class HilRunHistoryStore
             detail.Cases.Count(c => c.Passed) != run.PassedCases)
             throw new InvalidDataException("运行未完成、步骤明细缺失或输入指纹不可用，请重选运行。");
         var cases = detail.Cases.Select(c => HilRegressionCase.Capture(c.Id, c.Name, c.Passed,
-            c.Steps.Select(s => new HilRegressionStep(s.Position, s.Expected, s.Actual, s.Status, s.ElapsedMs))
+            c.Steps.Select(s => new HilRegressionStep(s.Position, s.Expected, s.Actual, s.Status, s.ElapsedMs)
+                { FaultAction = s.FaultAction })
                 .ToArray())).ToArray();
         var snapshot = new HilRegressionSnapshot(detail.Id, run.CompletedAtUtc, HilReportText.Safe(version.Trim())!,
             detail.Inputs.Fingerprint, run.ElapsedMs, cases);

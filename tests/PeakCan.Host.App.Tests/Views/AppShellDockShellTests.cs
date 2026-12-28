@@ -3497,8 +3497,10 @@ public sealed class AppShellDockShellTests
             {
                 var store = new HilPanelStateStore(NullLogger<HilPanelStateStore>.Instance, storePath);
                 store.Set(new HilPanelStateDto(
-                    "TraceReplay", "dbc.dbc", suitePath, "trace.asc", "ecu.ecu.json", "", "",
-                    false, true, false, ["a"], null));
+                    SelectedMode: "TraceReplay", DbcPath: "dbc.dbc", SuitePath: suitePath,
+                    TracePath: "trace.asc", EcuScriptPath: "ecu.ecu.json", MatrixPath: "",
+                    CaseLogDirectory: "", CaptureCaseLogs: false, EnableAnalyze: true,
+                    SelectedCaseIds: ["a"]));
 
                 var hil = new HilViewModel(
                     Substitute.For<IHilRunnerService>(), NullLogger<HilViewModel>.Instance,
@@ -3556,8 +3558,9 @@ public sealed class AppShellDockShellTests
             {
                 var store = new HilPanelStateStore(NullLogger<HilPanelStateStore>.Instance, storePath);
                 store.Set(new HilPanelStateDto(
-                    "TraceReplay", "old.dbc", "", "", "", "", "",
-                    false, true, false, [], null));
+                    SelectedMode: "TraceReplay", DbcPath: "old.dbc", SuitePath: "",
+                    TracePath: "", EcuScriptPath: "", MatrixPath: "", CaseLogDirectory: "",
+                    CaptureCaseLogs: false, EnableAnalyze: true, SelectedCaseIds: []));
                 var hil = new HilViewModel(
                     Substitute.For<IHilRunnerService>(), NullLogger<HilViewModel>.Instance,
                     Substitute.For<IFileDialogService>(),

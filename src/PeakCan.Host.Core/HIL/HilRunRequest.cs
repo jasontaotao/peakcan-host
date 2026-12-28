@@ -2,7 +2,7 @@ using PeakCan.HIL.Core.HIL;
 namespace PeakCan.Host.Core.HIL;
 
 public sealed record HilRunRequest(
-    string DbcPath,
+    string? DbcPath,
     string SuitePath,
     string? TracePath = null,
     string? HardwareChannel = null,
@@ -12,7 +12,6 @@ public sealed record HilRunRequest(
     // Phase 3 additions:
     string? EcuScriptPath = null,
     string? MatrixPath = null,
-    bool EnableFaultInjection = false,
     // Sprint 12 additions:
     HilMode Mode = HilMode.TraceReplay,
     bool EnableAnalyze = false,

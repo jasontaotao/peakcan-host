@@ -20,7 +20,6 @@ public sealed class HilPanelStateStoreTests
         EcuScriptPath: @"C:\ecu.json",
         MatrixPath: @"C:\matrix.json",
         CaseLogDirectory: @"C:\logs",
-        EnableFaultInjection: true,
         CaptureCaseLogs: false,
         EnableAnalyze: true,
         SelectedCaseIds: ["case_1"]);
@@ -70,5 +69,27 @@ public sealed class HilPanelStateStoreTests
         var store = new HilPanelStateStore(NullLogger<HilPanelStateStore>.Instance, path);
         await store.LoadAsync(default);
         store.Get().Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Panel_With_Legacy_EnableFaultInjection_Field_Loads_And_Ignores_It()
+    {
+        var path = TempPath();
+        try
+        {
+            var json = """{"version":"hil-panel/v1","panel":{"enableFaultInjection":true,"suitePath":"a.json"}}""";
+            await File.WriteAllTextAsync(path, json);
+            var store = new HilPanelStateStore(NullLogger<HilPanelStateStore>.Instance, path);
+
+            await store.LoadAsync(default);
+
+            store.Get().Should().NotBeNull();
+            store.Get()!.SuitePath.Should().Be("a.json");
+            typeof(HilPanelStateDto).GetProperty("EnableFaultInjection").Should().BeNull();
+        }
+        finally
+        {
+            File.Delete(path);
+        }
     }
 }

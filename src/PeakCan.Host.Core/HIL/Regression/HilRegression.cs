@@ -27,6 +27,8 @@ internal readonly record struct HilStepPosition(int Index, string? Path, int? It
 internal sealed record HilRegressionStep(HilStepPosition Position, string? Expected, string? Actual,
     StepStatus Status, int ElapsedMs)
 {
+    public FaultAction? FaultAction { get; init; }
+
     internal HilRegressionStep Sanitize()
     {
         var p = Position;
@@ -64,6 +66,8 @@ internal sealed record HilRegressionSnapshot(Guid Id, DateTime CompletedUtc, str
                 c.Id != Safe(c.Id) || c.Name != Safe(c.Name) || c.Steps is null ||
                 c.Steps.Any(s => s is null || !Enum.IsDefined(s.Position.Kind) ||
                     !Enum.IsDefined(s.Status) || s.Status == StepStatus.Comment || s.ElapsedMs < 0 ||
+                    s.FaultAction is { } fault && (!Enum.IsDefined(fault.Type) || !Enum.IsDefined(fault.Direction) ||
+                        s.Position.Kind != TestCaseStepKind.InjectFault) ||
                     c.Passed && s.Status == StepStatus.Failed || s != s.Sanitize())))
             throw new InvalidDataException("基线或运行数据无效。");
     }

@@ -166,9 +166,9 @@ public sealed class HilFailureReviewViewTests
                     CaptureCaseLogs: true, HardwareChannels: [new ChannelConfig("bus-b", "0x52", null, true)]);
                 var run = new HilRunHistoryDto(DateTime.UtcNow, request.SuitePath, "Hardware", false, 1,
                     0, 1, 0, 120, false, null, null, folder.FullName);
-                var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(request.DbcPath)));
+                var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(request.DbcPath!)));
                 var detail = HilRunDetail.Capture(request, HilFailureReviewTests.RunResult(false),
-                    new("verified", null, [new(0x52, request.DbcPath, hash)]), new Dictionary<int, HilCaseLog> { [0] = log });
+                    new("verified", null, [new(0x52, request.DbcPath!, hash)]), new Dictionary<int, HilCaseLog> { [0] = log });
                 vm.ReviewHistoryCommand.Execute(store.AppendWithDetail(run, detail));
                 window.Show();
                 AppShellDockShellTests.Pump();

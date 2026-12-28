@@ -971,22 +971,12 @@
   <li>选中的文件路径显示在文本框中，支持拖拽文件到输入框</li>
 </ol>
 
-<p><strong>Faults 和 Analyze 复选框：</strong></p>
+<p><strong>Analyze 复选框：</strong></p>
 
-<p>在模式配置行右侧有两个复选框，分别是 <strong>Faults</strong> 和 <strong>Analyze</strong>：</p>
+<p>在模式配置行右侧有 <strong>Analyze</strong> 复选框；故障注入不再使用运行级总开关，而是由选中用例中的 <code>InjectFault</code> 步骤触发：</p>
 
 <table>
   <tr><th>复选框</th><th>绑定的属性</th><th>作用</th></tr>
-  <tr>
-    <td><strong>Faults</strong></td>
-    <td><code>EnableFaultInjection</code></td>
-    <td>
-      <strong>故障注入总开关。</strong>勾选后，运行测试时启用 CAN 帧故障注入。<br>
-      故障注入规则由测试套件或 ECU 脚本定义（Drop/Delay/Corrupt/Duplicate），<br>
-      不勾选时所有帧正常收发，故障规则被忽略。<br>
-      <em>关联功能：§8b 故障注入</em>
-    </td>
-  </tr>
   <tr>
     <td><strong>Analyze</strong></td>
     <td><code>EnableAnalyze</code></td>
@@ -999,7 +989,7 @@
   </tr>
 </table>
 
-<p><strong>简单记：</strong>Faults = 让总线出故障来测试 ECU 容错能力；Analyze = 让 AI 帮你分析为什么测试失败了。</p>
+<p><strong>简单记：</strong>故障注入 = 在用例步骤中写 <code>InjectFault</code>，它是唯一触发方式；Analyze = 让 AI 帮你分析为什么测试失败了。</p>
 
 
 
@@ -2102,7 +2092,7 @@ TestCaseStep.Create(new AssertDidValueParams(Did: 0xF190, Expected: "LVABCD12345
 
 <p><strong>故障注入</strong>（<code>injectFault</code> / <code>clearFault</code>）在步骤执行期间对总线收发路径注入异常
 
-（丢帧 / 延迟 / 数据损坏 / 重复帧），验证 ECU 容错行为；需配合面板 <strong>Faults</strong> 复选框或 CLI <code>--enable-faults</code> 开启。</p>
+（丢帧 / 延迟 / 数据损坏 / 重复帧），验证 ECU 容错行为；<code>InjectFault</code> 步骤是唯一触发方式，不需要运行级开关。</p>
 
 <p><strong>环境帧</strong>步骤操作 suite 内嵌的 restbus 环境（<code>Environment</code> 节点）：
 
@@ -3082,7 +3072,7 @@ peakcan-hil --dbc vehicle.dbc \
 
 <h2 id="fault">8b. 故障注入 — 模拟总线异常 <span class="badge ok">已实现</span></h2>
 
-<p>说明：FaultRule 模型、IFaultInjectionContext 接口、4 种故障类型（Drop/Delay/Corrupt/Duplicate）均已实现。UI 中需勾选 "Faults" 复选框启用。</p>
+<p>说明：FaultRule 模型、IFaultInjectionContext 接口、4 种故障类型（Drop/Delay/Corrupt/Duplicate）均已实现。故障注入由用例中的 <code>InjectFault</code> 步骤触发，不使用运行级开关。</p>
 
 <!-- =========================================================== -->
 
@@ -3092,7 +3082,7 @@ peakcan-hil --dbc vehicle.dbc \
 
 <p><strong>故障注入</strong>（Fault Injection）是 Phase 3/4 引入的能力，允许在测试执行期间模拟 CAN 总线异常，验证 ECU 的容错能力和故障响应行为。</p>
 
-<p>故障注入通过 <code>IFaultInjectionContext</code> 接口管理，支持在发送路径和接收路径上注入故障。</p>
+<p>故障注入由用例中的 <code>InjectFault</code> 步骤触发，支持在发送路径和接收路径上注入故障；<code>IFaultInjectionContext</code> 是执行层接口，不是用户开关。</p>
 
 
 
@@ -3122,46 +3112,7 @@ peakcan-hil --dbc vehicle.dbc \
 
 <h3 id="fault-usage">8b.3 在测试中使用</h3>
 
-<p>故障注入可以通过 CLI 的 <code>--enable-faults</code> 开关启用，或通过 <code>IFaultInjectionContext</code> 编程控制：</p>
-
-<pre><code><span class="filename">故障注入 CLI 示例</span># 启用故障注入（运行时加载故障规则）
-peakcan-hil --dbc vehicle.dbc \
-            --suite tests/fault-smoke.json \
-            --hw USB1 \
-            --enable-faults</code></pre>
-
-<pre><code><span class="filename">编程方式 — 通过 IFaultInjectionContext</span>// 获取故障注入上下文（IAssertionContext 实现可能支持）
-var faultCtx = assertionContext as IFaultInjectionContext;
-if (faultCtx is not null)
-{
-    // 丢弃 50% 的 CAN ID 0x100 帧
-    var handle = faultCtx.AddFault(new FaultRule
-    {
-        Type = FaultType.Drop,
-        TargetCanId = 0x100,
-        Probability = 0.5
-    });
-
-    // 损坏 CAN ID 0x200 的字节 3 和 7
-    faultCtx.AddFault(new FaultRule
-    {
-        Type = FaultType.Corrupt,
-        TargetCanId = 0x200,
-        CorruptByteIndices = new[] { 3, 7 },
-        CorruptXorMask = 0xFF
-    });
-
-    // 在接收路径上注入延迟
-    faultCtx.AddReceiveFault(new FaultRule
-    {
-        Type = FaultType.Delay,
-        TargetCanId = 0x7E8,
-        DelayMs = 50
-    });
-
-    // 清理所有故障
-    faultCtx.ClearFaults();
-}</code></pre>
+<p><strong><code>InjectFault</code> 步骤是唯一触发方式。</strong>在测试套件用例中写入 <code>injectFault</code> 步骤（可配合 <code>clearFault</code>）即可；CLI 没有运行级故障开关，运行请求也没有对应字段。执行层通过 <code>IFaultInjectionContext</code> 管理规则，并只作用于当前用例。</p>
 
 <div class="diagram">┌─────────────────────────────────────────────────────────────────┐
 │                    故障注入数据流                                   │
@@ -3668,8 +3619,6 @@ peakcan-hil --dbc engine_v3.dbc \
 
   <tr><td><code>--matrix</code></td><td><code>MatrixPath</code></td><td>多 ECU 矩阵配置 JSON 路径（Phase 3）</td></tr>
 
-  <tr><td><code>--enable-faults</code></td><td><code>EnableFaultInjection</code></td><td>启用故障注入（Phase 3）</td></tr>
-
   <tr><td><code>--export-frames</code></td><td><code>ExportFramesDir</code></td><td>帧捕获导出目录（Phase 6）</td></tr>
 
   <tr><td><code>--generator-dir</code></td><td><code>GeneratorDir</code></td><td>外部 Generator 插件 DLL 目录（Phase 7 Unit B）</td></tr>
@@ -3696,13 +3645,11 @@ peakcan-hil --dbc engine_v3.dbc \
 
     uint UdsResponseId = 0x7E8,
 
-    // Phase 3: ECU 模拟器、多 ECU 矩阵、故障注入
+    // Phase 3: ECU 模拟器、多 ECU 矩阵
 
     string? EcuScriptPath = null,
 
     string? MatrixPath = null,
-
-    bool EnableFaultInjection = false,
 
     // Sprint 12: 执行模式、LLM 分析
 
@@ -4410,9 +4357,9 @@ var suite = new TestSuite(
 
   <tr><td><code>IStepExecutor</code></td><td><code>ExecuteAsync(step, ctx, ct)</code></td><td>执行单个测试步骤</td></tr>
 
-  <tr><td><code>IFaultInjectionContext</code></td><td><code>AddFault(rule)</code></td><td>添加发送路径故障规则</td></tr>
+  <tr><td><code>IFaultInjectionContext</code></td><td><code>AddFault(rule, channelName?)</code></td><td>添加发送路径故障规则；多通道可指定目标通道</td></tr>
 
-  <tr><td></td><td><code>AddReceiveFault(rule)</code></td><td>添加接收路径故障规则</td></tr>
+  <tr><td></td><td><code>AddReceiveFault(rule, channelName?)</code></td><td>添加接收路径故障规则；多通道可指定目标通道</td></tr>
 
   <tr><td></td><td><code>ClearFaults(faultId?)</code></td><td>清除故障规则</td></tr>
 

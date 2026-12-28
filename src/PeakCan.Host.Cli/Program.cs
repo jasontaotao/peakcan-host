@@ -223,7 +223,7 @@ public static class Program
             {
                 case "html":
                     var trends = TrendTracker.Load("./hil-trends.json");
-                    // CLI 正常/simulate 模式强制 --dbc；此处实际非 null，null 分支仅防御。
+                    // 原始帧运行可不选 DBC；无文档时报告自动回落原始 HEX。
                     var dbcDoc = host2.Services.GetService<DbcDocument>();
                     var html = HtmlReportGenerator.GenerateHtml(result, trends, fallbackDbc: dbcDoc);
                     var htmlPath = cli.OutputPath ?? $"hil-report-{DateTime.UtcNow:yyyyMMddHHmmss}.html";

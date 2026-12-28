@@ -60,6 +60,10 @@ public sealed class TestSuiteEngine
         return prop?.GetValue(step.Parameters) as string;
     }
 
+    private static FaultAction? GetFaultAction(TestCaseStep step) => step.Parameters is InjectFaultStep p
+        ? new FaultAction(p.FaultType, p.Direction, p.TargetChannel)
+        : null;
+
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, System.Reflection.PropertyInfo?>
         s_targetChannelProps = new();
 
@@ -124,10 +128,39 @@ public sealed class TestSuiteEngine
                 if (caseIndex > 0 && (externalCt.IsCancellationRequested || linkedCt.IsCancellationRequested))
                     break;
 
-                var caseResult = await ExecuteCaseAsync(
-                    caseModel, ctx, config, caseIndex,
-                    sinkFactory, frameStats, suite.Parameters, linkedCt, externalCt,
-                    channelCtx);
+                // 用例级故障隔离：开始前清理残留故障（在 ResetPerCase 之前），
+                // 结束后无论成功/失败/取消都必须清理；清理失败则中止整个 run。
+                var before = TryClearFaults(ctx);
+                if (before is not null)
+                {
+                    caseResults.Add(FailedCase(caseModel, before));
+                    break;
+                }
+
+                TestCaseResult caseResult;
+                string? after;
+                try
+                {
+                    caseResult = await ExecuteCaseAsync(
+                        caseModel, ctx, config, caseIndex,
+                        sinkFactory, frameStats, suite.Parameters, linkedCt, externalCt,
+                        channelCtx);
+                }
+                finally
+                {
+                    after = TryClearFaults(ctx);
+                }
+
+                if (after is not null)
+                {
+                    caseResults.Add(caseResult with
+                    {
+                        Passed = false,
+                        FailureReason = $"Fault cleanup failed; aborting run: {after}"
+                    });
+                    break;
+                }
+
                 caseResults.Add(caseResult);
 
                 progress?.Report(new TestProgress(caseIndex + 1, suite.Cases.Count, caseModel.Name));
@@ -161,6 +194,39 @@ public sealed class TestSuiteEngine
             SetupFailures: setupFailures.AsReadOnly(),
             CaseResults: caseResults.AsReadOnly());
     }
+
+    /// <summary>
+    /// 清理上下文持有的全部故障规则。返回 null = 成功或上下文不支持故障注入；
+    /// 返回非 null = 清理失败的中文原因（调用方必须中止 run，不得静默继续）。
+    /// </summary>
+    private static string? TryClearFaults(Contracts.IAssertionContext ctx)
+    {
+        if (ctx is not IFaultInjectionContext faultCtx)
+            return null;
+        try
+        {
+            faultCtx.ClearFaults(null);
+            return null;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return $"故障清理失败：{ex.Message}";
+        }
+    }
+
+    private static TestCaseResult FailedCase(TestCase testCase, string reason)
+        => new(
+            TestCaseId: testCase.Id,
+            TestCaseName: testCase.Name,
+            Passed: false,
+            FailureReason: $"Fault cleanup failed; aborting run: {reason}",
+            ElapsedMs: 0,
+            TotalSteps: 0,
+            PassedSteps: 0,
+            FailedSteps: 0,
+            SkippedSteps: 0,
+            CommentSteps: 0,
+            StepResults: Array.Empty<StepResult>());
 
     // CA1068 例外：channelCtx 追加在两 CT 之后（实现细节透传，非 API 契约），
     // 项目无全局 disable 时用 pragma 局部压制（与仓库既有 CA 例外惯例一致）。
@@ -686,7 +752,7 @@ public sealed class TestSuiteEngine
         {
             result = new StepResult(stepIndex, step.Kind, step.Label, StepStatus.Failed,
                 $"No executor for kind {step.Kind}", null, null, 0)
-            { Path = path, Iteration = iteration };
+            { Path = path, Iteration = iteration, FaultAction = GetFaultAction(step) };
         }
         else
         {
@@ -703,7 +769,7 @@ public sealed class TestSuiteEngine
             {
                 result = new StepResult(stepIndex, step.Kind, step.Label, StepStatus.Failed,
                     $"Executor threw: {ex.Message}", null, null, 0)
-                { Path = path, Iteration = iteration };
+                { Path = path, Iteration = iteration, FaultAction = GetFaultAction(step) };
             }
             stepSw.Stop();
             result = result with { StepIndex = stepIndex, ElapsedMs = (int)stepSw.ElapsedMilliseconds, Path = path, Iteration = iteration };
@@ -895,7 +961,7 @@ public sealed class TestSuiteEngine
             string? sibPath = pathPrefix is null ? null : $"{pathPrefix}.{j}";
             stepResults.Add(new StepResult(sibStepIndex, sib.Kind, sib.Label, StepStatus.Skipped,
                 "Skipped due to previous failure", null, null, 0)
-            { Path = sibPath, Iteration = iteration });
+            { Path = sibPath, Iteration = iteration, FaultAction = GetFaultAction(sib) });
         }
     }
 

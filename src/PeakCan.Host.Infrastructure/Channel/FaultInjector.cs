@@ -47,6 +47,11 @@ public sealed class FaultInjector : ICanChannel
         lock (_faultsLock) _activeFaults.Remove(fault);
     }
 
+    public void ClearAll()
+    {
+        lock (_faultsLock) _activeFaults.Clear();
+    }
+
     public async ValueTask<Result<Unit>> WriteAsync(CanFrame frame, CancellationToken ct = default)
     {
         List<FaultRule>? snapshot;

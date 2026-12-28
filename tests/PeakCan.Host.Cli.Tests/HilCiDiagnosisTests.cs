@@ -2,6 +2,8 @@ using System.Globalization;
 using System.IO.Compression;
 using System.Security.Cryptography;
 using PeakCan.HIL.Core;
+using PeakCan.HIL.Core.HIL;
+using PeakCan.HIL.Core.HIL.Contracts;
 using PeakCan.Host.Core.HIL;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -436,6 +438,47 @@ public sealed class HilCiDiagnosisTests : IDisposable
         using var changed = File.OpenRead(Path.Combine(path, "diagnosis.zip"));
         var different = HilCiEvidence.Read(HilEvidenceZip.Read(changed, default).Json, default);
         Assert.Null(Assert.Single(different.Steps).Reference);
+    }
+
+    [Fact]
+    public async Task Snapshot_preserves_structured_fault_action_for_ci_evidence()
+    {
+        Write(Baseline, 1, [50]);
+        Write(Target, 2, [60], [-60]);
+        void Patch(string path, bool hasRuns)
+        {
+            var root = Read(path);
+            IEnumerable<JsonNode> runs = hasRuns
+                ? root["Runs"]!.AsArray().Select(node => node!)
+                : [root["Snapshot"]!];
+            foreach (var run in runs)
+            {
+                var step = run["Cases"]![0]!["Steps"]![0]!;
+                step["Position"]!["Kind"] = (int)TestCaseStepKind.InjectFault;
+                step["FaultAction"] = new JsonObject
+                {
+                    ["Type"] = (int)FaultType.Drop,
+                    ["Direction"] = (int)FaultDirection.Send,
+                    ["TargetChannel"] = "bus-a"
+                };
+            }
+            File.WriteAllText(path, root.ToJsonString());
+        }
+        Patch(Baseline, hasRuns: false);
+        Patch(Target, hasRuns: true);
+
+        Assert.Equal(1, await Diagnose("--evidence"));
+
+        using var zip = File.OpenRead(Zip);
+        var proof = HilCiEvidence.Read(HilEvidenceZip.Read(zip, default).Json, default);
+        Assert.True(proof.Diagnosis.Findings.Length > 0 && proof.Steps.Length > 0,
+            $"findings={proof.Diagnosis.Findings.Length}, steps={proof.Steps.Length}, " +
+            string.Join(";", proof.Diagnosis.Findings.Select(f =>
+                $"{f.CaseId}:{f.Current?.Signal}:{f.Hits.Length}:{f.Step?.Kind}")));
+        var hit = proof.Steps.First(s => s.FaultAction is not null);
+        Assert.Equal(FaultType.Drop, hit.FaultAction!.Type);
+        Assert.Equal(FaultDirection.Send, hit.FaultAction.Direction);
+        Assert.Equal("bus-a", hit.FaultAction.TargetChannel);
     }
 
     public void Dispose() => _folder.Delete(recursive: true);

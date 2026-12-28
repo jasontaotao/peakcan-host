@@ -48,6 +48,7 @@ public class CliArgsParserTests
     }
 
     private static readonly string[] _baseArgs = { "--dbc", "x.dbc", "--suite", "y.json" };
+    private static readonly string[] _rawArgs = { "--suite", "raw.json", "--trace", "raw.asc" };
 
     private static string[] With(params string[] extra) => _baseArgs.Concat(extra).ToArray();
 
@@ -57,6 +58,15 @@ public class CliArgsParserTests
         var cli = CliArgsParser.Parse(With("--hw", "USB1"));
         Assert.Equal("USB1", cli.HardwareChannel);
         Assert.Null(cli.TracePath);
+    }
+
+    [Fact]
+    public void Parse_RawFrameRun_AllowsOmittedDbc()
+    {
+        var cli = CliArgsParser.Parse(_rawArgs);
+
+        Assert.Null(cli.DbcPath);
+        Assert.Equal("raw.asc", cli.TracePath);
     }
 
     // 2026-09-07 backlog §9 1.7.6：seed-key 算法 DLL 参数

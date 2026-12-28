@@ -41,7 +41,7 @@ public sealed record HilInputFingerprint(string Value, string? DbcHash, IReadOnl
         // 声明顺序决定默认通道。仅勾选失败用例重跑不改变步骤身份。
         var identity = new
         {
-            request.Mode, request.HardwareChannel, request.EnableFaultInjection,
+            request.Mode, request.HardwareChannel,
             request.UdsRequestId, request.UdsResponseId, hashes,
             Channels = channels.Select(c => new { c.Name, c.Handle, c.BaudRate, c.Fd, c.UdsRequestId, c.UdsResponseId })
         };

@@ -72,7 +72,7 @@ public sealed class HilViewModelSecOcTests
             var state = new PeakCan.Host.App.Services.HilPanel.HilPanelStateDto(
                 SelectedMode: "TraceReplay",
                 DbcPath: "", SuitePath: suitePath, TracePath: "", EcuScriptPath: "",
-                MatrixPath: "", CaseLogDirectory: "", EnableFaultInjection: false,
+                MatrixPath: "", CaseLogDirectory: "",
                 CaptureCaseLogs: true, EnableAnalyze: false,
                 SelectedCaseIds: ["b"]);
 

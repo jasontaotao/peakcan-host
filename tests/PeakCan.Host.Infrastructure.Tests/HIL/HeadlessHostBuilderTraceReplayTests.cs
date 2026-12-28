@@ -59,10 +59,11 @@ public sealed class HeadlessHostBuilderTraceReplayTests : IDisposable
         var args = new CliArgs(_dbcPath, "suite.json", TracePath: _ascPath);
         using var host = HeadlessHostBuilder.Build(args);
 
-        // 触发 ICanChannel DI factory（懒构造），验证是 TraceDrivenChannel 且已加载
+        // 触发 ICanChannel DI factory（懒构造），验证底层是 TraceDrivenChannel 且已加载
+        // （组装点始终包裹故障注入装饰器，故沿装饰器链取内层通道）
         var channel = host.Services.GetService<ICanChannel>();
         channel.Should().NotBeNull();
-        channel.Should().BeOfType<TraceDrivenChannel>("ASC trace 走 LoadAscii 路径");
+        Unwrap(channel!).Should().BeOfType<TraceDrivenChannel>("ASC trace 走 LoadAscii 路径");
     }
 
     [Fact]
@@ -73,7 +74,22 @@ public sealed class HeadlessHostBuilderTraceReplayTests : IDisposable
 
         var channel = host.Services.GetService<ICanChannel>();
         channel.Should().NotBeNull();
-        channel.Should().BeOfType<TraceDrivenChannel>("BLF trace 走 LoadBlf 路径");
+        Unwrap(channel!).Should().BeOfType<TraceDrivenChannel>("BLF trace 走 LoadBlf 路径");
+    }
+
+    private static ICanChannel Unwrap(ICanChannel channel)
+    {
+        var current = channel;
+        while (true)
+        {
+            switch (current)
+            {
+                case FaultInjector f: current = f.Inner; break;
+                case ReceivePathFaultInjector r: current = r.Inner; break;
+                case PeakCan.Host.Infrastructure.Channel.SecOc.SecOcChannel s: current = s.Inner; break;
+                default: return current;
+            }
+        }
     }
 
     /// <summary>

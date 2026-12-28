@@ -8,7 +8,7 @@ namespace PeakCan.Host.Infrastructure.Cli;
 /// Parsed CLI arguments for peakcan-hil.
 /// </summary>
 public sealed record CliArgs(
-    string DbcPath,
+    string? DbcPath,
     string SuitePath,
     string? TracePath = null,
     string? OutputPath = null,
@@ -19,8 +19,6 @@ public sealed record CliArgs(
     uint UdsResponseId = 0x7E8,
     // Phase 3 Sprint 4 additions:
     string? EcuScriptPath = null,  // ECU simulator script JSON path
-    // Phase 3 Sprint 5 additions:
-    bool EnableFaultInjection = false,  // Enable fault injection in channel
     // Phase 3 Sprint 6 additions:
     string? MatrixPath = null,  // Multi-ECU matrix config JSON path
     // Phase 4 Sprint 8 additions (ODX import):
@@ -74,7 +72,7 @@ public static class CliArgsParser
         string? dbc = null, trace = null, suite = null, output = null, format = "console";
         string? hw = null, ecu = null, matrix = null;
         string? snapshot = null, version = null, suiteKey = null, rounds = null;
-        bool enableFaults = false, captureLogs = false;
+        bool captureLogs = false;
         uint udsReq = 0x7DF, udsResp = 0x7E8;
         // Phase 4 ODX import
         string? importOdx = null, importEcuName = null;
@@ -124,7 +122,6 @@ public static class CliArgsParser
                     break;
                 case "--ecu": ecu = NextArg(args, ref i, "--ecu"); break;
                 case "--matrix": matrix = NextArg(args, ref i, "--matrix"); break;
-                case "--enable-faults": enableFaults = true; break;
                 case "--uds-req": udsReq = ParseUdsId(NextArg(args, ref i, "--uds-req"), "--uds-req"); break;
                 case "--uds-resp": udsResp = ParseUdsId(NextArg(args, ref i, "--uds-resp"), "--uds-resp"); break;
                 case "--import-odx": importOdx = NextArg(args, ref i, "--import-odx"); break;
@@ -188,8 +185,12 @@ public static class CliArgsParser
         if (importOdx is not null)
         {
             // ODX import mode: no other required args
-            return new CliArgs(dbc ?? "", suite ?? "", trace, output, format, hw, udsReq, udsResp,
-                ecu, enableFaults, matrix, importOdx, importEcuName, importReq, importResp, Simulate: false, exportFramesDir, GeneratorDir: generatorDir, GatewayPath: gatewayPath, KeyDllPath: keyDll, KeyAlgorithm: keyAlgorithm,
+            return new CliArgs(DbcPath: dbc ?? "", SuitePath: suite ?? "", TracePath: trace, OutputPath: output,
+                Format: format, HardwareChannel: hw, UdsRequestId: udsReq, UdsResponseId: udsResp,
+                EcuScriptPath: ecu, MatrixPath: matrix, ImportOdxPath: importOdx, ImportOdxEcuName: importEcuName,
+                ImportOdxRequestId: importReq, ImportOdxResponseId: importResp, Simulate: false,
+                ExportFramesDir: exportFramesDir, GeneratorDir: generatorDir, GatewayPath: gatewayPath,
+                KeyDllPath: keyDll, KeyAlgorithm: keyAlgorithm,
                 SecOcConfigPath: secocConfigPath, SecOcStoreDir: secocStoreDir, SecOcEntropy: secocEntropy);
         }
 
@@ -202,12 +203,15 @@ public static class CliArgsParser
                 throw new ArgumentException("--simulate requires --hw <channel>.");
             if (dbc is null)
                 throw new ArgumentException("--simulate requires --dbc <path>.");
-            return new CliArgs(dbc, suite ?? "", trace, output, format, hw, udsReq, udsResp,
-                ecu, enableFaults, matrix, null, null, importReq, importResp, Simulate: true, exportFramesDir, GeneratorDir: generatorDir, GatewayPath: gatewayPath, KeyDllPath: keyDll, KeyAlgorithm: keyAlgorithm,
+            return new CliArgs(DbcPath: dbc, SuitePath: suite ?? "", TracePath: trace, OutputPath: output,
+                Format: format, HardwareChannel: hw, UdsRequestId: udsReq, UdsResponseId: udsResp,
+                EcuScriptPath: ecu, MatrixPath: matrix, ImportOdxPath: null, ImportOdxEcuName: null,
+                ImportOdxRequestId: importReq, ImportOdxResponseId: importResp, Simulate: true,
+                ExportFramesDir: exportFramesDir, GeneratorDir: generatorDir, GatewayPath: gatewayPath,
+                KeyDllPath: keyDll, KeyAlgorithm: keyAlgorithm,
                 SecOcConfigPath: secocConfigPath, SecOcStoreDir: secocStoreDir, SecOcEntropy: secocEntropy);
         }
 
-        if (dbc is null) throw new ArgumentException("Missing required --dbc argument.");
         if (suite is null) throw new ArgumentException("Missing required --suite argument.");
         if (trace is null && hw is null && ecu is null && matrix is null)
             throw new ArgumentException("Must specify --trace, --hw, --ecu, or --matrix.");
@@ -220,8 +224,12 @@ public static class CliArgsParser
         if (matrix is not null && ecu is not null)
             throw new ArgumentException("Cannot use --matrix and --ecu simultaneously.");
 
-        return new CliArgs(dbc, suite, trace, output, format, hw, udsReq, udsResp, ecu, enableFaults, matrix,
-            importOdx, importEcuName, importReq, importResp, Simulate: false, exportFramesDir, GeneratorDir: generatorDir, GatewayPath: gatewayPath, KeyDllPath: keyDll, KeyAlgorithm: keyAlgorithm,
+        return new CliArgs(DbcPath: dbc, SuitePath: suite, TracePath: trace, OutputPath: output, Format: format,
+            HardwareChannel: hw, UdsRequestId: udsReq, UdsResponseId: udsResp, EcuScriptPath: ecu,
+            MatrixPath: matrix, ImportOdxPath: importOdx, ImportOdxEcuName: importEcuName,
+            ImportOdxRequestId: importReq, ImportOdxResponseId: importResp, Simulate: false,
+            ExportFramesDir: exportFramesDir, GeneratorDir: generatorDir, GatewayPath: gatewayPath,
+            KeyDllPath: keyDll, KeyAlgorithm: keyAlgorithm,
             SecOcConfigPath: secocConfigPath, SecOcStoreDir: secocStoreDir, SecOcEntropy: secocEntropy,
             SnapshotPath: snapshot, SoftwareVersion: version, SuiteKey: suiteKey, Repeat: repeat, CaptureCaseLogs: captureLogs,
             OfflineScenarioPath: offlineScenarioPath);

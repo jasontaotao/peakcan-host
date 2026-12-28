@@ -49,7 +49,8 @@ public sealed partial class HilViewModel
                             : _fileDialog.ShowSaveDialog(HilEvidenceFile.Filter, ".zip", null);
             if (string.IsNullOrWhiteSpace(path) || ct.IsCancellationRequested) return;
             EvidenceStatus = "正在生成故障报告…";
-            await HilEvidenceFile.WriteAsync(path, session, html, ct);
+            await HilEvidenceFile.WriteAsync(path, session, html,
+                review.CurrentDetail ?? throw new InvalidDataException("缺少本次运行的用例明细。"), ct);
             if (!ct.IsCancellationRequested)
                 EvidenceStatus = $"已保存 {Path.GetFileName(path)}  ·  {session.Failures.Length} 项失败  ·  " +
                     (session.Wave is null ? "未含波形" : $"含波形 {session.Wave.Signal}") +

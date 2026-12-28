@@ -3,6 +3,7 @@ using FluentAssertions;
 using PeakCan.HIL.Core;
 using PeakCan.HIL.Core.Dbc;
 using PeakCan.HIL.Core.HIL.Contracts;
+using PeakCan.Host.Infrastructure.Channel;
 using PeakCan.Host.Infrastructure.HIL;
 using DbcValueType = PeakCan.HIL.Core.Dbc.ValueType;
 using Xunit;
@@ -428,7 +429,185 @@ public class MultiChannelAssertionContextTests
         iface.SecOcStatsFor("unknown-bus").Should().BeNull();
     }
 
+    // ── 故障注入：路由 + 全局 ID 句柄表 ──
+
+    [Fact]
+    public async Task AddFault_on_bus_a_does_not_affect_bus_b()
+    {
+        var chA = new FakeCanChannel(handle: 0x51);
+        var chB = new FakeCanChannel(handle: 0x52);
+        var ctxA = new SingleChannelContext(new ReceivePathFaultInjector(new FaultInjector(chA)), new FakeDbcLookup(), channelName: "bus-a");
+        var ctxB = new SingleChannelContext(new ReceivePathFaultInjector(new FaultInjector(chB)), new FakeDbcLookup(), channelName: "bus-b");
+        var multi = new MultiChannelAssertionContext(
+            new Dictionary<string, SingleChannelContext> { ["bus-a"] = ctxA, ["bus-b"] = ctxB },
+            defaultChannelName: "bus-a");
+        await chA.ConnectAsync(BaudRate.Can500kbps, false);
+        await chB.ConnectAsync(BaudRate.Can500kbps, false);
+
+        var frame = new CanFrame(new CanId(0x123, FrameFormat.Standard), new ReadOnlyMemory<byte>(new byte[] { 1 }), FrameFlags.None, ChannelId.None, new Timestamp(0));
+        var rule = new FaultRule { Type = FaultType.Drop, TargetCanId = 0x123, Probability = 1.0 };
+
+        multi.AddFault(rule, "bus-a");
+
+        await multi.SendFrameAsync("bus-a", frame, default);
+        await multi.SendFrameAsync("bus-b", frame, default);
+
+        chA.WrittenFrames.Should().BeEmpty("bus-a 注入了 Drop 故障");
+        chB.WrittenFrames.Should().ContainSingle("bus-b 不应受 bus-a 故障影响");
+
+        multi.ClearFaults();
+        await multi.SendFrameAsync("bus-a", frame, default);
+        chA.WrittenFrames.Should().ContainSingle("清理后 bus-a 应恢复");
+
+        multi.Dispose();
+    }
+
+    [Fact]
+    public void AddFault_unknown_channel_throws_KeyNotFound()
+    {
+        var (multi, _, _) = CreateTwoChannelContext();
+        var rule = new FaultRule { Type = FaultType.Drop, TargetCanId = 0x123 };
+
+        Assert.Throws<KeyNotFoundException>(() => multi.AddFault(rule, "bus-x"));
+        Assert.Throws<KeyNotFoundException>(() => multi.AddReceiveFault(rule, "bus-x"));
+    }
+
+    [Fact]
+    public async Task ClearFaults_by_id_clears_handles_on_all_routed_channels()
+    {
+        var chA = new FakeCanChannel(handle: 0x51);
+        var chB = new FakeCanChannel(handle: 0x52);
+        var ctxA = new SingleChannelContext(new ReceivePathFaultInjector(new FaultInjector(chA)), new FakeDbcLookup(), channelName: "bus-a");
+        var ctxB = new SingleChannelContext(new ReceivePathFaultInjector(new FaultInjector(chB)), new FakeDbcLookup(), channelName: "bus-b");
+        var multi = new MultiChannelAssertionContext(
+            new Dictionary<string, SingleChannelContext> { ["bus-a"] = ctxA, ["bus-b"] = ctxB },
+            defaultChannelName: "bus-a");
+        await chA.ConnectAsync(BaudRate.Can500kbps, false);
+        await chB.ConnectAsync(BaudRate.Can500kbps, false);
+        var frame = new CanFrame(new CanId(0x123, FrameFormat.Standard), new ReadOnlyMemory<byte>(new byte[] { 1 }), FrameFlags.None, ChannelId.None, new Timestamp(0));
+        var rule = new FaultRule { Type = FaultType.Drop, TargetCanId = 0x123, Probability = 1.0 };
+
+        var hA = multi.AddFault(rule, "bus-a");
+        var hB = multi.AddFault(rule, "bus-b");
+        multi.TagFault("f1", hA);
+        multi.TagFault("f1", hB);
+
+        multi.ClearFaults("f1");
+
+        await multi.SendFrameAsync("bus-a", frame, default);
+        await multi.SendFrameAsync("bus-b", frame, default);
+        chA.WrittenFrames.Should().ContainSingle();
+        chB.WrittenFrames.Should().ContainSingle();
+
+        multi.Dispose();
+    }
+
+    [Fact]
+    public void ClearFaults_all_clears_injectors_and_releases_id_handles()
+    {
+        var chA = new FakeCanChannel(handle: 0x51);
+        var chB = new FakeCanChannel(handle: 0x52);
+        var ctxA = new SingleChannelContext(new ReceivePathFaultInjector(new FaultInjector(chA)), new FakeDbcLookup(), channelName: "bus-a");
+        var ctxB = new SingleChannelContext(new ReceivePathFaultInjector(new FaultInjector(chB)), new FakeDbcLookup(), channelName: "bus-b");
+        var multi = new MultiChannelAssertionContext(
+            new Dictionary<string, SingleChannelContext> { ["bus-a"] = ctxA, ["bus-b"] = ctxB },
+            defaultChannelName: "bus-a");
+        var rule = new FaultRule { Type = FaultType.Drop, TargetCanId = 0x123 };
+
+        var h = multi.AddFault(rule, "bus-a");
+        multi.TagFault("f1", h);
+        multi.ClearFaults();
+
+        // 句柄已释放：再次释放不应抛，且不影响后续清理
+        multi.ClearFaults("f1");
+        multi.ClearFaults();
+
+        multi.Dispose();
+    }
+
+    [Fact]
+    public void AddFault_null_channel_routes_to_default_channel()
+    {
+        var chA = new FakeCanChannel(handle: 0x51);
+        var ctxA = new SingleChannelContext(new ReceivePathFaultInjector(new FaultInjector(chA)), new FakeDbcLookup(), channelName: "bus-a");
+        var multi = new MultiChannelAssertionContext(
+            new Dictionary<string, SingleChannelContext> { ["bus-a"] = ctxA },
+            defaultChannelName: "bus-a");
+
+        multi.AddFault(new FaultRule { Type = FaultType.Drop, TargetCanId = 0x123 });
+        multi.ClearFaults();
+        multi.Dispose();
+    }
+
     // ── Helpers ──
+
+    [Fact]
+    public void ClearFaults_all_attempts_every_channel_and_global_handles_then_propagates_failure()
+    {
+        var chA = new FakeCanChannel(handle: 0x51);
+        var chB = new FakeCanChannel(handle: 0x52);
+        var ctxA = new SingleChannelContext(new ReceivePathFaultInjector(new FaultInjector(chA)), new FakeDbcLookup(), channelName: "bus-a");
+        var ctxB = new SingleChannelContext(new ReceivePathFaultInjector(new FaultInjector(chB)), new FakeDbcLookup(), channelName: "bus-b");
+        var multi = new MultiChannelAssertionContext(
+            new Dictionary<string, SingleChannelContext> { ["bus-a"] = ctxA, ["bus-b"] = ctxB },
+            defaultChannelName: "bus-a");
+
+        var failingA = new ThrowingHandle();
+        var healthyA = new RecordingHandle();
+        ctxA.TagFault("fA", failingA);
+        ctxA.TagFault("fA", healthyA);
+        var healthyB = new RecordingHandle();
+        ctxB.TagFault("fB", healthyB);
+        var global = new RecordingHandle();
+        multi.TagFault("g1", global);
+
+        // 第一个子上下文（bus-a）失败不得阻断 bus-b 与全局句柄清理；失败最终必须上抛
+        Assert.Throws<InvalidOperationException>(() => multi.ClearFaults());
+
+        Assert.Equal(1, failingA.DisposeCalls);
+        Assert.Equal(1, healthyA.DisposeCalls);
+        Assert.Equal(1, healthyB.DisposeCalls);
+        Assert.Equal(1, global.DisposeCalls);
+
+        multi.Dispose();
+    }
+
+    [Fact]
+    public void ClearFaults_by_id_propagates_handle_failure_after_disposing_rest()
+    {
+        var chA = new FakeCanChannel(handle: 0x51);
+        var ctxA = new SingleChannelContext(new ReceivePathFaultInjector(new FaultInjector(chA)), new FakeDbcLookup(), channelName: "bus-a");
+        var multi = new MultiChannelAssertionContext(
+            new Dictionary<string, SingleChannelContext> { ["bus-a"] = ctxA },
+            defaultChannelName: "bus-a");
+
+        var failing = new ThrowingHandle();
+        var healthy = new RecordingHandle();
+        multi.TagFault("g1", failing);
+        multi.TagFault("g1", healthy);
+
+        Assert.Throws<InvalidOperationException>(() => multi.ClearFaults("g1"));
+        Assert.Equal(1, failing.DisposeCalls);
+        Assert.Equal(1, healthy.DisposeCalls);
+
+        multi.Dispose();
+    }
+
+    private sealed class RecordingHandle : IDisposable
+    {
+        public int DisposeCalls { get; private set; }
+        public void Dispose() => DisposeCalls++;
+    }
+
+    private sealed class ThrowingHandle : IDisposable
+    {
+        public int DisposeCalls { get; private set; }
+        public void Dispose()
+        {
+            DisposeCalls++;
+            throw new InvalidOperationException("handle dispose failed");
+        }
+    }
 
     private static FakeDbcLookup MakeDbc(uint id, string name)
     {

@@ -335,10 +335,10 @@ internal sealed class DataFlowScanner
 
         // ①/①′ while 守卫变量引用：收集 isUndefined 逃生 name，再收集普通 VariableRef
         var escapeNames = new HashSet<string>();
-        CollectEscapeNames(parse.Ast, escapeNames);
+        ExpressionAstCollector.CollectEscapeNames(parse.Ast, escapeNames);
 
         var varRefs = new HashSet<string>();
-        CollectVariableRefs(parse.Ast, varRefs);
+        ExpressionAstCollector.CollectVariableRefs(parse.Ast, varRefs);
 
         foreach (var name in varRefs)
         {
@@ -382,7 +382,7 @@ internal sealed class DataFlowScanner
     {
         // ②/②′ did.0xXXXX 引用必然/可能 undefined
         var didPaths = new List<string>();
-        CollectSourceRefs(ast, SourceRefKind.Did, didPaths);
+        ExpressionAstCollector.CollectSourceRefs(ast, SourceRefKind.Did, didPaths);
         foreach (var didPath in didPaths)
         {
             if (!TryParseDidKey(didPath, out var key)) continue;
@@ -407,7 +407,7 @@ internal sealed class DataFlowScanner
         if (_dbcLookup is not null && _dbcLookup.IsLoaded)
         {
             var signalPaths = new List<string>();
-            CollectSourceRefs(ast, SourceRefKind.Signal, signalPaths);
+            ExpressionAstCollector.CollectSourceRefs(ast, SourceRefKind.Signal, signalPaths);
             foreach (var sigPath in signalPaths)
             {
                 if (!_dbcLookup.ContainsSignal(sigPath))
@@ -421,15 +421,47 @@ internal sealed class DataFlowScanner
         }
     }
 
+    /// <summary>did.0xXXXX 的 Path → 变量键 did_0x{X4}（DidVariableKey.Format）。</summary>
+    private static bool TryParseDidKey(string path, [NotNullWhen(true)] out string? key)
+    {
+        // Path 可能是 "0xF190" 或 "F190"（Hex token 原样或去前缀）
+        var hex = path.StartsWith("0x", StringComparison.OrdinalIgnoreCase) ? path[2..] : path;
+        if (ushort.TryParse(hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var did))
+        {
+            key = DidVariableKey.Format(did);
+            return true;
+        }
+        key = null;
+        return false; // 非数字 DID（如 did.VIN 命名引用）不适用 ②
+    }
+
     // ─────────────────────────────────────────────────────────────
-    //  AST 遍历辅助（exhaustive，新增 AstNode 子类会 fail-fast）
+    //  辅助
     // ─────────────────────────────────────────────────────────────
 
+    private static bool IsContainer(TestCaseStepKind kind)
+        => kind is TestCaseStepKind.If or TestCaseStepKind.Repeat or TestCaseStepKind.Loop;
+
+    /// <summary>IndexVar 非空时压入作用域栈。</summary>
+    private static bool PushIndexVar(Stack<HashSet<string>> indexScope, string? indexVar)
+    {
+        if (string.IsNullOrEmpty(indexVar)) return false;
+        indexScope.Push(new HashSet<string> { indexVar! });
+        return true;
+    }
+}
+
+/// <summary>
+/// 表达式 AST 共享收集器：DataFlowScanner 与 CaseRequirementScanner 共用同一套 AST 遍历规则，
+/// 新增 AstNode 子类时在 VisitDescendants 中 fail-fast，避免两套解析口径漂移。
+/// </summary>
+internal static class ExpressionAstCollector
+{
     /// <summary>
     /// 递归访问 AST 所有节点（含自身）。exhaustive switch：已知叶子 break，
     /// 未知类型 throw（fail-fast，防止未来新增带子节点的 AstNode 静默丢子树）。
     /// </summary>
-    private static void VisitDescendants(AstNode? node, Action<AstNode> visit)
+    internal static void VisitDescendants(AstNode? node, Action<AstNode> visit)
     {
         if (node is null) return;
         visit(node);
@@ -461,7 +493,7 @@ internal sealed class DataFlowScanner
     }
 
     /// <summary>收集 isUndefined(x) 调用中的变量名（逃生舱识别）。</summary>
-    private static void CollectEscapeNames(AstNode? ast, HashSet<string> escape)
+    internal static void CollectEscapeNames(AstNode? ast, HashSet<string> escape)
     {
         VisitDescendants(ast, n =>
         {
@@ -474,7 +506,7 @@ internal sealed class DataFlowScanner
     }
 
     /// <summary>收集所有 VariableRef 名（含 isUndefined 参数内，检查时按逃生集跳过）。</summary>
-    private static void CollectVariableRefs(AstNode? ast, HashSet<string> refs)
+    internal static void CollectVariableRefs(AstNode? ast, HashSet<string> refs)
     {
         VisitDescendants(ast, n =>
         {
@@ -483,40 +515,11 @@ internal sealed class DataFlowScanner
     }
 
     /// <summary>收集指定 kind 的 SourceRef.Path（did/signal）。</summary>
-    private static void CollectSourceRefs(AstNode? ast, SourceRefKind kind, List<string> paths)
+    internal static void CollectSourceRefs(AstNode? ast, SourceRefKind kind, List<string> paths)
     {
         VisitDescendants(ast, n =>
         {
             if (n is SourceRef s && s.Kind == kind) paths.Add(s.Path);
         });
-    }
-
-    /// <summary>did.0xXXXX 的 Path → 变量键 did_0x{X4}（DidVariableKey.Format）。</summary>
-    private static bool TryParseDidKey(string path, [NotNullWhen(true)] out string? key)
-    {
-        // Path 可能是 "0xF190" 或 "F190"（Hex token 原样或去前缀）
-        var hex = path.StartsWith("0x", StringComparison.OrdinalIgnoreCase) ? path[2..] : path;
-        if (ushort.TryParse(hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var did))
-        {
-            key = DidVariableKey.Format(did);
-            return true;
-        }
-        key = null;
-        return false; // 非数字 DID（如 did.VIN 命名引用）不适用 ②
-    }
-
-    // ─────────────────────────────────────────────────────────────
-    //  辅助
-    // ─────────────────────────────────────────────────────────────
-
-    private static bool IsContainer(TestCaseStepKind kind)
-        => kind is TestCaseStepKind.If or TestCaseStepKind.Repeat or TestCaseStepKind.Loop;
-
-    /// <summary>IndexVar 非空时压入作用域栈。</summary>
-    private static bool PushIndexVar(Stack<HashSet<string>> indexScope, string? indexVar)
-    {
-        if (string.IsNullOrEmpty(indexVar)) return false;
-        indexScope.Push(new HashSet<string> { indexVar! });
-        return true;
     }
 }

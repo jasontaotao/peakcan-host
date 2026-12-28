@@ -21,13 +21,13 @@ internal sealed record HilReviewInputs(string? Fingerprint, string? Issue, HilRe
             // 与运行器使用相同的通道配置。复用输入核对得到的哈希，不再读一次文件。
             var dbcs = new List<HilReviewDbc>();
             if (channels.Count == 0 && inputs.DbcHash is { } single)
-                dbcs.Add(new(null, Path.GetFullPath(request.DbcPath), single));
+                dbcs.Add(new(null, Path.GetFullPath(request.DbcPath!), single));
             for (var i = 0; i < channels.Count; i++)
             {
                 var config = channels[i];
                 var hash = config.DbcPath is null ? inputs.DbcHash : inputs.ChannelDbcHashes[i];
                 if (hash is not null && HilReviewStep.ParseHandle(config.Handle) is { } handle)
-                    dbcs.Add(new(handle, Path.GetFullPath(config.DbcPath ?? request.DbcPath), hash));
+                    dbcs.Add(new(handle, Path.GetFullPath((config.DbcPath ?? request.DbcPath)!), hash));
             }
             return new(inputs.Value, null, dbcs.ToArray());
         }
@@ -57,7 +57,7 @@ public sealed record HilReviewFrame(int Number, ulong Microseconds, ushort Handl
 internal sealed record HilReviewStep(
     int Index, string? Path, int? Iteration, TestCaseStepKind Kind, string? Label, StepStatus Status,
     string? Channel, string? Port, int ElapsedMs, string? Expected, string? Actual, string? Message,
-    HilReviewFrame[] Frames, bool FramesExcluded)
+    HilReviewFrame[] Frames, bool FramesExcluded, FaultAction? FaultAction = null)
 {
     internal static HilReviewStep Capture(StepResult step, HilRunRequest request)
     {
@@ -74,10 +74,11 @@ internal sealed record HilReviewStep(
 
         return new(step.StepIndex, step.Path, step.Iteration, step.Kind, step.Label, step.Status,
             binding?.Name ?? step.Channel, port, step.ElapsedMs, step.ExpectedValue, step.ActualValue,
-            step.Status == StepStatus.Failed ? step.Message : null,
+            step.Status == StepStatus.Failed || step.Kind == TestCaseStepKind.InjectFault ? step.Message : null,
             routed.Select((f, i) => new HilReviewFrame(i + 1,
                 f.Timestamp.TotalMicroseconds, f.Channel.Handle, f.Id.Raw, f.Id.IsExtended, f.Flags.ToString(),
-                BitConverter.ToString(f.Data.ToArray()).Replace('-', ' '))).ToArray(), routed.Length != recent.Length);
+                BitConverter.ToString(f.Data.ToArray()).Replace('-', ' '))).ToArray(), routed.Length != recent.Length,
+            step.FaultAction);
     }
 
     internal static ushort? ParseHandle(string? port) => HilStepPosition.ParseHandle(port);
@@ -113,7 +114,7 @@ internal sealed record HilReviewBus(string Name, string Handle, bool? Fd, string
     internal string Protocol => Fd switch { true => "CAN FD", false => "CAN", null => "未记录帧格式" };
 }
 
-internal sealed record HilReviewSettings(bool CaptureCaseLogs, bool FaultInjection, HilReviewBus[] Channels)
+internal sealed record HilReviewSettings(bool CaptureCaseLogs, HilReviewBus[] Channels)
 {
     internal static HilReviewSettings Capture(HilRunRequest request)
     {
@@ -121,7 +122,7 @@ internal sealed record HilReviewSettings(bool CaptureCaseLogs, bool FaultInjecti
         HilReviewBus[] buses = request.HardwareChannels is { Count: > 0 } channels
             ? channels.Select(c => new HilReviewBus(c.Name, c.Handle, c.Fd, c.BaudRate?.Name)).ToArray()
             : request.HardwareChannel is { Length: > 0 } handle ? [new("默认通道", handle, null, null)] : [];
-        return new(request.CaptureCaseLogs, request.EnableFaultInjection, buses);
+        return new(request.CaptureCaseLogs, buses);
     }
 }
 

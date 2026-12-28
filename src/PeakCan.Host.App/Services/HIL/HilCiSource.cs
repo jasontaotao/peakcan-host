@@ -100,7 +100,7 @@ internal sealed class HilCiSource
         {
             var p = step.Position;
             return new HilReviewStep(p.Index, p.Path, p.Iteration, p.Kind, p.Label, step.Status, p.Channel, p.Port,
-                step.ElapsedMs, step.Expected, step.Actual, null, [], false);
+                step.ElapsedMs, step.Expected, step.Actual, null, [], false, step.FaultAction);
         }).ToArray(), _capture.Runs[i][j])).ToArray();
         var pass = cases.Count(c => c.Passed);
         var info = new HilRunHistoryDto(run.CompletedUtc, "CI 目标快照", "CI", pass == cases.Length, cases.Length,

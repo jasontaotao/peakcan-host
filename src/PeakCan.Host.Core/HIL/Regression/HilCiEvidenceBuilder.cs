@@ -94,7 +94,7 @@ internal static class HilCiEvidenceBuilder
             // 同一时刻有多个边界候选时，保留步骤结果，不把歧义窗口当成有效对照。
             var window = Verified ? Bounds : null;
             return new(key, Source.Run.Id, Step?.ElapsedMs, Reference?.Source.Run.Id, failure?.Info, window,
-                failure?.Frames() ?? (window is null ? [] : _frames.ToArray()));
+                failure?.Frames() ?? (window is null ? [] : _frames.ToArray()), Step?.FaultAction);
         }
     }
 

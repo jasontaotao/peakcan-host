@@ -14,6 +14,7 @@ public sealed partial class HilFailureReviewViewModel
     public bool IsLocal => !IsOffline;
     public string? OfflineSummary { get; }
     public string? OfflineConfiguration { get; }
+    internal HilRunDetail? CurrentDetail => _current;
 
     internal HilFailureReviewViewModel(HilEvidenceDocument document)
     {
@@ -27,7 +28,7 @@ public sealed partial class HilFailureReviewViewModel
             (session.Payloads ? "含报文 HEX" : "HEX 已隐藏");
         OfflineConfiguration = $"{run.PassedCases}/{run.TotalCases} 用例通过  ·  {run.ElapsedMs} ms\n" +
             (run.Settings is { } settings
-                ? $"报文记录 {(settings.CaptureCaseLogs ? "开" : "关")}  ·  故障注入 {(settings.FaultInjection ? "开" : "关")}" +
+                ? $"报文记录 {(settings.CaptureCaseLogs ? "开" : "关")}" +
                   string.Concat(settings.Channels.Select(c => $"\n{c.Name} → {c.Handle}  {c.Protocol}  {c.BaudRate}"))
                 : "该条历史未记录通道配置。");
         Failures = session.Failures.Select((f, i) => new HilFailedStep(i, 0,
@@ -56,9 +57,13 @@ public sealed partial class HilFailureReviewViewModel
         if (_record is null || Selected is null) throw new InvalidOperationException("请先选择本机的失败记录。");
         if (Failures.Count > MaxFailures) throw new InvalidDataException("最多支持 2000 个失败项。");
         var wave = WaveComparison?.CaptureEvidence();
+        var cases = _current?.Cases.Select(c => new HilReviewCase(
+            Safe(c.Id) ?? "", Safe(c.Name) ?? "", c.Passed, Safe(c.Reason),
+            c.Steps.Select(s => CopyStep(s, includePayloads)!).ToArray()))
+            .ToArray();
         var run = new HilEvidenceRun(Safe(_record.SuiteName)!, _record.CompletedAtUtc, Safe(_record.Mode)!,
             _record.TotalCases, _record.PassedCases, _record.FailedCases, _record.SkippedCases, _record.ElapsedMs,
-            _record.Cancelled, _baselineRecord?.CompletedAtUtc, SafeSettings(_current?.Settings));
+            _record.Cancelled, _baselineRecord?.CompletedAtUtc, SafeSettings(_current?.Settings), cases);
         var failures = new HilEvidenceFailure[Failures.Count];
         var index = -1;
         for (var i = 0; i < Failures.Count; i++)

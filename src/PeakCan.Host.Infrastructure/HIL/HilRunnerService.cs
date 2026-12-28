@@ -10,6 +10,7 @@ using PeakCan.HIL.Core.HIL.Contracts;
 using PeakCan.Host.Core.HIL;
 using PeakCan.Host.Core;
 using PeakCan.Host.Core.HIL.Contracts;
+using PeakCan.Host.Core.HIL.Planning;
 
 namespace PeakCan.Host.Infrastructure.HIL;
 
@@ -33,11 +34,12 @@ public sealed class HilRunnerService : IHilRunnerService
 
     public IReadOnlyDictionary<int, HilCaseLog>? LastCaseLogs { get; private set; }
 
+    private readonly List<HilArtifactIssue> _artifactIssues = [];
+    public IReadOnlyList<HilArtifactIssue> LastArtifactIssues => _artifactIssues;
+
     /// <summary>解析 case-log 目录：request 覆盖值 或 默认 %LocalAppData%\PeakCanHost\hil-reports\case-logs\。internal 便于测试。</summary>
     internal static string ResolveCaseLogDirectory(HilRunRequest request)
-        => request.CaseLogDirectory
-            ?? Path.Combine(System.Environment.GetFolderPath(System.Environment.SpecialFolder.LocalApplicationData),
-                            "PeakCanHost", "hil-reports", "case-logs");
+        => HilCaseLogDirectory.Resolve(request.CaseLogDirectory);
 
     internal static ILogger<EnvironmentRuntime> ResolveEnvironmentLogger(IServiceProvider serviceProvider)
         => serviceProvider.GetService<ILogger<EnvironmentRuntime>>()
@@ -53,28 +55,30 @@ public sealed class HilRunnerService : IHilRunnerService
         // 同样每次 run 重置：只有本次 CaptureCaseLogs 成功才重新赋值。
         LastCaseLogDirectory = null;
         LastCaseLogs = null;
-
-        using var host = HeadlessHostBuilder.Build(HilRunRequestExtensions.ToCliArgs(request));
-
-        // 报告用 DBC 必须与运行实际解析的文档一致（避免 DbcService.Current 指向 trace 面板的其它文件）。
-        LastDbcDocument = host.Services.GetService<DbcDocument>();
-
-        // 多通道 per-channel DBC 字典（HeadlessHostBuilder 注册，null = 单通道）。
-        LastPerChannelDbcs = host.Services.GetService<IReadOnlyDictionary<ChannelId, DbcDocument>>();
-
-        var engine = host.Services.GetRequiredService<TestSuiteEngine>();
-        var channel = host.Services.GetRequiredService<ICanChannel>();
-        var ctx = host.Services.GetRequiredService<IAssertionContext>();
-        var environmentRuntime = new EnvironmentRuntime(channel,
-            ResolveEnvironmentLogger(host.Services),
-            host.Services.GetService<DbcDocument>(),
-            host.Services.GetService<PeakCan.Host.Core.J1939.J1939TpLayer>());
-        var envHolder = host.Services.GetService<EnvironmentRuntimeHolder>();
-        if (envHolder is not null) envHolder.Runtime = environmentRuntime;
+        _artifactIssues.Clear();
 
         var suiteJson = await File.ReadAllTextAsync(request.SuitePath, ct);
         var suite = System.Text.Json.JsonSerializer.Deserialize<TestSuite>(suiteJson, PeakCan.HIL.Core.HIL.Serialization.HILJsonOptions.Default)
             ?? throw new InvalidOperationException("Failed to deserialize test suite JSON.");
+
+        // 先把套件/覆盖/全局路径解析成最终通道绑定，再据此组装实际运行环境。
+        request = ApplyDbcBindings(request, suite);
+        using var host = HeadlessHostBuilder.Build(HilRunRequestExtensions.ToCliArgs(request));
+
+        var engine = host.Services.GetRequiredService<TestSuiteEngine>();
+        var channel = host.Services.GetRequiredService<ICanChannel>();
+        var ctx = host.Services.GetRequiredService<IAssertionContext>();
+        var runtimeDocuments = host.Services.GetRequiredService<DbcRuntimeDocuments>();
+        LastDbcDocument = runtimeDocuments.Global;
+        LastPerChannelDbcs = runtimeDocuments.PerChannel.Count > 0
+            ? new Dictionary<ChannelId, DbcDocument>(runtimeDocuments.PerChannel)
+            : null;
+        var environmentRuntime = new EnvironmentRuntime(channel,
+            ResolveEnvironmentLogger(host.Services),
+            runtimeDocuments.Global,
+            host.Services.GetService<PeakCan.Host.Core.J1939.J1939TpLayer>());
+        var envHolder = host.Services.GetService<EnvironmentRuntimeHolder>();
+        if (envHolder is not null) envHolder.Runtime = environmentRuntime;
 
         // 用例选择: 非空列表时只运行匹配的用例
         if (request.SelectedCaseNames is { Count: > 0 } selected)
@@ -134,9 +138,10 @@ public sealed class HilRunnerService : IHilRunnerService
             AscFrameSinkFactory? sinkFactory = null;
             if (request.CaptureCaseLogs)
             {
-                var dir = ResolveCaseLogDirectory(request);
+                var dir = request.CaseLogDirectory ?? "";
                 try
                 {
+                    dir = ResolveCaseLogDirectory(request);
                     Directory.CreateDirectory(dir);
                     var runTimestamp = DateTime.UtcNow.ToString("yyyyMMddHHmmssfff", CultureInfo.InvariantCulture);
                     sinkFactory = new AscFrameSinkFactory(dir, runTimestamp);
@@ -146,6 +151,8 @@ public sealed class HilRunnerService : IHilRunnerService
                 {
                     _logger.LogWarning(ex, "Case log directory unavailable, capture disabled: {Dir}", dir);
                     sinkFactory = null;
+                    _artifactIssues.Add(new HilArtifactIssue(
+                        "case-log", $"用例报文日志无法创建，本次未记录 ASC：{ex.Message}", dir));
                 }
             }
 
@@ -169,6 +176,46 @@ public sealed class HilRunnerService : IHilRunnerService
             else
                 await channel.DisconnectAsync(CancellationToken.None);
         }
+    }
+
+    internal static HilRunRequest ApplyDbcBindings(HilRunRequest request, TestSuite suite)
+    {
+        var suiteChannels = suite.Channels ?? [];
+        var requestChannels = request.HardwareChannels ?? [];
+        IReadOnlyList<DbcChannelSelection> selections;
+        if (suiteChannels.Count > 0)
+        {
+            selections = suiteChannels.Select(channel => new DbcChannelSelection(
+                channel.Name,
+                requestChannels.FirstOrDefault(item => item.Name == channel.Name)?.DbcPath,
+                channel.DbcPath)).ToArray();
+        }
+        else
+        {
+            var channel = requestChannels.Count > 0 ? requestChannels[0] : null;
+            selections = [new DbcChannelSelection(channel?.Name ?? "default", channel?.DbcPath, null)];
+        }
+
+        var bindings = DbcBindingResolver.ResolveAll(selections, request.DbcPath);
+        if (requestChannels.Count == 0)
+            return request with { DbcPath = bindings[0].Path };
+
+        var byName = bindings.ToDictionary(item => item.ChannelName, StringComparer.Ordinal);
+        var effectiveChannels = requestChannels.Select(channel =>
+        {
+            var path = byName.TryGetValue(channel.Name, out var binding)
+                ? binding.Path
+                : DbcBindingResolver.Resolve(
+                    new DbcChannelSelection(channel.Name, channel.DbcPath, null), request.DbcPath).Path;
+            return channel with { DbcPath = path };
+        }).ToArray();
+        // 多通道都已有自身绑定时，全局 DBC 不参与运行，也不应因无效全局路径阻断运行。
+        var usesGlobal = bindings.Any(item => item.Source == DbcBindingSource.Global);
+        return request with
+        {
+            DbcPath = usesGlobal ? request.DbcPath : null,
+            HardwareChannels = effectiveChannels
+        };
     }
 }
 

@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Collections.Immutable;
+using System.Runtime.ExceptionServices;
 using System.Threading.Channels;
 using Microsoft.Extensions.Logging;
 using PeakCan.HIL.Core;
@@ -7,6 +8,7 @@ using PeakCan.HIL.Core.Dbc;
 using PeakCan.HIL.Core.HIL.Contracts;
 using PeakCan.Host.Core.HIL.Contracts;
 using PeakCan.Host.Core;
+using PeakCan.Host.Infrastructure.Channel;
 
 namespace PeakCan.Host.Infrastructure.HIL;
 
@@ -19,10 +21,12 @@ namespace PeakCan.Host.Infrastructure.HIL;
 /// - null（匿名）：接受任何 channelName 作为"自身"（向后兼容，与旧 PeakCanAssertionContext 行为一致）。
 /// - 非 null（命名）：channelName 空/空字符串/相等 → 转发到自身；channelName 非空且不等 → 返回空/失败（防误路由）。
 /// </summary>
-internal sealed class SingleChannelContext : IAssertionContext, IHasRecentFrames, IStepVariableStore, IHasFrameSink, IDisposable,
+internal sealed class SingleChannelContext : IAssertionContext, IFaultInjectionContext, IHasRecentFrames, IStepVariableStore, IHasFrameSink, IDisposable,
     PeakCan.Host.Core.HIL.Contracts.ISecOcStatsSource, PeakCan.Host.Core.HIL.Contracts.IPerCaseReset
 {
     private readonly ICanChannel _channel;
+    private readonly FaultInjector? _faultInjector;
+    private readonly ReceivePathFaultInjector? _receiveFaultInjector;
     private readonly IDbcLookup _dbcLookup;
     private readonly ILogger? _logger;
     private readonly PeakCan.Host.Core.HIL.Contracts.ISecOcStats? _secOcStats;
@@ -34,6 +38,8 @@ internal sealed class SingleChannelContext : IAssertionContext, IHasRecentFrames
     private readonly IDisposable _frameSubscription;
     private ImmutableList<Action<DecodedFrame>> _subscribers = ImmutableList<Action<DecodedFrame>>.Empty;
     private readonly CircularBuffer<CanFrame> _recentFrames = new(capacity: 50);
+    // 同一逻辑 ID 可对应多个句柄（Both 方向的发送/接收各一个）
+    private readonly ConcurrentDictionary<string, List<IDisposable>> _faultHandles = new(StringComparer.Ordinal);
 
     /// <summary>逻辑通道名。null = 匿名（接受任何 channelName）。</summary>
     public string? ChannelName { get; }
@@ -87,6 +93,8 @@ internal sealed class SingleChannelContext : IAssertionContext, IHasRecentFrames
         _logger = logger;
         _secOcStats = secOcStats;
         ChannelName = channelName;
+        // 能力解析走装饰器链（FaultInjectorResolver 与 HILAssertionContext 共用）
+        (_faultInjector, _receiveFaultInjector) = FaultInjectorResolver.Resolve(channel);
         _frameChannel = System.Threading.Channels.Channel.CreateBounded<CanFrame>(
             new BoundedChannelOptions(FrameChannelCapacity)
             {
@@ -170,6 +178,86 @@ internal sealed class SingleChannelContext : IAssertionContext, IHasRecentFrames
     }
 
     public IReadOnlyList<CanFrame> GetRecentFrames() => _recentFrames.Snapshot();
+
+    // --- IFaultInjectionContext ---
+
+    /// <summary>校验单通道路由：非空 channelName 直接拒绝（多通道场景应由 MultiChannelAssertionContext 路由）。</summary>
+    private void RejectNonEmptyChannelName(string? channelName)
+    {
+        if (!string.IsNullOrEmpty(channelName))
+            throw new ArgumentException(
+                $"单通道上下文不接受非空 channelName '{channelName}'；多通道场景请使用 MultiChannelAssertionContext。",
+                nameof(channelName));
+    }
+
+    public IDisposable AddFault(FaultRule fault, string? channelName = null)
+    {
+        RejectNonEmptyChannelName(channelName);
+        if (_faultInjector is null)
+            throw new InvalidOperationException(
+                "Send-path fault injection is unavailable: no FaultInjector found on the channel chain. " +
+                "Compose the channel via HilChannelComposer.Compose at the assembly point.");
+        return _faultInjector.AddFault(fault);
+    }
+
+    public IDisposable AddReceiveFault(FaultRule fault, string? channelName = null)
+    {
+        RejectNonEmptyChannelName(channelName);
+        if (_receiveFaultInjector is null)
+            throw new InvalidOperationException(
+                "Receive-path fault injection is unavailable: no ReceivePathFaultInjector found on the channel chain. " +
+                "Compose the channel via HilChannelComposer.Compose at the assembly point.");
+        return _receiveFaultInjector.AddReceiveFault(fault);
+    }
+
+    public void TagFault(string faultId, IDisposable handle)
+    {
+        var list = _faultHandles.GetOrAdd(faultId, _ => new List<IDisposable>());
+        lock (list) list.Add(handle);
+    }
+
+    public void ClearFaults(string? faultId = null)
+    {
+        var failures = new List<Exception>();
+        if (faultId is null)
+        {
+            // 先清注入器全部规则，再释放所有已登记句柄
+            _faultInjector?.ClearAll();
+            _receiveFaultInjector?.ClearAll();
+            foreach (var key in _faultHandles.Keys.ToList())
+            {
+                if (_faultHandles.TryRemove(key, out var handles))
+                    DisposeFaultHandles(handles, failures);
+            }
+        }
+        else if (_faultHandles.TryRemove(faultId, out var handles))
+        {
+            DisposeFaultHandles(handles, failures);
+        }
+        // 全部尝试完毕后上抛：清理失败必须让引擎 fail/abort，不得静默吞掉
+        ThrowIfFailures(failures);
+    }
+
+    private static void DisposeFaultHandles(List<IDisposable> handles, List<Exception> failures)
+    {
+        lock (handles)
+        {
+            foreach (var handle in handles)
+            {
+                try { handle.Dispose(); }
+                catch (Exception ex) { failures.Add(ex); /* 单个句柄失败不阻断其余句柄释放 */ }
+            }
+            handles.Clear();
+        }
+    }
+
+    private static void ThrowIfFailures(List<Exception> failures)
+    {
+        if (failures.Count == 0) return;
+        if (failures.Count == 1)
+            ExceptionDispatchInfo.Capture(failures[0]).Throw();
+        throw new AggregateException(failures);
+    }
 
     // --- IHasFrameSink ---
     // 跨线程：sink 由引擎线程 SetFrameSink 挂载/摘除，consumer 线程读；用 Volatile 保证可见性。

@@ -7,7 +7,7 @@ namespace PeakCan.Host.Core.HIL.Regression;
 internal sealed record HilCiRunInfo(Guid Id, DateTime CompletedUtc, int Total, int Passed, int ElapsedMs);
 
 internal sealed record HilCiStepEvidence(HilRegressionKey Key, Guid Run, int? ElapsedMs, Guid? Reference,
-    HilCiFailureInfo? Failure, HilStepTiming? Window, HilCiFrame[] Frames);
+    HilCiFailureInfo? Failure, HilStepTiming? Window, HilCiFrame[] Frames, FaultAction? FaultAction = null);
 
 // 一份诊断共用一组运行摘要。证据仅包含命中项和它们引用的通过步骤，不复制快照或日志路径。
 internal sealed record HilCiEvidence(HilCiDiagnosis Diagnosis, bool Payloads, HilCiRunInfo[] Runs, HilCiStepEvidence[] Steps)
@@ -66,6 +66,8 @@ internal sealed record HilCiEvidence(HilCiDiagnosis Diagnosis, bool Payloads, Hi
         {
             ct.ThrowIfCancellationRequested();
             if (step is null || step.ElapsedMs < 0 || !_index.TryAdd((step.Key, step.Run), step)) throw Invalid();
+            if (step.FaultAction is { } fault && (step.Key.Step is not { Kind: TestCaseStepKind.InjectFault } ||
+                !Enum.IsDefined(fault.Type) || !Enum.IsDefined(fault.Direction))) throw Invalid();
         }
         var used = new HashSet<HilCiStepEvidence>();
         foreach (var item in Diagnosis.Findings)

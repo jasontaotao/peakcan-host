@@ -85,14 +85,13 @@ public static class HeadlessHostBuilder
             // M2.4b-0（review NEW HIGH）：组装点上移到 DI ICanChannel 注册处（spec D1 单点）——
             // 默认通道在此完成 SecOC 组装，IsoTpLayer/HilIsoTpBridge/J1939/FrameStatistics
             // 等所有 DI 消费者与断言上下文看到同一包装视图，UDS 不再绕过 SecOcChannel。
-            // 多通道 fault injection 保持原有未接线语义（enableFaultInjection:false）。
             builder.Services.AddSingleton<ICanChannel>(sp =>
             {
                 var raw = sp.GetRequiredService<PeakCan.Host.Core.IChannelFactory>().Create(new ChannelId(defaultHandle));
                 var logger = sp.GetService<Microsoft.Extensions.Logging.ILogger<PeakCanAssertionContext>>();
                 return ComposeChannel(raw, args, logger,
                     sp.GetService<Channel.SecOc.SecOcVerdictTable>(), sp.GetService<Channel.SecOc.SecOcStats>(),
-                    enableFaultInjection: false, secOcPdus: PdusFor(multiHw[0].Name));
+                    secOcPdus: PdusFor(multiHw[0].Name));
             });
         }
         else if (args.HardwareChannel is not null)
@@ -167,25 +166,20 @@ public static class HeadlessHostBuilder
             });
         }
 
-        // DBC: DbcDocument 工厂单例 + IDbcLookup 依赖它（P0 修复 2026-08-10）。
-        // 报告解码需要 DbcDocument.ValueTables（查 VAL_ 枚举文本），但 IDbcLookup 只暴露
-        // FindMessage/GetAllMessages，无 ValueTables —— 故必须把 DbcDocument 本身注册进 DI。
-        // 两个独立 lambda（MS DI 的 provider 构建后集合只读，不能在 lambda 内 AddSingleton）。
-        // P0-3（2026-09-06）：解析走 DbcDocumentCache（path+mtime+size 缓存）——每次 run
-        // 重建 host 不再重复读盘 + 解析同一 DBC（大 OEM DBC 解析可达数百 ms）。
-        builder.Services.AddSingleton(sp => DbcDocumentCache.Load(args.DbcPath));
-        builder.Services.AddSingleton<PeakCan.HIL.Core.HIL.Contracts.IDbcLookup>(sp =>
-            new HeadlessDbcLookup(sp.GetRequiredService<DbcDocument>()));
+        // DBC 可缺省：原始帧运行不加载文档，仍通过空查找器提供完整 IAssertionContext 能力。
+        var globalDbc = string.IsNullOrWhiteSpace(args.DbcPath) ? null : DbcDocumentCache.Load(args.DbcPath);
+        var runtimeDocuments = new DbcRuntimeDocuments(globalDbc);
+        builder.Services.AddSingleton(runtimeDocuments);
+        builder.Services.AddSingleton<IReadOnlyDictionary<ChannelId, DbcDocument>>(
+            sp => sp.GetRequiredService<DbcRuntimeDocuments>().PerChannel);
+        if (globalDbc is not null)
+            builder.Services.AddSingleton(globalDbc);
+        builder.Services.AddSingleton<PeakCan.HIL.Core.HIL.Contracts.IDbcLookup>(_ =>
+            globalDbc is null ? EmptyDbcLookup.Instance : new HeadlessDbcLookup(globalDbc));
 
         // Assertion context + UDS (hardware / virtual-ECU / matrix / trace)
         if (args.HardwareChannels is { Count: > 0 } multiCfg)
         {
-            // Mutable per-channel DBC dictionary: populated inside the IAssertionContext factory
-            // below (per-channel DbcDocument already loaded there), resolved by HilRunnerService
-            // afterwards for multi-channel report generation. Empty for single-channel runs.
-            var perChannelDbcs = new Dictionary<ChannelId, DbcDocument>();
-            builder.Services.AddSingleton<IReadOnlyDictionary<ChannelId, DbcDocument>>(perChannelDbcs);
-
             // Task B 第二步（spec 2026-08-27 §2.2/§Q1）：per-channel UDS 会话字典（可变，factory 内填充）。
             // Channels[].UdsRequestId/UdsResponseId 非空的通道各获得独立 UDS 栈；resolver 的
             // 默认分支回落 RegisterUdsServices 注册的默认栈（CLI args，单通道零变化）。
@@ -210,11 +204,7 @@ public static class HeadlessHostBuilder
                 // 避免对同一物理 handle new 第二个 PeakCanChannel（double-InitializeFD + 双读循环竞争）。
                 // 其余通道各自 new PeakCanChannel（不同物理 handle，互不冲突）。
                 var defaultChannel = sp.GetRequiredService<ICanChannel>();
-                // Bug-C：全局 DbcDocument 已由上方 lambda 基于 args.DbcPath 解析一次（供
-                // LastDbcDocument 报告 + 单通道 IDbcLookup）。多通道路径首通道 cfg.DbcPath
-                // 通常 null → 回落 args.DbcPath → 与全局同源；复用全局实例避免重复 ReadAllText
-                // + DbcParser.Parse。其余通道（DbcPath 非空或不同文件）各自解析。
-                var globalDbc = sp.GetService<DbcDocument>();
+                var docs = sp.GetRequiredService<DbcRuntimeDocuments>();
                 var factory = sp.GetRequiredService<PeakCan.Host.Core.IChannelFactory>();
                 for (int i = 0; i < multiCfg.Count; i++)
                 {
@@ -237,23 +227,26 @@ public static class HeadlessHostBuilder
                             args, logger,
                             sp.GetService<Channel.SecOc.SecOcVerdictTable>(),
                             stats: channelStats,
-                            enableFaultInjection: false,
                             secOcPdus: PdusFor(cfg.Name));
                     // Per-channel DBC (Q8: each channel = one network = one DBC).
-                    DbcDocument dbcDoc;
-                    if (i == 0 && cfg.DbcPath is null && globalDbc is not null)
+                    DbcDocument? dbcDoc = null;
+                    if (!string.IsNullOrWhiteSpace(cfg.DbcPath))
                     {
-                        // 首通道无独立 DbcPath → 复用全局 DbcDocument（与 args.DbcPath 同源）
-                        dbcDoc = globalDbc;
+                        dbcDoc = docs.Global is not null && args.DbcPath is not null
+                            && string.Equals(Path.GetFullPath(cfg.DbcPath), Path.GetFullPath(args.DbcPath),
+                                StringComparison.OrdinalIgnoreCase)
+                            ? docs.Global
+                            : DbcDocumentCache.Load(cfg.DbcPath);
                     }
                     else
                     {
-                        // P0-3（2026-09-06）：per-channel DBC 也走缓存（多通道反复 run 同批 DBC）。
-                        dbcDoc = DbcDocumentCache.Load(cfg.DbcPath ?? args.DbcPath);
+                        dbcDoc = docs.Global;
                     }
-                    var dbcLookup = new HeadlessDbcLookup(dbcDoc);
-                    // Per-channel DBC for report: map ChannelId → DbcDocument
-                    perChannelDbcs[channel.Id] = dbcDoc;
+                    PeakCan.HIL.Core.HIL.Contracts.IDbcLookup dbcLookup = dbcDoc is null
+                        ? EmptyDbcLookup.Instance
+                        : new HeadlessDbcLookup(dbcDoc);
+                    if (dbcDoc is not null)
+                        docs.PerChannel[channel.Id] = dbcDoc;
                     contexts[cfg.Name] = new SingleChannelContext(channel, dbcLookup, logger, channelName: cfg.Name,
                         secOcStats: channelStats);
 
@@ -542,7 +535,6 @@ public static class HeadlessHostBuilder
         Microsoft.Extensions.Logging.ILogger? logger,
         Channel.SecOc.SecOcVerdictTable? verdictTable = null,
         Channel.SecOc.SecOcStats? stats = null,
-        bool? enableFaultInjection = null,
         IReadOnlyDictionary<uint, SecOcPduConfig>? secOcPdus = null)
     {
         // --secoc-config 路径的源密钥由本方法持有：compose（channel 已完成防御性克隆）后立即归零。
@@ -550,8 +542,7 @@ public static class HeadlessHostBuilder
         var ownsPdus = secOcPdus is null;
         var pdus = secOcPdus ?? SecOcConfigLoader.LoadOptional(args.SecOcConfigPath,
             args.SecOcStoreDir, args.SecOcEntropy);
-        var composed = HilChannelComposer.Compose(raw, enableFaultInjection ?? args.EnableFaultInjection,
-            pdus, verdictTable, stats, logger);
+        var composed = HilChannelComposer.Compose(raw, pdus, verdictTable, stats, logger);
         if (ownsPdus && pdus is not null)
             foreach (var pdu in pdus.Values)
                 System.Security.Cryptography.CryptographicOperations.ZeroMemory(pdu.Key);

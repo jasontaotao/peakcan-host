@@ -108,9 +108,10 @@ public sealed class HilEvidencePackageTests : IDisposable
         points[1] = points[1] with { Value = null };
         var adjusted = source with
         {
-            Wave = wave with { Alignment = HilWaveAlignment.Message, OffsetUs = -1234, Tolerance = 2.5, Focus = -1 }
+            Wave = wave with { Alignment = HilWaveAlignment.Message, OffsetUs = -1234, Tolerance = 2.5, Focus = -1 },
+            Run = source.Run with { Cases = [] }
         };
-        await HilEvidenceFile.WriteAsync(Package, adjusted, false, default);
+        await HilEvidenceFile.WriteAsync(Package, adjusted, false, EmptyDetail(), default);
         using var host = EmptyHost();
         await host.OpenEvidenceCommand.ExecuteAsync(null);
         var offline = host.Review!.WaveComparison!;
@@ -166,7 +167,7 @@ public sealed class HilEvidencePackageTests : IDisposable
         var review = new HilFailureReviewViewModel(host.RunHistory[0] with { TotalCases = 2, FailedCases = 2 },
             detail, host.RunHistory[1], prior, null);
         review.Selected = review.Failures[1];
-        await HilEvidenceFile.WriteAsync(Package, review.CaptureEvidence(false), false, default);
+        await HilEvidenceFile.WriteAsync(Package, review.CaptureEvidence(false), false, review.CurrentDetail!, default);
         using var receiver = EmptyHost();
         await receiver.OpenEvidenceCommand.ExecuteAsync(null);
         var opened = receiver.Review!;
@@ -255,7 +256,8 @@ public sealed class HilEvidencePackageTests : IDisposable
         using var host = fixture.OpenReview();
         await File.WriteAllTextAsync(Package, "original");
         var session = host.Review!.CaptureEvidence(false);
-        Func<Task> write = () => HilEvidenceFile.WriteAsync(Package, session, false, new CancellationToken(true));
+        Func<Task> write = () => HilEvidenceFile.WriteAsync(Package, session, false,
+            host.Review.CurrentDetail!, new CancellationToken(true));
         await write.Should().ThrowAsync<OperationCanceledException>();
         (await File.ReadAllTextAsync(Package)).Should().Be("original");
         _folder.GetFiles().Should().ContainSingle();
@@ -266,6 +268,8 @@ public sealed class HilEvidencePackageTests : IDisposable
         using var reader = new StreamReader(zip.GetEntry(name)!.Open());
         return reader.ReadToEnd();
     }
+
+    private static HilRunDetail EmptyDetail() => new(Guid.NewGuid(), new("v1", null), []);
 
     private static void Replace(ZipArchive zip, string name, string text)
     {

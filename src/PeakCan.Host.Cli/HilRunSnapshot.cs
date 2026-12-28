@@ -49,10 +49,13 @@ internal sealed class HilRunSnapshot
         var mode = cli.HardwareChannel is not null ? HilMode.Hardware :
             cli.EcuScriptPath is not null ? HilMode.VirtualEcu :
             cli.MatrixPath is not null ? HilMode.Matrix : HilMode.TraceReplay;
-        var request = new HilRunRequest(cli.DbcPath, cli.SuitePath,
-            mode == HilMode.TraceReplay ? cli.TracePath : null, cli.HardwareChannel,
+        var request = new HilRunRequest(
+            DbcPath: cli.DbcPath,
+            SuitePath: cli.SuitePath,
+            TracePath: mode == HilMode.TraceReplay ? cli.TracePath : null,
+            HardwareChannel: cli.HardwareChannel,
             UdsRequestId: cli.UdsRequestId, UdsResponseId: cli.UdsResponseId,
-            EcuScriptPath: cli.EcuScriptPath, MatrixPath: cli.MatrixPath, EnableFaultInjection: cli.EnableFaultInjection,
+            EcuScriptPath: cli.EcuScriptPath, MatrixPath: cli.MatrixPath,
             Mode: mode, SecOcConfigPath: cli.SecOcConfigPath);
         var batch = new HilRunSnapshot(cli, request, path, await FingerprintAsync(cli, request));
         if (cli.Repeat > 1)
@@ -129,7 +132,7 @@ internal sealed class HilRunSnapshot
             var c = result.CaseResults[i];
             var steps = c.StepResults.Select(s => new HilRegressionStep(
                 new(s.StepIndex, s.Path, s.Iteration, s.Kind, s.Label, s.Channel, _request.HardwareChannel),
-                s.ExpectedValue, s.ActualValue, s.Status, s.ElapsedMs)).ToArray();
+                s.ExpectedValue, s.ActualValue, s.Status, s.ElapsedMs) { FaultAction = s.FaultAction }).ToArray();
             cases[i] = HilRegressionCase.Capture(c.TestCaseId, c.TestCaseName, c.Passed, steps);
             if (logs?.GetValueOrDefault(i) is not { } log) continue;
             // 日志按原始结果编号，快照会去掉注释和容器。显式重排，避免嵌套步骤指向相邻窗口。

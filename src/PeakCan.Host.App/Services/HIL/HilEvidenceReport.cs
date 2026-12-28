@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net;
 using System.Text;
+using PeakCan.HIL.Core.HIL;
 
 namespace PeakCan.Host.App.Services.HilHistory;
 
@@ -22,10 +23,14 @@ internal static partial class HilEvidenceReport
         </style></head><body><main><header><small>PEAKCAN HOST　/　HIL</small><h1>故障分析报告</h1>
         """;
 
-    internal static byte[] Render(HilEvidenceDocument document, CancellationToken ct)
+    internal static byte[] Render(HilEvidenceDocument document, HilRunDetail detail, CancellationToken ct)
     {
+        ArgumentNullException.ThrowIfNull(detail);
         var data = document.Session;
         var run = data.Run;
+        var cases = run.Cases ?? detail.Cases;
+        var injectCount = cases.Count(c =>
+            c.Steps.Any(s => s.Kind == TestCaseStepKind.InjectFault));
         var html = new StringBuilder(Header);
         html.Append(CultureInfo.InvariantCulture, $"<p>{H(run.Suite)}　·　{H(run.Mode)}　·　{run.CompletedUtc.ToUniversalTime():yyyy-MM-dd HH:mm:ss.fff} UTC</p>")
             .Append(CultureInfo.InvariantCulture, $"共 {run.TotalCases} 个用例　通过 {run.PassedCases}　失败 {run.FailedCases}　跳过 {run.SkippedCases}　耗时 {run.ElapsedMs} ms")
@@ -35,15 +40,17 @@ internal static partial class HilEvidenceReport
         if (run.Settings is { } settings)
         {
             static string State(bool on) => on ? "开启" : "关闭";
-            html.Append(CultureInfo.InvariantCulture, $"<p>用例报文记录 {State(settings.CaptureCaseLogs)}　·　故障注入 {State(settings.FaultInjection)}</p>");
+            html.Append(CultureInfo.InvariantCulture, $"<p>用例报文记录 {State(settings.CaptureCaseLogs)}</p>");
             foreach (var bus in settings.Channels)
             {
                 html.Append(CultureInfo.InvariantCulture, $"<p>{H(bus.Name)} → {H(bus.Handle)}　{bus.Protocol}　{H(bus.BaudRate)}</p>");
             }
         }
         else html.Append("<p>该条历史未记录通道配置。</p>");
+        html.Append(CultureInfo.InvariantCulture, $"<p>含故障注入用例 {injectCount} 个</p>");
         html.Append(data.Payloads ? "<strong>包含原始报文 HEX，分享前请复核。</strong>" : "报文 HEX 已隐藏。")
             .Append("用例文本与测量值仍可能包含敏感信息。</section>");
+        AppendInjectionCases(html, cases, ct);
         if (data.Wave is { } wave) AppendWave(html, wave, document.Result!, data);
         else html.Append("<section>未附波形，仅记录失败项及关联报文。</section>");
 
@@ -68,11 +75,46 @@ internal static partial class HilEvidenceReport
                 if (item.Issue is not null) html.Append(CultureInfo.InvariantCulture, $"<p>不可比较 · {H(item.Issue)}</p>");
                 AppendFrames(html, step, selected ? data.SelectedFrame : null);
             }
+            html.Append("<p>硬件模式仅改变主机发送或接收路径，不等同于篡改 ECU 的物理接收。</p>");
             html.Append("</section>");
             if (html.Length > 8 * 1024 * 1024) throw new System.IO.InvalidDataException("HTML 报告过大。");
         }
         html.Append("<footer>离线报告 · 时间零点为选中帧。包内校验值用于检查文件完整性，不能证明来源。</footer></main></body></html>");
         return Encoding.UTF8.GetBytes(html.ToString());
+    }
+
+    private static void AppendInjectionCases(StringBuilder html, HilReviewCase[] cases, CancellationToken ct)
+    {
+        var injected = cases.Where(c =>
+            c.Steps.Any(s => s.Kind == TestCaseStepKind.InjectFault)).ToArray();
+        if (injected.Length == 0) return;
+        html.Append("<section><h2>故障注入用例</h2>");
+        foreach (var test in injected)
+        {
+            ct.ThrowIfCancellationRequested();
+            html.Append(CultureInfo.InvariantCulture, $"<h3>{H(test.Name)}　用例 {H(test.Id)}</h3>")
+                .Append("<div><table><tr><th>步骤</th><th>状态</th><th>方向</th><th>目标通道</th><th>故障类型</th></tr>");
+            foreach (var step in test.Steps.Where(s => s.Kind == TestCaseStepKind.InjectFault))
+            {
+                var action = step.FaultAction;
+                var type = action?.Type.ToString() ?? "—";
+                var direction = action?.Direction.ToString() ?? "—";
+                var channel = action?.TargetChannel ?? step.Channel ?? "默认通道";
+                if (channel == "<default>") channel = "默认通道";
+                var state = step.Status switch
+                {
+                    StepStatus.Passed => "已执行",
+                    StepStatus.Skipped => "未执行",
+                    StepStatus.Failed => "执行失败",
+                    _ => "—"
+                };
+                html.Append(CultureInfo.InvariantCulture, $"<tr><td>{H(step.Label ?? step.Path ?? step.Index.ToString(CultureInfo.InvariantCulture))}</td>")
+                    .Append(CultureInfo.InvariantCulture, $"<td>{state}</td>")
+                    .Append(CultureInfo.InvariantCulture, $"<td>{H(direction)}</td><td>{H(channel)}</td><td>{H(type)}</td></tr>");
+            }
+            html.Append("</table></div>")
+                .Append("<p>硬件模式仅改变主机发送或接收路径，不等同于篡改 ECU 的物理接收。</p></section>");
+        }
     }
 
     private static void AppendStep(StringBuilder html, string title, HilReviewStep step) =>

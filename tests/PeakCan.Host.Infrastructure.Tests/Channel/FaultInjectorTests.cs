@@ -16,6 +16,11 @@ public class FaultInjectorTests
         return new FaultInjector(inner);
     }
 
+    private static CanFrame Frame(uint canId)
+        => new(new CanId(canId, FrameFormat.Standard),
+            new ReadOnlyMemory<byte>(new byte[] { 0x11 }),
+            FrameFlags.None, ChannelId.None, new Timestamp(0));
+
     [Fact]
     public async Task WriteAsync_passes_through_when_no_faults()
     {
@@ -147,6 +152,24 @@ public class FaultInjectorTests
         // spec Rev9 残余 A1 回归：二次释放不得抛（DI + SingleChannelContext 各释放一次）。
         var injector = CreateInjector(out _);
         await injector.DisposeAsync();
+        await injector.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task ClearAll_Removes_Rules_That_Were_Never_Tagged()
+    {
+        var inner = new VirtualChannel();
+        var injector = new FaultInjector(inner);
+        var received = new List<CanFrame>();
+        inner.FrameReceived += f => received.Add(f);
+        await inner.ConnectAsync(BaudRate.Can500kbps, false);
+        injector.AddFault(new FaultRule { Type = FaultType.Drop, TargetCanId = 0x123, Probability = 1 });
+
+        injector.ClearAll();
+        await injector.WriteAsync(Frame(0x123));
+
+        await Task.Delay(100);
+        Assert.Single(received);
         await injector.DisposeAsync();
     }
 }

@@ -28,4 +28,7 @@ public interface IHilRunnerService
 
     /// <summary>Successfully closed ASC logs keyed by the zero-based executed case index.</summary>
     IReadOnlyDictionary<int, HilCaseLog>? LastCaseLogs => null;
+
+    /// <summary>本次运行中报文日志等辅助产物的失败明细。</summary>
+    IReadOnlyList<HilArtifactIssue> LastArtifactIssues => [];
 }

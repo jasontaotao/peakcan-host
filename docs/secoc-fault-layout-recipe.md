@@ -47,7 +47,7 @@ Secured I-PDU 数据场 = AuthenticData ‖ TruncFV ‖ TruncMAC
 - **BadMac**：`CorruptByteIndices = [5, 6, 7]`，`CorruptXorMask = 0xFF`
 - **ForgedFv**：`CorruptByteIndices = [3, 4]`，`CorruptXorMask = 0xFF`（预期仍 BadMac——MAC 覆盖 FV，改 FV 必然 MAC 失败）
 
-suite 片段（`--enable-faults` + Receive 方向，经 `InjectFaultStep`）：
+suite 片段（Receive 方向，经 `InjectFaultStep`）：
 
 ```json
 {

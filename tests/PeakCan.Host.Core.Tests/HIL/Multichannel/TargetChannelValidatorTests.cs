@@ -157,4 +157,23 @@ public sealed class TargetChannelValidatorTests
         Assert.Equal(ValidationSeverity.Critical, mc2!.Severity);
         Assert.Contains("bus-b", mc2.Message);
     }
+
+    [Fact]
+    public void InjectFault_WithTargetChannel_WithoutChannels_ReportsCritical()
+    {
+        var inject = new InjectFaultStep(
+            new CanId(0x123, FrameFormat.Standard),
+            PeakCan.HIL.Core.HIL.Contracts.FaultType.Drop,
+            "1", "0", null, 0, "f1")
+        {
+            TargetChannel = "bus-a",
+        };
+        var testCase = new TestCase("c1", "c1", "desc", null,
+            [TestCaseStep.Create(inject)], null, []);
+        var suite = new TestSuite("s", [testCase], [], [], new TestSuiteConfig());
+
+        var issues = NewRegistry().Validate(suite);
+
+        Assert.Contains(issues, i => i.RuleId == "MC-1" && i.Message.Contains("bus-a"));
+    }
 }

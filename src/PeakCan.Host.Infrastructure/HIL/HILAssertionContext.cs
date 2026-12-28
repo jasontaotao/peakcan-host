@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Collections.Immutable;
+using System.Runtime.ExceptionServices;
 using System.Threading.Channels;
 using Microsoft.Extensions.Logging;
 using PeakCan.HIL.Core;
@@ -33,7 +34,8 @@ internal sealed class HILAssertionContext : IAssertionContext, IFaultInjectionCo
     private readonly IDisposable _frameSubscription;
     private ImmutableList<Action<DecodedFrame>> _subscribers = ImmutableList<Action<DecodedFrame>>.Empty;
     private readonly CircularBuffer<CanFrame> _recentFrames = new(capacity: 50);
-    private readonly ConcurrentDictionary<string, IDisposable> _faultHandles = new();
+    // 同一逻辑 ID 可对应多个句柄（Both 方向的发送/接收各一个）
+    private readonly ConcurrentDictionary<string, List<IDisposable>> _faultHandles = new(StringComparer.Ordinal);
 
     public HILAssertionContext(ICanChannel channel, IDbcLookup dbcLookup, ILogger? logger = null,
         PeakCan.Host.Core.HIL.Contracts.ISecOcStats? secOcStats = null)
@@ -47,7 +49,7 @@ internal sealed class HILAssertionContext : IAssertionContext, IFaultInjectionCo
         // (FaultInjector / ReceivePathFaultInjector / SecOcChannel) is composed
         // at the single assembly point (HilChannelComposer); capabilities are
         // resolved by walking the chain.
-        (_faultInjector, _receiveFaultInjector) = ResolveFaultInjectors(channel);
+        (_faultInjector, _receiveFaultInjector) = FaultInjectorResolver.Resolve(channel);
         _effectiveChannel = channel;
 
         _frameChannel = System.Threading.Channels.Channel.CreateBounded<CanFrame>(
@@ -59,36 +61,6 @@ internal sealed class HILAssertionContext : IAssertionContext, IFaultInjectionCo
             });
         _frameSubscription = new FrameReceivedSubscription(_effectiveChannel, OnFrame);
         _consumerTask = Task.Run(() => ConsumerLoop(_consumerCts.Token));
-    }
-
-    /// <summary>
-    /// Walks a decorator chain (outermost first) collecting fault-injection
-    /// capabilities (spec §5-D1 capability resolution).
-    /// </summary>
-    private static (FaultInjector? Tx, ReceivePathFaultInjector? Rx) ResolveFaultInjectors(ICanChannel channel)
-    {
-        FaultInjector? tx = null;
-        ReceivePathFaultInjector? rx = null;
-        var current = channel;
-        while (true)
-        {
-            switch (current)
-            {
-                case ReceivePathFaultInjector r:
-                    rx ??= r;
-                    current = r.Inner;
-                    continue;
-                case FaultInjector f:
-                    tx ??= f;
-                    current = f.Inner;
-                    continue;
-                case global::PeakCan.Host.Infrastructure.Channel.SecOc.SecOcChannel s:
-                    current = s.Inner;
-                    continue;
-                default:
-                    return (tx, rx);
-            }
-        }
     }
 
     public double CurrentTimestamp => _currentTimestamp;
@@ -137,37 +109,79 @@ internal sealed class HILAssertionContext : IAssertionContext, IFaultInjectionCo
 
     // --- IFaultInjectionContext ---
 
-    public IDisposable AddFault(FaultRule fault)
+    public IDisposable AddFault(FaultRule fault, string? channelName = null)
     {
+        if (!string.IsNullOrEmpty(channelName))
+            throw new ArgumentException(
+                $"单通道上下文不接受非空 channelName '{channelName}'；多通道场景请使用 MultiChannelAssertionContext。",
+                nameof(channelName));
         if (_faultInjector is null)
-            throw new InvalidOperationException("Fault injection not enabled");
+            throw new InvalidOperationException(
+                "Send-path fault injection is unavailable: no FaultInjector found on the channel chain. " +
+                "Compose the channel via HilChannelComposer.Compose at the assembly point.");
         return _faultInjector.AddFault(fault);
     }
 
-    public IDisposable AddReceiveFault(FaultRule fault)
+    public IDisposable AddReceiveFault(FaultRule fault, string? channelName = null)
     {
+        if (!string.IsNullOrEmpty(channelName))
+            throw new ArgumentException(
+                $"单通道上下文不接受非空 channelName '{channelName}'；多通道场景请使用 MultiChannelAssertionContext。",
+                nameof(channelName));
         if (_receiveFaultInjector is null)
-            throw new InvalidOperationException("Receive fault injection not enabled");
+            throw new InvalidOperationException(
+                "Receive-path fault injection is unavailable: no ReceivePathFaultInjector found on the channel chain. " +
+                "Compose the channel via HilChannelComposer.Compose at the assembly point.");
         return _receiveFaultInjector.AddReceiveFault(fault);
     }
 
     public void TagFault(string faultId, IDisposable handle)
-        => _faultHandles[faultId] = handle;
+    {
+        var list = _faultHandles.GetOrAdd(faultId, _ => new List<IDisposable>());
+        lock (list) list.Add(handle);
+    }
 
     public void ClearFaults(string? faultId = null)
     {
+        var failures = new List<Exception>();
         if (faultId is null)
         {
-            var snapshot = _faultHandles.ToList();
-            foreach (var (key, handle) in snapshot)
+            // 先清注入器全部规则，再释放所有已登记句柄（Dispose 幂等，重复移除无副作用）
+            _faultInjector?.ClearAll();
+            _receiveFaultInjector?.ClearAll();
+            foreach (var key in _faultHandles.Keys.ToList())
             {
-                if (_faultHandles.TryRemove(key, out _)) handle.Dispose();
+                if (_faultHandles.TryRemove(key, out var handles))
+                    DisposeAll(handles, failures);
             }
         }
-        else if (_faultHandles.TryRemove(faultId, out var h))
+        else if (_faultHandles.TryRemove(faultId, out var handles))
         {
-            h.Dispose();
+            DisposeAll(handles, failures);
         }
+        // 全部尝试完毕后上抛：清理失败必须让引擎 fail/abort，不得静默吞掉
+        ThrowIfFailures(failures);
+    }
+
+    private static void DisposeAll(List<IDisposable> handles, List<Exception> failures)
+    {
+        lock (handles)
+        {
+            foreach (var handle in handles)
+            {
+                try { handle.Dispose(); }
+                catch (Exception ex) { failures.Add(ex); /* 单个句柄失败不阻断其余句柄释放 */ }
+            }
+            handles.Clear();
+        }
+    }
+
+    private static void ThrowIfFailures(List<Exception> failures)
+    {
+        if (failures.Count == 0) return;
+        if (failures.Count == 1)
+            ExceptionDispatchInfo.Capture(failures[0]).Throw();
+        throw new AggregateException(failures);
     }
 
     public IReadOnlyList<CanFrame> GetRecentFrames() => _recentFrames.Snapshot();

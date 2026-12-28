@@ -14,7 +14,6 @@ public sealed record HilPanelStateDto(
     [property: JsonPropertyName("ecuScriptPath")] string EcuScriptPath,
     [property: JsonPropertyName("matrixPath")] string MatrixPath,
     [property: JsonPropertyName("caseLogDirectory")] string CaseLogDirectory,
-    [property: JsonPropertyName("enableFaultInjection")] bool EnableFaultInjection,
     [property: JsonPropertyName("captureCaseLogs")] bool CaptureCaseLogs,
     [property: JsonPropertyName("enableAnalyze")] bool EnableAnalyze,
     [property: JsonPropertyName("selectedCaseIds")] IReadOnlyList<string> SelectedCaseIds,

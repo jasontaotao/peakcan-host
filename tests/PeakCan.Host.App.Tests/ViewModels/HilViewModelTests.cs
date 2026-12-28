@@ -205,7 +205,7 @@ public sealed class HilViewModelTests
         var caseNode = Assert.IsType<TestCaseNode>(vm.ResultsTree[0]);
         Assert.Single(caseNode.Steps);
         var step = caseNode.Steps[0];
-        Assert.Equal("Failed", step.Status);
+        Assert.Equal("失败", step.Status);
         Assert.Single(step.Frames); // failed step captured a frame
         Assert.Equal("0x123", step.Frames[0].CanId);
     }

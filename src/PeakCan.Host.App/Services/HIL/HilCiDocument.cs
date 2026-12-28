@@ -43,7 +43,7 @@ internal sealed record HilCiDocument(HilCiEvidence Evidence) : HilImportedEviden
                     f.Hex ?? HilReportText.Hidden)).ToArray();
             return new(p.Index, p.Path, p.Iteration, p.Kind, p.Label, status, p.Channel, p.Port,
                 sample.ElapsedMs!.Value, null, null, sample.Failure?.Describe(frames.Length), frames,
-                sample.Failure?.Excluded == true);
+                sample.Failure?.Excluded == true, sample.FaultAction);
         }
 
         if (item.Current!.Timing)

@@ -16,11 +16,15 @@ public sealed class InjectFaultStepExecutor : IStepExecutor
 
     public Task<StepResult> ExecuteAsync(TestCaseStep step, IAssertionContext ctx, CancellationToken ct)
     {
+        var p = step.Parameters as InjectFaultStep;
+        var action = p is null ? null : new FaultAction(p.FaultType, p.Direction, p.TargetChannel);
         if (ctx is not IFaultInjectionContext faultCtx)
             return Task.FromResult(new StepResult(0, step.Kind, step.Label, StepStatus.Failed,
-                "Context does not support fault injection", null, null, 0));
+                "Context does not support fault injection", null, null, 0) { FaultAction = action });
 
-        var p = (InjectFaultStep)step.Parameters;
+        if (p is null)
+            return Task.FromResult(new StepResult(0, step.Kind, step.Label, StepStatus.Failed,
+                "InjectFault step parameters are missing", null, null, 0));
         var probability = double.Parse(p.Probability, CultureInfo.InvariantCulture);
         var delayMs = int.Parse(p.DelayMs, CultureInfo.InvariantCulture);
         var rule = new FaultRule
@@ -36,27 +40,42 @@ public sealed class InjectFaultStepExecutor : IStepExecutor
         IDisposable? sendHandle = null;
         IDisposable? recvHandle = null;
 
-        switch (p.Direction)
+        try
         {
-            case FaultDirection.Send:
-                sendHandle = faultCtx.AddFault(rule);
-                break;
-            case FaultDirection.Receive:
-                recvHandle = faultCtx.AddReceiveFault(rule);
-                break;
-            case FaultDirection.Both:
-                sendHandle = faultCtx.AddFault(rule);
-                recvHandle = faultCtx.AddReceiveFault(rule);
-                break;
+            switch (p.Direction)
+            {
+                case FaultDirection.Send:
+                    sendHandle = faultCtx.AddFault(rule, p.TargetChannel);
+                    break;
+                case FaultDirection.Receive:
+                    recvHandle = faultCtx.AddReceiveFault(rule, p.TargetChannel);
+                    break;
+                case FaultDirection.Both:
+                    sendHandle = faultCtx.AddFault(rule, p.TargetChannel);
+                    recvHandle = faultCtx.AddReceiveFault(rule, p.TargetChannel);
+                    break;
+            }
+
+            // Both 方向的发送/接收句柄登记在同一 FaultId 下（多值），一次 ClearFaults(id) 全部释放
+            if (p.FaultId is not null)
+            {
+                if (sendHandle is not null) faultCtx.TagFault(p.FaultId, sendHandle);
+                if (recvHandle is not null) faultCtx.TagFault(p.FaultId, recvHandle);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // 半注册的句柄必须回滚，避免注入失败后残留不可清理的规则
+            sendHandle?.Dispose();
+            recvHandle?.Dispose();
+            return Task.FromResult(new StepResult(0, step.Kind, step.Label, StepStatus.Failed,
+                $"Fault injection failed: {ex.Message}", null, null, 0) { FaultAction = action });
         }
 
-        if (p.FaultId is not null)
-        {
-            if (sendHandle is not null) faultCtx.TagFault(p.FaultId + "_tx", sendHandle);
-            if (recvHandle is not null) faultCtx.TagFault(p.FaultId + "_rx", recvHandle);
-        }
+        var channelText = p.TargetChannel ?? "<default>";
 
         return Task.FromResult(new StepResult(0, step.Kind, step.Label, StepStatus.Passed,
-            $"Fault injected: {p.FaultType} ({p.Direction})", null, null, 0));
+            $"Fault injected: {p.FaultType} ({p.Direction}) on channel '{channelText}'", null, null, 0)
+            { FaultAction = action });
     }
 }

@@ -36,7 +36,7 @@ peakcan-hil --dbc artifacts/secoc-demo/demo.dbc `
             --trace artifacts/secoc-demo/demo-trace.asc `
             --suite artifacts/secoc-demo/demo-suite.json `
             --secoc-config artifacts/secoc-demo/demo-pdus.json `
-            --store-dir <demo-store> --enable-faults
+            --store-dir <demo-store>
 ```
 
 时间线（trace 帧距 400ms）：

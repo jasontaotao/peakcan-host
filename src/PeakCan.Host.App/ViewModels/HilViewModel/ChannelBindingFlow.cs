@@ -9,13 +9,51 @@ public sealed partial class HilViewModel
 {
     public sealed class ChannelBindingRow(
         string name, string? initial, string summary, IReadOnlyList<HardwareChannelOption> choices,
-        Action changed) : ObservableObject
+        Action changed, string? suiteDbcPath = null, string? dbcPathOverride = null) : ObservableObject
     {
         private string? _selected = initial;
+        private string? _dbcPathOverride = string.IsNullOrWhiteSpace(dbcPathOverride) ? null : dbcPathOverride;
         public string SuiteName { get; } = name;
+        public string? SuiteDbcPath { get; } = suiteDbcPath;
         public IReadOnlyList<HardwareChannelOption> Choices { get; } = choices;
         public string Handle => SelectedHandle ?? "未绑定";
-        public string Detail => SelectedHandle is null ? $"未绑定（端口缺失或已连接通道不足） · {summary}" : summary;
+        public string? DbcPathOverride
+        {
+            get => _dbcPathOverride;
+            set
+            {
+                if (!SetProperty(ref _dbcPathOverride, value)) return;
+                OnPropertyChanged(nameof(EffectiveDbcPath));
+                OnPropertyChanged(nameof(IsOverrideActive));
+                OnPropertyChanged(nameof(DbcSourceLabel));
+                OnPropertyChanged(nameof(Detail));
+                changed();
+            }
+        }
+        public string? EffectiveDbcPath =>
+            IsOverrideActive ? DbcPathOverride : SuiteDbcPath;
+        // 界面覆盖只在 Hardware 多通道模式生效，其他模式回退为套件/全局绑定。
+        public bool IsOverrideActive => IsHardwareModeForRow && !string.IsNullOrWhiteSpace(DbcPathOverride);
+        public string DbcSourceLabel =>
+            IsOverrideActive ? "界面覆盖" :
+            !string.IsNullOrWhiteSpace(DbcPathOverride) && !IsHardwareModeForRow ? "非硬件模式忽略" :
+            !string.IsNullOrWhiteSpace(SuiteDbcPath) ? "套件声明" : "跟随默认";
+        public string EffectiveDbcPathDisplay => EffectiveDbcPath ?? "";
+        internal bool IsHardwareModeForRow { get; set; }
+
+        internal void RefreshHardwareMode(bool isHardwareMultiChannel)
+        {
+            if (IsHardwareModeForRow == isHardwareMultiChannel) return;
+            IsHardwareModeForRow = isHardwareMultiChannel;
+            OnPropertyChanged(nameof(EffectiveDbcPath));
+            OnPropertyChanged(nameof(IsOverrideActive));
+            OnPropertyChanged(nameof(DbcSourceLabel));
+            OnPropertyChanged(nameof(Detail));
+            OnPropertyChanged(nameof(EffectiveDbcPathDisplay));
+        }
+        public string Detail => SelectedHandle is null
+            ? $"未绑定（端口缺失或已连接通道不足） · {summary}"
+            : $"{summary} · DBC: {DbcSourceLabel}";
         public string? SelectedHandle
         {
             get => _selected;
@@ -84,6 +122,12 @@ public sealed partial class HilViewModel
             _declarationError = $"物理端口 0x{conflict.Key:X} 重复，无法识别连接。";
 
         var previous = ChannelBindings.ToDictionary(row => row.SuiteName, row => row.SelectedHandle, StringComparer.Ordinal);
+        // 只在同一套件内保留本会话的界面覆盖 DBC，避免确认/刷新连接后丢失或切换套件后同名通道沿用旧覆盖。
+        var previousOverrides = sameSuite
+            ? ChannelBindings
+                .Where(row => !string.IsNullOrWhiteSpace(row.DbcPathOverride))
+                .ToDictionary(row => row.SuiteName, row => row.DbcPathOverride!, StringComparer.Ordinal)
+            : new Dictionary<string, string>(StringComparer.Ordinal);
         ChannelBindings.Clear();
         if (IsMultiChannelSuite && _declarationError is null)
         {
@@ -95,9 +139,11 @@ public sealed partial class HilViewModel
                 var key = sameSuite && previous.TryGetValue(d.Name, out var old)
                     ? old : i < choices.Length ? choices[i].Handle : null;
                 if (!choices.Any(c => c.Handle == key)) key = null;
-                ChannelBindings.Add(new(d.Name, key, FormatBindingDetail(d).Trim(), choices, OnMappingEdited));
+                ChannelBindings.Add(new(d.Name, key, FormatBindingDetail(d).Trim(), choices, OnMappingEdited, d.DbcPath,
+                    previousOverrides.GetValueOrDefault(d.Name)) { IsHardwareModeForRow = IsHardwareMultiChannel });
             }
         }
+        NotifyRowOverridesChanged();
         ValidateMapping();
         if (_confirmed is not null && changedPorts.Length > 0)
         {
@@ -110,8 +156,10 @@ public sealed partial class HilViewModel
 
     private void OnMappingEdited()
     {
+        NotifyRowOverridesChanged();
         _confirmed = null;
         ValidateMapping();
+        QueuePreflight();
     }
 
     private BindingTarget[]? ResolveMapping(out string issue)
@@ -161,6 +209,7 @@ public sealed partial class HilViewModel
         RunCommand.NotifyCanExecuteChanged();
         TrialRunEnvironmentCommand.NotifyCanExecuteChanged();
         RerunFailedCommand.NotifyCanExecuteChanged();
+        OnPropertyChanged(nameof(RunDisabledReason));
     }
 
     [RelayCommand]
@@ -183,6 +232,14 @@ public sealed partial class HilViewModel
 
     private bool HardwareMappingReady => _declarationError is null &&
         (IsMultiChannelSuite ? _confirmed is not null : !string.IsNullOrEmpty(HardwareChannel));
+
+    private bool IsHardwareMultiChannel => SelectedMode == HilMode.Hardware && IsMultiChannelSuite;
+
+    private void NotifyRowOverridesChanged()
+    {
+        foreach (var row in ChannelBindings)
+            row.RefreshHardwareMode(IsHardwareMultiChannel);
+    }
 
     // 命令可被快捷键、重跑和测量协调器直接调用，执行入口必须再次核对现场。
     private bool TryPrepareHardware(out BindingTarget[] targets, out string error)
@@ -219,14 +276,16 @@ public sealed partial class HilViewModel
         return true;
     }
 
-    private static ChannelConfig[]? BuildHardwareChannels(BindingTarget[] targets)
+    private ChannelConfig[]? BuildHardwareChannels(BindingTarget[] targets)
     {
         if (targets.Length == 0 || targets[0].Declaration is null) return null;
         return targets.Select(target =>
         {
             var d = target.Declaration!;
             var c = target.Port;
-            return new ChannelConfig(d.Name, $"0x{c.Handle:X}", c.BaudRate, c.Fd, d.DbcPath,
+            var row = ChannelBindings.FirstOrDefault(item => item.SuiteName == d.Name);
+            var dbcPath = row is { IsOverrideActive: true } ? row.DbcPathOverride : d.DbcPath;
+            return new ChannelConfig(d.Name, $"0x{c.Handle:X}", c.BaudRate, c.Fd, dbcPath,
                 d.UdsRequestId, d.UdsResponseId);
         }).ToArray();
     }
@@ -235,14 +294,21 @@ public sealed partial class HilViewModel
     {
         if (targets.Length == 0 || targets.Any(t => t.Port.Channel is null)) return [];
         var path = DbcPath;
+        // 在主线程取通道行覆盖快照，避免在后台线程访问绑定集合。
+        var rows = ChannelBindings.ToDictionary(row => row.SuiteName,
+            row => row.IsOverrideActive ? row.DbcPathOverride : null, StringComparer.Ordinal);
         return await Task.Run(() =>
         {
             var global = TryLoadDbc(path);
             return targets.Select(t =>
             {
                 ct.ThrowIfCancellationRequested();
-                var dbc = t.Declaration?.DbcPath is { Length: > 0 } local ? TryLoadDbc(local) : global;
-                return new TrialChannelContext(t.Declaration?.Name ?? t.Port.Name, t.Port.Name, t.Port.Channel!, dbc);
+                var name = t.Declaration?.Name ?? t.Port.Name;
+                var local = rows.TryGetValue(name, out var rowPath) && !string.IsNullOrWhiteSpace(rowPath)
+                    ? rowPath
+                    : t.Declaration?.DbcPath;
+                var dbc = local is { Length: > 0 } localPath ? TryLoadDbc(localPath) : global;
+                return new TrialChannelContext(name, t.Port.Name, t.Port.Channel!, dbc);
             }).ToArray();
         }, ct);
     }

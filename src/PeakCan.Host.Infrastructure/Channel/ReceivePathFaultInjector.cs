@@ -13,11 +13,13 @@ public sealed class ReceivePathFaultInjector : ICanChannel
 {
     private readonly ICanChannel _inner;
     private readonly object _faultsLock = new();
+    private readonly object _dispatchLock = new();
     private readonly List<FaultRule> _receiveFaults = new();
     private readonly object _subscribersLock = new();
     private Action<CanFrame>? _subscribers;
     private int _subscriberCount;
     private int _disposed;
+    private long _generation;
 
     public ChannelId Id => _inner.Id;
     public bool IsConnected => _inner.IsConnected;
@@ -59,7 +61,31 @@ public sealed class ReceivePathFaultInjector : ICanChannel
     public IDisposable AddReceiveFault(FaultRule fault)
     {
         lock (_faultsLock) _receiveFaults.Add(fault);
-        return new FaultHandle(() => { lock (_faultsLock) _receiveFaults.Remove(fault); });
+        return new FaultHandle(() => RemoveReceiveFault(fault));
+    }
+
+    private void RemoveReceiveFault(FaultRule fault)
+    {
+        lock (_dispatchLock)
+        {
+            lock (_faultsLock)
+            {
+                _receiveFaults.Remove(fault);
+                _generation++;
+            }
+        }
+    }
+
+    public void ClearAll()
+    {
+        lock (_dispatchLock)
+        {
+            lock (_faultsLock)
+            {
+                _receiveFaults.Clear();
+                _generation++;
+            }
+        }
     }
 
     private readonly ConcurrentDictionary<int, Task> _pendingDelayTasks = new();
@@ -71,7 +97,12 @@ public sealed class ReceivePathFaultInjector : ICanChannel
     {
         // Single snapshot for both Delay and non-Delay processing
         List<FaultRule> snapshot;
-        lock (_faultsLock) snapshot = _receiveFaults.ToList();
+        long generation;
+        lock (_faultsLock)
+        {
+            snapshot = _receiveFaults.ToList();
+            generation = Volatile.Read(ref _generation);
+        }
 
         // Handle Delay faults first
         int maxDelay = snapshot
@@ -93,7 +124,11 @@ public sealed class ReceivePathFaultInjector : ICanChannel
                     try
                     {
                         await Task.Delay(maxDelay, _delayCts.Token).ConfigureAwait(false);
-                        ApplyAndDispatch(frame, handler, snapshot);
+                        lock (_dispatchLock)
+                        {
+                            if (Volatile.Read(ref _generation) != generation) return;
+                            ApplyAndDispatch(frame, handler, snapshot);
+                        }
                     }
                     catch (OperationCanceledException)
                     {
@@ -179,6 +214,8 @@ public sealed class ReceivePathFaultInjector : ICanChannel
         // 幂等（spec Rev9 残余 A1）：DI 与 SingleChannelContext 可能各释放一次同一实例；
         // 非幂等的 _delayCts.Cancel()→Dispose() 二次调用会抛 ObjectDisposedException。
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+
+        ClearAll();
 
         // Cancel pending delay tasks before waiting — prevents indefinite hangs
         _delayCts.Cancel();

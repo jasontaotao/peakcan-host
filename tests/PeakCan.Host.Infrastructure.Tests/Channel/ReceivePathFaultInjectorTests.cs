@@ -2,6 +2,7 @@ using PeakCan.HIL.Core;
 using PeakCan.HIL.Core.HIL.Contracts;
 using PeakCan.Host.Infrastructure.CanChannels;
 using PeakCan.Host.Infrastructure.Channel;
+using PeakCan.Host.Infrastructure.Tests.HIL;
 
 namespace PeakCan.Host.Infrastructure.Tests.Channel;
 
@@ -187,5 +188,53 @@ public class ReceivePathFaultInjectorTests
 
         await injector.DisposeAsync();
         await injector.DisposeAsync(); // 二次不得抛
+    }
+
+    [Fact]
+    public async Task ClearAll_Invalidates_Pending_DelayedFrame()
+    {
+        var inner = new FakeCanChannel();
+        var injector = new ReceivePathFaultInjector(inner);
+        await inner.ConnectAsync(BaudRate.Can500kbps, false);
+        int count = 0;
+        injector.FrameReceived += _ => Interlocked.Increment(ref count);
+
+        injector.AddReceiveFault(new FaultRule
+        {
+            Type = FaultType.Delay,
+            TargetCanId = 0x700,
+            DelayMs = 80,
+        });
+
+        await inner.WriteAsync(CreateFrame(0x700));
+        injector.ClearAll();
+
+        await Task.Delay(120);
+        Assert.Equal(0, count);
+        await injector.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task DisposeHandle_Invalidates_Pending_DelayedFrame()
+    {
+        var inner = new FakeCanChannel();
+        var injector = new ReceivePathFaultInjector(inner);
+        await inner.ConnectAsync(BaudRate.Can500kbps, false);
+        int count = 0;
+        injector.FrameReceived += _ => Interlocked.Increment(ref count);
+
+        var handle = injector.AddReceiveFault(new FaultRule
+        {
+            Type = FaultType.Delay,
+            TargetCanId = 0x701,
+            DelayMs = 80,
+        });
+
+        await inner.WriteAsync(CreateFrame(0x701));
+        handle.Dispose();
+
+        await Task.Delay(120);
+        Assert.Equal(0, count);
+        await injector.DisposeAsync();
     }
 }
